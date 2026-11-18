@@ -75,7 +75,9 @@ from i_am_the_director_now.domain.types import (
 )
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.protocol import Complete, RenderRequest
+from i_am_the_director_now.media.gc import CEILING_BYTES, Holds, MediaReclaimer
 from i_am_the_director_now.media.idle import IdleRenderer
+from i_am_the_director_now.media.leases import Lease, LeaseBook, asset_for_media, from_iso_utc, iso_utc
 from i_am_the_director_now.persistence.recovery import RecoveryReport, ids_after_existing_media, recover
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.steering.director import AnchorRef, DirectorResult
@@ -97,6 +99,9 @@ __all__ = [
 
 DEFAULT_RENDER_TIMEOUT_S = 1800.0
 EVENT_LOG_LIMIT = 2048
+# The reclaimer also runs on this timer: browser leases expire and deferred (open-handle)
+# removals are retried even when no publish happens. Each run scans a bounded tree (ms).
+GC_INTERVAL_S = 60.0
 # A normalized upload is ``<uploads_root>/<upload id>.png``; the id is also its media id (S07).
 UPLOAD_ID_RE = re.compile(r"^upload_[0-9a-f]{16}$")
 _STOP = object()
@@ -289,10 +294,17 @@ def _sha256_file(path: Path) -> str:
 class _Lane:
     """One worker thread executing one lane's effects in order."""
 
-    def __init__(self, name: str, run: Callable[[Effect], None], on_fault: Callable[[str], None]) -> None:
+    def __init__(
+        self,
+        name: str,
+        run: Callable[[Effect], None],
+        on_fault: Callable[[str], None],
+        on_done: Callable[[Effect], None] = lambda _: None,
+    ) -> None:
         self._queue: queue.Queue[Any] = queue.Queue()
         self._run = run
         self._on_fault = on_fault
+        self._on_done = on_done
         self.thread = threading.Thread(target=self._loop, name=f"scene-{name}", daemon=True)
         self.thread.start()
 
@@ -311,6 +323,8 @@ class _Lane:
                 self._run(item)
             except Exception as exc:  # noqa: BLE001 - a driver defect; surfaced, the lane keeps serving
                 self._on_fault(f"{self.thread.name}: {type(exc).__name__}: {exc}"[:1000])
+            finally:
+                self._on_done(item)  # the effect no longer uses its inputs (server holds)
 
 
 @dataclass
@@ -332,6 +346,9 @@ class SceneRuntime:
         render_timeout_s: float = DEFAULT_RENDER_TIMEOUT_S,
         clock: Callable[[], float] = time.perf_counter,  # monotonic, sub-ms (time.monotonic ticks ~16 ms on Windows)
         owned: Sequence[Callable[[], None]] = (),
+        media_ceiling_bytes: int = CEILING_BYTES,
+        wall_clock: Callable[[], float] = time.time,  # lease deadlines (durable across restarts)
+        gc_interval_s: float | None = GC_INTERVAL_S,
     ) -> None:
         self.director = director
         self.renderer = renderer
@@ -360,8 +377,33 @@ class SceneRuntime:
         self._closed = False
         self.faults: list[str] = []  # driver defects caught on a lane (should stay empty)
         self.models: dict[str, Any] | None = None  # this launch's model selection (S11), read-only
-        self._director_lane = _Lane("director", self._run_director, self._fault)
-        self._gpu_lane = _Lane("gpu", self._run_gpu, self._fault)
+
+        # S12: durable leases and the lease-aware reclaimer, reconciled before any lane runs.
+        roots = {Path(media.uploads_root).parent, Path(media.staging_root).parent, Path(media.published_root).parent}
+        if len(roots) != 1:
+            raise ValueError("uploads, staging and published must share one managed media root")
+        self.reclaimer = MediaReclaimer(roots.pop(), self.store, ceiling_bytes=media_ceiling_bytes)
+        self.leases = LeaseBook(wall_clock)
+        self._effect_inputs: dict[int, tuple[str, tuple[str, ...]]] = {}  # effect id -> (role, input paths)
+        self._server_holds: tuple[tuple[str, str], ...] | None = None  # last journaled server holds
+        self._gc_due: str | None = None
+        self.gc_last: dict[str, Any] | None = None
+        now = iso_utc(wall_clock())
+        pruned = self.store.prune_leases(now)
+        live = self.leases.restore(
+            Lease(row["holder"], row["media"], from_iso_utc(row["deadline"])) for row in self.store.browser_leases(now)
+        )
+        self.lease_reconciliation = {**pruned, "restored_browser": live}
+        self.gc_startup = self._collect("startup", startup=True)
+
+        self._director_lane = _Lane("director", self._run_director, self._fault, self._effect_done)
+        self._gpu_lane = _Lane("gpu", self._run_gpu, self._fault, self._effect_done)
+        self._gc_stop = threading.Event()
+        self._gc_thread: threading.Thread | None = None
+        if gc_interval_s:
+            self._gc_thread = threading.Thread(target=self._gc_loop, args=(gc_interval_s,), name="scene-gc",
+                                               daemon=True)  # fmt: skip
+            self._gc_thread.start()
 
     # -- submissions -----------------------------------------------------------------
 
@@ -455,6 +497,130 @@ class SceneRuntime:
     def closed(self) -> bool:
         return self._closed
 
+    # -- playback leases and media reclaim (S12; persisted through the single writer) -------
+
+    def playback_heartbeat(self, holder: str, media: Sequence[str], ttl_s: float) -> list[Lease]:
+        """Renew ``holder``'s browser leases (journaled; raises ValueError over the limits)."""
+        with self._lock:
+            self._check_open()
+            held = self.leases.heartbeat(holder, media, ttl_s)
+            self._journal_leases(holder, held)
+            return held
+
+    def playback_release(self, holder: str, media: Sequence[str] | None = None) -> list[Lease]:
+        with self._lock:
+            self._check_open()
+            held = self.leases.release(holder, media)
+            self._journal_leases(holder, held)
+            return held
+
+    def _journal_leases(self, holder: str, held: Sequence[Lease]) -> None:
+        rows = [(lease.media_id, asset_for_media(lease.media_id) or "", iso_utc(lease.deadline)) for lease in held]
+        self.store.save_browser_leases(holder, rows, iso_utc(self.leases.now()))
+
+    def media_hidden(self, media_id: str) -> bool:
+        """True for media the reclaimer retired (never served, even while a removal is deferred)."""
+        return media_id in self.reclaimer.hidden
+
+    def collect_media(self, trigger: str = "manual") -> dict[str, Any] | None:
+        """Run the reclaimer now (normally it runs after publishes/epoch changes and on a timer)."""
+        with self._lock:
+            if self._closed:
+                return None
+            return self._collect(trigger)
+
+    def media_status(self) -> dict[str, Any]:
+        """Diagnostics: the managed media tree, the startup reconciliation and the last run."""
+        return {
+            "ceiling_bytes": self.reclaimer.ceiling_bytes,
+            "target_bytes": self.reclaimer.target_bytes,
+            "runs": self.reclaimer.runs,
+            "reclaimed_total": dict(self.reclaimer.reclaimed_total),
+            "leases": {"browser_assets": len(self.leases.leased_assets()), "startup": self.lease_reconciliation},
+            "startup": self.gc_startup,
+            "last": self.gc_last,
+        }
+
+    def _holds(self) -> tuple[dict[str, list[str]], set[str], list[tuple[str, str]]]:
+        """Browser leases + server holds: (asset -> holders, in-flight staging, server rows)."""
+        snap = self._coordinator.snapshot()
+        server: list[tuple[str, str]] = []
+        staging: set[str] = set()
+
+        def hold(role: str, path_or_asset: str | None, *, asset: bool = False) -> None:
+            if not path_or_asset:
+                return
+            asset_id = path_or_asset if asset else self.reclaimer.asset_of(path_or_asset)
+            if asset_id is None:
+                return
+            if asset_id.startswith("staging:"):
+                staging.add(asset_id.partition(":")[2])
+            server.append((f"server:{role}", asset_id))
+
+        if snap.head_bundle_id:
+            hold("head", f"bundle:{snap.head_bundle_id}", asset=True)
+        if snap.head_anchor is not None:
+            hold("head-anchor", snap.head_anchor.path)
+        if snap.preview is not None:
+            hold("epoch-upload", snap.preview.path)  # the current epoch's starting image (preview / literal A0)
+        if snap.epoch:
+            opening = self.store.epoch_opening_bundle(snap.epoch)
+            if opening:
+                hold("a0", f"bundle:{opening}", asset=True)  # the current epoch's canonical A0 bundle
+        if snap.active is not None:
+            hold("job", f"staging:{snap.active.job_id}", asset=True)
+        for role, paths in self._effect_inputs.values():
+            for path in paths:
+                hold(role, path)
+        holders: dict[str, list[str]] = {}
+        for asset_id, browsers in self.leases.leased_assets().items():
+            holders.setdefault(asset_id, []).extend(browsers)
+        for holder, asset_id in server:
+            if holder not in holders.setdefault(asset_id, []):
+                holders[asset_id].append(holder)
+        return holders, staging, sorted(set(server))
+
+    def _collect(self, trigger: str, *, startup: bool = False) -> dict[str, Any] | None:
+        """One reclaimer run inside the critical section (the caller holds the lock)."""
+        try:
+            holders, staging, server = self._holds()
+            if tuple(server) != self._server_holds:
+                self.store.save_server_holds(server)
+                self._server_holds = tuple(server)
+            report = self.reclaimer.run(Holds(holders, frozenset(staging)), trigger=trigger, startup=startup)
+        except Exception as exc:  # noqa: BLE001 - a reclaimer defect never stops the scene; surfaced
+            self.faults.append(f"media reclaimer ({trigger}): {type(exc).__name__}: {exc}"[:1000])
+            return None
+        self.gc_last = report
+        return report
+
+    def _gc_loop(self, interval_s: float) -> None:
+        while not self._gc_stop.wait(interval_s):
+            with self._lock:
+                if self._closed:
+                    return
+                self._collect("timer")
+
+    def _hold_inputs(self, effect: Effect) -> None:
+        """Server holds for what a dispatched effect reads or writes, until it is done."""
+        if isinstance(effect, StartOpeningDirection):
+            entry = ("director", (effect.image_path,))
+        elif isinstance(effect, StartContinuationDirection):
+            entry = ("director", (effect.anchor.path,))
+        elif isinstance(effect, RenderAction):
+            entry = ("gpu", (effect.job.conditioning_path, str(self._staging_dir(effect.job.job_id))))
+        elif isinstance(effect, BuildIdle):
+            entry = ("gpu", (effect.anchor.path, str(self._staging_dir(effect.job.job_id))))
+        elif isinstance(effect, PackageAction):
+            entry = ("gpu", (str(self._staging_dir(effect.job.job_id)),))
+        else:
+            return
+        self._effect_inputs[effect.effect_id] = entry
+
+    def _effect_done(self, effect: Effect) -> None:
+        with self._lock:
+            self._effect_inputs.pop(getattr(effect, "effect_id", -1), None)
+
     # -- lifecycle ------------------------------------------------------------------
 
     def close(self, timeout_s: float = 60.0) -> None:
@@ -462,6 +628,9 @@ class SceneRuntime:
         with self._changed:
             self._closed = True
             self._changed.notify_all()
+        self._gc_stop.set()
+        if self._gc_thread is not None:
+            self._gc_thread.join(timeout_s)
         self._director_lane.stop()
         self._gpu_lane.stop()
         for lane in (self._director_lane, self._gpu_lane):
@@ -496,7 +665,13 @@ class SceneRuntime:
             if self._closed and not isinstance(event, (SeedSubmitted, InstructionSubmitted)):
                 return Step((), (), ())
             self._observe_prompt()
-            return self._apply(event)
+            step = self._apply(event)
+            if self._gc_due is not None and not self._closed:
+                # After the step's commit (one transaction) and inside the same critical section:
+                # the head the reclaimer sees is the one just committed.
+                trigger, self._gc_due = self._gc_due, None
+                self._collect(trigger)
+            return step
 
     def _observe_prompt(self) -> None:
         try:
@@ -516,8 +691,10 @@ class SceneRuntime:
         self._absorb(step)
         for effect in step.effects:
             if effect.lane is Lane.DIRECTOR:
+                self._hold_inputs(effect)
                 self._director_lane.put(effect)
             elif effect.lane is Lane.GPU:
+                self._hold_inputs(effect)
                 self._gpu_lane.put(effect)
             elif effect.lane is Lane.COMMIT:
                 assert isinstance(effect, PublishBundle)
@@ -530,6 +707,12 @@ class SceneRuntime:
         # (records + head + context) lands before any other event is handled. A crash between
         # the rename and this commit is converged by startup recovery (adopt or report).
         self.store.save_step(step)
+        if step.commit is not None:
+            self._gc_due = "publish"
+        elif step.epoch_start is not None or step.epoch_status is not None:
+            self._gc_due = self._gc_due or "epoch"
+        elif any(isinstance(e, DiscardStaging) for e in step.effects):
+            self._gc_due = self._gc_due or "discard"
         for record in step.records:
             if record.status in TERMINAL_PHASES:
                 self._directions.pop(record.revision, None)

@@ -570,6 +570,12 @@ def test_image_with_seed_prompt_plays_the_opening_then_the_a0_loop(edge, clips, 
 FRAME_MS = 1000 / FPS
 STALL_MS = 2 * FRAME_MS + 1000 / 120  # > 2 frame intervals, plus half a 60 Hz vsync of rounding
 SEAM_MS = FRAME_MS + 1000 / 60  # last frame -> next element's first frame: one frame interval (+ vsync)
+# An element's media clock starts within its first frames after play(): headless Edge 157 was
+# observed (S12, 1 of 10 runs) to hold frame 1 for 100 ms on the page's first action. Gaps that
+# start before frame 4 are play() start latency, bounded like a switch's start (4 frame intervals);
+# every later gap must stay under STALL_MS.
+STARTUP_FRAMES = 4
+START_MS = 4 * FRAME_MS
 SEAM_ACTION_FRAMES, SEAM_IDLE_FRAMES = 60, 48  # 2.5 s action; a 2 s idle like the real ones
 
 BLANK_SAMPLER = """
@@ -658,10 +664,12 @@ def _runs(frames: list[dict]) -> list[dict]:
             runs.append({"url": f["url"], "role": f["role"], "slot": f["slot"], "frames": [f]})
     for run in runs:
         fs = run["frames"]
-        gaps = [b["t"] - a["t"] for a, b in zip(fs, fs[1:])]
+        startup = (STARTUP_FRAMES - 0.5) / FPS  # mediaTime of an earlier frame inside frames 0-3
+        gaps = [b["t"] - a["t"] for a, b in zip(fs, fs[1:]) if a["mediaTime"] >= startup]
+        start_gaps = [b["t"] - a["t"] for a, b in zip(fs, fs[1:]) if a["mediaTime"] < startup]
         run.update(
             first=fs[0]["mediaTime"], last=fs[-1]["mediaTime"], count=len(fs), max_gap=max(gaps, default=0.0),
-            stalls=sum(g > STALL_MS for g in gaps),
+            stalls=sum(g > STALL_MS for g in gaps), max_start_gap=max(start_gaps, default=0.0),
             wraps=sum(b["mediaTime"] + 0.5 < a["mediaTime"] for a, b in zip(fs, fs[1:])),
             wrap_gaps=[round(b["t"] - a["t"], 1) for a, b in zip(fs, fs[1:]) if b["mediaTime"] + 0.5 < a["mediaTime"]],
         )  # fmt: skip
@@ -722,6 +730,7 @@ def _check_playback(page, name: str, *, expect_actions: int, held: frozenset = f
         assert r["first"] <= 3.5 / FPS, (r["url"], r["first"])
         assert r["last"] >= durations[r["url"]] - 1.5 / FPS, (r["url"], r["last"], durations[r["url"]])
         assert r["stalls"] == 0 and r["max_gap"] <= STALL_MS, (r["url"], r["max_gap"])
+        assert r["max_start_gap"] <= START_MS, (r["url"], r["max_start_gap"])
         assert r["wraps"] == 0, r["url"]
     action_urls = {r["url"] for r in actions}
     stalls = [e for e in log if e["kind"] == "stall" or (e["kind"] == "waiting" and e["url"] in action_urls)]

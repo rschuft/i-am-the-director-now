@@ -187,11 +187,13 @@ class Rig:
         self.runtime: SceneRuntime | None = None
         self.settings = Settings(repo_root=root, port=PORT)
         self.persistent = False  # True: scene memory in settings.state_db_file (survives app restarts)
+        self.ceiling: int | None = None  # S12: a small managed-media ceiling for reclaim tests
 
     def factory(self, settings: Settings) -> SceneRuntime:
         store = SqliteSceneStore.open(settings.state_db_file, MediaRoots.of(self.media)) if self.persistent else None
+        extra = {} if self.ceiling is None else {"media_ceiling_bytes": self.ceiling}
         self.runtime = SceneRuntime(director=self.director, renderer=self.renderer, media=self.media,
-                                    gpu_bundle_id=GPU, store=store)  # fmt: skip
+                                    gpu_bundle_id=GPU, store=store, **extra)  # fmt: skip
         return self.runtime
 
     def app(self, **kwargs):
@@ -467,6 +469,52 @@ def test_playback_leases_are_idempotent_and_media_must_exist(client, rig) -> Non
     assert client.post("/api/playback", json=release).json() == {"holder": "tab-1", "leases": []}
     assert client.app.state.leases.leased() == set()
     assert client.post("/api/playback", json={**beat, "holder": "../x"}).status_code == 422
+
+
+def test_reclaimed_bundles_404_and_leave_state_while_leased_ones_are_kept(rig) -> None:
+    # Ceiling for 3.5 bundles: the seeded A0 bundle (kept: current A0) and the head are
+    # always kept; older history goes first unless a player leases it.
+    rig.ceiling = int(3.5 * (len(ACTION_BYTES) + len(IDLE_BYTES)))
+    with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as client:
+        assert client.get("/").status_code == 200
+        a0 = rig.wait_published(_seed(client, prompt=SEED).json()["revision"]).result.bundle_id
+
+        def direct(text: str) -> str:
+            revision = client.post("/api/scene", json={"instruction": text}).json()["revision"]
+            return rig.wait_published(revision).result.bundle_id
+
+        b2 = direct("set the table")
+        leased = f"{b2}/idle.mp4"  # a player keeps b2 ...
+        beat = {"holder": "tab-1", "action": "heartbeat", "media": [leased], "ttl_s": 60}
+        assert client.post("/api/playback", json=beat).status_code == 200
+        rows = rig.runtime.store.lease_rows()
+        assert [(r["holder"], r["media"], r["asset_id"], r["kind"]) for r in rows if r["kind"] == "browser"] == [
+            ("tab-1", leased, f"bundle:{b2}", "browser")]  # fmt: skip  # journaled in SQLite
+        assert {r["holder"] for r in rows if r["kind"] == "server"} >= {"server:head", "server:a0"}
+        b3 = direct("pour the wine")
+        b4 = direct("light the candles")  # over the ceiling: b3 (oldest unleased history) goes
+        published = rig.media.published_root
+        assert (published / a0).is_dir() and (published / b2).is_dir() and (published / b4).is_dir()
+        assert not (published / b3).exists()
+        assert client.get(f"/media/{b3}/idle.mp4").status_code == 404
+        assert client.get(f"/media/{b2}/idle.mp4", headers={"Range": "bytes=0-9"}).status_code == 206
+        state = client.get("/api/state").json()
+        views = {v["revision"]: v["media"] for v in state["revisions"]}
+        by_bundle = {r.result.bundle_id: r.revision for r in rig.runtime.snapshot().records}
+        assert views[by_bundle[b3]] is None and views[by_bundle[b2]]["bundle_id"] == b2  # live media only
+        assert state["revisions"][-2]["instruction"] == "pour the wine"  # history keeps the words
+        assert client.post("/api/playback", json={**beat, "media": [f"{b3}/idle.mp4"]}).status_code == 404
+        media = state["diagnostics"]["media"]
+        assert media["ceiling_bytes"] == rig.ceiling and media["last"]["reclaimed"]["first"] == [f"bundle:{b3}"]
+        assert media["last"]["managed_bytes"] <= rig.ceiling and media["startup"]["trigger"] == "startup"
+
+        # Release: b2 is unprotected history now; the next publish reclaims it.
+        client.post("/api/playback", json={"holder": "tab-1", "action": "release", "media": []})
+        assert [r for r in rig.runtime.store.lease_rows() if r["kind"] == "browser"] == []
+        b5 = direct("blow them out")
+        assert not (published / b2).exists() and (published / b5).is_dir() and (published / a0).is_dir()
+        states = {a["id"]: a["state"] for a in rig.runtime.store.assets()}
+        assert states[f"bundle:{b2}"] == states[f"bundle:{b3}"] == "deleted"
 
 
 # --- media ----------------------------------------------------------------------------------

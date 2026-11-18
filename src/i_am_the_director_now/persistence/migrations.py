@@ -161,7 +161,7 @@ _V1 = (
         note TEXT,
         updated_at TEXT NOT NULL
     )""",
-    # Playback leases (S12 enforces them; the browser's live intents are in memory, S07).
+    # Playback leases (placeholder; replaced by migration 3, S12).
     """CREATE TABLE leases (
         id INTEGER PRIMARY KEY,
         asset_id TEXT NOT NULL REFERENCES assets (id),
@@ -187,9 +187,51 @@ _V2 = (
     )""",
 )
 
+# --- migration 3: media lifecycle states and durable leases (S12) ---------------------------
+#
+# ``assets.state`` gains the reclaim states: ``retiring`` (the reclaimer decided to remove it;
+# the removal is pending or was deferred by an open Windows handle) and ``deleted`` (gone from
+# disk; the row stays so history and id floors survive). SQLite cannot alter a CHECK constraint,
+# so the table is rebuilt (rows copied). The unused v1 ``leases`` table is replaced by the
+# durable lease journal: browser leases carry a UTC deadline; server holds (head, current A0,
+# in-flight inputs) have none - the running app releases them and startup prunes them.
+
+_V3 = (
+    "DROP TABLE leases",
+    """CREATE TABLE assets_v3 (
+        id TEXT PRIMARY KEY,              -- '<kind>:<name>'
+        kind TEXT NOT NULL CHECK (kind IN ('upload', 'bundle', 'staging')),
+        path TEXT NOT NULL,               -- relative to the media root (trash/... while retiring)
+        state TEXT NOT NULL CHECK (state IN ('active', 'published', 'orphan', 'retiring', 'deleted')),
+        bytes INTEGER,
+        expires_at TEXT,
+        epoch INTEGER,
+        revision INTEGER,
+        note TEXT,
+        updated_at TEXT NOT NULL
+    )""",
+    "INSERT INTO assets_v3 (id, kind, path, state, bytes, expires_at, epoch, revision, note, updated_at)"
+    " SELECT id, kind, path, state, bytes, expires_at, epoch, revision, note, updated_at FROM assets",
+    "DROP TABLE assets",
+    "ALTER TABLE assets_v3 RENAME TO assets",
+    "CREATE INDEX assets_by_state ON assets (state)",
+    """CREATE TABLE leases (
+        holder TEXT NOT NULL,             -- a browser player id, or 'server:<role>'
+        media TEXT NOT NULL,              -- '<media id>/<file>' (browser) or the asset id (server)
+        asset_id TEXT NOT NULL,           -- the asset the lease keeps ('bundle:<id>', 'upload:<id>', ...)
+        kind TEXT NOT NULL CHECK (kind IN ('browser', 'server')),
+        deadline TEXT,                    -- UTC ISO-8601; NULL for a server hold
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (holder, media),
+        CHECK ((kind = 'browser') = (deadline IS NOT NULL))
+    )""",
+    "CREATE INDEX leases_by_asset ON leases (asset_id)",
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
     Migration(2, "model bundle selection per launch", _V2),
+    Migration(3, "media lifecycle states and durable leases", _V3),
 )
 SCHEMA_VERSION = MIGRATIONS[-1].version
 

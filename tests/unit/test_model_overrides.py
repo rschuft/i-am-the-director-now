@@ -555,7 +555,7 @@ def test_launches_are_recorded_and_the_newest_is_the_last_known_good(tmp_path) -
     conn.close()
     store = SqliteSceneStore.open(db, _roots(tmp_path))
     try:
-        assert store.migration.applied == (2,) and store.migration.backup is not None  # upgraded with a backup
+        assert store.migration.applied == (2, 3) and store.migration.backup is not None  # upgraded with a backup
         assert store.last_model_launch() is None
         first = store.record_model_launch("director@aaaaaaaaaaaa", "ltx25-distilled@bbbbbbbbbbbb", {"gpu": {"slots": []}})
         second = store.record_model_launch("director@cccccccccccc", "ltx25-distilled@bbbbbbbbbbbb", {"x": 1})

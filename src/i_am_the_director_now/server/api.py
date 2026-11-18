@@ -20,7 +20,8 @@ that runtime; this process never imports torch and never renders. Routes (archit
 ``GET /api/events``      SSE of the ordered state log (:mod:`.events`); no media bytes.
 ``PATCH /api/preferences`` Resolution/FPS; only validated profiles; future revisions only;
                          persisted in SQLite and restored at the next launch.
-``POST /api/playback``   Browser lease heartbeat/release (:mod:`..media.leases`).
+``POST /api/playback``   Browser lease heartbeat/release (:mod:`..media.leases`), journaled
+                         in SQLite by the runtime; the S12 reclaimer never retires leased media.
 ``GET /media/{id}/{file}`` Published bundle files (manifest-listed names only) and the
                          normalized upload (``upload_<hex>/image.png``); HTTP ranges,
                          SHA-256 ETag, ``Cache-Control: private``.
@@ -64,7 +65,7 @@ from i_am_the_director_now.domain.types import TERMINAL_PHASES, SceneSnapshot, S
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.media.anchors import MAX_UPLOAD_BYTES, AnchorError, sha256_file
 from i_am_the_director_now.media.bundle import BundleError, read_published_bundle
-from i_am_the_director_now.media.leases import DEFAULT_TTL_S, MAX_MEDIA_PER_HOLDER, LeaseBook
+from i_am_the_director_now.media.leases import DEFAULT_TTL_S, MAX_MEDIA_PER_HOLDER
 from i_am_the_director_now.server.events import HEARTBEAT_S, StaleResumePoint, event_stream, parse_resume_point
 from i_am_the_director_now.server.security import LoopbackGuard, new_launch_token, token_cookie_header
 from i_am_the_director_now.settings import Settings
@@ -136,9 +137,12 @@ class MediaLibrary:
     directories - does not resolve.
     """
 
-    def __init__(self, uploads_root: Path, published_root: Path) -> None:
+    def __init__(
+        self, uploads_root: Path, published_root: Path, hidden: Callable[[str], bool] = lambda _: False
+    ) -> None:
         self.uploads_root = Path(uploads_root)
         self.published_root = Path(published_root)
+        self.hidden = hidden  # S12: media the reclaimer retired never resolve, even mid-removal
         self._lock = threading.Lock()
         self._manifests: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._upload_sha: OrderedDict[str, str] = OrderedDict()
@@ -169,7 +173,7 @@ class MediaLibrary:
         return None
 
     def resolve(self, media_id: str, file_name: str) -> ResolvedMedia | None:
-        if not _FILE_RE.match(file_name):
+        if not _FILE_RE.match(file_name) or self.hidden(media_id):
             return None
         if UPLOAD_ID_RE.match(media_id):
             return self._resolve_upload(media_id, file_name)
@@ -213,7 +217,7 @@ class MediaLibrary:
 
     def bundle_view(self, bundle_id: str | None) -> dict[str, Any] | None:
         """URLs of a published bundle's action (if any), idle loop and canonical anchor."""
-        if bundle_id is None:
+        if bundle_id is None or self.hidden(bundle_id):
             return None
         manifest = self.manifest(bundle_id)
         if manifest is None:
@@ -510,6 +514,11 @@ def director_context_view(snap: SceneSnapshot) -> dict[str, Any]:
     }
 
 
+def _media_status(rt: Any) -> dict[str, Any] | None:
+    status = getattr(rt, "media_status", None)
+    return None if status is None else status()
+
+
 def _context_limits() -> dict[str, int]:
     return {
         "summary_chars": ctx_limits.MAX_SUMMARY_CHARS,
@@ -557,7 +566,6 @@ def create_app(
     stream = secrets.token_hex(4)  # this launch's SSE id namespace
     dist = Path(web_dist) if web_dist is not None else settings.repo_root / "web" / "dist"
     index_file = dist / "index.html"
-    leases = LeaseBook()
     idempotency = Idempotency()
     preferences_lock = threading.Lock()
     preferences: dict[str, int] = {k: PROFILES[0][k] for k in ("width", "height", "fps")}
@@ -569,13 +577,15 @@ def create_app(
     async def lifespan(app: FastAPI):  # noqa: ANN202 - FastAPI lifespan protocol
         runtime = await anyio.to_thread.run_sync(runtime_factory, settings)
         holder["runtime"] = runtime
-        holder["library"] = MediaLibrary(runtime.media.uploads_root, runtime.media.published_root)
+        holder["library"] = MediaLibrary(runtime.media.uploads_root, runtime.media.published_root,
+                                         getattr(runtime, "media_hidden", lambda _: False))  # fmt: skip
         stored = await anyio.to_thread.run_sync(runtime.load_preferences)
         restored = {**preferences, **{k: v for k, v in stored.items() if k in preferences}}
         if restored in supported:  # a stored profile that is no longer validated is ignored
             with preferences_lock:
                 preferences.update(restored)
         app.state.runtime = runtime
+        app.state.leases = getattr(runtime, "leases", None)
         try:
             yield
         finally:
@@ -586,7 +596,6 @@ def create_app(
         lifespan=lifespan,
     )  # fmt: skip
     app.state.settings = settings
-    app.state.leases = leases
     app.state.stream = stream
     app.add_middleware(LoopbackGuard, port=settings.port, token=token, body_limit=body_limit)
 
@@ -716,7 +725,7 @@ def create_app(
                 "last_error": snap.last_error,
                 "recovery": rt.recovery.to_json(),
                 # Read-only (S11): this launch's model selection; there is no API to choose models.
-                "diagnostics": {"models": getattr(rt, "models", None)},
+                "diagnostics": {"models": getattr(rt, "models", None), "media": _media_status(rt)},
             }
         )
 
@@ -766,17 +775,20 @@ def create_app(
 
     @app.post("/api/playback")
     def playback(body: PlaybackBody) -> JSONResponse:
-        lib = library()
-        if body.action == "heartbeat":
-            unknown = [m for m in body.media if not lib.known(m)]
-            if unknown:
-                return _json({"detail": "unknown media", "unknown": unknown}, 404)
-            try:
-                held = leases.heartbeat(body.holder, body.media, body.ttl_s)
-            except ValueError as exc:
-                return _json({"detail": str(exc)}, 429)
-        else:
-            held = leases.release(body.holder, body.media or None)
+        rt, lib = runtime(), library()
+        try:
+            if body.action == "heartbeat":
+                unknown = [m for m in body.media if not lib.known(m)]
+                if unknown:
+                    return _json({"detail": "unknown media", "unknown": unknown}, 404)
+                try:
+                    held = rt.playback_heartbeat(body.holder, body.media, body.ttl_s)
+                except ValueError as exc:
+                    return _json({"detail": str(exc)}, 429)
+            else:
+                held = rt.playback_release(body.holder, body.media or None)
+        except RuntimeError:  # closed between the check and the call
+            raise HTTPException(503, "the scene runtime is not running") from None
         return _json({"holder": body.holder, "leases": [lease.media_id for lease in held]})
 
     # -- media -----------------------------------------------------------------------------

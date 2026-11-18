@@ -10,8 +10,9 @@ foreign keys on), migrated on open (:mod:`.migrations`). What it holds is small 
   requested, the resolved prompt, director/GPU bundle and prompt revisions, status, result;
 * ``contexts`` + ``facts`` - each scene-context revision: rolling summary, user-stated
   constraints and visually observed facts with their confidence and provenance;
-* ``assets`` / ``leases`` / ``preferences`` - media the metadata refers to (and orphans found
-  at startup, for S12), playback leases (S12) and the user's render preferences;
+* ``assets`` / ``leases`` / ``preferences`` - media the metadata refers to with its lifecycle
+  state (published/active -> retiring -> deleted; orphans found at startup), the durable
+  browser leases and server holds the S12 reclaimer honours, and the user's render preferences;
 * ``model_launches`` (S11) - per started launch, the effective director/GPU bundle ids and the
   model selection report; the newest row is the last-known-good bundle set.
 
@@ -359,7 +360,11 @@ class SqliteSceneStore:
         )
 
     def record_orphans(self, orphans: Sequence[OrphanAsset]) -> None:
-        """Record media found without metadata (startup scan); S12 decides what to delete."""
+        """Record media found without metadata (startup scan); the S12 reclaimer removes them.
+
+        A row the reclaimer already retired keeps its state; a ``deleted`` row whose directory
+        is back on disk is an orphan again.
+        """
         if not orphans:
             return
         now = self._now()
@@ -367,10 +372,79 @@ class SqliteSceneStore:
         with self._transaction() as db:
             db.executemany(
                 "INSERT INTO assets (id, kind, path, state, note, updated_at) VALUES (?, ?, ?, 'orphan', ?, ?)"
-                " ON CONFLICT (id) DO UPDATE SET note = excluded.note, updated_at = excluded.updated_at"
-                " WHERE assets.state = 'orphan'",
+                " ON CONFLICT (id) DO UPDATE SET state = 'orphan', path = excluded.path, note = excluded.note,"
+                " updated_at = excluded.updated_at WHERE assets.state IN ('orphan', 'deleted')",
                 [(f"{o.kind}:{o.name}", o.kind, f"{root[o.kind]}/{o.name}", o.reason, now) for o in orphans],
             )
+
+    # -- media lifecycle and leases (S12; called by the runtime's single writer) -------------
+
+    def update_assets(self, changes: Sequence[Mapping[str, Any]]) -> None:
+        """Upsert asset lifecycle rows in one transaction.
+
+        Each change has ``id``, ``kind``, ``path``, ``state`` and optional ``bytes``/``note``; an
+        existing row keeps its epoch/revision (history) and only its lifecycle columns change.
+        """
+        if not changes:
+            return
+        now = self._now()
+        with self._transaction() as db:
+            db.executemany(
+                "INSERT INTO assets (id, kind, path, state, bytes, note, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT (id) DO UPDATE SET path = excluded.path, state = excluded.state,"
+                " bytes = COALESCE(excluded.bytes, assets.bytes), note = excluded.note,"
+                " updated_at = excluded.updated_at",
+                [(c["id"], c["kind"], c["path"], c["state"], c.get("bytes"), c.get("note"), now) for c in changes],
+            )
+
+    def epoch_opening_bundle(self, epoch: int) -> str | None:
+        """The committed bundle of ``epoch``'s opening revision (the bundle holding its A0)."""
+        rows = self._query(
+            "SELECT s.bundle_id FROM sessions e JOIN scenes s ON s.revision = e.opening_revision"
+            " WHERE e.epoch = ? AND s.status = 'published'",
+            (epoch,),
+        )
+        return rows[0]["bundle_id"] if rows else None
+
+    def save_browser_leases(self, holder: str, leases: Sequence[tuple[str, str, str]], now: str) -> None:
+        """Replace ``holder``'s browser leases with ``(media, asset_id, deadline)`` rows; prune expired ones."""
+        with self._transaction() as db:
+            db.execute("DELETE FROM leases WHERE kind = 'browser' AND (holder = ? OR deadline <= ?)", (holder, now))
+            db.executemany(
+                "INSERT INTO leases (holder, media, asset_id, kind, deadline, updated_at)"
+                " VALUES (?, ?, ?, 'browser', ?, ?)",
+                [(holder, media, asset, deadline, now) for media, asset, deadline in leases],
+            )
+
+    def browser_leases(self, now: str) -> list[dict[str, Any]]:
+        """Unexpired browser leases (deadline after ``now``)."""
+        rows = self._query(
+            "SELECT holder, media, asset_id, deadline FROM leases WHERE kind = 'browser' AND deadline > ?"
+            " ORDER BY holder, media",
+            (now,),
+        )
+        return [dict(row) for row in rows]
+
+    def save_server_holds(self, holds: Sequence[tuple[str, str]]) -> None:
+        """Replace every server hold with ``(holder, asset_id)`` rows (the running app's references)."""
+        now = self._now()
+        with self._transaction() as db:
+            db.execute("DELETE FROM leases WHERE kind = 'server'")
+            db.executemany(
+                "INSERT INTO leases (holder, media, asset_id, kind, deadline, updated_at)"
+                " VALUES (?, ?, ?, 'server', NULL, ?)",
+                [(holder, asset, asset, now) for holder, asset in holds],
+            )
+
+    def prune_leases(self, now: str) -> dict[str, int]:
+        """Startup: drop expired browser leases and every server hold of the previous launch."""
+        with self._transaction() as db:
+            expired = db.execute("DELETE FROM leases WHERE kind = 'browser' AND deadline <= ?", (now,)).rowcount
+            server = db.execute("DELETE FROM leases WHERE kind = 'server'").rowcount
+        return {"expired_browser": expired, "previous_server_holds": server}
+
+    def lease_rows(self) -> list[dict[str, Any]]:
+        return [dict(row) for row in self._query("SELECT * FROM leases ORDER BY kind, holder, media")]
 
     def save_preferences(self, preferences: Mapping[str, Any]) -> None:
         with self._transaction() as db:

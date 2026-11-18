@@ -16,12 +16,14 @@ Runs once, before the scene runtime starts its lanes (so it is the only writer):
    fact). An interrupted opening fails its epoch (a new upload starts again).
 3. **Orphans.** Published bundles no scene record refers to, and every staging directory
    (no job runs at startup), are recorded as ``orphan`` assets and reported. Nothing is
-   deleted here: lease-aware cleanup is S12.
+   deleted here: the runtime's startup reclaimer (S12, :mod:`..media.gc`) removes them next,
+   unless a journaled browser lease still holds them.
 4. **Head.** The latest epoch's committed head bundle is verified on disk and restored with
    the context rebuilt from SQLite (:meth:`~.store.SqliteSceneStore.scene_context`), so the
    player resumes the head's idle loop and the next director input is the one an
    uninterrupted run would have sent. A head that no longer verifies fails the epoch.
-5. **Ids** continue after the persisted counters and never below the ids in the media tree.
+5. **Ids** continue after the persisted counters and never below the ids in the media tree or
+   in the asset journal (a reclaimed bundle's id is never reused).
 """
 
 from __future__ import annotations
@@ -284,6 +286,10 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
 
     # 5. ids continue after the database and never below the media tree.
     floor_epoch, floor_revision = ids_after_existing_media(media)
+    for row in store.assets():
+        parsed = parse_job_id(row["id"].partition(":")[2])
+        if parsed is not None:
+            floor_epoch, floor_revision = max(floor_epoch, parsed[0] + 1), max(floor_revision, parsed[1] + 1)
     after = store.load_state()
     first_epoch = max(after.max_epoch + 1, floor_epoch)
     first_revision = max(after.max_revision + 1, floor_revision)

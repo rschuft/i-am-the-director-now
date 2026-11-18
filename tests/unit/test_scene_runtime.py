@@ -325,7 +325,10 @@ def test_a_new_launch_never_reuses_ids_already_in_the_media_tree(tmp_path) -> No
         record = runtime.wait_for_revision(revision, TIMEOUT)
         assert (record.epoch, record.revision) == (4, 8)
         assert record.status is Phase.PUBLISHED and record.result.bundle_id == "e0004-r000008-a0idle"
-        assert (media.published_root / "e0002-r000005-action").is_dir()  # untouched
+        # S12: the startup reclaimer removed the orphans; their ids stay reserved (asset journal).
+        assert not (media.published_root / "e0002-r000005-action").exists()
+        assert not (media.staging_root / "e0003-r000007-a0idle").exists()
+        assert runtime.store.load_state().max_revision == 8
     finally:
         runtime.close()
     assert runtime.faults == []
@@ -548,8 +551,10 @@ def test_interrupted_work_is_marked_and_requests_stay_planned(tmp_path) -> None:
             assert record.instruction == words  # kept verbatim, as requested ...
         assert snap.context.recent_beats == () and snap.context.observed == ()  # ... never asserted
         assert [(o.kind, o.name) for o in rt.recovery.orphans] == [("staging", job)]
-        assert (site.media.staging_root / job).is_dir()  # reported for S12, not deleted
-        assert [a["id"] for a in rt.store.assets("orphan")] == [f"staging:{job}"]
+        assert not (site.media.staging_root / job).exists()  # reclaimed at startup (S12)
+        assert rt.store.assets("orphan") == []
+        assert [a["id"] for a in rt.store.assets("deleted")] == [f"staging:{job}"]
+        assert rt.gc_startup["reclaimed"]["first"] == [f"staging:{job}"]
 
         r4 = rt.submit_instruction("set the table")
         rec4 = _published(rt, r4)
@@ -611,7 +616,8 @@ def test_a_published_bundle_that_does_not_verify_is_reported_not_adopted(tmp_pat
         orphan = next(o for o in rt.recovery.orphans if o.name == A1)
         assert orphan.kind == "bundle" and "not adopted" in orphan.reason and "does not verify" in orphan.reason
         assert snap.head_bundle_id == a0.result.bundle_id and snap.record(r2).status is Phase.FAILED
-        assert (site.media.published_root / A1).is_dir()  # reported for S12, not deleted
+        assert not (site.media.published_root / A1).exists()  # reported, then reclaimed (S12)
+        assert next(a for a in rt.store.assets() if a["id"] == f"bundle:{A1}")["state"] == "deleted"
         r3 = rt.submit_instruction("set the table")
         assert r3 == r2 + 1 and _published(rt, r3).job_id == f"e0001-r{r3:06d}-action"  # never reuses A1
     finally:

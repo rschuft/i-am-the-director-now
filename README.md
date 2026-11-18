@@ -149,10 +149,10 @@ The page uses the loopback HTTP API (S07):
 |---|---|
 | `POST /api/seed` | Multipart `image` plus an optional `seed_prompt`. Image only = the image is the first scene (literal anchor); with a seed prompt, an opening action renders from it first. Starts a new scene; returns `epoch` and `revision`. |
 | `POST /api/scene` | JSON `{"instruction": "..."}`: the next direction (kept verbatim, at most 2000 characters). Returns its `revision`. Sent before the first idle loop is ready, it waits. |
-| `GET /api/state` | Current action/idle/anchor media URLs, preview, rendering status, recent directions, preferences, the startup recovery report and the read-only model selection (`diagnostics.models`). |
+| `GET /api/state` | Current action/idle/anchor media URLs, preview, rendering status, recent directions, preferences, the startup recovery report, the read-only model selection (`diagnostics.models`) and media storage (`diagnostics.media`). |
 | `GET /api/events` | Server-sent events of every state change, resumable with `Last-Event-ID` (or `?after=<seq>` from the state). |
 | `PATCH /api/preferences` | Resolution and FPS; only the validated profile (576x320 at 24 FPS) is accepted. Saved and restored at the next launch. |
-| `POST /api/playback` | Lease heartbeat/release for the media the player holds. |
+| `POST /api/playback` | Lease heartbeat/release for the media the player holds (kept across restarts until they expire). |
 | `GET /media/{id}/{file}` | Published media and the normalized upload, with HTTP range requests. |
 | `GET /api/scene-context`, `GET /api/director/context`, `GET /api/director/status` | Read-only diagnostics. |
 
@@ -207,7 +207,7 @@ Nothing below is committed; `.venv\` and `.local\` are Git-ignored.
 | `.local\config\ffmpeg.json` | FFmpeg location and hashes recorded by bootstrap |
 | `.local\config\director.system.md` | Your editable director prompt (see below) |
 | `.local\cache\` | uv, Hugging Face and other download caches; `model-hashes.json` caches replacement-model SHA-256 |
-| `.local\media\` | Generated media: `staging\`, `published\`, `uploads\` |
+| `.local\media\` | Generated media, capped at 2 GiB (see *Storage*): `staging\`, `published\`, `uploads\`, `trash\` |
 | `.local\data\state.sqlite3` | Scene memory (SQLite): scenes, directions, scene context, preferences, model selection per launch |
 | `.local\logs\` | Logs |
 
@@ -231,6 +231,32 @@ previous one is no longer continued. Deleting `state.sqlite3` and its
 `-wal`/`-shm` files (with the app stopped) forgets all scenes and preferences; media already in `.local\media\`
 are left alone. Before a future version changes the database layout it saves a
 copy next to it (`state.sqlite3.v<N>-<time>.bak`).
+
+## Storage
+
+Generated media in `.local\media\` is kept under an internal ceiling of **2 GiB**. The
+app cleans up after each new scene, when a new starting image is uploaded, every minute
+and at startup. It never decides by age alone; it looks at what is in use.
+
+Always kept:
+
+- the scene that is playing now (its action, idle loop and anchor frame), and the first
+  scene of the current starting image (its canonical first frame, A0);
+- the current starting image;
+- whatever the player is holding: the player renews a short lease (30 s) on the clips it
+  is showing or has preloaded, and those leases survive an app restart until they expire;
+- the inputs and the half-written output of the scene that is rendering now.
+
+Removed right away: leftovers of renders that were superseded, failed or interrupted, and
+media from earlier runs that no scene record refers to. Removed only when the ceiling is
+reached: older scenes and earlier starting images, oldest first. Their directions stay in
+the history (what you typed and the prompt used), without the video. A clip that is open
+at that moment (for example while it is being sent to the browser) is skipped and removed
+on a later pass.
+
+Cleanup only ever touches `.local\media\`. Models (`.local\models\`, including your
+replacements), the database, configuration and logs are never removed. Logs do not grow
+without bound: each child-process log is rewritten at every start and capped at 4 MiB.
 
 ## Replacing models
 
@@ -331,7 +357,8 @@ Landed:
 - **S09** Two-element playback: the next clip preloads underneath; actions always play whole and idles loop until the successor is ready, cutting only at the idle seam
 - **S10** Persisted scene memory (SQLite) and restart recovery: the last committed scene and its director context resume after a restart
 - **S11** File-drop model replacements, validated at launch, with recorded bundle identity and fallback to the downloaded defaults
+- **S12** Media cleanup under a 2 GiB ceiling that never removes current, A0, leased or in-use media; durable playback leases; startup cleanup of interrupted work
 
-In progress: S12-S13 (cleanup and the Windows release). S14 (native NVFP4 Windows build) and S15
+In progress: S13 (the Windows release). S14 (native NVFP4 Windows build) and S15
 (further performance tuning) are deferred enhancements, not part of the first
 release.
