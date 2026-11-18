@@ -23,6 +23,7 @@ from uvicorn.logging import DefaultFormatter  # noqa: E402
 
 from i_am_the_director_now import __version__  # noqa: E402
 from i_am_the_director_now.childproc import rotate_logs  # noqa: E402
+from i_am_the_director_now.models.overrides import OverrideSettingError, disabled_slots  # noqa: E402
 from i_am_the_director_now.server.api import AppServer as _StreamEndingServer  # noqa: E402
 from i_am_the_director_now.server.api import uvicorn_config  # noqa: E402
 from i_am_the_director_now.settings import DEFAULT_PORT, load_settings  # noqa: E402
@@ -65,6 +66,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="start the GPU worker on the first scene instead of at startup")  # fmt: skip
     args = parser.parse_args(argv)
     configure_logging()
+    try:
+        disabled_slots()  # a mistyped IATDN_DISABLE_OVERRIDES stops the launch before anything starts
+    except OverrideSettingError as exc:
+        log.error("%s", exc)
+        return 2
     settings = load_settings(port=args.port)
     rotate_logs(settings.run_logs())  # keep the previous runs' logs (bounded) instead of truncating them
     server = AppServer(

@@ -426,19 +426,37 @@ def check_disk(ctx: Context, missing_model_bytes: int, usage: Callable[[Path], A
     return Check("disk", OK, detail)
 
 
-def check_overrides(ctx: Context) -> Check:
-    from i_am_the_director_now.models.overrides import SLOTS, unknown_entries
+def check_overrides_setting(ctx: Context) -> Check | None:
+    """FAIL for an unknown ``IATDN_DISABLE_OVERRIDES`` value (the app would refuse to start)."""
+    from i_am_the_director_now.models.overrides import DISABLE_ENV, OverrideSettingError, disabled_slots
 
+    try:
+        disabled_slots(ctx.base_env)
+    except OverrideSettingError as exc:
+        return Check("overrides", FAIL, str(exc), f"fix or remove the {DISABLE_ENV} environment variable")
+    return None
+
+
+def check_overrides(ctx: Context) -> Check:
+    from i_am_the_director_now.models.overrides import DISABLED, DISABLED_REASON, SLOTS, disabled_slots, unknown_entries
+
+    invalid = check_overrides_setting(ctx)
+    if invalid is not None:
+        return invalid
+    disabled = disabled_slots(ctx.base_env)
     root = ctx.settings.models_overrides_dir
     used = sorted(s for s in SLOTS if (root / s).is_dir() and any((root / s).iterdir()))
+    ignored = [s for s in used if s in disabled]
+    used = [s for s in used if s not in disabled]
     unknown = unknown_entries(root)
     if unknown:
         return Check("overrides", WARN, "; ".join(r.reason for r in unknown[:3]),
                      rf"move or delete it; slots are {', '.join(SLOTS)}")  # fmt: skip
+    off = f"; {DISABLED}: {', '.join(ignored)} ({DISABLED_REASON})" if ignored else ""
     if not used:
-        return Check("overrides", OK, "none (the downloaded models are used)")
+        return Check("overrides", OK, f"none (the downloaded models are used){off}")
     return Check("overrides", OK, f"files in {', '.join(used)}; validated at the next start "
-                                  "(see GET /api/state diagnostics.models)")  # fmt: skip
+                                  f"(see GET /api/state diagnostics.models){off}")  # fmt: skip
 
 
 # --- state ------------------------------------------------------------------------------------
@@ -574,7 +592,8 @@ def run_checks(ctx: Context, emit: Callable[[Check], None]) -> list[Check]:
 
 def run_preflight(ctx: Context, emit: Callable[[Check], None]) -> list[Check]:
     """What start.ps1 needs before launching: the model bundles and the port. Prints only failures."""
-    checks = check_models(ctx) + [check_port(ctx)]
+    setting = check_overrides_setting(ctx)
+    checks = check_models(ctx) + [check_port(ctx)] + ([setting] if setting is not None else [])
     for check in checks:
         if check.status == FAIL:
             emit(check)

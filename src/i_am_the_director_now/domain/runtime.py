@@ -894,13 +894,17 @@ def start_scene_runtime(
         pinned_bundle_probe,
     )
     from i_am_the_director_now.media.ffmpeg import FFmpegTools
+    from i_am_the_director_now.models.overrides import DISABLE_ENV, disabled_setting, disabled_slots
     from i_am_the_director_now.models.resolver import BundleUnavailableError, launch_report, select_bundle
     from i_am_the_director_now.steering.director import start_director_service
 
     # Model overrides are read here, once per launch (S11): every worker generation of this launch
     # gets the same pinned bundle id, and the director is selected (with its fallback) at its start.
+    # IATDN_DISABLE_OVERRIDES is parsed once too (an unknown value raises OverrideSettingError) and
+    # handed to the worker explicitly, so its own re-selection ignores exactly the same slots.
+    disabled = disabled_slots()
     try:
-        gpu = select_bundle(settings, "ltx")
+        gpu = select_bundle(settings, "ltx", disabled=disabled)
     except (BundleUnavailableError, ValueError, OSError) as exc:
         raise WorkerUnavailable(BUNDLE_MISSING_MESSAGE) from exc
     tools = FFmpegTools.from_settings(settings)
@@ -911,8 +915,10 @@ def start_scene_runtime(
         worker_config = worker_config or default_worker_config(settings)
         if warm_up:
             worker_config = dataclasses.replace(worker_config, warm_idle_prompt=True)
+        worker_env = tuple((k, v) for k, v in worker_config.extra_env if k != DISABLE_ENV)
+        worker_config = dataclasses.replace(worker_config, extra_env=(*worker_env, (DISABLE_ENV, disabled_setting(disabled))))
         client = GpuWorkerClient(worker_config, bundle_probe=pinned_bundle_probe(gpu.bundle_id))
-        service = start_director_service(settings)
+        service = start_director_service(settings, disabled=disabled)
     except BaseException:
         store.close()
         raise

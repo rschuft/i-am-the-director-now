@@ -27,13 +27,19 @@
 
 .PARAMETER NoWarmup
     Do not start the GPU worker at startup; the first scene starts it.
+
+.PARAMETER NoOverrides
+    Ignore every model override in .local\models\overrides for this run (the files stay
+    in place): sets IATDN_DISABLE_OVERRIDES=all. To ignore single slots, set the variable
+    yourself, e.g.  $env:IATDN_DISABLE_OVERRIDES = 'director'
 #>
 [CmdletBinding()]
 param(
     [ValidateRange(1, 65535)]
     [int]$Port = 8765,
     [switch]$Open,
-    [switch]$NoWarmup
+    [switch]$NoWarmup,
+    [switch]$NoOverrides
 )
 
 Set-StrictMode -Version Latest
@@ -57,6 +63,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $Repo 'web\dist\index.html') -PathTy
 foreach ($name in 'VIRTUAL_ENV', 'CONDA_PREFIX', 'PYTHONHOME', 'PYTHONPATH') {
     Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
 }
+if ($NoOverrides) { $env:IATDN_DISABLE_OVERRIDES = 'all' }  # this process and its children only
 
 # Model bundles and the port: one line per problem, with its fix (python -m ...doctor --preflight).
 & $Py -I -m i_am_the_director_now.doctor --preflight --port $Port

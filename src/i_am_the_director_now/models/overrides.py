@@ -37,6 +37,12 @@ default (``.local\\models\\downloaded``, never modified). An empty or absent slo
   whose projection width equals the model's embedding width. The final word is the director's
   real image-grounded startup probe (``steering.director.start_director_service``): if it fails,
   the director starts on the default instead.
+* ``IATDN_DISABLE_OVERRIDES`` (:func:`disabled_slots`) makes a launch ignore override slots while
+  their files stay in place (testing against the defaults): ``1``/``true``/``all`` ignores every
+  slot, a comma-separated list of slot names (``director``, ``transformer,text_encoder``) only
+  those; unset, empty, ``0`` or ``false`` is normal behaviour, anything else a startup error. An
+  ignored slot is reported ``disabled`` and its files are neither hashed nor opened: the bundle
+  id is exactly the one of an empty slot.
 * ``manifest.toml`` is optional provenance. It is validated when present (unknown keys, a wrong
   family/format or another recipe id reject the slot) and can never make a structurally
   different file acceptable.
@@ -88,7 +94,11 @@ DIRECTOR_PARTS = {DIRECTOR_MODEL_NAME: DIRECTOR.files[0], DIRECTOR_MMPROJ_NAME: 
 MANIFEST_NAME = "manifest.toml"
 PARTIAL_SUFFIXES = (".part", ".partial", ".tmp", ".crdownload", ".download", ".incomplete", ".aria2")
 
-SELECTED, REJECTED = "selected", "rejected"
+SELECTED, REJECTED, DISABLED = "selected", "rejected", "disabled"
+DISABLE_ENV = "IATDN_DISABLE_OVERRIDES"
+DISABLED_REASON = f"disabled by {DISABLE_ENV}"
+_DISABLE_ALL = ("1", "true", "all")
+_DISABLE_NONE = ("", "0", "false")
 DEFAULT, OVERRIDE = "default", "override"
 
 HASH_CACHE_SCHEMA = "i-am-the-director-now.model-hashes.v1"
@@ -125,6 +135,38 @@ class SlotRejected(ValueError):
     """An override slot cannot be adopted; the message is the user-facing reason."""
 
 
+class OverrideSettingError(ValueError):
+    """``IATDN_DISABLE_OVERRIDES`` holds a value that names no slot (a startup error, never ignored)."""
+
+
+def disabled_slots(environ: Any = None) -> frozenset[str]:
+    """The override slots this launch ignores, from ``IATDN_DISABLE_OVERRIDES`` (default: ``os.environ``).
+
+    Raises :class:`OverrideSettingError` for an unknown slot name or value: a mistyped test switch
+    must not silently run with other models than intended.
+    """
+    raw = (os.environ if environ is None else environ).get(DISABLE_ENV, "")
+    value = raw.strip().lower()
+    if value in _DISABLE_NONE:
+        return frozenset()
+    if value in _DISABLE_ALL:
+        return frozenset(SLOTS)
+    names = [part.strip() for part in value.split(",")]
+    unknown = [n for n in names if n not in SLOTS]
+    if unknown or not any(names):
+        bad = ", ".join(repr(n) for n in unknown) or repr(raw)
+        raise OverrideSettingError(
+            f"{DISABLE_ENV}={raw!r}: unknown slot or value {bad}. Use 1, true or all (every slot), "
+            f"0, false or empty (none), or a comma-separated list of slots: {', '.join(SLOTS)}"
+        )
+    return frozenset(names)
+
+
+def disabled_setting(slots: frozenset[str]) -> str:
+    """The canonical ``IATDN_DISABLE_OVERRIDES`` value for ``slots`` ("" = none), e.g. for a child process."""
+    return ",".join(s for s in SLOTS if s in slots)
+
+
 # --- reports -----------------------------------------------------------------------------------
 
 
@@ -159,7 +201,7 @@ class FileIdentity:
 @dataclass(frozen=True)
 class SlotReport:
     slot: str
-    status: str  # "selected" | "rejected"
+    status: str  # "selected" | "rejected" | "disabled" (IATDN_DISABLE_OVERRIDES)
     files: tuple[str, ...]
     reason: str | None = None
     manifest: dict[str, Any] | None = None
@@ -528,14 +570,25 @@ def _override_identity(
     return FileIdentity(role, OVERRIDE, ref, path, os.stat(path).st_size, hashes.sha256(path), descriptor, fmt)
 
 
+def _disabled_report(root: Path, slot: str) -> SlotReport | None:
+    """The report of a slot ignored by ``IATDN_DISABLE_OVERRIDES``: its entry names only (nothing is
+    opened or hashed); ``None`` when the slot is empty anyway."""
+    names = _names(root / slot)
+    return SlotReport(slot, DISABLED, names, DISABLED_REASON) if names else None
+
+
 def select_ltx_overrides(
-    root: Path, defaults: dict[str, Path], hashes: HashCache
+    root: Path, defaults: dict[str, Path], hashes: HashCache, disabled: frozenset[str] = frozenset()
 ) -> tuple[dict[str, FileIdentity], tuple[SlotReport, ...]]:
     """Adopted LTX overrides by role, and a report for every non-empty LTX/LoRA slot."""
     headers = {slot: _lazy(read_safetensors_header, defaults[role]) for slot, role in LTX_SLOTS.items()}
     adopted: dict[str, FileIdentity] = {}
     reports: list[SlotReport] = []
     for slot, role in LTX_SLOTS.items():
+        if slot in disabled:
+            if (report := _disabled_report(root, slot)) is not None:
+                reports.append(report)
+            continue
         try:
             contents = scan_slot(root, slot)
             if contents is None:
@@ -550,6 +603,10 @@ def select_ltx_overrides(
             reports.append(SlotReport(slot, REJECTED, _names(root / slot), str(exc)))
         except OSError as exc:
             reports.append(SlotReport(slot, REJECTED, _names(root / slot), f"unreadable: {exc}"))
+    if LORA_SLOT in disabled:
+        if (report := _disabled_report(root, LORA_SLOT)) is not None:
+            reports.append(report)
+        return adopted, tuple(reports)
     try:
         lora = scan_slot(root, LORA_SLOT)
         if lora is not None:
@@ -560,9 +617,12 @@ def select_ltx_overrides(
 
 
 def select_director_override(
-    root: Path, defaults: dict[str, Path], hashes: HashCache
+    root: Path, defaults: dict[str, Path], hashes: HashCache, disabled: frozenset[str] = frozenset()
 ) -> tuple[dict[str, FileIdentity], tuple[SlotReport, ...]]:
     """The director pair (by role) when ``overrides\\director\\`` passes every header check."""
+    if DIRECTOR_SLOT in disabled:
+        report = _disabled_report(root, DIRECTOR_SLOT)
+        return {}, (report,) if report is not None else ()
     try:
         contents = scan_slot(root, DIRECTOR_SLOT)
         if contents is None:

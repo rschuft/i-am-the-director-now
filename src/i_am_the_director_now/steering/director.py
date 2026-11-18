@@ -533,6 +533,7 @@ def start_director_service(
     threads: int | None = None,
     server_exe: Path | None = None,
     server_factory: Any = LlamaServer,
+    disabled: frozenset[str] | None = None,
     **director_options: Any,
 ) -> DirectorService:
     """Select the director bundle (overrides read once, here), start and validate the service.
@@ -540,12 +541,13 @@ def start_director_service(
     A director override that passed its header checks must still pass the server's real
     image-grounded startup probe; if it does not, the override is rejected with that reason and
     the service starts on the verified downloaded default (the last-known-good director) instead.
-    A failure of the default itself is raised.
+    A failure of the default itself is raised. ``disabled``: override slots to ignore (``None``
+    reads ``IATDN_DISABLE_OVERRIDES``).
     """
     from i_am_the_director_now.models.overrides import rejected_by_validation
     from i_am_the_director_now.models.resolver import select_bundle
 
-    selection = select_bundle(settings, DIRECTOR_BUNDLE)
+    selection = select_bundle(settings, DIRECTOR_BUNDLE, disabled=disabled)
     settings.local_dir.mkdir(parents=True, exist_ok=True)
     prompts = PromptLoader(settings.default_director_prompt, settings.director_prompt_file)
     prompts.current()  # first use creates the editable copy
@@ -558,7 +560,7 @@ def start_director_service(
             raise
         fallback_reason = f"the director override failed its startup validation: {exc}"[:1000]
         slots = tuple(rejected_by_validation(s, fallback_reason) if s.status == "selected" else s for s in selection.slots)
-        selection = replace(select_bundle(settings, DIRECTOR_BUNDLE, use_overrides=False), slots=slots)
+        selection = replace(select_bundle(settings, DIRECTOR_BUNDLE, use_overrides=False, disabled=disabled), slots=slots)
         server = _start_server(settings, exe, selection, threads, server_factory)
     director = Director(server, prompts, selection.bundle_id, **director_options)
     return DirectorService(server, prompts, director, selection=selection, fallback_reason=fallback_reason)

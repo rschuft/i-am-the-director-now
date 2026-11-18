@@ -138,6 +138,7 @@ Whatever was committed is kept (see *Scene memory and restarts*).
 | `-Port <n>` | Loopback TCP port (default 8765) |
 | `-Open` | Open the default browser at the app's URL once it is ready |
 | `-NoWarmup` | Do not start the GPU worker at startup; the first scene starts it |
+| `-NoOverrides` | Ignore every model replacement in `.local\models\overrides\` for this run (see [Replacing models](#replacing-models)) |
 
 ### Using the player
 
@@ -485,10 +486,25 @@ file is hashed once and cached by path, size and modification time, so later
 restarts are quick. Each scene records the bundle ids it was made with.
 
 Where to see what happened: `GET /api/state` → `diagnostics.models` (selected
-files, every slot with `selected`/`rejected` and the reason, the director
-fallback, and the previous launch as `last_known_good`) and
+files, every slot with `selected`/`rejected`/`disabled` and the reason, the
+director fallback, and the previous launch as `last_known_good`) and
 `GET /api/director/status` → `models`. The same report is stored per launch in
 `state.sqlite3` (`model_launches`).
+
+**Running without your replacements (files stay in place):** set
+`IATDN_DISABLE_OVERRIDES` before starting. `1`, `true` or `all` ignores every
+slot; a comma-separated list of slot names ignores just those (for example
+`director` or `transformer,text_encoder`); unset, empty, `0` or `false` is the
+normal behaviour. An ignored slot is reported `disabled` with the reason
+"disabled by IATDN_DISABLE_OVERRIDES" (in `diagnostics.models` and in
+`scripts\doctor.ps1`); its files are not read, and the bundle id is exactly the
+one of an empty slot. A value naming no slot stops the start with the list of
+valid slots. `scripts\start.ps1 -NoOverrides` ignores all of them for one run.
+
+```powershell
+$env:IATDN_DISABLE_OVERRIDES = 'director'; pwsh -NoProfile -File scripts\start.ps1
+Remove-Item Env:IATDN_DISABLE_OVERRIDES   # back to normal in this console
+```
 
 **Rolling back:** stop the app, delete the slot folder (or the whole
 `overrides\` folder), start again. To save disk space you can create a hard link

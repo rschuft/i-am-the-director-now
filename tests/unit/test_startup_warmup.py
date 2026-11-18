@@ -146,3 +146,11 @@ def test_ready_line_and_optional_browser(monkeypatch, caplog) -> None:
     urls.clear()
     asyncio.run(quiet.startup())
     assert urls == []
+
+
+def test_main_refuses_an_unknown_disable_overrides_value(monkeypatch, recorder, caplog) -> None:
+    monkeypatch.setenv("IATDN_DISABLE_OVERRIDES", "directr")
+    monkeypatch.setattr(entry.AppServer, "run", lambda self: pytest.fail("the app must not start"))
+    with caplog.at_level(logging.ERROR, logger="i_am_the_director_now"):
+        assert entry.main([]) == 2
+    assert "IATDN_DISABLE_OVERRIDES='directr'" in caplog.text and recorder.warm_up == []

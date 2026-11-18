@@ -20,6 +20,7 @@ from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.models.manifest import BUNDLE_SPECS, read_bundle_manifest
 from i_am_the_director_now.models.overrides import (
     DEFAULT,
+    disabled_slots,
     FileIdentity,
     HashCache,
     SelectedBundle,
@@ -93,8 +94,16 @@ def _default_identities(settings: Settings, name: str, base: ResolvedBundle) -> 
     return identities
 
 
-def select_bundle(settings: Settings, name: str, *, use_overrides: bool = True) -> SelectedBundle:
-    """The effective bundle ``name`` for this launch (defaults + validated overrides)."""
+def select_bundle(
+    settings: Settings, name: str, *, use_overrides: bool = True, disabled: frozenset[str] | None = None
+) -> SelectedBundle:
+    """The effective bundle ``name`` for this launch (defaults + validated overrides).
+
+    ``disabled`` are the override slots to ignore; ``None`` reads ``IATDN_DISABLE_OVERRIDES``
+    (:func:`~.overrides.disabled_slots`, which raises on an unknown value).
+    """
+    if disabled is None:
+        disabled = disabled_slots()
     base = resolve_bundle(settings, name)
     files = _default_identities(settings, name, base)
     reports = ()
@@ -102,7 +111,7 @@ def select_bundle(settings: Settings, name: str, *, use_overrides: bool = True) 
         hashes = HashCache(hash_cache_file(settings))
         defaults = {role: f.path for role, f in files.items()}
         select = select_ltx_overrides if name == "ltx" else select_director_override
-        adopted, reports = select(settings.models_overrides_dir, defaults, hashes)
+        adopted, reports = select(settings.models_overrides_dir, defaults, hashes, disabled)
         files.update(adopted)
         hashes.save()
     label = BUNDLE_SPECS[name].label

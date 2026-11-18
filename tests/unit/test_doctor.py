@@ -55,7 +55,8 @@ def _clone(tmp_path: Path) -> Path:
 
 
 def _ctx(root: Path, runner: Runner | None = None, **kw) -> Context:
-    return Context(Settings(root), run=runner or Runner(), base_env={"PATH": ""}, **kw)
+    kw.setdefault("base_env", {"PATH": ""})
+    return Context(Settings(root), run=runner or Runner(), **kw)
 
 
 def _install_models(root: Path, installed=("director", "ltx"), lock_only=()) -> dict[str, list[Path]]:
@@ -358,6 +359,22 @@ def test_overrides_summary(tmp_path) -> None:
     assert "director" in doctor.check_overrides(ctx).detail
     (ctx.settings.models_overrides_dir / "stray.txt").write_text("x", encoding="utf-8")
     assert doctor.check_overrides(ctx).status == WARN
+
+
+def test_overrides_disabled_by_the_environment(tmp_path) -> None:
+    root = _clone(tmp_path)
+    slot = Settings(root).models_overrides_dir / "director"
+    slot.mkdir(parents=True)
+    (slot / "model.gguf").write_bytes(b"x")
+    off = doctor.check_overrides(_ctx(root, base_env={"IATDN_DISABLE_OVERRIDES": "director"}))
+    assert off.status == OK and off.detail == (
+        "none (the downloaded models are used); disabled: director (disabled by IATDN_DISABLE_OVERRIDES)")
+    bad = _ctx(root, base_env={"IATDN_DISABLE_OVERRIDES": "directr"}, port=_free_port())
+    check = doctor.check_overrides(bad)
+    assert check.status == FAIL and "'directr'" in check.detail and "transformer" in check.detail
+    lines: list[str] = []
+    doctor.run_preflight(bad, lambda c: lines.append(c.line()))
+    assert any("IATDN_DISABLE_OVERRIDES" in line for line in lines)  # start.ps1 stops before launching
 
 
 def _free_port() -> int:

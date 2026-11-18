@@ -632,3 +632,84 @@ def test_launches_are_recorded_and_the_newest_is_the_last_known_good(tmp_path) -
             "director@cccccccccccc", "ltx25-distilled@bbbbbbbbbbbb", {"x": 1})  # fmt: skip
     finally:
         store.close()
+
+
+# --- IATDN_DISABLE_OVERRIDES ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, set()), ("", set()), ("0", set()), (" false ", set()), ("FALSE", set()),
+        ("1", set(ov.SLOTS)), ("true", set(ov.SLOTS)), ("All", set(ov.SLOTS)),
+        ("director", {"director"}), ("Transformer, text_encoder", {"transformer", "text_encoder"}),
+        (" lora ,video_vae", {"lora", "video_vae"}),
+    ],
+)  # fmt: skip
+def test_disable_overrides_values_are_parsed(value, expected) -> None:
+    env = {} if value is None else {ov.DISABLE_ENV: value}
+    assert ov.disabled_slots(env) == expected
+
+
+@pytest.mark.parametrize("value", ["directr", "yes", "director,", "director,,lora", ",", "all,director", "2"])
+def test_an_unknown_disable_overrides_value_is_an_error_naming_the_slots(value) -> None:
+    with pytest.raises(ov.OverrideSettingError) as err:
+        ov.disabled_slots({ov.DISABLE_ENV: value})
+    message = str(err.value)
+    assert message.startswith(f"IATDN_DISABLE_OVERRIDES={value!r}") and ", ".join(ov.SLOTS) in message
+
+
+def test_disabled_slots_select_exactly_the_default_and_report_disabled_without_reading(site, monkeypatch) -> None:
+    default_gpu, default_director = select_bundle(site.settings, "ltx"), select_bundle(site.settings, "director")
+    vae = write_safetensors(site.slot("video_vae") / "v.safetensors", STRUCTURES["video_vae"], fill=5)
+    _director_pair(site)
+    overridden_gpu = select_bundle(site.settings, "ltx")
+    assert overridden_gpu.source == "override" and select_bundle(site.settings, "director").source == "override"
+
+    opened: list[Path] = []
+    monkeypatch.setattr(ov, "sha256_file", lambda p: opened.append(p) or "0" * 64)
+    monkeypatch.setattr(ov, "read_gguf_header", lambda p: opened.append(p))
+    monkeypatch.setattr(ov, "read_safetensors_header", lambda p: opened.append(p))
+    monkeypatch.setattr(ov, "sniff", lambda p: opened.append(p))
+    (site.settings.cache_dir / "model-hashes.json").unlink()  # a cached hash would hide a read
+    monkeypatch.setenv(ov.DISABLE_ENV, "all")
+    gpu, director = select_bundle(site.settings, "ltx"), select_bundle(site.settings, "director")
+    assert opened == []  # neither hashed nor opened
+    assert gpu.bundle_id == default_gpu.bundle_id and director.bundle_id == default_director.bundle_id
+    assert gpu.identity == default_gpu.identity and director.source == "default"
+    (vae_report,) = gpu.slots
+    assert (vae_report.slot, vae_report.status, vae_report.files, vae_report.reason) == (
+        "video_vae", "disabled", ("v.safetensors",), "disabled by IATDN_DISABLE_OVERRIDES")  # fmt: skip
+    assert director.slots[0].to_json() == {"slot": "director", "status": "disabled",
+                                           "files": ["mmproj.gguf", "model.gguf"],
+                                           "reason": "disabled by IATDN_DISABLE_OVERRIDES"}  # fmt: skip
+    assert vae.is_file()  # the files stay in place
+
+    monkeypatch.undo()  # real readers again
+    monkeypatch.setenv(ov.DISABLE_ENV, "director")  # one slot: the LTX override is still used
+    assert select_bundle(site.settings, "ltx").slots[0].status == "selected"
+    assert select_bundle(site.settings, "director").bundle_id == default_director.bundle_id
+    partial = select_bundle(site.settings, "ltx", disabled=frozenset({"text_encoder"}))  # an empty slot: no report
+    assert [r.slot for r in partial.slots] == ["video_vae"]
+    monkeypatch.setenv(ov.DISABLE_ENV, "vae")
+    with pytest.raises(ov.OverrideSettingError):
+        select_bundle(site.settings, "ltx")
+
+
+def test_the_worker_sees_the_slots_the_app_disabled(site, monkeypatch) -> None:
+    from i_am_the_director_now.inference import worker
+    from i_am_the_director_now.inference.client import WorkerConfig, worker_environment
+
+    monkeypatch.setattr("i_am_the_director_now.settings.load_settings", lambda: site.settings)
+    write_safetensors(site.slot("video_vae") / "v.safetensors", STRUCTURES["video_vae"], fill=5)
+    launch = select_bundle(site.settings, "ltx", disabled=frozenset(ov.SLOTS))
+    cfg = WorkerConfig(allow_roots=(site.settings.media_dir,), cwd=site.settings.local_dir,
+                       extra_env=((ov.DISABLE_ENV, ov.disabled_setting(frozenset(ov.SLOTS))),))  # fmt: skip
+    monkeypatch.setenv(ov.DISABLE_ENV, "0")  # whatever the app's own environment says later
+    env = worker_environment(cfg)
+    assert env[ov.DISABLE_ENV] == ",".join(ov.SLOTS)
+    for key in [k for k in os.environ if k.upper() == ov.DISABLE_ENV]:
+        monkeypatch.delenv(key)
+    monkeypatch.setenv(ov.DISABLE_ENV, env[ov.DISABLE_ENV])  # the worker process's environment
+    assert worker.verify_ltx_bundle(launch.bundle_id).source == "default"
+    assert ov.disabled_setting(frozenset()) == "" and ov.disabled_slots({ov.DISABLE_ENV: ""}) == frozenset()
