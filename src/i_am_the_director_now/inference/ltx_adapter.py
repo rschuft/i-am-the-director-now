@@ -8,14 +8,22 @@ Bound upstream API (LTX-2 f0f2f860 / ltx-pipelines 1.6.2, see ``recipe.py`` for 
   tokenizer, conv video VAE, audio VAE) plus the x2 spatial upscaler.
 * ``quantization``: upstream ``fp8_cast.build_policy`` (BF16 checkpoint downcast to FP8 at
   load for the transformer-block linears, upcast at use).
-* ``registry``: upstream ``ModelRegistry`` with a ``RetentionPolicy`` that keeps clean
-  (checkpoint-projected) unit states in system RAM, so blocks rebuilt for every call are
-  filled from RAM instead of rereading checkpoint files.
-* ``offload_mode``: ``OffloadMode.NONE``. Upstream ``CPU``/``DISK`` streaming page-locks
-  host buffers of 2 MiB and up with ``mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS``
-  (``ltx_core/loader/buffers.py`` ``host_bytes``), constants Windows' ``mmap`` lacks, so
-  that path raises ``AttributeError`` on this platform. Retention placements are
-  therefore pageable (``pin_memory=False``), which uses ``torch.empty`` instead.
+* ``offload_mode``: upstream ``OffloadMode.CPU`` (the prescribed 32 GiB mode): the
+  transformer blocks and the Gemma layers are RAM-streamed through small reusable GPU
+  slots (``DiffusionStage.from_checkpoint`` / ``PromptEncoder`` build a ``StreamingBuilder``).
+* ``registry``: upstream ``ModelRegistry`` with ``RetentionPolicy(active=pinned host)``.
+  ``StreamingBuilder`` adopts each RAM-filled unit into the registry only when the policy
+  places patched units somewhere (``streaming_builder.py:445-447``) and skips the refill
+  when an ACTIVE entry already sits at the pinned host placement (``:104-106``);
+  ``StateLoader.load_unit`` serves resident and non-streamed units from the same entries
+  (``state_loader.py:139-148``) after one checkpoint read (``:149-152``). So only the first
+  job reads checkpoints; later jobs stream from page-locked RAM.
+* Windows compatibility shim: upstream ``host_bytes`` (``ltx_core/loader/buffers.py:15-30``)
+  page-locks buffers >= 2 MiB via ``mmap.mmap(-1, n, flags=MAP_PRIVATE | MAP_ANONYMOUS)``;
+  those constants do not exist on Windows. :func:`install_windows_host_bytes_shim`
+  replaces it, in every module that bound the name, with the same function using
+  ``mmap.mmap(-1, n)`` (anonymous, process-private, pagefile-backed on Windows), guarded by
+  the ltx-core version and a hash of the upstream source.
 * Each job runs ``pipeline(prompt, seed, height, width, frame_rate, images, num_frames)``
   under ``torch.inference_mode()`` and gets ``PipelineOutput(video, audio, num_frames,
   tiling_config)``; upstream ``media_io.encode_video`` writes it as one H.264/AAC MP4.
@@ -28,16 +36,23 @@ Bound upstream API (LTX-2 f0f2f860 / ltx-pipelines 1.6.2, see ``recipe.py`` for 
 from __future__ import annotations
 
 import gc
+import hashlib
+import inspect
 import logging
+import mmap
 import os
+import sys
 import time
+import weakref
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
+from importlib import metadata
 from pathlib import Path
 from typing import Any
 
 import torch
+import ltx_core.loader.buffers as _ltx_buffers
 from ltx_core.loader.placement import Placement, RetentionPolicy
 from ltx_core.loader.registry import ModelRegistry
 from ltx_core.quantization.fp8_cast import build_policy as build_fp8_cast_policy
@@ -75,8 +90,79 @@ def _offload_mode() -> OffloadMode:
 
 
 def _retention_registry() -> ModelRegistry:
-    host = Placement(torch.device("cpu"), pin_memory=False)
-    return ModelRegistry(placement_policy=RetentionPolicy(clean=host))
+    if recipe.OFFLOAD_MODE == "cpu":
+        # RAM streaming: keep every active (patched) unit page-locked in host RAM across builds.
+        return ModelRegistry(placement_policy=RetentionPolicy(active=Placement(torch.device("cpu"), pin_memory=True)))
+    # Alternative recipe ("none"): whole blocks built on the GPU per call, clean units kept pageable.
+    return ModelRegistry(placement_policy=RetentionPolicy(clean=Placement(torch.device("cpu"), pin_memory=False)))
+
+
+# --- Windows compatibility shim for upstream host_bytes ----------------------------------
+# Upstream: ltx-core 1.6.2, packages/ltx-core/src/ltx_core/loader/buffers.py:15-30 (LTX-2
+# f0f2f8607189c78a72420b2b63cb1975b5eca179). Its only Windows incompatibility is line 23,
+# ``mmap.mmap(-1, nbytes, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)``. On Windows,
+# ``mmap.mmap(-1, nbytes)`` is already an anonymous, process-private (unnamed),
+# pagefile-backed, page-aligned mapping. Everything else is copied unchanged.
+_UPSTREAM_LTX_CORE_VERSION = "1.6.2"
+_UPSTREAM_HOST_BYTES_SHA256 = "ec9f6514f12195a3b5027e91e7f535b27e0c485640eb9a649fec1dfe34a99da7"
+# Every module of the pinned source that binds the name (``from ltx_core.loader.buffers import host_bytes``).
+HOST_BYTES_BINDERS = (
+    "ltx_core.loader.buffers",
+    "ltx_core.loader.registry",
+    "ltx_core.loader.state_loader",
+    "ltx_core.loader.streaming_builder",
+)
+_UPSTREAM_HOST_BYTES = _ltx_buffers.host_bytes
+
+
+def check_upstream_host_bytes(source: str, version: str) -> None:
+    """Fail loudly unless upstream ``host_bytes`` is exactly the code this shim was written against."""
+    digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    if version != _UPSTREAM_LTX_CORE_VERSION or digest != _UPSTREAM_HOST_BYTES_SHA256:
+        raise RuntimeError(
+            "ltx_core.loader.buffers.host_bytes changed "
+            f"(ltx-core {version}, source sha256 {digest}); the Windows host_bytes shim was written for "
+            f"ltx-core {_UPSTREAM_LTX_CORE_VERSION} sha256 {_UPSTREAM_HOST_BYTES_SHA256}. Re-review the shim."
+        )
+
+
+def _windows_host_bytes(nbytes: int, *, pin: bool = False) -> torch.Tensor:
+    """Upstream ``host_bytes`` with the Windows anonymous mapping (see the comment above)."""
+    if not pin or nbytes < _ltx_buffers._EXACT_PIN_BYTES:
+        return torch.empty(nbytes, dtype=torch.uint8, pin_memory=pin)
+    region = mmap.mmap(-1, nbytes)  # Windows: anonymous, private, pagefile-backed (upstream used POSIX flags)
+    buffer = torch.frombuffer(region, dtype=torch.uint8)
+    cudart = torch.cuda.cudart()
+    if int(cudart.cudaHostRegister(buffer.data_ptr(), nbytes, 0)) != 0:
+        raise RuntimeError(f"could not page-lock {nbytes} host bytes")
+    # The mapping outlives every tensor view of it, so it is unregistered just before it is unmapped.
+    weakref.finalize(region, cudart.cudaHostUnregister, buffer.data_ptr()).atexit = False
+    return buffer
+
+
+def install_windows_host_bytes_shim() -> tuple[str, ...]:
+    """Patch ``host_bytes`` in every binder module on Windows; returns the patched module names."""
+    if sys.platform != "win32":
+        return ()
+    check_upstream_host_bytes(inspect.getsource(_UPSTREAM_HOST_BYTES), metadata.version("ltx-core"))
+    import importlib
+
+    for name in HOST_BYTES_BINDERS:
+        importlib.import_module(name)
+    patched = []
+    for name, module in list(sys.modules.items()):
+        if not name.startswith(("ltx_core", "ltx_pipelines")) or module is None:
+            continue
+        bound = getattr(module, "host_bytes", None)
+        if bound is _UPSTREAM_HOST_BYTES:
+            module.host_bytes = _windows_host_bytes  # type: ignore[attr-defined]
+            patched.append(name)
+        elif bound is _windows_host_bytes:
+            patched.append(name)
+    missing = set(HOST_BYTES_BINDERS) - set(patched)
+    if missing:
+        raise RuntimeError(f"Windows host_bytes shim could not patch {sorted(missing)}")
+    return tuple(sorted(patched))
 
 
 def to_image_input(item: Conditioning) -> ImageConditioningInput:
@@ -193,6 +279,9 @@ class LtxAdapter:
         if not torch.cuda.is_available():
             raise StartupFailure("CUDA is not available to the GPU worker", code="CUDA_UNAVAILABLE")
         torch.cuda.init()
+        patched = install_windows_host_bytes_shim()
+        if patched:
+            log.info("Windows host_bytes compatibility shim installed in %s", ", ".join(patched))
         device = torch.device("cuda", 0)
         props = torch.cuda.get_device_properties(device)
         info = DeviceInfo(props.name, f"{props.major}.{props.minor}", int(props.total_memory))

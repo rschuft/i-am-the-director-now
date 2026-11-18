@@ -47,14 +47,15 @@ IDLE_END_GUIDE_STRENGTH = 1.0
 
 # Weight policy: BF16 checkpoint, upstream fp8-cast on load (transformer block linears).
 QUANTIZATION = "fp8-cast"
-# Upstream OffloadMode value. "none" builds each block on the GPU when it runs and frees it
-# after; reuse across jobs comes from host-RAM retention in the upstream ModelRegistry.
-# (Upstream "cpu"/"disk" streaming page-locks >= 2 MiB host buffers through mmap.MAP_PRIVATE,
-# which does not exist on Windows; see ltx_adapter.py.)
-OFFLOAD_MODE = "none"
-# Upstream RetentionPolicy for clean (checkpoint-projected) unit states: system RAM,
-# pageable (pinned placement would take the same Windows-incompatible path).
-RETENTION = "clean-units-in-host-ram"
+# Upstream OffloadMode value: "cpu" is the prescribed 32 GiB mode (dependency-pins.json
+# recipe.offload): transformer blocks and Gemma layers stream from page-locked RAM through
+# small GPU slots. It needs the Windows host_bytes shim in ltx_adapter.py.
+OFFLOAD_MODE = "cpu"
+# Upstream RetentionPolicy: active units stay page-locked in host RAM across builds, so only
+# the first job reads checkpoints.
+RETENTION = "active-units-in-pinned-host-ram"
+# Alternative (not selected): OFFLOAD_MODE = "none" with RETENTION = "clean-units-in-host-ram"
+# builds whole blocks on the GPU per call from pageable RAM; ltx_adapter maps both.
 
 RENDER_PROFILES: frozenset[tuple[int, int, int, int]] = frozenset({(WIDTH, HEIGHT, FPS, FRAMES)})
 
