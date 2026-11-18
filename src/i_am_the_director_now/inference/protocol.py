@@ -1,0 +1,612 @@
+"""Versioned server <-> GPU-worker protocol: newline-delimited JSON, one persistent child.
+
+Server -> worker (stdin): ``render`` and ``shutdown``.
+Worker -> server (stdout): ``ready``, ``progress``, ``complete`` and ``error``. Logs go to
+stderr only; stdout carries nothing but these lines.
+
+Only small metadata crosses the pipe: prompts, ids, numbers and local file paths. Media
+and tensors never do (each line is capped at ``MAX_LINE_BYTES``). Every message is parsed
+strictly: unknown or missing fields, wrong types (``bool`` is not an ``int``), unsafe
+paths and recipe violations are rejected with :class:`ProtocolError`.
+
+Request ``width``/``height`` are FINAL decoded pixels; upstream derives the half-size stage
+1 itself. Conditioning images are upstream ``ImageConditioningInput`` values: ``binding``
+``replace`` (``ImageReplace``, a latent-start pixel frame) or ``guide`` (``ImageGuide``,
+any pixel frame), each at a recipe-locked strength:
+
+* ``continuation``: the committed anchor replaces frame 0.
+* ``reference_bootstrap``: the uploaded reference guides frame 0 (never replaces it).
+* ``idle``: the committed anchor replaces frame 0 and the same anchor guides the last
+  frame (frame 48 is not a latent start, so the end can only be a guide).
+
+The upstream ``DistilledPipeline.__call__`` returns ``PipelineOutput(video, audio, ...)``;
+the worker writes it with upstream ``encode_video`` into one H.264/AAC MP4, so ``complete``
+names one synchronized A/V file (``media_path``) rather than separate video/audio files.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import ntpath
+import re
+from dataclasses import dataclass, field
+from typing import Any, ClassVar
+
+from i_am_the_director_now.inference import recipe
+
+PROTOCOL_VERSION = 1
+MAX_LINE_BYTES = 64 * 1024
+MAX_PROMPT_CHARS = 4000
+MAX_MESSAGE_CHARS = 2000
+MAX_PATH_CHARS = 1024
+
+MODES = ("reference_bootstrap", "continuation", "idle")
+BINDINGS = ("replace", "guide")
+PHASES = ("accepted", "conditioning", "diffusion", "decode", "encode")
+ERROR_CODES = (
+    "OOM",  # CUDA out of memory during a job; ``fatal`` says whether the worker survived
+    "BAD_REQUEST",  # the request failed validation (protocol, paths, bundle, recipe)
+    "BUNDLE_UNAVAILABLE",  # startup: the model bundle is missing or unverified
+    "CUDA_UNAVAILABLE",  # startup: no usable CUDA device
+    "CUDA_FATAL",  # the CUDA context is no longer usable; the worker exits
+    "INTERNAL",  # anything else
+)
+MEDIA_FORMAT_MP4 = "mp4/h264+aac"
+MEDIA_FORMAT_FAKE = "fake/json"  # test-only fake pipeline, never a playable file
+MEDIA_FORMATS = (MEDIA_FORMAT_MP4, MEDIA_FORMAT_FAKE)
+TIMING_KEYS = ("conditioning_ms", "diffusion_ms", "decode_ms", "encode_ms", "total_ms")
+
+_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_BUNDLE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,63}@[0-9a-f]{12}$")
+_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg")
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_MAX_SEED = 2**63 - 1
+
+
+class ProtocolError(ValueError):
+    """A line or message violates the worker protocol."""
+
+
+# --- field checks ------------------------------------------------------------------------
+
+
+def _int(data: dict[str, Any], key: str, *, low: int | None = None, high: int | None = None) -> int:
+    value = data[key]
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ProtocolError(f"{key} must be an integer")
+    if (low is not None and value < low) or (high is not None and value > high):
+        raise ProtocolError(f"{key} out of range: {value}")
+    return value
+
+
+def _float(data: dict[str, Any], key: str, *, low: float = 0.0) -> float:
+    value = data[key]
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < low:
+        raise ProtocolError(f"{key} must be a finite number >= {low}")
+    return float(value)
+
+
+def _bool(data: dict[str, Any], key: str) -> bool:
+    value = data[key]
+    if not isinstance(value, bool):
+        raise ProtocolError(f"{key} must be a boolean")
+    return value
+
+
+def _str(data: dict[str, Any], key: str, *, max_chars: int, allow_empty: bool = False) -> str:
+    value = data[key]
+    if not isinstance(value, str):
+        raise ProtocolError(f"{key} must be a string")
+    if (not allow_empty and not value.strip()) or len(value) > max_chars:
+        raise ProtocolError(f"{key} must be 1..{max_chars} characters")
+    return value
+
+
+def _choice(data: dict[str, Any], key: str, choices: tuple[str, ...]) -> str:
+    value = data[key]
+    if value not in choices:
+        raise ProtocolError(f"{key} must be one of {choices}, got {value!r}")
+    return value
+
+
+def _job_id(value: Any) -> str:
+    if not isinstance(value, str) or not _JOB_ID_RE.match(value):
+        raise ProtocolError(f"job_id must match {_JOB_ID_RE.pattern}")
+    return value
+
+
+def _bundle_id(value: Any) -> str:
+    if not isinstance(value, str) or not _BUNDLE_ID_RE.match(value):
+        raise ProtocolError(f"model_bundle_id must look like label@<12 hex>, got {value!r}")
+    return value
+
+
+def checked_prompt(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value) > MAX_PROMPT_CHARS:
+        raise ProtocolError(f"prompt must be 1..{MAX_PROMPT_CHARS} characters")
+    if _CONTROL_RE.search(value):
+        raise ProtocolError("prompt contains control characters")
+    return value
+
+
+def checked_local_path(value: Any, what: str) -> str:
+    """A canonical absolute local Windows path: drive-rooted, normalized, no ``..``/UNC/ADS."""
+    if not isinstance(value, str) or not value or len(value) > MAX_PATH_CHARS:
+        raise ProtocolError(f"{what} must be a path of 1..{MAX_PATH_CHARS} characters")
+    if _CONTROL_RE.search(value) or "\x00" in value:
+        raise ProtocolError(f"{what} contains control characters")
+    drive, rest = ntpath.splitdrive(value)
+    if len(drive) != 2 or drive[1] != ":" or not drive[0].isalpha() or not rest.startswith("\\"):
+        raise ProtocolError(f"{what} must be an absolute drive path like C:\\...: {value!r}")
+    if ntpath.normpath(value) != value or "/" in value:
+        raise ProtocolError(f"{what} must be normalized with backslashes: {value!r}")
+    parts = rest.split("\\")[1:]
+    if any(part in ("", ".", "..") for part in parts) or ":" in rest:
+        raise ProtocolError(f"{what} must not contain '..', empty parts or streams: {value!r}")
+    return value
+
+
+def is_within(path: str, root: str) -> bool:
+    """Whether canonical ``path`` is ``root`` or below it (case-insensitive, Windows)."""
+    p, r = ntpath.normcase(path), ntpath.normcase(root).rstrip("\\")
+    return p == r or p.startswith(r + "\\")
+
+
+def _exact_keys(data: dict[str, Any], required: tuple[str, ...], what: str) -> None:
+    keys = set(data)
+    missing = [k for k in required if k not in keys]
+    extra = sorted(keys - set(required))
+    if missing or extra:
+        raise ProtocolError(f"{what}: missing {missing} unexpected {extra}")
+
+
+# --- conditioning ------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Conditioning:
+    """One upstream ``ImageConditioningInput``: a still bound at a decoded pixel frame."""
+
+    path: str
+    frame_idx: int
+    binding: str  # "replace" (ImageReplace) | "guide" (ImageGuide)
+    strength: float
+
+    KEYS: ClassVar[tuple[str, ...]] = ("path", "frame_idx", "binding", "strength")
+
+    def __post_init__(self) -> None:
+        checked_local_path(self.path, "conditioning path")
+        if not self.path.lower().endswith(_IMAGE_SUFFIXES):
+            raise ProtocolError(f"conditioning image must be one of {_IMAGE_SUFFIXES}: {self.path!r}")
+        if self.binding not in BINDINGS:
+            raise ProtocolError(f"binding must be one of {BINDINGS}")
+        if isinstance(self.frame_idx, bool) or not isinstance(self.frame_idx, int) or self.frame_idx < 0:
+            raise ProtocolError("frame_idx must be a non-negative integer")
+        if self.binding == "replace" and self.frame_idx != 0 and (self.frame_idx - 1) % 8:
+            raise ProtocolError("replace frame_idx must be 0 or 1 + 8k (a causal latent start)")
+        if isinstance(self.strength, bool) or not isinstance(self.strength, (int, float)):
+            raise ProtocolError("strength must be a number")
+        if not 0.0 < float(self.strength) <= 1.0:
+            raise ProtocolError("strength must be in (0, 1]")
+
+    def to_json(self) -> dict[str, Any]:
+        return {"path": self.path, "frame_idx": self.frame_idx, "binding": self.binding, "strength": self.strength}
+
+    @classmethod
+    def from_json(cls, data: Any) -> Conditioning:
+        if not isinstance(data, dict):
+            raise ProtocolError("conditioning entries must be objects")
+        _exact_keys(data, cls.KEYS, "conditioning")
+        return cls(data["path"], data["frame_idx"], data["binding"], data["strength"])
+
+
+def expected_conditioning_shape(mode: str, frames: int) -> tuple[tuple[str, int, float], ...]:
+    """(binding, frame_idx, strength) per item, as the locked recipe requires for ``mode``."""
+    if mode == "reference_bootstrap":
+        return (("guide", 0, recipe.BOOTSTRAP_GUIDE_STRENGTH),)
+    if mode == "continuation":
+        return (("replace", 0, recipe.ANCHOR_REPLACE_STRENGTH),)
+    if mode == "idle":
+        return (("replace", 0, recipe.ANCHOR_REPLACE_STRENGTH), ("guide", frames - 1, recipe.IDLE_END_GUIDE_STRENGTH))
+    raise ProtocolError(f"mode must be one of {MODES}")
+
+
+# --- server -> worker --------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RenderRequest:
+    job_id: str
+    revision: int
+    mode: str
+    model_bundle_id: str
+    prompt: str
+    conditioning: tuple[Conditioning, ...]
+    width: int
+    height: int
+    fps: int
+    frames: int
+    seed: int
+    output_dir: str
+    type: str = field(default="render", init=False)
+
+    KEYS: ClassVar[tuple[str, ...]] = (
+        "protocol", "type", "job_id", "revision", "mode", "model_bundle_id", "prompt", "conditioning",
+        "width", "height", "fps", "frames", "seed", "output_dir",
+    )  # fmt: skip
+
+    def __post_init__(self) -> None:
+        _job_id(self.job_id)
+        _int({"revision": self.revision}, "revision", low=0)
+        if self.mode not in MODES:
+            raise ProtocolError(f"mode must be one of {MODES}")
+        _bundle_id(self.model_bundle_id)
+        checked_prompt(self.prompt)
+        for key in ("width", "height", "fps", "frames"):
+            _int({key: getattr(self, key)}, key, low=1)
+        try:
+            recipe.assert_profile(self.width, self.height, self.fps, self.frames)
+        except ValueError as exc:
+            raise ProtocolError(str(exc)) from None
+        _int({"seed": self.seed}, "seed", low=0, high=_MAX_SEED)
+        checked_local_path(self.output_dir, "output_dir")
+        items = tuple(self.conditioning)
+        if not all(isinstance(item, Conditioning) for item in items):
+            raise ProtocolError("conditioning must hold Conditioning items")
+        object.__setattr__(self, "conditioning", items)
+        shape = expected_conditioning_shape(self.mode, self.frames)
+        actual = tuple((c.binding, c.frame_idx, float(c.strength)) for c in items)
+        if actual != shape:
+            raise ProtocolError(f"{self.mode} conditioning must be {shape} (binding, frame_idx, strength), got {actual}")
+        if self.mode == "idle" and items[0].path != items[1].path:
+            raise ProtocolError("idle conditioning must use the same anchor at the first and last frame")
+
+    # Recipe-locked constructors used by the coordinator.
+    @classmethod
+    def reference_bootstrap(cls, *, reference_path: str, **kw: Any) -> RenderRequest:
+        cond = (Conditioning(reference_path, 0, "guide", recipe.BOOTSTRAP_GUIDE_STRENGTH),)
+        return cls(mode="reference_bootstrap", conditioning=cond, **_profile_defaults(kw))
+
+    @classmethod
+    def continuation(cls, *, anchor_path: str, **kw: Any) -> RenderRequest:
+        cond = (Conditioning(anchor_path, 0, "replace", recipe.ANCHOR_REPLACE_STRENGTH),)
+        return cls(mode="continuation", conditioning=cond, **_profile_defaults(kw))
+
+    @classmethod
+    def idle(cls, *, anchor_path: str, **kw: Any) -> RenderRequest:
+        kw = _profile_defaults(kw)
+        cond = (
+            Conditioning(anchor_path, 0, "replace", recipe.ANCHOR_REPLACE_STRENGTH),
+            Conditioning(anchor_path, kw["frames"] - 1, "guide", recipe.IDLE_END_GUIDE_STRENGTH),
+        )
+        return cls(mode="idle", conditioning=cond, **kw)
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "protocol": PROTOCOL_VERSION,
+            "type": "render",
+            "job_id": self.job_id,
+            "revision": self.revision,
+            "mode": self.mode,
+            "model_bundle_id": self.model_bundle_id,
+            "prompt": self.prompt,
+            "conditioning": [c.to_json() for c in self.conditioning],
+            "width": self.width,
+            "height": self.height,
+            "fps": self.fps,
+            "frames": self.frames,
+            "seed": self.seed,
+            "output_dir": self.output_dir,
+        }
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> RenderRequest:
+        _exact_keys(data, cls.KEYS, "render")
+        items = data["conditioning"]
+        if not isinstance(items, list) or not 1 <= len(items) <= 4:
+            raise ProtocolError("conditioning must be a list of 1..4 items")
+        return cls(
+            job_id=_job_id(data["job_id"]),
+            revision=_int(data, "revision", low=0),
+            mode=_choice(data, "mode", MODES),
+            model_bundle_id=_bundle_id(data["model_bundle_id"]),
+            prompt=checked_prompt(data["prompt"]),
+            conditioning=tuple(Conditioning.from_json(item) for item in items),
+            width=_int(data, "width", low=1),
+            height=_int(data, "height", low=1),
+            fps=_int(data, "fps", low=1),
+            frames=_int(data, "frames", low=1),
+            seed=_int(data, "seed", low=0, high=_MAX_SEED),
+            output_dir=checked_local_path(data["output_dir"], "output_dir"),
+        )
+
+
+def _profile_defaults(kw: dict[str, Any]) -> dict[str, Any]:
+    out = {"width": recipe.WIDTH, "height": recipe.HEIGHT, "fps": recipe.FPS, "frames": recipe.FRAMES}
+    out.update(kw)
+    return out
+
+
+@dataclass(frozen=True)
+class ShutdownRequest:
+    type: str = field(default="shutdown", init=False)
+
+    def to_json(self) -> dict[str, Any]:
+        return {"protocol": PROTOCOL_VERSION, "type": "shutdown"}
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> ShutdownRequest:
+        _exact_keys(data, ("protocol", "type"), "shutdown")
+        return cls()
+
+
+# --- worker -> server --------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class DeviceInfo:
+    name: str
+    capability: str
+    total_vram_bytes: int
+
+    def to_json(self) -> dict[str, Any]:
+        return {"name": self.name, "capability": self.capability, "total_vram_bytes": self.total_vram_bytes}
+
+    @classmethod
+    def from_json(cls, data: Any) -> DeviceInfo | None:
+        if data is None:
+            return None
+        if not isinstance(data, dict):
+            raise ProtocolError("device must be an object or null")
+        _exact_keys(data, ("name", "capability", "total_vram_bytes"), "device")
+        return cls(
+            _str(data, "name", max_chars=200),
+            _str(data, "capability", max_chars=16),
+            _int(data, "total_vram_bytes", low=0),
+        )
+
+
+@dataclass(frozen=True)
+class Ready:
+    worker_pid: int
+    generation: int
+    model_bundle_id: str
+    recipe_id: str
+    fake: bool
+    device: DeviceInfo | None
+    load_ms: float
+    load_count: int
+    cuda_init_count: int
+    type: str = field(default="ready", init=False)
+
+    KEYS: ClassVar[tuple[str, ...]] = (
+        "protocol", "type", "worker_pid", "generation", "model_bundle_id", "recipe_id", "fake", "device",
+        "load_ms", "load_count", "cuda_init_count",
+    )  # fmt: skip
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "protocol": PROTOCOL_VERSION,
+            "type": "ready",
+            "worker_pid": self.worker_pid,
+            "generation": self.generation,
+            "model_bundle_id": self.model_bundle_id,
+            "recipe_id": self.recipe_id,
+            "fake": self.fake,
+            "device": None if self.device is None else self.device.to_json(),
+            "load_ms": self.load_ms,
+            "load_count": self.load_count,
+            "cuda_init_count": self.cuda_init_count,
+        }
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> Ready:
+        _exact_keys(data, cls.KEYS, "ready")
+        return cls(
+            worker_pid=_int(data, "worker_pid", low=1),
+            generation=_int(data, "generation", low=1),
+            model_bundle_id=_bundle_id(data["model_bundle_id"]),
+            recipe_id=_str(data, "recipe_id", max_chars=100),
+            fake=_bool(data, "fake"),
+            device=DeviceInfo.from_json(data["device"]),
+            load_ms=_float(data, "load_ms"),
+            load_count=_int(data, "load_count", low=0),
+            cuda_init_count=_int(data, "cuda_init_count", low=0),
+        )
+
+
+@dataclass(frozen=True)
+class Progress:
+    job_id: str
+    phase: str
+    type: str = field(default="progress", init=False)
+
+    def to_json(self) -> dict[str, Any]:
+        return {"protocol": PROTOCOL_VERSION, "type": "progress", "job_id": self.job_id, "phase": self.phase}
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> Progress:
+        _exact_keys(data, ("protocol", "type", "job_id", "phase"), "progress")
+        return cls(_job_id(data["job_id"]), _choice(data, "phase", PHASES))
+
+
+@dataclass(frozen=True)
+class Complete:
+    """One finished render; ``media_path`` is a synchronized A/V file inside ``output_dir``."""
+
+    job_id: str
+    revision: int
+    mode: str
+    model_bundle_id: str
+    media_path: str
+    media_format: str
+    width: int
+    height: int
+    stage1_width: int
+    stage1_height: int
+    fps: int
+    frames: int
+    has_audio: bool
+    audio_sample_rate: int
+    duration_s: float
+    timings: dict[str, float]
+    peak_vram_bytes: int  # peak allocated during the job
+    peak_vram_reserved_bytes: int
+    vram_allocated_after_bytes: int
+    vram_reserved_after_bytes: int
+    host_rss_bytes: int
+    io_read_bytes: int  # bytes this process read from files during the job (checkpoint rereads)
+    worker_pid: int
+    load_count: int
+    cuda_init_count: int
+    jobs_completed: int
+    type: str = field(default="complete", init=False)
+
+    KEYS: ClassVar[tuple[str, ...]] = (
+        "protocol", "type", "job_id", "revision", "mode", "model_bundle_id", "media_path", "media_format",
+        "width", "height", "stage1_width", "stage1_height", "fps", "frames", "has_audio", "audio_sample_rate",
+        "duration_s", "timings", "peak_vram_bytes", "peak_vram_reserved_bytes", "vram_allocated_after_bytes",
+        "vram_reserved_after_bytes", "host_rss_bytes", "io_read_bytes", "worker_pid", "load_count",
+        "cuda_init_count", "jobs_completed",
+    )  # fmt: skip
+
+    def to_json(self) -> dict[str, Any]:
+        data: dict[str, Any] = {"protocol": PROTOCOL_VERSION}
+        for key in self.KEYS[1:]:
+            data[key] = getattr(self, key)
+        data["timings"] = dict(self.timings)
+        return data
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> Complete:
+        _exact_keys(data, cls.KEYS, "complete")
+        timings = data["timings"]
+        if not isinstance(timings, dict) or set(timings) != set(TIMING_KEYS):
+            raise ProtocolError(f"timings must have exactly {TIMING_KEYS}")
+        return cls(
+            job_id=_job_id(data["job_id"]),
+            revision=_int(data, "revision", low=0),
+            mode=_choice(data, "mode", MODES),
+            model_bundle_id=_bundle_id(data["model_bundle_id"]),
+            media_path=checked_local_path(data["media_path"], "media_path"),
+            media_format=_choice(data, "media_format", MEDIA_FORMATS),
+            width=_int(data, "width", low=1),
+            height=_int(data, "height", low=1),
+            stage1_width=_int(data, "stage1_width", low=1),
+            stage1_height=_int(data, "stage1_height", low=1),
+            fps=_int(data, "fps", low=1),
+            frames=_int(data, "frames", low=1),
+            has_audio=_bool(data, "has_audio"),
+            audio_sample_rate=_int(data, "audio_sample_rate", low=0),
+            duration_s=_float(data, "duration_s"),
+            timings={k: _float(timings, k) for k in TIMING_KEYS},
+            peak_vram_bytes=_int(data, "peak_vram_bytes", low=0),
+            peak_vram_reserved_bytes=_int(data, "peak_vram_reserved_bytes", low=0),
+            vram_allocated_after_bytes=_int(data, "vram_allocated_after_bytes", low=0),
+            vram_reserved_after_bytes=_int(data, "vram_reserved_after_bytes", low=0),
+            host_rss_bytes=_int(data, "host_rss_bytes", low=0),
+            io_read_bytes=_int(data, "io_read_bytes", low=0),
+            worker_pid=_int(data, "worker_pid", low=1),
+            load_count=_int(data, "load_count", low=0),
+            cuda_init_count=_int(data, "cuda_init_count", low=0),
+            jobs_completed=_int(data, "jobs_completed", low=1),
+        )
+
+
+@dataclass(frozen=True)
+class ErrorMessage:
+    job_id: str | None
+    code: str
+    message: str
+    fatal: bool
+    type: str = field(default="error", init=False)
+
+    def __post_init__(self) -> None:
+        if self.code not in ERROR_CODES:
+            raise ProtocolError(f"code must be one of {ERROR_CODES}")
+        object.__setattr__(self, "message", (self.message or self.code)[:MAX_MESSAGE_CHARS])
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "protocol": PROTOCOL_VERSION,
+            "type": "error",
+            "job_id": self.job_id,
+            "code": self.code,
+            "message": self.message,
+            "fatal": self.fatal,
+        }
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> ErrorMessage:
+        _exact_keys(data, ("protocol", "type", "job_id", "code", "message", "fatal"), "error")
+        job = data["job_id"]
+        return cls(
+            None if job is None else _job_id(job),
+            _choice(data, "code", ERROR_CODES),
+            _str(data, "message", max_chars=MAX_MESSAGE_CHARS),
+            _bool(data, "fatal"),
+        )
+
+
+ServerMessage = RenderRequest | ShutdownRequest
+WorkerMessage = Ready | Progress | Complete | ErrorMessage
+
+_SERVER_TYPES: dict[str, Any] = {"render": RenderRequest, "shutdown": ShutdownRequest}
+_WORKER_TYPES: dict[str, Any] = {"ready": Ready, "progress": Progress, "complete": Complete, "error": ErrorMessage}
+
+
+# --- framing -----------------------------------------------------------------------------
+
+
+def encode(message: ServerMessage | WorkerMessage) -> bytes:
+    """One JSON line (ASCII, so no raw newline can appear inside it)."""
+    line = json.dumps(message.to_json(), ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("ascii")
+    if len(line) + 1 > MAX_LINE_BYTES:
+        raise ProtocolError(f"message exceeds {MAX_LINE_BYTES} bytes")
+    return line + b"\n"
+
+
+def _decode(line: bytes | str, types: dict[str, Any]) -> Any:
+    raw = line.encode("utf-8") if isinstance(line, str) else line
+    if len(raw) > MAX_LINE_BYTES:
+        raise ProtocolError(f"line exceeds {MAX_LINE_BYTES} bytes")
+    try:
+        data = json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ProtocolError(f"not a JSON line: {exc}") from None
+    if not isinstance(data, dict):
+        raise ProtocolError("a message must be a JSON object")
+    if data.get("protocol") != PROTOCOL_VERSION or isinstance(data.get("protocol"), bool):
+        raise ProtocolError(f"unsupported protocol version {data.get('protocol')!r}; expected {PROTOCOL_VERSION}")
+    kind = types.get(data.get("type"))  # type: ignore[arg-type]
+    if kind is None:
+        raise ProtocolError(f"unexpected message type {data.get('type')!r}")
+    try:
+        return kind.from_json(data)
+    except KeyError as exc:
+        raise ProtocolError(f"missing field {exc}") from None
+    except TypeError as exc:
+        raise ProtocolError(str(exc)) from None
+
+
+def _reject_constant(name: str) -> Any:
+    raise ProtocolError(f"non-finite number {name} is not allowed")
+
+
+def decode_server_message(line: bytes | str) -> ServerMessage:
+    return _decode(line, _SERVER_TYPES)
+
+
+def decode_worker_message(line: bytes | str) -> WorkerMessage:
+    return _decode(line, _WORKER_TYPES)
+
+
+def peek_job_id(line: bytes | str) -> str | None:
+    """Best-effort job id of a rejected request, so its error can be correlated."""
+    try:
+        data = json.loads(line)
+        job = data.get("job_id") if isinstance(data, dict) else None
+        return job if isinstance(job, str) and _JOB_ID_RE.match(job) else None
+    except (ValueError, TypeError):
+        return None

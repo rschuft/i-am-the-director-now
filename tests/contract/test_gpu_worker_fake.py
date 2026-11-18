@@ -1,0 +1,277 @@
+"""Real worker child + protocol end to end with the test-only fake pipeline (no torch, no weights).
+
+Each test starts the actual ``python -I -m i_am_the_director_now.inference.worker`` through
+the client and ``childproc`` (windowless, below-normal priority, kill-on-close job) and
+checks that every launched process is gone afterwards.
+"""
+
+import ctypes
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from i_am_the_director_now.childproc import BELOW_NORMAL_PRIORITY_CLASS, ManagedChild
+from i_am_the_director_now.inference import protocol
+from i_am_the_director_now.inference.client import (
+    WORKER_MODULE,
+    GpuWorkerClient,
+    WorkerConfig,
+    WorkerCrashed,
+    WorkerJobError,
+    WorkerTimeout,
+    WorkerUnavailable,
+    worker_environment,
+)
+from i_am_the_director_now.inference.fake_pipeline import FAKE_ENV, FAKE_OUTPUT_NAME, FAKE_STARTUP_ENV
+from i_am_the_director_now.inference.protocol import ErrorMessage, Ready, RenderRequest
+
+pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows job objects and process APIs")
+
+REPO = Path(__file__).resolve().parents[2]
+IMAGES = REPO / "tests" / "fixtures" / "images"
+FAKE_BUNDLE = "fake-ltx@000000000000"
+NO_WINDOW = 0x08000000
+
+
+def _alive(pid: int) -> bool:
+    out = subprocess.run(
+        ["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"],
+        capture_output=True, text=True, creationflags=NO_WINDOW, check=True,
+    ).stdout  # fmt: skip
+    return f'"{pid}"' in out
+
+
+def _gone(pids, timeout_s: float = 15.0) -> bool:
+    deadline = time.monotonic() + timeout_s
+    idle = threading.Event()
+    while any(_alive(p) for p in pids):
+        if time.monotonic() > deadline:
+            return False
+        idle.wait(0.1)  # polling an external process table until a deadline
+    return True
+
+
+def _priority_class(pid: int) -> int:
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = ctypes.c_void_p
+    k32.OpenProcess.argtypes = (ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong)
+    k32.GetPriorityClass.argtypes = (ctypes.c_void_p,)
+    k32.CloseHandle.argtypes = (ctypes.c_void_p,)
+    handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    assert handle, ctypes.get_last_error()
+    try:
+        return k32.GetPriorityClass(handle)
+    finally:
+        k32.CloseHandle(handle)
+
+
+class Harness:
+    def __init__(self, root: Path, **cfg) -> None:
+        self.root = root
+        self.media = root / "media"
+        self.media.mkdir()
+        shutil.copy(IMAGES / "portrait.jpg", self.media / "reference.jpg")
+        shutil.copy(IMAGES / "person_beside_table.jpg", self.media / "anchor_0001.jpg")
+        env = (("IATDN_GPU_WORKER_FAKE", "1"),) + tuple(cfg.pop("env", ()))
+        self.client = GpuWorkerClient(
+            WorkerConfig(
+                allow_roots=(self.media,), cwd=root, ready_timeout_s=cfg.pop("ready_timeout_s", 60.0),
+                log_file=root / "gpu-worker.log", extra_env=env, **cfg,
+            ),
+            bundle_probe=lambda: FAKE_BUNDLE,
+        )  # fmt: skip
+        self.pids: set[int] = set()
+        self._jobs = 0
+
+    def track(self) -> None:
+        status = self.client.status()
+        for pid in (status.pid, status.worker_pid):
+            if pid:
+                self.pids.add(pid)
+
+    def request(self, mode: str = "continuation", prompt: str = "The person sets the table.") -> RenderRequest:
+        self._jobs += 1
+        job = f"job_{self._jobs:04d}"
+        out = self.media / "staging" / job
+        out.mkdir(parents=True)
+        common = dict(job_id=job, revision=self._jobs, model_bundle_id=FAKE_BUNDLE, prompt=prompt, seed=self._jobs,
+                      output_dir=os.path.realpath(out))  # fmt: skip
+        if mode == "reference_bootstrap":
+            return RenderRequest.reference_bootstrap(
+                reference_path=os.path.realpath(self.media / "reference.jpg"), **common
+            )
+        if mode == "idle":
+            return RenderRequest.idle(anchor_path=os.path.realpath(self.media / "anchor_0001.jpg"), **common)
+        return RenderRequest.continuation(anchor_path=os.path.realpath(self.media / "anchor_0001.jpg"), **common)
+
+    def render(self, request: RenderRequest, timeout_s: float = 30.0, **kw):
+        try:
+            return self.client.render(request, timeout_s=timeout_s, **kw)
+        finally:
+            self.track()
+
+
+@pytest.fixture
+def harness(tmp_path):
+    h = Harness(tmp_path)
+    try:
+        yield h
+    finally:
+        h.track()
+        h.client.stop()
+        assert _gone(h.pids), f"leftover worker processes: {[p for p in h.pids if _alive(p)]}"
+
+
+def test_round_trip_same_resident_worker_for_bootstrap_continuation_idle(harness) -> None:
+    phases: list[str] = []
+    boot = harness.render(harness.request("reference_bootstrap"), on_progress=lambda p: phases.append(p.phase))
+    status = harness.client.status()
+    assert status.ready and status.generation == 1 and status.fake
+    cont = harness.render(harness.request("continuation"))
+    idle = harness.render(harness.request("idle"))
+    assert phases == ["accepted", "conditioning", "diffusion", "decode", "encode"]
+    assert boot.worker_pid == cont.worker_pid == idle.worker_pid == status.worker_pid
+    assert [r.jobs_completed for r in (boot, cont, idle)] == [1, 2, 3]
+    assert {r.load_count for r in (boot, cont, idle)} == {1}
+    assert (boot.mode, cont.mode, idle.mode) == ("reference_bootstrap", "continuation", "idle")
+    for done in (boot, cont, idle):
+        assert done.media_format == protocol.MEDIA_FORMAT_FAKE and Path(done.media_path).name == FAKE_OUTPUT_NAME
+        assert Path(done.media_path).is_file()
+        assert (done.width, done.height, done.stage1_width, done.stage1_height) == (576, 320, 288, 160)
+        assert (done.fps, done.frames) == (24, 49) and set(done.timings) == set(protocol.TIMING_KEYS)
+    final = harness.client.status()
+    assert final.generation == 1 and final.restarts == 0 and final.jobs_completed == 3
+    assert final.last_timings is not None and final.last_job_id == "job_0003"
+    # Stray library output went to the stderr log, never into the protocol stream.
+    tail = "\n".join(harness.client.log_tail())
+    assert "stray print() to stdout" in tail and "stray write to fd 1" in tail
+    # Windowless children run below normal priority (inherited by the venv launcher's child).
+    assert _priority_class(final.pid) == BELOW_NORMAL_PRIORITY_CLASS
+    assert _priority_class(final.worker_pid) == BELOW_NORMAL_PRIORITY_CLASS
+
+
+def test_recoverable_oom_keeps_the_worker(harness) -> None:
+    first = harness.render(harness.request())
+    with pytest.raises(WorkerJobError) as err:
+        harness.render(harness.request(prompt="[fake:oom] a big scene"))
+    assert err.value.code == "OOM" and not err.value.fatal
+    after = harness.render(harness.request())
+    assert after.worker_pid == first.worker_pid and harness.client.status().generation == 1
+
+
+def test_bad_request_is_rejected_and_worker_survives(harness, tmp_path) -> None:
+    first = harness.render(harness.request())
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    shutil.copy(IMAGES / "portrait.jpg", outside / "x.jpg")
+    request = harness.request()
+    escaping = RenderRequest.continuation(
+        anchor_path=os.path.realpath(outside / "x.jpg"), job_id="job_out", revision=9,
+        model_bundle_id=FAKE_BUNDLE, prompt="p", seed=1, output_dir=request.output_dir,
+    )  # fmt: skip
+    missing = RenderRequest.continuation(
+        anchor_path=os.path.realpath(harness.media / "nope.png"), job_id="job_missing", revision=9,
+        model_bundle_id=FAKE_BUNDLE, prompt="p", seed=1, output_dir=request.output_dir,
+    )  # fmt: skip
+    for bad in (escaping, missing):
+        with pytest.raises(WorkerJobError) as err:
+            harness.render(bad)
+        assert err.value.code == "BAD_REQUEST" and not err.value.fatal
+    assert harness.render(harness.request()).worker_pid == first.worker_pid
+
+
+def test_crash_mid_job_restarts_with_new_generation(harness) -> None:
+    first = harness.render(harness.request())
+    old = harness.client.status()
+    with pytest.raises(WorkerCrashed, match="exit 17"):
+        harness.render(harness.request(prompt="[fake:crash] boom"))
+    crashed = harness.client.status()
+    assert crashed.state == "crashed" and not crashed.ready and crashed.last_exit_code == 17
+    assert _gone([old.pid, old.worker_pid])
+    second = harness.render(harness.request())
+    new = harness.client.status()
+    assert new.generation == old.generation + 1 == 2 and new.restarts == 1
+    assert second.worker_pid != first.worker_pid and second.jobs_completed == 1
+
+
+def test_fatal_device_error_ends_the_generation(harness) -> None:
+    first = harness.render(harness.request())
+    with pytest.raises(WorkerJobError) as err:
+        harness.render(harness.request(prompt="[fake:fatal] context lost"))
+    assert err.value.code == "CUDA_FATAL" and err.value.fatal
+    status = harness.client.status()
+    assert status.state == "crashed" and status.last_exit_code == 4
+    second = harness.render(harness.request())
+    assert second.worker_pid != first.worker_pid and harness.client.status().generation == 2
+
+
+def test_job_timeout_terminates_and_restarts(harness) -> None:
+    harness.render(harness.request())
+    old = harness.client.status()
+    with pytest.raises(WorkerTimeout):
+        harness.render(harness.request(prompt="[fake:hang] forever"), timeout_s=2.0)
+    assert _gone([old.pid, old.worker_pid])
+    again = harness.render(harness.request())
+    assert again.worker_pid != old.worker_pid and harness.client.status().generation == 2
+
+
+@pytest.mark.parametrize(("startup", "match"), [("hang", "not ready within"), ("fail", "CUDA_UNAVAILABLE")])
+def test_startup_failures_leave_nothing_behind(tmp_path, startup, match) -> None:
+    h = Harness(tmp_path, env=((FAKE_STARTUP_ENV, startup),), ready_timeout_s=5.0)
+    spawned: list[ManagedChild] = []
+    real_spawn = h.client._spawn
+    h.client._spawn = lambda *a, **k: spawned.append(real_spawn(*a, **k)) or spawned[-1]
+    errors: list[BaseException] = []
+
+    def start() -> None:
+        try:
+            h.client.start()
+        except BaseException as exc:  # noqa: BLE001 - asserted below
+            errors.append(exc)
+
+    starter = threading.Thread(target=start)
+    starter.start()
+    if startup == "hang":  # status stays responsive while a worker is loading
+        deadline = time.monotonic() + 4.0
+        idle = threading.Event()
+        while not spawned and time.monotonic() < deadline:
+            idle.wait(0.05)
+        began = time.monotonic()
+        status = h.client.status()
+        assert time.monotonic() - began < 1.0 and status.state == "starting" and not status.ready
+    starter.join(30)
+    assert len(errors) == 1 and isinstance(errors[0], WorkerUnavailable) and match in str(errors[0])
+    assert len(spawned) == 1 and _gone([spawned[0].pid])
+    status = h.client.status()
+    assert status.state == "failed" and not status.ready and status.generation == 0
+
+
+def test_worker_rejects_malformed_lines_and_shuts_down_cleanly(tmp_path) -> None:
+    media = tmp_path / "media"
+    media.mkdir()
+    cfg = WorkerConfig(allow_roots=(media,), cwd=tmp_path, extra_env=((FAKE_ENV, "1"),))
+    args = [sys.executable, "-I", "-m", WORKER_MODULE, "--generation", "3", "--bundle-id", FAKE_BUNDLE,
+            "--allow-root", os.path.realpath(media)]  # fmt: skip
+    child = ManagedChild(args, env=worker_environment(cfg), cwd=tmp_path, protocol_pipes=True)
+    try:
+        ready = protocol.decode_worker_message(child.stdout.readline())
+        assert isinstance(ready, Ready) and ready.generation == 3 and ready.fake and ready.cuda_init_count == 0
+        for line in (b"not json\n", b'{"protocol":2,"type":"render","job_id":"job_v2"}\n',
+                     b"{" + b"x" * (protocol.MAX_LINE_BYTES + 10) + b"}\n"):  # fmt: skip
+            child.stdin.write(line)
+            child.stdin.flush()
+            reply = protocol.decode_worker_message(child.stdout.readline())
+            assert isinstance(reply, ErrorMessage) and reply.code == "BAD_REQUEST" and not reply.fatal
+        assert reply.job_id is None
+        child.stdin.write(protocol.encode(protocol.ShutdownRequest()))
+        child.stdin.flush()
+        assert child.wait(15) == 0
+    finally:
+        child.terminate_tree()
+    assert _gone([child.pid, ready.worker_pid])

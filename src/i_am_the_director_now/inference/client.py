@@ -1,0 +1,461 @@
+"""Server-side supervisor of the persistent LTX GPU worker (never imports torch).
+
+One worker child (``python -I -m i_am_the_director_now.inference.worker``) is started via
+``childproc.ManagedChild``: windowless, below-normal priority, in a kill-on-close job, with
+stdin/stdout as the protocol pipes and stderr drained into a bounded log tail. The client
+waits for ``ready`` within a start timeout, runs one job at a time, bounds every protocol
+line, detects crashes (end of stdout / exit) and timeouts, and restarts lazily on the next
+job within a restart budget. Every successful start is a new worker ``generation``; a
+render never restarts the worker on its own success path.
+
+When the LTX bundle is not installed and verified, the client does not start anything and
+reports ``bundle_missing`` with an actionable message instead of failing the app.
+"""
+
+from __future__ import annotations
+
+import os
+import queue
+import sys
+import threading
+import time
+from collections import deque
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import IO, Any
+
+from i_am_the_director_now.childproc import ManagedChild, child_environment
+from i_am_the_director_now.inference import protocol
+from i_am_the_director_now.inference.protocol import (
+    Complete,
+    ErrorMessage,
+    Progress,
+    ProtocolError,
+    Ready,
+    RenderRequest,
+    ShutdownRequest,
+)
+
+BUNDLE_MISSING_MESSAGE = "LTX bundle not installed — run bootstrap -Models after Hugging Face access"
+WORKER_MODULE = "i_am_the_director_now.inference.worker"
+_QUEUE_LIMIT = 256
+_EOF = object()
+
+
+class WorkerError(RuntimeError):
+    """The GPU worker could not serve a request."""
+
+
+class WorkerUnavailable(WorkerError):
+    """No usable worker: bundle missing, start failed, or restart budget exhausted."""
+
+
+class WorkerBusy(WorkerError):
+    """A job is already running; the coordinator sends one job at a time."""
+
+
+class WorkerCrashed(WorkerError):
+    """The worker process ended or broke protocol during a job."""
+
+
+class WorkerTimeout(WorkerError):
+    """A job exceeded its deadline; the worker was terminated."""
+
+
+class WorkerJobError(WorkerError):
+    """The worker reported a protocol ``error`` for the job."""
+
+    def __init__(self, message: ErrorMessage) -> None:
+        super().__init__(f"{message.code}: {message.message}")
+        self.code = message.code
+        self.fatal = message.fatal
+        self.detail = message.message
+
+
+@dataclass(frozen=True)
+class WorkerConfig:
+    allow_roots: tuple[Path, ...]
+    cwd: Path
+    python_exe: Path = field(default_factory=lambda: Path(sys.executable))
+    ready_timeout_s: float = 900.0
+    shutdown_timeout_s: float = 30.0
+    log_file: Path | None = None
+    extra_env: tuple[tuple[str, str], ...] = ()  # test harness only (e.g. the fake pipeline)
+    max_restarts: int = 3
+    restart_window_s: float = 600.0
+
+
+@dataclass(frozen=True)
+class WorkerStatus:
+    state: str  # not_started | bundle_missing | starting | ready | busy | crashed | failed | stopped
+    message: str
+    ready: bool
+    pid: int | None  # the launched child (the venv launcher on Windows)
+    worker_pid: int | None  # the worker interpreter's own pid, as it reports
+    generation: int
+    fake: bool
+    model_bundle_id: str | None
+    device_name: str | None
+    load_ms: float | None
+    load_count: int | None
+    cuda_init_count: int | None
+    jobs_completed: int
+    restarts: int
+    last_exit_code: int | None
+    last_job_id: str | None
+    last_timings: dict[str, float] | None
+    last_peak_vram_bytes: int | None
+    last_error: str | None
+
+
+def ltx_bundle_probe(settings: Any) -> Callable[[], str]:
+    """Return a probe giving the verified LTX bundle id or raising ``WorkerUnavailable``."""
+
+    def probe() -> str:
+        from i_am_the_director_now.models.resolver import BundleUnavailableError, resolve_bundle
+
+        try:
+            return resolve_bundle(settings, "ltx").bundle_id
+        except (BundleUnavailableError, ValueError, OSError) as exc:
+            raise WorkerUnavailable(BUNDLE_MISSING_MESSAGE) from exc
+
+    return probe
+
+
+def build_worker_args(cfg: WorkerConfig, generation: int, bundle_id: str) -> list[str]:
+    args = [str(cfg.python_exe), "-I", "-m", WORKER_MODULE, "--generation", str(generation), "--bundle-id", bundle_id]
+    for root in cfg.allow_roots:
+        args += ["--allow-root", os.path.realpath(root)]
+    return args
+
+
+def worker_environment(cfg: WorkerConfig) -> dict[str, str]:
+    # No tokens or test switches inherited; the fake pipeline needs an explicit harness opt-in.
+    return child_environment(
+        drop_prefixes=("HF_", "HUGGING_FACE_", "IATDN_GPU_WORKER_"),
+        extra=dict(cfg.extra_env),
+    )
+
+
+class _Reader:
+    """Reads one child's stdout into a bounded queue of parsed protocol messages."""
+
+    def __init__(self, stream: IO[bytes]) -> None:
+        self.messages: queue.Queue[Any] = queue.Queue(maxsize=_QUEUE_LIMIT)
+        self._stream = stream
+        self._thread = threading.Thread(target=self._run, name="gpu-worker-stdout", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        try:
+            while True:
+                line = self._stream.readline(protocol.MAX_LINE_BYTES + 1)
+                if not line:
+                    break
+                if len(line) > protocol.MAX_LINE_BYTES:
+                    self.messages.put(ProtocolError(f"worker line exceeds {protocol.MAX_LINE_BYTES} bytes"))
+                    while (rest := self._stream.readline(protocol.MAX_LINE_BYTES)) and not rest.endswith(b"\n"):
+                        pass
+                    continue
+                try:
+                    self.messages.put(protocol.decode_worker_message(line))
+                except ProtocolError as exc:
+                    self.messages.put(exc)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.messages.put(_EOF)
+
+
+class GpuWorkerClient:
+    def __init__(
+        self,
+        cfg: WorkerConfig,
+        *,
+        bundle_probe: Callable[[], str],
+        spawn: Callable[..., ManagedChild] = ManagedChild,
+    ) -> None:
+        self.cfg = cfg
+        self._probe = bundle_probe
+        self._spawn = spawn
+        self._lock = threading.RLock()  # lifecycle state (held briefly)
+        self._start_lock = threading.Lock()  # one start at a time
+        self._job_lock = threading.Lock()  # one job at a time
+        self._child: ManagedChild | None = None
+        self._reader: _Reader | None = None
+        self._ready: Ready | None = None
+        self._state = "not_started"
+        self._message = ""
+        self._generation = 0
+        self._starts: deque[float] = deque()
+        self._restarts = 0
+        self._jobs_completed = 0
+        self._last_exit_code: int | None = None
+        self._last: Complete | None = None
+        self._last_job_id: str | None = None
+        self._last_error: str | None = None
+
+    # -- lifecycle -------------------------------------------------------------------
+
+    @property
+    def generation(self) -> int:
+        return self._generation
+
+    def _alive(self) -> bool:
+        return self._child is not None and self._child.poll() is None and self._ready is not None
+
+    def start(self) -> Ready:
+        """Start a new worker generation (no-op while one is alive and ready).
+
+        The lifecycle lock is not held while the worker loads, so ``status()`` keeps
+        answering ("starting") during a long model load.
+        """
+        with self._start_lock:
+            with self._lock:
+                if self._alive():
+                    assert self._ready is not None
+                    return self._ready
+                self._reap()
+                try:
+                    bundle_id = self._probe()
+                except WorkerUnavailable as exc:
+                    self._state, self._message = "bundle_missing", str(exc)
+                    raise
+                now = time.monotonic()
+                while self._starts and now - self._starts[0] > self.cfg.restart_window_s:
+                    self._starts.popleft()
+                if len(self._starts) > self.cfg.max_restarts:
+                    self._state, self._message = "failed", "GPU worker restart budget exhausted; see the worker log"
+                    raise WorkerUnavailable(self._message)
+                if self._starts:
+                    self._restarts += 1
+                self._starts.append(now)
+                generation = self._generation + 1
+                self._state, self._message = "starting", f"starting GPU worker generation {generation}"
+                child = self._spawn(
+                    build_worker_args(self.cfg, generation, bundle_id),
+                    env=worker_environment(self.cfg),
+                    cwd=self.cfg.cwd,
+                    log_file=self.cfg.log_file,
+                    protocol_pipes=True,
+                )
+                reader = _Reader(child.stdout)
+                self._child, self._reader = child, reader
+            try:
+                ready = self._wait_ready(child, reader, generation, bundle_id)
+            except BaseException as exc:
+                with self._lock:
+                    self._kill()
+                    self._state, self._message = "failed", str(exc)
+                raise
+            with self._lock:
+                self._generation, self._ready = generation, ready
+                self._state, self._message = "ready", "GPU worker ready" + (" (FAKE pipeline)" if ready.fake else "")
+            return ready
+
+    def _wait_ready(self, child: ManagedChild, reader: _Reader, generation: int, bundle_id: str) -> Ready:
+        deadline = time.monotonic() + self.cfg.ready_timeout_s
+        while True:
+            item = self._next(reader, deadline)
+            if item is None:
+                raise WorkerUnavailable(f"GPU worker not ready within {self.cfg.ready_timeout_s:g}s")
+            if item is _EOF:
+                try:
+                    code = child.wait(10.0)
+                except Exception:  # noqa: BLE001 - reported as unknown
+                    code = None
+                tail = "\n".join(child.output.lines()[-20:])
+                raise WorkerUnavailable(f"GPU worker exited during startup (code {code}):\n{tail}")
+            if isinstance(item, ErrorMessage):
+                raise WorkerUnavailable(f"GPU worker startup failed: {item.code}: {item.message}")
+            if isinstance(item, Ready):
+                if item.generation != generation or item.model_bundle_id != bundle_id:
+                    raise WorkerUnavailable("GPU worker reported a different generation or bundle")
+                return item
+            raise WorkerUnavailable(f"unexpected message before ready: {item!r}")
+
+    @staticmethod
+    def _next(reader: _Reader, deadline: float) -> Any:
+        """Next message, ``_EOF``, a ``ProtocolError`` instance, or ``None`` at the deadline."""
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        try:
+            return reader.messages.get(timeout=remaining)
+        except queue.Empty:
+            return None
+    def stop(self) -> None:
+        """Ask the worker to shut down cleanly, then make sure its whole tree is gone."""
+        with self._lock:
+            child = self._child
+            if child is not None and child.poll() is None:
+                try:
+                    child.stdin.write(protocol.encode(ShutdownRequest()))
+                    child.stdin.flush()
+                    child.wait(self.cfg.shutdown_timeout_s)
+                except Exception:  # noqa: BLE001 - fall through to tree termination
+                    pass
+            self._reap()
+            self._state, self._message = "stopped", "GPU worker stopped"
+
+    def _kill(self) -> None:
+        self._ready = None
+        self._reap()
+
+    def _reap(self) -> None:
+        child, self._child = self._child, None
+        self._ready = None
+        if child is not None:
+            self._last_exit_code = child.terminate_tree()
+        self._reader = None
+
+    def _tail(self, lines: int = 20) -> str:
+        child = self._child
+        return "\n".join(child.output.lines()[-lines:]) if child is not None else ""
+
+    def log_tail(self) -> list[str]:
+        child = self._child
+        return child.output.lines() if child is not None else []
+
+    # -- jobs ------------------------------------------------------------------------
+
+    def render(
+        self,
+        request: RenderRequest,
+        *,
+        timeout_s: float,
+        on_progress: Callable[[Progress], None] | None = None,
+    ) -> Complete:
+        if not self._job_lock.acquire(blocking=False):
+            raise WorkerBusy("a GPU job is already running")
+        try:
+            self.start()
+            with self._lock:
+                child, ready, reader = self._child, self._ready, self._reader
+                if child is None or ready is None or reader is None:
+                    raise WorkerUnavailable("GPU worker stopped before the job was sent")
+                if request.model_bundle_id != ready.model_bundle_id:
+                    raise WorkerError(f"request bundle {request.model_bundle_id} != worker {ready.model_bundle_id}")
+                self._state, self._last_job_id = "busy", request.job_id
+            try:
+                child.stdin.write(protocol.encode(request))
+                child.stdin.flush()
+            except OSError:
+                self._crashed(request, "stdin closed")
+            deadline = time.monotonic() + timeout_s
+            while True:
+                item = self._next(reader, deadline)
+                if item is None:
+                    with self._lock:
+                        self._kill()
+                        self._state = "crashed"
+                        self._last_error = self._message = f"job {request.job_id} exceeded {timeout_s:g}s; worker terminated"
+                    raise WorkerTimeout(self._message)
+                if item is _EOF:
+                    self._crashed(request, "worker exited")
+                if isinstance(item, ProtocolError):
+                    self._crashed(request, f"protocol violation: {item}", kill=True)
+                if isinstance(item, Progress) and item.job_id == request.job_id:
+                    if on_progress is not None:
+                        on_progress(item)
+                    continue
+                if isinstance(item, Complete) and item.job_id == request.job_id:
+                    return self._completed(request, ready, item)
+                if isinstance(item, ErrorMessage) and item.job_id == request.job_id:
+                    self._failed(item)
+                self._crashed(request, f"unexpected {type(item).__name__} for another job", kill=True)
+        finally:
+            self._job_lock.release()
+
+    def _completed(self, request: RenderRequest, ready: Ready, done: Complete) -> Complete:
+
+        if not protocol.is_within(done.media_path, request.output_dir):
+            self._crashed(request, f"media outside output_dir: {done.media_path}", kill=True)
+        if (done.media_format == protocol.MEDIA_FORMAT_FAKE) != ready.fake:
+            self._crashed(request, "media format does not match the worker kind", kill=True)
+        with self._lock:
+            self._jobs_completed += 1
+            self._last = done
+            self._last_error = None
+            self._state, self._message = "ready", f"completed {done.job_id}"
+        return done
+
+    def _failed(self, error: ErrorMessage) -> None:
+        with self._lock:
+            self._last_error = f"{error.code}: {error.message}"
+            if error.fatal:
+                child = self._child
+                if child is not None and child.poll() is None:
+                    try:
+                        child.wait(10.0)  # a fatal error is followed by the worker's own exit
+                    except Exception:  # noqa: BLE001 - terminated below either way
+                        pass
+                self._kill()
+                self._state, self._message = "crashed", f"worker stopped after fatal {error.code}"
+            else:
+                self._state, self._message = "ready", f"job failed: {error.code}"
+        raise WorkerJobError(error)
+
+    def _crashed(self, request: RenderRequest, why: str, *, kill: bool = False) -> None:
+        """Record a crash or protocol break, make sure the worker tree is gone, and raise."""
+        with self._lock:
+            child = self._child
+            code = None
+            tail = self._tail()
+            if child is not None and not kill:
+                try:
+                    code = child.wait(10.0)
+                except Exception:  # noqa: BLE001 - terminated below
+                    code = None
+            self._kill()
+            if code is None:
+                code = self._last_exit_code
+            self._last_exit_code = code
+            self._state = "crashed"
+            self._last_error = self._message = f"GPU worker failed during {request.job_id} ({why}, exit {code})"
+        raise WorkerCrashed(f"{self._message}\n{tail}")
+    # -- status ----------------------------------------------------------------------
+
+    def status(self) -> WorkerStatus:
+        with self._lock:
+            if self._state in ("not_started", "bundle_missing"):
+                try:
+                    self._probe()
+                    if self._state == "bundle_missing":
+                        self._state, self._message = "not_started", "LTX bundle verified; worker not started"
+                except WorkerUnavailable as exc:
+                    self._state, self._message = "bundle_missing", str(exc)
+            child, ready, last = self._child, self._ready, self._last
+            alive = child is not None and child.poll() is None
+            if not alive and self._state in ("ready", "busy"):
+                self._state, self._message = "crashed", "GPU worker exited"
+            return WorkerStatus(
+                state=self._state,
+                message=self._message,
+                ready=alive and ready is not None and self._state in ("ready", "busy"),
+                pid=child.pid if alive and child is not None else None,
+                worker_pid=ready.worker_pid if alive and ready is not None else None,
+                generation=self._generation,
+                fake=bool(ready and ready.fake),
+                model_bundle_id=ready.model_bundle_id if ready else None,
+                device_name=ready.device.name if ready and ready.device else None,
+                load_ms=ready.load_ms if ready else None,
+                load_count=last.load_count if last else (ready.load_count if ready else None),
+                cuda_init_count=last.cuda_init_count if last else (ready.cuda_init_count if ready else None),
+                jobs_completed=self._jobs_completed,
+                restarts=self._restarts,
+                last_exit_code=self._last_exit_code,
+                last_job_id=self._last_job_id,
+                last_timings=dict(last.timings) if last else None,
+                last_peak_vram_bytes=last.peak_vram_bytes if last else None,
+                last_error=self._last_error,
+            )
+
+
+def default_worker_config(settings: Any, *, extra_roots: Sequence[Path] = ()) -> WorkerConfig:
+    return WorkerConfig(
+        allow_roots=(settings.media_dir, *extra_roots),
+        cwd=settings.local_dir,
+        log_file=settings.logs_dir / "gpu-worker.log",
+    )

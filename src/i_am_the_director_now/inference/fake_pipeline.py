@@ -1,0 +1,93 @@
+"""Test-only fake engine: the real worker process and protocol, no torch and no weights.
+
+Selected only when the worker is started with ``IATDN_GPU_WORKER_FAKE=1`` in its
+environment, which only a test harness sets (the client drops any inherited
+``IATDN_GPU_WORKER_*`` variable and there is no user-facing setting). Its ``ready`` and
+``complete`` messages say ``fake`` / ``fake/json`` so they can never pass for a render.
+
+Prompt markers drive failure paths: ``[fake:oom]`` (recoverable OOM), ``[fake:fatal]``
+(lost CUDA context), ``[fake:crash]`` (process dies mid-job), ``[fake:hang]`` (never
+finishes). ``IATDN_GPU_WORKER_FAKE_STARTUP`` = ``hang`` | ``fail`` exercises startup.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+from pathlib import Path
+
+from i_am_the_director_now.inference import recipe
+from i_am_the_director_now.inference.engine import FatalDevice, ProgressFn, RenderOOM, RenderResult, StartupFailure
+from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_FAKE, RenderRequest
+
+FAKE_ENV = "IATDN_GPU_WORKER_FAKE"
+FAKE_STARTUP_ENV = "IATDN_GPU_WORKER_FAKE_STARTUP"
+FAKE_OUTPUT_NAME = "fake-render.json"
+
+
+def _block_forever() -> None:
+    threading.Event().wait()  # deliberately never set: the supervisor must kill this process
+
+
+class FakePipeline:
+    fake = True
+    device = None
+    cuda_init_count = 0
+
+    def __init__(self, model_bundle_id: str, startup: str | None = None) -> None:
+        started = time.perf_counter()
+        if startup == "hang":
+            _block_forever()
+        if startup == "fail":
+            raise StartupFailure("fake startup failure", code="CUDA_UNAVAILABLE")
+        self.model_bundle_id = model_bundle_id
+        self.load_count = 1
+        self.load_ms = (time.perf_counter() - started) * 1000.0
+
+    def render(self, request: RenderRequest, output_dir: Path, progress: ProgressFn) -> RenderResult:
+        prompt = request.prompt
+        if "[fake:crash]" in prompt:
+            os._exit(17)
+        if "[fake:hang]" in prompt:
+            _block_forever()
+        if "[fake:oom]" in prompt:
+            raise RenderOOM("fake CUDA out of memory", fatal=False)
+        if "[fake:fatal]" in prompt:
+            raise FatalDevice("fake CUDA context lost")
+        # Stray output from libraries must never reach the protocol stream.
+        print("fake pipeline: stray print() to stdout", flush=True)
+        os.write(1, b"fake pipeline: stray write to fd 1\n")
+        for phase in ("conditioning", "diffusion", "decode", "encode"):
+            progress(phase)
+        media = output_dir / FAKE_OUTPUT_NAME
+        media.write_text(
+            json.dumps({"fake": True, "note": "fake pipeline output, not media", "request": request.to_json()}),
+            encoding="utf-8",
+        )
+        stage1_w, stage1_h = recipe.stage1_size(request.width, request.height)
+        return RenderResult(
+            media_path=media,
+            media_format=MEDIA_FORMAT_FAKE,
+            width=request.width,
+            height=request.height,
+            stage1_width=stage1_w,
+            stage1_height=stage1_h,
+            fps=request.fps,
+            frames=request.frames,
+            has_audio=False,
+            audio_sample_rate=0,
+            duration_s=request.frames / request.fps,
+            conditioning_ms=0.0,
+            diffusion_ms=0.0,
+            decode_ms=0.0,
+            encode_ms=0.0,
+            peak_vram_bytes=0,
+            peak_vram_reserved_bytes=0,
+            vram_allocated_after_bytes=0,
+            vram_reserved_after_bytes=0,
+        )
+
+    def close(self) -> None:
+        return None

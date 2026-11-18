@@ -1,0 +1,208 @@
+"""GPU-worker protocol: strict parsing, recipe-locked conditioning, framing limits."""
+
+import json
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from i_am_the_director_now.inference import protocol, recipe
+from i_am_the_director_now.inference.protocol import (
+    Complete,
+    Conditioning,
+    DeviceInfo,
+    ErrorMessage,
+    Progress,
+    ProtocolError,
+    Ready,
+    RenderRequest,
+    ShutdownRequest,
+    decode_server_message,
+    decode_worker_message,
+    encode,
+)
+
+REPO = Path(__file__).resolve().parents[2]
+BUNDLE = "ltx25-distilled@49b093a39c19"
+OUT = "C:\\media\\staging\\job_0042"
+ANCHOR = "C:\\media\\anchors\\anchor_0041.png"
+REFERENCE = "C:\\media\\uploads\\reference.jpg"
+
+
+def _common(**kw):
+    base = {"job_id": "job_0042", "revision": 42, "model_bundle_id": BUNDLE, "prompt": "The person sets the table.",
+            "seed": 7, "output_dir": OUT}  # fmt: skip
+    base.update(kw)
+    return base
+
+
+def _complete(**kw) -> Complete:
+    data = dict(
+        job_id="job_0042", revision=42, mode="continuation", model_bundle_id=BUNDLE,
+        media_path=OUT + "\\render.mp4", media_format=protocol.MEDIA_FORMAT_MP4, width=576, height=320,
+        stage1_width=288, stage1_height=160, fps=24, frames=49, has_audio=True, audio_sample_rate=48000,
+        duration_s=49 / 24, timings={k: 1.5 for k in protocol.TIMING_KEYS}, peak_vram_bytes=10,
+        peak_vram_reserved_bytes=12, vram_allocated_after_bytes=1, vram_reserved_after_bytes=2,
+        host_rss_bytes=3, io_read_bytes=4, worker_pid=1234, load_count=1, cuda_init_count=1, jobs_completed=2,
+    )  # fmt: skip
+    data.update(kw)
+    return Complete(**data)
+
+
+def test_recipe_matches_components_lock() -> None:
+    lock = tomllib.loads((REPO / "components.lock.toml").read_text(encoding="utf-8"))["recipe"]
+    assert lock["id"] == recipe.RECIPE_ID and lock["pipeline"] == recipe.PIPELINE
+    assert (lock["width"], lock["height"], lock["fps"], lock["frames"]) == (576, 320, 24, 49)
+    assert (recipe.WIDTH, recipe.HEIGHT, recipe.FPS, recipe.FRAMES) == (576, 320, 24, 49)
+    # Upstream halves the FINAL size for stage 1; the request is never doubled.
+    assert recipe.stage1_size(576, 320) == (288, 160) == (lock["stage1_width"], lock["stage1_height"])
+    assert (recipe.FRAMES - 1) % 8 == 0 and recipe.WIDTH % 64 == 0 and recipe.HEIGHT % 64 == 0
+
+
+def test_mode_constructors_lock_the_upstream_bindings() -> None:
+    boot = RenderRequest.reference_bootstrap(reference_path=REFERENCE, **_common())
+    cont = RenderRequest.continuation(anchor_path=ANCHOR, **_common())
+    idle = RenderRequest.idle(anchor_path=ANCHOR, **_common())
+    assert [(c.binding, c.frame_idx, c.strength) for c in boot.conditioning] == [
+        ("guide", 0, recipe.BOOTSTRAP_GUIDE_STRENGTH)
+    ]
+    assert [(c.binding, c.frame_idx, c.strength) for c in cont.conditioning] == [
+        ("replace", 0, recipe.ANCHOR_REPLACE_STRENGTH)
+    ]
+    assert [(c.path, c.binding, c.frame_idx) for c in idle.conditioning] == [
+        (ANCHOR, "replace", 0),
+        (ANCHOR, "guide", 48),
+    ]
+    for request in (boot, cont, idle):
+        assert (request.width, request.height, request.fps, request.frames) == (576, 320, 24, 49)
+        assert decode_server_message(encode(request)) == request
+
+
+@pytest.mark.parametrize(
+    ("mode", "items", "why"),
+    [
+        ("reference_bootstrap", [(REFERENCE, 0, "replace", 1.0)], "bootstrap must guide, never replace"),
+        ("reference_bootstrap", [(REFERENCE, 0, "guide", 1.0)], "guide strength is recipe-locked"),
+        ("continuation", [(ANCHOR, 0, "guide", 1.0)], "continuation replaces frame 0"),
+        ("continuation", [(ANCHOR, 9, "replace", 1.0)], "continuation anchors frame 0"),
+        ("idle", [(ANCHOR, 0, "replace", 1.0)], "idle needs the end guide"),
+        ("idle", [(ANCHOR, 0, "replace", 1.0), (REFERENCE, 48, "guide", 1.0)], "same anchor at both ends"),
+    ],
+)
+def test_mode_conditioning_shapes_are_enforced(mode, items, why) -> None:
+    conditioning = tuple(Conditioning(p, f, b, s) for p, f, b, s in items)
+    with pytest.raises(ProtocolError):
+        RenderRequest(mode=mode, conditioning=conditioning, width=576, height=320, fps=24, frames=49, **_common())
+
+
+def test_replace_must_start_a_causal_latent() -> None:
+    Conditioning(ANCHOR, 9, "replace", 1.0)
+    with pytest.raises(ProtocolError, match="1 \\+ 8k"):
+        Conditioning(ANCHOR, 48, "replace", 1.0)
+    assert Conditioning(ANCHOR, 48, "guide", 1.0).frame_idx == 48
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "media\\anchor.png",  # relative
+        "C:\\media\\..\\secrets\\anchor.png",
+        "C:/media/anchor.png",
+        "\\\\server\\share\\anchor.png",
+        "C:\\media\\anchor.png:stream",
+        "C:\\media\\\\anchor.png",
+        "C:\\media\\anchor.gif",
+        "C:\\media\\anchor\x07.png",
+    ],
+)
+def test_unsafe_conditioning_paths_are_rejected(path) -> None:
+    with pytest.raises(ProtocolError):
+        Conditioning(path, 0, "replace", 1.0)
+
+
+def test_final_size_only_and_profile_locked() -> None:
+    for kw in ({"width": 1152, "height": 640}, {"width": 288, "height": 160}, {"fps": 25}, {"frames": 50}):
+        with pytest.raises(ProtocolError):
+            RenderRequest.continuation(anchor_path=ANCHOR, **_common(**kw))
+
+
+def _line(data: dict) -> bytes:
+    return json.dumps(data).encode() + b"\n"
+
+
+def test_strict_decoding() -> None:
+    good = RenderRequest.continuation(anchor_path=ANCHOR, **_common()).to_json()
+    assert isinstance(decode_server_message(_line(good)), RenderRequest)
+    mutations = [
+        {**good, "protocol": 2},
+        {**good, "protocol": True},
+        {**good, "type": "complete"},
+        {**good, "extra": 1},
+        {k: v for k, v in good.items() if k != "seed"},
+        {**good, "seed": True},
+        {**good, "seed": -1},
+        {**good, "revision": 1.0},
+        {**good, "job_id": "job 42"},
+        {**good, "model_bundle_id": "ltx"},
+        {**good, "prompt": " "},
+        {**good, "prompt": "x" * (protocol.MAX_PROMPT_CHARS + 1)},
+        {**good, "prompt": "a\x00b"},
+        {**good, "output_dir": "relative\\dir"},
+        {**good, "conditioning": []},
+        {**good, "conditioning": [{**good["conditioning"][0], "strength": "1"}]},
+        {**good, "conditioning": [{**good["conditioning"][0], "bytes": "AAAA"}]},
+    ]
+    for data in mutations:
+        with pytest.raises(ProtocolError):
+            decode_server_message(_line(data))
+    for raw in (b"not json\n", b"[1]\n", b'{"protocol":1,"type":"render","seed":NaN}\n'):
+        with pytest.raises(ProtocolError):
+            decode_server_message(raw)
+    with pytest.raises(ProtocolError, match="exceeds"):
+        decode_server_message(b"{" + b" " * protocol.MAX_LINE_BYTES + b"}")
+    assert protocol.peek_job_id(_line({"job_id": "job_9", "type": "bogus"})) == "job_9"
+    assert isinstance(decode_server_message(encode(ShutdownRequest())), ShutdownRequest)
+
+
+def test_worker_messages_round_trip() -> None:
+    ready = Ready(
+        worker_pid=4321, generation=2, model_bundle_id=BUNDLE, recipe_id=recipe.RECIPE_ID, fake=False,
+        device=DeviceInfo("NVIDIA GeForce RTX 5090", "12.0", 34190458880), load_ms=12.5, load_count=1,
+        cuda_init_count=1,
+    )  # fmt: skip
+    messages = [
+        ready,
+        Progress("job_0042", "diffusion"),
+        _complete(),
+        ErrorMessage("job_0042", "OOM", "CUDA out of memory", False),
+        ErrorMessage(None, "BUNDLE_UNAVAILABLE", "missing", True),
+    ]
+    for message in messages:
+        line = encode(message)
+        assert line.endswith(b"\n") and line.count(b"\n") == 1
+        assert decode_worker_message(line) == message
+
+
+def test_worker_message_validation() -> None:
+    good = _complete().to_json()
+    for data in (
+        {**good, "timings": {"total_ms": 1.0}},
+        {**good, "media_format": "webm"},
+        {**good, "has_audio": 1},
+        {**good, "jobs_completed": 0},
+        {**good, "media_path": "render.mp4"},
+    ):
+        with pytest.raises(ProtocolError):
+            decode_worker_message(_line(data))
+    with pytest.raises(ProtocolError):
+        decode_worker_message(_line({"protocol": 1, "type": "progress", "job_id": "j", "phase": "sleeping"}))
+    with pytest.raises(ProtocolError):
+        ErrorMessage("j", "SEGFAULT", "x", True)
+    long = ErrorMessage("j", "INTERNAL", "x" * 5000, False)
+    assert len(long.message) == protocol.MAX_MESSAGE_CHARS
+
+
+def test_is_within_is_case_insensitive_and_boundary_safe() -> None:
+    assert protocol.is_within("C:\\Media\\Staging\\job\\render.mp4", "c:\\media\\staging")
+    assert not protocol.is_within("C:\\media\\staging2\\x.mp4", "C:\\media\\staging")
+    assert protocol.is_within("C:\\media", "C:\\media\\")

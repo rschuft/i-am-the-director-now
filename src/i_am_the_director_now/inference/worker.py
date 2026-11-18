@@ -1,0 +1,292 @@
+"""Persistent LTX GPU worker child: ``python -m i_am_the_director_now.inference.worker``.
+
+Lifecycle: claim stdout for the protocol (any stray library output is redirected to
+stderr), verify the model bundle, initialize CUDA and build the pinned DistilledPipeline
+once, emit ``ready``, then serve ``render`` requests from stdin strictly one at a time
+until ``shutdown`` or end of input. Logs go to stderr only.
+
+Exit codes: 0 clean shutdown, 2 startup failure (bundle/device), 4 fatal CUDA failure.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import IO
+
+from i_am_the_director_now.inference import protocol, recipe
+from i_am_the_director_now.inference.engine import (
+    BadRequest,
+    Engine,
+    StartupFailure,
+    WorkerFailure,
+    host_rss_bytes,
+    io_read_bytes,
+)
+from i_am_the_director_now.inference.fake_pipeline import FAKE_ENV, FAKE_STARTUP_ENV, FakePipeline
+from i_am_the_director_now.inference.protocol import (
+    Complete,
+    ErrorMessage,
+    ProtocolError,
+    Progress,
+    Ready,
+    RenderRequest,
+    ShutdownRequest,
+)
+
+LTX_BUNDLE = "ltx"
+MAX_CONDITIONING_IMAGE_BYTES = 64 << 20
+
+EXIT_OK = 0
+EXIT_STARTUP = 2
+EXIT_FATAL = 4
+
+log = logging.getLogger("i_am_the_director_now.gpu_worker")
+
+
+class ProtocolOut:
+    """The only writer of protocol lines (the original stdout)."""
+
+    def __init__(self, stream: IO[bytes]) -> None:
+        self._stream = stream
+        self._lock = threading.Lock()
+
+    def send(self, message: protocol.WorkerMessage) -> None:
+        data = protocol.encode(message)
+        with self._lock:
+            self._stream.write(data)
+            self._stream.flush()
+
+
+def claim_stdout() -> ProtocolOut:
+    """Keep a private handle on stdout for protocol lines; point fd 1 and ``sys.stdout`` at stderr."""
+    sys.stdout.flush()
+    proto_fd = os.dup(1)
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    return ProtocolOut(os.fdopen(proto_fd, "wb", buffering=0))
+
+
+def _real_path_within(path: str, roots: tuple[str, ...], what: str) -> Path:
+    real = os.path.realpath(path)
+    if os.path.normcase(real) != os.path.normcase(path):
+        raise BadRequest(f"{what} is not canonical (link or alias): {path}")
+    if not any(protocol.is_within(path, root) for root in roots):
+        raise BadRequest(f"{what} is outside the managed media roots: {path}")
+    return Path(path)
+
+
+def check_request_paths(request: RenderRequest, roots: tuple[str, ...]) -> Path:
+    """Filesystem checks the pure protocol cannot make; returns the output directory."""
+    out = _real_path_within(request.output_dir, roots, "output_dir")
+    if not out.is_dir():
+        raise BadRequest(f"output_dir does not exist: {out}")
+    for item in request.conditioning:
+        image = _real_path_within(item.path, roots, "conditioning image")
+        if not image.is_file():
+            raise BadRequest(f"conditioning image does not exist: {image}")
+        if image.stat().st_size > MAX_CONDITIONING_IMAGE_BYTES:
+            raise BadRequest(f"conditioning image is larger than {MAX_CONDITIONING_IMAGE_BYTES} bytes: {image}")
+    return out
+
+
+def verify_ltx_bundle(expected_bundle_id: str):
+    """Resolve the verified LTX bundle (hashes checked at download) and re-check its files' sizes."""
+    from i_am_the_director_now.models.manifest import read_bundle_manifest
+    from i_am_the_director_now.models.resolver import BundleUnavailableError, resolve_bundle
+    from i_am_the_director_now.settings import load_settings
+
+    settings = load_settings()
+    try:
+        bundle = resolve_bundle(settings, LTX_BUNDLE)
+    except BundleUnavailableError as exc:
+        raise StartupFailure(str(exc), code="BUNDLE_UNAVAILABLE") from None
+    if bundle.bundle_id != expected_bundle_id:
+        raise StartupFailure(
+            f"installed LTX bundle {bundle.bundle_id} is not the requested {expected_bundle_id}",
+            code="BUNDLE_UNAVAILABLE",
+        )
+    entry = read_bundle_manifest(settings.bundle_manifest_file)[LTX_BUNDLE]
+    for record in entry["files"]:
+        size = Path(record["local_path"]).stat().st_size
+        if size != record["bytes"]:
+            raise StartupFailure(
+                f"{record['path']} is {size} bytes, the verified file was {record['bytes']}; rerun bootstrap -Models",
+                code="BUNDLE_UNAVAILABLE",
+            )
+    return bundle
+
+
+def load_engine(bundle_id: str) -> Engine:
+    if os.environ.get(FAKE_ENV) == "1":
+        log.warning("FAKE pipeline selected by %s (test harness); no model is loaded", FAKE_ENV)
+        return FakePipeline(bundle_id, os.environ.get(FAKE_STARTUP_ENV))
+    bundle = verify_ltx_bundle(bundle_id)
+    from i_am_the_director_now.inference.ltx_adapter import LtxAdapter  # the only torch/LTX import path
+
+    return LtxAdapter.load(bundle)
+
+
+class Worker:
+    def __init__(self, engine: Engine, out: ProtocolOut, generation: int, roots: tuple[str, ...]) -> None:
+        self.engine = engine
+        self.out = out
+        self.generation = generation
+        self.roots = roots
+        self.jobs_completed = 0
+
+    def ready(self) -> None:
+        e = self.engine
+        self.out.send(
+            Ready(
+                worker_pid=os.getpid(),
+                generation=self.generation,
+                model_bundle_id=e.model_bundle_id,
+                recipe_id=recipe.RECIPE_ID,
+                fake=e.fake,
+                device=e.device,
+                load_ms=round(e.load_ms, 3),
+                load_count=e.load_count,
+                cuda_init_count=e.cuda_init_count,
+            )
+        )
+
+    def serve(self, stdin: IO[bytes]) -> int:
+        while True:
+            line = stdin.readline(protocol.MAX_LINE_BYTES + 1)
+            if not line:
+                log.info("stdin closed; exiting")
+                return EXIT_OK
+            if len(line) > protocol.MAX_LINE_BYTES or not line.endswith(b"\n"):
+                if not line.endswith(b"\n"):
+                    while (rest := stdin.readline(protocol.MAX_LINE_BYTES)) and not rest.endswith(b"\n"):
+                        pass
+                self._error(None, "BAD_REQUEST", f"request line exceeds {protocol.MAX_LINE_BYTES} bytes", False)
+                continue
+            if not line.strip():
+                continue
+            try:
+                message = protocol.decode_server_message(line)
+            except ProtocolError as exc:
+                self._error(protocol.peek_job_id(line), "BAD_REQUEST", str(exc), False)
+                continue
+            if isinstance(message, ShutdownRequest):
+                log.info("shutdown requested")
+                return EXIT_OK
+            code = self.run(message)
+            if code is not None:
+                return code
+
+    def run(self, request: RenderRequest) -> int | None:
+        """Run one job; returns an exit code only when the worker must stop."""
+        try:
+            if request.model_bundle_id != self.engine.model_bundle_id:
+                raise BadRequest(
+                    f"request is for bundle {request.model_bundle_id}; this worker holds {self.engine.model_bundle_id}"
+                )
+            output_dir = check_request_paths(request, self.roots)
+            self.out.send(Progress(request.job_id, "accepted"))
+            read_before = io_read_bytes()
+            started = time.perf_counter()
+            result = self.engine.render(request, output_dir, lambda phase: self._progress(request.job_id, phase))
+            total_ms = (time.perf_counter() - started) * 1000.0
+            read_bytes = max(0, io_read_bytes() - read_before)
+            media = str(result.media_path)
+            if not protocol.is_within(media, request.output_dir) or not result.media_path.is_file():
+                raise WorkerFailure(f"engine did not produce its output inside output_dir: {media}")
+        except WorkerFailure as exc:
+            log.error("job %s failed: %s %s", request.job_id, exc.code, exc)
+            self._error(request.job_id, exc.code, str(exc), exc.fatal)
+            return EXIT_FATAL if exc.fatal else None
+        except Exception as exc:  # noqa: BLE001 - reported to the supervisor, the worker survives
+            log.exception("job %s failed", request.job_id)
+            self._error(request.job_id, "INTERNAL", f"{type(exc).__name__}: {exc}", False)
+            return None
+        self.jobs_completed += 1
+        e = self.engine
+        self.out.send(
+            Complete(
+                job_id=request.job_id,
+                revision=request.revision,
+                mode=request.mode,
+                model_bundle_id=e.model_bundle_id,
+                media_path=media,
+                media_format=result.media_format,
+                width=result.width,
+                height=result.height,
+                stage1_width=result.stage1_width,
+                stage1_height=result.stage1_height,
+                fps=result.fps,
+                frames=result.frames,
+                has_audio=result.has_audio,
+                audio_sample_rate=result.audio_sample_rate,
+                duration_s=round(result.duration_s, 6),
+                timings={
+                    "conditioning_ms": round(result.conditioning_ms, 3),
+                    "diffusion_ms": round(result.diffusion_ms, 3),
+                    "decode_ms": round(result.decode_ms, 3),
+                    "encode_ms": round(result.encode_ms, 3),
+                    "total_ms": round(total_ms, 3),
+                },
+                peak_vram_bytes=result.peak_vram_bytes,
+                peak_vram_reserved_bytes=result.peak_vram_reserved_bytes,
+                vram_allocated_after_bytes=result.vram_allocated_after_bytes,
+                vram_reserved_after_bytes=result.vram_reserved_after_bytes,
+                host_rss_bytes=host_rss_bytes(),
+                io_read_bytes=read_bytes,
+                worker_pid=os.getpid(),
+                load_count=e.load_count,
+                cuda_init_count=e.cuda_init_count,
+                jobs_completed=self.jobs_completed,
+            )
+        )
+        return None
+
+    def _progress(self, job_id: str, phase: str) -> None:
+        if phase in protocol.PHASES:
+            self.out.send(Progress(job_id, phase))
+
+    def _error(self, job_id: str | None, code: str, message: str, fatal: bool) -> None:
+        self.out.send(ErrorMessage(job_id, code, message, fatal))
+
+
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="i_am_the_director_now.inference.worker")
+    parser.add_argument("--generation", type=int, required=True)
+    parser.add_argument("--bundle-id", required=True)
+    parser.add_argument("--allow-root", action="append", required=True, help="managed media root (repeatable)")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    out = claim_stdout()
+    logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    args = parse_args(argv)
+    roots = tuple(protocol.checked_local_path(os.path.realpath(r), "allow-root") for r in args.allow_root)
+    log.info("GPU worker pid %d generation %d starting", os.getpid(), args.generation)
+    try:
+        engine = load_engine(args.bundle_id)
+    except WorkerFailure as exc:
+        log.error("startup failed: %s %s", exc.code, exc)
+        out.send(ErrorMessage(None, exc.code, str(exc), True))
+        return EXIT_STARTUP
+    except Exception as exc:  # noqa: BLE001
+        log.exception("startup failed")
+        out.send(ErrorMessage(None, "INTERNAL", f"{type(exc).__name__}: {exc}", True))
+        return EXIT_STARTUP
+    worker = Worker(engine, out, args.generation, roots)
+    worker.ready()
+    try:
+        return worker.serve(sys.stdin.buffer)
+    finally:
+        engine.close()
+        log.info("GPU worker pid %d exiting", os.getpid())
+
+
+if __name__ == "__main__":
+    sys.exit(main())

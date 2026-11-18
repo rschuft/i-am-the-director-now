@@ -164,7 +164,12 @@ class OutputTail:
 
 
 class ManagedChild:
-    """One windowless child process in its own kill-on-close job, output drained."""
+    """One windowless child process in its own kill-on-close job, output drained.
+
+    By default stdout and stderr are merged into the drained tail and stdin is closed.
+    With ``protocol_pipes=True`` (the GPU worker) stdin and stdout are pipes owned by the
+    caller (``stdin`` / ``stdout``) and only stderr, the child's log, is drained.
+    """
 
     def __init__(
         self,
@@ -174,15 +179,16 @@ class ManagedChild:
         cwd: Path,
         log_file: Path | None = None,
         tail_lines: int = 400,
+        protocol_pipes: bool = False,
     ) -> None:
         self.output = OutputTail(tail_lines, log_file)
         self._job = _Job()
         try:
             self._proc = subprocess.Popen(
                 list(args),
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.PIPE if protocol_pipes else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
+                stderr=subprocess.PIPE if protocol_pipes else subprocess.STDOUT,
                 cwd=str(cwd),
                 env=dict(env),
                 creationflags=CHILD_CREATION_FLAGS,
@@ -198,14 +204,30 @@ class ManagedChild:
             self._proc.wait()
             self._job.close()
             raise
+        self._protocol_pipes = protocol_pipes
+        drained = self._proc.stderr if protocol_pipes else self._proc.stdout
         self._reader = threading.Thread(
-            target=self.output.consume, args=(self._proc.stdout,), name=f"child-output-{self._proc.pid}", daemon=True
+            target=self.output.consume, args=(drained,), name=f"child-output-{self._proc.pid}", daemon=True
         )
         self._reader.start()
 
     @property
     def pid(self) -> int:
         return self._proc.pid
+
+    @property
+    def stdin(self) -> IO[bytes]:
+        """The child's stdin pipe (``protocol_pipes`` only)."""
+        if not self._protocol_pipes or self._proc.stdin is None:
+            raise RuntimeError("this child has no protocol stdin")
+        return self._proc.stdin
+
+    @property
+    def stdout(self) -> IO[bytes]:
+        """The child's stdout pipe, read by the caller (``protocol_pipes`` only)."""
+        if not self._protocol_pipes or self._proc.stdout is None:
+            raise RuntimeError("this child's stdout is drained into its output tail")
+        return self._proc.stdout
 
     def poll(self) -> int | None:
         return self._proc.poll()
@@ -225,8 +247,12 @@ class ManagedChild:
             self._proc.kill()
             code = self._proc.wait(timeout)
         self._reader.join(timeout)
-        if self._proc.stdout is not None:
-            self._proc.stdout.close()
+        for pipe in (getattr(self._proc, name, None) for name in ("stdin", "stdout", "stderr")):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
         self._job.close()
         return code
 
