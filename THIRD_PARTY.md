@@ -1,0 +1,53 @@
+# Third-party components
+
+This repository commits no third-party binaries, wheels or model weights. Bootstrap fetches
+the components below into the ignored `.venv/` and `.local/` directories from their official
+sources. Licenses were read from each component's own package metadata or repository on
+2026-11-17. Exact versions and hashes are in `uv.lock`, `components.lock.toml` and
+`web/package-lock.json`. Transitive packages have their own licenses in their metadata.
+
+## Tools and native components
+
+| Component | Version / identity | License | Source |
+|---|---|---|---|
+| uv | 0.13.8 | MIT OR Apache-2.0 | https://github.com/astral-sh/uv |
+| llama.cpp (CPU x64 binaries) | v0.7.0 (build b11669, commit 620d2225) | MIT; the archive also ships `libomp.dll` under `LICENSE-LLVM-OpenMP` (Apache-2.0 WITH LLVM-exception) | https://github.com/ggml-org/llama.cpp |
+| FFmpeg (existing local build, not redistributed) | 8.0.1-full_build-www.gyan.dev | GPL-3.0-or-later (configured with `--enable-gpl --enable-version3`) | https://www.gyan.dev/ffmpeg/builds/ |
+| LTX-2 source (ltx-core, ltx-pipelines) | v1.6.2, commit f0f2f8607189c78a72420b2b63cb1975b5eca179 | Apache-2.0 (code) | https://github.com/Lightricks/LTX-2 |
+
+The LTX-2 repository also carries the LTX-2 and LTX-2.x Community License Agreements
+(`LICENSE-2`, `LICENSE-2_x`), which govern the model weights. Model weights are gated,
+downloaded separately after the owner accepts the terms, and never committed.
+
+## Python packages (direct dependencies)
+
+| Package | Version | License |
+|---|---|---|
+| fastapi | 0.163.2 | MIT |
+| uvicorn | 0.54.0 | BSD-3-Clause |
+| torch | 2.13.0+cu132 | Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause (package metadata). The Windows CUDA wheel bundles NVIDIA CUDA/cuDNN runtime libraries under NVIDIA's license terms. |
+| torchvision | 0.28.0+cu132 | BSD-3-Clause |
+| torchaudio (via ltx-core) | 2.11.1+cu132 | BSD-2-Clause |
+| transformers | 5.14.1 | Apache-2.0 |
+| ltx-core | 1.6.2 | Apache-2.0 |
+| ltx-pipelines | 1.6.2 | Apache-2.0 |
+
+Notable packages pulled in by LTX: accelerate (Apache-2.0), safetensors (Apache-2.0),
+einops (MIT), numpy (BSD-3-Clause and others), scipy (BSD-3-Clause), av / PyAV (BSD-3-Clause;
+its wheels bundle LGPL FFmpeg libraries), openimageio (Apache-2.0), pillow (MIT-CMU),
+cloudpickle (BSD-3-Clause), tqdm (MPL-2.0 AND MIT), colour-science (BSD-3-Clause),
+huggingface-hub (Apache-2.0).
+
+Development only: pytest (MIT), httpx (BSD-3-Clause).
+
+## Web (build-time; only the compiled `web/dist` is served)
+
+| Package | Version | License |
+|---|---|---|
+| react | 19.3.1 | MIT |
+| react-dom | 19.3.1 | MIT |
+| vite | 8.3.8 | MIT |
+| @vitejs/plugin-react | 6.3.0 | MIT |
+| typescript | 7.0.2 | Apache-2.0 |
+| @types/react, @types/react-dom | 19.3.0 | MIT |
+| vitest | 5.1.0 | MIT |

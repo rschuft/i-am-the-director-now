@@ -4,48 +4,44 @@
     Idempotent clone-local bootstrap for I Am the Director Now.
 
 .DESCRIPTION
-    1. Acquires the pinned uv executable into .local/tools/uv/ and verifies SHA-256.
-    2. Creates the clone-root CPython 3.12 virtual environment .venv/ (py -3.12 -m venv).
-    3. Syncs .venv exactly from the committed uv.lock (uv sync --locked).
-    4. Runs pip check.
+    1. Creates the clone-root CPython 3.12 virtual environment .venv/ (py -3.12 -m venv).
+    2. Acquires the pinned uv executable into .local/tools/uv/ and verifies SHA-256.
+    3. Syncs .venv exactly from the committed uv.lock (uv sync --locked) and runs pip check.
+    4. Maintains the read-only pinned LTX-2 source checkout under .local/upstream/LTX-2.
+    5. Acquires the pinned CPU llama.cpp release into .local/tools/llama/ and verifies SHA-256.
+    6. Resolves the existing FFmpeg build and records it in .local/config/ffmpeg.json.
 
-    All state stays under the clone: .venv/ and .local/ (both Git-ignored). A second run
-    re-verifies the uv hash and the environment and changes nothing. Tracked files are never
-    modified, except uv.lock when the maintainer explicitly passes -Lock.
+    Pins come from components.lock.toml (non-Python components) and uv.lock (Python).
+    All state stays under the clone: .venv/ and .local/ (both Git-ignored). A second run only
+    re-verifies hashes and the environment. Tracked files are never modified, except uv.lock
+    when the maintainer explicitly passes -Lock. No model weights are downloaded here.
 
 .PARAMETER Dev
     Also install the 'dev' dependency group (pytest, httpx) for running the test suite.
 
 .PARAMETER Lock
     Maintainer only: re-resolve uv.lock from pyproject.toml before syncing.
+
+.PARAMETER FFmpegDir
+    Directory holding ffmpeg.exe and ffprobe.exe. Overrides the recorded path and the
+    components.lock.toml default; the choice is recorded for later runs.
 #>
 [CmdletBinding()]
 param(
     [switch]$Dev,
-    [switch]$Lock
+    [switch]$Lock,
+    [string]$FFmpegDir
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-# Pinned uv release (docs/dependency-pins.json build_pins.uv).
-# Archive SHA-256 source: the official release asset
-#   https://github.com/astral-sh/uv/releases/download/0.13.8/uv-x86_64-pc-windows-msvc.zip.sha256
-# which matches the GitHub release API asset digest for uv-x86_64-pc-windows-msvc.zip.
-# The uv.exe SHA-256 was computed from the archive after it verified against that checksum.
-$UvVersion = '0.13.8'
-$UvArchiveName = 'uv-x86_64-pc-windows-msvc.zip'
-$UvUrl = "https://github.com/astral-sh/uv/releases/download/$UvVersion/$UvArchiveName"
-$UvArchiveSha256 = '529e78a9cec6cd7e3e014f7ecd8bda0c113969d4ed0f2efeedb85c30943325b8'
-$UvExeSha256 = '03fa174894b9d0cbe08762d40d1c2c64d10e875bd56f1a1e334ee1e00d60cdbe'
-
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Venv = Join-Path $Repo '.venv'
 $Py = Join-Path $Venv 'Scripts\python.exe'
 $Local = Join-Path $Repo '.local'
-$UvDir = Join-Path $Local 'tools\uv'
-$Uv = Join-Path $UvDir 'uv.exe'
+$ComponentsLock = Join-Path $Repo 'components.lock.toml'
 
 function Write-Step([string]$Message) {
     Write-Host "[bootstrap] $Message"
@@ -63,36 +59,19 @@ function Get-Sha256([string]$Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
-function Install-Uv {
-    if ((Test-Path -LiteralPath $Uv -PathType Leaf) -and ((Get-Sha256 $Uv) -eq $UvExeSha256)) {
-        Write-Step "uv $UvVersion present, SHA-256 verified: $Uv"
-        return
+function Resolve-RepoPath([string]$Relative) {
+    Join-Path $Repo ($Relative -replace '/', '\')
+}
+
+function Save-VerifiedDownload {
+    # Downloads $Url to $Destination and verifies its SHA-256; deletes it on mismatch.
+    param([string]$Url, [string]$Destination, [string]$Sha256)
+    Invoke-WebRequest -Uri $Url -OutFile $Destination -UseBasicParsing
+    $actual = Get-Sha256 $Destination
+    if ($actual -ne $Sha256) {
+        Remove-Item -LiteralPath $Destination -Force
+        throw "SHA-256 mismatch for $Url`: expected $Sha256, got $actual"
     }
-    Write-Step "Acquiring uv $UvVersion from $UvUrl"
-    New-Item -ItemType Directory -Force -Path $UvDir | Out-Null
-    $staging = Join-Path $UvDir ".staging-$PID"
-    if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
-    New-Item -ItemType Directory -Path $staging | Out-Null
-    try {
-        $archive = Join-Path $staging $UvArchiveName
-        Invoke-WebRequest -Uri $UvUrl -OutFile $archive -UseBasicParsing
-        $actual = Get-Sha256 $archive
-        if ($actual -ne $UvArchiveSha256) {
-            throw "uv archive SHA-256 mismatch: expected $UvArchiveSha256, got $actual"
-        }
-        $extract = Join-Path $staging 'x'
-        Expand-Archive -LiteralPath $archive -DestinationPath $extract
-        $exe = Join-Path $extract 'uv.exe'
-        $actual = Get-Sha256 $exe
-        if ($actual -ne $UvExeSha256) {
-            throw "uv.exe SHA-256 mismatch: expected $UvExeSha256, got $actual"
-        }
-        Move-Item -LiteralPath $exe -Destination $Uv -Force
-    }
-    finally {
-        Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    Write-Step "uv $UvVersion installed, SHA-256 verified: $Uv"
 }
 
 function Get-PythonVersion([string]$Exe) {
@@ -138,6 +117,174 @@ function Initialize-Venv {
     Assert-Python312 $Py 'The new .venv interpreter' | Out-Null
 }
 
+function Read-ComponentsLock {
+    $json = & $Py -I -c 'import json, sys, tomllib; print(json.dumps(tomllib.load(open(sys.argv[1], "rb"))))' $ComponentsLock
+    if ($LASTEXITCODE -ne 0) { throw "Cannot parse $ComponentsLock" }
+    return ($json | ConvertFrom-Json)
+}
+
+function Install-Uv($Pin) {
+    $dir = Resolve-RepoPath $Pin.install_dir
+    $uv = Join-Path $dir 'uv.exe'
+    if ((Test-Path -LiteralPath $uv -PathType Leaf) -and ((Get-Sha256 $uv) -eq $Pin.exe_sha256)) {
+        Write-Step "uv $($Pin.version) present, SHA-256 verified"
+        return $uv
+    }
+    Write-Step "Acquiring uv $($Pin.version) from $($Pin.url)"
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $staging = Join-Path $dir ".staging-$PID"
+    if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
+    New-Item -ItemType Directory -Path $staging | Out-Null
+    try {
+        $archive = Join-Path $staging 'uv.zip'
+        Save-VerifiedDownload $Pin.url $archive $Pin.archive_sha256
+        $extract = Join-Path $staging 'x'
+        Expand-Archive -LiteralPath $archive -DestinationPath $extract
+        $exe = Join-Path $extract 'uv.exe'
+        $actual = Get-Sha256 $exe
+        if ($actual -ne $Pin.exe_sha256) {
+            throw "uv.exe SHA-256 mismatch: expected $($Pin.exe_sha256), got $actual"
+        }
+        Move-Item -LiteralPath $exe -Destination $uv -Force
+    }
+    finally {
+        Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Step "uv $($Pin.version) installed, SHA-256 verified"
+    return $uv
+}
+
+function Sync-LtxSource($Pin) {
+    # Read-only reference checkout of the exact pinned commit; never overwrites local edits.
+    $dir = Resolve-RepoPath $Pin.source_checkout
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+        throw 'Git was not found on PATH; it is required for the pinned LTX-2 source.'
+    }
+    $env:GIT_TERMINAL_PROMPT = '0'
+    if (Test-Path -LiteralPath (Join-Path $dir '.git')) {
+        $head = (& git -C $dir rev-parse HEAD 2>$null)
+        $dirty = (& git -C $dir status --porcelain --untracked-files=no)
+        if ($dirty) {
+            throw "The LTX-2 checkout at $dir has local modifications; restore it or delete it and rerun."
+        }
+        if ("$head".Trim() -eq $Pin.commit) {
+            Write-Step "LTX-2 source at $($Pin.tag) ($($Pin.commit)) verified"
+            return
+        }
+    }
+    elseif (Test-Path -LiteralPath $dir) {
+        throw "$dir exists but is not a Git checkout; delete it and rerun."
+    }
+    else {
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        Invoke-Checked git @('-C', $dir, 'init', '-q')
+        Invoke-Checked git @('-C', $dir, 'remote', 'add', 'origin', $Pin.repository)
+    }
+    Write-Step "Fetching LTX-2 $($Pin.tag) ($($Pin.commit))"
+    Invoke-Checked git @('-C', $dir, 'fetch', '-q', '--depth', '1', 'origin', $Pin.commit)
+    Invoke-Checked git @('-C', $dir, 'checkout', '-q', '--detach', 'FETCH_HEAD')
+    $head = "$(& git -C $dir rev-parse HEAD)".Trim()
+    if ($head -ne $Pin.commit) { throw "LTX-2 checkout HEAD $head does not match pin $($Pin.commit)" }
+    Write-Step "LTX-2 source checked out at $head"
+}
+
+function Test-LlamaInstall([string]$Dir, [string]$ArchiveSha256) {
+    $manifest = Join-Path $Dir 'SHA256SUMS'
+    if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { return $false }
+    $lines = Get-Content -LiteralPath $manifest
+    if (-not $lines -or $lines[0] -ne "# archive $ArchiveSha256") { return $false }
+    foreach ($line in $lines | Select-Object -Skip 1) {
+        $hash, $name = $line -split '  ', 2
+        $file = Join-Path $Dir $name
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Sha256 $file) -ne $hash) { return $false }
+    }
+    return $true
+}
+
+function Install-LlamaCpp($Pin) {
+    $dir = Resolve-RepoPath $Pin.install_dir
+    $label = "llama.cpp $($Pin.release_tag) ($($Pin.binary_build_tag), CPU x64)"
+    if (Test-LlamaInstall $dir $Pin.archive_sha256) {
+        Write-Step "$label present, file hashes verified"
+        return
+    }
+    Write-Step "Acquiring $label from $($Pin.url)"
+    $parent = Split-Path -Parent $dir
+    New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    $staging = Join-Path $parent ".llama-staging-$PID"
+    if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
+    New-Item -ItemType Directory -Path $staging | Out-Null
+    try {
+        $archive = Join-Path $staging $Pin.asset
+        Save-VerifiedDownload $Pin.url $archive $Pin.archive_sha256
+        $extract = Join-Path $staging 'x'
+        Expand-Archive -LiteralPath $archive -DestinationPath $extract
+        if (-not (Test-Path -LiteralPath (Join-Path $extract $Pin.server) -PathType Leaf)) {
+            throw "$($Pin.asset) does not contain $($Pin.server)"
+        }
+        # Record per-file hashes of the verified archive contents for cheap re-verification.
+        $sums = @("# archive $($Pin.archive_sha256)")
+        foreach ($f in Get-ChildItem -LiteralPath $extract -File -Recurse | Sort-Object FullName) {
+            $sums += "$(Get-Sha256 $f.FullName)  $([IO.Path]::GetRelativePath($extract, $f.FullName))"
+        }
+        Set-Content -LiteralPath (Join-Path $extract 'SHA256SUMS') -Value $sums -Encoding utf8NoBOM
+        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+        Move-Item -LiteralPath $extract -Destination $dir
+    }
+    finally {
+        Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Step "$label installed, SHA-256 verified"
+}
+
+function Resolve-FFmpeg($Pin, [string]$Override) {
+    $stateFile = Resolve-RepoPath $Pin.state_file
+    $state = $null
+    if (Test-Path -LiteralPath $stateFile -PathType Leaf) {
+        $state = Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json
+    }
+    $dir = if ($Override) { $Override } elseif ($state) { $state.dir } else { $Pin.default_dir }
+    $ffmpeg = Join-Path $dir 'ffmpeg.exe'
+    $ffprobe = Join-Path $dir 'ffprobe.exe'
+    if (-not (Test-Path -LiteralPath $ffmpeg -PathType Leaf) -or -not (Test-Path -LiteralPath $ffprobe -PathType Leaf)) {
+        throw "FFmpeg $($Pin.version) not found: expected ffmpeg.exe and ffprobe.exe in '$dir'. Install it there or rerun with -FFmpegDir <folder containing ffmpeg.exe and ffprobe.exe>."
+    }
+    $versionLine = "$(& $ffmpeg -hide_banner -version | Select-Object -First 1)".Trim()
+    if ($versionLine -notmatch "^ffmpeg version $([regex]::Escape($Pin.version))\b") {
+        throw "FFmpeg at '$dir' reports '$versionLine'; version $($Pin.version) is required."
+    }
+    $encoders = & $ffmpeg -hide_banner -encoders
+    foreach ($enc in $Pin.required_encoders) {
+        if (-not ($encoders | Select-String -Pattern "^\s*[VAS][\.A-Z]{5}\s+$([regex]::Escape($enc))\s")) {
+            throw "FFmpeg at '$dir' lacks the required '$enc' encoder."
+        }
+    }
+    $record = [ordered]@{
+        dir             = $dir
+        ffmpeg          = $ffmpeg
+        ffprobe         = $ffprobe
+        version_line    = $versionLine
+        ffmpeg_sha256   = Get-Sha256 $ffmpeg
+        ffprobe_sha256  = Get-Sha256 $ffprobe
+        encoders        = @($Pin.required_encoders)
+        matches_pinned  = $false
+    }
+    $record.matches_pinned = ($record.ffmpeg_sha256 -eq $Pin.ffmpeg_sha256) -and ($record.ffprobe_sha256 -eq $Pin.ffprobe_sha256)
+    if (-not $record.matches_pinned) {
+        Write-Warning "FFmpeg at '$dir' is version $($Pin.version) but its SHA-256 differs from components.lock.toml; recording the observed binary."
+    }
+    $json = $record | ConvertTo-Json
+    $existing = if (Test-Path -LiteralPath $stateFile -PathType Leaf) { Get-Content -LiteralPath $stateFile -Raw } else { '' }
+    if ($existing.Trim() -ne $json.Trim()) {
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $stateFile) | Out-Null
+        Set-Content -LiteralPath $stateFile -Value $json -Encoding utf8NoBOM
+        Write-Step "FFmpeg resolved and recorded: $ffmpeg"
+    }
+    else {
+        Write-Step "FFmpeg $($Pin.version) at '$dir' verified (libx264, aac)"
+    }
+}
+
 # Keep uv and Python confined to this clone and independent of any activated environment.
 foreach ($name in 'VIRTUAL_ENV', 'CONDA_PREFIX', 'PYTHONHOME', 'PYTHONPATH') {
     Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
@@ -146,8 +293,9 @@ $env:UV_PROJECT_ENVIRONMENT = $Venv
 $env:UV_CACHE_DIR = Join-Path $Local 'cache\uv'
 $env:UV_PYTHON_DOWNLOADS = 'never'
 
-Install-Uv
 Initialize-Venv
+$Pins = Read-ComponentsLock
+$Uv = Install-Uv $Pins.uv
 
 $uvCommon = @('--no-managed-python', '--python', $Py, '--project', $Repo)
 if ($Lock) {
@@ -162,5 +310,9 @@ Invoke-Checked $Uv $syncArgs
 
 Write-Step 'Running pip check'
 Invoke-Checked $Py @('-I', '-m', 'pip', 'check')
+
+Sync-LtxSource $Pins.ltx
+Install-LlamaCpp $Pins.llama_cpp
+Resolve-FFmpeg $Pins.ffmpeg $FFmpegDir
 
 Write-Step 'Bootstrap complete.'

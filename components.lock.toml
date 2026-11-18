@@ -1,0 +1,88 @@
+# Pinned non-Python components, toolchain expectations and the GPU recipe.
+# scripts/bootstrap.ps1 reads this file; Python packages are pinned in pyproject.toml + uv.lock.
+# Hashes below were verified on the target Windows machine on 2026-11-17.
+
+schema = "i-am-the-director-now.components.v1"
+
+[python]
+version = "3.12.10"
+abi = "cp312-cp312-win_amd64"
+venv = ".venv"
+creation = "py -3.12 -m venv .venv"
+
+[uv]
+version = "0.13.8"
+url = "https://github.com/astral-sh/uv/releases/download/0.13.8/uv-x86_64-pc-windows-msvc.zip"
+archive_sha256 = "529e78a9cec6cd7e3e014f7ecd8bda0c113969d4ed0f2efeedb85c30943325b8"
+archive_sha256_source = "official release asset uv-x86_64-pc-windows-msvc.zip.sha256; equals the GitHub release API asset digest"
+# Computed from the archive after it matched archive_sha256.
+exe_sha256 = "03fa174894b9d0cbe08762d40d1c2c64d10e875bd56f1a1e334ee1e00d60cdbe"
+install_dir = ".local/tools/uv"
+
+[python_stack]
+# Mirrors the direct pins in pyproject.toml; uv.lock is authoritative for resolution.
+torch_index = "https://download.pytorch.org/whl/cu132"
+torch = "2.13.0+cu132"
+torchvision = "0.28.0+cu132"
+# Transitive (required by ltx-core); routed by ltx-core's own source to the test/cu132
+# index, which serves the identical wheel bytes as the stable cu132 index.
+torchaudio = "2.11.1+cu132"
+torchaudio_index = "https://download.pytorch.org/whl/test/cu132/"
+torchaudio_wheel_sha256 = "c3a9228e74828810bc7afcf6cc3df5bd8f6557ba07fc73d14d66c981b221b3ab"
+transformers = "5.14.1"
+
+[ltx]
+repository = "https://github.com/Lightricks/LTX-2.git"
+tag = "v1.6.2"
+commit = "f0f2f8607189c78a72420b2b63cb1975b5eca179"
+packages = ["ltx-core==1.6.2", "ltx-pipelines==1.6.2"]
+# Read-only reference checkout (docs, pipeline source); installation uses the uv git source.
+source_checkout = ".local/upstream/LTX-2"
+excluded = ["ltx-trainer", "ltx-kernels", "videoseal", "audioseal", "natten"]
+
+[recipe]
+id = "distilled-2.5-two-stage"
+pipeline = "ltx_pipelines.distilled.DistilledPipeline"
+quantization = "fp8-cast-from-bf16"
+native_extension = "none"
+video_vae = "conv"
+width = 576
+height = 320
+stage1_width = 288
+stage1_height = 160
+frames = 49
+fps = 24
+
+[gpu]
+# Observed on the target machine (nvidia-smi); the runtime needs only the driver.
+name = "NVIDIA GeForce RTX 5090"
+compute_capability = "12.0"
+vram_mib = 32607
+driver = "616.64"
+cuda_runtime = "13.2 (bundled in the torch cu132 wheels)"
+# Needed only for native extension builds (deferred S14), not for the default runtime.
+cuda_toolkit = "13.2.78"
+msvc = "19.50.35727"
+
+[llama_cpp]
+# Release v0.7.0 publishes its binaries under the nightly build b11669 (the release's
+# nightly-tag.txt); both tags resolve to the same commit.
+release_tag = "v0.7.0"
+binary_build_tag = "b11669"
+commit = "620d2225cc436ab0b001e3200e590e3b286ef9ab"
+asset = "llama-b11669-bin-win-cpu-x64.zip"
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-win-cpu-x64.zip"
+archive_sha256 = "37b3efcf962847ca869745fd4ccf7f5e7e8dacfeff9fa3523b4ca8cdc66d632b"
+archive_sha256_source = "GitHub release API asset digest for llama-b11669-bin-win-cpu-x64.zip"
+install_dir = ".local/tools/llama"
+server = "llama-server.exe"
+
+[ffmpeg]
+# Existing local build, resolved (not downloaded) at bootstrap; the resolved paths and
+# observed hashes are recorded in state_file.
+version = "8.0.1-full_build-www.gyan.dev"
+default_dir = 'C:\tools\ffmpeg-8.0.1-full_build\bin'
+ffmpeg_sha256 = "74db6c184a03dba2bdfe23e1a1f41cf5a8385bc1de6a7a1b26db1dc541abef93"
+ffprobe_sha256 = "55bb6c6289367ae2383efa86b26bf2596f8adb72ac747360eb13df162354161c"
+required_encoders = ["libx264", "aac"]
+state_file = ".local/config/ffmpeg.json"

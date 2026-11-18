@@ -5,10 +5,16 @@ description = "Local Windows continuously steerable image-grounded video directo
 readme = "README.md"
 requires-python = "==3.12.*"
 # Application runtime dependencies. Exact versions and hashes live in uv.lock.
-# S00: loopback placeholder app only. S01 adds the pinned Torch/LTX stack.
+# Direct pins: docs/dependency-pins.json build_pins and architecture "Exact primary pins".
 dependencies = [
     "fastapi>=0.115",
     "uvicorn>=0.32",
+    "torch==2.13.0+cu132",
+    "torchvision==0.28.0+cu132",
+    # LTX 1.6.2 documents breakage with 5.15; hard pin.
+    "transformers==5.14.1",
+    "ltx-core==1.6.2",
+    "ltx-pipelines==1.6.2",
 ]
 
 [project.scripts]
@@ -30,11 +36,27 @@ environments = ["sys_platform == 'win32' and platform_machine == 'AMD64'"]
 required-environments = ["sys_platform == 'win32' and platform_machine == 'AMD64'"]
 python-downloads = "never"
 python-preference = "only-system"
-# S01 adds here, without restructuring this file:
-#   [[tool.uv.index]] name = "pytorch-cu132", url = "https://download.pytorch.org/whl/cu132", explicit = true
-#   [tool.uv.sources] torch/torchvision -> that index; ltx-core/ltx-pipelines -> the
-#   Lightricks/LTX-2 git source at the exact pinned commit (subdirectory per package).
+# torchaudio is not a direct dependency: ltx-core requires it (audio VAE mel transform)
+# and its own source routes it to https://download.pytorch.org/whl/test/cu132/. That
+# index serves the same torchaudio-2.11.1+cu132-py3-none-win_amd64.whl bytes (sha256
+# c3a9228e...) as the stable cu132 index; only the version is constrained here.
+constraint-dependencies = ["torchaudio==2.11.1+cu132"]
+
+# Official PyTorch CUDA 13.2 index, used only for the torch packages.
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu132" }
+torchvision = { index = "pytorch-cu132" }
+# Official Lightricks/LTX-2 v1.6.2 at the exact commit; never same-named PyPI packages.
+ltx-core = { git = "https://github.com/Lightricks/LTX-2.git", rev = "f0f2f8607189c78a72420b2b63cb1975b5eca179", subdirectory = "packages/ltx-core" }
+ltx-pipelines = { git = "https://github.com/Lightricks/LTX-2.git", rev = "f0f2f8607189c78a72420b2b63cb1975b5eca179", subdirectory = "packages/ltx-pipelines" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = ["--import-mode=importlib", "-p", "no:cacheprovider"]
+# Real-GPU contracts are opt-in: pytest -m windows_gpu
+addopts = ["--import-mode=importlib", "-p", "no:cacheprovider", "-m", "not windows_gpu"]
+markers = ["windows_gpu: real RTX 5090 / CUDA contract; run explicitly with -m windows_gpu"]
