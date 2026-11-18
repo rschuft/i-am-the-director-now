@@ -37,11 +37,24 @@ STAGE1_HEIGHT = HEIGHT // 2
 # Continuation and idle start: the committed anchor replaces latent frame 0.
 ANCHOR_REPLACE_STRENGTH = 1.0
 # Reference bootstrap: the uploaded reference guides frame 0 instead of replacing it, so
-# the seed prompt can move/alter the scene. 0.8 is the guide strength of the upstream
-# conditioning example (ltx-pipelines docs/conditioning.md). Identity transfer is best-effort.
-# Still provisional: the one S03 part B render (2026-11-17, a close-up prompt) kept the
-# portrait's face and grey backdrop almost unchanged and showed no space-station setting.
-BOOTSTRAP_GUIDE_STRENGTH = 0.8
+# the seed prompt can move/alter the scene. Identity transfer is best-effort.
+# What strength means upstream (ltx-core VideoConditionByKeyframeIndex, GaussianNoiser,
+# ltx-pipelines helpers.post_process_latent/timesteps_from_mask): the guide is appended as
+# extra tokens at RoPE time frame_idx (0, the same time as the output's first frame) with
+# denoise mask 1 - strength. They start as lerp(reference, noise, 1 - strength), are
+# denoised at timestep sigma * (1 - strength), and every step's prediction is pulled back
+# to strength * reference + (1 - strength) * prediction. At 0.8 (the upstream example for
+# a LATER keyframe, docs/conditioning.md) the guide stays an almost-clean copy of the
+# reference at time 0. The model then continues it like an image-to-video first frame: the
+# S03b render (2026-11-17) kept the portrait's face, framing and grey backdrop and showed no
+# space station. S03c chose 0.5: the guide starts half-noised and each prediction is pulled
+# only halfway back, so the prompt should be able to move the time-0 keyframe. Measured
+# (S03c, 2026-11-17, docs/build-provenance.md): 0.5 and one further trial at 0.3 both still
+# reproduced the reference's layout. Upstream decodes a still by resize_and_center_crop to
+# 576x320, so a 2:3 portrait upload becomes an extreme close-up guide. That crop, not the
+# strength, keeps the setting from changing. 0.5 is kept: lowering it changed nothing
+# visible, and it keeps more of the subject's appearance.
+BOOTSTRAP_GUIDE_STRENGTH = 0.5
 # Anchor-matched idle (S05): the same anchor also guides the final frame so the clip can
 # return to its start pose. 1.0 matches the upstream keyframe-interpolation CLI examples.
 IDLE_END_GUIDE_STRENGTH = 1.0
