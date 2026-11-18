@@ -91,18 +91,22 @@ def _edge_processes(marker: str) -> list[int]:
     return [r["ProcessId"] for r in rows if marker.lower() in (r.get("CommandLine") or "").lower()]
 
 
-def _wait_showing(page, showing: str, bundle_not: str | None = None, timeout_ms: int = CEILING_MS) -> str:
+def _wait_showing(
+    page, showing: str, bundle_not: str | None = None, timeout_ms: int = CEILING_MS, *, fail_fast: bool = True
+) -> str:
     """Wait until the player shows ``showing`` (of a bundle other than ``bundle_not``); its bundle.
 
-    Fails at once when the status line reports a failure instead of waiting out the ceiling."""
+    Fails at once when the status line reports a failure instead of waiting out the ceiling. Pass
+    ``fail_fast=False`` when a failure tone is the expected state, e.g. a page (re)load whose last
+    direction failed before (an interrupted revision after a restart): only the player counts."""
     page.wait_for_function(
-        """([showing, not_]) => {
+        """([showing, not_, failFast]) => {
             const el = document.querySelector('[data-testid=player]');
             const status = document.querySelector('[data-testid=status]');
-            if (status && status.classList.contains('tone-error')) return true;
+            if (failFast && status && status.classList.contains('tone-error')) return true;
             return el && el.dataset.showing === showing && (!not_ || el.dataset.bundle !== not_);
         }""",
-        arg=[showing, bundle_not],
+        arg=[showing, bundle_not, fail_fast],
         timeout=timeout_ms,
         polling=50,
     )

@@ -3,7 +3,9 @@
 Two ``idle`` renders on ONE resident worker, same literal anchor
 (``normalize_upload(person_beside_table.jpg)``), same seed and the recipe idle prompt. The first
 encodes the prompt (Gemma disk stream); the second must hit the prompt-encoding cache, read
-almost nothing from disk, and decode to the same frames. Opt-in and gated on the verified bundle:
+almost nothing from disk, and decode to the same frames. The effective bundle (overrides
+included) is what the worker loads; read volumes are checked against its text encoder file.
+Opt-in and gated on the verified bundle:
     .venv\\Scripts\\python.exe -I -m pytest -m windows_gpu tests/windows_gpu/test_prompt_cache_smoke.py -s
 """
 
@@ -21,7 +23,6 @@ from i_am_the_director_now.inference.protocol import RenderRequest
 from i_am_the_director_now.media.anchors import normalize_upload
 from i_am_the_director_now.media.ffmpeg import FFmpegTools, probe
 from i_am_the_director_now.media.idle import decode_rgb_frames
-from i_am_the_director_now.models.manifest import read_bundle_manifest
 from i_am_the_director_now.models.resolver import BundleUnavailableError, select_bundle
 from i_am_the_director_now.settings import load_settings
 
@@ -73,8 +74,8 @@ def test_second_identical_idle_prompt_skips_the_text_encoder(tmp_path) -> None:
 
     first, second = done
     assert first.worker_pid == second.worker_pid
-    files = read_bundle_manifest(SETTINGS.bundle_manifest_file)["ltx"]["files"]
-    text_encoder_bytes = next(f["bytes"] for f in files if f["path"].startswith("text_encoders/"))
+    # The text encoder file the worker actually streams: the effective bundle's (overrides included).
+    text_encoder_bytes = next(f.bytes for f in LTX.identity if f.role.startswith("text_encoders/"))
     for d in done:
         print(
             f"\n{d.job_id}: {d.timings} read {d.io_read_bytes / GiB:.3f} GiB peak VRAM "

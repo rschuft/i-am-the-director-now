@@ -1,5 +1,9 @@
 """Live CPU director contract: the real pinned llama-server with the verified Gemma bundle.
 
+The director the product starts: ``start_director_service`` selects the effective bundle, so a
+director override in ``.local\\models\\overrides\\director`` that passes its checks is the one tested
+(``test_startup_status`` names the source).
+
 Opt-in (needs the director bundle from ``bootstrap.ps1 -Models``):
     .venv\\Scripts\\python.exe -I -m pytest -m director_live tests/contract/test_director_live.py
 
@@ -65,6 +69,7 @@ class Recorder:
 
 def test_startup_status(service: DirectorService) -> None:
     status = service.status()
+    print(f"\ndirector {status.bundle_id} source={status.bundle_source} fallback={status.fallback_reason!r}")
     assert status.multimodal_validated and status.server_alive
     assert status.model_id == status.bundle_id and status.bundle_id.startswith("director@")
     assert status.ctx_size == 8192 and 2 <= status.threads <= 8

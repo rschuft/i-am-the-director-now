@@ -11,6 +11,8 @@ access). Run explicitly:
 Prompts come from the real CPU director (llama.cpp, CPU only), never hardcoded scene text.
 The seeded opening renders from the normalized upload (the literal first frame, as in the
 product); this test checks the render contract, and the printed media are inspected by hand.
+It runs the product as installed: the effective LTX bundle (``select_bundle``, overrides
+included), and read volumes are checked against the files that bundle selected.
 """
 
 import json
@@ -28,7 +30,6 @@ from i_am_the_director_now.media.anchors import normalize_upload, sha256_file, v
 from i_am_the_director_now.media.bundle import read_part_manifest
 from i_am_the_director_now.media.ffmpeg import FFmpegTools
 from i_am_the_director_now.media.package import package_action
-from i_am_the_director_now.models.manifest import read_bundle_manifest
 from i_am_the_director_now.models.resolver import BundleUnavailableError, select_bundle
 from i_am_the_director_now.settings import load_settings
 
@@ -132,9 +133,9 @@ def test_seeded_opening_then_continuation_on_one_resident_worker(tmp_path) -> No
         assert (opening.load_count, cont.load_count, cont.cuda_init_count) == (1, 1, 1)
         # No checkpoint reread on the second job except the Gemma text encoder, which the recipe
         # disk-streams per job (recipe.RETENTION: everything pinned does not fit in 61.6 GiB RAM).
-        files = read_bundle_manifest(SETTINGS.bundle_manifest_file)["ltx"]["files"]
-        bundle_bytes = sum(f["bytes"] for f in files)
-        text_encoder_bytes = next(f["bytes"] for f in files if f["path"].startswith("text_encoders/"))
+        # Sizes of the files the worker actually loads: the effective bundle (overrides included).
+        bundle_bytes = sum(f.bytes for f in LTX.identity)
+        text_encoder_bytes = next(f.bytes for f in LTX.identity if f.role.startswith("text_encoders/"))
         assert opening.io_read_bytes > bundle_bytes - text_encoder_bytes, (opening.io_read_bytes, bundle_bytes)
         assert cont.io_read_bytes < text_encoder_bytes + 0.02 * bundle_bytes, (
             opening.io_read_bytes, cont.io_read_bytes, text_encoder_bytes, bundle_bytes,

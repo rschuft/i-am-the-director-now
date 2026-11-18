@@ -12,6 +12,8 @@ scene memory land in the real ``.local`` tree, as for a user.
   last frame is A0) -> one direction; an edit of ``.local\\config\\director.system.md`` (restored
   byte-exactly) -> one direction recorded with the new prompt SHA. Same GPU worker and director
   throughout, per-job file reads (only the text encoder is re-read), VRAM/RAM, seams, Ctrl+C stop.
+  The product as installed: file sizes come from the bundles the launched app selected
+  (``/api/state`` ``diagnostics.models``, overrides included), recorded in the evidence.
 - :func:`test_crash_recovery_worker_kill_then_app_kill_then_clean_stop`: (i) only the GPU worker is
   killed mid-render: the idle keeps looping, the revision fails, the next direction runs on a new
   worker generation; (ii) the whole app tree is killed mid-render and started again: the committed
@@ -88,9 +90,9 @@ PROMPT_FILE = SETTINGS.local_dir / "config" / "director.system.md"
 GIB = float(1 << 30)
 
 
-def _te_bytes() -> int:
-    lock = json.loads((REPO / "models.lock.json").read_text(encoding="utf-8"))
-    return next(f["bytes"] for f in lock["bundles"]["ltx"]["files"] if f["path"].startswith("text_encoders/"))
+def _te_bytes(models: dict) -> int:
+    """The text encoder the running app selected (``diagnostics.models``: overrides included)."""
+    return next(f["bytes"] for f in models["gpu"]["files"] if f["role"].startswith("text_encoders/"))
 
 
 # --- process and machine probes ----------------------------------------------------------------
@@ -185,7 +187,8 @@ def _scene_rows(revisions: list[int]) -> dict[int, dict]:
     try:
         db.row_factory = sqlite3.Row
         marks = ",".join("?" * len(revisions))
-        rows = db.execute(f"SELECT revision, kind, status, instruction, director_prompt_sha256, error FROM scenes "
+        rows = db.execute(f"SELECT revision, kind, status, instruction, director_prompt_sha256, error, gpu_bundle_id, "
+                          f"cpu_director_id FROM scenes "
                           f"WHERE revision IN ({marks})", revisions).fetchall()  # fmt: skip
         return {r["revision"]: dict(r) for r in rows}
     finally:
@@ -317,6 +320,20 @@ def _showing(page) -> tuple[str | None, str | None]:
     return player.get_attribute("data-showing"), player.get_attribute("data-bundle")
 
 
+def _page_state(edge: Edge) -> dict:
+    """Evidence when a run ends early: what the page shows and its last playback events."""
+    try:
+        return edge.page.evaluate("""() => {
+            const p = document.querySelector('[data-testid=player]');
+            const s = document.querySelector('[data-testid=status]');
+            return {showing: p && p.dataset.showing, bundle: p && p.dataset.bundle, url: location.href,
+                    status: s && s.innerText, status_class: s && s.className,
+                    playback_tail: (window.__iatdnPlayback || []).slice(-25)};
+        }""")  # fmt: skip
+    except Exception as exc:  # the page may be gone; the evidence must still be written
+        return {"error": f"{type(exc).__name__}: {exc}"[:300]}
+
+
 class Checks:
     def __init__(self, evidence: dict) -> None:
         self.items = evidence.setdefault("checks", {})
@@ -402,7 +419,6 @@ def test_release_session_literal_seeded_and_prompt_edit(tmp_path) -> None:
     shots.mkdir(parents=True, exist_ok=True)
     evidence: dict = {"port": port}
     check = Checks(evidence)
-    te_bytes = _te_bytes()
     original_prompt = PROMPT_FILE.read_bytes()
     evidence["gpu_baseline_mib"] = _gpu_used_mib()
     browser._mark("launch")
@@ -415,7 +431,10 @@ def test_release_session_literal_seeded_and_prompt_edit(tmp_path) -> None:
         http = _http(port)
         state = http.get("/api/state").json()
         evidence["restored_head"] = state["current"] and state["current"]["bundle_id"]
-        director_pid = http.get("/api/director/status").json()["server_pid"]
+        evidence["models"] = state["diagnostics"]["models"]  # the bundles this launch selected (overrides included)
+        te_bytes = _te_bytes(evidence["models"])
+        evidence["director_status"] = http.get("/api/director/status").json()
+        director_pid = evidence["director_status"]["server_pid"]
         evidence["start"].update(app.wait_worker())
         browser._mark("worker_ready")
         worker_pid = evidence["start"]["worker_pid"]
@@ -430,7 +449,7 @@ def test_release_session_literal_seeded_and_prompt_edit(tmp_path) -> None:
         page.goto(f"http://127.0.0.1:{port}/")
         player, status = page.get_by_test_id("player"), page.get_by_test_id("status")
         if evidence["restored_head"]:
-            browser._wait_showing(page, "idle", timeout_ms=60_000)
+            browser._wait_showing(page, "idle", timeout_ms=60_000, fail_fast=False)  # a past failure may show
             evidence["restored_head_plays"] = browser._loops(page, 3000)
             edge.shot("s13-0-restored-head-idle")
         prev = evidence["restored_head"]
@@ -564,6 +583,8 @@ def test_release_session_literal_seeded_and_prompt_edit(tmp_path) -> None:
         revs = [literal["a0_record"]["revision"], *[x["revision"] for x in directions], seeded["record"]["revision"]]
         rows = _scene_rows(revs)
         edit["scene_prompt_sha256"] = {r: rows[r]["director_prompt_sha256"] for r in sorted(rows)}
+        evidence["scene_bundles"] = {r: {"gpu": rows[r]["gpu_bundle_id"], "director": rows[r]["cpu_director_id"]}
+                                     for r in sorted(rows)}  # fmt: skip
         edit["state_prompt_sha256_after"] = http.get("/api/state").json()["director"]["prompt_sha256"]
         earlier = [r for r in revs if r != d["revision"] and rows[r]["kind"] != "literal_anchor"]
         check("prompt edit: the new scene records the new prompt SHA",
@@ -613,6 +634,8 @@ def test_release_session_literal_seeded_and_prompt_edit(tmp_path) -> None:
         if PROMPT_FILE.read_bytes() != original_prompt:
             PROMPT_FILE.write_bytes(original_prompt)
         if edge is not None:
+            if not stopped:
+                evidence["page_at_end"] = _page_state(edge)
             evidence["edge_leftovers"] = edge.close()
         if not stopped:
             evidence.setdefault("console_tail", app.console.text()[-3000:])
@@ -672,7 +695,7 @@ def test_crash_recovery_worker_kill_then_app_kill_then_clean_stop(tmp_path) -> N
         edge = Edge(tmp_path, shots, evidence)
         page = edge.page
         page.goto(f"http://127.0.0.1:{port}/")
-        browser._wait_showing(page, "idle", timeout_ms=60_000)
+        browser._wait_showing(page, "idle", timeout_ms=60_000, fail_fast=False)  # a past failure may show
         edge.shot("s13-crash-0-head-idle")
 
         # --- (i) kill only the GPU worker mid-render ------------------------------------------
@@ -754,7 +777,7 @@ def test_crash_recovery_worker_kill_then_app_kill_then_clean_stop(tmp_path) -> N
         check("(ii) the interrupted revision is failed/interrupted",
               rec["status"] == "failed" and "interrupted" in (rec["error"] or ""), ii["interrupted_record"])
         page.goto(f"http://127.0.0.1:{port}/")  # the user reloads the page
-        browser._wait_showing(page, "idle", timeout_ms=60_000)
+        browser._wait_showing(page, "idle", timeout_ms=60_000, fail_fast=False)  # a past failure may show
         ii["reloaded_player"] = _showing(page)
         ii["reloaded_idle"] = browser._loops(page, 4500)
         edge.shot("s13-crash-3-after-restart-head-idle")
@@ -790,6 +813,8 @@ def test_crash_recovery_worker_kill_then_app_kill_then_clean_stop(tmp_path) -> N
         check("no Edge left", evidence["edge_leftovers"] == [])
     finally:
         if edge is not None:
+            if not stopped:
+                evidence["page_at_end"] = _page_state(edge)
             evidence["edge_leftovers"] = edge.close()
         if not stopped:
             evidence.setdefault("console_tail", app.console.text()[-3000:])
