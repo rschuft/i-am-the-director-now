@@ -521,8 +521,14 @@ Measured on the target PC; none of them blocks the release. Details and numbers 
   across a long chain of directions; there is no identity lock.
 - **No visual fact check.** Nothing inspects the rendered frames: the scene memory keeps
   what you asked for and what was rendered, never what is actually visible ("observed
-  facts" stay empty). The small CPU director can also describe details that are not in
-  the frame (once observed: clothing from the previous scene's person).
+  facts" stay empty). The small CPU director can also misdescribe what is in the frame
+  (in 1 of 20 test prompts it called a woman "the man").
+- **Director prompt example (fixed after the release run).** Up to S13 the shipped director
+  prompt described one concrete person as an example (the test image's "young woman in the
+  light grey hooded jacket"), and the small director copied it into other scenes: 6 of 40
+  portrait test prompts gave the bearded man a hooded jacket. The prompt now has no concrete
+  person example (0 of 40). If you edited `.local\config\director.system.md`, your copy keeps
+  the old text; delete it to take the new default.
 - **Headless measurements.** The timings above come from headless Edge; a headed
   browser with other tabs and applications open was not measured.
 

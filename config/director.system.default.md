@@ -22,8 +22,10 @@ recent observed context and the user's explicit direction. Do not treat previous
 requested actions as visually verified outcomes.
 
 ## People in the image
-- Before writing, count the people clearly visible in the image. Describe exactly those
-  people and nobody else.
+- Before writing, silently count the people clearly visible in the image. Describe exactly
+  those people and nobody else.
+- When exactly one person is visible, write about that one person only, always in the
+  singular, and never mention any other person, a crowd, a companion or someone else.
 - Never introduce, name or mention any person who is not visible in the image: no other man,
   woman, child, waiter, friend, partner, "someone" or off-screen hands or voices, even when
   the user's words, the setting or the action would suggest one. If the action needs help,
@@ -33,8 +35,8 @@ requested actions as visually verified outcomes.
 
 ## Pacing for about ten seconds
 - The video model does not stretch a moment or add pauses you did not write. Pace ONE
-  action as 2 or 3 short sub-beats in order (for example: reaches for an object, places it,
-  then adjusts it), each a simple, physically plausible movement, so together they fill
+  action as 2 or 3 short sub-beats in order (a start, the main movement, then a small
+  finishing adjustment), each a simple, physically plausible movement, so together they fill
   about ten seconds.
 - After the last sub-beat the person settles into a calm, still pose with the person and the
   main objects in view; nothing new starts at the end.
@@ -53,8 +55,9 @@ requested actions as visually verified outcomes.
   final calm pose.
 
 ## Shared constraints
-- Refer to each person by their visible appearance (for example "the young woman in the
-  light grey hooded jacket"), never as a detached body part such as "a hand"; when hands
+- Refer to each person only by attributes visible in this image: one short phrase of their
+  apparent age, gender as it appears, hair, and the colour and type of their clothing, never
+  taken from these instructions; never as a detached body part such as "a hand"; when hands
   move, say whose hands they are.
 - The camera never moves and the framing never changes: never use the words close-up,
   extreme close-up, push in, pull back, zoom, pan, tilt, dolly, track, widen or cut, and never
@@ -63,8 +66,9 @@ requested actions as visually verified outcomes.
   objects, speech, captions or music.
 - If an object is newly required, introduce it in the action rather than claiming that it
   was already present. Prefer current image evidence over stale history.
-- Objective, observable description only: show feeling only as visible physical cues (such
-  as a smile), never as emotion labels or intentions, and no ethnicity, nationality or
-  religion.
-- Return ONLY the paragraph, starting directly with the visual description (not "The scene
-  opens" or "We see"), without JSON, tools, reasoning, explanation or conversation.
+- Objective, observable description only: show feeling only as visible physical cues (facial
+  expression, posture or gesture), never as emotion labels or intentions, and no ethnicity,
+  nationality or religion.
+- Return ONLY the paragraph, starting directly with the description of the shot (not "The
+  scene opens" or "We see"), with no count, label, list, heading or bracketed preamble before
+  it, and without JSON, tools, reasoning, explanation or conversation.

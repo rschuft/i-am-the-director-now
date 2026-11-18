@@ -227,6 +227,15 @@ def test_user_markup_is_neutralized_for_the_model_only(prompts, png) -> None:
         f"<|channel>thought\nThinking about plates.<channel|>{GOOD}",
         f"<think>plan</think>\n{GOOD}",
         f"{GOOD}\n\nNote: I kept the camera steady to preserve continuity.",
+        # count/label preambles seen from the real director (S13b fix)
+        f"[Person 1: A person with dark, curly hair wearing a light-coloured jacket.]\n{GOOD}",
+        f"[Count: 1 person]\n\n{GOOD}",
+        f"[1] {GOOD}",
+        f"[The image shows one person seated at a round table in a dim room.] {GOOD}",
+        f"[Count: 1]\n[Person 1: the person at the table]\n{GOOD}",
+        f"Count: 1 person\n{GOOD}",
+        f"People: one person at the table\n\n{GOOD}",
+        f"[{GOOD}]",
     ],
 )
 def test_guard_strips_wrappers(raw: str) -> None:
@@ -240,6 +249,10 @@ def test_guard_strips_wrappers(raw: str) -> None:
         ("   ", "empty"),
         ("Set table.", "too_short"),
         ("[1, 2, 3]", "json"),
+        ('[{"prompt": "x"}]', "json"),
+        ("[Count: 1 person]", "json_like"),
+        ("[1] {not json at all", "json_like"),
+        ('[Person 1: the person]\n{"a": "x", "b": "y"}', "json"),
         ("{not json at all", "json_like"),
         ('{"a": "x", "b": "y"}', "json"),
         ("The person moves {plates} onto the table slowly and calmly.", "json_like"),

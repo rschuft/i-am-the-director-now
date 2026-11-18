@@ -220,6 +220,30 @@ _COMMENTARY_RE = re.compile(
 _REFUSAL_RE = re.compile(r"^(?:i'?m sorry|sorry,|i cannot|i can'?t|as an ai|i am unable|i'?m unable)\b", re.IGNORECASE)
 _JSON_KEYS = ("prompt", "caption", "generation_prompt", "text", "output")
 _SENTENCE_END_RE = re.compile(r"[.!?](?=\s|$)")
+# Count/label preambles the small director sometimes writes before the paragraph, such as
+# "[Person 1: ...]", "[Count: 1 person]", "[1] The person ..." or a "Count: 1" line.
+_BRACKET_LEAD_RE = re.compile(r"\[([^\[\]{}\"]{1,600})\]\s*")
+_LABEL_LINE_RE = re.compile(
+    r"(?:count|people(?:\s+count)?|number of people|visible people|person\s*\d+)\s*:[^\n]{0,300}\n\s*", re.IGNORECASE
+)
+
+
+def _strip_preamble(text: str) -> str:
+    """Drop leading count/label preambles; a whole reply in brackets is unwrapped only if it is prose.
+
+    A bracketed list or JSON array (``[1, 2, 3]``, ``[{...}]``) is left as is for the JSON checks.
+    """
+    for _ in range(3):
+        match = _BRACKET_LEAD_RE.match(text)
+        if match and match.end() == len(text):
+            inner = match.group(1).strip()
+            prose = len(inner.split()) >= _MIN_WORDS and _SENTENCE_END_RE.search(inner) is not None
+            return inner if prose else text
+        match = match or _LABEL_LINE_RE.match(text)
+        if match is None:
+            return text
+        text = text[match.end() :]
+    return text
 
 
 def _from_json(text: str) -> str:
@@ -250,6 +274,7 @@ def guard_output(content: str, finish_reason: str | None = None, max_chars: int 
     fenced = _FENCE_RE.match(text)
     if fenced:
         text = fenced.group(1).strip()
+    text = _strip_preamble(text)
     if text.startswith(("{", "[")):
         text = _from_json(text).strip()
 
