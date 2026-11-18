@@ -90,6 +90,25 @@ class Settings:
         return self.local_dir / "media"
 
     @property
+    def media_staging_dir(self) -> Path:
+        """Same-volume staging: one directory per job; never served (S04)."""
+        return self.media_dir / "staging"
+
+    @property
+    def media_published_dir(self) -> Path:
+        """Published, immutable media bundles: one directory per bundle (S04/S06)."""
+        return self.media_dir / "published"
+
+    @property
+    def media_uploads_dir(self) -> Path:
+        return self.media_dir / "uploads"
+
+    @property
+    def ffmpeg_config_file(self) -> Path:
+        """FFmpeg/ffprobe resolution recorded by bootstrap; never a hardcoded tool path."""
+        return self.config_dir / "ffmpeg.json"
+
+    @property
     def logs_dir(self) -> Path:
         return self.local_dir / "logs"
 
@@ -119,6 +138,9 @@ class Settings:
             "config": self.config_dir,
             "data": self.data_dir,
             "media": self.media_dir,
+            "media_staging": self.media_staging_dir,
+            "media_published": self.media_published_dir,
+            "media_uploads": self.media_uploads_dir,
             "logs": self.logs_dir,
         }
 

@@ -1,5 +1,9 @@
 """Real resident LTX worker smoke (S03 part B): one bootstrap + one continuation on one CUDA context.
 
+The same two real renders are then packaged by S04 (media.package): browser MP4 (remux of
+upstream's H.264/AAC), exact last-frame anchor and a part manifest that must retain the
+Gemma direction and image-conditioning provenance. No extra GPU render is spent on S04.
+
 Opt-in and gated on the verified LTX bundle (``bootstrap.ps1 -Models`` after Hugging Face
 access). Run explicitly:
     .venv\\Scripts\\python.exe -I -m pytest -m windows_gpu tests/windows_gpu/test_ltx_worker_smoke.py -s
@@ -20,6 +24,10 @@ import pytest
 
 from i_am_the_director_now.inference.client import GpuWorkerClient, WorkerConfig, ltx_bundle_probe
 from i_am_the_director_now.inference.protocol import RenderRequest
+from i_am_the_director_now.media.anchors import sha256_file, verify_anchor
+from i_am_the_director_now.media.bundle import read_part_manifest
+from i_am_the_director_now.media.ffmpeg import FFmpegTools
+from i_am_the_director_now.media.package import package_action
 from i_am_the_director_now.models.manifest import read_bundle_manifest
 from i_am_the_director_now.models.resolver import BundleUnavailableError, resolve_bundle
 from i_am_the_director_now.settings import load_settings
@@ -50,7 +58,7 @@ def _ffprobe(path: Path) -> dict:
     return json.loads(out)
 
 
-def _director_prompts(media: Path) -> tuple[str, str, int]:
+def _director_prompts(media: Path):
     from i_am_the_director_now.steering.director import AnchorRef, start_director_service
     from i_am_the_director_now.steering.scene_context import SceneContext
 
@@ -64,7 +72,7 @@ def _director_prompts(media: Path) -> tuple[str, str, int]:
         assert boot.enhanced and cont.enhanced, (boot.failure_reason, cont.failure_reason)
         pid = service.server.pid
         _assert_not_on_gpu(pid)
-        return boot.prompt, cont.prompt, pid
+        return boot, cont, pid
     finally:
         service.close()
 
@@ -85,7 +93,7 @@ def test_bootstrap_then_continuation_on_one_resident_worker(tmp_path) -> None:
     media.mkdir()
     shutil.copy(IMAGES / "portrait.jpg", media / "reference.jpg")
     shutil.copy(IMAGES / "person_beside_table.jpg", media / "anchor_0000.jpg")
-    boot_prompt, cont_prompt, director_pid = _director_prompts(media)
+    boot_dir, cont_dir, director_pid = _director_prompts(media)
 
     client = GpuWorkerClient(
         WorkerConfig(allow_roots=(media,), cwd=SETTINGS.local_dir, log_file=tmp_path / "gpu-worker.log"),
@@ -108,10 +116,10 @@ def test_bootstrap_then_continuation_on_one_resident_worker(tmp_path) -> None:
                 if mode == "reference_bootstrap"
                 else RenderRequest.continuation(anchor_path=path, **common)
             )
-            return client.render(request, timeout_s=3600)
+            return request, client.render(request, timeout_s=3600)
 
-        boot = job("job_boot", "reference_bootstrap", boot_prompt, "reference.jpg", 1)
-        cont = job("job_cont", "continuation", cont_prompt, "anchor_0000.jpg", 2)
+        boot_req, boot = job("job_boot", "reference_bootstrap", boot_dir.prompt, "reference.jpg", 1)
+        cont_req, cont = job("job_cont", "continuation", cont_dir.prompt, "anchor_0000.jpg", 2)
         status = client.status()
         pids = [p for p in (status.pid, status.worker_pid) if p]
         _assert_not_on_gpu(director_pid)
@@ -143,6 +151,7 @@ def test_bootstrap_then_continuation_on_one_resident_worker(tmp_path) -> None:
                 f"read {done.io_read_bytes / GiB:.2f} GiB, media {done.media_path}"
             )
         print("bootstrap identity transfer is best-effort; inspect the bootstrap media manually")
+        _package_real_actions(media, ((boot_req, boot, boot_dir), (cont_req, cont, cont_dir)))
     finally:
         client.stop()
     for pid in pids:
@@ -151,3 +160,33 @@ def test_bootstrap_then_continuation_on_one_resident_worker(tmp_path) -> None:
             capture_output=True, text=True, creationflags=NO_WINDOW, check=True,
         ).stdout  # fmt: skip
         assert f'"{pid}"' not in out, "GPU worker survived shutdown"
+
+
+def _package_real_actions(media: Path, jobs) -> None:
+    """S04 deferred acceptance: package the real renders; provenance survives into the manifest."""
+    tools = FFmpegTools.from_settings(SETTINGS)
+    for request, done, direction in jobs:
+        staging = media / "staging"
+        packed = package_action(tools, staging_root=staging, request=request, result=done, direction=direction)
+        manifest = read_part_manifest(packed.staging_dir, "action")  # seal + file checksums verify
+        assert manifest == packed.manifest and manifest["publishable"] is False
+        verify_anchor(packed.anchor.path, packed.anchor.sha256, 576, 320)
+        assert packed.anchor.frame_index == 48
+        prov = manifest["provenance"]
+        assert (prov["mode"], prov["revision"]) == (request.mode, request.revision)
+        assert prov["model_bundle_id"] == LTX.bundle_id
+        assert prov["prompt"] == request.prompt == direction.prompt
+        (cond,) = prov["conditioning"]
+        assert cond["path"] == request.conditioning[0].path and cond["sha256"] == sha256_file(Path(cond["path"]))
+        assert (cond["binding"], cond["frame_idx"]) == (request.conditioning[0].binding, 0)
+        d = prov["director"]
+        assert d["original_text"] == direction.original_text and d["render_prompt_matches"]
+        assert d["system_prompt_sha256"] == direction.source.system_prompt_sha256
+        assert d["director_bundle_id"] == direction.source.director_bundle_id
+        # Upstream encode_video already writes browser H.264/AAC: S04 must only remux it.
+        assert packed.remuxed, manifest["packaging"]
+        print(
+            f"\nS04 {request.mode}: remuxed={packed.remuxed} metrics={manifest['metrics']} "
+            f"anchor={packed.anchor.sha256[:16]} conditioning={cond['binding']}@{cond['strength']} "
+            f"original_text={d['original_text']!r}"
+        )

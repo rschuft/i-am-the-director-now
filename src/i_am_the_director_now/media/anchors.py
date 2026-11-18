@@ -1,0 +1,251 @@
+"""Canonical scene anchors: immutable, lossless, metadata-free RGB PNGs at the output canvas.
+
+Two sources produce an anchor:
+
+* :func:`extract_last_frame` - the next anchor of an action is the LAST PRESENTATION FRAME
+  of the packaged (browser-served) MP4 as a player shows it. FFmpeg decodes the whole file
+  in presentation order (edit lists honoured, no seeking) and keeps exactly frame
+  ``frames - 1`` (the ffprobe-decoded count of that same file); the output must be exactly
+  one ``width x height`` RGB frame. YUV -> RGB uses the stream's matrix (BT.709 when the
+  stream does not say; upstream ``encode_video`` and the re-encode path both tag BT.709),
+  limited -> full range, full-precision chroma.
+* :func:`normalize_upload` - an uploaded still becomes a literal anchor (A0) or a
+  temporary bootstrap reference. It is decoded the way upstream ``media_io.decode_image``
+  feeds an image to LTX (EXIF orientation applied - all eight orientations, where upstream
+  handles only the three rotations - embedded ICC profile converted to sRGB, RGB), then
+  fitted with upstream's conditioning geometry, ``resize_and_center_crop``:
+  scale to COVER the canvas (``ceil(src * max(H/src_h, W/src_w))``) and center-crop
+  (``(new - target) // 2``). No padding is ever invented. Because the anchor is already
+  576x320, upstream's own resize of it at the final stage is an identity. The resampling
+  filter is antialiased Lanczos (upstream's bilinear tensor interpolation has no
+  antialiasing, which would alias a large photo; geometry is identical).
+
+Either way the anchor PNG is written once from raw pixels (no EXIF/ICC/text chunks), its
+SHA-256 is its identity, and it is never rewritten.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import os
+import time
+from dataclasses import dataclass
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+
+from PIL import Image, ImageCms, ImageOps, UnidentifiedImageError
+
+from i_am_the_director_now.inference import recipe
+from i_am_the_director_now.media.ffmpeg import DEFAULT_TIMEOUT_S, FFmpegTools, ffmpeg_args, probe, run_tool
+
+ANCHOR_SUFFIX = ".png"
+MAX_UPLOAD_BYTES = 32 << 20
+MAX_UPLOAD_PIXELS = 50_000_000
+MIN_UPLOAD_SIDE = 64
+PNG_COMPRESS_LEVEL = 6
+
+# ffprobe color_space -> swscale matrix name. Anything else (including "unknown") is
+# treated as BT.709, which is what upstream encode_video and our re-encode path write.
+_MATRICES = {"bt709": "bt709", "bt470bg": "bt601", "smpte170m": "bt601", "fcc": "fcc", "smpte240m": "smpte240m"}
+_SRGB = ImageCms.createProfile("sRGB")
+
+
+class AnchorError(ValueError):
+    """An anchor could not be derived (bad upload, wrong frame, write-once violation)."""
+
+
+@dataclass(frozen=True)
+class AnchorImage:
+    path: Path
+    sha256: str
+    width: int
+    height: int
+    bytes: int
+    source: str  # "action_last_frame" | "upload"
+    frame_index: int | None  # presentation index in the source video, for action anchors
+    extract_ms: float
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "file": self.path.name,
+            "sha256": self.sha256,
+            "width": self.width,
+            "height": self.height,
+            "bytes": self.bytes,
+            "source": self.source,
+            "frame_index": self.frame_index,
+            "format": "png/rgb24",
+        }
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _write_png_once(pixels: bytes, size: tuple[int, int], dest: Path) -> tuple[str, int]:
+    """Write RGB ``pixels`` as a fresh PNG at ``dest`` (never overwriting); return sha/bytes."""
+    dest = Path(dest)
+    if dest.suffix.lower() != ANCHOR_SUFFIX:
+        raise AnchorError(f"anchor must be a {ANCHOR_SUFFIX} file: {dest}")
+    if dest.exists():
+        raise AnchorError(f"anchor {dest} already exists; anchors are written once")
+    image = Image.frombytes("RGB", size, pixels)  # fresh image: no info, EXIF or ICC to carry
+    partial = dest.with_name(dest.name + ".partial")
+    try:
+        with open(partial, "wb") as fh:
+            image.save(fh, format="PNG", optimize=False, compress_level=PNG_COMPRESS_LEVEL)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if dest.exists():
+            raise AnchorError(f"anchor {dest} appeared while writing; anchors are written once")
+        os.replace(partial, dest)
+    finally:
+        partial.unlink(missing_ok=True)
+    return sha256_file(dest), dest.stat().st_size
+
+
+def _matrix(color_space: str) -> str:
+    return _MATRICES.get(color_space, "bt709")
+
+
+def extract_last_frame(
+    tools: FFmpegTools,
+    video: Path,
+    dest: Path,
+    *,
+    frames: int | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    color_space: str | None = None,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
+) -> AnchorImage:
+    """Extract the exact last presentation frame of ``video`` as the canonical next anchor.
+
+    ``frames``/``width``/``height``/``color_space`` come from an ffprobe of this same file
+    (the packaging validation already ran one); when omitted the file is probed here.
+    """
+    started = time.perf_counter()
+    video, dest = Path(video), Path(dest)
+    if None in (frames, width, height, color_space):
+        info = probe(tools, video, timeout_s=timeout_s)
+        if info.video is None:
+            raise AnchorError(f"{video} has no video stream")
+        v = info.video
+        frames, width, height, color_space = v.frames, v.width, v.height, v.color_space
+    assert frames is not None and width is not None and height is not None and color_space is not None
+    if frames < 1 or width < 1 or height < 1:
+        raise AnchorError(f"{video}: cannot take a last frame of {frames} frames at {width}x{height}")
+    last = frames - 1
+    raw = dest.with_name(dest.name + ".rgb.partial")
+    vf = (
+        f"select=eq(n\\,{last}),"
+        f"scale=in_color_matrix={_matrix(color_space)}:in_range=tv:out_range=pc"
+        ":flags=accurate_rnd+full_chroma_int+bilinear,format=rgb24"
+    )
+    try:
+        run_tool(
+            ffmpeg_args(
+                tools, "-y", "-i", str(video), "-map", "0:v:0", "-an", "-sn", "-dn",
+                "-fps_mode", "passthrough", "-vf", vf, "-frames:v", "1",
+                "-f", "rawvideo", "-pix_fmt", "rgb24", str(raw),
+            ),
+            cwd=dest.parent,
+            timeout_s=timeout_s,
+        )  # fmt: skip
+        pixels = raw.read_bytes() if raw.exists() else b""
+    finally:
+        raw.unlink(missing_ok=True)
+    if len(pixels) != width * height * 3:
+        raise AnchorError(
+            f"{video}: decoding frame {last} produced {len(pixels)} bytes, expected one {width}x{height} RGB frame"
+        )
+    sha, size = _write_png_once(pixels, (width, height), dest)
+    elapsed = (time.perf_counter() - started) * 1000.0
+    return AnchorImage(dest, sha, width, height, size, "action_last_frame", last, elapsed)
+
+
+def _cover_crop_box(
+    src_w: int, src_h: int, width: int, height: int
+) -> tuple[tuple[int, int], tuple[int, int, int, int]]:
+    """Upstream ``resize_and_center_crop`` geometry: cover-scale size and crop box."""
+    scale = max(height / src_h, width / src_w)
+    new_w, new_h = math.ceil(src_w * scale), math.ceil(src_h * scale)
+    left, top = (new_w - width) // 2, (new_h - height) // 2
+    return (new_w, new_h), (left, top, left + width, top + height)
+
+
+def normalize_upload(
+    source: Path,
+    dest: Path,
+    *,
+    width: int = recipe.WIDTH,
+    height: int = recipe.HEIGHT,
+) -> AnchorImage:
+    """Decode an uploaded still and write it as a canonical ``width x height`` anchor PNG.
+
+    Guards: at most :data:`MAX_UPLOAD_BYTES` and :data:`MAX_UPLOAD_PIXELS` (checked from
+    the header, before decoding), at least :data:`MIN_UPLOAD_SIDE` per side, PNG/JPEG/WebP
+    only. Metadata never survives: the output is rebuilt from pixels.
+    """
+    started = time.perf_counter()
+    source = Path(source)
+    try:
+        size = source.stat().st_size
+    except OSError as exc:
+        raise AnchorError(f"cannot read upload {source}: {exc}") from None
+    if not 0 < size <= MAX_UPLOAD_BYTES:
+        raise AnchorError(f"upload must be 1..{MAX_UPLOAD_BYTES} bytes, got {size}")
+    try:
+        with Image.open(source) as opened:
+            if opened.format not in ("PNG", "JPEG", "WEBP"):
+                raise AnchorError(f"upload must be PNG, JPEG or WebP, got {opened.format}")
+            src_w, src_h = opened.size
+            if src_w * src_h > MAX_UPLOAD_PIXELS:
+                raise AnchorError(f"upload has {src_w}x{src_h} pixels; the limit is {MAX_UPLOAD_PIXELS}")
+            if min(src_w, src_h) < MIN_UPLOAD_SIDE:
+                raise AnchorError(f"upload is {src_w}x{src_h}; each side must be at least {MIN_UPLOAD_SIDE}")
+            image = ImageOps.exif_transpose(opened)  # orientation as a viewer shows it
+            icc = opened.info.get("icc_profile")
+            image = _to_srgb_rgb(image, icc)
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
+        raise AnchorError(f"cannot decode upload {source}: {exc}") from None
+    (new_w, new_h), box = _cover_crop_box(image.width, image.height, width, height)
+    fitted = image.resize((new_w, new_h), Image.Resampling.LANCZOS).crop(box)
+    sha, out_bytes = _write_png_once(fitted.tobytes(), (width, height), dest)
+    elapsed = (time.perf_counter() - started) * 1000.0
+    return AnchorImage(Path(dest), sha, width, height, out_bytes, "upload", None, elapsed)
+
+
+def _to_srgb_rgb(image: Image.Image, icc: bytes | None) -> Image.Image:
+    """Mirror upstream ``decode_image``: RGBA/LA drop alpha, ICC -> sRGB, else plain RGB."""
+    if image.mode == "RGBA":
+        image = image.convert("RGB")
+    elif image.mode == "LA":
+        image = image.convert("L")
+    if icc:
+        try:
+            converted = ImageCms.profileToProfile(
+                image, ImageCms.ImageCmsProfile(BytesIO(icc)), ImageCms.ImageCmsProfile(_SRGB), outputMode="RGB"
+            )
+            if converted is not None:
+                return converted
+        except (ImageCms.PyCMSError, OSError, ValueError):
+            pass  # upstream also falls back to a plain conversion
+    return image.convert("RGB")
+
+
+def verify_anchor(path: Path, sha256: str, width: int, height: int) -> None:
+    """Raise :class:`AnchorError` unless ``path`` is the recorded canonical anchor."""
+    if not Path(path).is_file() or sha256_file(path) != sha256:
+        raise AnchorError(f"anchor {path} is missing or does not match sha256 {sha256}")
+    with Image.open(path) as image:
+        if image.format != "PNG" or image.mode != "RGB" or image.size != (width, height):
+            raise AnchorError(
+                f"anchor {path} is {image.format} {image.mode} {image.size}, expected PNG RGB {width}x{height}"
+            )

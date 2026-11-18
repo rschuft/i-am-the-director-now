@@ -1,0 +1,237 @@
+"""Staging part manifests and the atomic publish primitive (in-memory files, no FFmpeg)."""
+
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from i_am_the_director_now.media import bundle
+from i_am_the_director_now.media.bundle import (
+    READY_MANIFEST,
+    BundleError,
+    BundleIncomplete,
+    RetryPolicy,
+    publish_bundle,
+    read_part_manifest,
+    read_published_bundle,
+    stage_file_record,
+    write_part_manifest,
+)
+
+ANCHOR = {"file": "anchor.png", "sha256": hashlib.sha256(b"anchor-pixels").hexdigest(), "width": 576, "height": 320}
+
+
+def _stage_action(staging: Path) -> dict:
+    staging.mkdir(parents=True)
+    (staging / "action.mp4").write_bytes(b"action-bytes" * 100)
+    (staging / "anchor.png").write_bytes(b"anchor-pixels")
+    files = (
+        stage_file_record(staging / "action.mp4", "action_video"),
+        stage_file_record(staging / "anchor.png", "next_anchor"),
+    )
+    return write_part_manifest(staging, "action", files=files, anchor=ANCHOR, body={"job_id": staging.name})
+
+
+def _stage_idle(staging: Path, anchor: dict = ANCHOR) -> dict:
+    (staging / "idle.mp4").write_bytes(b"idle-bytes" * 50)
+    files = (stage_file_record(staging / "idle.mp4", "idle_video"),)
+    return write_part_manifest(staging, "idle", files=files, anchor=anchor, body={"job_id": staging.name})
+
+
+@pytest.fixture
+def media(tmp_path: Path) -> tuple[Path, Path]:
+    return tmp_path / "media" / "staging", tmp_path / "media" / "published"
+
+
+def test_part_manifest_is_sealed_checksummed_and_not_publishable(media) -> None:
+    staging_root, _ = media
+    manifest = _stage_action(staging_root / "job1")
+    on_disk = json.loads((staging_root / "job1" / "action.part.json").read_text(encoding="ascii"))
+    assert on_disk == manifest
+    assert manifest["publishable"] is False and manifest["requires"] == ["idle"]
+    assert manifest["files"]["action.mp4"]["sha256"] == hashlib.sha256(b"action-bytes" * 100).hexdigest()
+    assert manifest["files"]["anchor.png"]["bytes"] == len(b"anchor-pixels")
+    assert "does not establish semantic" in manifest["notice"]
+    assert read_part_manifest(staging_root / "job1", "action") == manifest
+    assert read_part_manifest(staging_root / "job1", "idle") is None
+
+
+def test_part_manifest_detects_tampering(media) -> None:
+    staging_root, _ = media
+    staging = staging_root / "job1"
+    _stage_action(staging)
+    (staging / "action.mp4").write_bytes(b"action-bytes" * 99 + b"ACTION-BYTES")  # same size, other content
+    with pytest.raises(BundleError, match="does not match"):
+        read_part_manifest(staging, "action")
+    data = json.loads((staging / "action.part.json").read_text(encoding="ascii"))
+    data["job_id"] = "other"
+    (staging / "action.part.json").write_text(json.dumps(data), encoding="ascii")
+    with pytest.raises(BundleError, match="self-check"):
+        read_part_manifest(staging, "action")
+
+
+def test_part_manifest_is_write_once_and_written_after_its_files(media) -> None:
+    staging_root, _ = media
+    staging = staging_root / "job1"
+    _stage_action(staging)
+    with pytest.raises(BundleError, match="written once"):
+        files = (stage_file_record(staging / "anchor.png", "x"),)
+        write_part_manifest(staging, "action", files=files, anchor=ANCHOR, body={})
+    record = stage_file_record(staging / "anchor.png", "x")
+    (staging / "anchor.png").write_bytes(b"short")
+    with pytest.raises(BundleError, match="missing or incomplete"):
+        write_part_manifest(staging, "idle", files=(record,), anchor=ANCHOR, body={})
+
+
+def test_publish_refuses_an_action_without_its_idle_part(media) -> None:
+    staging_root, published_root = media
+    _stage_action(staging_root / "job1")
+    with pytest.raises(BundleIncomplete, match="no idle part"):
+        publish_bundle(staging_root / "job1", published_root, "scene_0001")
+    assert not (published_root / "scene_0001").exists()
+    assert not (staging_root / "job1" / READY_MANIFEST).exists()
+    assert sorted(p.name for p in (staging_root / "job1").iterdir()) == ["action.mp4", "action.part.json", "anchor.png"]
+    print("\nEVIDENCE refusal: publish without idle -> BundleIncomplete; published/scene_0001 absent")
+
+
+def test_publish_moves_a_complete_bundle_atomically(media) -> None:
+    staging_root, published_root = media
+    action = _stage_action(staging_root / "job1")
+    idle = _stage_idle(staging_root / "job1")
+    published = publish_bundle(staging_root / "job1", published_root, "scene_0001")
+    assert not (staging_root / "job1").exists()
+    assert published.path == published_root / "scene_0001" and published.rename_attempts == 1
+    data = read_published_bundle(published.path)
+    assert data["ready"] is True and data["kind"] == "action+idle"
+    assert data["parts"]["action"]["manifest_sha256"] == action["manifest_sha256"]
+    assert data["parts"]["idle"]["manifest_sha256"] == idle["manifest_sha256"]
+    assert set(data["files"]) == {"action.mp4", "anchor.png", "idle.mp4"}
+    assert data["anchor"]["sha256"] == ANCHOR["sha256"]
+    _stage_action(staging_root / "job2")
+    _stage_idle(staging_root / "job2")
+    with pytest.raises(BundleError, match="already published"):
+        publish_bundle(staging_root / "job2", published_root, "scene_0001")
+    assert read_published_bundle(published.path) == data  # never overwritten
+
+
+def test_initial_idle_only_bundle_owns_its_anchor(media) -> None:
+    staging_root, published_root = media
+    staging = staging_root / "a0"
+    staging.mkdir(parents=True)
+    (staging / "anchor.png").write_bytes(b"anchor-pixels")
+    (staging / "idle.mp4").write_bytes(b"idle")
+    files = (stage_file_record(staging / "idle.mp4", "idle_video"), stage_file_record(staging / "anchor.png", "anchor"))
+    write_part_manifest(staging, "idle", files=files, anchor=ANCHOR, body={})
+    data = read_published_bundle(publish_bundle(staging, published_root, "scene_0000").path)
+    assert data["kind"] == "initial-idle"
+
+
+def test_publish_refuses_an_idle_that_returns_to_another_anchor(media) -> None:
+    staging_root, published_root = media
+    _stage_action(staging_root / "job1")
+    _stage_idle(staging_root / "job1", anchor={**ANCHOR, "sha256": "0" * 64})
+    with pytest.raises(BundleError, match="does not match the idle anchor"):
+        publish_bundle(staging_root / "job1", published_root, "scene_0001")
+    assert not published_root.exists() or not any(published_root.iterdir())
+
+
+def test_publish_refuses_a_partial_directory(media) -> None:
+    staging_root, published_root = media
+    _stage_action(staging_root / "job1")
+    _stage_idle(staging_root / "job1")
+    (staging_root / "job1" / "idle.mp4.partial").write_bytes(b"half")
+    with pytest.raises(BundleError, match="unlisted entries"):
+        publish_bundle(staging_root / "job1", published_root, "scene_0001")
+    assert not (published_root / "scene_0001").exists()
+
+
+def test_crash_between_ready_manifest_and_rename_publishes_nothing(media, monkeypatch) -> None:
+    staging_root, published_root = media
+    _stage_action(staging_root / "job1")
+    _stage_idle(staging_root / "job1")
+
+    class Crash(BaseException):
+        pass
+
+    def crash(*_args):
+        raise Crash
+
+    monkeypatch.setattr(bundle.os, "rename", crash)
+    with pytest.raises(Crash):
+        publish_bundle(staging_root / "job1", published_root, "scene_0001")
+    assert list(published_root.iterdir()) == []
+    assert (staging_root / "job1" / READY_MANIFEST).is_file()  # complete, still only staged
+    monkeypatch.undo()
+    # Recovery: the same staged bundle publishes cleanly afterwards.
+    read_published_bundle(publish_bundle(staging_root / "job1", published_root, "scene_0001").path)
+    print("\nEVIDENCE transactional: crash before rename -> published/ empty; retry publishes the verified bundle")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows share-mode locking")
+def test_publish_retries_while_a_staged_file_is_held_open(media) -> None:
+    staging_root, published_root = media
+    _stage_action(staging_root / "job1")
+    _stage_idle(staging_root / "job1")
+    handle = open(staging_root / "job1" / "action.mp4", "rb")  # no FILE_SHARE_DELETE: blocks the rename
+    sleeps: list[float] = []
+
+    def release_after_first_failure(delay: float) -> None:
+        sleeps.append(delay)
+        handle.close()  # the "scanner" lets go
+
+    try:
+        published = publish_bundle(
+            staging_root / "job1", published_root, "scene_0001", retry=RetryPolicy(sleep=release_after_first_failure)
+        )
+    finally:
+        handle.close()
+    assert published.rename_attempts == 2 and len(sleeps) == 1
+    read_published_bundle(published.path)
+    print(f"\nEVIDENCE lock retry: rename blocked by an open handle, published on attempt {published.rename_attempts}")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows share-mode locking")
+def test_publish_gives_up_on_a_persistent_lock_without_publishing(media) -> None:
+    staging_root, published_root = media
+    _stage_action(staging_root / "job1")
+    _stage_idle(staging_root / "job1")
+    sleeps: list[float] = []
+    with open(staging_root / "job1" / "idle.mp4", "rb"):
+        with pytest.raises(PermissionError):
+            publish_bundle(
+                staging_root / "job1", published_root, "scene_0001", retry=RetryPolicy(attempts=4, sleep=sleeps.append)
+            )
+    assert sleeps == [0.025, 0.05, 0.1]
+    assert list(published_root.iterdir()) == []
+    assert read_part_manifest(staging_root / "job1", "idle") is not None
+
+
+def test_retry_policy_does_not_retry_real_errors() -> None:
+    calls = []
+
+    def missing() -> None:
+        calls.append(1)
+        raise FileNotFoundError(2, "gone")
+
+    with pytest.raises(FileNotFoundError):
+        RetryPolicy(sleep=lambda _d: pytest.fail("must not sleep")).run(missing, "op")
+    assert calls == [1]
+
+
+def test_publish_rejects_bad_bundle_ids(media) -> None:
+    staging_root, published_root = media
+    _stage_action(staging_root / "job1")
+    for bad in ("", "..", "a/b", "a\\b", "x" * 65):
+        with pytest.raises(BundleError):
+            publish_bundle(staging_root / "job1", published_root, bad)
+
+
+def test_stage_file_names_are_plain(tmp_path: Path) -> None:
+    odd = tmp_path / "with space.mp4"
+    odd.write_bytes(b"x")
+    with pytest.raises(BundleError):
+        stage_file_record(odd, "x")
+    assert os.path.exists(odd)
