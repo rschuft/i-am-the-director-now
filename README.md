@@ -259,6 +259,7 @@ FAIL  models.ltx: LTX-2.5 bundle: not installed  -> fix: accept the license at h
 | `FAIL  gpu: nvidia-smi not found` | Install the current NVIDIA driver |
 | `GPU worker warm-up failed (the first scene retries)` | The first scene tries again; the reason is in `.local\logs\gpu-worker.log` |
 | `FAIL  database: schema version N is newer` | You went back to an older version: update again, or restore the `.bak` that version saved |
+| Bootstrap fails with `Filename too long` | Setup writes files up to ~220 characters below the clone. Enable Windows long paths (as administrator: `New-ItemProperty -Path HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem -Name LongPathsEnabled -Value 1 -PropertyType DWORD -Force`) or clone into a shorter folder such as `C:\src`; bootstrap already turns on Git's long-path support for its own Git calls |
 | `[update] Local changes in the clone` | Commit, stash or revert them; the update changed nothing |
 | `[update] The app or another program from this clone is running` | Stop the app (Ctrl+C) and rerun |
 | Anything else | `pwsh -NoProfile -File scripts\doctor.ps1`; logs are in `.local\logs\` (`gpu-worker.log`, `director-llama-server.log`, `update.log`) |

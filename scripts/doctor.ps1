@@ -62,6 +62,16 @@ else {
     Write-Check 'FAIL' 'windows' "$([Runtime.InteropServices.RuntimeInformation]::OSDescription) is not 64-bit Windows" 'run on Windows 11 x64'
 }
 Write-Check 'OK' 'powershell' "PowerShell $($PSVersionTable.PSVersion)"
+$longPaths = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -ErrorAction SilentlyContinue
+if ($longPaths -and $longPaths.LongPathsEnabled -eq 1) {
+    Write-Check 'OK' 'long-paths' "Windows long paths are enabled (clone path: $($Repo.Length) characters)"
+}
+elseif ($Repo.Length -le 40) {
+    Write-Check 'OK' 'long-paths' "clone path is $($Repo.Length) characters (Windows long paths are off; not needed)"
+}
+else {
+    Write-Check 'WARN' 'long-paths' "clone path is $($Repo.Length) characters and Windows long paths are off; setup writes ~220 characters below it" 'enable long paths (admin: New-ItemProperty -Path HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem -Name LongPathsEnabled -Value 1 -PropertyType DWORD -Force) or clone into a shorter folder'
+}
 
 # Git (bootstrap fetches the pinned LTX-2 source; update pulls)
 $git = Get-Command git -ErrorAction SilentlyContinue

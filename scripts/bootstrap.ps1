@@ -335,6 +335,21 @@ foreach ($name in 'VIRTUAL_ENV', 'CONDA_PREFIX', 'PYTHONHOME', 'PYTHONPATH') {
 $env:UV_PROJECT_ENVIRONMENT = $Venv
 $env:UV_CACHE_DIR = Join-Path $Local 'cache\uv'
 $env:UV_PYTHON_DOWNLOADS = 'never'
+# Git checks out the whole pinned LTX-2 repository (uv's git source under .local\cache\uv and
+# the reference checkout); its deepest files are ~200 characters below the clone, so a clone in
+# a deep folder needs Git's long-path support. Scoped to this process tree via Git's
+# GIT_CONFIG_* environment; the user's Git configuration is not changed.
+$gitConfigIndex = if ($env:GIT_CONFIG_COUNT) { [int]$env:GIT_CONFIG_COUNT } else { 0 }
+Set-Item -LiteralPath "Env:GIT_CONFIG_KEY_$gitConfigIndex" -Value 'core.longpaths'
+Set-Item -LiteralPath "Env:GIT_CONFIG_VALUE_$gitConfigIndex" -Value 'true'
+$env:GIT_CONFIG_COUNT = "$($gitConfigIndex + 1)"
+$longPaths = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -ErrorAction SilentlyContinue)
+if ((-not $longPaths -or $longPaths.LongPathsEnabled -ne 1) -and $Repo.Length -gt 40) {
+    Write-Warning ("This clone's path is $($Repo.Length) characters long and Windows long paths are disabled; " +
+        'setup writes files up to ~220 characters below the clone and may fail with "Filename too long". ' +
+        'Enable long paths (as administrator: New-ItemProperty -Path HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem ' +
+        '-Name LongPathsEnabled -Value 1 -PropertyType DWORD -Force) or clone into a shorter folder such as C:\src.')
+}
 # npm (build time only): cache inside the clone, no update/funding notices.
 $env:npm_config_cache = Join-Path $Local 'cache\npm'
 $env:npm_config_update_notifier = 'false'
