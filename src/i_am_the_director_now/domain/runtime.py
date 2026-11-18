@@ -80,6 +80,7 @@ from i_am_the_director_now.media.gc import CEILING_BYTES, Holds, MediaReclaimer
 from i_am_the_director_now.media.idle import IdleRenderer
 from i_am_the_director_now.media.leases import Lease, LeaseBook, asset_for_media, from_iso_utc, iso_utc
 from i_am_the_director_now.media.prefix import PrefixChoice, first_frame
+from i_am_the_director_now.media.reference import choose_reference
 from i_am_the_director_now.persistence.recovery import RecoveryReport, ids_after_existing_media, recover
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.steering.director import AnchorRef, DirectorResult
@@ -588,6 +589,8 @@ class SceneRuntime:
             hold("head", f"bundle:{snap.head_bundle_id}", asset=True)
         if snap.head_anchor is not None:
             hold("head-anchor", snap.head_anchor.path)
+        if snap.reference_anchor is not None:
+            hold("reference", snap.reference_anchor.path)  # the scene's reference frame (post-S13 D5c)
         if snap.preview is not None:
             hold("epoch-upload", snap.preview.path)  # the current epoch's starting image (preview / literal A0)
         if snap.epoch:
@@ -635,7 +638,8 @@ class SceneRuntime:
         elif isinstance(effect, StartContinuationDirection):
             entry = ("director", (effect.anchor.path,))
         elif isinstance(effect, RenderAction):
-            entry = ("gpu", (effect.job.conditioning_path, str(self._staging_dir(effect.job.job_id))))
+            reference = () if effect.job.reference is None else (effect.job.reference.path,)
+            entry = ("gpu", (effect.job.conditioning_path, *reference, str(self._staging_dir(effect.job.job_id))))
         elif isinstance(effect, BuildIdle):
             entry = ("gpu", (effect.anchor.path, str(self._staging_dir(effect.job.job_id))))
         elif isinstance(effect, PackageAction):
@@ -804,10 +808,19 @@ class SceneRuntime:
             if job.render_mode == "seeded_opening":
                 request = RenderRequest.seeded_opening(image_path=image, **common)
                 choice = first_frame("upload", "seeded opening: the upload is the literal first frame")
+                record = choice.record
             else:
                 # Post-S13 D5: the frames that played before the seam, when they are real scene motion.
                 choice = self.media.motion_prefix(Path(image), job.conditioning_sha256)
-                request = RenderRequest.continuation(anchor_path=image, prefix=choice.prefix, **common)
+                # Post-S13 D5c: the scene's reference frame as an out-of-clip guide, when it verifies.
+                ref = job.reference
+                reference = choose_reference(
+                    None if ref is None else ref.path, None if ref is None else ref.sha256,
+                    None if ref is None else ref.anchor_id, None if ref is None else ref.revision, job.reference_note,
+                )  # fmt: skip
+                request = RenderRequest.continuation(anchor_path=image, prefix=choice.prefix,
+                                                     reference_path=reference.path, **common)  # fmt: skip
+                record = {**choice.record, "reference": reference.record}
             conditioning_sha = _sha256_file(Path(image))  # what is actually dispatched
             complete = self.renderer.render(request, timeout_s=self.render_timeout_s)
             with self._lock:
@@ -817,7 +830,7 @@ class SceneRuntime:
             outcome = RenderOutcome(
                 complete.job_id, complete.revision, complete.mode, complete.model_bundle_id,
                 RenderProfile(complete.width, complete.height, complete.fps, rendered),
-                conditioning_sha, complete.media_path, float(complete.timings.get("total_ms", 0.0)), choice.record,
+                conditioning_sha, complete.media_path, float(complete.timings.get("total_ms", 0.0)), record,
             )  # fmt: skip
             return ActionRendered(effect.effect_id, outcome, self._elapsed(started), self._clock())
         if isinstance(effect, PackageAction):

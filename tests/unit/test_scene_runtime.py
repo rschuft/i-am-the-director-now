@@ -196,6 +196,10 @@ def rig(tmp_path):
     assert runtime.faults == []
 
 
+def _without_reference(conditioning: dict) -> dict:
+    return {k: v for k, v in conditioning.items() if k != "reference"}
+
+
 def _phases(runtime: SceneRuntime, revision: int) -> list[str]:
     return [e.data["phase"] for e in runtime.events_after(0) if e.kind == "revision.phase" and e.revision == revision]
 
@@ -319,8 +323,8 @@ def test_a_continuation_continues_from_the_frames_that_played_before_its_seam(ri
     assert cont.output_frames == recipe.ACTION_FRAMES - 24
     assert all(r.prefix is None for r in renderer.requests if r.mode != "continuation")
     expected = {"mode": "motion_prefix", "frames": 24, "bundle_id": r0.result.bundle_id}
-    assert record.conditioning == expected and record.render_profile.frames == recipe.ACTION_FRAMES
-    assert runtime.store.load_record(ra).conditioning == expected  # recorded per revision
+    assert _without_reference(record.conditioning) == expected and record.render_profile.frames == recipe.ACTION_FRAMES
+    assert runtime.store.load_record(ra).conditioning == record.conditioning  # recorded per revision
     assert r0.conditioning is None  # a literal A0 renders no action
     # The next continuation continues from the frames of ITS head idle (this action's bundle).
     rb = runtime.submit_instruction("pour the wine")
@@ -335,8 +339,9 @@ def test_without_scene_motion_before_the_seam_the_anchor_alone_conditions(rig) -
     ra = runtime.submit_instruction("he smiles")
     record = runtime.wait_for_revision(ra, TIMEOUT)
     assert record.status is Phase.PUBLISHED
-    assert record.conditioning == {"mode": "first_frame", "image": "anchor",
-                                   "reason": "fake: the head idle is not scene motion"}  # fmt: skip
+    assert _without_reference(record.conditioning) == {"mode": "first_frame", "image": "anchor",
+                                                       "reason": "fake: the head idle is not scene motion"}  # fmt: skip
+    assert record.conditioning["reference"]["mode"] == "guide"  # the reference guide does not need the prefix
     cont = next(r for r in renderer.requests if r.mode == "continuation")
     assert cont.prefix is None and cont.output_frames == recipe.ACTION_FRAMES
     assert RenderRequest.from_json(cont.to_json()) == cont and "prefix" not in cont.to_json()  # protocol 1 as before
@@ -504,8 +509,9 @@ class CrashBeforeCommit(SqliteSceneStore):
 class Site:
     """One installation's state on disk (media tree + state.sqlite3); runtimes come and go."""
 
-    def __init__(self, root: Path, *, composing: bool = False) -> None:
+    def __init__(self, root: Path, *, composing: bool = False, director_cls: type | None = None) -> None:
         self.root = root
+        self.director_cls = director_cls or ComposingDirector
         self.media = FakeMedia(root / "media")
         self.db = root / "data" / "state.sqlite3"
         self.image, self.portrait = root / "table.png", root / "portrait.png"
@@ -517,7 +523,7 @@ class Site:
 
     def start(self, store_cls=SqliteSceneStore) -> SceneRuntime:
         """A fresh launch: a new director, the same media tree and database."""
-        self.director = ComposingDirector(self.root / "prompts") if self.composing else FakeDirector()
+        self.director = self.director_cls(self.root / "prompts") if self.composing else FakeDirector()
         store = store_cls.open(self.db, MediaRoots.of(self.media))
         return SceneRuntime(director=self.director, renderer=self.renderer, media=self.media, gpu_bundle_id=GPU,
                             store=store)  # fmt: skip
@@ -791,5 +797,147 @@ def test_an_adopted_bundle_commits_the_appearance_anchor_its_direction_wrote(tmp
         rec3 = _published(rt, rt.submit_instruction(SITS))
         assert len(site.director.payloads) == calls + 1  # the anchor exists: no second description
         assert rec3.appearance_origin == "kept" and rec3.resolved_prompt.startswith(written.appearance)
+    finally:
+        rt.close()
+
+
+# --- the scene reference guide (post-S13 D5c) -------------------------------------------------
+
+COAT = "she puts on a red coat"
+OLD_LOOK = "One woman sits at a round table in a dim cafe. She wears a grey sweater."
+NEW_LOOK = "One woman sits at a round table in a dim cafe. She wears a red coat."
+COAT_ACTION = "She slips her arms into the coat and buttons it slowly, with soft fabric sounds, then settles."
+
+
+class ChangingDirector(ComposingDirector):
+    """The real Director; the model describes OLD_LOOK and answers COAT with an appearance update."""
+
+    def chat(self, payload, timeout_s):
+        self.payloads.append(payload)
+        text = payload["messages"][1]["content"][1]["text"]
+        if "fixed appearance description" in text:
+            return ChatReply(OLD_LOOK, "stop", {}, None)
+        if COAT in text:
+            return ChatReply(f"Updated appearance: {NEW_LOOK}\n\n{COAT_ACTION}", "stop", {}, None)
+        return ChatReply(GOOD_REPLY, "stop", {}, None)
+
+
+def _continuations(renderer) -> list[RenderRequest]:
+    return [r for r in renderer.requests if r.mode == "continuation"]
+
+
+def test_every_continuation_is_guided_by_the_scenes_opening_anchor(rig) -> None:
+    runtime, _, renderer, media, images = rig
+    r0 = runtime.wait_for_revision(runtime.submit_seed(images / "table.png"), TIMEOUT)
+    a0 = media.published_root / r0.result.bundle_id / "anchor.png"
+    ra = runtime.wait_for_revision(runtime.submit_instruction("set the table"), TIMEOUT)
+    rb = runtime.wait_for_revision(runtime.submit_instruction("pour the wine"), TIMEOUT)
+    assert ra.status is rb.status is Phase.PUBLISHED
+    for request, record in zip(_continuations(renderer), (ra, rb)):
+        # The reference is A0 (never the moving head) as an out-of-clip guide after the frame-0 anchor.
+        assert request.reference == request.conditioning[1]
+        assert (request.reference.path, request.reference.binding) == (os.path.realpath(a0), "guide")
+        assert request.reference.frame_idx == recipe.REFERENCE_GUIDE_FRAME_IDX < 0
+        assert RenderRequest.from_json(request.to_json()) == request
+        ref = record.conditioning["reference"]
+        assert (ref["mode"], ref["anchor_id"], ref["revision"], ref["sha256"], ref["bundle_id"]) == (
+            "guide", r0.result.next_anchor_id, r0.revision, _sha(a0), r0.result.bundle_id)  # fmt: skip
+        assert ref["basis"] == f"the scene's opening anchor (revision {r0.revision})"
+        assert runtime.store.load_record(record.revision).conditioning == record.conditioning
+    assert _continuations(renderer)[1].conditioning[0].path != os.path.realpath(a0)  # the head moved on
+    snap = runtime.snapshot()
+    assert snap.reference_anchor.sha256 == _sha(a0) and os.path.realpath(snap.reference_anchor.path) == os.path.realpath(a0)
+    holders, _, _ = runtime._holds()
+    assert "server:reference" in holders[f"bundle:{r0.result.bundle_id}"]  # held against reclaim
+
+
+def test_a_seeded_scene_is_guided_by_its_canonical_a0_not_the_upload(rig) -> None:
+    runtime, _, renderer, media, images = rig
+    opening = runtime.wait_for_revision(runtime.submit_seed(images / "portrait.png", SEED), TIMEOUT)
+    record = runtime.wait_for_revision(runtime.submit_instruction("he smiles"), TIMEOUT)
+    (cont,) = _continuations(renderer)
+    a0 = media.published_root / opening.result.bundle_id / "anchor.png"
+    assert cont.reference.path == os.path.realpath(a0) and _sha(a0) == opening.result.next_anchor_sha256
+    assert _sha(a0) != _sha(images / "portrait.png")
+    assert record.conditioning["reference"]["revision"] == opening.revision
+    seeded = next(r for r in renderer.requests if r.mode == "seeded_opening")
+    assert len(seeded.conditioning) == 1 and seeded.reference is None  # the opening protocol is unchanged
+    assert all(len(r.conditioning) == 2 and r.reference is None for r in renderer.requests if r.mode == "idle")
+
+
+def test_a_reference_that_no_longer_verifies_falls_back_to_the_d5_conditioning(rig) -> None:
+    runtime, _, renderer, media, images = rig
+    r0 = runtime.wait_for_revision(runtime.submit_seed(images / "table.png"), TIMEOUT)
+    runtime.wait_for_revision(runtime.submit_instruction("set the table"), TIMEOUT)
+    a0 = media.published_root / r0.result.bundle_id / "anchor.png"
+    a0.write_bytes(PNG_MAGIC + b"something else")
+    record = runtime.wait_for_revision(runtime.submit_instruction("pour the wine"), TIMEOUT)
+    assert record.status is Phase.PUBLISHED  # the scene goes on with the D5 conditioning
+    assert record.conditioning["reference"] == {
+        "mode": "none", "reason": f"the reference frame {r0.result.next_anchor_id} does not verify (its image changed)"}
+    last = _continuations(renderer)[-1]
+    assert last.reference is None and len(last.conditioning) == 1 and last.prefix is not None
+    a0.unlink()
+    record = runtime.wait_for_revision(runtime.submit_instruction("she leaves"), TIMEOUT)
+    assert record.status is Phase.PUBLISHED and "is missing" in record.conditioning["reference"]["reason"]
+
+
+def test_a_requested_appearance_change_renders_unguided_then_becomes_the_reference(tmp_path) -> None:
+    site = Site(tmp_path, composing=True, director_cls=ChangingDirector)
+    rt = site.start()
+    try:
+        r1 = _published(rt, rt.submit_seed(site.image))
+        r2 = _published(rt, rt.submit_instruction("set the table"))
+        r3 = _published(rt, rt.submit_instruction(COAT))
+        r4 = _published(rt, rt.submit_instruction(SITS))
+        assert (r2.appearance_origin, r3.appearance_origin, r4.appearance_origin) == ("observed", "requested", "kept")
+        assert r3.resolved_prompt.startswith(NEW_LOOK)
+        c2, c3, c4 = _continuations(site.renderer)
+        a0 = site.media.published_root / r1.result.bundle_id / "anchor.png"
+        coat = site.media.published_root / r3.result.bundle_id / "anchor.png"
+        assert c2.reference.path == os.path.realpath(a0)
+        # The change itself renders without the old look pulling it back ...
+        assert c3.reference is None and c3.prefix is not None
+        assert r3.conditioning["reference"] == {
+            "mode": "none",
+            "reason": "this revision carries out a requested appearance change (the reference would undo it)"}
+        # ... and its committed result is the scene's reference from then on.
+        assert c4.reference.path == os.path.realpath(coat)
+        basis = f"the result of the requested appearance change at revision {r3.revision}"
+        assert r4.conditioning["reference"]["basis"] == basis
+        before = rt.snapshot().reference_anchor
+        assert before.revision == r3.revision
+    finally:
+        rt.close()
+    rt = site.start()  # a restart re-derives the same reference from the records
+    try:
+        assert rt.snapshot().reference_anchor == before
+        r5 = _published(rt, rt.submit_instruction("she stands up"))
+        assert _continuations(site.renderer)[-1].reference.path == os.path.realpath(coat)
+        assert r5.conditioning["reference"]["basis"] == basis
+        holders, _, _ = rt._holds()
+        assert "server:reference" in holders[f"bundle:{r3.result.bundle_id}"]
+    finally:
+        rt.close()
+
+
+def test_a_reference_that_cannot_be_restored_is_recorded_and_the_scene_goes_on(tmp_path) -> None:
+    site = Site(tmp_path)
+    rt = site.start()
+    try:
+        r1 = _published(rt, rt.submit_seed(site.image))
+        _published(rt, rt.submit_instruction("set the table"))
+    finally:
+        rt.close()
+    (site.media.published_root / r1.result.bundle_id / "anchor.png").unlink()
+    rt = site.start()
+    try:
+        snap = rt.snapshot()
+        assert snap.epoch_status is EpochStatus.READY and snap.reference_anchor is None
+        r3 = _published(rt, rt.submit_instruction(SITS))
+        assert r3.conditioning["reference"] == {
+            "mode": "none",
+            "reason": "the scene's reference frame could not be restored (its media is missing or does not verify)"}
+        assert _continuations(site.renderer)[-1].reference is None
     finally:
         rt.close()

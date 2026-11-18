@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from i_am_the_director_now.childproc import BELOW_NORMAL_PRIORITY_CLASS, ManagedChild
-from i_am_the_director_now.inference import protocol
+from i_am_the_director_now.inference import protocol, recipe
 from i_am_the_director_now.inference.client import (
     WORKER_MODULE,
     GpuWorkerClient,
@@ -208,6 +208,23 @@ def test_a_motion_prefix_crosses_the_pipe_and_its_frames_are_dropped(harness, tm
             harness.render(bad)
         assert err.value.code == "BAD_REQUEST" and "motion prefix" in str(err.value)
     assert harness.render(harness.request()).frames == 241
+
+
+def test_a_reference_guide_crosses_the_pipe_and_its_image_is_checked(harness, tmp_path) -> None:
+    reference = harness.media / "published" / "e0001-r000001-a0idle" / "anchor.png"
+    reference.parent.mkdir(parents=True, exist_ok=True)
+    reference.write_bytes(b"\x89PNG\r\n\x1a\nthe scene's reference frame")
+    base = harness.request()
+    guide = protocol.Conditioning(os.path.realpath(reference), recipe.REFERENCE_GUIDE_FRAME_IDX, "guide",
+                                  recipe.REFERENCE_GUIDE_STRENGTH)  # fmt: skip
+    done = harness.render(dataclasses.replace(base, conditioning=(base.conditioning[0], guide)))
+    assert done.frames == 241  # the guide is never an output frame
+    sent = json.loads(Path(done.media_path).read_text(encoding="utf-8"))["request"]
+    assert sent["conditioning"] == [base.conditioning[0].to_json(), guide.to_json()]
+    missing = dataclasses.replace(guide, path=os.path.realpath(reference.with_name("gone.png")))
+    with pytest.raises(WorkerJobError) as err:
+        harness.render(dataclasses.replace(base, conditioning=(base.conditioning[0], missing)))
+    assert err.value.code == "BAD_REQUEST" and "conditioning image" in str(err.value)
 
 
 def test_crash_mid_job_restarts_with_new_generation(harness) -> None:

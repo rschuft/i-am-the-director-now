@@ -41,6 +41,10 @@ Bound upstream API (LTX-2 f0f2f860 / ltx-pipelines 1.6.2, see ``recipe.py`` for 
 * Motion prefix (post-S13 D5, video extend): a continuation with ``request.prefix`` is pinned
   at latent 0 on the played frames + the anchor (:class:`MotionPrefixConditioning`, the
   upstream chunk-carry mechanism) and its first ``prefix.frames`` decoded frames are dropped.
+* Scene reference guide (post-S13 D5c): a continuation's optional second conditioning item is
+  an upstream ``ImageConditioningInput.guide`` at a negative pixel frame; ``DistilledPipeline``
+  passes it through unchanged (``assert_image_frames_in_clip`` skips guides, ``images_for_chunk``
+  places it in the single chunk at its true offset) as a ``VideoConditionByKeyframeIndex``.
 * Prompt-encoding cache (S05.1): upstream has no precomputed-embeddings input on
   ``DistilledPipeline.__call__``; ``_prepare_run`` calls its ``prompt_encoder`` block
   (``distilled.py:284-290``) and uses only the returned ``EmbeddingsProcessorOutput``. The
@@ -825,14 +829,20 @@ class LtxAdapter:
             with torch.inference_mode(), _MemorySampler(request.job_id, device, registry):
                 if request.prefix is not None:
                     # The anchor is the prefix's last frame (MotionPrefixConditioning), so it is not
-                    # also a separate frame-0 replace: both would pin latent 0.
+                    # also a separate frame-0 replace: both would pin latent 0. A reference guide
+                    # (post-S13 D5c) stays an upstream image input: the wrapped factory keeps
+                    # upstream's items after the prefix item.
                     with phases.timed("conditioning"):
                         motion = MotionPrefixConditioning.load(request.prefix, request.conditioning[0],
                                                                pipeline.image_conditioner)  # fmt: skip
-                    images = []
+                    images = images[1:]
                     pipeline._video_conditionings = motion.wrap(pipeline._video_conditionings, pipeline.image_conditioner)
                     log.info("job %s: motion prefix %d frames from %s (frame %d on) + anchor, pinned at latent 0",
                              request.job_id, request.prefix.frames, request.prefix.path, request.prefix.start_frame)
+                reference = request.reference
+                if reference is not None:
+                    log.info("job %s: scene reference %s guides at pixel frame %d (strength %.2f, out of clip)",
+                             request.job_id, reference.path, reference.frame_idx, float(reference.strength))
                 output = self.pipeline(
                     prompt=request.prompt,
                     seed=request.seed,

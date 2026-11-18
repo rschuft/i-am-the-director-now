@@ -196,6 +196,107 @@ def test_motion_prefix_pins_the_played_frames_and_the_anchor_in_both_stages() ->
     assert seen == [(1, 3, 25, 160, 288), (1, 3, 25, 320, 576)]  # encoded once per stage, at its size
 
 
+def test_reference_guide_is_an_upstream_out_of_clip_guide() -> None:
+    """D5c rests on these upstream facts: guides skip the in-clip check (so a negative index is
+    accepted), DistilledPipeline places images with the default ONCE rule, and a guide lowers to a
+    keyframe item whose index only offsets its RoPE time."""
+    from ltx_pipelines.chunks import conditionings
+
+    assert "if not isinstance(image.binding, ImageGuide)" in inspect.getsource(conditionings.assert_image_frames_in_clip)
+    source = inspect.getsource(DistilledPipeline._video_conditionings)
+    assert "assert_image_frames_in_clip(images, num_frames)" in source and "out_of_clip_guides" not in source
+    assert recipe.REFERENCE_GUIDE_FRAME_IDX < 0 and 0.0 < recipe.REFERENCE_GUIDE_STRENGTH <= 1.0
+    request = RenderRequest.continuation(
+        anchor_path="C:\\m\\anchor.png", reference_path="C:\\m\\published\\b\\anchor.png", job_id="j", revision=1,
+        model_bundle_id="ltx25-distilled@49b093a39c19", prompt="p", seed=1, output_dir="C:\\m\\out",
+    )  # fmt: skip
+    images = [ltx_adapter.to_image_input(c) for c in request.conditioning]
+    assert [i.binding for i in images] == [ImageReplace(0), ImageGuide(recipe.REFERENCE_GUIDE_FRAME_IDX)]
+    assert images[1].strength == recipe.REFERENCE_GUIDE_STRENGTH and images[1].path.endswith("b\\anchor.png")
+
+
+@pytest.mark.parametrize("with_prefix", [True, False])
+def test_reference_guide_appends_one_keyframe_before_the_clip_in_both_stages(with_prefix: bool) -> None:
+    """Trace a continuation with the scene reference guide (with and without a motion prefix) through
+    the real pipeline factory, planner, upscaler pass-through and noised-state build (fake encoder, no
+    weights): in both stages the reference is ONE appended latent frame of keyframe tokens at the
+    guide's pixel index (RoPE time before frame 0) with denoise mask 1 - strength; the clip's own
+    tokens are conditioned exactly as without it (prefix frozen / frame 0 replaced, the rest generated)."""
+    from types import SimpleNamespace
+
+    from ltx_core.components.noisers import GaussianNoiser
+    from ltx_core.components.patchifiers import VideoLatentPatchifier
+    from ltx_core.tools import VideoLatentTools
+    from ltx_core.types import SpatioTemporalScaleFactors, VideoLatentShape, VideoPixelShape
+    from ltx_pipelines.chunks import generate_uniform_chunks, spatially_upsample_chunks
+    from ltx_pipelines.chunks.layout import ChunkConfig
+    from ltx_pipelines.utils.constants import DISTILLED_SIGMAS, STAGE_2_DISTILLED_SIGMAS
+    from ltx_pipelines.utils.helpers import create_noised_state
+    from ltx_pipelines.utils.types import LoadedImageConditioning, VideoAudio
+
+    from i_am_the_director_now.inference.protocol import MotionPrefix
+
+    class Encoder:
+        def __call__(self, px):  # a still (frame-0 replace or the reference guide)
+            return torch.ones(1, 128, 1, px.shape[3] // 32, px.shape[4] // 32)
+
+        def tiled_encode(self, px, tiling):  # the motion prefix clip
+            return torch.ones(1, 128, 1 + (px.shape[2] - 1) // 8, px.shape[3] // 32, px.shape[4] // 32)
+
+    conditioner = lambda fn: fn(Encoder())  # noqa: E731
+    still = SimpleNamespace(tensor=lambda h, w, dtype, device: torch.ones(1, 3, 1, h, w, dtype=dtype))
+    request = RenderRequest.continuation(
+        anchor_path="C:\\m\\anchor.png", reference_path="C:\\m\\ref.png", job_id="j", revision=1,
+        model_bundle_id="ltx25-distilled@49b093a39c19", prompt="p", seed=1, output_dir="C:\\m\\out",
+    )  # fmt: skip
+    loaded = [LoadedImageConditioning(still, i.strength, i.binding) for i in map(ltx_adapter.to_image_input,
+                                                                                   request.conditioning)]  # fmt: skip
+    fake_pipeline = SimpleNamespace(image_conditioner=conditioner)
+    upstream = lambda images, n: DistilledPipeline._video_conditionings(fake_pipeline, images, n)  # noqa: E731
+    if with_prefix:  # as the adapter does: the anchor is the prefix's last frame, the guide stays an image
+        prefix = MotionPrefix("C:\\m\\published\\b\\idle.mp4", 24, 24, recipe.MOTION_PREFIX_STRENGTH)
+        played = [torch.full((1, 320, 576, 3), 64, dtype=torch.uint8) for _ in range(24)]
+        motion = ltx_adapter.MotionPrefixConditioning(prefix, played, loaded[0])
+        make = motion.wrap(upstream, conditioner)(loaded[1:], 241)
+        frozen, frozen_mask = 4, 0.0
+    else:
+        make = upstream(loaded, 241)
+        frozen, frozen_mask = 1, 1.0 - recipe.ANCHOR_REPLACE_STRENGTH
+    scale = SpatioTemporalScaleFactors(time=8, height=32, width=32)
+    stage1 = list(
+        generate_uniform_chunks(
+            target=VideoPixelShape(batch=1, frames=241, height=recipe.STAGE1_HEIGHT, width=recipe.STAGE1_WIDTH, fps=24.0),
+            context=VideoAudio(video=torch.zeros(1, 1, 8), audio=None), device=torch.device("cpu"),
+            dtype=torch.float32, config=ChunkConfig(chunk_pixel_frames=241, next_video_carry_frames=0),
+            video_scale_factors=scale, make_video_conditionings=make,
+        )
+    )  # fmt: skip
+    upsampler = lambda v: v.repeat_interleave(2, -1).repeat_interleave(2, -2)  # noqa: E731
+    stage2 = list(spatially_upsample_chunks(iter(stage1), upsampler))
+    for (chunk,), sigmas, grid in ((stage1, DISTILLED_SIGMAS, (5, 9)), (stage2, STAGE_2_DISTILLED_SIGMAS, (10, 18))):
+        items = chunk.make_video_conditionings(chunk)
+        assert [type(i).__name__ for i in items] == ["VideoConditionByLatentIndex", "VideoConditionByKeyframeIndex"]
+        guide = items[1]
+        assert (guide.frame_idx, guide.strength) == (recipe.REFERENCE_GUIDE_FRAME_IDX, recipe.REFERENCE_GUIDE_STRENGTH)
+        tools = VideoLatentTools(
+            VideoLatentPatchifier(patch_size=1), VideoLatentShape.from_torch_shape(chunk.video.shape), 24.0,
+            scale_factors=scale,
+        )  # fmt: skip
+        state = create_noised_state(
+            tools=tools, conditionings=items, noiser=GaussianNoiser(torch.Generator().manual_seed(0)),
+            dtype=torch.float32, device=torch.device("cpu"), noise_scale=float(sigmas[0]), initial_latent=chunk.video,
+        )  # fmt: skip
+        n, per_frame = tools.target_shape.token_count(), grid[0] * grid[1]
+        mask = state.denoise_mask.tensor
+        assert mask.shape[1] == n + per_frame  # one appended latent frame of keyframe tokens
+        assert torch.unique(mask[:, : frozen * per_frame]).tolist() == [frozen_mask]
+        assert torch.unique(mask[:, frozen * per_frame : n]).tolist() == [1.0]  # the clip is generated
+        assert torch.unique(mask[:, n:]).tolist() == [1.0 - recipe.REFERENCE_GUIDE_STRENGTH]
+        times = state.positions[:, 0, n:, 0]  # the keyframe's RoPE start time, in seconds
+        assert torch.allclose(times, torch.full_like(times, recipe.REFERENCE_GUIDE_FRAME_IDX / 24.0))
+        assert float(state.positions[:, 0, :n, 0].min()) >= 0.0  # every clip token stays at or after frame 0
+
+
 def test_the_output_drops_the_prefix_frames_and_audio() -> None:
     from ltx_core.types import Audio
 

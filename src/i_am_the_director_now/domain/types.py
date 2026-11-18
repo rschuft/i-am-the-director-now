@@ -149,6 +149,10 @@ class JobSpec:
     seed: int
     gpu_bundle_id: str
     profile: RenderProfile
+    # Post-S13 D5c: the scene's reference frame a continuation is guided by (out of clip), or
+    # None; ``reference_note`` says which reference it is, or why there is none.
+    reference: AnchorInfo | None = None
+    reference_note: str | None = None
 
     @property
     def bundle_id(self) -> str:
@@ -169,6 +173,7 @@ class RenderOutcome:
     worker_ms: float = 0.0
     # How the render was conditioned (post-S13 D5): {"mode": "motion_prefix", ...} or
     # {"mode": "first_frame", "image": "anchor"|"upload", "reason": ...}; see media/prefix.py.
+    # A continuation's also holds "reference" (post-S13 D5c): see media/reference.py.
     conditioning: dict[str, Any] | None = None
 
 
@@ -449,6 +454,7 @@ class SceneSnapshot:
     profile: RenderProfile
     records: tuple[SessionRecord, ...]  # recent revisions, oldest first
     last_error: str | None
+    reference_anchor: AnchorInfo | None = None  # the scene's reference frame (post-S13 D5c)
 
     def record(self, revision: int) -> SessionRecord | None:
         return next((r for r in self.records if r.revision == revision), None)
@@ -473,6 +479,7 @@ class SceneSnapshot:
             "profile": self.profile.to_json(),
             "records": [r.to_json() for r in self.records],
             "last_error": self.last_error,
+            "reference_anchor": None if self.reference_anchor is None else self.reference_anchor.to_json(),
         }
 
 
@@ -507,6 +514,9 @@ class RestoredScene:
     context: SceneContext
     records: tuple[SessionRecord, ...] = ()
     last_error: str | None = None
+    # The scene's reference frame (post-S13 D5c) as recovery re-verified it; None: it could not be
+    # restored (its media is gone or does not verify), so continuations fall back to D5 conditioning.
+    reference_anchor: AnchorInfo | None = None
 
 
 @dataclass(frozen=True)

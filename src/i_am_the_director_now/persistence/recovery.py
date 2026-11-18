@@ -21,7 +21,10 @@ Runs once, before the scene runtime starts its lanes (so it is the only writer):
 4. **Head.** The latest epoch's committed head bundle is verified on disk and restored with
    the context rebuilt from SQLite (:meth:`~.store.SqliteSceneStore.scene_context`), so the
    player resumes the head's idle loop and the next director input is the one an
-   uninterrupted run would have sent. A head that no longer verifies fails the epoch.
+   uninterrupted run would have sent. A head that no longer verifies fails the epoch. The
+   scene's reference frame (post-S13 D5c: the opening anchor, or the result of the latest
+   requested appearance change) is re-derived from the records and verified the same way; one
+   that no longer verifies is not restored (continuations then render without it, recorded).
 5. **Ids** continue after the persisted counters and never below the ids in the media tree or
    in the asset journal (a reclaimed bundle's id is never reused).
 """
@@ -46,7 +49,7 @@ from i_am_the_director_now.domain.types import (
     Step,
 )
 from i_am_the_director_now.persistence.store import OrphanAsset, SessionRow, SqliteSceneStore, StoredState
-from i_am_the_director_now.steering.scene_context import SceneContext
+from i_am_the_director_now.steering.scene_context import APPEARANCE_REQUESTED, SceneContext
 
 INTERRUPTED_ERROR = "interrupted: the application stopped before this revision was published; not publishable"
 RESTORED_RECORDS = 64  # history shown after a restart (the coordinator's own record bound)
@@ -192,6 +195,27 @@ def _adopt(store: SqliteSceneStore, record: SessionRecord, info: PublishedInfo, 
 # --- recovery --------------------------------------------------------------------------------
 
 
+def _reference_anchor(store: SqliteSceneStore, media: RecoverableMedia, session: SessionRow,
+                      context: SceneContext) -> AnchorInfo | None:  # fmt: skip
+    """The scene's reference frame, re-verified on disk (``None``: it cannot be restored).
+
+    The coordinator's live rule, rebuilt from rows: the committed anchor of the revision that wrote
+    a *requested* appearance anchor, else the committed anchor of the epoch's opening revision.
+    """
+    requested = context.appearance_origin == APPEARANCE_REQUESTED and context.appearance_revision
+    record = store.load_record(context.appearance_revision if requested else session.opening_revision)
+    if record is None or record.status is not Phase.PUBLISHED or record.epoch != session.epoch:
+        return None
+    result = record.result
+    if not result.bundle_id or not result.next_anchor_id or not result.next_anchor_sha256:
+        return None
+    info = media.inspect_published(result.bundle_id)
+    if info is None or info.anchor_sha256 != result.next_anchor_sha256:
+        return None
+    source = "upload" if record.kind is RevisionKind.LITERAL_ANCHOR else "render_last_frame"
+    return AnchorInfo(result.next_anchor_id, result.next_anchor_sha256, str(info.anchor_path), record.revision, source)
+
+
 def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
     started = time.perf_counter()
     state: StoredState = store.load_state()
@@ -272,6 +296,7 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
         else:
             last_error = "the scene opening was interrupted before it was committed; upload a starting image again"
         ready = status is EpochStatus.READY
+        context = store.scene_context(session.epoch) if ready else SceneContext(epoch=session.epoch)
         restored = RestoredScene(
             epoch=session.epoch,
             mode=session.mode,
@@ -280,9 +305,10 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
             head_anchor=head_anchor if ready else None,
             head_bundle_id=session.head_bundle_id if ready else None,
             head_revision=session.head_revision if ready else None,
-            context=store.scene_context(session.epoch) if ready else SceneContext(epoch=session.epoch),
+            context=context,
             records=store.records(limit=RESTORED_RECORDS),
             last_error=last_error,
+            reference_anchor=_reference_anchor(store, media, session, context) if ready else None,
         )
 
     # 5. ids continue after the database and never below the media tree.

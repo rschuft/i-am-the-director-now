@@ -73,6 +73,19 @@ MOTION_PREFIX_FRAMES = 24  # 1 s of played frames; a multiple of 8 so prefix + a
 MOTION_PREFIX_STRENGTH = 1.0  # upstream chunk carry strength (frozen latents)
 MOTION_PREFIX_MAX_FRAMES = 48  # the idle loop presents 48 frames; a prefix never wraps around it
 
+# --- Scene reference guide (post-S13 D5c) ----------------------------------------------------
+# A continuation also sees the scene's REFERENCE FRAME (the anchor that opened the scene, or the
+# anchor of the revision that carried out the latest requested appearance change) as an
+# out-of-clip upstream ImageGuide: ImageConditioningInput.guide(reference, frame_idx < 0). Upstream
+# skips guides in its in-clip check (chunks/conditionings.py assert_image_frames_in_clip: "their
+# index only sets the keyframe's RoPE time, so it may sit before frame 0 (e.g. -1 for a look still
+# just before the shot)") and lowers it to VideoConditionByKeyframeIndex: one latent frame of
+# extra clean tokens the clip attends to, never an output frame. Without it a continuation sees
+# only the previous clip's tail, so small appearance deviations compound along the chain.
+# Basis for the values: docs/build-provenance.md "Scene reference guide (post-S13 D5c)".
+REFERENCE_GUIDE_FRAME_IDX = -121  # 5 s before the clip (RoPE time only): "the scene earlier", not the next frame
+REFERENCE_GUIDE_STRENGTH = 1.0  # clean keyframe tokens (denoise mask 1 - strength = 0)
+
 # Weight policy: BF16 checkpoint, upstream fp8-cast on load (transformer block linears).
 QUANTIZATION = "fp8-cast"
 # Upstream OffloadMode value: "cpu" is the prescribed 32 GiB mode (dependency-pins.json

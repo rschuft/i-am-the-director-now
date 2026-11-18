@@ -27,6 +27,11 @@ What it owns:
   anchor still match; the published bundle becomes the head atomically (the driver runs the
   publish inside the coordinator's critical section). Any failure keeps the previously
   published head (its idle keeps playing).
+* **Scene reference frame** (post-S13 D5c). Every continuation is also guided by the scene's
+  reference frame (an out-of-clip guide, ``recipe.REFERENCE_GUIDE_*``): the committed anchor that
+  opened the epoch (A0), replaced by the committed anchor of a revision that carried out a
+  *requested* appearance change (``appearance_origin`` ``requested``). The revision carrying out
+  such a change renders without the reference (it would pull the people back into the old look).
 """
 
 from __future__ import annotations
@@ -76,11 +81,21 @@ from i_am_the_director_now.domain.types import (
     Step,
     UploadRef,
 )
-from i_am_the_director_now.steering.scene_context import SceneContext
+from i_am_the_director_now.steering.scene_context import APPEARANCE_REQUESTED, SceneContext
 
 MAX_TEXT_CHARS = 2000  # the director's own input bound
 MAX_PROPOSAL_REDIRECTS = 3  # obsolete proposals re-resolved per revision before giving up
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _reference_basis(anchor: AnchorInfo, context: SceneContext | None, *, opening: bool | None = None) -> str:
+    """Which reference frame ``anchor`` is: the scene's opening anchor or a requested change's result."""
+    if opening is None:  # restored: the context says whether a requested change set it
+        opening = not (context is not None and context.appearance_origin == APPEARANCE_REQUESTED
+                       and context.appearance_revision == anchor.revision)  # fmt: skip
+    if opening:
+        return f"the scene's opening anchor (revision {anchor.revision})"
+    return f"the result of the requested appearance change at revision {anchor.revision}"
 
 
 class SubmissionRejected(ValueError):
@@ -235,6 +250,8 @@ class Coordinator:
         self._head_anchor: AnchorInfo | None = None
         self._head_bundle: str | None = None
         self._head_revision: int | None = None
+        self._reference: AnchorInfo | None = None  # the scene's reference frame (post-S13 D5c)
+        self._reference_note = "no scene yet"  # which reference it is, or why there is none
         self._context = SceneContext(epoch=self._epoch)
         self._opening: int | None = None  # the epoch's seed revision until it is published
         self._pending: int | None = None  # at most one instruction not yet on the GPU
@@ -270,6 +287,11 @@ class Coordinator:
         self._epoch, self._mode, self._status, self._preview = r.epoch, r.mode, r.status, r.preview
         self._head_anchor, self._head_bundle, self._head_revision = r.head_anchor, r.head_bundle_id, r.head_revision
         self._context, self._last_error = r.context, r.last_error
+        self._reference = r.reference_anchor
+        self._reference_note = (
+            _reference_basis(r.reference_anchor, r.context) if r.reference_anchor is not None
+            else "the scene's reference frame could not be restored (its media is missing or does not verify)"
+        )  # fmt: skip
 
     # -- public ------------------------------------------------------------------------
 
@@ -318,6 +340,7 @@ class Coordinator:
             head_anchor=self._head_anchor,
             head_bundle_id=self._head_bundle,
             head_revision=self._head_revision,
+            reference_anchor=self._reference,
             active=None
             if active is None
             else ActiveJobView(
@@ -416,6 +439,7 @@ class Coordinator:
         self._mode, self._status = mode, EpochStatus.INITIALIZING
         self._preview = UploadRef(ev.image_path, ev.image_sha256)
         self._head_anchor = self._head_bundle = self._head_revision = None
+        self._reference, self._reference_note = None, "the scene's opening is not committed yet"
         self._context = SceneContext(epoch=self._epoch, context_revision=self._take_context_revision())
         self._emit(
             "scene.epoch", revision, epoch=self._epoch, mode=str(mode), upload_sha256=ev.image_sha256,
@@ -599,15 +623,22 @@ class Coordinator:
     # -- GPU lane ----------------------------------------------------------------------
 
     def _job(self, rec: _Revision, render_mode: str | None, prompt: str | None, cond_path: str, cond_sha: str,
-             cond_anchor: str | None) -> JobSpec:  # fmt: skip
+             cond_anchor: str | None, reference: AnchorInfo | None = None,
+             reference_note: str | None = None) -> JobSpec:  # fmt: skip
         job_id = job_id_for(rec.epoch, rec.revision, rec.kind)
         rec.job_id = job_id
         rec.gpu_bundle_id = self._gpu_bundle
         rec.boundary_anchor_id, rec.boundary_anchor_sha256 = cond_anchor, cond_sha
         return JobSpec(
             job_id, rec.epoch, rec.revision, rec.kind, render_mode, prompt, cond_path, cond_sha, cond_anchor,
-            job_seed(job_id, prompt), self._gpu_bundle, self.config.profile,
+            job_seed(job_id, prompt), self._gpu_bundle, self.config.profile, reference, reference_note,
         )  # fmt: skip
+
+    def _continuation_reference(self, proposal: Proposal) -> tuple[AnchorInfo | None, str]:
+        """The reference frame a continuation is guided by, or ``None`` and why (post-S13 D5c)."""
+        if proposal.appearance_origin == APPEARANCE_REQUESTED:
+            return None, "this revision carries out a requested appearance change (the reference would undo it)"
+        return self._reference, self._reference_note
 
     def _dispatch_gpu(self) -> bool:
         if self._active is not None or self._status in (EpochStatus.NONE, EpochStatus.FAILED):
@@ -652,7 +683,9 @@ class Coordinator:
                 self._drop_proposal(rec, reason)
             return True
         head = self._head_anchor
-        job = self._job(rec, "continuation", rec.proposal.prompt, head.path, head.sha256, head.anchor_id)
+        reference, note = self._continuation_reference(rec.proposal)
+        job = self._job(rec, "continuation", rec.proposal.prompt, head.path, head.sha256, head.anchor_id, reference,
+                        note)  # fmt: skip
         self._pending = None
         return self._start_render(rec, job)
 
@@ -790,6 +823,11 @@ class Coordinator:
             return
         anchor = AnchorInfo(staged.anchor_id, staged.sha256, ev.anchor_path, staged.revision, staged.source)
         self._head_anchor, self._head_bundle, self._head_revision = anchor, ev.bundle_id, rec.revision
+        if job.kind is not RevisionKind.CONTINUATION or rec.appearance_origin == APPEARANCE_REQUESTED:
+            # The scene's reference frame: its committed opening anchor (A0), or the committed result
+            # of a requested appearance change (post-S13 D5c); kept in the published bundle.
+            self._reference = anchor
+            self._reference_note = _reference_basis(anchor, None, opening=job.kind is not RevisionKind.CONTINUATION)
         if job.kind is not RevisionKind.LITERAL_ANCHOR:
             # An accepted render advances the scene context with the committed anchor. The
             # request is recorded as requested, never as an observed fact. An appearance anchor

@@ -17,7 +17,10 @@ any pixel frame), each at a recipe-locked strength:
 
 * ``seeded_opening``: the normalized upload replaces frame 0 (it is the literal first
   frame; the seed prompt describes the motion that starts from it).
-* ``continuation``: the committed anchor replaces frame 0.
+* ``continuation``: the committed anchor replaces frame 0; optionally (post-S13 D5c) the scene's
+  reference frame follows as an out-of-clip guide (``guide`` at the negative
+  ``recipe.REFERENCE_GUIDE_FRAME_IDX``: RoPE time before the clip, never an output frame). A
+  continuation without that second item is exactly the request it always was.
 * ``idle``: the committed anchor replaces frame 0 and the same anchor guides the last
   frame (frame 48 is not a latent start, so the end can only be a guide).
 
@@ -190,8 +193,11 @@ class Conditioning:
             raise ProtocolError(f"conditioning image must be one of {_IMAGE_SUFFIXES}: {self.path!r}")
         if self.binding not in BINDINGS:
             raise ProtocolError(f"binding must be one of {BINDINGS}")
-        if isinstance(self.frame_idx, bool) or not isinstance(self.frame_idx, int) or self.frame_idx < 0:
-            raise ProtocolError("frame_idx must be a non-negative integer")
+        if isinstance(self.frame_idx, bool) or not isinstance(self.frame_idx, int):
+            raise ProtocolError("frame_idx must be an integer")
+        if self.frame_idx < 0 and self.binding != "guide":
+            # Upstream: a guide's index only sets its RoPE time and may lie before the clip.
+            raise ProtocolError("frame_idx must be non-negative (only a guide may sit before the clip)")
         if self.binding == "replace" and self.frame_idx != 0 and (self.frame_idx - 1) % 8:
             raise ProtocolError("replace frame_idx must be 0 or 1 + 8k (a causal latent start)")
         if isinstance(self.strength, bool) or not isinstance(self.strength, (int, float)):
@@ -249,13 +255,30 @@ class MotionPrefix:
         return cls(data["path"], data["start_frame"], data["frames"], data["strength"])
 
 
-def expected_conditioning_shape(mode: str, frames: int) -> tuple[tuple[str, int, float], ...]:
-    """(binding, frame_idx, strength) per item, as the locked recipe requires for ``mode``."""
+def expected_conditioning_shape(mode: str, frames: int, *, reference: bool = False) -> tuple[tuple[str, int, float], ...]:
+    """(binding, frame_idx, strength) per item, as the locked recipe requires for ``mode``.
+
+    ``reference``: a continuation that also carries the scene's reference frame as an
+    out-of-clip guide (post-S13 D5c, ``recipe.REFERENCE_GUIDE_*``).
+    """
+    if reference and mode != "continuation":
+        raise ProtocolError(f"only a continuation carries a reference guide, not {mode}")
     if mode in ("seeded_opening", "continuation"):
-        return (("replace", 0, recipe.ANCHOR_REPLACE_STRENGTH),)
+        shape: tuple[tuple[str, int, float], ...] = (("replace", 0, recipe.ANCHOR_REPLACE_STRENGTH),)
+        if reference:
+            shape += (("guide", recipe.REFERENCE_GUIDE_FRAME_IDX, recipe.REFERENCE_GUIDE_STRENGTH),)
+        return shape
     if mode == "idle":
         return (("replace", 0, recipe.ANCHOR_REPLACE_STRENGTH), ("guide", frames - 1, recipe.IDLE_END_GUIDE_STRENGTH))
     raise ProtocolError(f"mode must be one of {MODES}")
+
+
+def allowed_conditioning_shapes(mode: str, frames: int) -> tuple[tuple[tuple[str, int, float], ...], ...]:
+    """Every conditioning shape a ``mode`` request may carry (a continuation: with or without a reference)."""
+    shapes = (expected_conditioning_shape(mode, frames),)
+    if mode == "continuation":
+        shapes += (expected_conditioning_shape(mode, frames, reference=True),)
+    return shapes
 
 
 # --- server -> worker --------------------------------------------------------------------
@@ -304,10 +327,11 @@ class RenderRequest:
         if not all(isinstance(item, Conditioning) for item in items):
             raise ProtocolError("conditioning must hold Conditioning items")
         object.__setattr__(self, "conditioning", items)
-        shape = expected_conditioning_shape(self.mode, self.frames)
+        shapes = allowed_conditioning_shapes(self.mode, self.frames)
         actual = tuple((c.binding, c.frame_idx, float(c.strength)) for c in items)
-        if actual != shape:
-            raise ProtocolError(f"{self.mode} conditioning must be {shape} (binding, frame_idx, strength), got {actual}")
+        if actual not in shapes:
+            wanted = " or ".join(map(str, shapes))
+            raise ProtocolError(f"{self.mode} conditioning must be {wanted} (binding, frame_idx, strength), got {actual}")
         if self.mode == "idle" and items[0].path != items[1].path:
             raise ProtocolError("idle conditioning must use the same anchor at the first and last frame")
         if self.prefix is not None:
@@ -327,6 +351,13 @@ class RenderRequest:
         """Frames of the produced media: the render length minus a motion prefix's dropped frames."""
         return self.frames - (self.prefix.frames if self.prefix is not None else 0)
 
+    @property
+    def reference(self) -> Conditioning | None:
+        """A continuation's scene reference guide (post-S13 D5c), or ``None``."""
+        if self.mode == "continuation" and len(self.conditioning) == 2:
+            return self.conditioning[1]
+        return None
+
     # Recipe-locked constructors used by the coordinator.
     @classmethod
     def seeded_opening(cls, *, image_path: str, **kw: Any) -> RenderRequest:
@@ -334,8 +365,12 @@ class RenderRequest:
         return cls(mode="seeded_opening", conditioning=cond, **_profile_defaults("seeded_opening", kw))
 
     @classmethod
-    def continuation(cls, *, anchor_path: str, prefix: MotionPrefix | None = None, **kw: Any) -> RenderRequest:
-        cond = (Conditioning(anchor_path, 0, "replace", recipe.ANCHOR_REPLACE_STRENGTH),)
+    def continuation(cls, *, anchor_path: str, prefix: MotionPrefix | None = None, reference_path: str | None = None,
+                     **kw: Any) -> RenderRequest:  # fmt: skip
+        cond: tuple[Conditioning, ...] = (Conditioning(anchor_path, 0, "replace", recipe.ANCHOR_REPLACE_STRENGTH),)
+        if reference_path is not None:
+            cond += (Conditioning(reference_path, recipe.REFERENCE_GUIDE_FRAME_IDX, "guide",
+                                  recipe.REFERENCE_GUIDE_STRENGTH),)  # fmt: skip
         return cls(mode="continuation", conditioning=cond, prefix=prefix, **_profile_defaults("continuation", kw))
 
     @classmethod

@@ -272,3 +272,49 @@ def test_is_within_is_case_insensitive_and_boundary_safe() -> None:
     assert protocol.is_within("C:\\Media\\Staging\\job\\render.mp4", "c:\\media\\staging")
     assert not protocol.is_within("C:\\media\\staging2\\x.mp4", "C:\\media\\staging")
     assert protocol.is_within("C:\\media", "C:\\media\\")
+
+
+REFERENCE = "C:\\media\\published\\e0001-r000001-literal\\anchor.png"
+
+
+def test_a_continuation_may_carry_the_scene_reference_as_an_out_of_clip_guide() -> None:
+    prefix = MotionPrefix(IDLE, 24, 24, recipe.MOTION_PREFIX_STRENGTH)
+    cont = RenderRequest.continuation(anchor_path=ANCHOR, prefix=prefix, reference_path=REFERENCE, **_common())
+    assert cont.conditioning[0] == Conditioning(ANCHOR, 0, "replace", recipe.ANCHOR_REPLACE_STRENGTH)
+    assert cont.reference == Conditioning(REFERENCE, recipe.REFERENCE_GUIDE_FRAME_IDX, "guide",
+                                          recipe.REFERENCE_GUIDE_STRENGTH)  # fmt: skip
+    assert recipe.REFERENCE_GUIDE_FRAME_IDX < 0 and cont.output_frames == 217  # never an output frame
+    assert decode_server_message(encode(cont)) == cont
+    assert protocol.expected_conditioning_shape("continuation", 241, reference=True) == (
+        ("replace", 0, 1.0), ("guide", recipe.REFERENCE_GUIDE_FRAME_IDX, recipe.REFERENCE_GUIDE_STRENGTH))
+    plain = RenderRequest.continuation(anchor_path=ANCHOR, **_common())
+    assert plain.reference is None and len(plain.to_json()["conditioning"]) == 1  # without it: as before
+    assert decode_server_message(encode(plain)) == plain
+
+
+def test_the_reference_guide_is_recipe_locked_and_continuation_only() -> None:
+    def data(mode: str, items: list[dict]) -> dict:
+        frames = 49 if mode == "idle" else 241
+        return {"protocol": protocol.PROTOCOL_VERSION, "type": "render", "mode": mode, "conditioning": items,
+                "width": 576, "height": 320, "fps": 24, "frames": frames, **_common()}  # fmt: skip
+
+    first = {"path": ANCHOR, "frame_idx": 0, "binding": "replace", "strength": 1.0}
+    guide = {"path": REFERENCE, "frame_idx": recipe.REFERENCE_GUIDE_FRAME_IDX, "binding": "guide",
+             "strength": recipe.REFERENCE_GUIDE_STRENGTH}  # fmt: skip
+    assert RenderRequest.from_json(data("continuation", [first, guide])).reference is not None
+    bad = [
+        ("continuation", [first, {**guide, "frame_idx": recipe.REFERENCE_GUIDE_FRAME_IDX - 8}]),
+        ("continuation", [first, {**guide, "strength": 0.37}]),
+        ("continuation", [first, {**guide, "binding": "replace"}]),  # a replace never sits before the clip
+        ("continuation", [guide, first]),
+        ("continuation", [first, guide, guide]),
+        ("seeded_opening", [first, guide]),
+        ("idle", [first, {**first, "frame_idx": 48, "binding": "guide"}, guide]),
+    ]
+    for mode, items in bad:
+        with pytest.raises(ProtocolError):
+            RenderRequest.from_json(data(mode, items))
+    with pytest.raises(ProtocolError, match="only a guide"):
+        Conditioning(REFERENCE, -1, "replace", 1.0)
+    with pytest.raises(ProtocolError):
+        protocol.expected_conditioning_shape("idle", 49, reference=True)
