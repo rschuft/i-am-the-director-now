@@ -1,0 +1,38 @@
+# Python and runtime state
+.venv/
+.local/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# JavaScript
+web/node_modules/
+web/dist/
+
+# Local secrets, weights and generated media
+.env
+.env.*
+!.env.example
+*.safetensors
+*.gguf
+*.ckpt
+*.pt
+*.pth
+*.mp4
+*.mov
+*.webm
+*.wav
+*.mp3
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

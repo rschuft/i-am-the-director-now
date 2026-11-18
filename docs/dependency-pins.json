@@ -1,0 +1,128 @@
+{
+  "schema": "i-am-the-director-now.machine-dependencies.v1",
+  "researched_as_of": "2026-11-17",
+  "status": "researched direct pins, exact runtime/lock/wheel hashes not yet verified on target Windows clone",
+  "windows": {
+    "edition": "Windows 11 Home",
+    "build": 26300,
+    "arch": "AMD64",
+    "powershell": "7.7.0",
+    "cpu": "AMD Ryzen 9 9950X3D",
+    "ram_gib": 61.6,
+    "gpu": "NVIDIA GeForce RTX 5090",
+    "gpu_compute_capability": "12.0",
+    "gpu_vram_mib": 32607,
+    "driver": "616.64",
+    "cuda_toolkit": "13.2.78",
+    "free_disk_gb": {
+      "C:": 249.6,
+      "D:": 449.5
+    },
+    "msvc_toolset": "MSVC v145 (toolset directory 14.50.35717)",
+    "visual_studio": "Visual Studio 2026 Build Tools 18.4.1",
+    "msvc_compiler": "19.50.35727",
+    "msvc_compiler_path": "C:\\Program Files (x86)\\Microsoft Visual Studio\\18\\BuildTools\\VC\\Tools\\MSVC\\14.50.35717\\bin\\HostX64\\x64\\cl.exe",
+    "cmake": "4.2.3",
+    "ninja": "installed via Visual Studio 2026 Build Tools (version not captured)",
+    "cuda_msvc_compatibility": "NVIDIA CUDA 13.2 supports MSVC 19.5x and Visual Studio 2026 on Windows x64"
+  },
+  "paths": {
+    "venv": ".venv",
+    "managed": ".local",
+    "ltx_source": ".local/upstream/LTX-2",
+    "models": ".local/models/downloaded",
+    "overrides": ".local/models/overrides"
+  },
+  "build_pins": {
+    "python": "3.12.10",
+    "uv": "0.13.8",
+    "git": "2.52.0.windows.1",
+    "ltx_core": "1.6.2",
+    "ltx_pipelines": "1.6.2",
+    "ltx_git_commit": "f0f2f8607189c78a72420b2b63cb1975b5eca179",
+    "torch": "2.13.0+cu132",
+    "torchvision": "0.28.0+cu132",
+    "torch_index": "https://download.pytorch.org/whl/cu132",
+    "transformers": "5.14.1",
+    "llama_cpp": "v0.7.0",
+    "node": "24.19.0",
+    "npm": "11.17.0",
+    "ffmpeg": "8.0.1",
+    "windows_native_build_preconditions": "MSVC 19.50 + CUDA 13.2 available; upstream nvfp4_cpp requires a Windows source/build-system adaptation",
+    "torchaudio": "not a direct dependency; only install when required by resolved LTX graph and matched to torch 2.13.0 CUDA 13.2"
+  },
+  "recipe": {
+    "ltx": "distilled-2.5-two-stage",
+    "quantization": "fp8-cast-from-bf16",
+    "native_extension": "not required",
+    "offload": "upstream CPU offload for 32 GiB",
+    "resolution": [
+      576,
+      320
+    ],
+    "frames": 49,
+    "fps": 24,
+    "video_vae": "conv",
+    "nvfp4_windows_status": "source-level scoped port proposed from pinned Linux upstream; native cp312-win_amd64 wheel not yet built or validated; retain FP8 as reliable default",
+    "nvfp4_port": {
+      "scope": "upstream nvfp4_cpp extension only; defer unrelated all2all, ops and blockwise kernels",
+      "cuda_arch": "sm_120a",
+      "wheel_target": "cp312-win_amd64",
+      "sources": [
+        "csrc/nvfp4/api.cpp",
+        "csrc/nvfp4/gemm.cpp",
+        "csrc/nvfp4/quantize.cu"
+      ],
+      "build_changes": [
+        "MSVC-compatible compiler flags",
+        "Windows CUDA import libs and DLL linkage",
+        "native build paths; remove Linux symlink/soname logic",
+        "pin package source, PyTorch CUDA ABI and wheel sha256"
+      ],
+      "status": "not built; only use when import, kernels and end-to-end A/V continuation pass on RTX 5090"
+    },
+    "resolution_semantics": "requested width/height are final output; internal stage 1 is half size (576x320 final => 288x160 stage 1)",
+    "bootstrap_binding": "ImageGuide(reference, frame_idx=0, recipe-locked strength) for transformed bootstrap; not hard ImageReplace; reference/identity retention best-effort"
+  },
+  "weights": {
+    "ltx": {
+      "repository": "Lightricks/LTX-2.5",
+      "revision": null,
+      "gated": true,
+      "files": [
+        "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors",
+        "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors",
+        "vae/ltx-2.5-video-vae-conv-bf16.safetensors",
+        "vae/ltx-2.5-audio-vae-bf16.safetensors",
+        "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"
+      ]
+    },
+    "director": {
+      "repository": "unsloth/gemma-4-E2B-it-GGUF",
+      "revision": "0314792d7f1f7e229411f620751375812bb9faf2",
+      "files": [
+        "gemma-4-E2B-it-UD-Q4_K_XL.gguf",
+        "mmproj-F16.gguf"
+      ]
+    }
+  },
+  "pending_artifact_identity": {
+    "wheel_shas": "record from committed uv.lock and downloaded wheels",
+    "model_shas": "record after authorized downloads and verified bytes",
+    "ffmpeg_sha": "record from resolved binary",
+    "llama_cpp_archive_sha": "record from downloaded official release"
+  },
+  "sources": [
+    "https://github.com/Lightricks/LTX-2/releases/tag/v1.6.2",
+    "https://github.com/Lightricks/LTX-2/blob/main/packages/ltx-core/pyproject.toml",
+    "https://download.pytorch.org/whl/cu132/torch/",
+    "https://download.pytorch.org/whl/cu132/torchvision/",
+    "https://download.pytorch.org/whl/cu132/torchaudio/",
+    "https://huggingface.co/Lightricks/LTX-2.5/tree/main",
+    "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/tree/main",
+    "https://github.com/ggml-org/llama.cpp/releases/tag/v0.7.0",
+    "https://docs.nvidia.com/cuda/archive/13.2.0/cuda-installation-guide-microsoft-windows/index.html",
+    "https://github.com/Lightricks/LTX-2/blob/f0f2f8607189c78a72420b2b63cb1975b5eca179/packages/ltx-kernels/README.md",
+    "https://github.com/Lightricks/LTX-2/blob/f0f2f8607189c78a72420b2b63cb1975b5eca179/packages/ltx-kernels/setup.py"
+  ]
+}
