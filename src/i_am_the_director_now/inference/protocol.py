@@ -21,6 +21,12 @@ any pixel frame), each at a recipe-locked strength:
 * ``idle``: the committed anchor replaces frame 0 and the same anchor guides the last
   frame (frame 48 is not a latent start, so the end can only be a guide).
 
+A continuation may also carry an optional ``prefix`` (:class:`MotionPrefix`, post-S13 D5): the
+frames that played just before the seam, which, with the anchor as their last frame, are
+pinned at the start of the render and dropped from its output. Without ``prefix`` a request is
+byte for byte the protocol-1 request it always was; ``complete.frames`` is the produced
+media's frame count (``RenderRequest.output_frames``).
+
 The upstream ``DistilledPipeline.__call__`` returns ``PipelineOutput(video, audio, ...)``;
 the worker writes it with upstream ``encode_video`` into one H.264/AAC MP4, so ``complete``
 names one synchronized A/V file (``media_path``) rather than separate video/audio files.
@@ -62,6 +68,7 @@ TIMING_KEYS = ("conditioning_ms", "diffusion_ms", "decode_ms", "encode_ms", "tot
 _JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _BUNDLE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,63}@[0-9a-f]{12}$")
 _IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg")
+_VIDEO_SUFFIXES = (".mp4",)
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _MAX_SEED = 2**63 - 1
 
@@ -155,10 +162,10 @@ def is_within(path: str, root: str) -> bool:
     return p == r or p.startswith(r + "\\")
 
 
-def _exact_keys(data: dict[str, Any], required: tuple[str, ...], what: str) -> None:
+def _exact_keys(data: dict[str, Any], required: tuple[str, ...], what: str, optional: tuple[str, ...] = ()) -> None:
     keys = set(data)
     missing = [k for k in required if k not in keys]
-    extra = sorted(keys - set(required))
+    extra = sorted(keys - set(required) - set(optional))
     if missing or extra:
         raise ProtocolError(f"{what}: missing {missing} unexpected {extra}")
 
@@ -203,6 +210,45 @@ class Conditioning:
         return cls(data["path"], data["frame_idx"], data["binding"], data["strength"])
 
 
+@dataclass(frozen=True)
+class MotionPrefix:
+    """Frames that played just before a continuation's seam (video extend, ``recipe.MOTION_PREFIX_*``).
+
+    Decoded frames ``start_frame .. start_frame + frames - 1`` of the local MP4 ``path`` (the head
+    bundle's idle loop), followed by the request's frame-0 anchor still, form one pixel clip of
+    ``frames + 1`` frames on the causal grid. The worker encodes it and pins it at latent 0
+    (upstream ``VideoConditionByLatentIndex``, the chunk-carry mechanism), then drops the first
+    ``frames`` decoded frames: they reproduce frames that already played. The output therefore
+    starts on the anchor, as every continuation does, and holds ``request.frames - frames`` frames.
+    """
+
+    path: str
+    start_frame: int
+    frames: int
+    strength: float
+
+    KEYS: ClassVar[tuple[str, ...]] = ("path", "start_frame", "frames", "strength")
+
+    def __post_init__(self) -> None:
+        checked_local_path(self.path, "motion prefix path")
+        if not self.path.lower().endswith(_VIDEO_SUFFIXES):
+            raise ProtocolError(f"motion prefix must be one of {_VIDEO_SUFFIXES}: {self.path!r}")
+        for key in ("start_frame", "frames"):
+            _int({key: getattr(self, key)}, key, low=0)
+        if isinstance(self.strength, bool) or not isinstance(self.strength, (int, float)):
+            raise ProtocolError("motion prefix strength must be a number")
+
+    def to_json(self) -> dict[str, Any]:
+        return {"path": self.path, "start_frame": self.start_frame, "frames": self.frames, "strength": self.strength}
+
+    @classmethod
+    def from_json(cls, data: Any) -> MotionPrefix:
+        if not isinstance(data, dict):
+            raise ProtocolError("prefix must be an object")
+        _exact_keys(data, cls.KEYS, "prefix")
+        return cls(data["path"], data["start_frame"], data["frames"], data["strength"])
+
+
 def expected_conditioning_shape(mode: str, frames: int) -> tuple[tuple[str, int, float], ...]:
     """(binding, frame_idx, strength) per item, as the locked recipe requires for ``mode``."""
     if mode in ("seeded_opening", "continuation"):
@@ -229,12 +275,15 @@ class RenderRequest:
     frames: int
     seed: int
     output_dir: str
+    prefix: MotionPrefix | None = None  # continuation only: the motion prefix (video extend)
     type: str = field(default="render", init=False)
 
     KEYS: ClassVar[tuple[str, ...]] = (
         "protocol", "type", "job_id", "revision", "mode", "model_bundle_id", "prompt", "conditioning",
         "width", "height", "fps", "frames", "seed", "output_dir",
     )  # fmt: skip
+    # Absent means no prefix: a request without it is exactly the protocol-1 request it always was.
+    OPTIONAL_KEYS: ClassVar[tuple[str, ...]] = ("prefix",)
 
     def __post_init__(self) -> None:
         _job_id(self.job_id)
@@ -261,6 +310,22 @@ class RenderRequest:
             raise ProtocolError(f"{self.mode} conditioning must be {shape} (binding, frame_idx, strength), got {actual}")
         if self.mode == "idle" and items[0].path != items[1].path:
             raise ProtocolError("idle conditioning must use the same anchor at the first and last frame")
+        if self.prefix is not None:
+            if not isinstance(self.prefix, MotionPrefix):
+                raise ProtocolError("prefix must be a MotionPrefix")
+            if self.mode != "continuation":
+                raise ProtocolError(f"only a continuation carries a motion prefix, not {self.mode}")
+            try:
+                recipe.check_motion_prefix_frames(self.prefix.frames, self.frames)
+            except ValueError as exc:
+                raise ProtocolError(str(exc)) from None
+            if float(self.prefix.strength) != recipe.MOTION_PREFIX_STRENGTH:
+                raise ProtocolError(f"motion prefix strength must be {recipe.MOTION_PREFIX_STRENGTH}")
+
+    @property
+    def output_frames(self) -> int:
+        """Frames of the produced media: the render length minus a motion prefix's dropped frames."""
+        return self.frames - (self.prefix.frames if self.prefix is not None else 0)
 
     # Recipe-locked constructors used by the coordinator.
     @classmethod
@@ -269,9 +334,9 @@ class RenderRequest:
         return cls(mode="seeded_opening", conditioning=cond, **_profile_defaults("seeded_opening", kw))
 
     @classmethod
-    def continuation(cls, *, anchor_path: str, **kw: Any) -> RenderRequest:
+    def continuation(cls, *, anchor_path: str, prefix: MotionPrefix | None = None, **kw: Any) -> RenderRequest:
         cond = (Conditioning(anchor_path, 0, "replace", recipe.ANCHOR_REPLACE_STRENGTH),)
-        return cls(mode="continuation", conditioning=cond, **_profile_defaults("continuation", kw))
+        return cls(mode="continuation", conditioning=cond, prefix=prefix, **_profile_defaults("continuation", kw))
 
     @classmethod
     def idle(cls, *, anchor_path: str, **kw: Any) -> RenderRequest:
@@ -283,7 +348,7 @@ class RenderRequest:
         return cls(mode="idle", conditioning=cond, **kw)
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        data = {
             "protocol": PROTOCOL_VERSION,
             "type": "render",
             "job_id": self.job_id,
@@ -299,14 +364,20 @@ class RenderRequest:
             "seed": self.seed,
             "output_dir": self.output_dir,
         }
+        if self.prefix is not None:
+            data["prefix"] = self.prefix.to_json()
+        return data
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> RenderRequest:
-        _exact_keys(data, cls.KEYS, "render")
+        _exact_keys(data, cls.KEYS, "render", optional=cls.OPTIONAL_KEYS)
         items = data["conditioning"]
         if not isinstance(items, list) or not 1 <= len(items) <= 4:
             raise ProtocolError("conditioning must be a list of 1..4 items")
+        if "prefix" in data and data["prefix"] is None:
+            raise ProtocolError("prefix must be an object when present")
         return cls(
+            prefix=MotionPrefix.from_json(data["prefix"]) if "prefix" in data else None,
             job_id=_job_id(data["job_id"]),
             revision=_int(data, "revision", low=0),
             mode=_choice(data, "mode", MODES),

@@ -44,6 +44,7 @@ from i_am_the_director_now.inference.protocol import (
 
 LTX_BUNDLE = "ltx"
 MAX_CONDITIONING_IMAGE_BYTES = 64 << 20
+MAX_CONDITIONING_VIDEO_BYTES = 256 << 20  # a motion prefix source (a published idle loop is well under 1 MB)
 
 EXIT_OK = 0
 EXIT_STARTUP = 2
@@ -95,6 +96,12 @@ def check_request_paths(request: RenderRequest, roots: tuple[str, ...]) -> Path:
             raise BadRequest(f"conditioning image does not exist: {image}")
         if image.stat().st_size > MAX_CONDITIONING_IMAGE_BYTES:
             raise BadRequest(f"conditioning image is larger than {MAX_CONDITIONING_IMAGE_BYTES} bytes: {image}")
+    if request.prefix is not None:
+        clip = _real_path_within(request.prefix.path, roots, "motion prefix")
+        if not clip.is_file():
+            raise BadRequest(f"motion prefix does not exist: {clip}")
+        if clip.stat().st_size > MAX_CONDITIONING_VIDEO_BYTES:
+            raise BadRequest(f"motion prefix is larger than {MAX_CONDITIONING_VIDEO_BYTES} bytes: {clip}")
     return out
 
 

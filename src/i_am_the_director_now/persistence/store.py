@@ -158,7 +158,7 @@ _RECORD_COLUMNS = (
     "revision", "epoch", "kind", "status", "instruction", "resolved_prompt", "direction_mode", "director_failure",
     "gpu_bundle_id", "cpu_director_id", "director_prompt_sha256", "context_revision", "settings_json",
     "boundary_anchor_id", "boundary_anchor_sha256", "job_id", "bundle_id", "action_id", "idle_id", "anchor_id",
-    "anchor_sha256", "idle_source", "error", "timings_json", "appearance", "appearance_origin",
+    "anchor_sha256", "idle_source", "error", "timings_json", "appearance", "appearance_origin", "conditioning_json",
 )  # fmt: skip
 
 
@@ -170,7 +170,7 @@ def _record_values(r: SessionRecord) -> tuple[Any, ...]:
         r.cpu_director_id, r.director_prompt_sha256, r.context_revision, _json(r.render_profile.to_json()),
         r.boundary_anchor_id, r.boundary_anchor_sha256, r.job_id, res.bundle_id, res.action_id, res.idle_id,
         res.next_anchor_id, res.next_anchor_sha256, res.idle_source, r.error, _json(r.timings_ms), r.appearance,
-        r.appearance_origin,
+        r.appearance_origin, None if r.conditioning is None else _json(r.conditioning),
     )  # fmt: skip
 
 
@@ -198,6 +198,7 @@ def _record_from_row(row: sqlite3.Row) -> SessionRecord:
         timings_ms={k: float(v) for k, v in json.loads(row["timings_json"]).items()},
         appearance=row["appearance"],
         appearance_origin=row["appearance_origin"],
+        conditioning=None if row["conditioning_json"] is None else json.loads(row["conditioning_json"]),
     )
 
 

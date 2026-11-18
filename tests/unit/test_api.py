@@ -36,6 +36,7 @@ from i_am_the_director_now.media.bundle import (
     stage_file_record,
     write_part_manifest,
 )
+from i_am_the_director_now.media.prefix import first_frame
 from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.server import api
@@ -162,6 +163,9 @@ class BundleMedia:
 
     def build_idle(self, staging_dir, anchor, renderer):
         return self._idle(staging_dir, _sha(anchor), [])
+
+    def motion_prefix(self, anchor, anchor_sha256):
+        return first_frame("anchor", "fake media: no idle part")
 
     def publish(self, staging_dir, bundle_id):
         done = publish_bundle(staging_dir, self.published_root, bundle_id)

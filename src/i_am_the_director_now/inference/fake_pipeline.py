@@ -86,10 +86,10 @@ class FakePipeline:
             stage1_width=stage1_w,
             stage1_height=stage1_h,
             fps=request.fps,
-            frames=request.frames,
+            frames=request.output_frames,  # a motion prefix's frames are dropped, as the real engine does
             has_audio=False,
             audio_sample_rate=0,
-            duration_s=request.frames / request.fps,
+            duration_s=request.output_frames / request.fps,
             conditioning_ms=0.0,
             diffusion_ms=0.0,
             decode_ms=0.0,

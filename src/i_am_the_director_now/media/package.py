@@ -91,7 +91,8 @@ class MediaSpec:
 
     @classmethod
     def of(cls, request: RenderRequest) -> MediaSpec:
-        return cls(request.width, request.height, request.fps, request.frames)
+        """The produced media: a motion prefix's frames are not part of it (``output_frames``)."""
+        return cls(request.width, request.height, request.fps, request.output_frames)
 
 
 @dataclass(frozen=True)
@@ -240,6 +241,9 @@ def action_provenance(request: RenderRequest, result: Complete, direction: Direc
         "seed": request.seed,
         "profile": {"width": request.width, "height": request.height, "fps": request.fps, "frames": request.frames},
         "conditioning": conditioning,
+        # Post-S13 D5: the played frames that preceded the seam (None: the frame-0 image alone).
+        "prefix": _prefix_provenance(request),
+        "output_frames": request.output_frames,
         "director": director,
         "worker": {
             "media_format": result.media_format,
@@ -253,13 +257,24 @@ def action_provenance(request: RenderRequest, result: Complete, direction: Direc
     }
 
 
+def _prefix_provenance(request: RenderRequest) -> dict[str, Any] | None:
+    if request.prefix is None:
+        return None
+    entry: dict[str, Any] = {**request.prefix.to_json(), "dropped_frames": request.prefix.frames}
+    try:
+        entry["sha256"] = anchors.sha256_file(Path(request.prefix.path))
+    except OSError:
+        entry["sha256"] = None
+    return entry
+
+
 def _check_result_matches(request: RenderRequest, result: Complete) -> None:
     pairs = {
         "job_id": (request.job_id, result.job_id),
         "revision": (request.revision, result.revision),
         "mode": (request.mode, result.mode),
         "model_bundle_id": (request.model_bundle_id, result.model_bundle_id),
-        "geometry": ((request.width, request.height, request.fps, request.frames),
+        "geometry": ((request.width, request.height, request.fps, request.output_frames),
                      (result.width, result.height, result.fps, result.frames)),
     }  # fmt: skip
     mismatched = [k for k, (want, got) in pairs.items() if want != got]

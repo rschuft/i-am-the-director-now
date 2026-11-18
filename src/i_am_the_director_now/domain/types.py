@@ -167,6 +167,9 @@ class RenderOutcome:
     conditioning_sha256: str  # hash of the conditioning file as dispatched
     media_path: str
     worker_ms: float = 0.0
+    # How the render was conditioned (post-S13 D5): {"mode": "motion_prefix", ...} or
+    # {"mode": "first_frame", "image": "anchor"|"upload", "reason": ...}; see media/prefix.py.
+    conditioning: dict[str, Any] | None = None
 
 
 # --- input events ------------------------------------------------------------------------
@@ -406,6 +409,7 @@ class SessionRecord:
     timings_ms: dict[str, float]
     appearance: str | None = None  # the appearance anchor in resolved_prompt (verbatim), if any
     appearance_origin: str | None = None  # "observed" | "requested" (written by this revision) | "kept"
+    conditioning: dict[str, Any] | None = None  # how its action render was conditioned (RenderOutcome)
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)

@@ -248,11 +248,21 @@ _V4 = (
     " CHECK (appearance_origin IS NULL OR appearance_origin IN ('observed', 'requested', 'kept'))",
 )
 
+# --- migration 5: how each action render was conditioned ------------------------------------
+#
+# Post-S13 D5 (motion prefix / video extend): a continuation is conditioned on the frames that
+# played just before its seam when the head idle is LTX scene motion, otherwise on the anchor
+# alone. ``scenes.conditioning_json`` records which path each revision's render used and why
+# (media/prefix.py). Existing rows get NULL: they were all conditioned on their frame-0 image.
+
+_V5 = ("ALTER TABLE scenes ADD COLUMN conditioning_json TEXT",)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
     Migration(2, "model bundle selection per launch", _V2),
     Migration(3, "media lifecycle states and durable leases", _V3),
     Migration(4, "the scene's appearance anchor", _V4),
+    Migration(5, "how each action render was conditioned (motion prefix)", _V5),
 )
 SCHEMA_VERSION = MIGRATIONS[-1].version
 

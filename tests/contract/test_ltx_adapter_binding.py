@@ -117,6 +117,100 @@ def test_seeded_opening_pins_output_frame_zero_in_both_stages() -> None:
         assert torch.unique(mask[:, per_frame:]).tolist() == [1.0]  # every later frame is generated
 
 
+def test_motion_prefix_uses_the_upstream_chunk_carry_mechanism() -> None:
+    """D5 rests on these upstream facts: the chunk carry pins the previous latent tail at latent 0
+    with strength 1.0, and the carried frames are dropped after decode."""
+    from ltx_pipelines.chunks import operators
+
+    carry = inspect.getsource(operators._append_carry)
+    assert "carry_condition_cls(latent=carry, strength=1.0, latent_idx=0)" in carry
+    assert "_append_carry(video_cond, carry_video, VideoConditionByLatentIndex)" in inspect.getsource(operators.denoise_chunks)
+    assert "frames[prev_video_carry_frames:]" in inspect.getsource(operators._drop_video_overlap)
+    assert recipe.MOTION_PREFIX_STRENGTH == 1.0
+
+
+def test_motion_prefix_pins_the_played_frames_and_the_anchor_in_both_stages() -> None:
+    """Trace a continuation with a 24-frame motion prefix through the real pipeline factory (wrapped
+    as the adapter wraps it), planner, upscaler pass-through and noised-state build (fake encoder,
+    no weights): in both stages latent frames 0..3 (pixel frames 0..24: 24 played frames + the
+    anchor) are frozen in place and every later latent frame is generated."""
+    from types import SimpleNamespace
+
+    from ltx_core.components.noisers import GaussianNoiser
+    from ltx_core.components.patchifiers import VideoLatentPatchifier
+    from ltx_core.tools import VideoLatentTools
+    from ltx_core.types import SpatioTemporalScaleFactors, VideoLatentShape, VideoPixelShape
+    from ltx_pipelines.chunks import generate_uniform_chunks, spatially_upsample_chunks
+    from ltx_pipelines.chunks.layout import ChunkConfig
+    from ltx_pipelines.utils.constants import DISTILLED_SIGMAS, STAGE_2_DISTILLED_SIGMAS
+    from ltx_pipelines.utils.helpers import create_noised_state
+    from ltx_pipelines.utils.types import LoadedImageConditioning, VideoAudio
+
+    from i_am_the_director_now.inference.protocol import MotionPrefix
+
+    seen: list[tuple[int, ...]] = []
+
+    class Encoder:
+        def tiled_encode(self, px, tiling):
+            seen.append(tuple(px.shape))
+            assert float(px[:, :, -1].mean()) == 1.0 and float(px[:, :, :-1].abs().max()) <= 1.0  # the anchor is last
+            return torch.ones(1, 128, 1 + (px.shape[2] - 1) // 8, px.shape[3] // 32, px.shape[4] // 32)
+
+    conditioner = lambda fn: fn(Encoder())  # noqa: E731 - ImageConditioner.__call__(fn) -> fn(encoder)
+    still = SimpleNamespace(tensor=lambda h, w, dtype, device: torch.ones(1, 3, 1, h, w, dtype=dtype))
+    prefix = MotionPrefix("C:\\m\\published\\b\\idle.mp4", 24, 24, recipe.MOTION_PREFIX_STRENGTH)
+    played = [torch.full((1, 320, 576, 3), 64, dtype=torch.uint8) for _ in range(24)]
+    motion = ltx_adapter.MotionPrefixConditioning(prefix, played, LoadedImageConditioning(still, 1.0, ImageReplace(0)))
+    fake_pipeline = SimpleNamespace(image_conditioner=conditioner)
+    upstream = lambda images, n: DistilledPipeline._video_conditionings(fake_pipeline, images, n)  # noqa: E731
+    make = motion.wrap(upstream, conditioner)([], 241)  # the anchor is not also a frame-0 replace
+    scale = SpatioTemporalScaleFactors(time=8, height=32, width=32)
+    stage1 = list(
+        generate_uniform_chunks(
+            target=VideoPixelShape(batch=1, frames=241, height=recipe.STAGE1_HEIGHT, width=recipe.STAGE1_WIDTH, fps=24.0),
+            context=VideoAudio(video=torch.zeros(1, 1, 8), audio=None), device=torch.device("cpu"),
+            dtype=torch.float32, config=ChunkConfig(chunk_pixel_frames=241, next_video_carry_frames=0),
+            video_scale_factors=scale, make_video_conditionings=make,
+        )
+    )  # fmt: skip
+    upsampler = lambda v: v.repeat_interleave(2, -1).repeat_interleave(2, -2)  # noqa: E731
+    stage2 = list(spatially_upsample_chunks(iter(stage1), upsampler))
+    for (chunk,), sigmas, grid in ((stage1, DISTILLED_SIGMAS, (5, 9)), (stage2, STAGE_2_DISTILLED_SIGMAS, (10, 18))):
+        assert tuple(chunk.video.shape[-3:]) == (31, *grid)
+        (item,) = chunk.make_video_conditionings(chunk)
+        assert (type(item).__name__, item.strength, item.latent_idx, item.latent.shape[2]) == (
+            "VideoConditionByLatentIndex", 1.0, 0, 4)  # fmt: skip
+        tools = VideoLatentTools(
+            VideoLatentPatchifier(patch_size=1), VideoLatentShape.from_torch_shape(chunk.video.shape), 24.0,
+            scale_factors=scale,
+        )  # fmt: skip
+        state = create_noised_state(
+            tools=tools, conditionings=[item], noiser=GaussianNoiser(torch.Generator().manual_seed(0)),
+            dtype=torch.float32, device=torch.device("cpu"), noise_scale=float(sigmas[0]), initial_latent=chunk.video,
+        )  # fmt: skip
+        per_frame = grid[0] * grid[1]
+        mask = state.denoise_mask.tensor
+        assert mask.shape[1] == tools.target_shape.token_count()  # in place: no appended tokens
+        assert torch.unique(mask[:, : 4 * per_frame]).tolist() == [0.0]  # played frames + anchor are frozen
+        assert torch.unique(mask[:, 4 * per_frame :]).tolist() == [1.0]  # every later frame is generated
+    assert seen == [(1, 3, 25, 160, 288), (1, 3, 25, 320, 576)]  # encoded once per stage, at its size
+
+
+def test_the_output_drops_the_prefix_frames_and_audio() -> None:
+    from ltx_core.types import Audio
+
+    batches = [torch.arange(80).view(80, 1, 1, 1).float(), torch.arange(80, 241).view(161, 1, 1, 1).float()]
+    kept = ltx_adapter.drop_leading_frames(batches, 24)
+    assert sum(b.shape[0] for b in kept) == 217 and float(kept[0][0]) == 24.0 and float(kept[-1][-1]) == 240.0
+    assert float(ltx_adapter.drop_leading_frames(batches, 80)[0][0]) == 80.0
+    with pytest.raises(Exception, match="shorter"):
+        ltx_adapter.drop_leading_frames(batches, 242)
+    rate = 48000
+    for waveform, axis in ((torch.zeros(2, rate * 10), 1), (torch.zeros(rate * 10, 2), 0)):
+        out = ltx_adapter.drop_leading_audio(Audio(waveform, rate), 1.0)
+        assert out.waveform.shape[axis] == rate * 9 and out.sampling_rate == rate
+
+
 def test_weight_policy_is_upstream_cpu_offload_with_pinned_retention() -> None:
     pins = json.loads((REPO / "docs" / "dependency-pins.json").read_text(encoding="utf-8"))
     assert "CPU offload" in pins["recipe"]["offload"]

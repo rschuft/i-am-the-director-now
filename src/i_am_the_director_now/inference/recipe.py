@@ -55,6 +55,24 @@ ANCHOR_REPLACE_STRENGTH = 1.0
 # return to its start pose. 1.0 matches the upstream keyframe-interpolation CLI examples.
 IDLE_END_GUIDE_STRENGTH = 1.0
 
+# --- Motion prefix (post-S13 D5, video extend) ---------------------------------------------
+# A continuation is conditioned on the frames that actually played just before its seam, not
+# on the anchor still alone. The player always reaches the seam at the end of the head bundle's
+# idle loop (an action is followed by its own idle; a successor starts only at an idle seam), so
+# the prefix is the idle loop's last MOTION_PREFIX_FRAMES presented frames, followed by the
+# anchor itself (the seam frame, the frame the idle would show next). That pixel clip
+# (MOTION_PREFIX_FRAMES + 1 frames, on the causal grid) is VAE-encoded and pinned at latent 0
+# with VideoConditionByLatentIndex, exactly as upstream's chunk carry pins the previous chunk's
+# tail (ltx_pipelines/chunks/operators.py _append_carry, strength 1.0). After decoding, the first
+# MOTION_PREFIX_FRAMES frames (they reproduce frames that already played) are dropped, as
+# upstream drops a chunk's carried frames (_drop_video_overlap): the published action starts on
+# the anchor and runs ACTION_FRAMES - MOTION_PREFIX_FRAMES frames. Only an LTX idle is a prefix
+# source; a fallback (zoom) idle, a missing idle or a seeded opening uses the anchor alone.
+# Basis for the length: docs/build-provenance.md "Motion prefix (post-S13 D5)".
+MOTION_PREFIX_FRAMES = 24  # 1 s of played frames; a multiple of 8 so prefix + anchor = 8k + 1 frames
+MOTION_PREFIX_STRENGTH = 1.0  # upstream chunk carry strength (frozen latents)
+MOTION_PREFIX_MAX_FRAMES = 48  # the idle loop presents 48 frames; a prefix never wraps around it
+
 # Weight policy: BF16 checkpoint, upstream fp8-cast on load (transformer block linears).
 QUANTIZATION = "fp8-cast"
 # Upstream OffloadMode value: "cpu" is the prescribed 32 GiB mode (dependency-pins.json
@@ -163,6 +181,17 @@ def assert_profile(mode: str, width: int, height: int, fps: int, frames: int) ->
         raise ValueError(
             f"unsupported {mode} render profile {width}x{height} {fps} FPS {frames} frames; "
             f"the locked recipe is {w}x{h} {f} FPS {n} frames"
+        )
+
+
+def check_motion_prefix_frames(frames: int, render_frames: int) -> None:
+    """A motion prefix length must be 8k (prefix + anchor on the causal grid) and leave new frames."""
+    if isinstance(frames, bool) or not isinstance(frames, int):
+        raise ValueError("motion prefix frames must be an integer")
+    if frames < 8 or frames % 8 or frames > MOTION_PREFIX_MAX_FRAMES or frames >= render_frames - 1:
+        raise ValueError(
+            f"motion prefix frames must be a multiple of 8 in 8..{MOTION_PREFIX_MAX_FRAMES} "
+            f"and shorter than the {render_frames}-frame render, got {frames}"
         )
 
 

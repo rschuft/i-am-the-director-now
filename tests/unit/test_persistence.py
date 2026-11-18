@@ -315,7 +315,7 @@ def test_the_appearance_anchor_survives_a_restart_and_older_databases_migrate(tm
     conn.close()
     store = SqliteSceneStore.open(db, roots)
     try:
-        assert store.migration.applied == (4,) and store.migration.backup is not None
+        assert store.migration.applied == tuple(range(4, SCHEMA_VERSION + 1)) and store.migration.backup is not None
         start = _epoch(roots, 1, 1, None, 1)
         a0 = AnchorInfo(anchor_id_for(1), start.upload.sha256, str(roots.published / "e0001-r000001-a0idle" / "a.png"),
                         1, "upload")  # fmt: skip
@@ -342,5 +342,32 @@ def test_the_appearance_anchor_survives_a_restart_and_older_databases_migrate(tm
         assert built == live and (built.appearance, built.appearance_origin, built.appearance_revision) == (
             "One woman at a table.", "observed", 2)  # fmt: skip
         assert (store.load_record(2).appearance, store.load_record(2).appearance_origin) == ("One woman at a table.", "observed")
+    finally:
+        store.close()
+
+
+def test_how_each_render_was_conditioned_is_recorded_and_older_databases_migrate(tmp_path, roots) -> None:
+    db = tmp_path / "state.sqlite3"
+    conn = sqlite3.connect(db, isolation_level=None)
+    migrate(conn, db, MIGRATIONS[:4])  # a database written before the motion prefix existed
+    conn.close()
+    store = SqliteSceneStore.open(db, roots)
+    try:
+        assert store.migration.applied == tuple(range(5, SCHEMA_VERSION + 1)) and store.migration.backup is not None
+        start = _epoch(roots, 1, 1, None, 1)
+        store.save_step(Step((), (), (_record(1, 1, RevisionKind.LITERAL_ANCHOR, Phase.PUBLISHED, None),),
+                             epoch_start=start))  # fmt: skip
+        prefix = {"mode": "motion_prefix", "image": "anchor", "source": "idle_tail", "frames": 24, "start_frame": 24,
+                  "bundle_id": "e0001-r000001-a0idle"}  # fmt: skip
+        anchor_only = {"mode": "first_frame", "image": "anchor", "reason": "the head idle is fallback_micromotion"}
+        store.save_step(Step((), (), (
+            _record(2, 1, RevisionKind.CONTINUATION, Phase.PUBLISHED, "she smiles", conditioning=prefix),
+            _record(3, 1, RevisionKind.CONTINUATION, Phase.PUBLISHED, "she nods", conditioning=anchor_only),
+        )))  # fmt: skip
+    finally:
+        store.close()
+    store = SqliteSceneStore.open(db, roots)
+    try:
+        assert [store.load_record(r).conditioning for r in (1, 2, 3)] == [None, prefix, anchor_only]
     finally:
         store.close()

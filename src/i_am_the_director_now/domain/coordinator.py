@@ -34,6 +34,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass, field
+from typing import Any
 
 from i_am_the_director_now.domain.types import (
     TERMINAL_PHASES,
@@ -160,6 +161,7 @@ class _Revision:
     timings: dict[str, float] = field(default_factory=dict)
     appearance: str | None = None
     appearance_origin: str | None = None
+    conditioning: dict[str, Any] | None = None
 
     def record(self) -> SessionRecord:
         return SessionRecord(
@@ -184,6 +186,7 @@ class _Revision:
             timings_ms=dict(self.timings),
             appearance=self.appearance,
             appearance_origin=self.appearance_origin,
+            conditioning=self.conditioning,
         )
 
     @classmethod
@@ -196,7 +199,7 @@ class _Revision:
             director_prompt_sha256=r.director_prompt_sha256, context_revision=r.context_revision,
             boundary_anchor_id=r.boundary_anchor_id, boundary_anchor_sha256=r.boundary_anchor_sha256,
             job_id=r.job_id, result=r.result, error=r.error, timings=dict(r.timings_ms),
-            appearance=r.appearance, appearance_origin=r.appearance_origin,
+            appearance=r.appearance, appearance_origin=r.appearance_origin, conditioning=r.conditioning,
         )  # fmt: skip
 
 
@@ -714,6 +717,7 @@ class Coordinator:
         active, rec = found
         rec.timings["render_ms"] = ev.elapsed_ms
         rec.timings["worker_ms"] = ev.outcome.worker_ms
+        rec.conditioning = ev.outcome.conditioning
         problems = self._render_problems(active.job, ev.outcome)
         if problems:
             self._reject(active, rec, "render", "stale or mismatched render result: " + "; ".join(problems))

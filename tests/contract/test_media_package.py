@@ -116,7 +116,10 @@ def sources(tmp_path_factory) -> dict[str, Path]:
     }
 
 
-def _job(tmp_path: Path, source: Path, job_id: str = "job_0001") -> tuple[RenderRequest, Complete, Path]:
+def _job(
+    tmp_path: Path, source: Path, job_id: str = "job_0001", prefix: protocol.MotionPrefix | None = None,
+    frames: int = FRAMES,
+) -> tuple[RenderRequest, Complete, Path]:
     """A continuation request/result pair whose worker output is ``source`` (copied into the job dir)."""
     staging_root = tmp_path / "media" / "staging"
     job_dir = staging_root / job_id
@@ -128,12 +131,12 @@ def _job(tmp_path: Path, source: Path, job_id: str = "job_0001") -> tuple[Render
         Image.new("RGB", (W, H), (90, 80, 70)).save(anchor)
     request = RenderRequest.continuation(
         anchor_path=str(anchor), job_id=job_id, revision=7, model_bundle_id=BUNDLE,
-        prompt="The person sets two plates on the table.", seed=42, output_dir=str(job_dir),
+        prompt="The person sets two plates on the table.", seed=42, output_dir=str(job_dir), prefix=prefix,
     )  # fmt: skip
     result = Complete(
         job_id=job_id, revision=7, mode="continuation", model_bundle_id=BUNDLE, media_path=str(worker_file),
         media_format=protocol.MEDIA_FORMAT_MP4, width=W, height=H, stage1_width=W // 2, stage1_height=H // 2,
-        fps=FPS, frames=FRAMES, has_audio=True, audio_sample_rate=48000, duration_s=FRAMES / FPS,
+        fps=FPS, frames=frames, has_audio=True, audio_sample_rate=48000, duration_s=frames / FPS,
         timings={k: 1.0 for k in protocol.TIMING_KEYS}, peak_vram_bytes=1, peak_vram_reserved_bytes=1,
         vram_allocated_after_bytes=0, vram_reserved_after_bytes=0, host_rss_bytes=1, io_read_bytes=0,
         worker_pid=4321, load_count=1, cuda_init_count=1, jobs_completed=1,
@@ -198,6 +201,24 @@ def test_upstream_like_output_is_remuxed_not_reencoded(tmp_path, sources) -> Non
         f"identical to source; faststart False->{is_faststart(packed.action_path)}; "
         f"encode_ms={m['encode_ms']:.0f} package_ms={m['package_ms']:.0f}"
     )
+
+
+def test_a_motion_prefix_action_is_packaged_at_its_output_length(tmp_path, sources) -> None:
+    # Post-S13 D5: the worker dropped the 24 prefix frames, so the media holds 241 - 24 frames.
+    idle = shutil.copyfile(sources["upstream"], tmp_path / "idle.mp4")
+    prefix = protocol.MotionPrefix(str(idle), 24, 24, 1.0)
+    kept = make_av(tmp_path / "kept.mp4", frames=FRAMES - 24)
+    request, result, staging_root = _job(tmp_path, kept, prefix=prefix, frames=FRAMES - 24)
+    packed = package_action(TOOLS, staging_root=staging_root, request=request, result=result)
+    assert probe(TOOLS, packed.action_path).video.frames == FRAMES - 24
+    prov = packed.manifest["provenance"]
+    assert prov["profile"]["frames"] == FRAMES and prov["output_frames"] == FRAMES - 24
+    assert prov["prefix"] == {**prefix.to_json(), "dropped_frames": 24, "sha256": anchors.sha256_file(idle)}
+    assert prov["conditioning"][0]["frame_idx"] == 0  # the anchor: recovery's conditioning identity, unchanged
+    # A worker that did not drop the prefix frames is rejected, not repaired.
+    request, result, staging_root = _job(tmp_path, sources["upstream"], job_id="job_0002", prefix=prefix)
+    with pytest.raises(MediaValidationError, match="does not belong to this request"):
+        package_action(TOOLS, staging_root=staging_root, request=request, result=result)
 
 
 def test_non_browser_source_is_encoded_exactly_once(tmp_path, sources) -> None:

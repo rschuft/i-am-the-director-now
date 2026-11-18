@@ -6,6 +6,8 @@ checks that every launched process is gone afterwards.
 """
 
 import ctypes
+import dataclasses
+import json
 import os
 import shutil
 import subprocess
@@ -185,6 +187,27 @@ def test_bad_request_is_rejected_and_worker_survives(harness, tmp_path) -> None:
             harness.render(bad)
         assert err.value.code == "BAD_REQUEST" and not err.value.fatal
     assert harness.render(harness.request()).worker_pid == first.worker_pid
+
+
+def test_a_motion_prefix_crosses_the_pipe_and_its_frames_are_dropped(harness, tmp_path) -> None:
+    idle = harness.media / "published" / "e0001-r000001-a0idle" / "idle.mp4"
+    idle.parent.mkdir(parents=True)
+    idle.write_bytes(b"an idle loop")
+    base = harness.request()
+    prefix = protocol.MotionPrefix(os.path.realpath(idle), 24, 24, 1.0)
+    with_prefix = dataclasses.replace(base, prefix=prefix)
+    done = harness.render(with_prefix)
+    assert done.frames == 241 - 24 and abs(done.duration_s - (241 - 24) / 24) < 1e-5
+    sent = json.loads(Path(done.media_path).read_text(encoding="utf-8"))["request"]
+    assert sent["prefix"] == prefix.to_json() and sent["conditioning"] == [base.conditioning[0].to_json()]
+    outside = tmp_path / "outside.mp4"
+    outside.write_bytes(b"not managed media")
+    for path in (os.path.realpath(outside), os.path.realpath(idle.with_name("gone.mp4"))):
+        bad = dataclasses.replace(harness.request(), prefix=protocol.MotionPrefix(path, 24, 24, 1.0))
+        with pytest.raises(WorkerJobError) as err:
+            harness.render(bad)
+        assert err.value.code == "BAD_REQUEST" and "motion prefix" in str(err.value)
+    assert harness.render(harness.request()).frames == 241
 
 
 def test_crash_mid_job_restarts_with_new_generation(harness) -> None:

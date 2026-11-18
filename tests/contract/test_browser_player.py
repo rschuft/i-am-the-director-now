@@ -38,6 +38,7 @@ from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_MP4, Complete
 from i_am_the_director_now.media import anchors
 from i_am_the_director_now.media.bundle import publish_bundle, stage_file_record, write_part_manifest
 from i_am_the_director_now.media.ffmpeg import FFmpegError, FFmpegTools, ffmpeg_args, run_tool
+from i_am_the_director_now.media.prefix import first_frame
 from i_am_the_director_now.server.api import create_app
 from i_am_the_director_now.settings import Settings, load_settings
 from i_am_the_director_now.steering.director import DirectorResult, DirectorSource, DirectorStatus, DirectorTimings
@@ -197,6 +198,9 @@ class ClipMedia:
 
     def build_idle(self, staging_dir, anchor, renderer):
         return self._idle(staging_dir, _sha(anchor), [])
+
+    def motion_prefix(self, anchor, anchor_sha256):
+        return first_frame("anchor", "fake media: no idle part")
 
     def publish(self, staging_dir, bundle_id):
         match = re.search(r"-r(\d+)-", bundle_id)

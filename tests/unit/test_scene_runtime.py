@@ -23,7 +23,8 @@ from i_am_the_director_now.domain.runtime import (
 from i_am_the_director_now.domain.types import TERMINAL_PHASES, EpochStatus, Phase, SeedMode
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.client import WorkerJobError
-from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_MP4, Complete, ErrorMessage, RenderRequest
+from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_MP4, Complete, ErrorMessage, MotionPrefix, RenderRequest
+from i_am_the_director_now.media.prefix import PrefixChoice, first_frame
 from i_am_the_director_now.persistence.recovery import INTERRUPTED_ERROR
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.steering.director import Director, DirectorResult, DirectorSource, DirectorTimings
@@ -81,6 +82,7 @@ class FakeRenderer:
         self.fail_prompts: set[str] = set()
         self._running = threading.Lock()
         self.overlaps = 0
+        self.ignore_prefix = False  # a defective worker that does not drop a motion prefix's frames
 
     def render(self, request: RenderRequest, *, timeout_s: float) -> Complete:
         if not self._running.acquire(blocking=False):
@@ -97,10 +99,11 @@ class FakeRenderer:
             out.mkdir(parents=True, exist_ok=True)
             media = out / f"{request.job_id}.mp4"
             media.write_bytes(f"render {request.job_id} {request.prompt}".encode())
+            frames = request.frames if self.ignore_prefix else request.output_frames
             return Complete(
                 request.job_id, request.revision, request.mode, request.model_bundle_id, os.path.realpath(media),
                 MEDIA_FORMAT_MP4, request.width, request.height, request.width // 2, request.height // 2, request.fps,
-                request.frames, True, 48000, request.frames / request.fps,
+                frames, True, 48000, frames / request.fps,
                 {"conditioning_ms": 1.0, "diffusion_ms": 2.0, "decode_ms": 1.0, "encode_ms": 1.0, "total_ms": 5.0},
                 1, 1, 1, 1, 1, 0, 4242, 1, 1, len(self.requests),
             )  # fmt: skip
@@ -115,6 +118,8 @@ class FakeMedia:
         for d in (self.uploads_root, self.staging_root, self.published_root):
             d.mkdir(parents=True)
         self.packaged: dict[str, DirectorResult | None] = {}
+        self.prefix_frames = recipe.MOTION_PREFIX_FRAMES  # 0: the head idle is not scene motion
+        self.prefix_calls: list[tuple[Path, str]] = []
 
     def normalize_upload(self, source, dest):
         shutil.copyfile(source, dest)
@@ -147,6 +152,16 @@ class FakeMedia:
 
     def build_idle(self, staging_dir, anchor, renderer):
         return self._idle(staging_dir, anchor, renderer)
+
+    def motion_prefix(self, anchor, anchor_sha256):
+        self.prefix_calls.append((Path(anchor), anchor_sha256))
+        idle = Path(anchor).parent / "idle.mp4"
+        if not self.prefix_frames or not idle.is_file():
+            return first_frame("anchor", "fake: the head idle is not scene motion")
+        prefix = MotionPrefix(os.path.realpath(idle), recipe.IDLE_LOOP_FRAMES - self.prefix_frames,
+                              self.prefix_frames, recipe.MOTION_PREFIX_STRENGTH)  # fmt: skip
+        return PrefixChoice(prefix, {"mode": "motion_prefix", "frames": self.prefix_frames,
+                                     "bundle_id": Path(anchor).parent.name})  # fmt: skip
 
     def publish(self, staging_dir, bundle_id):
         target = self.published_root / bundle_id
@@ -286,6 +301,56 @@ def test_render_failure_keeps_the_published_head(rig) -> None:
     assert not (media.staging_root / record.job_id).exists()
     rb = runtime.submit_instruction("pour the wine")
     assert runtime.wait_for_revision(rb, TIMEOUT).boundary_anchor_sha256 == head.sha256
+
+
+def test_a_continuation_continues_from_the_frames_that_played_before_its_seam(rig) -> None:
+    runtime, _, renderer, media, images = rig
+    r0 = runtime.wait_for_revision(runtime.submit_seed(images / "table.png"), TIMEOUT)
+    head = runtime.snapshot().head_anchor
+    ra = runtime.submit_instruction("set the table")
+    record = runtime.wait_for_revision(ra, TIMEOUT)
+    assert record.status is Phase.PUBLISHED
+    a0_bundle = media.published_root / r0.result.bundle_id
+    assert media.prefix_calls == [(Path(os.path.realpath(a0_bundle / "anchor.png")), head.sha256)]
+    cont = next(r for r in renderer.requests if r.mode == "continuation")
+    # The head idle's last frames, then the anchor (still the frame-0 conditioning): the seam frame.
+    assert cont.prefix == MotionPrefix(os.path.realpath(a0_bundle / "idle.mp4"), 24, 24, 1.0)
+    assert cont.conditioning[0].path == os.path.realpath(a0_bundle / "anchor.png")
+    assert cont.output_frames == recipe.ACTION_FRAMES - 24
+    assert all(r.prefix is None for r in renderer.requests if r.mode != "continuation")
+    expected = {"mode": "motion_prefix", "frames": 24, "bundle_id": r0.result.bundle_id}
+    assert record.conditioning == expected and record.render_profile.frames == recipe.ACTION_FRAMES
+    assert runtime.store.load_record(ra).conditioning == expected  # recorded per revision
+    assert r0.conditioning is None  # a literal A0 renders no action
+    # The next continuation continues from the frames of ITS head idle (this action's bundle).
+    rb = runtime.submit_instruction("pour the wine")
+    assert runtime.wait_for_revision(rb, TIMEOUT).conditioning["bundle_id"] == record.result.bundle_id
+
+
+def test_without_scene_motion_before_the_seam_the_anchor_alone_conditions(rig) -> None:
+    runtime, _, renderer, media, images = rig
+    opening = runtime.wait_for_revision(runtime.submit_seed(images / "portrait.png", SEED), TIMEOUT)
+    assert opening.conditioning["mode"] == "first_frame" and opening.conditioning["image"] == "upload"
+    media.prefix_frames = 0  # e.g. the head idle is the fallback zoom loop
+    ra = runtime.submit_instruction("he smiles")
+    record = runtime.wait_for_revision(ra, TIMEOUT)
+    assert record.status is Phase.PUBLISHED
+    assert record.conditioning == {"mode": "first_frame", "image": "anchor",
+                                   "reason": "fake: the head idle is not scene motion"}  # fmt: skip
+    cont = next(r for r in renderer.requests if r.mode == "continuation")
+    assert cont.prefix is None and cont.output_frames == recipe.ACTION_FRAMES
+    assert RenderRequest.from_json(cont.to_json()) == cont and "prefix" not in cont.to_json()  # protocol 1 as before
+
+
+def test_a_render_that_keeps_the_prefix_frames_is_not_published(rig) -> None:
+    runtime, _, renderer, media, images = rig
+    runtime.wait_for_revision(runtime.submit_seed(images / "table.png"), TIMEOUT)
+    head = runtime.snapshot().head_anchor
+    renderer.ignore_prefix = True
+    ra = runtime.submit_instruction("set the table")
+    record = runtime.wait_for_revision(ra, TIMEOUT)
+    assert record.status is Phase.FAILED and "render profile" in record.error
+    assert runtime.snapshot().head_anchor == head
 
 
 def test_prompt_edit_before_dispatch_re_resolves_the_instruction(rig) -> None:

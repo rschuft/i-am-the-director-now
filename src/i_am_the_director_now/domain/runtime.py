@@ -79,6 +79,7 @@ from i_am_the_director_now.inference.protocol import Complete, RenderRequest
 from i_am_the_director_now.media.gc import CEILING_BYTES, Holds, MediaReclaimer
 from i_am_the_director_now.media.idle import IdleRenderer
 from i_am_the_director_now.media.leases import Lease, LeaseBook, asset_for_media, from_iso_utc, iso_utc
+from i_am_the_director_now.media.prefix import PrefixChoice, first_frame
 from i_am_the_director_now.persistence.recovery import RecoveryReport, ids_after_existing_media, recover
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.steering.director import AnchorRef, DirectorResult
@@ -168,6 +169,10 @@ class MediaPort(Protocol):
 
     def build_idle(self, staging_dir: Path, anchor: Path, renderer: IdleRenderer) -> StagedIdle: ...
 
+    def motion_prefix(self, anchor: Path, anchor_sha256: str) -> PrefixChoice:
+        """The frames that played before a continuation's seam, or why the anchor alone is used."""
+        ...
+
     def publish(self, staging_dir: Path, bundle_id: str) -> Published: ...
 
     def inspect_published(self, bundle_id: str) -> Published | None:
@@ -242,6 +247,11 @@ class FFmpegMedia:
 
         built = build_idle(self.tools, staging_dir, anchor, renderer=renderer, timeout_s=self.timeout_s)
         return StagedIdle(built.anchor["sha256"], built.source)
+
+    def motion_prefix(self, anchor: Path, anchor_sha256: str) -> PrefixChoice:
+        from i_am_the_director_now.media.prefix import choose_motion_prefix
+
+        return choose_motion_prefix(anchor, anchor_sha256)
 
     def publish(self, staging_dir: Path, bundle_id: str) -> Published:
         from i_am_the_director_now.media.bundle import publish_bundle
@@ -793,16 +803,21 @@ class SceneRuntime:
                           frames=job.profile.frames)  # fmt: skip
             if job.render_mode == "seeded_opening":
                 request = RenderRequest.seeded_opening(image_path=image, **common)
+                choice = first_frame("upload", "seeded opening: the upload is the literal first frame")
             else:
-                request = RenderRequest.continuation(anchor_path=image, **common)
+                # Post-S13 D5: the frames that played before the seam, when they are real scene motion.
+                choice = self.media.motion_prefix(Path(image), job.conditioning_sha256)
+                request = RenderRequest.continuation(anchor_path=image, prefix=choice.prefix, **common)
             conditioning_sha = _sha256_file(Path(image))  # what is actually dispatched
             complete = self.renderer.render(request, timeout_s=self.render_timeout_s)
             with self._lock:
                 self._jobs[job.job_id] = _JobState(request, complete)
+            # The render profile includes a motion prefix's frames, which the produced media drops.
+            rendered = complete.frames + (request.prefix.frames if request.prefix is not None else 0)
             outcome = RenderOutcome(
                 complete.job_id, complete.revision, complete.mode, complete.model_bundle_id,
-                RenderProfile(complete.width, complete.height, complete.fps, complete.frames),
-                conditioning_sha, complete.media_path, float(complete.timings.get("total_ms", 0.0)),
+                RenderProfile(complete.width, complete.height, complete.fps, rendered),
+                conditioning_sha, complete.media_path, float(complete.timings.get("total_ms", 0.0)), choice.record,
             )  # fmt: skip
             return ActionRendered(effect.effect_id, outcome, self._elapsed(started), self._clock())
         if isinstance(effect, PackageAction):

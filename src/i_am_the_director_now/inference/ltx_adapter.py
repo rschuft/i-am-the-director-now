@@ -38,6 +38,9 @@ Bound upstream API (LTX-2 f0f2f860 / ltx-pipelines 1.6.2, see ``recipe.py`` for 
   (``prompt_encoder``/``image_conditioner`` -> conditioning, ``stage``/``upsampler`` ->
   diffusion, ``video_decoder``/``audio_decoder`` -> decode); upstream documents
   substituting ``pipeline.stage`` the same way. No sampler or stage logic is replaced.
+* Motion prefix (post-S13 D5, video extend): a continuation with ``request.prefix`` is pinned
+  at latent 0 on the played frames + the anchor (:class:`MotionPrefixConditioning`, the
+  upstream chunk-carry mechanism) and its first ``prefix.frames`` decoded frames are dropped.
 * Prompt-encoding cache (S05.1): upstream has no precomputed-embeddings input on
   ``DistilledPipeline.__call__``; ``_prepare_run`` calls its ``prompt_encoder`` block
   (``distilled.py:284-290``) and uses only the returned ``EmbeddingsProcessorOutput``. The
@@ -71,15 +74,19 @@ from typing import Any
 import torch
 import ltx_core.loader.buffers as _ltx_buffers
 import ltx_core.text_encoders.gemma.gemma_assets as _gemma_assets
+from ltx_core.conditioning import ConditioningItem, VideoConditionByLatentIndex
 from ltx_core.loader.placement import NO_RETENTION, Placement, RetentionPolicy
 from ltx_core.loader.registry import ModelRegistry
 from ltx_core.loader.units import PatchedUnitSpec, UnitSpec
+from ltx_core.model.video_vae import TileSizeConfig, VideoEncoder
 from ltx_core.quantization.fp8_cast import build_policy as build_fp8_cast_policy
+from ltx_core.types import VIDEO_SCALE_FACTORS, Audio
+from ltx_pipelines.chunks import Chunk, MakeVideoConditionings
 from ltx_pipelines.distilled import DistilledPipeline
 from ltx_pipelines.utils.blocks import PromptEncoder
-from ltx_pipelines.utils.media_io import encode_video
+from ltx_pipelines.utils.media_io import decode_video_by_frame, encode_video, video_preprocess
 from ltx_pipelines.utils.model_paths import ModelPaths
-from ltx_pipelines.utils.types import ImageConditioningInput, OffloadMode
+from ltx_pipelines.utils.types import ImageConditioningInput, LoadedImageConditioning, OffloadMode
 
 from i_am_the_director_now.inference import recipe, weight_decode
 from i_am_the_director_now.inference.engine import (
@@ -91,7 +98,13 @@ from i_am_the_director_now.inference.engine import (
     WorkerFailure,
     host_memory,
 )
-from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_MP4, Conditioning, DeviceInfo, RenderRequest
+from i_am_the_director_now.inference.protocol import (
+    MEDIA_FORMAT_MP4,
+    Conditioning,
+    DeviceInfo,
+    MotionPrefix,
+    RenderRequest,
+)
 
 log = logging.getLogger("i_am_the_director_now.gpu_worker.ltx")
 
@@ -420,6 +433,103 @@ def to_image_input(item: Conditioning) -> ImageConditioningInput:
     return ImageConditioningInput.guide(item.path, item.frame_idx, float(item.strength))
 
 
+# --- motion prefix (post-S13 D5: video extend) ------------------------------------------------
+# Upstream (ltx-pipelines 1.6.2) continues a clip from earlier frames inside one call: the chunk
+# planner pins the previous chunk's latent tail at latent index 0 of the next chunk
+# (chunks/operators.py ``_append_carry``: ``VideoConditionByLatentIndex(latent, strength=1.0,
+# latent_idx=0)``) and drops the carried frames after decode (``_drop_video_overlap``). Across
+# two renders the earlier frames exist only as decoded pixels, so they are encoded the way
+# upstream encodes video conditioning from a file (helpers.py ``video_latent_from_file``:
+# ``video_preprocess`` + ``VideoEncoder.tiled_encode(TileSizeConfig.default())``) through the
+# pipeline's own ``image_conditioner`` block, at each stage's latent size, and appended to the
+# conditionings ``DistilledPipeline._video_conditionings`` builds (distilled.py:346-365; the
+# pipelines compose their per-chunk builders this way, chunks/conditionings.py). The prefix's
+# last frame is the request's frame-0 anchor, loaded through the same upstream still path (CRF
+# and crop) a frame-0 replace uses, so the anchor still lands at the first output frame.
+
+
+class MotionPrefixConditioning:
+    """One job's motion prefix: played frames + the anchor, pinned at latent 0 of every stage."""
+
+    def __init__(self, prefix: MotionPrefix, played: list[torch.Tensor], seam: LoadedImageConditioning) -> None:
+        if len(played) != prefix.frames:
+            raise WorkerFailure(
+                f"motion prefix {prefix.path} decoded {len(played)} frames from {prefix.start_frame}, "
+                f"expected {prefix.frames}"
+            )
+        self.prefix = prefix
+        self.played = played  # (1, H, W, 3) uint8 frames on the CPU, decoded once per job
+        self.seam = seam
+        self.latent_frames = 1 + prefix.frames // VIDEO_SCALE_FACTORS.time
+
+    @classmethod
+    def load(cls, prefix: MotionPrefix, anchor: Conditioning, image_conditioner: Any) -> MotionPrefixConditioning:
+        played = list(decode_video_by_frame(prefix.path, "cpu", starting_frame=prefix.start_frame,
+                                            frame_cap=prefix.frames))  # fmt: skip
+        (seam,) = image_conditioner.load_conditionings([to_image_input(anchor)])
+        return cls(prefix, played, seam)
+
+    def encode(self, encoder: VideoEncoder, height: int, width: int, dtype: torch.dtype,
+               device: torch.device) -> torch.Tensor:  # fmt: skip
+        played = video_preprocess(iter(self.played), height, width, dtype, device)  # (1, 3, P, H, W) in [-1, 1]
+        seam = self.seam.still.tensor(height, width, dtype, device)  # (1, 3, 1, H, W): the anchor
+        latent = encoder.tiled_encode(torch.cat([played, seam], dim=2), TileSizeConfig.default())
+        if latent.shape[2] != self.latent_frames:
+            raise WorkerFailure(f"motion prefix encoded to {latent.shape[2]} latent frames, expected {self.latent_frames}")
+        return latent.to(dtype=dtype)
+
+    def item(self, chunk: Chunk, image_conditioner: Any) -> ConditioningItem:
+        assert chunk.video is not None
+        if chunk.layout.start_pixel_frame != 0:
+            raise WorkerFailure("a motion prefix needs the single-chunk plan (the recipe renders one chunk)")
+        height = chunk.video.shape[-2] * VIDEO_SCALE_FACTORS.height
+        width = chunk.video.shape[-1] * VIDEO_SCALE_FACTORS.width
+        latent = image_conditioner(lambda enc: self.encode(enc, height, width, chunk.video.dtype, chunk.video.device))
+        return VideoConditionByLatentIndex(latent=latent, strength=float(self.prefix.strength), latent_idx=0)
+
+    def wrap(self, upstream: Callable[[list[LoadedImageConditioning], int], MakeVideoConditionings],
+             image_conditioner: Any) -> Callable[[list[LoadedImageConditioning], int], MakeVideoConditionings]:  # fmt: skip
+        """``DistilledPipeline._video_conditionings`` with the prefix item in front of upstream's items."""
+
+        def video_conditionings(images: list[LoadedImageConditioning], num_frames: int) -> MakeVideoConditionings:
+            inner = upstream(images, num_frames)
+
+            def make(chunk: Chunk) -> list[ConditioningItem]:
+                items = inner(chunk)
+                if chunk.video is None:
+                    return items
+                return [self.item(chunk, image_conditioner), *items]
+
+            return make
+
+        return video_conditionings
+
+
+def drop_leading_frames(batches: list[torch.Tensor], count: int) -> list[torch.Tensor]:
+    """Decoded video batches without their first ``count`` frames (upstream ``_drop_video_overlap``)."""
+    out: list[torch.Tensor] = []
+    for batch in batches:
+        if count >= int(batch.shape[0]):
+            count -= int(batch.shape[0])
+            continue
+        out.append(batch[count:] if count else batch)
+        count = 0
+    if count:
+        raise WorkerFailure("decoded video is shorter than the motion prefix it must drop")
+    return out
+
+
+def drop_leading_audio(audio: Audio, seconds: float) -> Audio:
+    """The track without its first ``seconds`` (stereo ``(2, N)`` or ``(N, 2)``, as upstream accepts)."""
+    waveform = audio.waveform
+    axis = 0 if waveform.ndim == 2 and waveform.shape[1] == 2 and waveform.shape[0] != 2 else waveform.ndim - 1
+    samples = round(seconds * audio.sampling_rate)
+    if samples >= int(waveform.shape[axis]):
+        raise WorkerFailure("decoded audio is shorter than the motion prefix it must drop")
+    return Audio(waveform=waveform.narrow(axis, samples, int(waveform.shape[axis]) - samples),
+                 sampling_rate=audio.sampling_rate)  # fmt: skip
+
+
 class _Phases:
     """Exclusive per-phase wall time (CUDA-synchronized) and first-entry progress events."""
 
@@ -710,8 +820,19 @@ class LtxAdapter:
         upstream_log = logging.getLogger("ltx_pipelines")
         milestones = _UpstreamMilestones(device, registry)
         upstream_log.addHandler(milestones)
+        pipeline = self.pipeline
         try:
             with torch.inference_mode(), _MemorySampler(request.job_id, device, registry):
+                if request.prefix is not None:
+                    # The anchor is the prefix's last frame (MotionPrefixConditioning), so it is not
+                    # also a separate frame-0 replace: both would pin latent 0.
+                    with phases.timed("conditioning"):
+                        motion = MotionPrefixConditioning.load(request.prefix, request.conditioning[0],
+                                                               pipeline.image_conditioner)  # fmt: skip
+                    images = []
+                    pipeline._video_conditionings = motion.wrap(pipeline._video_conditionings, pipeline.image_conditioner)
+                    log.info("job %s: motion prefix %d frames from %s (frame %d on) + anchor, pinned at latent 0",
+                             request.job_id, request.prefix.frames, request.prefix.path, request.prefix.start_frame)
                 output = self.pipeline(
                     prompt=request.prompt,
                     seed=request.seed,
@@ -733,6 +854,7 @@ class LtxAdapter:
             failure = ("INTERNAL", f"{type(exc).__name__}: {exc}"[:500])
         finally:
             self._phases = None
+            pipeline.__dict__.pop("_video_conditionings", None)  # back to the upstream method
             upstream_log.removeHandler(milestones)
             (output_dir / _PARTIAL_NAME).unlink(missing_ok=True)
         # Exception frames are released here, so the cached blocks can actually be returned.
@@ -781,6 +903,14 @@ class LtxAdapter:
             )
         audio = output.audio
         has_audio = audio is not None and audio.waveform.numel() > 0
+        if request.prefix is not None:
+            # The prefix frames reproduce frames that already played: the output starts on the anchor.
+            batches = drop_leading_frames(batches, request.prefix.frames)
+            frames = sum(int(b.shape[0]) for b in batches)
+            if has_audio:
+                audio = drop_leading_audio(audio, request.prefix.frames / request.fps)
+            if frames != request.output_frames:
+                raise WorkerFailure(f"kept {frames} frames after the motion prefix, expected {request.output_frames}")
         partial, media = output_dir / _PARTIAL_NAME, output_dir / MEDIA_NAME
         with phases.timed("encode"):
             encode_video(

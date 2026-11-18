@@ -1,5 +1,6 @@
 """GPU-worker protocol: strict parsing, recipe-locked conditioning, framing limits."""
 
+import dataclasses
 import json
 import tomllib
 from pathlib import Path
@@ -12,6 +13,7 @@ from i_am_the_director_now.inference.protocol import (
     Conditioning,
     DeviceInfo,
     ErrorMessage,
+    MotionPrefix,
     Progress,
     ProtocolError,
     Ready,
@@ -180,6 +182,52 @@ def test_strict_decoding() -> None:
         decode_server_message(b"{" + b" " * protocol.MAX_LINE_BYTES + b"}")
     assert protocol.peek_job_id(_line({"job_id": "job_9", "type": "bogus"})) == "job_9"
     assert isinstance(decode_server_message(encode(ShutdownRequest())), ShutdownRequest)
+
+
+IDLE = "C:\\media\\published\\e0001-r000002-action\\idle.mp4"
+
+
+def test_a_continuation_may_carry_a_motion_prefix_that_its_output_drops() -> None:
+    prefix = MotionPrefix(IDLE, 24, 24, recipe.MOTION_PREFIX_STRENGTH)
+    cont = RenderRequest.continuation(anchor_path=ANCHOR, prefix=prefix, **_common())
+    # The anchor stays the frame-0 conditioning; the prefix only adds the frames that preceded it.
+    assert protocol.expected_conditioning_shape("continuation", 241) == (("replace", 0, 1.0),)
+    assert cont.conditioning[0].path == ANCHOR and cont.frames == 241 and cont.output_frames == 217
+    line = encode(cont)
+    assert decode_server_message(line) == cont
+    assert json.loads(line)["prefix"] == {"path": IDLE, "start_frame": 24, "frames": 24, "strength": 1.0}
+    plain = RenderRequest.continuation(anchor_path=ANCHOR, **_common())
+    assert "prefix" not in plain.to_json() and plain.output_frames == 241  # protocol 1, unchanged
+    assert recipe.MOTION_PREFIX_FRAMES % 8 == 0 and 8 <= recipe.MOTION_PREFIX_FRAMES <= recipe.MOTION_PREFIX_MAX_FRAMES
+    assert recipe.MOTION_PREFIX_MAX_FRAMES == recipe.IDLE_LOOP_FRAMES  # a prefix never wraps the idle loop
+
+
+def test_motion_prefix_shape_is_recipe_locked() -> None:
+    def cont(**kw):
+        fields = {"path": IDLE, "start_frame": 24, "frames": 24, "strength": 1.0, **kw}
+        return RenderRequest.continuation(anchor_path=ANCHOR, prefix=MotionPrefix(**fields), **_common())
+
+    for kw in ({"frames": 20}, {"frames": 0}, {"frames": 56}, {"strength": 0.5}, {"path": IDLE[:-4] + ".png"},
+               {"path": "relative\\idle.mp4"}, {"start_frame": -1}, {"frames": True}):  # fmt: skip
+        with pytest.raises(ProtocolError):
+            cont(**kw)
+    for frames in (8, 32, 48):
+        assert cont(frames=frames).output_frames == 241 - frames
+    prefix = MotionPrefix(IDLE, 24, 24, 1.0)
+    for request in (RenderRequest.seeded_opening(image_path=UPLOAD, **_common()),
+                    RenderRequest.idle(anchor_path=ANCHOR, **_common())):  # fmt: skip
+        with pytest.raises(ProtocolError, match="only a continuation"):
+            dataclasses.replace(request, prefix=prefix)
+    good = cont().to_json()
+    for data in (
+        {**good, "prefix": None},
+        {**good, "prefix": [IDLE]},
+        {**good, "prefix": {**good["prefix"], "extra": 1}},
+        {**good, "prefix": {k: v for k, v in good["prefix"].items() if k != "frames"}},
+        {**good, "prefix": {**good["prefix"], "frames": 24.0}},
+    ):
+        with pytest.raises(ProtocolError):
+            decode_server_message(_line(data))
 
 
 def test_worker_messages_round_trip() -> None:

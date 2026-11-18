@@ -21,6 +21,7 @@ from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_MP4, Complete, RenderRequest
 from i_am_the_director_now.media.gc import CEILING_BYTES, Holds, MediaReclaimer, UnsafePath, tree_bytes
 from i_am_the_director_now.media.leases import LeaseBook, asset_for_media, iso_utc
+from i_am_the_director_now.media.prefix import first_frame
 from i_am_the_director_now.persistence.migrations import MIGRATIONS, migrate
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.steering.director import DirectorResult, DirectorSource, DirectorTimings
@@ -273,7 +274,7 @@ def test_migration_3_keeps_asset_rows_and_adds_lifecycle_states_and_the_lease_jo
     roots = MediaRoots(tmp_path / "u", tmp_path / "s", tmp_path / "p")
     store = SqliteSceneStore.open(db, roots)
     try:
-        assert store.migration.applied == (3, 4) and store.migration.backup is not None
+        assert store.migration.applied == tuple(range(3, MIGRATIONS[-1].version + 1)) and store.migration.backup is not None
         [row] = store.assets()
         assert (row["state"], row["epoch"], row["revision"]) == ("published", 1, 1)
         store.update_assets([{**row, "state": "retiring"}])
@@ -376,6 +377,9 @@ class SizedMedia:
 
     def build_idle(self, staging_dir, anchor, renderer):
         return self._idle(staging_dir, anchor, renderer)
+
+    def motion_prefix(self, anchor, anchor_sha256):
+        return first_frame("anchor", "fake media: no idle part")
 
     def publish(self, staging_dir, bundle_id):
         target = self.published_root / bundle_id
