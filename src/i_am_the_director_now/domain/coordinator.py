@@ -49,6 +49,7 @@ from i_am_the_director_now.domain.types import (
     DirectorPromptObserved,
     DiscardStaging,
     Effect,
+    EpochStart,
     EpochStatus,
     IdleBuilt,
     InstructionSubmitted,
@@ -61,6 +62,7 @@ from i_am_the_director_now.domain.types import (
     RenderAction,
     RenderOutcome,
     RenderProfile,
+    RestoredScene,
     RevisionKind,
     RevisionResult,
     SceneSnapshot,
@@ -73,7 +75,7 @@ from i_am_the_director_now.domain.types import (
     Step,
     UploadRef,
 )
-from i_am_the_director_now.steering.scene_context import SceneBeat, SceneContext
+from i_am_the_director_now.steering.scene_context import SceneContext
 
 MAX_TEXT_CHARS = 2000  # the director's own input bound
 MAX_PROPOSAL_REDIRECTS = 3  # obsolete proposals re-resolved per revision before giving up
@@ -90,7 +92,7 @@ class CoordinatorConfig:
     director_id: str
     prompt_sha256: str
     profile: RenderProfile
-    # Seams for S10 restart recovery: counters continue from the persisted session.
+    # S10 restart recovery: counters continue past the persisted session and the media tree.
     first_epoch: int = 1
     first_revision: int = 1
     first_context_revision: int = 1
@@ -113,6 +115,18 @@ def parse_job_id(name: str) -> tuple[int, int] | None:
     """``(epoch, revision)`` of a job/bundle id made by :func:`job_id_for`, else ``None``."""
     match = _JOB_ID_RE.match(name)
     return None if match is None else (int(match.group(1)), int(match.group(2)))
+
+
+def published_result(bundle_id: str, has_action: bool, anchor: AnchorInfo, idle_source: str | None) -> RevisionResult:
+    """The result of a revision whose bundle ``bundle_id`` was published with ``anchor``."""
+    return RevisionResult(
+        bundle_id=bundle_id,
+        action_id=f"{bundle_id}/action.mp4" if has_action else None,
+        idle_id=f"{bundle_id}/idle.mp4",
+        next_anchor_id=anchor.anchor_id,
+        next_anchor_sha256=anchor.sha256,
+        idle_source=idle_source,
+    )
 
 
 def job_seed(job_id: str, prompt: str | None) -> int:
@@ -168,6 +182,18 @@ class _Revision:
             timings_ms=dict(self.timings),
         )
 
+    @classmethod
+    def restored(cls, r: SessionRecord) -> _Revision:
+        """A persisted (terminal) record, for history and pruning only."""
+        return cls(
+            r.revision, r.epoch, r.kind, r.instruction, r.status, r.render_profile, None,
+            resolved_prompt=r.resolved_prompt, direction_mode=r.direction_mode, director_failure=r.director_failure,
+            gpu_bundle_id=r.gpu_bundle_id, cpu_director_id=r.cpu_director_id,
+            director_prompt_sha256=r.director_prompt_sha256, context_revision=r.context_revision,
+            boundary_anchor_id=r.boundary_anchor_id, boundary_anchor_sha256=r.boundary_anchor_sha256,
+            job_id=r.job_id, result=r.result, error=r.error, timings=dict(r.timings_ms),
+        )  # fmt: skip
+
 
 @dataclass
 class _DirectorCall:
@@ -187,9 +213,10 @@ class _Active:
 
 
 class Coordinator:
-    def __init__(self, config: CoordinatorConfig) -> None:
+    def __init__(self, config: CoordinatorConfig, restored: RestoredScene | None = None) -> None:
         self.config = config
         self._epoch = config.first_epoch - 1  # no epoch until the first upload
+        self._next_epoch = config.first_epoch
         self._next_revision = config.first_revision
         self._next_context_revision = config.first_context_revision
         self._next_effect = 1
@@ -214,6 +241,27 @@ class Coordinator:
         self._events: list[StateEvent] = []
         self._changed: dict[int, None] = {}
         self._commit: tuple[AnchorInfo, str, SceneContext] | None = None
+        self._epoch_start: EpochStart | None = None
+        if restored is not None:
+            self._restore(restored)
+
+    def _restore(self, r: RestoredScene) -> None:
+        """Resume a persisted scene: its committed head and context, never in-flight work."""
+        if r.epoch >= self._next_epoch:
+            raise ValueError(f"restored epoch {r.epoch} is not below the first new epoch {self._next_epoch}")
+        if r.status not in (EpochStatus.READY, EpochStatus.FAILED):
+            raise ValueError(f"a restored epoch is ready or failed, not {r.status}")
+        if r.status is EpochStatus.READY and (r.head_anchor is None or r.head_bundle_id is None):
+            raise ValueError("a ready restored epoch needs its committed head anchor and bundle")
+        if r.context.epoch != r.epoch or r.context.context_revision >= self._next_context_revision:
+            raise ValueError("the restored context does not belong to the restored epoch and counters")
+        for record in r.records:
+            if record.status not in TERMINAL_PHASES or record.revision >= self._next_revision:
+                raise ValueError(f"restored revision {record.revision} is not terminal or not below the counters")
+            self._revisions[record.revision] = _Revision.restored(record)
+        self._epoch, self._mode, self._status, self._preview = r.epoch, r.mode, r.status, r.preview
+        self._head_anchor, self._head_bundle, self._head_revision = r.head_anchor, r.head_bundle_id, r.head_revision
+        self._context, self._last_error = r.context, r.last_error
 
     # -- public ------------------------------------------------------------------------
 
@@ -223,6 +271,8 @@ class Coordinator:
         A rejected submission raises :class:`SubmissionRejected` and changes nothing.
         """
         self._effects, self._events, self._changed, self._commit = [], [], {}, None
+        self._epoch_start = None
+        status_before = (self._epoch, self._status)
         handlers = {
             SeedSubmitted: self._on_seed,
             InstructionSubmitted: self._on_instruction,
@@ -241,7 +291,11 @@ class Coordinator:
         revision = handler(event)
         self._advance()
         records = tuple(self._revisions[r].record() for r in self._changed if r in self._revisions)
-        step = Step(tuple(self._effects), tuple(self._events), records, revision, self._commit)
+        status_after = (self._epoch, self._status)
+        step = Step(
+            tuple(self._effects), tuple(self._events), records, revision, self._commit, self._epoch_start,
+            status_after if status_after != status_before else None,
+        )  # fmt: skip
         self._prune()
         return step
 
@@ -346,7 +400,8 @@ class Coordinator:
             raise SubmissionRejected(f"the seed prompt is longer than {MAX_TEXT_CHARS} characters")
 
         self._supersede_epoch("superseded by a new starting image")
-        self._epoch += 1
+        self._epoch = self._next_epoch
+        self._next_epoch += 1
         mode = SeedMode.SEEDED_OPENING if seed is not None else SeedMode.LITERAL_ANCHOR
         kind = RevisionKind(mode.value)
         revision = self._take_revision()
@@ -373,6 +428,7 @@ class Coordinator:
         else:
             # Seeded opening: the upload is only the literal first frame (and the preview).
             rec.boundary_anchor_sha256 = ev.image_sha256
+        self._epoch_start = EpochStart(self._epoch, mode, revision, seed, self._preview, self._context)
         self._opening = revision
         self._set_phase(rec, Phase.QUEUED)
         return revision
@@ -728,25 +784,11 @@ class Coordinator:
             # An accepted render advances the scene context with the committed anchor. The
             # request is recorded as requested, never as an observed fact.
             assert rec.instruction is not None
-            ctx = self._context
-            self._context = SceneContext(
-                epoch=self._epoch,
-                context_revision=self._take_context_revision(),
-                anchor_revision=rec.revision,
-                summary=ctx.summary,
-                user_constraints=ctx.user_constraints,
-                observed=ctx.observed,
-                recent_beats=(*ctx.recent_beats, SceneBeat(rec.revision, rec.instruction, "committed")),
+            self._context = self._context.with_committed_beat(
+                context_revision=self._take_context_revision(), revision=rec.revision, requested=rec.instruction
             )
         has_action = job.kind is not RevisionKind.LITERAL_ANCHOR
-        rec.result = RevisionResult(
-            bundle_id=ev.bundle_id,
-            action_id=f"{ev.bundle_id}/action.mp4" if has_action else None,
-            idle_id=f"{ev.bundle_id}/idle.mp4",
-            next_anchor_id=anchor.anchor_id,
-            next_anchor_sha256=anchor.sha256,
-            idle_source=rec.result.idle_source,
-        )
+        rec.result = published_result(ev.bundle_id, has_action, anchor, rec.result.idle_source)
         if ev.at is not None and rec.received_at is not None:
             rec.timings["total_ms"] = round((ev.at - rec.received_at) * 1000.0, 1)
         self._active = None

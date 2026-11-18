@@ -17,7 +17,12 @@ a few files) also runs there, before the step's state events are signalled.
 Nothing here imports torch. The FastAPI app (S07) calls :meth:`SceneRuntime.submit_seed`,
 :meth:`SceneRuntime.submit_instruction`, :meth:`SceneRuntime.snapshot` and
 :meth:`SceneRuntime.events_after` from its worker threads, never from the event loop.
-Scene memory is in-memory here; :class:`SceneStore` is the seam S10 persists through.
+
+Scene memory (S10) is SQLite (:class:`~..persistence.store.SqliteSceneStore`): every step's
+changes are saved in one transaction inside the same critical section, so a publish (the
+rename) is followed by its commit before any other event is handled. On construction,
+:func:`~..persistence.recovery.recover` restores the last fully committed head and context
+and marks interrupted work non-publishable before the lanes start.
 """
 
 from __future__ import annotations
@@ -33,17 +38,16 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from i_am_the_director_now.domain.coordinator import Coordinator, CoordinatorConfig, SubmissionRejected, parse_job_id
+from i_am_the_director_now.domain.coordinator import Coordinator, CoordinatorConfig, SubmissionRejected
 from i_am_the_director_now.domain.types import (
     TERMINAL_PHASES,
     ActionPackaged,
     ActionRendered,
-    AnchorInfo,
     BuildIdle,
     BundlePublished,
     DirectionFailed,
@@ -72,19 +76,21 @@ from i_am_the_director_now.domain.types import (
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.protocol import Complete, RenderRequest
 from i_am_the_director_now.media.idle import IdleRenderer
+from i_am_the_director_now.persistence.recovery import RecoveryReport, ids_after_existing_media, recover
+from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.steering.director import AnchorRef, DirectorResult
 from i_am_the_director_now.steering.scene_context import SceneContext
 
 __all__ = [
     "DirectorPort",
     "FFmpegMedia",
-    "InMemorySceneStore",
     "MediaPort",
     "RendererPort",
     "SceneRuntime",
-    "SceneStore",
     "ServiceDirector",
+    "SqliteSceneStore",
     "SubmissionRejected",
+    "ids_after_existing_media",
     "proposal_from",
     "start_scene_runtime",
 ]
@@ -139,6 +145,7 @@ class Published:
     kind: str
     anchor_path: Path
     anchor_sha256: str
+    conditioning_sha256: str | None = None  # the action's frame-0 image (None for an initial idle)
 
 
 class MediaPort(Protocol):
@@ -156,31 +163,11 @@ class MediaPort(Protocol):
 
     def publish(self, staging_dir: Path, bundle_id: str) -> Published: ...
 
+    def inspect_published(self, bundle_id: str) -> Published | None:
+        """The published bundle if it verifies completely, else ``None`` (startup recovery)."""
+        ...
+
     def discard(self, staging_dir: Path) -> None: ...
-
-
-class SceneStore(Protocol):
-    """Where session records and the committed head/context go (S10: SQLite)."""
-
-    def save_records(self, records: Sequence[SessionRecord]) -> None: ...
-
-    def save_commit(self, anchor: AnchorInfo, bundle_id: str, context: SceneContext) -> None: ...
-
-
-class InMemorySceneStore:
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self.records: dict[int, SessionRecord] = {}
-        self.commits: list[tuple[AnchorInfo, str, SceneContext]] = []
-
-    def save_records(self, records: Sequence[SessionRecord]) -> None:
-        with self._lock:
-            for record in records:
-                self.records[record.revision] = record
-
-    def save_commit(self, anchor: AnchorInfo, bundle_id: str, context: SceneContext) -> None:
-        with self._lock:
-            self.commits.append((anchor, bundle_id, context))
 
 
 # --- real adapters -----------------------------------------------------------------------
@@ -256,6 +243,15 @@ class FFmpegMedia:
         anchor = done.manifest["anchor"]
         return Published(done.path, done.manifest["kind"], done.path / anchor["file"], anchor["sha256"])
 
+    def inspect_published(self, bundle_id: str) -> Published | None:
+        from i_am_the_director_now.media.bundle import inspect_published_bundle
+
+        found = inspect_published_bundle(self.published_root, bundle_id)
+        if found is None:
+            return None
+        return Published(found.path, found.kind, found.path / found.anchor_file, found.anchor_sha256,
+                         found.conditioning_sha256)  # fmt: skip
+
     def discard(self, staging_dir: Path) -> None:
         if Path(staging_dir).resolve().is_relative_to(self.staging_root.resolve()):
             shutil.rmtree(staging_dir, ignore_errors=True)
@@ -323,28 +319,6 @@ class _JobState:
     complete: Complete | None = None
 
 
-def ids_after_existing_media(media: MediaPort) -> tuple[int, int]:
-    """``(first_epoch, first_revision)`` past every job/bundle id already in the media tree.
-
-    Job and bundle ids are ``e<epoch>-r<revision>-<kind>`` and published bundles are
-    immutable, so a new launch must never reuse an id a previous launch published or left in
-    staging (without this, the second launch's first opening failed to publish: observed in
-    S08). Until S10 restores the counters from the persisted session, they continue after the
-    highest ids on disk.
-    """
-    epoch = revision = 0
-    for root in (media.published_root, media.staging_root):
-        try:
-            names = [entry.name for entry in os.scandir(root)]
-        except FileNotFoundError:
-            continue
-        for name in names:
-            parsed = parse_job_id(name)
-            if parsed is not None:
-                epoch, revision = max(epoch, parsed[0]), max(revision, parsed[1])
-    return epoch + 1, revision + 1
-
-
 class SceneRuntime:
     def __init__(
         self,
@@ -353,7 +327,7 @@ class SceneRuntime:
         renderer: RendererPort,
         media: MediaPort,
         gpu_bundle_id: str,
-        store: SceneStore | None = None,
+        store: SqliteSceneStore | None = None,
         profile: RenderProfile | None = None,
         render_timeout_s: float = DEFAULT_RENDER_TIMEOUT_S,
         clock: Callable[[], float] = time.perf_counter,  # monotonic, sub-ms (time.monotonic ticks ~16 ms on Windows)
@@ -362,7 +336,8 @@ class SceneRuntime:
         self.director = director
         self.renderer = renderer
         self.media = media
-        self.store = store or InMemorySceneStore()
+        # The runtime owns its store (closed with it); without one, a private in-memory database.
+        self.store = store if store is not None else SqliteSceneStore.in_memory(MediaRoots.of(media))
         self.render_timeout_s = render_timeout_s
         self._clock = clock
         self._owned = list(owned)
@@ -371,12 +346,15 @@ class SceneRuntime:
         self._log: deque[StateEvent] = deque(maxlen=EVENT_LOG_LIMIT)
         self._prompt_sha = director.current_prompt_sha()
         profile = profile or RenderProfile(*recipe.ACTION_PROFILE)  # actions; idles use recipe.IDLE_PROFILE
-        first_epoch, first_revision = ids_after_existing_media(media)
+        recovery = recover(self.store, media)  # before any lane runs: the only writer
+        self.recovery: RecoveryReport = recovery.report
         self._coordinator = Coordinator(
             CoordinatorConfig(gpu_bundle_id=gpu_bundle_id, director_id=director.bundle_id,
-                              prompt_sha256=self._prompt_sha, profile=profile, first_epoch=first_epoch,
-                              first_revision=first_revision)  # fmt: skip
-        )
+                              prompt_sha256=self._prompt_sha, profile=profile, first_epoch=recovery.first_epoch,
+                              first_revision=recovery.first_revision,
+                              first_context_revision=recovery.first_context_revision),
+            recovery.restored,
+        )  # fmt: skip
         self._directions: dict[int, DirectorResult] = {}
         self._jobs: dict[str, _JobState] = {}
         self._closed = False
@@ -441,8 +419,17 @@ class SceneRuntime:
         return record
 
     def store_record(self, revision: int) -> SessionRecord | None:
-        records = getattr(self.store, "records", {})
-        return records.get(revision)
+        return self.store.load_record(revision)
+
+    # -- preferences (persisted through the single writer) ---------------------------------
+
+    def load_preferences(self) -> dict[str, Any]:
+        return self.store.load_preferences()
+
+    def save_preferences(self, preferences: Mapping[str, Any]) -> None:
+        with self._lock:
+            self._check_open()
+            self.store.save_preferences(preferences)
 
     def _last_seq(self) -> int:
         return self._log[-1].seq if self._log else 0
@@ -467,6 +454,8 @@ class SceneRuntime:
                 close()
             except Exception:  # noqa: BLE001 - best effort; each owner logs its own failure
                 pass
+        with self._lock:
+            self.store.close()
 
     def __enter__(self) -> SceneRuntime:
         return self
@@ -520,11 +509,10 @@ class SceneRuntime:
 
     def _absorb(self, step: Step) -> None:
         self._log.extend(step.events)
-        if step.records:
-            self.store.save_records(step.records)
-        if step.commit is not None:
-            anchor, bundle_id, context = step.commit
-            self.store.save_commit(anchor, bundle_id, context)
+        # One transaction per step, inside the critical section: a published bundle's commit
+        # (records + head + context) lands before any other event is handled. A crash between
+        # the rename and this commit is converged by startup recovery (adopt or report).
+        self.store.save_step(step)
         for record in step.records:
             if record.status in TERMINAL_PHASES:
                 self._directions.pop(record.revision, None)
@@ -641,9 +629,13 @@ def start_scene_runtime(
     *,
     media_root: Path | None = None,
     worker_config: Any = None,
-    store: SceneStore | None = None,
+    store: SqliteSceneStore | None = None,
 ) -> SceneRuntime:
-    """Start the resident CPU director and wire it with the (lazily started) GPU worker."""
+    """Start the resident CPU director and wire it with the (lazily started) GPU worker.
+
+    Scene memory is ``settings.state_db_file`` (``.local\\data\\state.sqlite3``) unless ``store``
+    is given; the runtime restores its last committed scene from it.
+    """
     from i_am_the_director_now.inference.client import GpuWorkerClient, default_worker_config, ltx_bundle_probe
     from i_am_the_director_now.media.ffmpeg import FFmpegTools
     from i_am_the_director_now.steering.director import start_director_service
@@ -652,8 +644,14 @@ def start_scene_runtime(
     gpu_bundle_id = probe()  # WorkerUnavailable when the LTX bundle is not installed
     tools = FFmpegTools.from_settings(settings)
     media = FFmpegMedia(tools, media_root or settings.media_dir)
-    client = GpuWorkerClient(worker_config or default_worker_config(settings), bundle_probe=probe)
-    service = start_director_service(settings)
+    if store is None:
+        store = SqliteSceneStore.open(settings.state_db_file, MediaRoots.of(media))
+    try:
+        client = GpuWorkerClient(worker_config or default_worker_config(settings), bundle_probe=probe)
+        service = start_director_service(settings)
+    except BaseException:
+        store.close()
+        raise
     try:
         return SceneRuntime(
             director=ServiceDirector(service), renderer=client, media=media, gpu_bundle_id=gpu_bundle_id,
@@ -662,4 +660,5 @@ def start_scene_runtime(
     except BaseException:
         service.close()
         client.stop()
+        store.close()
         raise

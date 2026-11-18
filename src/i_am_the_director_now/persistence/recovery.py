@@ -1,0 +1,304 @@
+"""Startup recovery (S10): resume the last fully committed scene, never an interrupted job.
+
+Runs once, before the scene runtime starts its lanes (so it is the only writer):
+
+1. **Crash between publish and commit.** The runtime renames a staged bundle into
+   ``published/`` and then commits the step to SQLite; a crash in between leaves a published
+   bundle whose revision is still ``validated`` in the database. Such a bundle is ADOPTED only
+   when it verifies completely (ready manifest, parts, every file's SHA-256), belongs to the
+   latest epoch, is that revision's job, and satisfies the same commit rules the coordinator
+   applies (a literal A0 idle loops on the upload; a seeded opening starts from the upload and
+   ends elsewhere; a continuation starts from the committed head anchor). Adoption commits
+   exactly what the live path would have committed (session record, head, next context).
+2. **Interrupted work.** Every other revision not in a terminal phase was received, directed
+   or rendering when the app stopped: it is marked failed with an "interrupted" error -
+   non-publishable, its request kept verbatim as requested (it never becomes a beat or a
+   fact). An interrupted opening fails its epoch (a new upload starts again).
+3. **Orphans.** Published bundles no scene record refers to, and every staging directory
+   (no job runs at startup), are recorded as ``orphan`` assets and reported. Nothing is
+   deleted here: lease-aware cleanup is S12.
+4. **Head.** The latest epoch's committed head bundle is verified on disk and restored with
+   the context rebuilt from SQLite (:meth:`~.store.SqliteSceneStore.scene_context`), so the
+   player resumes the head's idle loop and the next director input is the one an
+   uninterrupted run would have sent. A head that no longer verifies fails the epoch.
+5. **Ids** continue after the persisted counters and never below the ids in the media tree.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+from i_am_the_director_now.domain.coordinator import anchor_id_for, parse_job_id, published_result
+from i_am_the_director_now.domain.types import (
+    AnchorInfo,
+    EpochStatus,
+    Phase,
+    RestoredScene,
+    RevisionKind,
+    SessionRecord,
+    Step,
+)
+from i_am_the_director_now.persistence.store import OrphanAsset, SessionRow, SqliteSceneStore, StoredState
+from i_am_the_director_now.steering.scene_context import SceneContext
+
+INTERRUPTED_ERROR = "interrupted: the application stopped before this revision was published; not publishable"
+RESTORED_RECORDS = 64  # history shown after a restart (the coordinator's own record bound)
+REPORT_NAMES = 16  # orphan names listed in the report (the count is always complete)
+
+
+class PublishedInfo(Protocol):
+    kind: str
+    anchor_path: Path
+    anchor_sha256: str
+    conditioning_sha256: str | None
+
+
+class RecoverableMedia(Protocol):
+    staging_root: Path
+    published_root: Path
+
+    def inspect_published(self, bundle_id: str) -> PublishedInfo | None: ...
+
+
+@dataclass(frozen=True)
+class RecoveryReport:
+    epoch: int | None
+    epoch_status: str
+    head_bundle_id: str | None
+    head_revision: int | None
+    context_revision: int | None
+    interrupted: tuple[int, ...]
+    adopted: tuple[str, ...]
+    orphans: tuple[OrphanAsset, ...]
+    first_ids: dict[str, int]
+    store: dict[str, Any]
+    elapsed_ms: float
+
+    def to_json(self) -> dict[str, Any]:
+        kinds = {kind: sum(1 for o in self.orphans if o.kind == kind) for kind in ("bundle", "staging")}
+        return {
+            "epoch": self.epoch,
+            "epoch_status": self.epoch_status,
+            "head_bundle_id": self.head_bundle_id,
+            "head_revision": self.head_revision,
+            "context_revision": self.context_revision,
+            "interrupted_revisions": list(self.interrupted),
+            "adopted_bundles": list(self.adopted),
+            "orphans": {**kinds, "first": [o.to_json() for o in self.orphans[:REPORT_NAMES]]},
+            "first_ids": dict(self.first_ids),
+            "store": dict(self.store),
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+@dataclass(frozen=True)
+class Recovery:
+    restored: RestoredScene | None
+    first_epoch: int
+    first_revision: int
+    first_context_revision: int
+    report: RecoveryReport
+
+
+def ids_after_existing_media(media: Any) -> tuple[int, int]:
+    """``(first_epoch, first_revision)`` past every job/bundle id already in the media tree.
+
+    Job and bundle ids are ``e<epoch>-r<revision>-<kind>`` and published bundles are
+    immutable, so a launch must never reuse an id a previous launch published or left in
+    staging (observed in S08 before the counters were persisted). Since S10 the counters come
+    from SQLite; this scan stays as a floor (a lost or reset database, orphans of a crash).
+    """
+    epoch = revision = 0
+    for name in _dir_names(media.published_root) + _dir_names(media.staging_root):
+        parsed = parse_job_id(name)
+        if parsed is not None:
+            epoch, revision = max(epoch, parsed[0]), max(revision, parsed[1])
+    return epoch + 1, revision + 1
+
+
+def _dir_names(root: Path) -> list[str]:
+    try:
+        return sorted(entry.name for entry in os.scandir(root) if entry.is_dir())
+    except FileNotFoundError:
+        return []
+
+
+# --- adoption ------------------------------------------------------------------------------
+
+
+def adoption_problems(record: SessionRecord, info: PublishedInfo | None, session: SessionRow) -> list[str]:
+    """Why a published bundle without a committed record may NOT be adopted (empty: adopt)."""
+    if info is None:
+        return ["the published bundle is missing or does not verify"]
+    problems = []
+    if record.epoch != session.epoch:
+        problems.append(f"revision {record.revision} is of epoch {record.epoch}, the latest is {session.epoch}")
+    if record.status is not Phase.VALIDATED:
+        problems.append(f"revision {record.revision} is {record.status}, not validated (ready to publish)")
+    upload = session.upload.sha256
+    if record.kind is RevisionKind.LITERAL_ANCHOR:
+        if info.kind != "initial-idle" or info.anchor_sha256 != upload or record.boundary_anchor_sha256 != upload:
+            problems.append("a literal A0 idle must loop on the normalized upload")
+    elif record.kind is RevisionKind.SEEDED_OPENING:
+        if info.kind != "action+idle" or info.conditioning_sha256 != upload or info.anchor_sha256 == upload:
+            problems.append("a seeded opening must start from the upload and commit its last frame as A0")
+        if session.status is not EpochStatus.INITIALIZING:
+            problems.append("the epoch's opening is already decided")
+    else:
+        head = session.head_anchor
+        if session.status is not EpochStatus.READY or head is None:
+            problems.append("a continuation needs a committed head")
+        elif info.kind != "action+idle" or not (
+            info.conditioning_sha256 == record.boundary_anchor_sha256 == head.sha256
+        ):
+            problems.append("its conditioning anchor is not the committed head")
+        elif session.head_revision is not None and record.revision <= session.head_revision:
+            problems.append("it is not newer than the committed head")
+    return problems
+
+
+def _adopt(store: SqliteSceneStore, record: SessionRecord, info: PublishedInfo, session: SessionRow,
+           next_context_revision: int) -> int:  # fmt: skip
+    """Commit an adoptable bundle exactly as the live publish would have; return the next context revision."""
+    assert record.job_id is not None
+    literal = record.kind is RevisionKind.LITERAL_ANCHOR
+    anchor = AnchorInfo(anchor_id_for(record.revision), info.anchor_sha256, str(info.anchor_path), record.revision,
+                        "upload" if literal else "render_last_frame")  # fmt: skip
+    context = store.scene_context(session.epoch)
+    if not literal:
+        assert record.instruction is not None
+        context = context.with_committed_beat(
+            context_revision=next_context_revision, revision=record.revision, requested=record.instruction
+        )
+        next_context_revision += 1
+    adopted = dataclasses.replace(
+        record, status=Phase.PUBLISHED, error=None,
+        result=published_result(record.job_id, not literal, anchor, record.result.idle_source),
+    )  # fmt: skip
+    opening = record.revision == session.opening_revision
+    status = (session.epoch, EpochStatus.READY) if opening else None
+    store.save_step(Step((), (), (adopted,), commit=(anchor, record.job_id, context), epoch_status=status))
+    return next_context_revision
+
+
+# --- recovery --------------------------------------------------------------------------------
+
+
+def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
+    started = time.perf_counter()
+    state: StoredState = store.load_state()
+    session = state.session
+    next_context = state.max_context_revision + 1
+    adopted: list[str] = []
+    orphans: list[OrphanAsset] = []
+    rejected: dict[str, str] = {}
+
+    # 1. adopt a bundle published just before a crash (at most the one active job).
+    unfinished = list(state.unfinished)
+    if session is not None:
+        for record in list(unfinished):
+            job = record.job_id
+            if record.epoch != session.epoch or job is None or job in state.known_bundles:
+                continue
+            if not (media.published_root / job).is_dir():
+                continue
+            info = media.inspect_published(job)
+            problems = adoption_problems(record, info, session)
+            if problems:
+                rejected[job] = "; ".join(problems)
+                continue
+            assert info is not None
+            next_context = _adopt(store, record, info, session, next_context)
+            adopted.append(job)
+            unfinished.remove(record)
+            refreshed = store.session(session.epoch)
+            assert refreshed is not None
+            session = refreshed
+
+    # 2. everything else that was in flight is interrupted (non-publishable).
+    interrupted = tuple(r.revision for r in unfinished)
+    if unfinished:
+        marked = tuple(dataclasses.replace(r, status=Phase.FAILED, error=INTERRUPTED_ERROR) for r in unfinished)
+        status = None
+        if session is not None and session.status is EpochStatus.INITIALIZING:
+            status = (session.epoch, EpochStatus.FAILED)  # its opening never committed
+        store.save_step(Step((), (), marked, epoch_status=status))
+    elif session is not None and session.status is EpochStatus.INITIALIZING:
+        store.save_step(Step((), (), (), epoch_status=(session.epoch, EpochStatus.FAILED)))
+    if session is not None:
+        refreshed = store.session(session.epoch)
+        assert refreshed is not None
+        session = refreshed
+
+    # 3. orphans: published bundles without a record, and every staging directory.
+    known = state.known_bundles | set(adopted)
+    for name in _dir_names(media.published_root):
+        if name not in known:
+            parsed = parse_job_id(name)
+            if name in rejected:
+                reason = f"not adopted: {rejected[name]}"
+            elif parsed is not None and session is not None and parsed[0] != session.epoch:
+                reason = f"no scene record; epoch {parsed[0]} is not the latest epoch"
+            else:
+                reason = "no scene record refers to this published bundle"
+            orphans.append(OrphanAsset("bundle", name, reason))
+    for name in _dir_names(media.staging_root):
+        orphans.append(OrphanAsset("staging", name, "staging left by an interrupted or earlier job"))
+    store.record_orphans(orphans)
+
+    # 4. restore the latest epoch's committed head.
+    restored: RestoredScene | None = None
+    if session is not None:
+        status, last_error = session.status, None
+        head_anchor = session.head_anchor
+        if status is EpochStatus.READY:
+            assert session.head_bundle_id is not None and head_anchor is not None
+            info = media.inspect_published(session.head_bundle_id)
+            if info is None or info.anchor_sha256 != head_anchor.sha256:
+                status = EpochStatus.FAILED
+                last_error = (f"the committed scene {session.head_bundle_id} is missing or does not verify; "
+                              "upload a starting image to start again")  # fmt: skip
+                store.save_step(Step((), (), (), epoch_status=(session.epoch, status)))
+            else:
+                head_anchor = dataclasses.replace(head_anchor, path=str(info.anchor_path))
+        else:
+            last_error = "the scene opening was interrupted before it was committed; upload a starting image again"
+        ready = status is EpochStatus.READY
+        restored = RestoredScene(
+            epoch=session.epoch,
+            mode=session.mode,
+            status=status,
+            preview=session.upload,
+            head_anchor=head_anchor if ready else None,
+            head_bundle_id=session.head_bundle_id if ready else None,
+            head_revision=session.head_revision if ready else None,
+            context=store.scene_context(session.epoch) if ready else SceneContext(epoch=session.epoch),
+            records=store.records(limit=RESTORED_RECORDS),
+            last_error=last_error,
+        )
+
+    # 5. ids continue after the database and never below the media tree.
+    floor_epoch, floor_revision = ids_after_existing_media(media)
+    after = store.load_state()
+    first_epoch = max(after.max_epoch + 1, floor_epoch)
+    first_revision = max(after.max_revision + 1, floor_revision)
+    first_context = after.max_context_revision + 1
+    report = RecoveryReport(
+        epoch=None if restored is None else restored.epoch,
+        epoch_status=str(EpochStatus.NONE if restored is None else restored.status),
+        head_bundle_id=None if restored is None else restored.head_bundle_id,
+        head_revision=None if restored is None else restored.head_revision,
+        context_revision=None if restored is None else restored.context.context_revision,
+        interrupted=interrupted,
+        adopted=tuple(adopted),
+        orphans=tuple(orphans),
+        first_ids={"epoch": first_epoch, "revision": first_revision, "context_revision": first_context},
+        store=store.describe(),
+        elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
+    )
+    return Recovery(restored, first_epoch, first_revision, first_context, report)

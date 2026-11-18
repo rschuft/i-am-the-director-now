@@ -334,3 +334,38 @@ def read_published_bundle(path: Path) -> dict[str, Any]:
     listed = {k: {"bytes": v["bytes"], "sha256": v["sha256"]} for k, v in data["files"].items()}
     verify_files(path, listed, manifest_path)
     return data
+
+
+@dataclass(frozen=True)
+class PublishedSummary:
+    """A fully verified published bundle as startup recovery needs it (S10)."""
+
+    bundle_id: str
+    path: Path
+    kind: str  # "initial-idle" | "action+idle"
+    anchor_file: str
+    anchor_sha256: str
+    conditioning_sha256: str | None  # the action's frame-0 image as dispatched; None for an initial idle
+
+
+def inspect_published_bundle(published_root: Path, bundle_id: str) -> PublishedSummary | None:
+    """Verify ``published/<bundle_id>`` completely; ``None`` if it is missing or does not verify."""
+    if not _ID_RE.match(bundle_id):
+        return None
+    path = Path(published_root) / bundle_id
+    if not path.is_dir():
+        return None
+    try:
+        manifest = read_published_bundle(path)
+        conditioning = None
+        if "action" in manifest["parts"]:
+            action = read_part_manifest(path, "action")
+            items = ((action or {}).get("provenance") or {}).get("conditioning") or []
+            first = next((c for c in items if c.get("frame_idx", 0) == 0), None)
+            conditioning = first.get("sha256") if isinstance(first, dict) else None
+            if not isinstance(conditioning, str):
+                return None  # an action whose conditioning image cannot be established
+    except (BundleError, OSError, KeyError, TypeError, AttributeError):
+        return None
+    anchor = manifest["anchor"]
+    return PublishedSummary(bundle_id, path, manifest["kind"], anchor["file"], anchor["sha256"], conditioning)

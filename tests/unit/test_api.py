@@ -30,7 +30,13 @@ from i_am_the_director_now import __version__
 from i_am_the_director_now.domain.runtime import NormalizedUpload, Published, SceneRuntime, StagedAnchor, StagedIdle
 from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_MP4, Complete
 from i_am_the_director_now.media import anchors
-from i_am_the_director_now.media.bundle import publish_bundle, stage_file_record, write_part_manifest
+from i_am_the_director_now.media.bundle import (
+    inspect_published_bundle,
+    publish_bundle,
+    stage_file_record,
+    write_part_manifest,
+)
+from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.server import api
 from i_am_the_director_now.server.api import create_app, uvicorn_config
 from i_am_the_director_now.server.security import LoopbackGuard, token_cookie_name
@@ -132,7 +138,9 @@ class BundleMedia:
         anchor.write_bytes(f"last frame of {request.job_id}".encode())
         files = (stage_file_record(action, "action_video"), stage_file_record(anchor, "next_anchor"))
         ref = {"file": "anchor.png", "sha256": _sha(anchor)}
-        write_part_manifest(staging, "action", files=files, anchor=ref, body={"job_id": request.job_id})
+        frame0 = {"frame_idx": 0, "sha256": _sha(request.conditioning[0].path)}
+        body = {"job_id": request.job_id, "provenance": {"conditioning": [frame0]}}
+        write_part_manifest(staging, "action", files=files, anchor=ref, body=body)
         return StagedAnchor(anchor, ref["sha256"])
 
     def _idle(self, staging: Path, anchor_sha: str, extra: list) -> StagedIdle:
@@ -159,6 +167,13 @@ class BundleMedia:
         ref = done.manifest["anchor"]
         return Published(done.path, done.manifest["kind"], done.path / ref["file"], ref["sha256"])
 
+    def inspect_published(self, bundle_id):
+        found = inspect_published_bundle(self.published_root, bundle_id)
+        if found is None:
+            return None
+        return Published(found.path, found.kind, found.path / found.anchor_file, found.anchor_sha256,
+                         found.conditioning_sha256)  # fmt: skip
+
     def discard(self, staging_dir):
         shutil.rmtree(staging_dir, ignore_errors=True)
 
@@ -170,10 +185,12 @@ class Rig:
         self.media = BundleMedia(root / "media")
         self.runtime: SceneRuntime | None = None
         self.settings = Settings(repo_root=root, port=PORT)
+        self.persistent = False  # True: scene memory in settings.state_db_file (survives app restarts)
 
     def factory(self, settings: Settings) -> SceneRuntime:
+        store = SqliteSceneStore.open(settings.state_db_file, MediaRoots.of(self.media)) if self.persistent else None
         self.runtime = SceneRuntime(director=self.director, renderer=self.renderer, media=self.media,
-                                    gpu_bundle_id=GPU)  # fmt: skip
+                                    gpu_bundle_id=GPU, store=store)  # fmt: skip
         return self.runtime
 
     def app(self, **kwargs):
@@ -766,3 +783,90 @@ def test_events_are_ordered_published_with_media_and_resume_after_last_event_id(
             assert next(lines) == "retry: 2000"
             assert next(line for line in lines if line) == ": keepalive"
         assert client.get("/api/events", headers={"Last-Event-ID": "garbage"}).status_code == 400
+
+
+# --- restart (S10) ------------------------------------------------------------------------------
+
+DEFAULT_PREFERENCES = {"width": 576, "height": 320, "fps": 24}
+
+
+def _launch(rig: Rig) -> TestClient:
+    return TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE)
+
+
+def test_state_after_a_restart_serves_the_committed_head_and_preferences_persist(tmp_path) -> None:
+    rig = Rig(tmp_path)
+    rig.persistent = True
+    with _launch(rig) as c:
+        assert c.get("/").status_code == 200
+        rig.wait_published(_seed(c).json()["revision"])
+        scene = c.post("/api/scene", json={"instruction": "set the table"}).json()
+        rig.wait_published(scene["revision"])
+        assert c.patch("/api/preferences", json=DEFAULT_PREFERENCES).status_code == 200
+        before = c.get("/api/state").json()
+        context_before = c.get("/api/director/context").json()
+    assert rig.runtime.closed and rig.runtime.faults == []
+    store = SqliteSceneStore.open(rig.settings.state_db_file, MediaRoots.of(rig.media))
+    try:
+        assert store.load_preferences() == DEFAULT_PREFERENCES
+    finally:
+        store.close()
+
+    with _launch(rig) as c:  # a new launch: new token, new runtime, the same database and media
+        assert c.get("/").status_code == 200
+        state = c.get("/api/state").json()
+        assert state["current"] == before["current"] and state["current"]["kind"] == "action+idle"
+        assert state["head_anchor"] == before["head_anchor"] and state["epoch"] == before["epoch"]
+        assert state["epoch_status"] == "ready" and state["stream"] != before["stream"] and state["seq"] == 0
+        assert state["rendering"] == {"active": None, "pending_revision": None, "director_busy": False}
+        assert state["preferences"] == DEFAULT_PREFERENCES
+        assert [r["revision"] for r in state["revisions"]] == [r["revision"] for r in before["revisions"]]
+        assert state["revisions"][-1]["media"] == before["revisions"][-1]["media"]
+        idle = c.get(state["current"]["idle_url"])  # the player resumes the head's idle loop
+        assert idle.status_code == 200 and idle.content == IDLE_BYTES
+        recovery = state["recovery"]
+        assert recovery["head_bundle_id"] == before["current"]["bundle_id"] and recovery["interrupted_revisions"] == []
+        assert recovery["store"]["file"] == "state.sqlite3" and recovery["store"]["schema_version"] == 1
+
+        context = c.get("/api/director/context").json()
+        assert context["director_input"] == context_before["director_input"]
+        beat = {"revision": scene["revision"], "text": "set the table", "outcome": "committed"}
+        assert context["requested"] == [beat]
+        assert context["visible"] == [] and context["uncertain"] == []  # the request was never asserted
+        scene_context = c.get("/api/scene-context").json()
+        assert scene_context["visually_observed"]["items"] == [] and scene_context["planned"]["items"] == []
+
+        nxt = c.post("/api/scene", json={"instruction": "pour the wine"}).json()
+        assert nxt["revision"] == scene["revision"] + 1  # ids continue
+        record = rig.wait_published(nxt["revision"])
+        assert record.boundary_anchor_sha256 == before["current"]["anchor_sha256"]
+
+
+def test_a_stored_preference_that_is_no_longer_validated_is_ignored(tmp_path) -> None:
+    rig = Rig(tmp_path)
+    rig.persistent = True
+    store = SqliteSceneStore.open(rig.settings.state_db_file, MediaRoots.of(rig.media))
+    store.save_preferences({"fps": 30})
+    store.close()
+    with _launch(rig) as c:
+        assert c.get("/api/state").json()["preferences"] == DEFAULT_PREFERENCES
+
+
+def test_scene_context_lists_planned_requests_apart_from_rendered_ones(client, rig) -> None:
+    rig.wait_published(_seed(client).json()["revision"])
+    rig.renderer.gates["continuation"] = gate = threading.Event()
+    try:
+        first = client.post("/api/scene", json={"instruction": "set the table"}).json()["revision"]
+        rig.runtime.wait_until(lambda s: s.active is not None and s.active.revision == first, TIMEOUT)
+        second = client.post("/api/scene", json={"instruction": "pour the wine"}).json()["revision"]
+        view = client.get("/api/scene-context").json()
+        assert [(i["revision"], i["requested"]) for i in view["planned"]["items"]] == [
+            (first, "set the table"), (second, "pour the wine")]  # fmt: skip
+        assert view["rendered"]["items"] == [] and view["visually_observed"]["items"] == []
+        assert "not asserted" in view["planned"]["label"]
+    finally:
+        gate.set()
+    rig.wait_published(second)
+    view = client.get("/api/scene-context").json()
+    assert view["planned"]["items"] == []
+    assert [i["requested"] for i in view["rendered"]["items"]] == ["set the table", "pour the wine"]

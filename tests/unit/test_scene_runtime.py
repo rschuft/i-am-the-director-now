@@ -20,18 +20,24 @@ from i_am_the_director_now.domain.runtime import (
     StagedIdle,
     SubmissionRejected,
 )
-from i_am_the_director_now.domain.types import TERMINAL_PHASES, EpochStatus, Phase
+from i_am_the_director_now.domain.types import TERMINAL_PHASES, EpochStatus, Phase, SeedMode
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.client import WorkerJobError
 from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_MP4, Complete, ErrorMessage, RenderRequest
-from i_am_the_director_now.steering.director import DirectorResult, DirectorSource, DirectorTimings
+from i_am_the_director_now.persistence.recovery import INTERRUPTED_ERROR
+from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
+from i_am_the_director_now.steering.director import Director, DirectorResult, DirectorSource, DirectorTimings
+from i_am_the_director_now.steering.llama_server import ChatReply
+from i_am_the_director_now.steering.prompt_loader import PromptLoader
+from i_am_the_director_now.steering.scene_context import SceneBeat
 
 GPU = "ltx25-distilled@0123456789ab"
 DIRECTOR = "gemma4-e2b-qat@abcdef012345"
 PROMPT_1, PROMPT_2 = hashlib.sha256(b"p1").hexdigest(), hashlib.sha256(b"p2").hexdigest()
 SEED = "he smiles and slowly turns his head toward the window"
 TIMEOUT = 30.0
-LIFECYCLE = ["received", "queued", "directing", "directed", "rendering", "packaged", "validated", "published"]
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"  # enough for the real director's image check (no decoding)
+LIFECYCLE =["received", "queued", "directing", "directed", "rendering", "packaged", "validated", "published"]
 
 
 def _sha(path: Path) -> str:
@@ -118,7 +124,8 @@ class FakeMedia:
         staging = self.staging_root / request.job_id
         Path(result.media_path).rename(staging / "action.mp4")
         anchor = staging / "anchor.png"
-        anchor.write_bytes(f"last frame of {request.job_id}".encode())
+        anchor.write_bytes(PNG_MAGIC + f"last frame of {request.job_id}".encode())
+        (staging / "conditioning.sha256").write_text(_sha(request.conditioning[0].path))
         self.packaged[request.job_id] = direction
         return StagedAnchor(anchor, _sha(anchor))
 
@@ -146,6 +153,15 @@ class FakeMedia:
         kind = "action+idle" if (staging_dir / "action.mp4").exists() else "initial-idle"
         os.rename(staging_dir, target)
         return Published(target, kind, target / "anchor.png", _sha(target / "anchor.png"))
+
+    def inspect_published(self, bundle_id):
+        target = self.published_root / bundle_id
+        if not (target / "anchor.png").is_file() or not (target / "idle.mp4").is_file():
+            return None
+        action = (target / "action.mp4").exists()
+        conditioning = (target / "conditioning.sha256").read_text() if action else None
+        kind = "action+idle" if action else "initial-idle"
+        return Published(target, kind, target / "anchor.png", _sha(target / "anchor.png"), conditioning)
 
     def discard(self, staging_dir):
         shutil.rmtree(staging_dir, ignore_errors=True)
@@ -211,9 +227,12 @@ def test_seeded_then_literal_then_continuation_with_ordered_events(rig) -> None:
     published = [e.data["bundle_id"] for e in events if e.kind == "bundle.published"]
     assert published == [rec0.result.bundle_id, rec1.result.bundle_id, rec2.result.bundle_id]
     assert sorted(p.name for p in media.published_root.iterdir()) == sorted(published)
-    # The in-memory store (S10 seam) holds every record and commit.
-    assert {r0, r1, r2} <= set(runtime.store.records) and len(runtime.store.commits) == 3
+    # The store (a private in-memory SQLite database here) holds every record and the head.
+    stored = {r.revision: r for r in runtime.store.records()}
+    assert {r0, r1, r2} <= set(stored) and stored[r2] == rec2
+    assert runtime.store.session(rec2.epoch).head_bundle_id == rec2.result.bundle_id
     snap = runtime.snapshot()
+    assert runtime.store.scene_context(snap.epoch) == snap.context  # the builder agrees with the live context
     assert snap.head_bundle_id == rec2.result.bundle_id and snap.context.recent_beats[-1].requested == "set the table"
     assert snap.to_json()["head_anchor"]["anchor_id"] == rec2.result.next_anchor_id
 
@@ -368,3 +387,301 @@ def test_a_driver_defect_on_a_lane_is_surfaced_and_the_lane_survives(rig) -> Non
     assert "scene-director" in runtime.faults[0] and "injected driver defect" in runtime.faults[0]
     assert runtime._director_lane.thread.is_alive()
     runtime.faults.clear()
+
+
+# --- restart recovery (S10) ------------------------------------------------------------------
+
+SITS = "she sits down and looks out the window"
+GOOD_REPLY = "In the same steady shot, the person moves calmly and naturally, with soft room sounds, then settles."
+A1 = "e0001-r000002-action"
+
+
+class ComposingDirector:
+    """The real :class:`Director` over a capturing transport: each request's exact chat payload."""
+
+    def __init__(self, root: Path) -> None:
+        root.mkdir(parents=True, exist_ok=True)
+        default = root / "director.default.md"
+        default.write_text("# Director\nReturn ONLY a short cinematic prompt.", encoding="utf-8")
+        self.prompts = PromptLoader(default, root / "director.md")
+        self.bundle_id = DIRECTOR
+        self.payloads: list[dict] = []
+        self.director = Director(self, self.prompts, DIRECTOR)
+
+    def chat(self, payload, timeout_s):
+        self.payloads.append(payload)
+        return ChatReply(GOOD_REPLY, "stop", {}, None)
+
+    def current_prompt_sha(self):
+        return self.prompts.current().sha256
+
+    def resolve_opening(self, image, seed_prompt, prompt_sha):
+        return self.director.resolve_opening(image, seed_prompt, prompt_sha)
+
+    def resolve_direction(self, anchor, instruction, context, prompt_sha):
+        return self.director.resolve_direction(anchor, instruction, context, prompt_sha)
+
+
+class CrashBeforeCommit(SqliteSceneStore):
+    """Fails the database commit of one bundle: the rename happened, the commit did not."""
+
+    crash_bundle: str | None = None
+
+    def save_step(self, step):
+        if step.commit is not None and step.commit[1] == self.crash_bundle:
+            raise RuntimeError("simulated crash between the publish rename and the database commit")
+        super().save_step(step)
+
+
+class Site:
+    """One installation's state on disk (media tree + state.sqlite3); runtimes come and go."""
+
+    def __init__(self, root: Path, *, composing: bool = False) -> None:
+        self.root = root
+        self.media = FakeMedia(root / "media")
+        self.db = root / "data" / "state.sqlite3"
+        self.image, self.portrait = root / "table.png", root / "portrait.png"
+        self.image.write_bytes(PNG_MAGIC + b"pixels of table")
+        self.portrait.write_bytes(PNG_MAGIC + b"pixels of portrait")
+        self.composing = composing
+        self.renderer = FakeRenderer()
+        self.director = None
+
+    def start(self, store_cls=SqliteSceneStore) -> SceneRuntime:
+        """A fresh launch: a new director, the same media tree and database."""
+        self.director = ComposingDirector(self.root / "prompts") if self.composing else FakeDirector()
+        store = store_cls.open(self.db, MediaRoots.of(self.media))
+        return SceneRuntime(director=self.director, renderer=self.renderer, media=self.media, gpu_bundle_id=GPU,
+                            store=store)  # fmt: skip
+
+
+def _published(runtime: SceneRuntime, revision: int):
+    record = runtime.wait_for_revision(revision, TIMEOUT)
+    assert record.status is Phase.PUBLISHED, record
+    return record
+
+
+def _stop_mid_job(runtime: SceneRuntime, gate: threading.Event) -> None:
+    """The app stops while the GPU lane still runs a job; that job's result arrives after close."""
+    runtime.close(timeout_s=0.05)
+    gate.set()
+    runtime._gpu_lane.thread.join(TIMEOUT)
+    assert not runtime._gpu_lane.thread.is_alive()
+
+
+def test_restart_restores_the_head_and_the_next_director_input_is_unchanged(tmp_path) -> None:
+    # Reference: one uninterrupted launch.
+    ref = Site(tmp_path / "ref", composing=True)
+    rt = ref.start()
+    try:
+        _published(rt, rt.submit_seed(ref.image))
+        _published(rt, rt.submit_instruction("set the table"))
+        r3_ref = rt.submit_instruction(SITS)
+        _published(rt, r3_ref)
+        reference = ref.director.payloads[-1]
+        ref_render = ref.renderer.requests[-2]  # the continuation (the last request is its idle)
+    finally:
+        rt.close()
+
+    # The same session with a clean stop and a new launch between the two directions.
+    site = Site(tmp_path / "site", composing=True)
+    rt = site.start()
+    try:
+        _published(rt, rt.submit_seed(site.image))
+        r2 = _published(rt, rt.submit_instruction("set the table"))
+        before = rt.snapshot()
+    finally:
+        rt.close()
+    rt = site.start()
+    try:
+        after = rt.snapshot()
+        assert (after.head_bundle_id, after.head_revision, after.head_anchor) == (
+            before.head_bundle_id, before.head_revision, before.head_anchor)  # fmt: skip
+        assert after.epoch == before.epoch and after.mode is SeedMode.LITERAL_ANCHOR
+        assert after.epoch_status is EpochStatus.READY and after.active is None and after.pending_revision is None
+        assert after.context == before.context and after.context.render() == before.context.render()
+        assert after.record(r2.revision) == r2 and after.preview == before.preview  # history and preview restored
+        report = rt.recovery
+        assert (report.interrupted, report.adopted, report.orphans) == ((), (), ())
+        assert report.head_bundle_id == A1 and report.first_ids == {"epoch": 2, "revision": 3, "context_revision": 3}
+
+        r3 = rt.submit_instruction(SITS)
+        rec3 = _published(rt, r3)
+        assert r3 == r3_ref  # ids continue from the database
+        payload = site.director.payloads[-1]  # the restarted director's first request
+        assert payload == reference  # byte-identical: system prompt + rebuilt context + head anchor image
+        system = payload["messages"][0]["content"]
+        assert 'revision 2: requested "set the table"; outcome committed; observed: not visually checked' in system
+        render = site.renderer.requests[-2]
+        head = site.media.published_root / A1 / "anchor.png"
+        assert render.conditioning[0].path == os.path.realpath(head)
+        assert _sha(head) == before.head_anchor.sha256 == rec3.boundary_anchor_sha256
+        assert (render.job_id, render.prompt, render.seed) == (ref_render.job_id, ref_render.prompt, ref_render.seed)
+        assert rt.store.scene_context(rec3.epoch) == rt.snapshot().context
+    finally:
+        rt.close()
+    assert not list(site.root.rglob("*kv*")) and not list(site.root.rglob("*.bin"))  # no cache file anywhere
+
+
+def test_interrupted_work_is_marked_and_requests_stay_planned(tmp_path) -> None:
+    site = Site(tmp_path)
+    rt = site.start()
+    site.renderer.gates["continuation"] = gate = threading.Event()
+    try:
+        a0 = _published(rt, rt.submit_seed(site.image))
+        r2 = rt.submit_instruction("set the table")
+        job = rt.wait_until(_status(r2, Phase.RENDERING), TIMEOUT).active.job_id
+        r3 = rt.submit_instruction("pour the wine")  # planned behind the active render
+    finally:
+        _stop_mid_job(rt, gate)
+    assert rt.store.closed and not (site.media.published_root / job).exists()  # nothing published after close
+
+    rt = site.start()
+    try:
+        snap = rt.snapshot()
+        assert snap.head_bundle_id == a0.result.bundle_id and snap.epoch_status is EpochStatus.READY
+        assert snap.active is None and snap.pending_revision is None  # nothing is replayed
+        assert rt.recovery.interrupted == (r2, r3)
+        for revision, words in ((r2, "set the table"), (r3, "pour the wine")):
+            record = snap.record(revision)
+            assert record.status is Phase.FAILED and record.error == INTERRUPTED_ERROR
+            assert record.instruction == words  # kept verbatim, as requested ...
+        assert snap.context.recent_beats == () and snap.context.observed == ()  # ... never asserted
+        assert [(o.kind, o.name) for o in rt.recovery.orphans] == [("staging", job)]
+        assert (site.media.staging_root / job).is_dir()  # reported for S12, not deleted
+        assert [a["id"] for a in rt.store.assets("orphan")] == [f"staging:{job}"]
+
+        r4 = rt.submit_instruction("set the table")
+        rec4 = _published(rt, r4)
+        assert r4 == r3 + 1 and rec4.job_id == f"e0001-r{r4:06d}-action"
+        assert rec4.boundary_anchor_sha256 == a0.result.next_anchor_sha256
+    finally:
+        rt.close()
+    assert rt.faults == []
+
+
+def test_a_bundle_published_before_a_crash_is_adopted(tmp_path) -> None:
+    site = Site(tmp_path)
+    rt = site.start(CrashBeforeCommit)
+    rt.store.crash_bundle = A1
+    try:
+        _published(rt, rt.submit_seed(site.image))
+        r2 = rt.submit_instruction("set the table")
+        rt.wait_until(lambda _: bool(rt.faults), TIMEOUT)
+        assert "simulated crash" in rt.faults[0] and (site.media.published_root / A1).is_dir()
+        assert rt.store.load_record(r2).status is Phase.VALIDATED  # the database never saw the publish
+        rt.faults.clear()
+    finally:
+        rt.close()
+
+    rt = site.start()
+    try:
+        snap = rt.snapshot()
+        assert rt.recovery.adopted == (A1,) and rt.recovery.interrupted == () and rt.recovery.orphans == ()
+        assert snap.head_bundle_id == A1 and snap.head_revision == r2 and snap.epoch_status is EpochStatus.READY
+        record = snap.record(r2)
+        assert record.status is Phase.PUBLISHED and record.result.bundle_id == A1 and record.error is None
+        head_sha = _sha(site.media.published_root / A1 / "anchor.png")
+        assert record.result.next_anchor_sha256 == snap.head_anchor.sha256 == head_sha
+        assert snap.context.recent_beats == (SceneBeat(r2, "set the table", "committed"),)
+        assert snap.context.context_revision == 2 and rt.store.scene_context(1) == snap.context
+        rec3 = _published(rt, rt.submit_instruction(SITS))
+        assert rec3.boundary_anchor_sha256 == head_sha and rec3.context_revision == 2
+    finally:
+        rt.close()
+
+
+def test_a_published_bundle_that_does_not_verify_is_reported_not_adopted(tmp_path) -> None:
+    site = Site(tmp_path)
+    rt = site.start(CrashBeforeCommit)
+    rt.store.crash_bundle = A1
+    try:
+        a0 = _published(rt, rt.submit_seed(site.image))
+        r2 = rt.submit_instruction("set the table")
+        rt.wait_until(lambda _: bool(rt.faults), TIMEOUT)
+        rt.faults.clear()
+    finally:
+        rt.close()
+    (site.media.published_root / A1 / "idle.mp4").unlink()  # a damaged bundle
+
+    rt = site.start()
+    try:
+        snap = rt.snapshot()
+        assert rt.recovery.adopted == () and rt.recovery.interrupted == (r2,)
+        orphan = next(o for o in rt.recovery.orphans if o.name == A1)
+        assert orphan.kind == "bundle" and "not adopted" in orphan.reason and "does not verify" in orphan.reason
+        assert snap.head_bundle_id == a0.result.bundle_id and snap.record(r2).status is Phase.FAILED
+        assert (site.media.published_root / A1).is_dir()  # reported for S12, not deleted
+        r3 = rt.submit_instruction("set the table")
+        assert r3 == r2 + 1 and _published(rt, r3).job_id == f"e0001-r{r3:06d}-action"  # never reuses A1
+    finally:
+        rt.close()
+
+
+def test_literal_and_seeded_epochs_are_persisted_distinctly(tmp_path) -> None:
+    site = Site(tmp_path)
+    rt = site.start()
+    try:
+        r1 = _published(rt, rt.submit_seed(site.portrait, SEED))
+        r2 = _published(rt, rt.submit_seed(site.image))
+    finally:
+        rt.close()
+    rt = site.start()
+    try:
+        store = rt.store
+        seeded, literal = store.session(1), store.session(2)
+        assert (seeded.mode, seeded.seed_prompt, seeded.seed_prompt_provenance) == (
+            SeedMode.SEEDED_OPENING, SEED, "user_requested")  # fmt: skip
+        assert (literal.mode, literal.seed_prompt, literal.seed_prompt_provenance) == (
+            SeedMode.LITERAL_ANCHOR, None, None)  # fmt: skip
+        assert seeded.head_anchor.source == "render_last_frame" and seeded.head_anchor.sha256 != seeded.upload.sha256
+        assert literal.head_anchor.source == "upload" and literal.head_anchor.sha256 == literal.upload.sha256
+        assert [store.load_record(r).kind for r in (r1.revision, r2.revision)] == ["seeded_opening", "literal_anchor"]
+        # The seed prompt is a requested action (a beat), never an observed fact.
+        ctx = store.scene_context(1)
+        assert ctx.recent_beats == (SceneBeat(r1.revision, SEED, "committed"),) and ctx.observed == ()
+        snap = rt.snapshot()
+        assert (snap.epoch, snap.mode, snap.head_bundle_id) == (2, SeedMode.LITERAL_ANCHOR, r2.result.bundle_id)
+        assert snap.context == store.scene_context(2) and snap.context.recent_beats == ()
+    finally:
+        rt.close()
+
+
+def test_an_interrupted_opening_fails_its_epoch_and_a_new_upload_starts_over(tmp_path) -> None:
+    site = Site(tmp_path)
+    rt = site.start()
+    site.renderer.gates["idle"] = gate = threading.Event()
+    try:
+        r1 = rt.submit_seed(site.image)
+        rt.wait_until(_status(r1, Phase.RENDERING), TIMEOUT)
+    finally:
+        _stop_mid_job(rt, gate)
+    rt = site.start()
+    try:
+        snap = rt.snapshot()
+        assert snap.epoch == 1 and snap.epoch_status is EpochStatus.FAILED and snap.head_bundle_id is None
+        assert snap.preview.sha256 == _sha(site.image) and "interrupted" in snap.last_error
+        assert rt.recovery.interrupted == (r1,) and rt.store.session(1).status is EpochStatus.FAILED
+        with pytest.raises(SubmissionRejected):
+            rt.submit_instruction("set the table")
+        again = _published(rt, rt.submit_seed(site.image))
+        assert (again.epoch, again.revision) == (2, 2)
+    finally:
+        rt.close()
+
+
+def test_a_missing_head_bundle_fails_the_epoch_instead_of_serving_nothing(tmp_path) -> None:
+    site = Site(tmp_path)
+    rt = site.start()
+    try:
+        a0 = _published(rt, rt.submit_seed(site.image))
+    finally:
+        rt.close()
+    shutil.rmtree(site.media.published_root / a0.result.bundle_id)  # e.g. removed by hand
+    rt = site.start()
+    try:
+        snap = rt.snapshot()
+        assert snap.epoch_status is EpochStatus.FAILED and snap.head_bundle_id is None
+        assert a0.result.bundle_id in snap.last_error and "does not verify" in snap.last_error
+    finally:
+        rt.close()

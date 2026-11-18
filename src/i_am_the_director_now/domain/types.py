@@ -381,7 +381,7 @@ class RevisionResult:
 
 @dataclass(frozen=True)
 class SessionRecord:
-    """The per-revision session record (architecture "Session record"); S10 persists it."""
+    """The per-revision session record (architecture "Session record"); persisted in SQLite (S10)."""
 
     revision: int
     epoch: int
@@ -469,6 +469,39 @@ class SceneSnapshot:
 
 
 @dataclass(frozen=True)
+class EpochStart:
+    """A new scene epoch as the store persists it (seed mode and seed prompt provenance)."""
+
+    epoch: int
+    mode: SeedMode
+    revision: int  # the opening revision
+    seed_prompt: str | None  # verbatim; a requested action, never an observed fact
+    upload: UploadRef
+    context: SceneContext  # the epoch's first context revision
+
+
+@dataclass(frozen=True)
+class RestoredScene:
+    """The persisted scene a restarted coordinator resumes (S10 recovery).
+
+    Only fully committed state: the latest epoch, its committed head (anchor + bundle) and
+    the context rebuilt from SQLite. Every restored record is terminal - recovery has marked
+    interrupted work non-publishable before the coordinator sees it.
+    """
+
+    epoch: int
+    mode: SeedMode
+    status: EpochStatus  # READY (head restored) or FAILED (no committed head to resume)
+    preview: UploadRef
+    head_anchor: AnchorInfo | None
+    head_bundle_id: str | None
+    head_revision: int | None
+    context: SceneContext
+    records: tuple[SessionRecord, ...] = ()
+    last_error: str | None = None
+
+
+@dataclass(frozen=True)
 class Step:
     """What one handled input event produced."""
 
@@ -477,3 +510,5 @@ class Step:
     records: tuple[SessionRecord, ...]  # records that changed in this step
     revision: int | None = None  # the revision a submission was assigned
     commit: tuple[AnchorInfo, str, SceneContext] | None = None  # (head anchor, bundle id, context) on publish
+    epoch_start: EpochStart | None = None  # a new epoch began in this step
+    epoch_status: tuple[int, EpochStatus] | None = None  # (epoch, status) when the status changed

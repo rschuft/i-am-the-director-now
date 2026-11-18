@@ -14,6 +14,7 @@ from i_am_the_director_now.media.bundle import (
     BundleError,
     BundleIncomplete,
     RetryPolicy,
+    inspect_published_bundle,
     publish_bundle,
     read_part_manifest,
     read_published_bundle,
@@ -235,3 +236,32 @@ def test_stage_file_names_are_plain(tmp_path: Path) -> None:
     with pytest.raises(BundleError):
         stage_file_record(odd, "x")
     assert os.path.exists(odd)
+
+
+def test_inspect_published_bundle_verifies_and_reports_the_conditioning_image(media) -> None:
+    staging_root, published_root = media
+    staging = staging_root / "e0001-r000002-action"
+    staging.mkdir(parents=True)
+    (staging / "action.mp4").write_bytes(b"action-bytes" * 100)
+    (staging / "anchor.png").write_bytes(b"anchor-pixels")
+    files = (stage_file_record(staging / "action.mp4", "action_video"),
+             stage_file_record(staging / "anchor.png", "next_anchor"))  # fmt: skip
+    frame0 = {"path": "x.png", "frame_idx": 0, "binding": "replace", "strength": 1.0, "sha256": "c" * 64}
+    write_part_manifest(staging, "action", files=files, anchor=ANCHOR, body={"provenance": {"conditioning": [frame0]}})
+    _stage_idle(staging)
+    publish_bundle(staging, published_root, staging.name)
+    found = inspect_published_bundle(published_root, staging.name)
+    assert (found.kind, found.anchor_file, found.anchor_sha256, found.conditioning_sha256) == (
+        "action+idle", "anchor.png", ANCHOR["sha256"], "c" * 64)  # fmt: skip
+    assert inspect_published_bundle(published_root, "missing") is None
+    assert inspect_published_bundle(published_root, "../escape") is None
+    (published_root / staging.name / "idle.mp4").write_bytes(b"tampered")
+    assert inspect_published_bundle(published_root, staging.name) is None  # does not verify
+
+
+def test_inspect_refuses_an_action_without_conditioning_provenance(media) -> None:
+    staging_root, published_root = media
+    _stage_action(staging_root / "job1")  # its part body has no provenance
+    _stage_idle(staging_root / "job1")
+    publish_bundle(staging_root / "job1", published_root, "job1")
+    assert inspect_published_bundle(published_root, "job1") is None

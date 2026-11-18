@@ -86,6 +86,11 @@ class Settings:
         return self.local_dir / "data"
 
     @property
+    def state_db_file(self) -> Path:
+        """SQLite scene memory: sessions, records, context, preferences (S10). Metadata only."""
+        return self.data_dir / "state.sqlite3"
+
+    @property
     def media_dir(self) -> Path:
         return self.local_dir / "media"
 

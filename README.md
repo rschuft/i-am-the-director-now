@@ -149,9 +149,9 @@ The page uses the loopback HTTP API (S07):
 |---|---|
 | `POST /api/seed` | Multipart `image` plus an optional `seed_prompt`. Image only = the image is the first scene (literal anchor); with a seed prompt, an opening action renders from it first. Starts a new scene; returns `epoch` and `revision`. |
 | `POST /api/scene` | JSON `{"instruction": "..."}`: the next direction (kept verbatim, at most 2000 characters). Returns its `revision`. Sent before the first idle loop is ready, it waits. |
-| `GET /api/state` | Current action/idle/anchor media URLs, preview, rendering status, recent directions, preferences. |
+| `GET /api/state` | Current action/idle/anchor media URLs, preview, rendering status, recent directions, preferences and the startup recovery report. |
 | `GET /api/events` | Server-sent events of every state change, resumable with `Last-Event-ID` (or `?after=<seq>` from the state). |
-| `PATCH /api/preferences` | Resolution and FPS; only the validated profile (576x320 at 24 FPS) is accepted. |
+| `PATCH /api/preferences` | Resolution and FPS; only the validated profile (576x320 at 24 FPS) is accepted. Saved and restored at the next launch. |
 | `POST /api/playback` | Lease heartbeat/release for the media the player holds. |
 | `GET /media/{id}/{file}` | Published media and the normalized upload, with HTTP range requests. |
 | `GET /api/scene-context`, `GET /api/director/context`, `GET /api/director/status` | Read-only diagnostics. |
@@ -205,7 +205,29 @@ Nothing below is committed; `.venv\` and `.local\` are Git-ignored.
 | `.local\config\director.system.md` | Your editable director prompt (see below) |
 | `.local\cache\` | uv, Hugging Face and other download caches |
 | `.local\media\` | Generated media: `staging\`, `published\`, `uploads\` |
-| `.local\data\`, `.local\logs\` | Application data and logs |
+| `.local\data\state.sqlite3` | Scene memory (SQLite): scenes, directions, scene context, preferences |
+| `.local\logs\` | Logs |
+
+## Scene memory and restarts
+
+The scene survives a restart. `.local\data\state.sqlite3` keeps small metadata
+only - the starting image's mode and seed prompt, every direction as you typed
+it with its resolved prompt and outcome, the latest committed scene (its bundle
+and anchor frame), the short scene context the director reads, and your
+preferences. Media stay files under `.local\media\`; no image bytes and no model
+cache are stored in the database.
+
+When the app starts again it shows the last committed scene's idle loop at once
+and the next direction continues from it, with the same scene context the
+director would have had without the restart. A scene that was still rendering
+when the app stopped is not replayed: it is marked interrupted in the history,
+and its request is never counted as something that happened.
+
+To start a new scene, upload a starting image: that begins a new scene and the
+previous one is no longer continued. Deleting `state.sqlite3` and its
+`-wal`/`-shm` files (with the app stopped) forgets all scenes and preferences; media already in `.local\media\`
+are left alone. Before a future version changes the database layout it saves a
+copy next to it (`state.sqlite3.v<N>-<time>.bak`).
 
 ## The director prompt
 
@@ -246,8 +268,9 @@ Landed:
 - **S07** Loopback HTTP API: uploads, directions, state, server-sent events and ranged media, with Host/Origin checks and a per-launch request token
 - **S08** Widescreen browser player, starting image and idle loop, direction input, status and history
 - **S09** Two-element playback: the next clip preloads underneath; actions always play whole and idles loop until the successor is ready, cutting only at the idle seam
+- **S10** Persisted scene memory (SQLite) and restart recovery: the last committed scene and its director context resume after a restart
 
-In progress: S10-S13 (persistence, cleanup and the
+In progress: S11-S13 (model replacements, cleanup and the
 Windows release). S14 (native NVFP4 Windows build) and S15
 (further performance tuning) are deferred enhancements, not part of the first
 release.

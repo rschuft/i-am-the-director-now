@@ -1,0 +1,254 @@
+"""Numbered, transactional SQLite schema migrations (S10).
+
+The schema level is ``PRAGMA user_version`` and each applied migration is also recorded in
+``schema_version`` (architecture "Compatibility contract": back up the DB, apply a numbered
+migration, record the schema version). Rules:
+
+* migrations run in order on open, each in ONE transaction (``BEGIN IMMEDIATE`` ... ``COMMIT``)
+  together with its ``schema_version`` row and the ``user_version`` bump, so a failure leaves
+  the previous level intact;
+* before the first migration is applied to an EXISTING database (level >= 1), a consistent copy
+  is written next to it (``<name>.v<level>-<UTC stamp>.bak``, via the SQLite backup API); a
+  fresh database needs no backup;
+* a database newer than this build knows is refused (:class:`SchemaTooNew`): restore the
+  matching application, or the backup, rather than guess;
+* applying migrations again is a no-op (idempotent).
+
+Statements are plain DDL; nothing here stores media bytes.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+
+class SchemaError(RuntimeError):
+    """The database schema cannot be brought to the level this build needs."""
+
+
+class SchemaTooNew(SchemaError):
+    """The database was written by a newer schema than this build knows."""
+
+
+@dataclass(frozen=True)
+class Migration:
+    version: int
+    description: str
+    statements: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class MigrationReport:
+    from_version: int
+    to_version: int
+    applied: tuple[int, ...]
+    backup: Path | None
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "from_version": self.from_version,
+            "to_version": self.to_version,
+            "applied": list(self.applied),
+            "backup": None if self.backup is None else self.backup.name,
+        }
+
+
+# --- migration 1: the minimal scene-memory schema ------------------------------------------
+#
+# Paths are stored relative to the managed media root ("uploads/...", "published/<id>/...");
+# image and video bytes stay on the filesystem. "Requested" (the user's words, the seed prompt)
+# and "observed" (a visual check) live in distinct columns/rows; nothing promotes one to the other.
+
+_V1 = (
+    """CREATE TABLE schema_version (
+        version INTEGER PRIMARY KEY,
+        description TEXT NOT NULL,
+        applied_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE preferences (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,              -- JSON
+        schema_version INTEGER NOT NULL
+    )""",
+    # One row per scene epoch (an uploaded starting image) and its committed head.
+    """CREATE TABLE sessions (
+        epoch INTEGER PRIMARY KEY,
+        seed_mode TEXT NOT NULL CHECK (seed_mode IN ('literal_anchor', 'seeded_opening')),
+        seed_prompt TEXT,                 -- verbatim; a requested action, never an observed fact
+        seed_prompt_provenance TEXT CHECK (seed_prompt_provenance IN ('user_requested')),
+        opening_revision INTEGER NOT NULL,
+        upload_ref TEXT NOT NULL,         -- the normalized upload, relative to the media root
+        upload_sha256 TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('initializing', 'ready', 'failed')),
+        head_revision INTEGER,            -- the latest fully committed revision of this epoch
+        head_bundle_id TEXT,
+        anchor_id TEXT,
+        anchor_sha256 TEXT,
+        anchor_ref TEXT,                  -- the committed anchor image, relative to the media root
+        anchor_revision INTEGER,
+        anchor_source TEXT,
+        started_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        CHECK ((seed_mode = 'seeded_opening') = (seed_prompt IS NOT NULL)),
+        CHECK ((seed_prompt IS NULL) = (seed_prompt_provenance IS NULL))
+    )""",
+    # One row per revision: the architecture's session record.
+    """CREATE TABLE scenes (
+        revision INTEGER PRIMARY KEY,
+        epoch INTEGER NOT NULL REFERENCES sessions (epoch),
+        kind TEXT NOT NULL CHECK (kind IN ('literal_anchor', 'seeded_opening', 'continuation')),
+        status TEXT NOT NULL,
+        instruction TEXT,                 -- the user's words as REQUESTED (seed prompt or direction)
+        resolved_prompt TEXT,
+        direction_mode TEXT,
+        director_failure TEXT,
+        gpu_bundle_id TEXT,
+        cpu_director_id TEXT,
+        director_prompt_sha256 TEXT,
+        context_revision INTEGER,
+        settings_json TEXT NOT NULL,      -- render profile
+        boundary_anchor_id TEXT,
+        boundary_anchor_sha256 TEXT,
+        job_id TEXT,
+        bundle_id TEXT,
+        action_id TEXT,
+        idle_id TEXT,
+        anchor_id TEXT,
+        anchor_sha256 TEXT,
+        idle_source TEXT,
+        observed TEXT,                    -- what a visual check saw; NULL = not visually checked
+        error TEXT,
+        timings_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""",
+    "CREATE INDEX scenes_by_epoch ON scenes (epoch, revision)",
+    "CREATE UNIQUE INDEX scenes_by_bundle ON scenes (bundle_id) WHERE bundle_id IS NOT NULL",
+    # One row per scene-context revision (epoch start, then each accepted render).
+    """CREATE TABLE contexts (
+        context_revision INTEGER PRIMARY KEY,
+        epoch INTEGER NOT NULL REFERENCES sessions (epoch),
+        anchor_revision INTEGER NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+    )""",
+    # The constraints and observed facts of one context revision, with provenance.
+    """CREATE TABLE facts (
+        id INTEGER PRIMARY KEY,
+        context_revision INTEGER NOT NULL REFERENCES contexts (context_revision),
+        kind TEXT NOT NULL CHECK (kind IN ('user_constraint', 'observed')),
+        text TEXT NOT NULL,
+        confidence TEXT,                  -- observed only: 'visual', 'uncertain', ...
+        provenance TEXT NOT NULL CHECK (provenance IN ('user_stated', 'visual_check')),
+        CHECK ((kind = 'observed') = (confidence IS NOT NULL)),
+        CHECK ((kind = 'observed') = (provenance = 'visual_check'))
+    )""",
+    "CREATE INDEX facts_by_context ON facts (context_revision, id)",
+    # Media the metadata refers to, and media found without metadata (orphans for S12 cleanup).
+    """CREATE TABLE assets (
+        id TEXT PRIMARY KEY,              -- '<kind>:<name>'
+        kind TEXT NOT NULL CHECK (kind IN ('upload', 'bundle', 'staging')),
+        path TEXT NOT NULL,               -- relative to the media root
+        state TEXT NOT NULL CHECK (state IN ('active', 'published', 'orphan')),
+        bytes INTEGER,
+        expires_at TEXT,
+        epoch INTEGER,
+        revision INTEGER,
+        note TEXT,
+        updated_at TEXT NOT NULL
+    )""",
+    # Playback leases (S12 enforces them; the browser's live intents are in memory, S07).
+    """CREATE TABLE leases (
+        id INTEGER PRIMARY KEY,
+        asset_id TEXT NOT NULL REFERENCES assets (id),
+        holder TEXT NOT NULL,
+        deadline TEXT NOT NULL
+    )""",
+)
+
+MIGRATIONS: tuple[Migration, ...] = (Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),)
+SCHEMA_VERSION = MIGRATIONS[-1].version
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def current_version(conn: sqlite3.Connection) -> int:
+    return int(conn.execute("PRAGMA user_version").fetchone()[0])
+
+
+def _recorded_version(conn: sqlite3.Connection) -> int | None:
+    exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'").fetchone()
+    if exists is None:
+        return None
+    row = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()
+    return None if row[0] is None else int(row[0])
+
+
+def backup_database(conn: sqlite3.Connection, db_path: Path, version: int, now: datetime) -> Path:
+    """A consistent copy of the live database next to it (SQLite online backup)."""
+    stamp = now.strftime("%Y%m%dT%H%M%S%fZ")
+    target = db_path.with_name(f"{db_path.name}.v{version}-{stamp}.bak")
+    if target.exists():
+        raise SchemaError(f"backup {target.name} already exists")
+    dest = sqlite3.connect(target)
+    try:
+        conn.backup(dest)
+    finally:
+        dest.close()
+    return target
+
+
+def migrate(
+    conn: sqlite3.Connection,
+    db_path: Path | None,
+    migrations: Sequence[Migration] = MIGRATIONS,
+    *,
+    clock: Callable[[], datetime] = _utc_now,
+) -> MigrationReport:
+    """Bring ``conn`` (autocommit mode) to the newest level of ``migrations``.
+
+    ``db_path`` is the database file (``None`` for an in-memory database: no backup).
+    """
+    if conn.isolation_level is not None:
+        raise SchemaError("migrations need an autocommit connection (isolation_level=None)")
+    versions = [m.version for m in migrations]
+    if versions != list(range(1, len(versions) + 1)):
+        raise SchemaError(f"migrations must be numbered 1..n without gaps, got {versions}")
+    start = current_version(conn)
+    recorded = _recorded_version(conn)
+    if start and recorded != start:
+        raise SchemaError(f"user_version {start} does not match the recorded schema_version {recorded}")
+    target = versions[-1] if versions else 0
+    if start > target:
+        raise SchemaTooNew(
+            f"the database is at schema {start}; this build knows up to {target}. "
+            "Run the matching application version, or restore the backup taken before the upgrade."
+        )
+    backup = None
+    applied: list[int] = []
+    for migration in migrations:
+        if migration.version <= start:
+            continue
+        if backup is None and start >= 1 and db_path is not None:
+            backup = backup_database(conn, db_path, start, clock())
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for statement in migration.statements:
+                conn.execute(statement)
+            conn.execute(
+                "INSERT INTO schema_version (version, description, applied_at) VALUES (?, ?, ?)",
+                (migration.version, migration.description, clock().isoformat(timespec="milliseconds")),
+            )
+            conn.execute(f"PRAGMA user_version = {int(migration.version)}")
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        applied.append(migration.version)
+    return MigrationReport(start, current_version(conn), tuple(applied), backup)

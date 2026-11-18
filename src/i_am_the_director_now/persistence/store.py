@@ -1,0 +1,486 @@
+"""SQLite scene memory (S10): sessions, session records, committed heads and the context builder.
+
+One database, ``.local\\data\\state.sqlite3`` (stdlib :mod:`sqlite3`, WAL, ``synchronous=FULL``,
+foreign keys on), migrated on open (:mod:`.migrations`). What it holds is small metadata only:
+
+* ``sessions`` - one row per scene epoch: seed mode (literal anchor / seeded opening), the
+  seed prompt with its provenance (``user_requested``), the normalized upload and the latest
+  FULLY committed head (bundle + anchor);
+* ``scenes`` - one row per revision (the architecture's session record): the user's words as
+  requested, the resolved prompt, director/GPU bundle and prompt revisions, status, result;
+* ``contexts`` + ``facts`` - each scene-context revision: rolling summary, user-stated
+  constraints and visually observed facts with their confidence and provenance;
+* ``assets`` / ``leases`` / ``preferences`` - media the metadata refers to (and orphans found
+  at startup, for S12), playback leases (S12) and the user's render preferences.
+
+Paths are stored relative to the managed media roots (``uploads/...``, ``published/...``);
+no image or video bytes, and no model context or KV cache, are ever stored.
+
+Writer discipline: the scene runtime is the single writer - every write happens inside its
+critical section (:meth:`save_step` per coordinator step, in one transaction), and startup
+recovery runs before its lanes start. One connection serves all callers under a lock, so a
+read from an API thread never sees a half-written step.
+
+:meth:`SqliteSceneStore.scene_context` is THE bounded context builder: it rebuilds the director's
+:class:`SceneContext` for an epoch from rows - the latest context revision's summary, its
+constraints and observed facts, and the last four committed direction/outcome pairs - reading
+a bounded number of rows however long the session grew. A request is only ever a beat's
+``requested`` text; ``observed`` comes from the ``observed`` column (a visual check), never
+from the request.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from i_am_the_director_now.domain.types import (
+    TERMINAL_PHASES,
+    AnchorInfo,
+    DirectionMode,
+    EpochStart,
+    EpochStatus,
+    Phase,
+    RenderProfile,
+    RevisionKind,
+    RevisionResult,
+    SeedMode,
+    SessionRecord,
+    Step,
+    UploadRef,
+)
+from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION, MigrationReport, migrate
+from i_am_the_director_now.steering.scene_context import (
+    COMMITTED,
+    MAX_ITEMS,
+    MAX_RECENT_BEATS,
+    ObservedFact,
+    SceneBeat,
+    SceneContext,
+)
+
+DB_FILE_NAME = "state.sqlite3"
+SEED_PROMPT_PROVENANCE = "user_requested"
+_TERMINAL = tuple(str(p) for p in TERMINAL_PHASES)
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+@dataclass(frozen=True)
+class MediaRoots:
+    """The managed media roots that stored paths are relative to."""
+
+    uploads: Path
+    staging: Path
+    published: Path
+
+    @classmethod
+    def of(cls, media: Any) -> MediaRoots:
+        return cls(Path(media.uploads_root), Path(media.staging_root), Path(media.published_root))
+
+    def _roots(self) -> dict[str, Path]:
+        return {"uploads": self.uploads, "published": self.published, "staging": self.staging}
+
+    def ref(self, path: str | Path) -> str:
+        """``<root>/<relative posix path>`` for a file under a managed root (else ValueError)."""
+        real = Path(os.path.realpath(path))
+        for name, root in self._roots().items():
+            base = Path(os.path.realpath(root))
+            if real != base and real.is_relative_to(base):
+                return f"{name}/{real.relative_to(base).as_posix()}"
+        raise ValueError(f"{path} is not inside a managed media root")
+
+    def path(self, ref: str) -> Path:
+        name, _, rel = ref.partition("/")
+        root = self._roots().get(name)
+        parts = PurePosixPath(rel).parts
+        if root is None or not parts or any(p in ("..", ".", "") or ":" in p or "\\" in p for p in parts):
+            raise ValueError(f"not a managed media reference: {ref!r}")
+        return root.joinpath(*parts)
+
+
+@dataclass(frozen=True)
+class SessionRow:
+    """One persisted scene epoch and its latest fully committed head."""
+
+    epoch: int
+    mode: SeedMode
+    seed_prompt: str | None
+    seed_prompt_provenance: str | None
+    opening_revision: int
+    upload: UploadRef
+    status: EpochStatus
+    head_revision: int | None
+    head_bundle_id: str | None
+    head_anchor: AnchorInfo | None
+
+
+@dataclass(frozen=True)
+class StoredState:
+    """What startup recovery reads first."""
+
+    max_epoch: int
+    max_revision: int
+    max_context_revision: int
+    session: SessionRow | None  # the latest epoch
+    unfinished: tuple[SessionRecord, ...]  # revisions not in a terminal phase (in flight at shutdown/crash)
+    known_bundles: frozenset[str]  # bundle ids some scene record committed
+
+
+@dataclass(frozen=True)
+class OrphanAsset:
+    kind: str  # "bundle" | "staging"
+    name: str  # directory name under published/ or staging/
+    reason: str
+
+    def to_json(self) -> dict[str, str]:
+        return {"kind": self.kind, "name": self.name, "reason": self.reason}
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+_RECORD_COLUMNS = (
+    "revision", "epoch", "kind", "status", "instruction", "resolved_prompt", "direction_mode", "director_failure",
+    "gpu_bundle_id", "cpu_director_id", "director_prompt_sha256", "context_revision", "settings_json",
+    "boundary_anchor_id", "boundary_anchor_sha256", "job_id", "bundle_id", "action_id", "idle_id", "anchor_id",
+    "anchor_sha256", "idle_source", "error", "timings_json",
+)  # fmt: skip
+
+
+def _record_values(r: SessionRecord) -> tuple[Any, ...]:
+    res = r.result
+    return (
+        r.revision, r.epoch, str(r.kind), str(r.status), r.instruction, r.resolved_prompt,
+        None if r.direction_mode is None else str(r.direction_mode), r.director_failure, r.gpu_bundle_id,
+        r.cpu_director_id, r.director_prompt_sha256, r.context_revision, _json(r.render_profile.to_json()),
+        r.boundary_anchor_id, r.boundary_anchor_sha256, r.job_id, res.bundle_id, res.action_id, res.idle_id,
+        res.next_anchor_id, res.next_anchor_sha256, res.idle_source, r.error, _json(r.timings_ms),
+    )  # fmt: skip
+
+
+def _record_from_row(row: sqlite3.Row) -> SessionRecord:
+    return SessionRecord(
+        revision=row["revision"],
+        epoch=row["epoch"],
+        kind=RevisionKind(row["kind"]),
+        instruction=row["instruction"],
+        resolved_prompt=row["resolved_prompt"],
+        direction_mode=None if row["direction_mode"] is None else DirectionMode(row["direction_mode"]),
+        director_failure=row["director_failure"],
+        gpu_bundle_id=row["gpu_bundle_id"],
+        cpu_director_id=row["cpu_director_id"],
+        director_prompt_sha256=row["director_prompt_sha256"],
+        context_revision=row["context_revision"],
+        render_profile=RenderProfile(**json.loads(row["settings_json"])),
+        boundary_anchor_id=row["boundary_anchor_id"],
+        boundary_anchor_sha256=row["boundary_anchor_sha256"],
+        job_id=row["job_id"],
+        status=Phase(row["status"]),
+        result=RevisionResult(row["bundle_id"], row["action_id"], row["idle_id"], row["anchor_id"],
+                              row["anchor_sha256"], row["idle_source"]),  # fmt: skip
+        error=row["error"],
+        timings_ms={k: float(v) for k, v in json.loads(row["timings_json"]).items()},
+    )
+
+
+class SqliteSceneStore:
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        roots: MediaRoots,
+        *,
+        db_path: Path | None,
+        migration: MigrationReport,
+        journal_mode: str,
+        clock: Any = _utc_now,
+    ) -> None:
+        conn.row_factory = sqlite3.Row
+        self._conn = conn
+        self.roots = roots
+        self.db_path = db_path
+        self.migration = migration
+        self.journal_mode = journal_mode
+        self._clock = clock
+        self._lock = threading.RLock()
+        self._closed = False
+
+    # -- opening -------------------------------------------------------------------------
+
+    @classmethod
+    def open(cls, db_path: Path, roots: MediaRoots, *, clock: Any = _utc_now) -> SqliteSceneStore:
+        """Open (creating if needed) and migrate the database file at ``db_path``."""
+        db_path = Path(db_path)
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(db_path, isolation_level=None, check_same_thread=False, timeout=10.0)
+        try:
+            journal = str(conn.execute("PRAGMA journal_mode = WAL").fetchone()[0])
+            conn.execute("PRAGMA synchronous = FULL")  # a commit after a publish survives power loss
+            conn.execute("PRAGMA foreign_keys = ON")
+            report = migrate(conn, db_path, clock=clock)
+        except BaseException:
+            conn.close()
+            raise
+        return cls(conn, roots, db_path=db_path, migration=report, journal_mode=journal, clock=clock)
+
+    @classmethod
+    def in_memory(cls, roots: MediaRoots, *, clock: Any = _utc_now) -> SqliteSceneStore:
+        """A private in-memory database (the same schema; nothing survives :meth:`close`)."""
+        conn = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
+        conn.execute("PRAGMA foreign_keys = ON")
+        report = migrate(conn, None, clock=clock)
+        return cls(conn, roots, db_path=None, migration=report, journal_mode="memory", clock=clock)
+
+    def close(self) -> None:
+        with self._lock:
+            if not self._closed:
+                self._closed = True
+                self._conn.close()
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def schema_version(self) -> int:
+        with self._lock:
+            return int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+
+    def describe(self) -> dict[str, Any]:
+        return {
+            "file": None if self.db_path is None else self.db_path.name,
+            "schema_version": SCHEMA_VERSION,
+            "journal_mode": self.journal_mode,
+            "migration": self.migration.to_json(),
+        }
+
+    # -- writes (the runtime's single-writer critical section) ---------------------------
+
+    def _now(self) -> str:
+        return self._clock().isoformat(timespec="milliseconds")
+
+    @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self._conn
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            self._conn.execute("COMMIT")
+
+    def save_step(self, step: Step) -> None:
+        """Persist what one coordinator step changed, atomically (one transaction)."""
+        if not (step.records or step.commit or step.epoch_start or step.epoch_status):
+            return
+        now = self._now()
+        with self._transaction() as db:
+            if step.epoch_start is not None:
+                self._insert_epoch(db, step.epoch_start, now)
+            for record in step.records:
+                self._upsert_record(db, record, now)
+            if step.commit is not None:
+                self._commit_head(db, *step.commit, now)
+            if step.epoch_status is not None:
+                epoch, status = step.epoch_status
+                db.execute("UPDATE sessions SET status = ?, updated_at = ? WHERE epoch = ?", (str(status), now, epoch))
+
+    def _insert_epoch(self, db: sqlite3.Connection, start: EpochStart, now: str) -> None:
+        provenance = None if start.seed_prompt is None else SEED_PROMPT_PROVENANCE
+        upload_ref = self.roots.ref(start.upload.path)
+        db.execute(
+            "INSERT INTO sessions (epoch, seed_mode, seed_prompt, seed_prompt_provenance, opening_revision,"
+            " upload_ref, upload_sha256, status, started_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (start.epoch, str(start.mode), start.seed_prompt, provenance, start.revision, upload_ref,
+             start.upload.sha256, str(EpochStatus.INITIALIZING), now, now),
+        )  # fmt: skip
+        self._insert_context(db, start.context, now)
+        name = PurePosixPath(upload_ref).stem
+        db.execute(
+            "INSERT OR REPLACE INTO assets (id, kind, path, state, epoch, revision, note, updated_at)"
+            " VALUES (?, 'upload', ?, 'active', ?, ?, ?, ?)",
+            (f"upload:{name}", upload_ref, start.epoch, start.revision, "normalized starting image", now),
+        )
+
+    def _insert_context(self, db: sqlite3.Connection, ctx: SceneContext, now: str) -> None:
+        inserted = db.execute(
+            "INSERT OR IGNORE INTO contexts (context_revision, epoch, anchor_revision, summary, created_at)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (ctx.context_revision, ctx.epoch, ctx.anchor_revision, ctx.summary, now),
+        ).rowcount
+        if not inserted:
+            return
+        rows = [(ctx.context_revision, "user_constraint", c, None, "user_stated") for c in ctx.user_constraints]
+        rows += [(ctx.context_revision, "observed", o.fact, o.confidence, "visual_check") for o in ctx.observed]
+        db.executemany(
+            "INSERT INTO facts (context_revision, kind, text, confidence, provenance) VALUES (?, ?, ?, ?, ?)", rows
+        )
+
+    def _upsert_record(self, db: sqlite3.Connection, record: SessionRecord, now: str) -> None:
+        columns = ", ".join(_RECORD_COLUMNS)
+        marks = ", ".join("?" for _ in _RECORD_COLUMNS)
+        updates = ", ".join(f"{c} = excluded.{c}" for c in _RECORD_COLUMNS if c != "revision")
+        db.execute(
+            f"INSERT INTO scenes ({columns}, created_at, updated_at) VALUES ({marks}, ?, ?)"
+            f" ON CONFLICT (revision) DO UPDATE SET {updates}, updated_at = excluded.updated_at",
+            (*_record_values(record), now, now),
+        )
+
+    def _commit_head(self, db: sqlite3.Connection, anchor: AnchorInfo, bundle_id: str, ctx: SceneContext,
+                     now: str) -> None:  # fmt: skip
+        changed = db.execute(
+            "UPDATE sessions SET head_revision = ?, head_bundle_id = ?, anchor_id = ?, anchor_sha256 = ?,"
+            " anchor_ref = ?, anchor_revision = ?, anchor_source = ?, updated_at = ? WHERE epoch = ?",
+            (anchor.revision, bundle_id, anchor.anchor_id, anchor.sha256, self.roots.ref(anchor.path),
+             anchor.revision, anchor.source, now, ctx.epoch),
+        ).rowcount  # fmt: skip
+        if changed != 1:
+            raise ValueError(f"no persisted epoch {ctx.epoch} for committed bundle {bundle_id}")
+        self._insert_context(db, ctx, now)
+        db.execute(
+            "INSERT INTO assets (id, kind, path, state, epoch, revision, note, updated_at)"
+            " VALUES (?, 'bundle', ?, 'published', ?, ?, NULL, ?)"
+            " ON CONFLICT (id) DO UPDATE SET state = 'published', epoch = excluded.epoch,"
+            " revision = excluded.revision, note = NULL, updated_at = excluded.updated_at",
+            (f"bundle:{bundle_id}", f"published/{bundle_id}", ctx.epoch, anchor.revision, now),
+        )
+
+    def record_orphans(self, orphans: Sequence[OrphanAsset]) -> None:
+        """Record media found without metadata (startup scan); S12 decides what to delete."""
+        if not orphans:
+            return
+        now = self._now()
+        root = {"bundle": "published", "staging": "staging"}
+        with self._transaction() as db:
+            db.executemany(
+                "INSERT INTO assets (id, kind, path, state, note, updated_at) VALUES (?, ?, ?, 'orphan', ?, ?)"
+                " ON CONFLICT (id) DO UPDATE SET note = excluded.note, updated_at = excluded.updated_at"
+                " WHERE assets.state = 'orphan'",
+                [(f"{o.kind}:{o.name}", o.kind, f"{root[o.kind]}/{o.name}", o.reason, now) for o in orphans],
+            )
+
+    def save_preferences(self, preferences: Mapping[str, Any]) -> None:
+        with self._transaction() as db:
+            db.executemany(
+                "INSERT INTO preferences (key, value, schema_version) VALUES (?, ?, ?)"
+                " ON CONFLICT (key) DO UPDATE SET value = excluded.value, schema_version = excluded.schema_version",
+                [(key, _json(value), SCHEMA_VERSION) for key, value in sorted(preferences.items())],
+            )
+
+    # -- reads ---------------------------------------------------------------------------
+
+    def _query(self, sql: str, params: Sequence[Any] = ()) -> list[sqlite3.Row]:
+        with self._lock:
+            return self._conn.execute(sql, params).fetchall()
+
+    def load_preferences(self) -> dict[str, Any]:
+        return {row["key"]: json.loads(row["value"]) for row in self._query("SELECT key, value FROM preferences")}
+
+    def load_record(self, revision: int) -> SessionRecord | None:
+        rows = self._query("SELECT * FROM scenes WHERE revision = ?", (revision,))
+        return _record_from_row(rows[0]) if rows else None
+
+    def records(self, *, epoch: int | None = None, limit: int | None = None) -> tuple[SessionRecord, ...]:
+        """Session records, oldest first (the newest ``limit`` when given)."""
+        where, params = ("WHERE epoch = ?", [epoch]) if epoch is not None else ("", [])
+        sql = f"SELECT * FROM scenes {where} ORDER BY revision DESC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+        return tuple(_record_from_row(row) for row in reversed(self._query(sql, params)))
+
+    def session(self, epoch: int) -> SessionRow | None:
+        rows = self._query("SELECT * FROM sessions WHERE epoch = ?", (epoch,))
+        if not rows:
+            return None
+        row = rows[0]
+        anchor = None
+        if row["head_bundle_id"] is not None:
+            anchor = AnchorInfo(row["anchor_id"], row["anchor_sha256"], str(self.roots.path(row["anchor_ref"])),
+                                row["anchor_revision"], row["anchor_source"])  # fmt: skip
+        return SessionRow(
+            epoch=row["epoch"],
+            mode=SeedMode(row["seed_mode"]),
+            seed_prompt=row["seed_prompt"],
+            seed_prompt_provenance=row["seed_prompt_provenance"],
+            opening_revision=row["opening_revision"],
+            upload=UploadRef(str(self.roots.path(row["upload_ref"])), row["upload_sha256"]),
+            status=EpochStatus(row["status"]),
+            head_revision=row["head_revision"],
+            head_bundle_id=row["head_bundle_id"],
+            head_anchor=anchor,
+        )
+
+    def load_state(self) -> StoredState:
+        with self._lock:
+            one = lambda sql: int(self._conn.execute(sql).fetchone()[0])  # noqa: E731
+            max_epoch = one("SELECT COALESCE(MAX(epoch), 0) FROM sessions")
+            max_revision = one("SELECT COALESCE(MAX(revision), 0) FROM scenes")
+            max_context = one("SELECT COALESCE(MAX(context_revision), 0) FROM contexts")
+            marks = ", ".join("?" for _ in _TERMINAL)
+            unfinished = tuple(
+                _record_from_row(row)
+                for row in self._conn.execute(
+                    f"SELECT * FROM scenes WHERE status NOT IN ({marks}) ORDER BY revision", _TERMINAL
+                )
+            )
+            known = frozenset(
+                row[0] for row in self._conn.execute("SELECT bundle_id FROM scenes WHERE bundle_id IS NOT NULL")
+            )
+            session = self.session(max_epoch) if max_epoch else None
+        return StoredState(max_epoch, max_revision, max_context, session, unfinished, known)
+
+    def assets(self, state: str | None = None) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM assets" + (" WHERE state = ?" if state else "") + " ORDER BY id"
+        return [dict(row) for row in self._query(sql, (state,) if state else ())]
+
+    def scene_context(self, epoch: int) -> SceneContext:
+        """THE bounded context builder: the epoch's director context, rebuilt from rows.
+
+        The latest context revision's anchor revision, summary, constraints and observed facts
+        (at most :data:`MAX_ITEMS` of each), plus the last :data:`MAX_RECENT_BEATS` committed
+        direction/outcome pairs up to that anchor. The director pairs it with the image of the
+        current accepted anchor; nothing else (no transcript, no KV cache) is memory.
+        """
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT context_revision, anchor_revision, summary FROM contexts WHERE epoch = ?"
+                " ORDER BY context_revision DESC LIMIT 1",
+                (epoch,),
+            ).fetchone()
+            if row is None:
+                return SceneContext(epoch=epoch)
+            revision, anchor_revision = row["context_revision"], row["anchor_revision"]
+
+            def facts(kind: str) -> list[sqlite3.Row]:
+                return self._conn.execute(
+                    "SELECT text, confidence FROM facts WHERE context_revision = ? AND kind = ?"
+                    " ORDER BY id DESC LIMIT ?",
+                    (revision, kind, MAX_ITEMS),
+                ).fetchall()[::-1]
+
+            beats = self._conn.execute(
+                "SELECT revision, instruction, observed FROM scenes WHERE epoch = ? AND status = ?"
+                " AND kind != ? AND revision <= ? ORDER BY revision DESC LIMIT ?",
+                (epoch, str(Phase.PUBLISHED), str(RevisionKind.LITERAL_ANCHOR), anchor_revision, MAX_RECENT_BEATS),
+            ).fetchall()[::-1]
+            return SceneContext(
+                epoch=epoch,
+                context_revision=revision,
+                anchor_revision=anchor_revision,
+                summary=row["summary"],
+                user_constraints=tuple(f["text"] for f in facts("user_constraint")),
+                observed=tuple(ObservedFact(f["text"], f["confidence"]) for f in facts("observed")),
+                recent_beats=tuple(SceneBeat(b["revision"], b["instruction"], COMMITTED, b["observed"]) for b in beats),
+            )

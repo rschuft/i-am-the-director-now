@@ -14,9 +14,12 @@ that runtime; this process never imports torch and never renders. Routes (archit
 ``POST /api/scene``      JSON ``{"instruction": "..."}``: a continuation (kept verbatim);
                          202 with its revision. Queued, not started, before A0 is ready.
 ``GET /api/state``       Snapshot: head bundle media URLs (action/idle/anchor), preview,
-                         phase, pending work, recent directions, preferences.
+                         phase, pending work, recent directions, preferences and the
+                         startup recovery report (S10: after a restart ``current`` is the
+                         restored head, so the player resumes its idle loop).
 ``GET /api/events``      SSE of the ordered state log (:mod:`.events`); no media bytes.
-``PATCH /api/preferences`` Resolution/FPS; only validated profiles; future revisions only.
+``PATCH /api/preferences`` Resolution/FPS; only validated profiles; future revisions only;
+                         persisted in SQLite and restored at the next launch.
 ``POST /api/playback``   Browser lease heartbeat/release (:mod:`..media.leases`).
 ``GET /media/{id}/{file}`` Published bundle files (manifest-listed names only) and the
                          normalized upload (``upload_<hex>/image.png``); HTTP ranges,
@@ -57,7 +60,7 @@ from starlette.staticfiles import StaticFiles
 from i_am_the_director_now import __version__
 from i_am_the_director_now.domain.coordinator import MAX_TEXT_CHARS, SubmissionRejected
 from i_am_the_director_now.domain.runtime import UPLOAD_ID_RE
-from i_am_the_director_now.domain.types import SceneSnapshot, SessionRecord, StateEvent, UploadRef
+from i_am_the_director_now.domain.types import TERMINAL_PHASES, SceneSnapshot, SessionRecord, StateEvent, UploadRef
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.media.anchors import MAX_UPLOAD_BYTES, AnchorError, sha256_file
 from i_am_the_director_now.media.bundle import BundleError, read_published_bundle
@@ -436,8 +439,17 @@ def _seed_prompt(snap: SceneSnapshot) -> str | None:
     return None
 
 
+def _planned(snap: SceneSnapshot) -> list[dict[str, Any]]:
+    """This epoch's directions that are requested but not rendered yet (never asserted)."""
+    return [
+        {"revision": r.revision, "requested": r.instruction, "status": str(r.status)}
+        for r in snap.records
+        if r.epoch == snap.epoch and r.kind == "continuation" and r.status not in TERMINAL_PHASES
+    ]
+
+
 def scene_context_view(snap: SceneSnapshot) -> dict[str, Any]:
-    """User-stated, rendered and visually observed facts as distinct, labelled fields."""
+    """User-stated, planned, rendered and visually observed facts as distinct, labelled fields."""
     c = snap.context
     seed = _seed_prompt(snap)
     return {
@@ -450,6 +462,10 @@ def scene_context_view(snap: SceneSnapshot) -> dict[str, Any]:
             "label": "stated by the user; requested, not visually verified",
             "seed_prompt": seed,
             "constraints": list(c.user_constraints),
+        },
+        "planned": {
+            "label": "requested by the user, not rendered yet; planned, not asserted",
+            "items": _planned(snap),
         },
         "rendered": {
             "label": "requests that produced a committed render; not proof that the video shows them",
@@ -547,11 +563,18 @@ def create_app(
     preferences: dict[str, int] = {k: PROFILES[0][k] for k in ("width", "height", "fps")}
     holder: dict[str, Any] = {}
 
+    supported = [{k: p[k] for k in ("width", "height", "fps")} for p in PROFILES]
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):  # noqa: ANN202 - FastAPI lifespan protocol
         runtime = await anyio.to_thread.run_sync(runtime_factory, settings)
         holder["runtime"] = runtime
         holder["library"] = MediaLibrary(runtime.media.uploads_root, runtime.media.published_root)
+        stored = await anyio.to_thread.run_sync(runtime.load_preferences)
+        restored = {**preferences, **{k: v for k, v in stored.items() if k in preferences}}
+        if restored in supported:  # a stored profile that is no longer validated is ignored
+            with preferences_lock:
+                preferences.update(restored)
         app.state.runtime = runtime
         try:
             yield
@@ -691,6 +714,7 @@ def create_app(
                 "director": {"id": snap.director_id, "prompt_sha256": snap.director_prompt_sha256},
                 "gpu_bundle_id": snap.gpu_bundle_id,
                 "last_error": snap.last_error,
+                "recovery": rt.recovery.to_json(),
             }
         )
 
@@ -726,13 +750,14 @@ def create_app(
     @app.patch("/api/preferences")
     def patch_preferences(body: PreferencesPatch) -> JSONResponse:
         changes = body.model_dump(exclude_none=True)
+        rt = runtime()
         with preferences_lock:
             merged = {**preferences, **changes}
-            supported = [{k: p[k] for k in ("width", "height", "fps")} for p in PROFILES]
             if merged not in supported:
                 return _json(
                     {"detail": "only validated render profiles can be selected", "supported": supported}, 422
                 )  # fmt: skip
+            rt.save_preferences(merged)  # durable first; the runtime is the single writer
             preferences.update(merged)
             prefs = dict(preferences)
         return _json({"preferences": prefs, "applies_to": "future revisions"})
