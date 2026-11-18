@@ -11,6 +11,7 @@ Uses the CC0 fixtures in tests/fixtures/images. Prompt-edit checks use a tempora
 file, never the user's .local/config/director.system.md.
 """
 
+import re
 import shutil
 import subprocess
 import sys
@@ -24,7 +25,9 @@ from i_am_the_director_now.steering.director import (
     AnchorRef,
     Director,
     DirectorService,
+    asks_for_camera_move,
     compose_prompt,
+    is_paraphrased_description,
     start_director_service,
 )
 from i_am_the_director_now.steering.prompt_loader import PromptLoader
@@ -136,3 +139,70 @@ def test_timeout_returns_literal_and_service_survives(service: DirectorService) 
     assert service.server.alive and service.server.pid == pid
     after = service.director.resolve_opening(PORTRAIT, "he smiles", sha)
     assert after.enhanced and after.server_pid == pid
+
+
+# --- post-S13 D5c regressions: camera requests, newcomers, paraphrased description ------------
+# Neutral directions written for these tests. Sampling is temperature 1.0, so each case runs a few
+# fixed seeds; what the guard guarantees is checked on every sample, what the model must do on most.
+
+SEEDS = (11, 12, 13)
+
+
+class Seeded:
+    def __init__(self, inner) -> None:
+        self.inner, self.seed = inner, 0
+
+    def chat(self, payload, timeout_s):
+        return self.inner.chat({**payload, "seed": self.seed}, timeout_s)
+
+
+# Fixed descriptions of the two CC0 fixtures (written for these tests, as the director would).
+LOOKS = {
+    TABLE: "One woman sits behind a round wooden table in a dim cafe, shown from the waist up. She has long dark "
+           "hair and wears a light grey hooded parka. Empty chairs and a wooden railing fill the dark background.",
+    PORTRAIT: "One man fills the frame, showing only his face. He has a full white beard and a moustache and wears "
+              "glasses. The background is plain and light.",
+}
+
+
+def _samples(service: DirectorService, image: Path, direction: str) -> list:
+    transport = Seeded(service.server)
+    director = Director(transport, service.prompts, service.director.bundle_id)
+    sha = service.prompts.current().sha256
+    look = LOOKS[image]
+    ctx = SceneContext(epoch=1, context_revision=2, anchor_revision=1, appearance=look, appearance_origin="observed",
+                       appearance_revision=1)  # fmt: skip
+    results = []
+    for seed in SEEDS:
+        transport.seed = seed
+        result = director.resolve_direction(AnchorRef("a1", image, 1), direction, ctx, sha)
+        assert "updated appearance" not in result.prompt.lower()  # the label never reaches LTX
+        assert not any(is_paraphrased_description(s, look) for s in result.action.split(". "))
+        print(f"\n[{seed}] {result.appearance_origin}: {result.prompt}")
+        results.append(result)
+    return results
+
+
+def test_a_requested_camera_move_replaces_the_static_camera(service: DirectorService) -> None:
+    results = _samples(service, TABLE, "The camera pulls back a little to show the whole room")
+    for r in results:
+        assert r.enhanced, r.failure_reason
+        assert "static frame" not in r.action.lower() and "framing stays" not in r.action.lower()
+    assert sum(asks_for_camera_move(r.action) for r in results) >= 2  # the move itself is written
+
+
+def test_a_newcomer_is_added_to_the_description_and_acts_as_directed(service: DirectorService) -> None:
+    results = _samples(service, TABLE, "A second person walks in and nudges the first one out of the frame")
+    assert sum(r.appearance_origin == "requested" for r in results) >= 2
+    for r in results:
+        if r.enhanced:  # the one who was there never pushes the newcomer
+            assert not re.search(r"\b(?:pushes|nudges|shoves)\s+the\s+(?:second|new|other)\b", r.action, re.I), r.action
+
+
+def test_a_clothing_change_is_carried_out_in_the_prompt(service: DirectorService) -> None:
+    results = _samples(service, PORTRAIT, "he puts on a bright red scarf")
+    for r in results:
+        assert "scarf" in r.prompt.lower()  # the change is in the action (or the literal words on fallback)
+    # Whether the small director ALSO writes the "Updated appearance" section varies from run to run with
+    # the same seeds (3 of 3, then 0 of 3, in two runs on 2026-11-18): reported, not asserted.
+    print(f"requested appearance updates: {sum(r.appearance_origin == 'requested' for r in results)} of {len(results)}")

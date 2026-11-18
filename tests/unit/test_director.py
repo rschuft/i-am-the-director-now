@@ -18,6 +18,10 @@ from i_am_the_director_now.steering.director import (
     compose_prompt,
     continuation_task_text,
     without_echo,
+    asks_for_camera_move,
+    brings_new_person,
+    changes_a_look,
+    is_paraphrased_description,
     guard_output,
     neutralize_markup,
     split_appearance_update,
@@ -447,3 +451,110 @@ def test_an_action_that_repeats_the_description_keeps_only_the_action(prompts, p
     assert only.failure_reason == "guard: echo" and only.prompt == f"{APPEARANCE} Set the table"
     first = APPEARANCE.split(". ")[0] + "."
     assert without_echo(f"{first.upper()}  She smiles slowly and holds still.", APPEARANCE) == "She smiles slowly and holds still."
+
+
+# --- post-S13 D5c: paraphrased echoes and requested camera moves ------------------------------
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "She has long dark hair and wears a light grey parka.",
+        "The woman, with long dark hair, is wearing a grey hooded parka with a fur-trimmed hood.",
+        "Her parka is light grey and its hood is fur-trimmed.",
+    ],
+)
+def test_a_paraphrased_description_sentence_is_removed(sentence: str) -> None:
+    assert is_paraphrased_description(sentence, APPEARANCE)
+    assert without_echo(f"She lifts her cup slowly. {sentence} She sets it down.", APPEARANCE) == (
+        "She lifts her cup slowly. She sets it down.")
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "She pulls the fur-trimmed hood of her grey parka over her long dark hair.",  # a movement
+        "She looks toward the window.",
+        "She sits behind the round wooden table and smiles.",  # "smiles" is her own word
+        "The woman lays a grey napkin on the round wooden table.",  # an object and a movement
+        "A soft hum of the cafe fills the room.",
+    ],
+)
+def test_action_content_is_never_taken_for_an_echo(sentence: str) -> None:
+    assert not is_paraphrased_description(sentence, APPEARANCE)
+    assert without_echo(f"{sentence} She settles.", APPEARANCE) == f"{sentence} She settles."
+
+
+STATIC = "The camera holds a static frame. The framing stays exactly as in the first frame."
+
+
+@pytest.mark.parametrize(
+    "words, asks",
+    [
+        ("The camera pulls back a little to show the whole room", True),
+        ("zoom in on his face", True),
+        ("the camera slowly moves closer", True),
+        ("a close-up of her hands", True),
+        ("she looks back at the camera", False),
+        ("she tilts her head", False),
+        ("he pulls out a chair and sits", False),
+        ("she washes the pans", False),
+    ],
+)
+def test_a_requested_camera_move_is_recognised(words: str, asks: bool) -> None:
+    assert asks_for_camera_move(words) is asks
+
+
+def test_a_requested_camera_move_drops_the_static_camera_sentences(prompts, png) -> None:
+    move = "The camera slowly pulls back to show more of the room."
+    reply = f"She turns her head toward the door. {move} {STATIC} A lingering shot holds on the woman."
+    director = Director(FakeTransport(reply, reply), prompts, BUNDLE)
+    sha = prompts.current().sha256
+    asked = director.resolve_direction(AnchorRef("a", png, 1), "the camera pulls back a little", ANCHORED, sha)
+    assert asked.enhanced and move in asked.action and "static" not in asked.action and "framing stays" not in asked.action
+    plain = director.resolve_direction(AnchorRef("a", png, 1), "she turns toward the door", ANCHORED, sha)
+    assert STATIC in plain.action  # the default stays a static camera
+
+
+NEWCOMER = "A second person walks in and nudges the first one out of the frame"
+WITH_GUEST = APPEARANCE + " A second woman in a red coat stands beside the table."
+NUDGE = "The second woman walks in and nudges the first woman out of the frame, then steps back."
+
+
+def test_a_direction_that_brings_a_new_person_asks_for_an_appearance_update(prompts, png) -> None:
+    transport = FakeTransport(f"Updated appearance: {WITH_GUEST}\n\n{NUDGE}")
+    result = Director(transport, prompts, BUNDLE).resolve_direction(
+        AnchorRef("a", png, 1), NEWCOMER, ANCHORED, prompts.current().sha256)
+    assert result.appearance_origin == "requested" and result.appearance == WITH_GUEST and result.action == NUDGE
+    task = transport.calls[0][0]["messages"][0]["content"]
+    assert "brings a new person into the scene" in task and "never swap them" in task
+    assert brings_new_person(NEWCOMER) and brings_new_person("a child runs in")
+    assert not brings_new_person("she walks to the window") and not brings_new_person("he waves at a man")
+    plain = continuation_task_text(ANCHORED, None, "she smiles")
+    assert "new person" not in plain and "camera move" not in plain
+    assert "camera move" in continuation_task_text(ANCHORED, None, "the camera pulls back a little")
+
+
+def test_an_update_after_an_echoed_description_is_still_an_update(prompts, png) -> None:
+    echoed = f"{APPEARANCE} Updated appearance: {WITH_GUEST}\n\n{NUDGE}"
+    assert split_appearance_update(echoed) == (WITH_GUEST, f"{APPEARANCE} {NUDGE}")
+    result = Director(FakeTransport(echoed), prompts, BUNDLE).resolve_direction(
+        AnchorRef("a", png, 1), NEWCOMER, ANCHORED, prompts.current().sha256)
+    assert result.appearance == WITH_GUEST and result.action == NUDGE  # the echo is removed, the label never kept
+    # An update that cannot be told apart from the action is not used, and the label never reaches LTX.
+    run_on = f"{APPEARANCE} Updated appearance: {WITH_GUEST} {NUDGE}"
+    fallback = Director(FakeTransport(run_on), prompts, BUNDLE).resolve_direction(
+        AnchorRef("a", png, 1), NEWCOMER, ANCHORED, prompts.current().sha256)
+    assert fallback.failure_reason == "guard: appearance_update" and "Updated appearance" not in fallback.prompt
+
+
+def test_a_direction_that_changes_clothing_asks_for_an_appearance_update() -> None:
+    for words in ("she puts on a bright red scarf", "he takes off his glasses", "she changes into a blue dress"):
+        assert changes_a_look(words) and "Updated appearance" in continuation_task_text(ANCHORED, None, words)
+    for words in ("she puts the cup on the table", "she takes the cup off the table", "he removes his hand"):
+        assert not changes_a_look(words) and "Updated appearance" not in continuation_task_text(ANCHORED, None, words)
+
+
+def test_an_update_line_followed_by_the_action_on_the_next_line_is_split() -> None:
+    echoed = f"{APPEARANCE}\nUpdated appearance: {WITH_GUEST}\n{NUDGE}"
+    assert split_appearance_update(echoed) == (WITH_GUEST, f"{APPEARANCE} {NUDGE}")

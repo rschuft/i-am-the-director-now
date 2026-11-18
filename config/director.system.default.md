@@ -42,6 +42,8 @@ visible person in frame for the whole scene, and keep setting and object continu
 user explicitly changes them. Resolve short instructions such as "set the table" as an action
 performed by the visible person, using the current image, recent context and the user's
 explicit direction. Do not treat previously requested actions as visually verified outcomes.
+Keep who does what to whom exactly as the user's words say: the person the user names as acting
+performs the action, and the person the user names as receiving it receives it; never swap them.
 
 ## Write only the action
 - When the task gives a fixed appearance description, write ONLY the action part: start
@@ -51,10 +53,15 @@ explicit direction. Do not treat previously requested actions as visually verifi
 - Refer to each person with one short neutral reference that fits the description, such as
   "the woman", "the man", "the person", "she" or "he", the same every time. Never use age
   words, hair or beard colours, clothing or other attributes in the action.
+- Never write a sentence that only states what a person has, wears or looks like (for example
+  "She has short hair and is wearing a striped shirt."), not even in other words: every sentence
+  of the action has someone or something doing a movement.
 - Only if the user's words explicitly change appearance, clothing or setting (for example
-  "she puts on a coat"), begin your reply with one line "Updated appearance:" followed by the
-  complete fixed description with only that change applied, then an empty line, then the
-  action paragraph. Never write this line for any other direction.
+  "she puts on a coat"), or explicitly bring a new person into the scene (for example "a man
+  walks in"), begin your reply with one line "Updated appearance:" followed by the
+  complete fixed description with only that change applied (a new person is added to it, so
+  the people it counts match the scene after the action), then an empty line, then the action
+  paragraph. Never write this line for any other direction.
 - When the task says that no fixed appearance description is available, begin the paragraph
   with one sentence that establishes the shot exactly as the image shows it: who is in frame,
   where, and the light (do not name a shot size).
@@ -64,8 +71,9 @@ explicit direction. Do not treat previously requested actions as visually verifi
   person is visible, write about that one person only, in the singular.
 - Never introduce, name or mention any person who is not visible in the image: no other man,
   woman, child, waiter, friend, partner, "someone" or off-screen hands or voices, even when
-  the user's words, the setting or the action would suggest one. If the action needs help,
-  the visible person does it alone.
+  the setting or the action would suggest one. If the action needs help, the visible person
+  does it alone. The only exception: when the user's words explicitly say that a new person
+  enters, bring in exactly that person, doing exactly what the user's words say.
 - Never change a person's apparent gender, age, face, hair, build or clothing unless the
   user's words ask for it.
 
@@ -83,8 +91,12 @@ explicit direction. Do not treat previously requested actions as visually verifi
   closing hold.
 - Give every sentence a verb that does something; do not write sentences that only list
   appearance.
-- Include these two sentences exactly: "The camera holds a static frame." and "The framing
-  stays exactly as in the first frame."
+- When the user's words do not ask for a camera move, include these two sentences exactly:
+  "The camera holds a static frame." and "The framing stays exactly as in the first frame."
+- When the user's words ask for a camera move or a change of framing (for example "the camera
+  pulls back", "zoom in on her face", "show the whole room"), describe exactly that move in one
+  plain sentence instead of those two sentences (for example "The camera slowly pulls back to
+  show more of the room."), and never also say that the camera holds or that the framing stays.
 - Close with a sentence that begins "A lingering shot holds on" and names the person with
   their short reference in the final calm pose.
 

@@ -208,14 +208,69 @@ def opening_task_text(appearance: str | None = None) -> str:
     )
 
 
-def continuation_task_text(context: SceneContext, appearance: str | None = None) -> str:
+# A direction that brings a new person into the scene (post-S13 D5c): "a second person walks in",
+# "a woman steps into the frame", "a child enters". A new person is a requested appearance change.
+_NEWCOMER_RE = re.compile(
+    r"\b(?:a|an|another|second|third|new|some|two|three)\s+(?:[a-z-]+\s+){0,2}?"
+    r"(?:person|people|man|men|woman|women|girl|boy|child|children|kid|stranger|friend|waiter|waitress|figure|guest)"
+    r"\s+(?:[a-z]+ly\s+)?(?:walk|enter|step|come|run|appear|join|arrive|rush|wander|stroll|burst|hurr|sneak|move|lean)"
+    r"[a-z]*\b",
+    re.IGNORECASE,
+)
+
+
+# A direction that changes what a visible person wears or looks like: "she puts on a scarf",
+# "he takes off his glasses", "she changes into a red dress" (post-S13 D5c).
+_LOOK_CHANGE_RE = re.compile(
+    r"\b(?:puts? on|putting on|takes? off|taking off|changes? (?:into|clothes|outfit)|changing into"
+    r"|dresse?s? (?:in|up)|now wears|starts? wearing|dons"
+    r"|removes? (?:his|her|their) (?:hat|cap|glasses|jacket|coat|scarf|sweater|shirt|tie|shoes|mask|hood|gloves)"
+    r"|(?:dyes?|cuts?|shaves?) (?:his|her|their) (?:hair|beard|head))\b",
+    re.IGNORECASE,
+)
+
+
+def brings_new_person(user_text: str) -> bool:
+    return bool(_NEWCOMER_RE.search(user_text))
+
+
+def changes_a_look(user_text: str) -> bool:
+    return bool(_LOOK_CHANGE_RE.search(user_text))
+
+
+def direction_notes(user_text: str) -> str:
+    """Notes the application adds for directions the small director tends to get wrong (D5c)."""
+    notes = []
+    if brings_new_person(user_text):
+        notes.append(
+            "The user's direction brings a new person into the scene. This is an appearance change: begin your "
+            "reply with the \"Updated appearance:\" line holding the complete fixed description with that new "
+            "person added (who they are as they appear, their hair and clothing in plain words), then an empty "
+            "line, then the action. In the action, each person does exactly what the user's words say they do: "
+            "the one the words name as acting acts, the one it happens to receives it; never swap them."
+        )
+    elif changes_a_look(user_text):
+        notes.append(
+            "The user's direction changes what a person wears or looks like. This is an appearance change: begin "
+            "your reply with the \"Updated appearance:\" line holding the complete fixed description with only that "
+            "change applied, then an empty line, then the action."
+        )
+    if asks_for_camera_move(user_text):
+        notes.append(
+            "The user's direction asks for a camera move or a change of framing: describe exactly that move in "
+            "one plain sentence, and do not write that the camera holds or that the framing stays."
+        )
+    return "".join(f"\n\n{note}" for note in notes)
+
+
+def continuation_task_text(context: SceneContext, appearance: str | None = None, instruction: str = "") -> str:
     """``appearance``: the anchor the prompt will start with (default: the context's)."""
     appearance = context.appearance if appearance is None else appearance
     return (
         "## Current task: continuation mode\n"
         "The attached image is the current committed visual anchor. Write the prompt for the next "
         "action beat requested by the user's direction.\n\n" + neutralize_markup(context.render())
-        + _fixed_appearance(appearance)
+        + _fixed_appearance(appearance) + direction_notes(instruction)
     )
 
 
@@ -285,12 +340,13 @@ _FRAMING_RE = re.compile(
     r"|in\s+(?:the|this)\s+(?:image|photo|photograph|picture|frame)\s*,\s*)",
     re.IGNORECASE,
 )
-# "Updated appearance: <description>" then a blank line (or an "Action:" line) and the action.
+# "Updated appearance: <description>" on its line, then (after a line break or a blank line) the action.
 _UPDATE_RE = re.compile(
-    r"^\W{0,4}updated\s+appearance\W{0,4}:\s*(?P<update>.+?)(?:\n\s*\n|\n\W{0,4}action\W{0,4}:)\s*(?P<action>\S.*)$",
+    r"^\W{0,4}updated\s+appearance\W{0,4}:\s*(?P<update>[^\n]+?)\s*\n\s*(?P<action>\S.*)$",
     re.IGNORECASE | re.DOTALL,
 )
-_UPDATE_LABEL_RE = re.compile(r"^\W{0,4}updated\s+appearance\W{0,4}:", re.IGNORECASE)
+# The label where a sentence or line starts, anywhere in the reply (it may follow an echoed description).
+_UPDATE_LABEL_ANYWHERE_RE = re.compile(r"(?:^|(?<=[.!?\n])\s*)\W{0,4}updated\s+appearance\W{0,4}:", re.IGNORECASE)
 _SENTENCE_END_RE = re.compile(r"[.!?](?=\s|$)")
 # Count/label preambles the small director sometimes writes before the paragraph, such as
 # "[Person 1: ...]", "[Count: 1 person]", "[1] The person ..." or a "Count: 1" line.
@@ -425,15 +481,23 @@ def _guard_text(text: str, finish_reason: str | None, max_chars: int) -> str:
 def split_appearance_update(content: str) -> tuple[str | None, str]:
     """``(updated appearance, action)`` of a reply; ``(None, content)`` without an update section.
 
-    A reply that starts with the update label but cannot be split is rejected (``appearance_update``).
+    A reply that holds the update label but cannot be split is rejected (``appearance_update``).
+    The small director sometimes repeats the fixed description before the label (post-S13 D5c):
+    text before the label is kept in front of the action, where the echo guard removes what only
+    repeats the description; the label never reaches the action.
     """
     text = _THOUGHT_BLOCK_RE.sub("", content).strip() if isinstance(content, str) else content
-    if not isinstance(text, str) or not _UPDATE_LABEL_RE.match(text):
+    if not isinstance(text, str):
         return None, content
+    label = _UPDATE_LABEL_ANYWHERE_RE.search(text)
+    if label is None:
+        return None, content
+    before, text = text[: label.start()].strip(), text[label.start() :].lstrip()
     match = _UPDATE_RE.match(text)
     if match is None:
         raise GuardRejected("appearance_update")
-    return match.group("update").strip(), match.group("action").strip()
+    action = match.group("action").strip()
+    return match.group("update").strip(), f"{before} {action}".strip() if before else action
 
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
@@ -443,18 +507,86 @@ def _norm(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
+_WORD_RE = re.compile(r"[a-z]+(?:-[a-z]+)*")
+# Words that carry no content of their own in a description sentence: articles, pronouns,
+# prepositions and conjunctions, and the "has / is wearing / is dressed in" verbs that only
+# attach an attribute to a person. Movement verbs are deliberately NOT here: a sentence with any
+# word of its own beyond these and the description's words is action content and is kept.
+_STATIVE_WORDS = frozenset(
+    "a an the and or but of in on at to with without by from into onto over under behind beside near "
+    "she he they her his their hers him them it its this that these those who which one each both "
+    "is are was were be been being has have had wears wear wearing worn dressed clad sporting "
+    "appears appear seems seem visible also still there here".split()
+)
+_MIN_ECHO_WORDS = 3  # description words a paraphrased echo sentence must repeat
+
+
+def _stem(word: str) -> str:
+    return word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
+
+
+def _words(text: str) -> list[str]:
+    return [_stem(w) for w in _WORD_RE.findall(text.casefold())]
+
+
+def is_paraphrased_description(sentence: str, appearance: str) -> bool:
+    """True when ``sentence`` only restates the description: every word of it is a description word
+    or a stative filler ("has", "is wearing", articles, pronouns), and it repeats at least
+    :data:`_MIN_ECHO_WORDS` description words. Any word of its own (a movement, an object, a
+    direction) makes it action content, which is never removed."""
+    known = set(_words(appearance)) - _STATIVE_WORDS
+    words = _words(sentence)
+    repeated = [w for w in words if w in known]
+    own = [w for w in words if w not in known and w not in _STATIVE_WORDS]
+    return not own and len(set(repeated)) >= _MIN_ECHO_WORDS
+
+
 def without_echo(action: str, appearance: str) -> str:
-    """``action`` without the sentences of ``appearance`` it repeats verbatim.
+    """``action`` without the sentences that repeat ``appearance``, verbatim or in paraphrase.
 
     The director (an override especially) tends to copy the fixed description into its
-    action paragraph; composed after the description, it would appear twice in the LTX prompt.
+    action paragraph, word for word or reworded ("She has long dark hair and is wearing ...");
+    composed after the description, it would appear twice in the LTX prompt. A reworded sentence
+    is removed only when it adds no word of its own (:func:`is_paraphrased_description`).
     Raises :class:`GuardRejected` (``echo``) when nothing but the description is left.
     """
     known = {_norm(s) for s in _SENTENCE_SPLIT_RE.split(appearance.strip()) if s.strip()}
-    kept = [s for s in _SENTENCE_SPLIT_RE.split(action.strip()) if s.strip() and _norm(s) not in known]
+    kept = [
+        s for s in _SENTENCE_SPLIT_RE.split(action.strip())
+        if s.strip() and _norm(s) not in known and not is_paraphrased_description(s, appearance)
+    ]  # fmt: skip
     text = " ".join(kept)
     if len(text.split()) < _MIN_WORDS:
         raise GuardRejected("echo")
+    return text
+
+
+# A user's words that ask for a camera move or a change of framing (post-S13 D5c): the default
+# static-camera sentences would contradict them, so they are removed from such an action.
+_CAMERA_REQUEST_RE = re.compile(
+    r"\b(?:camera\s+(?:\w+ly\s+)?(?:zoom|pull|push|pan|tilt|move|track|dolly|dolli|widen|rise|lower|follow|circle"
+    r"|crane|drift|orbit|swing|go|come)\w*|zoom(?:s|ed|ing)?|close[- ]?up|wide[- ]?shot"
+    r"|widen(?:s|ed|ing)? the (?:shot|frame|framing|view)|(?:wider|tighter) (?:shot|frame|framing|view)"
+    r"|show(?:s|ing)? (?:more of|the (?:whole|entire|full)))\b",
+    re.IGNORECASE,
+)
+_STATIC_CAMERA_RE = re.compile(
+    r"\bcamera (?:holds|stays|remains) (?:a )?(?:static|still|fixed|steady|locked)\b"
+    r"|\bframing (?:stays|remains) (?:exactly )?(?:as|the same|unchanged)\b|\bstatic (?:frame|shot|camera)\b",
+    re.IGNORECASE,
+)
+
+
+def asks_for_camera_move(user_text: str) -> bool:
+    return bool(_CAMERA_REQUEST_RE.search(user_text))
+
+
+def without_static_camera(action: str) -> str:
+    """``action`` without the sentences that hold the camera still (for a requested camera move)."""
+    kept = [s for s in _SENTENCE_SPLIT_RE.split(action.strip()) if s.strip() and not _STATIC_CAMERA_RE.search(s)]
+    text = " ".join(kept)
+    if len(text.split()) < _MIN_WORDS:
+        raise GuardRejected("static_camera")
     return text
 
 
@@ -553,7 +685,7 @@ class Director:
             described = self._describe(revision.text, url, timeout_s)
         messages = build_messages(
             revision.text,
-            continuation_task_text(context, described.text or ""),
+            continuation_task_text(context, described.text or "", instruction),
             url,
             "Direction (the user's exact words)",
             instruction,
@@ -607,6 +739,8 @@ class Director:
                     appearance, origin = updated, APPEARANCE_REQUESTED
             for written in {described.text, appearance} - {None, ""}:
                 action = without_echo(action, written)
+            if asks_for_camera_move(original):
+                action = without_static_camera(action)  # the requested move, never "holds a static frame"
         except LlamaRequestTimeout:
             failure = "timeout"
         except LlamaServerError as exc:
