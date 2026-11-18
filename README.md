@@ -9,10 +9,11 @@ director (Gemma 4 E2B QAT, via llama.cpp) interprets scene intent, while the
 official LTX-2.5 pipeline renders synchronized video and audio on the GPU.
 Everything runs on your machine; the web server listens on `127.0.0.1` only.
 
-> **Version 0.1.0, release in progress.** `scripts\start.ps1` serves the browser
-> player and the loopback HTTP API: upload an image, watch its idle loop, type
-> what happens next. Install with `scripts\bootstrap.ps1`, update with
-> `scripts\update.ps1`, check with `scripts\doctor.ps1`. See [Status](#status).
+> **Version 0.1.0: the first working release (S00-S13 complete).** Install with
+> `scripts\bootstrap.ps1`, start with `scripts\start.ps1`, open the page, upload an
+> image, watch its idle loop and type what happens next. Update with
+> `scripts\update.ps1`, check with `scripts\doctor.ps1`. See [What to expect](#what-to-expect),
+> [Known limitations](#known-limitations) and [Status](#status).
 
 ## Requirements
 
@@ -122,13 +123,13 @@ INFO:     I Am the Director Now 0.1.0 is ready at http://127.0.0.1:8765/ (starte
 
 after a few seconds. The page works from then on. In the background the GPU worker
 loads the video pipeline and pre-encodes the fixed idle-loop prompt, so the first
-scene does not pay for that (`GPU worker ready in 29.3 s` on the target PC; it
-takes about 11 GiB of RAM at that point, which the first scene would otherwise
+scene does not pay for that (`GPU worker ready in 21-25 s` on the target PC; it
+takes about 12 GiB of RAM at that point, which the first scene would otherwise
 take). A scene started before that line appears waits for it. `-NoWarmup` leaves
 the GPU worker to the first scene instead.
 
 Stop the app with **Ctrl+C** in its console: the server shuts down, the GPU worker
-and the director stop, and the console prints `Stopped.` (a few seconds). Closing
+and the director stop, and the console prints `Stopped.` (within about 8 s). Closing
 the console window also ends the app, the director and the GPU worker at once.
 Whatever was committed is kept (see *Scene memory and restarts*).
 
@@ -148,7 +149,7 @@ one large widescreen player with the direction box underneath:
    happens from this image"), the scene opens with that action starting from this exact
    image; the prompt cannot move the scene to another place or change its look.
 2. The image appears at once as a still labelled **Starting image** while the status
-   line says *Initializing*. The GPU worker loads at startup (about 30 s, see *Start*);
+   line says *Initializing*. The GPU worker loads at startup (about 25 s, see *Start*);
    a scene started before it is ready waits for it.
 3. The still gives way to the moving **idle loop** (with a seed prompt, the opening
    action plays first, then its idle loop). The loop repeats for as long as you like.
@@ -164,6 +165,43 @@ next to it. *History* (collapsed under the box) lists your directions verbatim, 
 prompt each one was rendered with, and its status. The video is scaled up smoothly to
 the width of the window; double-click it (or use *Full screen*) for full screen. If the
 browser blocks sound until you interact, the player starts muted; *Sound on* unmutes it.
+
+To start over with another image, press *Add image* next to the direction box; the new
+image begins a new scene. Reloading the page, or restarting the app, brings back the
+last finished scene's idle loop.
+
+### What to expect
+
+Measured on the target PC (RTX 5090, 64 GB RAM) in the release acceptance run
+(details in `docs\build-provenance.md`, "Release acceptance on the target PC"):
+
+| | Typical |
+|---|---|
+| App ready after `start.ps1` / GPU worker warmed up | about 3-5 s / about 25 s |
+| Your image on screen after *Start scene* | under 0.1 s |
+| First idle loop of a new image (no prompt), first scene after a start | about 40 s (the first render also loads the video model into RAM) |
+| A direction, from Enter until its action starts playing | about 36-39 s (director ~4-6 s, render ~23 s, idle loop ~7-8 s) |
+| An image with a seed prompt, until the opening action plays | about 35 s (once the model is loaded) |
+| The first direction after a restart or after a GPU worker failure | about 75-80 s (the GPU worker starts and loads the model again) |
+
+- **Actions are 10 seconds** (241 frames at 24 FPS, 576×320, scaled up smoothly), with
+  sound. Each one plays to its end; nothing cuts into it.
+- **Idle loops are about 2 seconds** (4 s for the zoom fallback, see *Known
+  limitations*) and repeat until the next action is ready; the
+  switch happens at the end of a loop cycle (about 33 ms between the last and the next
+  frame in the measurements).
+- While a direction renders, the current idle keeps looping and the status line says
+  *Rendering next scene*. One direction renders at a time; a newer direction typed
+  meanwhile replaces one that has not started yet.
+- **A seed prompt describes action that starts from your image.** It cannot move the
+  scene to another place, change the look or add a new setting: the pinned model always
+  starts from the image as uploaded. Describe what the people in the picture do.
+- Write directions as visible action ("she sets the table", "he nods slowly"). The CPU
+  director turns them into a detailed prompt grounded in the current frame; *History*
+  shows what was rendered.
+- If something fails (for example the GPU worker crashes), the idle keeps looping, the
+  status line names the failure in one line, and the next direction starts a fresh GPU
+  worker automatically.
 
 ### HTTP API
 
@@ -258,6 +296,7 @@ FAIL  models.ltx: LTX-2.5 bundle: not installed  -> fix: accept the license at h
 | `FAIL  ffmpeg` | Install FFmpeg 8.0.1 (gyan.dev full build) and run `bootstrap.ps1 -FFmpegDir <folder with ffmpeg.exe>` |
 | `FAIL  gpu: nvidia-smi not found` | Install the current NVIDIA driver |
 | `GPU worker warm-up failed (the first scene retries)` | The first scene tries again; the reason is in `.local\logs\gpu-worker.log` |
+| `The last direction failed: WorkerCrashed: GPU worker failed ...` | Type the direction again: the next direction starts a new GPU worker (about 75-80 s). The full error is in *History* (hover it) and in `/api/state`; if it repeats, run the doctor and check free RAM |
 | `FAIL  database: schema version N is newer` | You went back to an older version: update again, or restore the `.bak` that version saved |
 | Bootstrap fails with `Filename too long` | Setup writes files up to ~220 characters below the clone. Enable Windows long paths (as administrator: `New-ItemProperty -Path HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem -Name LongPathsEnabled -Value 1 -PropertyType DWORD -Force`) or clone into a shorter folder such as `C:\src`; bootstrap already turns on Git's long-path support for its own Git calls |
 | `[update] Local changes in the clone` | Commit, stash or revert them; the update changed nothing |
@@ -296,7 +335,14 @@ default:
 # start.ps1 in a hidden pseudo console: Ctrl+C after the GPU warm-up (GPU), and closing the console (CPU only)
 .venv\Scripts\python.exe -I -m pytest -m windows_gpu tests\windows_gpu\test_console_lifecycle.py
 .venv\Scripts\python.exe -I -m pytest -m director_live tests\windows_gpu\test_console_lifecycle.py
+
+# Release acceptance (about 6 and 5 minutes; real media and scene memory, like a user session):
+# literal + seeded sessions and a prompt edit through headless Edge; then worker/app crash recovery
+.venv\Scripts\python.exe -I -m pytest -m windows_gpu tests\windows_gpu\test_release_acceptance.py
 ```
+
+Run the real GPU tests one at a time in the foreground; `tests\windows_gpu\memwatch.py`
+wraps one run with a memory log and a low-memory guard (see its docstring).
 
 ## Where things live
 
@@ -447,7 +493,54 @@ in use. Delete the file to restore the default.
 | `THIRD_PARTY.md` | Third-party components and their licenses |
 | `AGENTS.md` | Rules for coding agents working in this repository |
 
+## Known limitations
+
+Measured on the target PC; none of them blocks the release. Details and numbers are in
+`docs\build-provenance.md`.
+
+- **The camera is not perfectly still.** In some 10 s actions the framing eases back
+  during the first seconds and then holds, although every prompt asks for a static
+  camera (R1).
+- **Short single actions stretched to 10 s can overshoot.** A seed prompt such as
+  "slowly turns his head" has been seen to keep turning until the face is out of view,
+  which leaves a weak first frame (A0) for the next direction (R1). Describe a movement
+  that ends in a held pose ("turns toward the window, then holds still").
+- **Some idle loops are a gentle zoom instead of animation.** When the rendered idle of
+  an anchor is near-still or fails validation, a labelled zoom ping-pong of the anchor
+  frame is used instead (2 of 8 idles in the release run).
+- **Frame 0 is not pixel-identical to the anchor.** LTX reconstructs the conditioning
+  frame at about 27-35 dB PSNR against it, so fine detail can shift slightly at the
+  start of an action (S05/R1).
+- **Every new prompt re-reads the text encoder from disk** (about 22.7 GiB, 12-15 s of
+  each render) because 64 GB of RAM cannot keep it resident next to the other weights.
+  The idle prompt is cached, so idle loops do not pay this.
+- **The first frames of a new clip can start late in the browser.** The first `play()`
+  of a video element can take up to about 130 ms; later switches start in about 50-67 ms
+  (S09).
+- **Identity drifts over many scenes.** Faces, clothing and details can change gradually
+  across a long chain of directions; there is no identity lock.
+- **No visual fact check.** Nothing inspects the rendered frames: the scene memory keeps
+  what you asked for and what was rendered, never what is actually visible ("observed
+  facts" stay empty). The small CPU director can also describe details that are not in
+  the frame (once observed: clothing from the previous scene's person).
+- **Headless measurements.** The timings above come from headless Edge; a headed
+  browser with other tabs and applications open was not measured.
+
+## Future iterations (not in this release)
+
+- An opening from text only, without a starting image.
+- Openings in a new setting from an image (an LTX edit LoRA; the Owner is researching it).
+- Longer or variable-length action segments.
+- Keeping the text encoder resident on machines with more RAM (removes the per-prompt
+  re-read).
+- **S14**: a native NVFP4 Windows build of the LTX kernels.
+- **S15**: further performance tuning.
+
 ## Status
+
+**S00-S13 are complete; version 0.1.0 is the first working release.** S14 (native NVFP4
+Windows build) and S15 (further performance tuning) are deferred enhancements and
+were not started.
 
 Landed:
 
@@ -465,8 +558,7 @@ Landed:
 - **S11** File-drop model replacements, validated at launch, with recorded bundle identity and fallback to the downloaded defaults
 - **S12** Media cleanup under a 2 GiB ceiling that never removes current, A0, leased or in-use media; durable playback leases; startup cleanup of interrupted work
 
-In progress: S13 (the Windows release). Landed so far: `update.ps1` and `doctor.ps1`,
-friendly `start.ps1` checks with `-Open`, the startup warm-up of the GPU worker, a
-verified Ctrl+C / console-close shutdown, and version 0.1.0. S14 (native NVFP4 Windows build) and S15
-(further performance tuning) are deferred enhancements, not part of the first
-release.
+- **S13** The Windows release: `update.ps1` and `doctor.ps1`, friendly `start.ps1`
+  checks with `-Open`, the startup warm-up of the GPU worker, Ctrl+C / console-close
+  shutdown, version 0.1.0, and the real acceptance on the target PC (a literal and a
+  seeded session, a prompt edit, a GPU worker crash and a killed app, each recovered).
