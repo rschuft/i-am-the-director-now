@@ -29,7 +29,7 @@ from i_am_the_director_now.media.anchors import normalize_upload, sha256_file
 from i_am_the_director_now.media.bundle import read_part_manifest, read_published_bundle
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.media.ffmpeg import FFmpegTools, ffmpeg_args, probe, run_tool
-from i_am_the_director_now.models.resolver import BundleUnavailableError, resolve_bundle
+from i_am_the_director_now.models.resolver import BundleUnavailableError, resolve_bundle, select_bundle
 from i_am_the_director_now.settings import load_settings
 
 pytestmark = [pytest.mark.windows_gpu, pytest.mark.skipif(sys.platform != "win32", reason="Windows GPU worker")]
@@ -43,7 +43,7 @@ CEILING_S = 1800.0  # a hang bound per revision, not an expected duration
 
 SETTINGS = load_settings()
 try:
-    LTX = resolve_bundle(SETTINGS, "ltx")
+    LTX = select_bundle(SETTINGS, "ltx")  # the effective (launch) bundle id the worker reports
     resolve_bundle(SETTINGS, "director")
     SKIP = None
 except BundleUnavailableError as exc:

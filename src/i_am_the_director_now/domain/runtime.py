@@ -359,6 +359,7 @@ class SceneRuntime:
         self._jobs: dict[str, _JobState] = {}
         self._closed = False
         self.faults: list[str] = []  # driver defects caught on a lane (should stay empty)
+        self.models: dict[str, Any] | None = None  # this launch's model selection (S11), read-only
         self._director_lane = _Lane("director", self._run_director, self._fault)
         self._gpu_lane = _Lane("gpu", self._run_gpu, self._fault)
 
@@ -433,6 +434,22 @@ class SceneRuntime:
 
     def _last_seq(self) -> int:
         return self._log[-1].seq if self._log else 0
+
+    def record_model_launch(self, director_bundle_id: str, gpu_bundle_id: str, report: Mapping[str, Any]) -> dict:
+        """Persist this launch's model selection (S11) and keep it, with the last-known-good, for diagnostics.
+
+        The last-known-good bundle set is the newest earlier launch whose services started.
+        """
+        with self._lock:
+            previous = self.store.last_model_launch()
+            launch_id = self.store.record_model_launch(director_bundle_id, gpu_bundle_id, report)
+        lkg = None
+        if previous is not None:
+            lkg = {k: previous[k] for k in ("launch_id", "started_at", "director_bundle_id", "gpu_bundle_id")}
+            lkg["director_changed"] = previous["director_bundle_id"] != director_bundle_id
+            lkg["gpu_changed"] = previous["gpu_bundle_id"] != gpu_bundle_id
+        self.models = {**report, "launch_id": launch_id, "last_known_good": lkg}
+        return self.models
 
     @property
     def closed(self) -> bool:
@@ -636,25 +653,38 @@ def start_scene_runtime(
     Scene memory is ``settings.state_db_file`` (``.local\\data\\state.sqlite3``) unless ``store``
     is given; the runtime restores its last committed scene from it.
     """
-    from i_am_the_director_now.inference.client import GpuWorkerClient, default_worker_config, ltx_bundle_probe
+    from i_am_the_director_now.inference.client import (
+        BUNDLE_MISSING_MESSAGE,
+        GpuWorkerClient,
+        WorkerUnavailable,
+        default_worker_config,
+        pinned_bundle_probe,
+    )
     from i_am_the_director_now.media.ffmpeg import FFmpegTools
+    from i_am_the_director_now.models.resolver import BundleUnavailableError, launch_report, select_bundle
     from i_am_the_director_now.steering.director import start_director_service
 
-    probe = ltx_bundle_probe(settings)
-    gpu_bundle_id = probe()  # WorkerUnavailable when the LTX bundle is not installed
+    # Model overrides are read here, once per launch (S11): every worker generation of this launch
+    # gets the same pinned bundle id, and the director is selected (with its fallback) at its start.
+    try:
+        gpu = select_bundle(settings, "ltx")
+    except (BundleUnavailableError, ValueError, OSError) as exc:
+        raise WorkerUnavailable(BUNDLE_MISSING_MESSAGE) from exc
     tools = FFmpegTools.from_settings(settings)
     media = FFmpegMedia(tools, media_root or settings.media_dir)
     if store is None:
         store = SqliteSceneStore.open(settings.state_db_file, MediaRoots.of(media))
     try:
-        client = GpuWorkerClient(worker_config or default_worker_config(settings), bundle_probe=probe)
+        client = GpuWorkerClient(
+            worker_config or default_worker_config(settings), bundle_probe=pinned_bundle_probe(gpu.bundle_id)
+        )
         service = start_director_service(settings)
     except BaseException:
         store.close()
         raise
     try:
-        return SceneRuntime(
-            director=ServiceDirector(service), renderer=client, media=media, gpu_bundle_id=gpu_bundle_id,
+        runtime = SceneRuntime(
+            director=ServiceDirector(service), renderer=client, media=media, gpu_bundle_id=gpu.bundle_id,
             store=store, owned=(service.close, client.stop),
         )  # fmt: skip
     except BaseException:
@@ -662,3 +692,10 @@ def start_scene_runtime(
         client.stop()
         store.close()
         raise
+    try:
+        report = launch_report(service.selection, gpu, settings, director_fallback=service.fallback_reason)
+        runtime.record_model_launch(service.director.bundle_id, gpu.bundle_id, report)
+    except BaseException:
+        runtime.close()
+        raise
+    return runtime

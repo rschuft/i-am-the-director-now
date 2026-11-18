@@ -715,6 +715,8 @@ def create_app(
                 "gpu_bundle_id": snap.gpu_bundle_id,
                 "last_error": snap.last_error,
                 "recovery": rt.recovery.to_json(),
+                # Read-only (S11): this launch's model selection; there is no API to choose models.
+                "diagnostics": {"models": getattr(rt, "models", None)},
             }
         )
 
@@ -813,7 +815,12 @@ def create_app(
         else:
             status = {"model_id": snap.director_id, "bundle_id": snap.director_id, "multimodal_validated": None,
                       "prompt_revision": snap.director_prompt_sha256}  # fmt: skip
-        return _json({**status, "context_health": context_health(snap)})
+        models = getattr(rt, "models", None) or {}
+        director_models = None
+        if models:
+            director_models = {**models.get("director", {}), "last_known_good": models.get("last_known_good"),
+                               "launch_id": models.get("launch_id")}  # fmt: skip
+        return _json({**status, "models": director_models, "context_health": context_health(snap)})
 
     if dist.is_dir():
         app.mount("/", StaticFiles(directory=dist), name="web")

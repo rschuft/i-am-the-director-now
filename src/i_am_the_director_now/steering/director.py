@@ -26,7 +26,7 @@ import hashlib
 import json
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -406,7 +406,7 @@ class Director:
 
 @dataclass(frozen=True)
 class DirectorStatus:
-    """Backs the later ``GET /api/director/status``; no paths a user could select."""
+    """Backs ``GET /api/director/status``; no paths a user could select."""
 
     model_id: str
     bundle_id: str
@@ -420,15 +420,27 @@ class DirectorStatus:
     threads: int
     ctx_size: int
     restarts: int
+    bundle_source: str = "default"  # "default" | "override" (S11)
+    fallback_reason: str | None = None  # why an override was not used after its real validation
 
 
 class DirectorService:
     """The resident CPU director: one supervised llama-server, prompt loader, director."""
 
-    def __init__(self, server: LlamaServer, prompts: PromptLoader, director: Director) -> None:
+    def __init__(
+        self,
+        server: LlamaServer,
+        prompts: PromptLoader,
+        director: Director,
+        *,
+        selection: Any = None,
+        fallback_reason: str | None = None,
+    ) -> None:
         self.server = server
         self.prompts = prompts
         self.director = director
+        self.selection = selection  # the SelectedBundle the server runs (S11)
+        self.fallback_reason = fallback_reason
 
     def status(self) -> DirectorStatus:
         revision = self.prompts.current()
@@ -446,6 +458,8 @@ class DirectorService:
             threads=self.server.cfg.threads,
             ctx_size=self.server.cfg.ctx_size,
             restarts=self.server.restarts,
+            bundle_source=getattr(self.selection, "source", "default"),
+            fallback_reason=self.fallback_reason,
         )
 
     def close(self) -> None:
@@ -458,24 +472,54 @@ class DirectorService:
         self.close()
 
 
-def start_director_service(settings: Any, *, threads: int | None = None, **director_options: Any) -> DirectorService:
-    """Resolve the pinned binary and verified bundle, start and validate the service."""
-    from i_am_the_director_now.models.resolver import resolve_bundle
+def start_director_service(
+    settings: Any,
+    *,
+    threads: int | None = None,
+    server_exe: Path | None = None,
+    server_factory: Any = LlamaServer,
+    **director_options: Any,
+) -> DirectorService:
+    """Select the director bundle (overrides read once, here), start and validate the service.
 
-    bundle = resolve_bundle(settings, DIRECTOR_BUNDLE)
+    A director override that passed its header checks must still pass the server's real
+    image-grounded startup probe; if it does not, the override is rejected with that reason and
+    the service starts on the verified downloaded default (the last-known-good director) instead.
+    A failure of the default itself is raised.
+    """
+    from i_am_the_director_now.models.overrides import rejected_by_validation
+    from i_am_the_director_now.models.resolver import select_bundle
+
+    selection = select_bundle(settings, DIRECTOR_BUNDLE)
     settings.local_dir.mkdir(parents=True, exist_ok=True)
     prompts = PromptLoader(settings.default_director_prompt, settings.director_prompt_file)
     prompts.current()  # first use creates the editable copy
+    exe = server_exe or resolve_llama_server(settings)
+    fallback_reason = None
+    try:
+        server = _start_server(settings, exe, selection, threads, server_factory)
+    except LlamaServerError as exc:
+        if not selection.overridden:
+            raise
+        fallback_reason = f"the director override failed its startup validation: {exc}"[:1000]
+        slots = tuple(rejected_by_validation(s, fallback_reason) if s.status == "selected" else s for s in selection.slots)
+        selection = replace(select_bundle(settings, DIRECTOR_BUNDLE, use_overrides=False), slots=slots)
+        server = _start_server(settings, exe, selection, threads, server_factory)
+    director = Director(server, prompts, selection.bundle_id, **director_options)
+    return DirectorService(server, prompts, director, selection=selection, fallback_reason=fallback_reason)
+
+
+def _start_server(settings: Any, exe: Path, selection: Any, threads: int | None, factory: Any) -> LlamaServer:
     cfg_kwargs: dict[str, Any] = {} if threads is None else {"threads": threads}
     cfg = LlamaServerConfig(
-        server_exe=resolve_llama_server(settings),
-        model=bundle.files[DIRECTOR_MODEL_FILE],
-        mmproj=bundle.files[DIRECTOR_MMPROJ_FILE],
-        model_alias=bundle.bundle_id,
+        server_exe=exe,
+        model=selection.files[DIRECTOR_MODEL_FILE],
+        mmproj=selection.files[DIRECTOR_MMPROJ_FILE],
+        model_alias=selection.bundle_id,
         cwd=settings.local_dir,
         log_file=settings.logs_dir / "director-llama-server.log",
         **cfg_kwargs,
     )
-    server = LlamaServer(cfg)
+    server = factory(cfg)
     server.start()
-    return DirectorService(server, prompts, Director(server, prompts, bundle.bundle_id, **director_options))
+    return server

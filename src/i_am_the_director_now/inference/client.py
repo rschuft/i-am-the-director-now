@@ -110,17 +110,26 @@ class WorkerStatus:
 
 
 def ltx_bundle_probe(settings: Any) -> Callable[[], str]:
-    """Return a probe giving the verified LTX bundle id or raising ``WorkerUnavailable``."""
+    """Return a probe giving the effective LTX bundle id or raising ``WorkerUnavailable``.
+
+    Each call re-reads the model overrides; the scene runtime calls it once at launch and pins
+    the result (:func:`pinned_bundle_probe`), so a worker restart never adopts a replacement.
+    """
 
     def probe() -> str:
-        from i_am_the_director_now.models.resolver import BundleUnavailableError, resolve_bundle
+        from i_am_the_director_now.models.resolver import BundleUnavailableError, select_bundle
 
         try:
-            return resolve_bundle(settings, "ltx").bundle_id
+            return select_bundle(settings, "ltx").bundle_id
         except (BundleUnavailableError, ValueError, OSError) as exc:
             raise WorkerUnavailable(BUNDLE_MISSING_MESSAGE) from exc
 
     return probe
+
+
+def pinned_bundle_probe(bundle_id: str) -> Callable[[], str]:
+    """A probe that always names the bundle selected at launch (every worker generation)."""
+    return lambda: bundle_id
 
 
 def build_worker_args(cfg: WorkerConfig, generation: int, bundle_id: str) -> list[str]:

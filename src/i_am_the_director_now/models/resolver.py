@@ -1,15 +1,33 @@
-"""Resolve verified model bundles for the runtime (S01 scope: downloaded bundles only).
+"""Resolve the model bundles the runtime uses.
 
-The application never downloads at startup; it only reads the resolved manifest written
-by ``python -m i_am_the_director_now.models fetch``. File-drop overrides arrive in S11.
+:func:`resolve_bundle` returns a verified DOWNLOADED bundle (``.local/models/bundles.json``,
+written by ``python -m i_am_the_director_now.models fetch``); the application never downloads at
+startup. :func:`select_bundle` (S11) returns the EFFECTIVE bundle for a launch: the downloaded
+defaults plus every file-drop override in ``.local/models/overrides/<slot>/`` that passes its
+checks (:mod:`.overrides`), with its immutable identity and bundle id. Overrides are read only
+here, once per launch; the GPU worker re-resolves at its own start only to prove it still sees
+the same bundle id.
 """
 
 from __future__ import annotations
 
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
+from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.models.manifest import BUNDLE_SPECS, read_bundle_manifest
+from i_am_the_director_now.models.overrides import (
+    DEFAULT,
+    FileIdentity,
+    HashCache,
+    SelectedBundle,
+    compute_bundle_id,
+    select_director_override,
+    select_ltx_overrides,
+    unknown_entries,
+)
 from i_am_the_director_now.settings import Settings
 
 
@@ -41,3 +59,75 @@ def resolve_bundle(settings: Settings, name: str) -> ResolvedBundle:
     if missing:
         raise BundleUnavailableError(f"Model bundle {name!r} is missing {', '.join(missing)}; rerun bootstrap -Models.")
     return ResolvedBundle(name, entry["bundle_id"], entry["revision"], files)
+
+
+def hash_cache_file(settings: Settings) -> Path:
+    return settings.cache_dir / "model-hashes.json"
+
+
+def identity_inputs(settings: Settings, name: str) -> dict[str, str]:
+    """Non-file identity inputs: LTX upstream commit, recipe id and quantization (GPU), llama.cpp build (director)."""
+    try:
+        lock = tomllib.loads(settings.components_lock_file.read_text(encoding="utf-8"))
+        if name == "ltx":
+            return {"ltx_upstream": lock["ltx"]["commit"], "recipe_id": recipe.RECIPE_ID,
+                    "quantization": recipe.QUANTIZATION}  # fmt: skip
+        return {"llama_cpp": lock["llama_cpp"]["binary_build_tag"]}
+    except (OSError, KeyError, tomllib.TOMLDecodeError) as exc:
+        raise BundleUnavailableError(f"cannot read the component pins for bundle identity: {exc}") from None
+
+
+def _default_identities(settings: Settings, name: str, base: ResolvedBundle) -> dict[str, FileIdentity]:
+    entry = read_bundle_manifest(settings.bundle_manifest_file)[name]
+    identities = {}
+    for record in entry["files"]:
+        local = base.files[record["path"]]
+        size = local.stat().st_size
+        if size != record["bytes"]:
+            raise BundleUnavailableError(
+                f"{record['path']} is {size} bytes, the verified file was {record['bytes']}; rerun bootstrap -Models"
+            )
+        identities[record["path"]] = FileIdentity(
+            record["path"], DEFAULT, f"downloaded/{name}/{record['path']}", local, size, record["sha256"]
+        )
+    return identities
+
+
+def select_bundle(settings: Settings, name: str, *, use_overrides: bool = True) -> SelectedBundle:
+    """The effective bundle ``name`` for this launch (defaults + validated overrides)."""
+    base = resolve_bundle(settings, name)
+    files = _default_identities(settings, name, base)
+    reports = ()
+    if use_overrides:
+        hashes = HashCache(hash_cache_file(settings))
+        defaults = {role: f.path for role, f in files.items()}
+        select = select_ltx_overrides if name == "ltx" else select_director_override
+        adopted, reports = select(settings.models_overrides_dir, defaults, hashes)
+        files.update(adopted)
+        hashes.save()
+    label = BUNDLE_SPECS[name].label
+    extra = identity_inputs(settings, name)
+    identity = tuple(files[role] for role in BUNDLE_SPECS[name].files)
+    return SelectedBundle(
+        name=name,
+        label=label,
+        bundle_id=compute_bundle_id(label, base.revision, identity, extra),
+        base_bundle_id=base.bundle_id,
+        revision=base.revision,
+        files={f.role: f.path for f in identity},
+        identity=identity,
+        slots=reports,
+        identity_extra=extra,
+    )
+
+
+def launch_report(
+    director: SelectedBundle, gpu: SelectedBundle, settings: Settings, *, director_fallback: str | None = None
+) -> dict[str, Any]:
+    """The model selection of one launch, JSON-ready (relative refs only; persisted and served)."""
+    return {
+        "overrides_read": "at launch only; replacing a model takes an app restart",
+        "director": {**director.to_json(), "fallback_reason": director_fallback},
+        "gpu": gpu.to_json(),
+        "unassigned": [r.to_json() for r in unknown_entries(settings.models_overrides_dir)],
+    }

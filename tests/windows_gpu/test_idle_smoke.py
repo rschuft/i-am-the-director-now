@@ -35,7 +35,7 @@ from i_am_the_director_now.media.bundle import (
 )
 from i_am_the_director_now.media.ffmpeg import FFmpegTools, ffmpeg_args, probe, run_tool
 from i_am_the_director_now.media.package import ACTION_FILE, ANCHOR_FILE, MediaSpec, validate_browser_mp4
-from i_am_the_director_now.models.resolver import BundleUnavailableError, resolve_bundle
+from i_am_the_director_now.models.resolver import BundleUnavailableError, select_bundle
 from i_am_the_director_now.settings import load_settings
 
 pytestmark = [pytest.mark.windows_gpu, pytest.mark.skipif(sys.platform != "win32", reason="Windows GPU worker")]
@@ -47,7 +47,7 @@ NO_WINDOW = 0x08000000
 
 SETTINGS = load_settings()
 try:
-    LTX = resolve_bundle(SETTINGS, "ltx")
+    LTX = select_bundle(SETTINGS, "ltx")  # the effective (launch) bundle id the worker reports
     SKIP = None
 except BundleUnavailableError as exc:
     LTX, SKIP = None, f"LTX bundle not verified ({exc}); run bootstrap -Models after Hugging Face access"

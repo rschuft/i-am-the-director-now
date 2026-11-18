@@ -149,7 +149,7 @@ The page uses the loopback HTTP API (S07):
 |---|---|
 | `POST /api/seed` | Multipart `image` plus an optional `seed_prompt`. Image only = the image is the first scene (literal anchor); with a seed prompt, an opening action renders from it first. Starts a new scene; returns `epoch` and `revision`. |
 | `POST /api/scene` | JSON `{"instruction": "..."}`: the next direction (kept verbatim, at most 2000 characters). Returns its `revision`. Sent before the first idle loop is ready, it waits. |
-| `GET /api/state` | Current action/idle/anchor media URLs, preview, rendering status, recent directions, preferences and the startup recovery report. |
+| `GET /api/state` | Current action/idle/anchor media URLs, preview, rendering status, recent directions, preferences, the startup recovery report and the read-only model selection (`diagnostics.models`). |
 | `GET /api/events` | Server-sent events of every state change, resumable with `Last-Event-ID` (or `?after=<seq>` from the state). |
 | `PATCH /api/preferences` | Resolution and FPS; only the validated profile (576x320 at 24 FPS) is accepted. Saved and restored at the next launch. |
 | `POST /api/playback` | Lease heartbeat/release for the media the player holds. |
@@ -187,6 +187,9 @@ default:
 
 # Real CPU llama-server with the Gemma director bundle
 .venv\Scripts\python.exe -I -m pytest -m director_live tests\contract\test_director_live.py
+
+# Model replacements across real launches (hard links; runs only while .local\models\overrides is empty)
+.venv\Scripts\python.exe -I -m pytest -m director_live tests\contract\test_model_overrides_live.py
 ```
 
 ## Where things live
@@ -200,12 +203,12 @@ Nothing below is committed; `.venv\` and `.local\` are Git-ignored.
 | `.local\upstream\LTX-2\` | Read-only pinned LTX-2 source checkout |
 | `.local\models\downloaded\<bundle>\` | Verified model files |
 | `.local\models\bundles.json` | Read-only list of the bundles verified on this machine |
-| `.local\models\overrides\` | Reserved for replacement models (file-drop support arrives in S11) |
+| `.local\models\overrides\<slot>\` | Your replacement models (see *Replacing models*); empty = the downloaded defaults |
 | `.local\config\ffmpeg.json` | FFmpeg location and hashes recorded by bootstrap |
 | `.local\config\director.system.md` | Your editable director prompt (see below) |
-| `.local\cache\` | uv, Hugging Face and other download caches |
+| `.local\cache\` | uv, Hugging Face and other download caches; `model-hashes.json` caches replacement-model SHA-256 |
 | `.local\media\` | Generated media: `staging\`, `published\`, `uploads\` |
-| `.local\data\state.sqlite3` | Scene memory (SQLite): scenes, directions, scene context, preferences |
+| `.local\data\state.sqlite3` | Scene memory (SQLite): scenes, directions, scene context, preferences, model selection per launch |
 | `.local\logs\` | Logs |
 
 ## Scene memory and restarts
@@ -228,6 +231,64 @@ previous one is no longer continued. Deleting `state.sqlite3` and its
 `-wal`/`-shm` files (with the app stopped) forgets all scenes and preferences; media already in `.local\media\`
 are left alone. Before a future version changes the database layout it saves a
 copy next to it (`state.sqlite3.v<N>-<time>.bak`).
+
+## Replacing models
+
+You can replace the CPU director model or single LTX components by dropping files
+into `.local\models\overrides\<slot>\`. There is no model menu: the folder name is
+the file's role, and replacements are read **only when the app starts**. A running
+app never swaps models between scenes; restart it to adopt (or drop) a
+replacement. The downloaded files in `.local\models\downloaded\` are never
+changed.
+
+| Slot folder | Put exactly | Must match |
+|---|---|---|
+| `director\` | `model.gguf` + `mmproj.gguf` (+ optional `manifest.toml`) | A Gemma 4 E2B-compatible multimodal GGUF (fine-tune or other quantization) and its matching vision projector |
+| `transformer\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 22B distilled transformer, BF16 |
+| `text_encoder\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 Gemma text encoder with projection, BF16 |
+| `video_vae\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 video VAE |
+| `audio_vae\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 audio VAE |
+| `spatial_upscaler\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 x2 latent spatial upscaler |
+| `lora\` | checked for format only, **never applied** | The locked recipe uses no LoRA |
+
+At startup each non-empty slot is checked without loading any weights:
+
+- **LTX slots**: the checkpoint must be complete (its header's data extent equals
+  the file size) and have exactly the tensor names, shapes and dtypes of the
+  downloaded component. A file meant for another slot (for example the audio VAE
+  in `video_vae\`), a GGUF, an integer-quantized (ComfyUI INT8) or FP8 variant, a
+  truncated or still-downloading file, a sub-folder or a second file is rejected.
+- **Director**: both files must be complete GGUF; `model.gguf` must have the
+  default's architecture (`gemma4`: layers, widths, attention heads), tokenizer,
+  vocabulary size and a chat template; `mmproj.gguf` must be the same kind of
+  vision projector, projecting to the model's width. Then the director must pass
+  its real image test (it is shown a red square and must answer "red"). If that
+  fails, the director starts on the downloaded default instead, and video is
+  unaffected.
+- `manifest.toml` is optional provenance and is validated when present (an
+  unknown key, another family or another recipe rejects the slot). For the
+  director: `family = "gemma4-e2b"`, `base_model`, `model_format = "gguf"`,
+  `modalities = ["text", "image"]`, `projector_source`, `quantization`. For LTX
+  slots: `base_model`, `recipe_id = "distilled-2.5-two-stage"`, `source`, `notes`.
+  A manifest never makes a structurally different file acceptable.
+
+A rejected slot keeps the downloaded default for that role; the other slots are
+unaffected. Every launch gets bundle ids computed from the files actually used
+(role, source, relative path, size and SHA-256, plus the LTX source commit, render
+recipe and weight policy, or the llama.cpp build for the director). A replacement
+file is hashed once and cached by path, size and modification time, so later
+restarts are quick. Each scene records the bundle ids it was made with.
+
+Where to see what happened: `GET /api/state` → `diagnostics.models` (selected
+files, every slot with `selected`/`rejected` and the reason, the director
+fallback, and the previous launch as `last_known_good`) and
+`GET /api/director/status` → `models`. The same report is stored per launch in
+`state.sqlite3` (`model_launches`).
+
+**Rolling back:** stop the app, delete the slot folder (or the whole
+`overrides\` folder), start again. To save disk space you can create a hard link
+instead of a copy (`New-Item -ItemType HardLink -Path <slot>\model.gguf -Target <file>`,
+same drive); deleting the link leaves the original file alone.
 
 ## The director prompt
 
@@ -269,8 +330,8 @@ Landed:
 - **S08** Widescreen browser player, starting image and idle loop, direction input, status and history
 - **S09** Two-element playback: the next clip preloads underneath; actions always play whole and idles loop until the successor is ready, cutting only at the idle seam
 - **S10** Persisted scene memory (SQLite) and restart recovery: the last committed scene and its director context resume after a restart
+- **S11** File-drop model replacements, validated at launch, with recorded bundle identity and fallback to the downloaded defaults
 
-In progress: S11-S13 (model replacements, cleanup and the
-Windows release). S14 (native NVFP4 Windows build) and S15
+In progress: S12-S13 (cleanup and the Windows release). S14 (native NVFP4 Windows build) and S15
 (further performance tuning) are deferred enhancements, not part of the first
 release.

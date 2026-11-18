@@ -11,7 +11,9 @@ foreign keys on), migrated on open (:mod:`.migrations`). What it holds is small 
 * ``contexts`` + ``facts`` - each scene-context revision: rolling summary, user-stated
   constraints and visually observed facts with their confidence and provenance;
 * ``assets`` / ``leases`` / ``preferences`` - media the metadata refers to (and orphans found
-  at startup, for S12), playback leases (S12) and the user's render preferences.
+  at startup, for S12), playback leases (S12) and the user's render preferences;
+* ``model_launches`` (S11) - per started launch, the effective director/GPU bundle ids and the
+  model selection report; the newest row is the last-known-good bundle set.
 
 Paths are stored relative to the managed media roots (``uploads/...``, ``published/...``);
 no image or video bytes, and no model context or KV cache, are ever stored.
@@ -378,7 +380,31 @@ class SqliteSceneStore:
                 [(key, _json(value), SCHEMA_VERSION) for key, value in sorted(preferences.items())],
             )
 
+    def record_model_launch(self, director_bundle_id: str, gpu_bundle_id: str, report: Mapping[str, Any]) -> int:
+        """Record a launch whose services started with these bundles (S11); returns its id."""
+        with self._transaction() as db:
+            cursor = db.execute(
+                "INSERT INTO model_launches (started_at, director_bundle_id, gpu_bundle_id, report_json)"
+                " VALUES (?, ?, ?, ?)",
+                (self._now(), director_bundle_id, gpu_bundle_id, _json(report)),
+            )
+            return int(cursor.lastrowid)
+
     # -- reads ---------------------------------------------------------------------------
+
+    def last_model_launch(self) -> dict[str, Any] | None:
+        """The newest recorded launch (the last-known-good bundle set), or ``None``."""
+        rows = self._query("SELECT * FROM model_launches ORDER BY launch_id DESC LIMIT 1")
+        if not rows:
+            return None
+        row = rows[0]
+        return {
+            "launch_id": row["launch_id"],
+            "started_at": row["started_at"],
+            "director_bundle_id": row["director_bundle_id"],
+            "gpu_bundle_id": row["gpu_bundle_id"],
+            "report": json.loads(row["report_json"]),
+        }
 
     def _query(self, sql: str, params: Sequence[Any] = ()) -> list[sqlite3.Row]:
         with self._lock:

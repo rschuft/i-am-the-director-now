@@ -36,6 +36,7 @@ from i_am_the_director_now.media.bundle import (
     stage_file_record,
     write_part_manifest,
 )
+from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.server import api
 from i_am_the_director_now.server.api import create_app, uvicorn_config
@@ -826,7 +827,7 @@ def test_state_after_a_restart_serves_the_committed_head_and_preferences_persist
         assert idle.status_code == 200 and idle.content == IDLE_BYTES
         recovery = state["recovery"]
         assert recovery["head_bundle_id"] == before["current"]["bundle_id"] and recovery["interrupted_revisions"] == []
-        assert recovery["store"]["file"] == "state.sqlite3" and recovery["store"]["schema_version"] == 1
+        assert recovery["store"]["file"] == "state.sqlite3" and recovery["store"]["schema_version"] == SCHEMA_VERSION
 
         context = c.get("/api/director/context").json()
         assert context["director_input"] == context_before["director_input"]
@@ -870,3 +871,48 @@ def test_scene_context_lists_planned_requests_apart_from_rendered_ones(client, r
     view = client.get("/api/scene-context").json()
     assert view["planned"]["items"] == []
     assert [i["requested"] for i in view["rendered"]["items"]] == ["set the table", "pour the wine"]
+
+
+def test_model_selection_is_read_only_diagnostics_with_the_last_known_good(tmp_path) -> None:
+    """S11: each launch's model selection is recorded in SQLite and served read-only."""
+    rig = Rig(tmp_path)
+    rig.persistent = True
+    base_factory = rig.factory
+    reports = [
+        {"director": {"bundle_id": DIRECTOR, "source": "default", "slots": []}, "gpu": {"bundle_id": GPU, "slots": []}},
+        {"director": {"bundle_id": DIRECTOR, "source": "default", "fallback_reason": "probe failed",
+                      "slots": [{"slot": "director", "status": "rejected", "reason": "probe failed"}]},
+         "gpu": {"bundle_id": "ltx25-distilled@ffffffffffff", "source": "override",
+                 "slots": [{"slot": "video_vae", "status": "selected", "reason": None}]}},
+    ]  # fmt: skip
+
+    def factory(settings):
+        runtime = base_factory(settings)
+        report = reports.pop(0)
+        runtime.record_model_launch(report["director"]["bundle_id"], report["gpu"]["bundle_id"], report)
+        return runtime
+
+    rig.factory = factory
+    with _launch(rig) as c:
+        assert c.get("/").status_code == 200
+        first = c.get("/api/state").json()["diagnostics"]["models"]
+        assert first["last_known_good"] is None and first["gpu"]["bundle_id"] == GPU
+    with _launch(rig) as c:
+        assert c.get("/").status_code == 200
+        models = c.get("/api/state").json()["diagnostics"]["models"]
+        assert models["launch_id"] == first["launch_id"] + 1
+        lkg = models["last_known_good"]
+        assert (lkg["launch_id"], lkg["director_bundle_id"], lkg["gpu_bundle_id"]) == (first["launch_id"], DIRECTOR, GPU)
+        assert (lkg["director_changed"], lkg["gpu_changed"]) == (False, True)
+        assert models["gpu"]["slots"][0] == {"slot": "video_vae", "status": "selected", "reason": None}
+        status = c.get("/api/director/status").json()
+        assert status["models"]["fallback_reason"] == "probe failed"
+        assert status["models"]["slots"][0]["status"] == "rejected" and status["models"]["last_known_good"] == lkg
+        # read-only: there is no route to choose or upload models
+        assert c.post("/api/models", json={}).status_code in (404, 405)
+        assert c.patch("/api/preferences", json={"model": "x"}).status_code == 422
+    store = SqliteSceneStore.open(rig.settings.state_db_file, MediaRoots.of(rig.media))
+    try:
+        assert store.last_model_launch()["gpu_bundle_id"] == "ltx25-distilled@ffffffffffff"
+    finally:
+        store.close()

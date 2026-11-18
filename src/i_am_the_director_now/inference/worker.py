@@ -98,29 +98,29 @@ def check_request_paths(request: RenderRequest, roots: tuple[str, ...]) -> Path:
 
 
 def verify_ltx_bundle(expected_bundle_id: str):
-    """Resolve the verified LTX bundle (hashes checked at download) and re-check its files' sizes."""
-    from i_am_the_director_now.models.manifest import read_bundle_manifest
-    from i_am_the_director_now.models.resolver import BundleUnavailableError, resolve_bundle
+    """Re-resolve the effective LTX bundle and require the id the app selected at launch.
+
+    The app reads model overrides once at launch and passes that bundle id to every worker
+    generation; if the overrides (or a default file) changed since, the ids differ and the worker
+    refuses to start rather than adopt a replacement between scenes.
+    """
+    from i_am_the_director_now.models.resolver import BundleUnavailableError, select_bundle
     from i_am_the_director_now.settings import load_settings
 
     settings = load_settings()
     try:
-        bundle = resolve_bundle(settings, LTX_BUNDLE)
+        bundle = select_bundle(settings, LTX_BUNDLE)
     except BundleUnavailableError as exc:
         raise StartupFailure(str(exc), code="BUNDLE_UNAVAILABLE") from None
     if bundle.bundle_id != expected_bundle_id:
         raise StartupFailure(
-            f"installed LTX bundle {bundle.bundle_id} is not the requested {expected_bundle_id}",
+            f"the LTX model files are now bundle {bundle.bundle_id}, not {expected_bundle_id} selected at launch "
+            "(model overrides changed while the app was running); restart the app to adopt them",
             code="BUNDLE_UNAVAILABLE",
         )
-    entry = read_bundle_manifest(settings.bundle_manifest_file)[LTX_BUNDLE]
-    for record in entry["files"]:
-        size = Path(record["local_path"]).stat().st_size
-        if size != record["bytes"]:
-            raise StartupFailure(
-                f"{record['path']} is {size} bytes, the verified file was {record['bytes']}; rerun bootstrap -Models",
-                code="BUNDLE_UNAVAILABLE",
-            )
+    for f in bundle.identity:
+        if f.source == "override":
+            log.info("LTX override in use: %s -> %s (%d bytes, sha256 %s)", f.role, f.ref, f.bytes, f.sha256)
     return bundle
 
 

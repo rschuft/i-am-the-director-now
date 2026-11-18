@@ -170,7 +170,27 @@ _V1 = (
     )""",
 )
 
-MIGRATIONS: tuple[Migration, ...] = (Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),)
+# --- migration 2: model bundle selection per launch (S11) -----------------------------------
+#
+# One row per launch whose services started: the effective director and GPU bundle ids and the
+# selection report (selected files as relative refs with sizes and SHA-256, every override slot
+# with its status and reason, any director fallback). The newest row before a launch is that
+# launch's last-known-good bundle set.
+
+_V2 = (
+    """CREATE TABLE model_launches (
+        launch_id INTEGER PRIMARY KEY,
+        started_at TEXT NOT NULL,
+        director_bundle_id TEXT NOT NULL,
+        gpu_bundle_id TEXT NOT NULL,
+        report_json TEXT NOT NULL         -- selection report; relative refs only, no absolute paths
+    )""",
+)
+
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
+    Migration(2, "model bundle selection per launch", _V2),
+)
 SCHEMA_VERSION = MIGRATIONS[-1].version
 
 

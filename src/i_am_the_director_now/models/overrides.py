@@ -1,0 +1,568 @@
+"""File-drop model overrides (S11): slots, header-only validation, file identity and bundle ids.
+
+Layout: ``.local\\models\\overrides\\<slot>\\``; the folder name is the slot's role.
+
+======================  =====================================================================
+Slot                    Holds
+======================  =====================================================================
+``director\\``           ``model.gguf`` + ``mmproj.gguf`` (+ optional ``manifest.toml``): a Gemma 4
+                        E2B-compatible multimodal GGUF and its matching vision projector
+``transformer\\``        one LTX-2.5 distilled transformer ``.safetensors`` (+ optional manifest)
+``text_encoder\\``       one LTX-2.5 Gemma text encoder ``.safetensors`` (+ optional manifest)
+``video_vae\\``          one LTX-2.5 video VAE ``.safetensors`` (+ optional manifest)
+``audio_vae\\``          one LTX-2.5 audio VAE ``.safetensors`` (+ optional manifest)
+``spatial_upscaler\\``   one LTX-2.5 x2 latent spatial upscaler ``.safetensors`` (+ optional manifest)
+``lora\\``               validated for format only and never applied: the locked recipe enables
+                        no LoRA
+======================  =====================================================================
+
+Rules. Overrides are read once, at launch (:func:`select_bundle`); nothing reloads them while the
+app runs. A slot adopts its override only when it holds exactly the files above and every check
+passes; otherwise the slot is ``rejected`` with a reason and keeps the verified downloaded
+default (``.local\\models\\downloaded``, never modified). An empty or absent slot folder means
+"use the default".
+
+* LTX slots: the file must be a complete safetensors checkpoint whose tensor names, shapes and
+  dtypes equal the default component's (read from both headers; no weights are loaded), so a
+  wrong-role file (an audio VAE in ``video_vae\\``), a GGUF, an integer-quantized (ComfyUI INT8)
+  or FP8 variant, and a truncated/partial file are all refused.
+* Director slot: both files must be complete GGUF; ``model.gguf`` must have the default's
+  architecture and structure (``gemma4``: block count, embedding width, attention heads,
+  per-layer input width, shared KV layers), the same tokenizer model and vocabulary size and a
+  chat template; ``mmproj.gguf`` must be a CLIP vision projector of the default's projector type
+  whose projection width equals the model's embedding width. The final word is the director's
+  real image-grounded startup probe (``steering.director.start_director_service``): if it fails,
+  the director starts on the default instead.
+* ``manifest.toml`` is optional provenance. It is validated when present (unknown keys, a wrong
+  family/format or another recipe id reject the slot) and can never make a structurally
+  different file acceptable.
+
+Identity. Each effective bundle id is ``<label>@<12 hex>``: the SHA-256 of a canonical JSON
+identity - every selected file's role, source (default/override), relative path, byte size and
+SHA-256, plus the LTX upstream commit, recipe id and quantization policy (GPU) or the
+llama.cpp build (director). Default files use the SHA-256 verified at download; override files
+are hashed once and cached by (path, size, mtime) in ``.local\\cache\\model-hashes.json``, so a
+restart does not rehash them.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import tomllib
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from i_am_the_director_now.inference import recipe
+from i_am_the_director_now.models.formats import (
+    FormatError,
+    GgufHeader,
+    SafetensorsHeader,
+    read_gguf_header,
+    read_safetensors_header,
+    sniff,
+)
+from i_am_the_director_now.models.manifest import DIRECTOR, LTX
+
+DIRECTOR_SLOT = "director"
+LORA_SLOT = "lora"
+# LTX slot -> the default component's repository path (manifest.LTX.files order).
+LTX_SLOTS: dict[str, str] = dict(
+    zip(("transformer", "text_encoder", "video_vae", "audio_vae", "spatial_upscaler"), LTX.files, strict=True)
+)
+SLOTS = (DIRECTOR_SLOT, *LTX_SLOTS, LORA_SLOT)
+DIRECTOR_MODEL_NAME = "model.gguf"
+DIRECTOR_MMPROJ_NAME = "mmproj.gguf"
+DIRECTOR_PARTS = {DIRECTOR_MODEL_NAME: DIRECTOR.files[0], DIRECTOR_MMPROJ_NAME: DIRECTOR.files[1]}
+MANIFEST_NAME = "manifest.toml"
+PARTIAL_SUFFIXES = (".part", ".partial", ".tmp", ".crdownload", ".download", ".incomplete", ".aria2")
+
+SELECTED, REJECTED = "selected", "rejected"
+DEFAULT, OVERRIDE = "default", "override"
+
+HASH_CACHE_SCHEMA = "i-am-the-director-now.model-hashes.v1"
+_BLOCK = 8 << 20
+
+# Director structure keys that must equal the default model's (``<arch>.`` prefixed).
+_DIRECTOR_STRUCTURE = (
+    "block_count",
+    "embedding_length",
+    "attention.head_count",
+    "attention.head_count_kv",
+    "embedding_length_per_layer_input",
+    "attention.shared_kv_layers",
+)
+_PROJECTOR_STRUCTURE = (
+    "clip.vision.projector_type",
+    "clip.vision.projection_dim",
+    "clip.vision.embedding_length",
+    "clip.vision.block_count",
+    "clip.vision.patch_size",
+)
+_LTX_MANIFEST_KEYS = {"base_model", "recipe_id", "source", "notes"}
+_DIRECTOR_MANIFEST_KEYS = {"family", "base_model", "model_format", "modalities", "projector_source", "quantization",
+                           "source", "notes"}  # fmt: skip
+_LORA_MANIFEST_REQUIRED = {"base_model", "recipe_id", "strength"}
+DIRECTOR_FAMILY = "gemma4-e2b"
+LORA_NOT_APPLIED = (
+    f"not applied: the locked recipe {recipe.RECIPE_ID} enables no LoRA, so no LoRA is loaded "
+    "and the GPU bundle is unchanged"
+)
+
+
+class SlotRejected(ValueError):
+    """An override slot cannot be adopted; the message is the user-facing reason."""
+
+
+# --- reports -----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FileIdentity:
+    role: str  # the default component's repository path this file serves as
+    source: str  # "default" | "override"
+    ref: str  # relative display path: downloaded/<bundle>/<repo path> or overrides/<slot>/<name>
+    path: Path
+    bytes: int
+    sha256: str
+
+    def to_json(self) -> dict[str, Any]:
+        return {"role": self.role, "source": self.source, "ref": self.ref, "bytes": self.bytes, "sha256": self.sha256}
+
+
+@dataclass(frozen=True)
+class SlotReport:
+    slot: str
+    status: str  # "selected" | "rejected"
+    files: tuple[str, ...]
+    reason: str | None = None
+    manifest: dict[str, Any] | None = None
+    problems: tuple[str, ...] = ()  # format findings (LoRA)
+
+    def to_json(self) -> dict[str, Any]:
+        data: dict[str, Any] = {"slot": self.slot, "status": self.status, "files": list(self.files), "reason": self.reason}
+        if self.manifest is not None:
+            data["manifest"] = self.manifest
+        if self.problems:
+            data["problems"] = list(self.problems)
+        return data
+
+
+@dataclass(frozen=True)
+class SelectedBundle:
+    """One effective bundle: verified defaults with any adopted overrides, and its identity."""
+
+    name: str  # "director" | "ltx"
+    label: str
+    bundle_id: str
+    base_bundle_id: str  # the downloaded default bundle (label@revision)
+    revision: str
+    files: dict[str, Path]  # role (default repository path) -> local file
+    identity: tuple[FileIdentity, ...]
+    slots: tuple[SlotReport, ...] = ()
+    identity_extra: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def overridden(self) -> bool:
+        return any(f.source == OVERRIDE for f in self.identity)
+
+    @property
+    def source(self) -> str:
+        return OVERRIDE if self.overridden else DEFAULT
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "bundle_id": self.bundle_id,
+            "base_bundle_id": self.base_bundle_id,
+            "source": self.source,
+            "identity": dict(self.identity_extra),
+            "files": [f.to_json() for f in self.identity],
+            "slots": [s.to_json() for s in self.slots],
+        }
+
+
+def compute_bundle_id(label: str, revision: str, files: Iterable[FileIdentity], extra: dict[str, str]) -> str:
+    canonical = json.dumps(
+        {
+            "label": label,
+            "base_revision": revision,
+            **extra,
+            "files": sorted([f.role, f.source, f.ref, f.bytes, f.sha256] for f in files),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return f"{label}@{hashlib.sha256(canonical.encode('utf-8')).hexdigest()[:12]}"
+
+
+# --- hash cache --------------------------------------------------------------------------------
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(_BLOCK), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+class HashCache:
+    """SHA-256 of override files, keyed by real path and valid while (size, mtime) are unchanged."""
+
+    def __init__(self, path: Path, hasher: Callable[[Path], str] | None = None) -> None:
+        self.path = path
+        self._hasher = hasher or sha256_file
+        self._entries: dict[str, dict[str, Any]] = {}
+        self._dirty = False
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if data.get("schema") == HASH_CACHE_SCHEMA and isinstance(data.get("files"), dict):
+                self._entries = data["files"]
+        except (OSError, ValueError):
+            pass  # absent or unreadable: rebuilt
+
+    @staticmethod
+    def _key(path: Path) -> str:
+        return os.path.normcase(os.path.realpath(path))
+
+    def sha256(self, path: Path) -> str:
+        st = os.stat(path)
+        key = self._key(path)
+        entry = self._entries.get(key)
+        if entry and entry.get("bytes") == st.st_size and entry.get("mtime_ns") == st.st_mtime_ns:
+            return str(entry["sha256"])
+        digest = self._hasher(path)
+        self._entries[key] = {"bytes": st.st_size, "mtime_ns": st.st_mtime_ns, "sha256": digest}
+        self._dirty = True
+        return digest
+
+    def save(self) -> None:
+        if not self._dirty:
+            return
+        live = {k: v for k, v in self._entries.items() if os.path.exists(k)}
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({"schema": HASH_CACHE_SCHEMA, "files": live}, indent=1, sort_keys=True), "utf-8")
+        os.replace(tmp, self.path)
+        self._dirty = False
+
+
+# --- slot scanning ------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SlotContents:
+    slot: str
+    directory: Path
+    files: tuple[Path, ...]  # model candidates (everything except manifest.toml)
+    manifest: Path | None
+    names: tuple[str, ...]  # every entry, for the report
+
+
+def scan_slot(root: Path, slot: str) -> SlotContents | None:
+    """The slot's entries, or ``None`` when the folder is absent or empty (= use the default)."""
+    directory = root / slot
+    if not directory.is_dir():
+        return None
+    entries = sorted(directory.iterdir(), key=lambda p: p.name.lower())
+    if not entries:
+        return None
+    names = tuple(e.name + ("\\" if e.is_dir() else "") for e in entries)
+    folders = [e.name for e in entries if e.is_dir()]
+    if folders:
+        raise SlotRejected(f"contains folder(s) {', '.join(folders)}; a slot holds files only")
+    manifest = [e for e in entries if e.name.lower() == MANIFEST_NAME]
+    files = tuple(e for e in entries if e.name.lower() != MANIFEST_NAME)
+    for f in files:
+        if f.name.lower().endswith(PARTIAL_SUFFIXES):
+            raise SlotRejected(f"{f.name} looks like an unfinished download")
+    return SlotContents(slot, directory, files, manifest[0] if manifest else None, names)
+
+
+def unknown_entries(root: Path) -> tuple[SlotReport, ...]:
+    """Entries of the overrides root that are not a known slot folder (never adopted)."""
+    if not root.is_dir():
+        return ()
+    reports = []
+    for entry in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+        if entry.is_dir() and entry.name.lower() in SLOTS:
+            continue
+        what = f"unknown slot folder {entry.name!r}" if entry.is_dir() else f"file {entry.name!r} outside a slot folder"
+        reports.append(SlotReport(entry.name, REJECTED, (entry.name,), f"{what}; known slots: {', '.join(SLOTS)}"))
+    return tuple(reports)
+
+
+def read_manifest(path: Path, allowed: set[str]) -> dict[str, Any]:
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise SlotRejected(f"manifest.toml is not valid TOML: {exc}") from None
+    unknown = sorted(set(data) - allowed)
+    if unknown:
+        raise SlotRejected(f"manifest.toml has unknown key(s) {', '.join(unknown)}; allowed: {', '.join(sorted(allowed))}")
+    return data
+
+
+# --- LTX slots ------------------------------------------------------------------------------------
+
+
+def _structure_diff(want: dict[str, tuple[str, tuple[int, ...]]], got: dict[str, tuple[str, tuple[int, ...]]]) -> str:
+    missing = sorted(set(want) - set(got))
+    extra = sorted(set(got) - set(want))
+    if missing or extra:
+        parts = []
+        if missing:
+            parts.append(f"{len(missing)} expected tensor(s) missing (e.g. {missing[0]})")
+        if extra:
+            parts.append(f"{len(extra)} unexpected tensor(s) (e.g. {extra[0]})")
+        return "; ".join(parts)
+    dtype = sorted(n for n in want if want[n][0] != got[n][0])
+    if dtype:
+        kinds = sorted({got[n][0] for n in dtype})
+        hint = ""
+        if any(k in ("I8", "U8") for k in kinds):
+            hint = " (an integer-quantized variant such as ComfyUI INT8)"
+        elif any(k.startswith("F8") for k in kinds):
+            hint = " (an FP8 variant)"
+        return (
+            f"{len(dtype)} tensor(s) have dtype {'/'.join(kinds)} where the recipe's checkpoint has "
+            f"{want[dtype[0]][0]}{hint}, e.g. {dtype[0]}"
+        )
+    shape = sorted(n for n in want if want[n][1] != got[n][1])
+    if shape:
+        n = shape[0]
+        return f"{len(shape)} tensor(s) have another shape, e.g. {n}: {list(got[n][1])} instead of {list(want[n][1])}"
+    return ""
+
+
+def validate_ltx_file(
+    slot: str, path: Path, defaults: dict[str, Callable[[], SafetensorsHeader]], manifest: Path | None
+) -> dict[str, Any] | None:
+    """Header-only checks of one LTX override against the default components; returns its manifest."""
+    kind = sniff(path)
+    if kind == "gguf":
+        raise SlotRejected(
+            f"{path.name} is a GGUF file; LTX slots take the native LTX-2.5 safetensors checkpoint "
+            "(an ordinary Gemma GGUF cannot occupy an LTX slot)"
+        )
+    if kind != "safetensors":
+        raise SlotRejected(f"{path.name} is not a safetensors checkpoint")
+    try:
+        header = read_safetensors_header(path)
+    except FormatError as exc:
+        raise SlotRejected(f"{path.name}: {exc}") from None
+    got = header.structure()
+    diff = _structure_diff(defaults[slot]().structure(), got)
+    if diff:
+        for other, load in defaults.items():
+            if other != slot and not _structure_diff(load().structure(), got):
+                raise SlotRejected(f"{path.name} belongs in the {other} slot (its tensors match the default {other}), not {slot}")
+        raise SlotRejected(f"{path.name} does not match the {slot.replace('_', ' ')} of the locked recipe: {diff}")
+    data = None
+    if manifest is not None:
+        data = read_manifest(manifest, _LTX_MANIFEST_KEYS)
+        if "recipe_id" in data and data["recipe_id"] != recipe.RECIPE_ID:
+            raise SlotRejected(f"manifest.toml declares recipe {data['recipe_id']!r}; the locked recipe is {recipe.RECIPE_ID}")
+    return data
+
+
+def validate_lora(contents: SlotContents) -> SlotReport:
+    """Format/manifest findings for the LoRA slot; it is never applied (no recipe LoRA)."""
+    problems: list[str] = []
+    manifest = None
+    if len(contents.files) != 1:
+        problems.append(f"expected exactly one LoRA file, found {len(contents.files)}")
+    for path in contents.files[:1]:
+        try:
+            header = read_safetensors_header(path) if sniff(path) == "safetensors" else None
+            if header is None:
+                problems.append(f"{path.name} is not a safetensors file")
+            elif not any("lora" in name.lower() for name in header.tensors):
+                problems.append(f"{path.name} has no LoRA tensors (no 'lora' tensor names)")
+        except FormatError as exc:
+            problems.append(f"{path.name}: {exc}")
+    if contents.manifest is None:
+        problems.append("manifest.toml is required (base_model, recipe_id, strength)")
+    else:
+        try:
+            manifest = read_manifest(contents.manifest, _LORA_MANIFEST_REQUIRED | {"source", "notes"})
+            missing = sorted(_LORA_MANIFEST_REQUIRED - set(manifest))
+            if missing:
+                problems.append(f"manifest.toml lacks {', '.join(missing)}")
+            strength = manifest.get("strength")
+            if strength is not None and (not isinstance(strength, int | float) or isinstance(strength, bool)):
+                problems.append("manifest.toml strength must be a number")
+            if manifest.get("recipe_id") not in (None, recipe.RECIPE_ID):
+                problems.append(f"manifest.toml recipe_id {manifest['recipe_id']!r} is not {recipe.RECIPE_ID}")
+        except SlotRejected as exc:
+            problems.append(str(exc))
+    return SlotReport(LORA_SLOT, REJECTED, contents.names, LORA_NOT_APPLIED, manifest, tuple(problems))
+
+
+# --- director slot --------------------------------------------------------------------------------
+
+
+def _arch_key(header: GgufHeader, key: str) -> Any:
+    return header.get(f"{header.get('general.architecture')}.{key}")
+
+
+def validate_director_pair(
+    model: Path, mmproj: Path, default_model: Callable[[], GgufHeader], default_mmproj: Callable[[], GgufHeader]
+) -> None:
+    """GGUF header checks of a director override pair against the default pair."""
+    headers = {}
+    for path in (model, mmproj):
+        if sniff(path) != "gguf":
+            raise SlotRejected(f"{path.name} is not a GGUF file")
+        try:
+            headers[path] = read_gguf_header(path)
+        except FormatError as exc:
+            raise SlotRejected(f"{path.name}: {exc}") from None
+    m, p = headers[model], headers[mmproj]
+    dm, dp = default_model(), default_mmproj()
+    arch = m.get("general.architecture")
+    want_arch = dm.get("general.architecture")
+    if arch == "clip" or m.get("general.type") == "mmproj":
+        raise SlotRejected(f"{model.name} is a projector (mmproj), not a language model")
+    if arch != want_arch:
+        raise SlotRejected(f"{model.name} has architecture {arch!r}; the director needs {want_arch!r} (Gemma 4 E2B)")
+    for key in _DIRECTOR_STRUCTURE:
+        if _arch_key(m, key) != _arch_key(dm, key):
+            raise SlotRejected(
+                f"{model.name} is not E2B-compatible: {arch}.{key} is {_arch_key(m, key)!r}, expected {_arch_key(dm, key)!r}"
+            )
+    if m.get("tokenizer.ggml.model") != dm.get("tokenizer.ggml.model"):
+        raise SlotRejected(f"{model.name} uses tokenizer {m.get('tokenizer.ggml.model')!r}, not {dm.get('tokenizer.ggml.model')!r}")
+    if m.array_length("tokenizer.ggml.tokens") != dm.array_length("tokenizer.ggml.tokens"):
+        raise SlotRejected(
+            f"{model.name} has a vocabulary of {m.array_length('tokenizer.ggml.tokens')} tokens, "
+            f"expected {dm.array_length('tokenizer.ggml.tokens')}"
+        )
+    template = m.get("tokenizer.chat_template")
+    if not isinstance(template, str) or not template.strip():
+        raise SlotRejected(f"{model.name} has no chat template (tokenizer.chat_template)")
+    if p.get("general.architecture") != "clip" or p.get("general.type") not in (None, "mmproj"):
+        raise SlotRejected(f"{mmproj.name} is not a multimodal projector (architecture {p.get('general.architecture')!r})")
+    if p.get("clip.has_vision_encoder") is not True:
+        raise SlotRejected(f"{mmproj.name} has no vision encoder; a text-only director cannot see the scene")
+    if p.get("clip.vision.projection_dim") != _arch_key(m, "embedding_length"):
+        raise SlotRejected(
+            f"{mmproj.name} projects to width {p.get('clip.vision.projection_dim')!r}; {model.name} embeds "
+            f"{_arch_key(m, 'embedding_length')!r} (projector and model do not match)"
+        )
+    for key in _PROJECTOR_STRUCTURE:
+        if p.get(key) != dp.get(key):
+            raise SlotRejected(f"{mmproj.name} does not match the E2B vision projector: {key} is {p.get(key)!r}, expected {dp.get(key)!r}")
+
+
+def validate_director_manifest(path: Path) -> dict[str, Any]:
+    data = read_manifest(path, _DIRECTOR_MANIFEST_KEYS)
+    if "family" in data and data["family"] != DIRECTOR_FAMILY:
+        raise SlotRejected(f"manifest.toml family {data['family']!r} is not {DIRECTOR_FAMILY!r}")
+    if "model_format" in data and data["model_format"] != "gguf":
+        raise SlotRejected(f"manifest.toml model_format {data['model_format']!r} is not 'gguf'")
+    modalities = data.get("modalities")
+    if modalities is not None and (not isinstance(modalities, list) or not {"text", "image"} <= set(modalities)):
+        raise SlotRejected("manifest.toml modalities must include 'text' and 'image'")
+    return data
+
+
+# --- selection ------------------------------------------------------------------------------------
+
+
+def _lazy(read: Callable[[Path], Any], path: Path) -> Callable[[], Any]:
+    cache: list[Any] = []
+
+    def get() -> Any:
+        if not cache:
+            cache.append(read(path))
+        return cache[0]
+
+    return get
+
+
+def _override_identity(role: str, slot: str, path: Path, hashes: HashCache) -> FileIdentity:
+    return FileIdentity(role, OVERRIDE, f"overrides/{slot}/{path.name}", path, os.stat(path).st_size, hashes.sha256(path))
+
+
+def select_ltx_overrides(
+    root: Path, defaults: dict[str, Path], hashes: HashCache
+) -> tuple[dict[str, FileIdentity], tuple[SlotReport, ...]]:
+    """Adopted LTX overrides by role, and a report for every non-empty LTX/LoRA slot."""
+    headers = {slot: _lazy(read_safetensors_header, defaults[role]) for slot, role in LTX_SLOTS.items()}
+    adopted: dict[str, FileIdentity] = {}
+    reports: list[SlotReport] = []
+    for slot, role in LTX_SLOTS.items():
+        try:
+            contents = scan_slot(root, slot)
+            if contents is None:
+                continue
+            if len(contents.files) != 1:
+                what = "no model file (only manifest.toml)" if not contents.files else f"{len(contents.files)} model files"
+                raise SlotRejected(f"ambiguous: {what}; keep exactly one checkpoint plus an optional manifest.toml")
+            manifest = validate_ltx_file(slot, contents.files[0], headers, contents.manifest)
+            adopted[role] = _override_identity(role, slot, contents.files[0], hashes)
+            reports.append(SlotReport(slot, SELECTED, contents.names, None, manifest))
+        except SlotRejected as exc:
+            reports.append(SlotReport(slot, REJECTED, _names(root / slot), str(exc)))
+        except OSError as exc:
+            reports.append(SlotReport(slot, REJECTED, _names(root / slot), f"unreadable: {exc}"))
+    try:
+        lora = scan_slot(root, LORA_SLOT)
+        if lora is not None:
+            reports.append(validate_lora(lora))
+    except (SlotRejected, OSError) as exc:
+        reports.append(SlotReport(LORA_SLOT, REJECTED, _names(root / LORA_SLOT), LORA_NOT_APPLIED, None, (str(exc),)))
+    return adopted, tuple(reports)
+
+
+def select_director_override(
+    root: Path, defaults: dict[str, Path], hashes: HashCache
+) -> tuple[dict[str, FileIdentity], tuple[SlotReport, ...]]:
+    """The director pair (by role) when ``overrides\\director\\`` passes every header check."""
+    try:
+        contents = scan_slot(root, DIRECTOR_SLOT)
+        if contents is None:
+            return {}, ()
+        by_name = {f.name.lower(): f for f in contents.files}
+        unexpected = sorted(set(by_name) - set(DIRECTOR_PARTS))
+        if unexpected:
+            raise SlotRejected(
+                f"unexpected file(s) {', '.join(unexpected)}; the director slot holds exactly "
+                f"{DIRECTOR_MODEL_NAME} + {DIRECTOR_MMPROJ_NAME} (+ optional {MANIFEST_NAME})"
+            )
+        missing = [name for name in DIRECTOR_PARTS if name not in by_name]
+        if missing:
+            raise SlotRejected(
+                f"partial: {', '.join(missing)} missing; the director needs a model and its matching vision "
+                "projector (a text-only model cannot see the scene)"
+            )
+        model, mmproj = by_name[DIRECTOR_MODEL_NAME], by_name[DIRECTOR_MMPROJ_NAME]
+        validate_director_pair(
+            model,
+            mmproj,
+            _lazy(read_gguf_header, defaults[DIRECTOR_PARTS[DIRECTOR_MODEL_NAME]]),
+            _lazy(read_gguf_header, defaults[DIRECTOR_PARTS[DIRECTOR_MMPROJ_NAME]]),
+        )
+        manifest = validate_director_manifest(contents.manifest) if contents.manifest is not None else None
+        adopted = {role: _override_identity(role, DIRECTOR_SLOT, by_name[name], hashes) for name, role in DIRECTOR_PARTS.items()}
+        return adopted, (SlotReport(DIRECTOR_SLOT, SELECTED, contents.names, None, manifest),)
+    except SlotRejected as exc:
+        return {}, (SlotReport(DIRECTOR_SLOT, REJECTED, _names(root / DIRECTOR_SLOT), str(exc)),)
+    except OSError as exc:
+        return {}, (SlotReport(DIRECTOR_SLOT, REJECTED, _names(root / DIRECTOR_SLOT), f"unreadable: {exc}"),)
+
+
+def _names(directory: Path) -> tuple[str, ...]:
+    try:
+        return tuple(sorted((e.name + ("\\" if e.is_dir() else "") for e in directory.iterdir()), key=str.lower))
+    except OSError:
+        return ()
+
+
+def rejected_by_validation(slot: SlotReport, reason: str) -> SlotReport:
+    """``slot`` (selected by its header checks) rejected by a later real validation."""
+    return SlotReport(slot.slot, REJECTED, slot.files, reason, slot.manifest, slot.problems)

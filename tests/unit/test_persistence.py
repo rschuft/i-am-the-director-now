@@ -38,7 +38,9 @@ from i_am_the_director_now.persistence.store import MediaRoots, OrphanAsset, Sql
 from i_am_the_director_now.steering.scene_context import ObservedFact, SceneContext
 
 PROFILE = RenderProfile(576, 320, 24, 241)
-TABLES = {"schema_version", "preferences", "sessions", "scenes", "contexts", "facts", "assets", "leases"}
+TABLES = {"schema_version", "preferences", "sessions", "scenes", "contexts", "facts", "assets", "leases", "model_launches"}
+LEVELS = tuple(range(1, SCHEMA_VERSION + 1))
+NEXT = SCHEMA_VERSION + 1  # a synthetic migration after the real ones
 
 
 def _sha(text: str) -> str:
@@ -69,12 +71,12 @@ def test_fresh_database_is_created_at_the_current_schema_without_backup(tmp_path
     store = SqliteSceneStore.open(db, roots)
     try:
         assert store.schema_version() == SCHEMA_VERSION == MIGRATIONS[-1].version
-        assert store.migration.from_version == 0 and store.migration.applied == (1,) and store.migration.backup is None
+        assert store.migration.from_version == 0 and store.migration.applied == LEVELS and store.migration.backup is None
         assert store.journal_mode == "wal"
         conn = sqlite3.connect(db)
         try:
             assert TABLES <= _tables(conn)
-            assert conn.execute("SELECT version FROM schema_version").fetchall() == [(1,)]
+            assert conn.execute("SELECT version FROM schema_version").fetchall() == [(v,) for v in LEVELS]
         finally:
             conn.close()
     finally:
@@ -99,12 +101,12 @@ def test_upgrade_backs_up_the_existing_database_first(tmp_path, roots) -> None:
     store = SqliteSceneStore.open(db, roots)
     store.save_preferences({"fps": 24})
     store.close()
-    second = Migration(2, "test: add a column", ("ALTER TABLE preferences ADD COLUMN note TEXT",))
+    second = Migration(NEXT, "test: add a column", ("ALTER TABLE preferences ADD COLUMN note TEXT",))
     conn = sqlite3.connect(db, isolation_level=None)
     try:
         report = migrate(conn, db, (*MIGRATIONS, second), clock=lambda: datetime(2026, 11, 18, 12, 0, tzinfo=UTC))
-        assert (report.from_version, report.to_version, report.applied) == (1, 2, (2,))
-        assert report.backup is not None and report.backup.name.startswith("state.sqlite3.v1-20261118T120000")
+        assert (report.from_version, report.to_version, report.applied) == (SCHEMA_VERSION, NEXT, (NEXT,))
+        assert report.backup is not None and report.backup.name.startswith(f"state.sqlite3.v{SCHEMA_VERSION}-20261118T120000")
         assert [c[1] for c in conn.execute("PRAGMA table_info(preferences)")][-1] == "note"
         again = migrate(conn, db, (*MIGRATIONS, second))  # idempotent: nothing applied, no second backup
         assert again.applied == () and again.backup is None
@@ -112,7 +114,7 @@ def test_upgrade_backs_up_the_existing_database_first(tmp_path, roots) -> None:
         conn.close()
     backup = sqlite3.connect(report.backup)
     try:
-        assert backup.execute("PRAGMA user_version").fetchone()[0] == 1  # the pre-upgrade copy
+        assert backup.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION  # the pre-upgrade copy
         assert backup.execute("SELECT key, value FROM preferences").fetchall() == [("fps", "24")]
     finally:
         backup.close()
@@ -122,14 +124,14 @@ def test_upgrade_backs_up_the_existing_database_first(tmp_path, roots) -> None:
 def test_a_failing_migration_rolls_back_to_the_previous_level(tmp_path, roots) -> None:
     db = tmp_path / "state.sqlite3"
     SqliteSceneStore.open(db, roots).close()
-    broken = Migration(2, "test: broken", ("CREATE TABLE half (x INTEGER)", "THIS IS NOT SQL"))
+    broken = Migration(NEXT, "test: broken", ("CREATE TABLE half (x INTEGER)", "THIS IS NOT SQL"))
     conn = sqlite3.connect(db, isolation_level=None)
     try:
         with pytest.raises(sqlite3.OperationalError):
             migrate(conn, db, (*MIGRATIONS, broken))
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         assert "half" not in _tables(conn)
-        assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 1
+        assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == SCHEMA_VERSION
     finally:
         conn.close()
     assert len(_backups(tmp_path)) == 1  # taken before the attempt; the database is unchanged anyway
