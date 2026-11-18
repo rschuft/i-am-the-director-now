@@ -5,6 +5,7 @@ Every model file here is a tiny synthetic safetensors/GGUF written by the test; 
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -40,11 +41,13 @@ ROLE = ov.LTX_SLOTS  # slot -> default repository path
 
 # --- synthetic files -----------------------------------------------------------------------------
 
-DTYPE_BYTES = {"BF16": 2, "F32": 4, "I8": 1, "F8_E4M3": 1, "U8": 1}
+DTYPE_BYTES = {"BF16": 2, "F16": 2, "F32": 4, "I8": 1, "F8_E4M3": 1, "U8": 1}
 
 STRUCTURES = {
-    "transformer": {"model.diffusion_model.block.0.w": ("BF16", [4, 4]), "model.diffusion_model.scale": ("F32", [4])},
-    "text_encoder": {"model.embed_tokens.weight": ("BF16", [8, 4]), "model.layers.0.w": ("BF16", [4, 4])},
+    "transformer": {"model.diffusion_model.block.0.w": ("BF16", [4, 4]), "model.diffusion_model.scale": ("F32", [4]),
+                    "model.diffusion_model.block.0.attn1.to_q.weight": ("BF16", [2, 256])},
+    "text_encoder": {"model.embed_tokens.weight": ("BF16", [8, 4]), "model.layers.0.w": ("BF16", [4, 4]),
+                     "model.layers.0.self_attn.q_proj.weight": ("BF16", [2, 256])},
     "video_vae": {"decoder.conv_in.conv.weight": ("BF16", [4, 2]), "encoder.conv_in.conv.weight": ("BF16", [4, 2])},
     "audio_vae": {"audio_vae.decoder.conv_in.conv.weight": ("BF16", [4, 2]), "vocoder.x": ("BF16", [2])},
     "spatial_upscaler": {"initial_conv.weight": ("BF16", [2, 2]), "final_conv.weight": ("BF16", [2, 2])},
@@ -285,6 +288,58 @@ def test_a_valid_ltx_override_is_selected_with_a_new_bundle_id(site) -> None:
     assert select_bundle(site.settings, "ltx").bundle_id == default_id
 
 
+INT8_CONVROT = {"format": "int8_tensorwise", "convrot": True, "convrot_groupsize": 256}
+
+
+def write_comfy(path: Path, structure: dict, layers: dict[str, dict]) -> Path:
+    """``structure`` with each layer ``X.weight`` of ``layers`` stored as ComfyUI I8 + weight_scale + comfy_quant."""
+    tensors, blobs = {}, {}
+    for name, (dtype, shape) in structure.items():
+        stem = name.removesuffix(".weight")
+        if stem in layers:
+            blob = json.dumps(layers[stem]).encode()
+            tensors[name] = ("I8", shape)
+            tensors[f"{stem}.weight_scale"] = ("F32", [shape[0], 1])
+            tensors[f"{stem}.comfy_quant"] = ("U8", [len(blob)])
+            blobs[f"{stem}.comfy_quant"] = blob
+        else:
+            tensors[name] = (dtype, shape)
+    write_safetensors(path, tensors)
+    header = read_safetensors_header(path)
+    data = bytearray(path.read_bytes())
+    for name, blob in blobs.items():
+        start = 8 + header.header_bytes + header.tensors[name].start
+        data[start : start + len(blob)] = blob
+    path.write_bytes(bytes(data))
+    return path
+
+
+def test_comfy_int8_overrides_are_selected_and_their_format_is_part_of_the_identity(site) -> None:
+    default_id = select_bundle(site.settings, "ltx").bundle_id
+    write_comfy(site.slot("transformer") / "t-int8.safetensors", STRUCTURES["transformer"],
+                {"model.diffusion_model.block.0.attn1.to_q": INT8_CONVROT})  # fmt: skip
+    write_comfy(site.slot("text_encoder") / "te-int8.safetensors", STRUCTURES["text_encoder"],
+                {"model.layers.0.self_attn.q_proj": INT8_CONVROT})  # fmt: skip
+    gpu = select_bundle(site.settings, "ltx")
+    for slot in ("transformer", "text_encoder"):
+        report = _report(gpu, slot)
+        assert report.status == "selected" and report.format == "comfy int8_tensorwise convrot g256", report.reason
+        assert report.to_json()["format"] == "comfy int8_tensorwise convrot g256"
+    over = {f.role: f for f in gpu.identity if f.source == "override"}
+    assert set(over) == {ROLE["transformer"], ROLE["text_encoder"]}
+    for f in over.values():
+        assert f.decoded and set(f.weight_format.decodes) <= set(STRUCTURES["transformer"]) | set(STRUCTURES["text_encoder"])
+        assert f.to_json()["format"] == "comfy int8_tensorwise convrot g256" and f.to_json()["decoder"] == "1"
+        assert f.identity_entry()[-2:] == ["comfy int8_tensorwise convrot g256", "decoder 1"]
+    assert gpu.bundle_id != default_id and select_bundle(site.settings, "ltx").bundle_id == gpu.bundle_id
+    # The descriptor and the decoder version are inputs of the id: another decoder, another bundle.
+    other = [dataclasses.replace(f, format="comfy other") if f.decoded else f for f in gpu.identity]
+    assert ov.compute_bundle_id(gpu.label, gpu.revision, other, gpu.identity_extra) != gpu.bundle_id
+    # Default files (and overrides read as stored) keep the five-field identity, so default ids do not move.
+    assert all(f.identity_entry() == [f.role, f.source, f.ref, f.bytes, f.sha256] for f in gpu.identity if not f.decoded)
+    assert {f.to_json()["format"] for f in gpu.identity if not f.decoded} == {"native"}
+
+
 @pytest.mark.parametrize(
     ("slot", "make", "reason"),
     [
@@ -294,11 +349,23 @@ def test_a_valid_ltx_override_is_selected_with_a_new_bundle_id(site) -> None:
         ("video_vae", lambda d: write_safetensors(d / "audio.safetensors", STRUCTURES["audio_vae"]),
          "belongs in the audio_vae slot"),
         ("transformer", lambda d: write_model(d / "gemma.gguf"), "is a GGUF file"),
+        ("transformer", lambda d: write_model(d / "gemma.gguf"), "GGUF weights are not supported yet"),
+        ("transformer", lambda d: write_comfy(d / "nvfp4.safetensors", STRUCTURES["transformer"], {
+            "model.diffusion_model.block.0.attn1.to_q": {"format": "nvfp4"}}),
+         "uses an unsupported weight format: model.diffusion_model.block.0.attn1.to_q: ComfyUI quantization format "
+         "'nvfp4' is not supported"),
+        ("text_encoder", lambda d: write_comfy(d / "g64.safetensors", STRUCTURES["text_encoder"], {
+            "model.layers.0.self_attn.q_proj": {**INT8_CONVROT, "convrot_groupsize": 64}}), "group size 64 is not supported"),
+        ("video_vae", lambda d: write_safetensors(d / "f16.safetensors", {
+            name: ("F16", shape) for name, (_, shape) in STRUCTURES["video_vae"].items()}),
+         "f16.safetensors is F16 cast to BF16; the video vae slot takes the default's own dtypes"),
         ("transformer", lambda d: write_safetensors(d / "int8.safetensors", {
-            "model.diffusion_model.block.0.w": ("I8", [4, 4]), "model.diffusion_model.scale": ("F32", [4])}),
-         "dtype I8 where the recipe's checkpoint has BF16 (an integer-quantized variant such as ComfyUI INT8)"),
+            **STRUCTURES["transformer"], "model.diffusion_model.block.0.w": ("I8", [4, 4])}),
+         "(I8 without a decoder) does not match the transformer of the locked recipe: 1 tensor(s) have dtype I8 where the recipe's checkpoint has BF16 (integer tensors without a ComfyUI comfy_quant layer config)"),
         ("transformer", lambda d: write_safetensors(d / "comfy.safetensors", {
-            **STRUCTURES["transformer"], "model.diffusion_model.block.0.w_scale": ("F32", [1])}), "1 unexpected tensor(s)"),
+            **STRUCTURES["transformer"], "model.diffusion_model.block.0.w_scale": ("F32", [1])}), "unsupported weight format: 1 scale/config tensor(s) of no supported format"),
+        ("transformer", lambda d: write_safetensors(d / "extra.safetensors", {
+            **STRUCTURES["transformer"], "model.diffusion_model.block.0.extra": ("F32", [1])}), "1 unexpected tensor(s)"),
         ("spatial_upscaler", lambda d: write_safetensors(d / "up.safetensors", {
             "initial_conv.weight": ("BF16", [2, 4]), "final_conv.weight": ("BF16", [2, 2])}), "another shape"),
         ("text_encoder", lambda d: (d / "enc.safetensors").write_bytes(b"not a checkpoint"), "is not a safetensors checkpoint"),

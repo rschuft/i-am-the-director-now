@@ -22,10 +22,14 @@ passes; otherwise the slot is ``rejected`` with a reason and keeps the verified 
 default (``.local\\models\\downloaded``, never modified). An empty or absent slot folder means
 "use the default".
 
-* LTX slots: the file must be a complete safetensors checkpoint whose tensor names, shapes and
-  dtypes equal the default component's (read from both headers; no weights are loaded), so a
-  wrong-role file (an audio VAE in ``video_vae\\``), a GGUF, an integer-quantized (ComfyUI INT8)
-  or FP8 variant, and a truncated/partial file are all refused.
+* LTX slots: the file must be a complete safetensors checkpoint that DECODES to the default
+  component's tensor names, shapes and dtypes (read from both headers plus the tiny ComfyUI
+  ``comfy_quant`` configs; no weights are loaded). The ``transformer\\`` and ``text_encoder\\``
+  slots accept every format of the decoder table in :mod:`.weight_formats` (native, float casts,
+  plain/scaled FP8, ComfyUI INT8), which the pipeline reads directly through a decode stage
+  (``inference.weight_decode``); the other LTX slots take the default's own dtypes only. A
+  wrong-role file (an audio VAE in ``video_vae\\``), a GGUF (deferred), a format outside the table
+  and a truncated/partial file are refused; the slot report names the detected format.
 * Director slot: both files must be complete GGUF; ``model.gguf`` must have the default's
   architecture and structure (``gemma4``: block count, embedding width, attention heads,
   per-layer input width, shared KV layers), the same tokenizer model and vocabulary size and a
@@ -39,8 +43,9 @@ default (``.local\\models\\downloaded``, never modified). An empty or absent slo
 
 Identity. Each effective bundle id is ``<label>@<12 hex>``: the SHA-256 of a canonical JSON
 identity - every selected file's role, source (default/override), relative path, byte size and
-SHA-256, plus the LTX upstream commit, recipe id and quantization policy (GPU) or the
-llama.cpp build (director). Default files use the SHA-256 verified at download; override files
+SHA-256 (and, for a file decoded at load, its format descriptor and the decoder version), plus
+the LTX upstream commit, recipe id and quantization policy (GPU) or the llama.cpp build
+(director). A file read as it is stored adds nothing, so default bundle ids do not change. Default files use the SHA-256 verified at download; override files
 are hashed once and cached by (path, size, mtime) in ``.local\\cache\\model-hashes.json``, so a
 restart does not rehash them.
 """
@@ -66,6 +71,7 @@ from i_am_the_director_now.models.formats import (
     sniff,
 )
 from i_am_the_director_now.models.manifest import DIRECTOR, LTX
+from i_am_the_director_now.models.weight_formats import DECODER_VERSION, UnsupportedFormat, WeightFormat, detect_file
 
 DIRECTOR_SLOT = "director"
 LORA_SLOT = "lora"
@@ -74,6 +80,8 @@ LTX_SLOTS: dict[str, str] = dict(
     zip(("transformer", "text_encoder", "video_vae", "audio_vae", "spatial_upscaler"), LTX.files, strict=True)
 )
 SLOTS = (DIRECTOR_SLOT, *LTX_SLOTS, LORA_SLOT)
+DECODED_SLOTS = ("transformer", "text_encoder")  # slots whose override may be decoded at load
+NATIVE_FORMAT = "native"
 DIRECTOR_MODEL_NAME = "model.gguf"
 DIRECTOR_MMPROJ_NAME = "mmproj.gguf"
 DIRECTOR_PARTS = {DIRECTOR_MODEL_NAME: DIRECTOR.files[0], DIRECTOR_MMPROJ_NAME: DIRECTOR.files[1]}
@@ -128,9 +136,24 @@ class FileIdentity:
     path: Path
     bytes: int
     sha256: str
+    format: str = NATIVE_FORMAT  # weight-format descriptor (weight_formats); a default file is native
+    weight_format: WeightFormat | None = field(default=None, compare=False, repr=False)
+
+    @property
+    def decoded(self) -> bool:
+        """Whether the pipeline decodes this file at load (it is not read as stored)."""
+        return self.weight_format is not None and not self.weight_format.native
+
+    def identity_entry(self) -> list[Any]:
+        entry: list[Any] = [self.role, self.source, self.ref, self.bytes, self.sha256]
+        return [*entry, self.format, f"decoder {DECODER_VERSION}"] if self.decoded else entry
 
     def to_json(self) -> dict[str, Any]:
-        return {"role": self.role, "source": self.source, "ref": self.ref, "bytes": self.bytes, "sha256": self.sha256}
+        data = {"role": self.role, "source": self.source, "ref": self.ref, "bytes": self.bytes, "sha256": self.sha256,
+                "format": self.format}  # fmt: skip
+        if self.decoded:
+            data["decoder"] = DECODER_VERSION
+        return data
 
 
 @dataclass(frozen=True)
@@ -141,9 +164,12 @@ class SlotReport:
     reason: str | None = None
     manifest: dict[str, Any] | None = None
     problems: tuple[str, ...] = ()  # format findings (LoRA)
+    format: str | None = None  # the weight format of a selected LTX override
 
     def to_json(self) -> dict[str, Any]:
         data: dict[str, Any] = {"slot": self.slot, "status": self.status, "files": list(self.files), "reason": self.reason}
+        if self.format is not None:
+            data["format"] = self.format
         if self.manifest is not None:
             data["manifest"] = self.manifest
         if self.problems:
@@ -190,7 +216,7 @@ def compute_bundle_id(label: str, revision: str, files: Iterable[FileIdentity], 
             "label": label,
             "base_revision": revision,
             **extra,
-            "files": sorted([f.role, f.source, f.ref, f.bytes, f.sha256] for f in files),
+            "files": sorted(f.identity_entry() for f in files),
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -324,9 +350,7 @@ def _structure_diff(want: dict[str, tuple[str, tuple[int, ...]]], got: dict[str,
         kinds = sorted({got[n][0] for n in dtype})
         hint = ""
         if any(k in ("I8", "U8") for k in kinds):
-            hint = " (an integer-quantized variant such as ComfyUI INT8)"
-        elif any(k.startswith("F8") for k in kinds):
-            hint = " (an FP8 variant)"
+            hint = " (integer tensors without a ComfyUI comfy_quant layer config)"
         return (
             f"{len(dtype)} tensor(s) have dtype {'/'.join(kinds)} where the recipe's checkpoint has "
             f"{want[dtype[0]][0]}{hint}, e.g. {dtype[0]}"
@@ -340,13 +364,13 @@ def _structure_diff(want: dict[str, tuple[str, tuple[int, ...]]], got: dict[str,
 
 def validate_ltx_file(
     slot: str, path: Path, defaults: dict[str, Callable[[], SafetensorsHeader]], manifest: Path | None
-) -> dict[str, Any] | None:
-    """Header-only checks of one LTX override against the default components; returns its manifest."""
+) -> tuple[dict[str, Any] | None, WeightFormat]:
+    """Header-only checks of one LTX override against the default components; returns its manifest and format."""
     kind = sniff(path)
     if kind == "gguf":
         raise SlotRejected(
-            f"{path.name} is a GGUF file; LTX slots take the native LTX-2.5 safetensors checkpoint "
-            "(an ordinary Gemma GGUF cannot occupy an LTX slot)"
+            f"{path.name} is a GGUF file; LTX slots take a safetensors checkpoint (GGUF weights are not "
+            "supported yet, and an ordinary Gemma GGUF cannot occupy an LTX slot)"
         )
     if kind != "safetensors":
         raise SlotRejected(f"{path.name} is not a safetensors checkpoint")
@@ -354,19 +378,31 @@ def validate_ltx_file(
         header = read_safetensors_header(path)
     except FormatError as exc:
         raise SlotRejected(f"{path.name}: {exc}") from None
-    got = header.structure()
-    diff = _structure_diff(defaults[slot]().structure(), got)
+    want = defaults[slot]().structure()
+    try:
+        fmt = detect_file(path, want, header)
+    except UnsupportedFormat as exc:
+        raise SlotRejected(f"{path.name} uses an unsupported weight format: {exc}") from None
+    diff = _structure_diff(want, fmt.structure())
     if diff:
+        got = header.structure()
         for other, load in defaults.items():
             if other != slot and not _structure_diff(load().structure(), got):
                 raise SlotRejected(f"{path.name} belongs in the {other} slot (its tensors match the default {other}), not {slot}")
-        raise SlotRejected(f"{path.name} does not match the {slot.replace('_', ' ')} of the locked recipe: {diff}")
+        raise SlotRejected(
+            f"{path.name} ({fmt.descriptor}) does not match the {slot.replace('_', ' ')} of the locked recipe: {diff}"
+        )
+    if not fmt.native and slot not in DECODED_SLOTS:
+        raise SlotRejected(
+            f"{path.name} is {fmt.descriptor}; the {slot.replace('_', ' ')} slot takes the default's own dtypes "
+            f"(decoded formats are read in the {' and '.join(DECODED_SLOTS)} slots only)"
+        )
     data = None
     if manifest is not None:
         data = read_manifest(manifest, _LTX_MANIFEST_KEYS)
         if "recipe_id" in data and data["recipe_id"] != recipe.RECIPE_ID:
             raise SlotRejected(f"manifest.toml declares recipe {data['recipe_id']!r}; the locked recipe is {recipe.RECIPE_ID}")
-    return data
+    return data, fmt
 
 
 def validate_lora(contents: SlotContents) -> SlotReport:
@@ -484,8 +520,12 @@ def _lazy(read: Callable[[Path], Any], path: Path) -> Callable[[], Any]:
     return get
 
 
-def _override_identity(role: str, slot: str, path: Path, hashes: HashCache) -> FileIdentity:
-    return FileIdentity(role, OVERRIDE, f"overrides/{slot}/{path.name}", path, os.stat(path).st_size, hashes.sha256(path))
+def _override_identity(
+    role: str, slot: str, path: Path, hashes: HashCache, fmt: WeightFormat | None = None
+) -> FileIdentity:
+    ref = f"overrides/{slot}/{path.name}"
+    descriptor = fmt.descriptor if fmt is not None else NATIVE_FORMAT
+    return FileIdentity(role, OVERRIDE, ref, path, os.stat(path).st_size, hashes.sha256(path), descriptor, fmt)
 
 
 def select_ltx_overrides(
@@ -503,9 +543,9 @@ def select_ltx_overrides(
             if len(contents.files) != 1:
                 what = "no model file (only manifest.toml)" if not contents.files else f"{len(contents.files)} model files"
                 raise SlotRejected(f"ambiguous: {what}; keep exactly one checkpoint plus an optional manifest.toml")
-            manifest = validate_ltx_file(slot, contents.files[0], headers, contents.manifest)
-            adopted[role] = _override_identity(role, slot, contents.files[0], hashes)
-            reports.append(SlotReport(slot, SELECTED, contents.names, None, manifest))
+            manifest, fmt = validate_ltx_file(slot, contents.files[0], headers, contents.manifest)
+            adopted[role] = _override_identity(role, slot, contents.files[0], hashes, fmt)
+            reports.append(SlotReport(slot, SELECTED, contents.names, None, manifest, format=fmt.descriptor))
         except SlotRejected as exc:
             reports.append(SlotReport(slot, REJECTED, _names(root / slot), str(exc)))
         except OSError as exc:
@@ -565,4 +605,4 @@ def _names(directory: Path) -> tuple[str, ...]:
 
 def rejected_by_validation(slot: SlotReport, reason: str) -> SlotReport:
     """``slot`` (selected by its header checks) rejected by a later real validation."""
-    return SlotReport(slot.slot, REJECTED, slot.files, reason, slot.manifest, slot.problems)
+    return SlotReport(slot.slot, REJECTED, slot.files, reason, slot.manifest, slot.problems, slot.format)

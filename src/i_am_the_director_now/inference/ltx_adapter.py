@@ -81,7 +81,7 @@ from ltx_pipelines.utils.media_io import encode_video
 from ltx_pipelines.utils.model_paths import ModelPaths
 from ltx_pipelines.utils.types import ImageConditioningInput, OffloadMode
 
-from i_am_the_director_now.inference import recipe
+from i_am_the_director_now.inference import recipe, weight_decode
 from i_am_the_director_now.inference.engine import (
     FatalDevice,
     ProgressFn,
@@ -595,6 +595,11 @@ class PromptEncodingCache:
         self._entries.clear()
 
 
+def decoded_formats(bundle: Any) -> dict[str, Any]:
+    """Role -> WeightFormat of every bundle file the pipeline must decode (none for the default bundle)."""
+    return {f.role: f.weight_format for f in getattr(bundle, "identity", ()) if getattr(f, "decoded", False)}
+
+
 class LtxAdapter:
     fake = False
 
@@ -674,6 +679,14 @@ class LtxAdapter:
             pipeline.prompt_encoder = PromptEncoder(
                 model_paths, pipeline.dtype, device, registry=registry, offload_mode=_text_encoder_offload_mode()
             )
+        # Overrides in another weight format (models/weight_formats.py) are read directly: a decode
+        # stage goes in front of every builder reading such a file; default files keep today's stages.
+        formats = decoded_formats(bundle)
+        for role, fmt in formats.items():
+            log.info("weight format of %s: %s (decoder %s)", role, fmt.descriptor, weight_decode.DECODER_VERSION)
+        changed = weight_decode.install(pipeline, {Path(files[role]): fmt for role, fmt in formats.items()})
+        for builder, stage in changed.items():
+            log.info("decode stage %s prepended to %s", stage, builder)
         adapter = cls(pipeline, device, info, bundle.bundle_id, registry)
         adapter.load_ms = (time.perf_counter() - started) * 1000.0
         log.info("pipeline ready in %.0f ms (weights load on first use, then stay in RAM)", adapter.load_ms)
