@@ -596,8 +596,10 @@ Measured on the target PC; none of them blocks the release. Details and numbers 
   a close-up does not show); the wrong detail then stays for the whole scene. Upload the
   image again to start over. Over a longer scene faces still drift: in a ten-direction
   test both people had become visibly different people after three or four directions.
-  Giving every direction a fixed picture of the scene's opening as an extra reference was
-  tried and did not stop it (`docs\build-provenance.md`, D5c).
+  Every direction now also sees the picture that opened the scene (or the result of the last
+  requested change of look) as an extra reference: it keeps the framing and the setting a
+  little steadier in the first directions, but it does not stop the faces drifting
+  (`docs\build-provenance.md`, D5c).
 - **Clothing and new people are only partly tracked.** A direction that changes clothing
   ("he puts on a red scarf") or brings someone in ("a second person walks in") is carried
   out, and a requested scarf stayed on in the tests, but the small director updates the
