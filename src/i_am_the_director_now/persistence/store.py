@@ -158,7 +158,7 @@ _RECORD_COLUMNS = (
     "revision", "epoch", "kind", "status", "instruction", "resolved_prompt", "direction_mode", "director_failure",
     "gpu_bundle_id", "cpu_director_id", "director_prompt_sha256", "context_revision", "settings_json",
     "boundary_anchor_id", "boundary_anchor_sha256", "job_id", "bundle_id", "action_id", "idle_id", "anchor_id",
-    "anchor_sha256", "idle_source", "error", "timings_json",
+    "anchor_sha256", "idle_source", "error", "timings_json", "appearance", "appearance_origin",
 )  # fmt: skip
 
 
@@ -169,7 +169,8 @@ def _record_values(r: SessionRecord) -> tuple[Any, ...]:
         None if r.direction_mode is None else str(r.direction_mode), r.director_failure, r.gpu_bundle_id,
         r.cpu_director_id, r.director_prompt_sha256, r.context_revision, _json(r.render_profile.to_json()),
         r.boundary_anchor_id, r.boundary_anchor_sha256, r.job_id, res.bundle_id, res.action_id, res.idle_id,
-        res.next_anchor_id, res.next_anchor_sha256, res.idle_source, r.error, _json(r.timings_ms),
+        res.next_anchor_id, res.next_anchor_sha256, res.idle_source, r.error, _json(r.timings_ms), r.appearance,
+        r.appearance_origin,
     )  # fmt: skip
 
 
@@ -195,6 +196,8 @@ def _record_from_row(row: sqlite3.Row) -> SessionRecord:
                               row["anchor_sha256"], row["idle_source"]),  # fmt: skip
         error=row["error"],
         timings_ms={k: float(v) for k, v in json.loads(row["timings_json"]).items()},
+        appearance=row["appearance"],
+        appearance_origin=row["appearance_origin"],
     )
 
 
@@ -318,10 +321,11 @@ class SqliteSceneStore:
 
     def _insert_context(self, db: sqlite3.Connection, ctx: SceneContext, now: str) -> None:
         inserted = db.execute(
-            "INSERT OR IGNORE INTO contexts (context_revision, epoch, anchor_revision, summary, created_at)"
-            " VALUES (?, ?, ?, ?, ?)",
-            (ctx.context_revision, ctx.epoch, ctx.anchor_revision, ctx.summary, now),
-        ).rowcount
+            "INSERT OR IGNORE INTO contexts (context_revision, epoch, anchor_revision, summary, appearance,"
+            " appearance_origin, appearance_revision, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (ctx.context_revision, ctx.epoch, ctx.anchor_revision, ctx.summary, ctx.appearance or None,
+             ctx.appearance_origin or None, ctx.appearance_revision or None, now),
+        ).rowcount  # fmt: skip
         if not inserted:
             return
         rows = [(ctx.context_revision, "user_constraint", c, None, "user_stated") for c in ctx.user_constraints]
@@ -555,8 +559,8 @@ class SqliteSceneStore:
         """
         with self._lock:
             row = self._conn.execute(
-                "SELECT context_revision, anchor_revision, summary FROM contexts WHERE epoch = ?"
-                " ORDER BY context_revision DESC LIMIT 1",
+                "SELECT context_revision, anchor_revision, summary, appearance, appearance_origin,"
+                " appearance_revision FROM contexts WHERE epoch = ? ORDER BY context_revision DESC LIMIT 1",
                 (epoch,),
             ).fetchone()
             if row is None:
@@ -583,4 +587,7 @@ class SqliteSceneStore:
                 user_constraints=tuple(f["text"] for f in facts("user_constraint")),
                 observed=tuple(ObservedFact(f["text"], f["confidence"]) for f in facts("observed")),
                 recent_beats=tuple(SceneBeat(b["revision"], b["instruction"], COMMITTED, b["observed"]) for b in beats),
+                appearance=row["appearance"] or "",
+                appearance_origin=row["appearance_origin"] or "",
+                appearance_revision=row["appearance_revision"] or 0,
             )

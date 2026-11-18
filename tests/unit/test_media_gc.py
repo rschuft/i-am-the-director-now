@@ -273,7 +273,7 @@ def test_migration_3_keeps_asset_rows_and_adds_lifecycle_states_and_the_lease_jo
     roots = MediaRoots(tmp_path / "u", tmp_path / "s", tmp_path / "p")
     store = SqliteSceneStore.open(db, roots)
     try:
-        assert store.migration.applied == (3,) and store.migration.backup is not None
+        assert store.migration.applied == (3, 4) and store.migration.backup is not None
         [row] = store.assets()
         assert (row["state"], row["epoch"], row["revision"]) == ("published", 1, 1)
         store.update_assets([{**row, "state": "retiring"}])

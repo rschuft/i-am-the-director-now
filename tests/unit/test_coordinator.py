@@ -591,3 +591,33 @@ def test_events_are_strictly_ordered_and_runs_are_deterministic() -> None:
     assert first == second
     seqs = [e["seq"] for e in first[:-1]]
     assert seqs == list(range(1, len(seqs) + 1))
+
+
+def test_the_appearance_anchor_is_committed_once_and_changes_only_as_requested() -> None:
+    sim = Sim()
+    literal_ready(sim)
+    assert sim.c.snapshot().context.appearance == ""
+    anchor = "One woman sits at a round wooden table in a dim cafe, in a light grey parka."
+    coat = "One woman sits at a round wooden table in a dim cafe, in a long red coat."
+
+    def step(text: str, appearance: str, origin: str, publish: bool = True) -> int:
+        revision = sim.instruct(text).revision
+        sim.direct(sim.last(StartContinuationDirection), appearance=appearance, appearance_origin=origin,
+                   prompt=f"{appearance} Resolved: {text}.")  # fmt: skip
+        if publish:
+            sim.complete_action(sim.last(RenderAction))
+        return revision
+
+    r1 = step("she smiles", anchor, "observed")  # the scene's first direction wrote it from A0
+    ctx = sim.c.snapshot().context
+    assert (ctx.appearance, ctx.appearance_origin, ctx.appearance_revision) == (anchor, "observed", r1)
+    record = sim.c.snapshot().record(r1)
+    assert (record.appearance, record.appearance_origin) == (anchor, "observed")
+    assert record.resolved_prompt.startswith(anchor)  # what LTX renders starts with it verbatim
+    step("she nods", anchor, "kept")
+    assert sim.c.snapshot().context.appearance_revision == r1  # kept, not rewritten
+    r3 = step("she puts on a red coat", coat, "requested")
+    ctx = sim.c.snapshot().context
+    assert (ctx.appearance, ctx.appearance_origin, ctx.appearance_revision) == (coat, "requested", r3)
+    assert "changed as requested by the user's direction at revision" in ctx.render()
+    assert ctx.observed == ()  # a requested change is never an observed fact

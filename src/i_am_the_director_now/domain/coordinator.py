@@ -158,6 +158,8 @@ class _Revision:
     result: RevisionResult = field(default_factory=RevisionResult)
     error: str | None = None
     timings: dict[str, float] = field(default_factory=dict)
+    appearance: str | None = None
+    appearance_origin: str | None = None
 
     def record(self) -> SessionRecord:
         return SessionRecord(
@@ -180,6 +182,8 @@ class _Revision:
             result=self.result,
             error=self.error,
             timings_ms=dict(self.timings),
+            appearance=self.appearance,
+            appearance_origin=self.appearance_origin,
         )
 
     @classmethod
@@ -192,6 +196,7 @@ class _Revision:
             director_prompt_sha256=r.director_prompt_sha256, context_revision=r.context_revision,
             boundary_anchor_id=r.boundary_anchor_id, boundary_anchor_sha256=r.boundary_anchor_sha256,
             job_id=r.job_id, result=r.result, error=r.error, timings=dict(r.timings_ms),
+            appearance=r.appearance, appearance_origin=r.appearance_origin,
         )  # fmt: skip
 
 
@@ -512,6 +517,7 @@ class Coordinator:
         rec.cpu_director_id = p.director_id
         rec.director_prompt_sha256 = p.prompt_sha256
         rec.context_revision = p.context_revision
+        rec.appearance, rec.appearance_origin = p.appearance, p.appearance_origin
         rec.timings["director_ms"] = p.director_ms
         self._set_phase(rec, Phase.DIRECTED, direction_mode=str(rec.direction_mode), prompt_sha256=p.prompt_sha256)
 
@@ -782,11 +788,13 @@ class Coordinator:
         self._head_anchor, self._head_bundle, self._head_revision = anchor, ev.bundle_id, rec.revision
         if job.kind is not RevisionKind.LITERAL_ANCHOR:
             # An accepted render advances the scene context with the committed anchor. The
-            # request is recorded as requested, never as an observed fact.
+            # request is recorded as requested, never as an observed fact. An appearance anchor
+            # this revision wrote (observed at the opening, or changed as requested) is committed.
             assert rec.instruction is not None
             self._context = self._context.with_committed_beat(
-                context_revision=self._take_context_revision(), revision=rec.revision, requested=rec.instruction
-            )
+                context_revision=self._take_context_revision(), revision=rec.revision, requested=rec.instruction,
+                appearance=rec.appearance, appearance_origin=rec.appearance_origin,
+            )  # fmt: skip
         has_action = job.kind is not RevisionKind.LITERAL_ANCHOR
         rec.result = published_result(ev.bundle_id, has_action, anchor, rec.result.idle_source)
         if ev.at is not None and rec.received_at is not None:

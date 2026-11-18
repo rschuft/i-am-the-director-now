@@ -702,3 +702,29 @@ def test_job_failure_text_keeps_its_summary_and_its_end() -> None:
     assert len(clipped) == 1000
     assert clipped.startswith("WorkerCrashed: GPU worker failed (exit 1)\n[...]\n")
     assert clipped.endswith("PanicException: the real cause")
+
+
+def test_an_adopted_bundle_commits_the_appearance_anchor_its_direction_wrote(tmp_path) -> None:
+    site = Site(tmp_path, composing=True)
+    rt = site.start(CrashBeforeCommit)
+    rt.store.crash_bundle = A1
+    try:
+        _published(rt, rt.submit_seed(site.image))
+        r2 = rt.submit_instruction("set the table")
+        rt.wait_until(lambda _: bool(rt.faults), TIMEOUT)
+        written = rt.store.load_record(r2)
+        assert written.appearance_origin == "observed" and written.resolved_prompt.startswith(written.appearance)
+        rt.faults.clear()
+    finally:
+        rt.close()
+    rt = site.start()
+    try:
+        ctx = rt.snapshot().context
+        assert rt.recovery.adopted == (A1,)
+        assert (ctx.appearance, ctx.appearance_origin, ctx.appearance_revision) == (written.appearance, "observed", r2)
+        calls = len(site.director.payloads)
+        rec3 = _published(rt, rt.submit_instruction(SITS))
+        assert len(site.director.payloads) == calls + 1  # the anchor exists: no second description
+        assert rec3.appearance_origin == "kept" and rec3.resolved_prompt.startswith(written.appearance)
+    finally:
+        rt.close()

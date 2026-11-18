@@ -24,10 +24,11 @@ from i_am_the_director_now.steering.director import (
     AnchorRef,
     Director,
     DirectorService,
+    compose_prompt,
     start_director_service,
 )
 from i_am_the_director_now.steering.prompt_loader import PromptLoader
-from i_am_the_director_now.steering.scene_context import SceneContext
+from i_am_the_director_now.steering.scene_context import MAX_APPEARANCE_CHARS, SceneContext
 
 pytestmark = [pytest.mark.director_live, pytest.mark.skipif(sys.platform != "win32", reason="Windows build")]
 
@@ -83,8 +84,16 @@ def test_continuation_and_opening_share_one_resident_server(service: DirectorSer
     opening = service.director.resolve_opening(PORTRAIT, "he smiles and slowly turns his head toward the window", sha)
     for result in (cont, opening):
         assert result.enhanced, result.failure_reason
-        assert result.prompt != result.original_text and 5 <= len(result.prompt.split()) <= 250
-    assert cont.original_text == "set the table" and "table" in cont.prompt.lower()
+        assert result.action != result.original_text and 5 <= len(result.action.split()) <= 250
+        # Each scene's first request writes its appearance anchor from the image; the prompt is the
+        # anchor verbatim followed by the action.
+        assert result.appearance_origin == "observed" and 5 <= len(result.appearance) <= MAX_APPEARANCE_CHARS
+        assert result.prompt == compose_prompt(result.appearance, result.action)
+        assert result.prompt.count(result.appearance) == 1  # never repeated by the action
+        print(f"\n{result.mode}: {result.prompt}")
+    assert cont.original_text == "set the table"
+    # The action may name the table as the anchor does ("wooden surface") rather than "table".
+    assert any(word in cont.prompt.lower() for word in ("table", "plate", "cutlery", "place")), cont.prompt
     assert "window" in opening.prompt.lower() and opening.source.image_role == "upload"
     assert cont.server_pid == opening.server_pid == service.server.pid
 

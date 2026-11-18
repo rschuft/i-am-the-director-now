@@ -129,6 +129,8 @@ class Proposal:
     prompt_sha256: str  # director system-prompt revision
     director_id: str  # CPU director bundle id
     director_ms: float = 0.0
+    appearance: str | None = None  # the scene's appearance anchor this prompt starts with (None: none)
+    appearance_origin: str | None = None  # "observed" (new) | "requested" (changed) | "kept" | None
 
 
 @dataclass(frozen=True)
@@ -402,6 +404,8 @@ class SessionRecord:
     result: RevisionResult
     error: str | None
     timings_ms: dict[str, float]
+    appearance: str | None = None  # the appearance anchor in resolved_prompt (verbatim), if any
+    appearance_origin: str | None = None  # "observed" | "requested" (written by this revision) | "kept"
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)

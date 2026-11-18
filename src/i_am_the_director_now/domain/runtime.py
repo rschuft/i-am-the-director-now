@@ -292,6 +292,8 @@ def proposal_from(result: DirectorResult) -> Proposal:
         prompt_sha256=src.system_prompt_sha256,
         director_id=src.director_bundle_id,
         director_ms=result.timings.total_ms,
+        appearance=result.appearance,
+        appearance_origin=result.appearance_origin,
     )
 
 

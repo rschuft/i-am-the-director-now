@@ -13,6 +13,13 @@ a system turn holding the editable system prompt, then the (stable-per-scene) ta
 and scene context, followed by one user turn whose content is the image first and the
 user's words second. No tools, no JSON mode, no thinking turn.
 
+Appearance anchor. A scene's LTX prompts all begin with the same fixed description of its
+people and setting (:class:`SceneContext.appearance`): the first director call of a scene writes
+it from the scene's opening image (a separate, short request), and every action request then
+writes only the action, which is appended to that description verbatim. Only a direction that
+explicitly changes appearance, clothing or setting returns an updated description (a leading
+``Updated appearance:`` section); that update is ``requested``, the first one ``observed``.
+
 Every result keeps the user's original text verbatim and separate from the prompt,
 records its source attribution (image, anchor, prompt revision, director bundle) and
 timings. On timeout, server error or an output that fails the guard, the prompt is the
@@ -41,11 +48,17 @@ from i_am_the_director_now.steering.llama_server import (
     resolve_llama_server,
 )
 from i_am_the_director_now.steering.prompt_loader import SPECIAL_TOKEN_RE, PromptLoader
-from i_am_the_director_now.steering.scene_context import SceneContext
+from i_am_the_director_now.steering.scene_context import (
+    APPEARANCE_OBSERVED,
+    APPEARANCE_REQUESTED,
+    MAX_APPEARANCE_CHARS,
+    SceneContext,
+)
 
 MODE_OPENING = "seeded_opening"
 MODE_CONTINUATION = "continuation"
 ENHANCEMENT_FAILED = "enhancement_failed"
+APPEARANCE_KEPT = "kept"  # the prompt starts with the scene's existing appearance anchor
 
 DIRECTOR_BUNDLE = "director"
 DIRECTOR_MODEL_FILE = "gemma-4-E2B-it-UD-Q4_K_XL.gguf"
@@ -108,19 +121,24 @@ class DirectorTimings:
     prompt_tokens: int | None = None
     cached_tokens: int | None = None
     generated_tokens: int | None = None
+    appearance_ms: float | None = None  # the appearance-description request (part of total_ms)
 
 
 @dataclass(frozen=True)
 class DirectorResult:
     mode: str
     original_text: str  # the user's words, verbatim and never rewritten
-    prompt: str  # expanded prompt, or the literal user text on fallback
+    prompt: str  # the LTX prompt: appearance anchor + action (the literal user text as action on fallback)
     enhanced: bool
     diagnostic: str | None  # ENHANCEMENT_FAILED on fallback
     failure_reason: str | None
     source: DirectorSource
     timings: DirectorTimings
     server_pid: int | None
+    action: str = ""  # the director's action text (or the literal user text on fallback)
+    appearance: str | None = None  # the scene's appearance anchor the prompt starts with (None: none)
+    appearance_origin: str | None = None  # observed (written now) | requested (changed now) | kept | None
+    appearance_failure: str | None = None  # why no anchor could be written now (the action still renders)
 
 
 # -- input preparation ----------------------------------------------------------------
@@ -156,20 +174,60 @@ def neutralize_markup(text: str) -> str:
     return _TAG_RE.sub(lambda m: "‹" + m.group(1) + "›", text)
 
 
-def opening_task_text() -> str:
+def appearance_task_text() -> str:
+    # Self-contained, so an edited policy written before the anchor existed still gets a description.
+    return (
+        "## Current task: appearance description mode\n"
+        "The attached image is the scene's opening image. Write the scene's fixed appearance description "
+        "as the appearance description section asks: a few short sentences about the visible people (gender "
+        "as it appears, how much of them the frame shows, face, hair, clothing) and the setting and light, "
+        "describing only what is clearly visible. It is not a video prompt: no action, movement, camera, "
+        "sound or closing shot."
+    )
+
+
+def _fixed_appearance(appearance: str | None) -> str:
+    if not appearance:
+        return (
+            "\n\nNo fixed appearance description is available for this scene: begin your paragraph by "
+            "establishing the shot as the image shows it (who is in frame, where, and the light)."
+        )
+    return (
+        "\n\nThe application places this fixed appearance description, verbatim, directly before your "
+        "paragraph. Write only the action part: do not repeat, rephrase or add to the people's appearance, "
+        f"clothing or the setting.\n{neutralize_markup(appearance)}"
+    )
+
+
+def opening_task_text(appearance: str | None = None) -> str:
     return (
         "## Current task: opening mode\n"
         "The attached image is the uploaded image and the exact first frame of the opening scene; there is "
         "no prior scene context. Write the prompt for the opening action requested by the user's seed prompt."
+        + _fixed_appearance(appearance)
     )
 
 
-def continuation_task_text(context: SceneContext) -> str:
+def continuation_task_text(context: SceneContext, appearance: str | None = None) -> str:
+    """``appearance``: the anchor the prompt will start with (default: the context's)."""
+    appearance = context.appearance if appearance is None else appearance
     return (
         "## Current task: continuation mode\n"
         "The attached image is the current committed visual anchor. Write the prompt for the next "
         "action beat requested by the user's direction.\n\n" + neutralize_markup(context.render())
+        + _fixed_appearance(appearance)
     )
+
+
+def compose_prompt(appearance: str | None, action: str) -> str:
+    """The LTX prompt: the fixed appearance description, verbatim, then the action, as ONE paragraph."""
+    if not appearance:
+        return action
+    head = appearance.strip()
+    if not re.search(r"[.!?][\"')\]]*$", head):
+        head += "."
+    action = action.strip()  # a new sentence after the description (the director may echo "she ..." first)
+    return f"{head} {action[:1].upper()}{action[1:]}"
 
 
 def build_messages(system_prompt: str, task_text: str, image_url: str, user_label: str, user_text: str) -> list[dict]:
@@ -208,8 +266,8 @@ _UNTERMINATED_THOUGHT_RE = re.compile(r"<\|channel>|<think>|<thinking>|<thought>
 _FENCE_RE = re.compile(r"^```[\w-]*\s*\n?(.*?)\n?```$", re.DOTALL)
 _LABEL_RE = re.compile(
     r"^(?:#+\s*)?(?:\*\*|__)?(?:here(?:'s| is)\b[^:\n]{0,80}|sure\b[^:\n]{0,60}|okay\b[^:\n]{0,60}"
-    r"|(?:(?:final|generation|cinematic|video|action|opening(?:[- ]scene)?|ltx)\s+)*"
-    r"(?:prompt|caption|output|answer|description))(?:\*\*|__)?\s*:\s*(?:\*\*|__)?",
+    r"|(?:(?:final|generation|cinematic|video|action|opening(?:[- ]scene)?|ltx|appearance)\s+)*"
+    r"(?:prompt|caption|output|answer|description|action|appearance))(?:\*\*|__)?\s*:\s*(?:\*\*|__)?",
     re.IGNORECASE,
 )
 _COMMENTARY_RE = re.compile(
@@ -219,6 +277,20 @@ _COMMENTARY_RE = re.compile(
 )
 _REFUSAL_RE = re.compile(r"^(?:i'?m sorry|sorry,|i cannot|i can'?t|as an ai|i am unable|i'?m unable)\b", re.IGNORECASE)
 _JSON_KEYS = ("prompt", "caption", "generation_prompt", "text", "output")
+# A leading "The image shows ..." / "In this frame, ..." framing: the policy asks for a direct start,
+# and the small director (an override especially) keeps opening with it.
+_FRAMING_RE = re.compile(
+    r"^(?:(?:the|this)\s+(?:image|photo|photograph|picture|frame|scene|shot)\s+"
+    r"(?:shows|displays|depicts|features|captures|presents|contains)\s+(?:us\s+)?"
+    r"|in\s+(?:the|this)\s+(?:image|photo|photograph|picture|frame)\s*,\s*)",
+    re.IGNORECASE,
+)
+# "Updated appearance: <description>" then a blank line (or an "Action:" line) and the action.
+_UPDATE_RE = re.compile(
+    r"^\W{0,4}updated\s+appearance\W{0,4}:\s*(?P<update>.+?)(?:\n\s*\n|\n\W{0,4}action\W{0,4}:)\s*(?P<action>\S.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+_UPDATE_LABEL_RE = re.compile(r"^\W{0,4}updated\s+appearance\W{0,4}:", re.IGNORECASE)
 _SENTENCE_END_RE = re.compile(r"[.!?](?=\s|$)")
 # Count/label preambles the small director sometimes writes before the paragraph, such as
 # "[Person 1: ...]", "[Count: 1 person]", "[1] The person ..." or a "Count: 1" line.
@@ -322,6 +394,10 @@ def _guard_text(text: str, finish_reason: str | None, max_chars: int) -> str:
     text = " ".join(text.split())
     if len(text) >= 2 and text[0] in "\"'“" and text[-1] in "\"'”":
         text = text[1:-1].strip()
+    framing = _FRAMING_RE.match(text)
+    if framing:
+        text = text[framing.end() :]
+        text = text[:1].upper() + text[1:]
 
     if not text:
         raise GuardRejected("empty")
@@ -346,7 +422,67 @@ def _guard_text(text: str, finish_reason: str | None, max_chars: int) -> str:
     return text
 
 
+def split_appearance_update(content: str) -> tuple[str | None, str]:
+    """``(updated appearance, action)`` of a reply; ``(None, content)`` without an update section.
+
+    A reply that starts with the update label but cannot be split is rejected (``appearance_update``).
+    """
+    text = _THOUGHT_BLOCK_RE.sub("", content).strip() if isinstance(content, str) else content
+    if not isinstance(text, str) or not _UPDATE_LABEL_RE.match(text):
+        return None, content
+    match = _UPDATE_RE.match(text)
+    if match is None:
+        raise GuardRejected("appearance_update")
+    return match.group("update").strip(), match.group("action").strip()
+
+
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def without_echo(action: str, appearance: str) -> str:
+    """``action`` without the sentences of ``appearance`` it repeats verbatim.
+
+    The director (an override especially) tends to copy the fixed description into its
+    action paragraph; composed after the description, it would appear twice in the LTX prompt.
+    Raises :class:`GuardRejected` (``echo``) when nothing but the description is left.
+    """
+    known = {_norm(s) for s in _SENTENCE_SPLIT_RE.split(appearance.strip()) if s.strip()}
+    kept = [s for s in _SENTENCE_SPLIT_RE.split(action.strip()) if s.strip() and _norm(s) not in known]
+    text = " ".join(kept)
+    if len(text.split()) < _MIN_WORDS:
+        raise GuardRejected("echo")
+    return text
+
+
+# Required sentences of an action prompt: a "description" holding them is a whole video prompt.
+_ACTION_PROMPT_RE = re.compile(r"\bholds a static frame\b|\bframing stays exactly\b|\blingering shot holds on\b", re.I)
+
+
+def guard_appearance(content: str, finish_reason: str | None = None) -> str:
+    """The cleaned appearance description (a few sentences, bounded), or :class:`GuardRejected`.
+
+    A reply that is a video prompt instead (camera/framing/closing-shot sentences) is rejected
+    (``not_a_description``): baked into every prompt of the scene it would repeat that action.
+    """
+    text = guard_output(content, finish_reason, max_chars=MAX_APPEARANCE_CHARS)
+    if _ACTION_PROMPT_RE.search(text):
+        raise GuardRejected("not_a_description")
+    return text
+
+
 # -- director -------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Described:
+    text: str | None  # the appearance anchor (None: none could be written)
+    origin: str | None  # APPEARANCE_OBSERVED (written now) | APPEARANCE_KEPT (the scene's) | None
+    failure: str | None
+    ms: float | None
 
 
 def _ms(value: Any) -> float | None:
@@ -378,16 +514,20 @@ class Director:
     def resolve_opening(
         self, image: Path, seed_prompt: str, system_prompt_sha: str, *, timeout_s: float | None = None
     ) -> DirectorResult:
+        """A new scene: its appearance anchor from the upload, then the opening action."""
         seed = _user_text(seed_prompt, "seed prompt")
         data, mime = read_image(image)
         revision = self._prompts.revision(system_prompt_sha)
         source = DirectorSource(
             "upload", str(image), hashlib.sha256(data).hexdigest(), None, None, 0, None, revision.sha256, self.bundle_id
         )  # fmt: skip
+        url = image_data_url(data, mime)
+        started = self._clock()
+        described = self._describe(revision.text, url, timeout_s)
         messages = build_messages(
-            revision.text, opening_task_text(), image_data_url(data, mime), "Seed prompt (the user's exact words)", seed
+            revision.text, opening_task_text(described.text), url, "Seed prompt (the user's exact words)", seed
         )
-        return self._resolve(MODE_OPENING, seed, messages, source, timeout_s)
+        return self._resolve(MODE_OPENING, seed, messages, source, timeout_s, described, started)
 
     def resolve_direction(
         self,
@@ -405,26 +545,68 @@ class Director:
             "anchor", str(anchor.path), hashlib.sha256(data).hexdigest(), anchor.anchor_id, anchor.revision,
             context.epoch, context.context_revision, revision.sha256, self.bundle_id,
         )  # fmt: skip
+        url = image_data_url(data, mime)
+        started = self._clock()
+        if context.appearance:
+            described = _Described(context.appearance, APPEARANCE_KEPT, None, None)
+        else:  # the scene's first direction (or a scene from before the anchor existed): describe it now
+            described = self._describe(revision.text, url, timeout_s)
         messages = build_messages(
             revision.text,
-            continuation_task_text(context),
-            image_data_url(data, mime),
+            continuation_task_text(context, described.text or ""),
+            url,
             "Direction (the user's exact words)",
             instruction,
         )
-        return self._resolve(MODE_CONTINUATION, instruction, messages, source, timeout_s)
+        return self._resolve(MODE_CONTINUATION, instruction, messages, source, timeout_s, described, started)
 
-    def _resolve(
-        self, mode: str, original: str, messages: list[dict], source: DirectorSource, timeout_s: float | None
-    ) -> DirectorResult:
+    def _describe(self, system_prompt: str, image_url: str, timeout_s: float | None) -> _Described:
+        """The scene's appearance anchor from its opening image (one short request), or why not."""
+        messages = build_messages(
+            system_prompt, appearance_task_text(), image_url, "Task", "Write the fixed appearance description."
+        )
         payload = build_payload(self.bundle_id, messages, self.max_output_tokens)
         started = self._clock()
-        reply: ChatReply | None = None
-        failure: str | None = None
-        prompt = original
         try:
             reply = self._transport.chat(payload, self.request_timeout_s if timeout_s is None else timeout_s)
-            prompt = guard_output(reply.content, reply.finish_reason)
+            text = guard_appearance(reply.content, reply.finish_reason)
+            return _Described(text, APPEARANCE_OBSERVED, None, round((self._clock() - started) * 1000.0, 1))
+        except LlamaRequestTimeout:
+            failure = "timeout"
+        except LlamaServerError as exc:
+            failure = f"server_error: {exc}"[:300]
+        except GuardRejected as exc:
+            failure = f"guard: {exc.reason}"
+        return _Described(None, None, failure, round((self._clock() - started) * 1000.0, 1))
+
+    def _resolve(
+        self,
+        mode: str,
+        original: str,
+        messages: list[dict],
+        source: DirectorSource,
+        timeout_s: float | None,
+        described: _Described,
+        started: float,
+    ) -> DirectorResult:
+        payload = build_payload(self.bundle_id, messages, self.max_output_tokens)
+        reply: ChatReply | None = None
+        failure: str | None = None
+        action = original
+        appearance, origin = described.text, described.origin
+        try:
+            reply = self._transport.chat(payload, self.request_timeout_s if timeout_s is None else timeout_s)
+            update, body = split_appearance_update(reply.content)
+            action = guard_output(body, reply.finish_reason)
+            if update is not None:
+                try:
+                    updated = guard_appearance(update)
+                except GuardRejected:
+                    updated = None  # an unusable update keeps the scene's anchor
+                if updated and updated != appearance:
+                    appearance, origin = updated, APPEARANCE_REQUESTED
+            for written in {described.text, appearance} - {None, ""}:
+                action = without_echo(action, written)
         except LlamaRequestTimeout:
             failure = "timeout"
         except LlamaServerError as exc:
@@ -432,7 +614,7 @@ class Director:
         except GuardRejected as exc:
             failure = f"guard: {exc.reason}"
         if failure is not None:
-            prompt = original
+            action = original
         total_ms = round((self._clock() - started) * 1000.0, 1)
         t = reply.timings if reply is not None else {}
         timings = DirectorTimings(
@@ -442,17 +624,22 @@ class Director:
             _count(t.get("prompt_n")),
             _count(t.get("cache_n")),
             _count(t.get("predicted_n")),
+            described.ms,
         )
         return DirectorResult(
             mode=mode,
             original_text=original,
-            prompt=prompt,
+            prompt=compose_prompt(appearance, action),
             enhanced=failure is None,
             diagnostic=ENHANCEMENT_FAILED if failure is not None else None,
             failure_reason=failure,
             source=source,
             timings=timings,
             server_pid=reply.pid if reply is not None else None,
+            action=action,
+            appearance=appearance or None,
+            appearance_origin=origin if appearance else None,
+            appearance_failure=described.failure,
         )
 
 

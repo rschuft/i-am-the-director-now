@@ -4,6 +4,7 @@ Pure stdlib sqlite3 on temporary files; no media, no services. Restart recovery 
 runtime is covered in test_scene_runtime.py, and over HTTP in test_api.py.
 """
 
+import dataclasses
 import hashlib
 import sqlite3
 from datetime import UTC, datetime
@@ -303,5 +304,43 @@ def test_a_failed_step_writes_nothing(tmp_path, roots) -> None:
         with pytest.raises(sqlite3.IntegrityError):
             store.save_step(Step((), (), (orphan_record,), epoch_start=start))
         assert store.session(1) is None and store.records() == ()  # the epoch insert rolled back too
+    finally:
+        store.close()
+
+
+def test_the_appearance_anchor_survives_a_restart_and_older_databases_migrate(tmp_path, roots) -> None:
+    db = tmp_path / "state.sqlite3"
+    conn = sqlite3.connect(db, isolation_level=None)
+    migrate(conn, db, MIGRATIONS[:3])  # a database written before the anchor existed
+    conn.close()
+    store = SqliteSceneStore.open(db, roots)
+    try:
+        assert store.migration.applied == (4,) and store.migration.backup is not None
+        start = _epoch(roots, 1, 1, None, 1)
+        a0 = AnchorInfo(anchor_id_for(1), start.upload.sha256, str(roots.published / "e0001-r000001-a0idle" / "a.png"),
+                        1, "upload")  # fmt: skip
+        store.save_step(Step((), (), (_record(1, 1, RevisionKind.LITERAL_ANCHOR, Phase.PUBLISHED, None),),
+                             commit=(a0, "e0001-r000001-a0idle", start.context), epoch_start=start,
+                             epoch_status=(1, EpochStatus.READY)))  # fmt: skip
+        assert store.scene_context(1).appearance == ""  # none until a direction writes it
+        live = start.context.with_committed_beat(context_revision=2, revision=2, requested="she smiles",
+                                                 appearance="One woman at a table.", appearance_origin="observed")
+        bundle = "e0001-r000002-action"
+        anchor = AnchorInfo(anchor_id_for(2), _sha(bundle), str(roots.published / bundle / "anchor.png"), 2,
+                            "render_last_frame")  # fmt: skip
+        rec = dataclasses.replace(
+            _record(2, 1, RevisionKind.CONTINUATION, Phase.PUBLISHED, "she smiles", job_id=bundle,
+                    result=RevisionResult(bundle_id=bundle)),
+            appearance="One woman at a table.", appearance_origin="observed",
+        )  # fmt: skip
+        store.save_step(Step((), (), (rec,), commit=(anchor, bundle, live)))
+    finally:
+        store.close()
+    store = SqliteSceneStore.open(db, roots)  # a restart rebuilds it from rows
+    try:
+        built = store.scene_context(1)
+        assert built == live and (built.appearance, built.appearance_origin, built.appearance_revision) == (
+            "One woman at a table.", "observed", 2)  # fmt: skip
+        assert (store.load_record(2).appearance, store.load_record(2).appearance_origin) == ("One woman at a table.", "observed")
     finally:
         store.close()

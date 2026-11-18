@@ -228,10 +228,31 @@ _V3 = (
     "CREATE INDEX leases_by_asset ON leases (asset_id)",
 )
 
+# --- migration 4: the scene's appearance anchor --------------------------------------------
+#
+# ``contexts`` carries the scene's appearance anchor (one fixed description of the people and
+# the setting, included verbatim in every LTX prompt of the scene) with its origin: ``observed``
+# (the director described the opening image) or ``requested`` (a direction changed it) and the
+# revision that wrote it. ``scenes`` records the anchor each revision's prompt used and whether
+# that revision wrote it, so startup recovery commits an adopted bundle's anchor exactly as the
+# live publish would have. Existing rows get NULL: older scenes have no anchor until their next
+# direction writes one.
+
+_V4 = (
+    "ALTER TABLE contexts ADD COLUMN appearance TEXT",
+    "ALTER TABLE contexts ADD COLUMN appearance_origin TEXT"
+    " CHECK (appearance_origin IS NULL OR appearance_origin IN ('observed', 'requested'))",
+    "ALTER TABLE contexts ADD COLUMN appearance_revision INTEGER",
+    "ALTER TABLE scenes ADD COLUMN appearance TEXT",
+    "ALTER TABLE scenes ADD COLUMN appearance_origin TEXT"
+    " CHECK (appearance_origin IS NULL OR appearance_origin IN ('observed', 'requested', 'kept'))",
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
     Migration(2, "model bundle selection per launch", _V2),
     Migration(3, "media lifecycle states and durable leases", _V3),
+    Migration(4, "the scene's appearance anchor", _V4),
 )
 SCHEMA_VERSION = MIGRATIONS[-1].version
 

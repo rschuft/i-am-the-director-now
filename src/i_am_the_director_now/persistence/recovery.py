@@ -175,8 +175,9 @@ def _adopt(store: SqliteSceneStore, record: SessionRecord, info: PublishedInfo, 
     if not literal:
         assert record.instruction is not None
         context = context.with_committed_beat(
-            context_revision=next_context_revision, revision=record.revision, requested=record.instruction
-        )
+            context_revision=next_context_revision, revision=record.revision, requested=record.instruction,
+            appearance=record.appearance, appearance_origin=record.appearance_origin,
+        )  # fmt: skip
         next_context_revision += 1
     adopted = dataclasses.replace(
         record, status=Phase.PUBLISHED, error=None,

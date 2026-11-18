@@ -5,6 +5,14 @@ summary, user-stated constraints, visually observed facts with their confidence,
 last few accepted direction/outcome pairs. *Requested* and *observed* stay distinct
 fields and render under separate labels; nothing here promotes a request to a fact.
 
+The scene's APPEARANCE ANCHOR is one fixed description of the visible people (face, build,
+hair, age impression as seen, clothing) and the setting, written once by the director from the
+opening image and included verbatim in every LTX prompt of the scene, so the director never
+re-describes (and gradually rewrites) what it sees in a drifting frame. It changes only when a
+direction explicitly changes appearance, clothing or setting; that update is recorded as
+``requested`` (by that revision), the first description as ``observed`` (a visual description,
+probabilistic like every observation).
+
 This type enforces the memory budget so a caller cannot exceed the director's context
 window. It is persisted as rows, not as model context (S10, :mod:`...persistence.store`):
 after a restart the same bounded value is rebuilt from SQLite, so the next director input
@@ -20,6 +28,9 @@ COMMITTED = "committed"  # the outcome of a request whose render was accepted (n
 MAX_SUMMARY_CHARS = 2800  # ~700 tokens
 MAX_ITEMS = 8
 MAX_ITEM_CHARS = 240
+MAX_APPEARANCE_CHARS = 900  # ~200 tokens: a few sentences
+APPEARANCE_OBSERVED = "observed"  # described by the director from the scene's opening image
+APPEARANCE_REQUESTED = "requested"  # changed because a direction explicitly asked for it
 
 
 def _clip(text: str, limit: int) -> str:
@@ -50,10 +61,16 @@ class SceneContext:
     user_constraints: tuple[str, ...] = ()
     observed: tuple[ObservedFact, ...] = ()
     recent_beats: tuple[SceneBeat, ...] = field(default_factory=tuple)
+    appearance: str = ""  # the scene's appearance anchor ("" = none yet)
+    appearance_origin: str = ""  # APPEARANCE_OBSERVED | APPEARANCE_REQUESTED ("" with no anchor)
+    appearance_revision: int = 0  # the revision whose direction wrote it
 
     def __post_init__(self) -> None:
         # Enforce the memory budget at construction; keep the most recent items.
         object.__setattr__(self, "summary", _clip(self.summary, MAX_SUMMARY_CHARS) if self.summary else "")
+        object.__setattr__(self, "appearance", _clip(self.appearance, MAX_APPEARANCE_CHARS) if self.appearance else "")
+        if self.appearance and self.appearance_origin not in (APPEARANCE_OBSERVED, APPEARANCE_REQUESTED):
+            raise ValueError(f"appearance origin must be observed or requested, not {self.appearance_origin!r}")
         object.__setattr__(
             self, "user_constraints", tuple(_clip(c, MAX_ITEM_CHARS) for c in self.user_constraints[-MAX_ITEMS:])
         )
@@ -83,12 +100,23 @@ class SceneContext:
     def new_scene(cls, epoch: int = 0) -> SceneContext:
         return cls(epoch=epoch)
 
-    def with_committed_beat(self, *, context_revision: int, revision: int, requested: str) -> SceneContext:
+    def with_committed_beat(
+        self,
+        *,
+        context_revision: int,
+        revision: int,
+        requested: str,
+        appearance: str | None = None,
+        appearance_origin: str | None = None,
+    ) -> SceneContext:
         """The next context revision after an accepted render of ``requested`` at ``revision``.
 
         The request is recorded as requested with outcome ``committed``; it is never promoted
-        to an observed fact (``observed`` stays unset until a visual check fills it).
+        to an observed fact (``observed`` stays unset until a visual check fills it). A new or
+        updated appearance anchor (``appearance`` with its origin) is committed with it;
+        otherwise the scene's anchor is kept unchanged.
         """
+        changed = bool(appearance) and appearance_origin in (APPEARANCE_OBSERVED, APPEARANCE_REQUESTED)
         return SceneContext(
             epoch=self.epoch,
             context_revision=context_revision,
@@ -97,12 +125,24 @@ class SceneContext:
             user_constraints=self.user_constraints,
             observed=self.observed,
             recent_beats=(*self.recent_beats, SceneBeat(revision, requested, COMMITTED)),
+            appearance=appearance if changed else self.appearance,
+            appearance_origin=appearance_origin if changed else self.appearance_origin,
+            appearance_revision=revision if changed else self.appearance_revision,
         )
+
+    def appearance_label(self) -> str:
+        """Where the anchor came from, for the director (requested and observed stay apart)."""
+        if not self.appearance:
+            return "none"
+        if self.appearance_origin == APPEARANCE_REQUESTED:
+            return f"changed as requested by the user's direction at revision {self.appearance_revision}"
+        return f"observed by the director in the scene's opening image (revision {self.appearance_revision})"
 
     def render(self) -> str:
         """Plain text for the director; labels keep requested and observed apart."""
         lines = [f"Scene context (epoch {self.epoch}, anchor revision {self.anchor_revision}):"]
         lines.append(f"Summary: {self.summary or 'none'}")
+        lines.append(f"Fixed appearance description ({self.appearance_label()}): {self.appearance or 'none'}")
         lines.append("User-stated constraints (requested by the user, not visually verified):")
         lines += [f"- {c}" for c in self.user_constraints] or ["- none"]
         lines.append("Visually observed facts (probabilistic; the attached frame wins on conflict):")
