@@ -150,6 +150,16 @@ export function queuedDirections(snapshot: StateSnapshot): number {
   ).length;
 }
 
+// A stored error can carry a diagnostic tail (a crashed GPU worker's last log lines): the status line
+// and the history show its first line only; the record keeps the whole text.
+const ERROR_SUMMARY_CHARS = 300;
+
+export function errorSummary(error: string | null | undefined): string | null {
+  const first = (error ?? "").split(/\r?\n/).find((line) => line.trim() !== "")?.trim() ?? "";
+  if (!first) return null;
+  return first.length > ERROR_SUMMARY_CHARS ? `${first.slice(0, ERROR_SUMMARY_CHARS - 1)}…` : first;
+}
+
 function status(label: string, tone: Tone, detail: string | null = null, overlay: string | null = null): Status {
   return { label, tone, detail, overlay };
 }
@@ -163,7 +173,7 @@ export function statusFor(model: Model, playing: Showing): Status {
   if (s.epoch_status === "none") return status("Add a starting image", "neutral");
   if (s.epoch_status === "failed") {
     const opening = s.revisions.find((r) => r.epoch === s.epoch && r.kind !== "continuation" && r.status === "failed");
-    return status("The opening failed", "error", opening?.error ?? s.last_error ?? "Add an image again.");
+    return status("The opening failed", "error", errorSummary(opening?.error ?? s.last_error) ?? "Add an image again.");
   }
   if (s.epoch_status === "initializing") return status("Initializing", "busy", waiting);
   const r = s.rendering;
@@ -172,6 +182,6 @@ export function statusFor(model: Model, playing: Showing): Status {
     return status("Rendering next scene", "busy", queued > 1 ? waiting : null, overlay);
   }
   const last = [...s.revisions].reverse().find((rec) => rec.epoch === s.epoch && rec.kind === "continuation");
-  if (last?.status === "failed") return status("Ready", "error", `The last direction failed: ${last.error ?? "unknown error"}`);
+  if (last?.status === "failed") return status("Ready", "error", `The last direction failed: ${errorSummary(last.error) ?? "unknown error"}`);
   return status("Ready", "ok");
 }

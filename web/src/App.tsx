@@ -4,7 +4,7 @@
 import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { ApiError, patchPreferences, postScene, postSeed, type Profile, type RevisionView, type StateSnapshot } from "./api";
 import { useSceneFeed } from "./feed";
-import { OPEN_STATUSES, statusFor, type Model, type Status } from "./model";
+import { errorSummary, OPEN_STATUSES, statusFor, type Model, type Status } from "./model";
 import { heldMedia, Player, showing, usePlayback, usePlaybackLeases } from "./playback";
 
 const MAX_TEXT = 2000;
@@ -368,7 +368,11 @@ function History({ snapshot }: { snapshot: StateSnapshot | null }) {
               {r.direction_mode === "literal_fallback" && (
                 <p className="field-note">The director was unavailable; your words were rendered literally.</p>
               )}
-              {r.error && <p className="field-error">{r.error}</p>}
+              {r.error && (
+                <p className="field-error" title={r.error}>
+                  {errorSummary(r.error)}
+                </p>
+              )}
             </li>
           ))}
         </ol>

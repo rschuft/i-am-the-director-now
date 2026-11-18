@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RevisionView, ServerEvent, StateSnapshot } from "./api";
 import {
+  errorSummary,
   initialModel,
   playbackInputsForEvent,
   playbackSyncFor,
@@ -126,6 +127,19 @@ describe("model reducer", () => {
     expect(statusFor(apply(initialModel, { type: "snapshot", snapshot: failedOpening }), "preview")).toMatchObject({ label: "The opening failed", detail: "boom" });
     expect(statusFor(initialModel, "empty").label).toBe("Connecting");
     expect(statusFor({ ...initialModel, connection: "stopped" }, "idle").tone).toBe("error");
+  });
+
+  it("a failure shows the first line of its error, not a worker log tail", () => {
+    const crash = "WorkerCrashed: GPU worker failed during e7-r18 (worker exited, exit 1)\n2026 INFO mem ready: ws=0.81\n2026 INFO text encoder";
+    const ready = snapshot({ seq: 9, epoch: 1, epoch_status: "ready", revisions: [revision(1, "literal_anchor", "published", null)] });
+    const failed = { ...ready, revisions: [...ready.revisions, { ...revision(2, "continuation", "failed", "x"), error: crash }] };
+    expect(statusFor(apply(initialModel, { type: "snapshot", snapshot: failed }), "idle").detail).toBe(
+      "The last direction failed: WorkerCrashed: GPU worker failed during e7-r18 (worker exited, exit 1)",
+    );
+    expect(errorSummary("\n  boom  \r\nmore")).toBe("boom");
+    expect(errorSummary("")).toBeNull();
+    expect(errorSummary(null)).toBeNull();
+    expect(errorSummary("x".repeat(400))).toHaveLength(300);
   });
 });
 
