@@ -9,10 +9,10 @@ director (Gemma 4 E2B QAT, via llama.cpp) interprets scene intent, while the
 official LTX-2.5 pipeline renders synchronized video and audio on the GPU.
 Everything runs on your machine; the web server listens on `127.0.0.1` only.
 
-> **Work in progress.** The inference, direction and media building blocks are
-> in place and `scripts\start.ps1` serves the loopback HTTP API, but the
-> browser player is not built yet (a placeholder page is served at `/`). The
-> player and instruction UI arrive with the remaining slices (through S13). See [Status](#status).
+> **Work in progress.** `scripts\start.ps1` serves the browser player and the
+> loopback HTTP API: upload an image, watch its idle loop, type what happens
+> next. Smoother seam switching, persistence, cleanup and the Windows release
+> arrive with the remaining slices (through S13). See [Status](#status).
 
 ## Requirements
 
@@ -23,7 +23,8 @@ Everything runs on your machine; the web server listens on `127.0.0.1` only.
 | RAM | ~64 GB (LTX keeps about 27 GiB of weights page-locked in host memory and streams the text encoder from disk on every render) |
 | Python | 64-bit CPython 3.12 reachable as `py -3.12`, e.g. via the Python install manager (`py install 3.12`); 3.12.10 is the verified version |
 | FFmpeg | 8.0.1 full build (gyan.dev) with `ffmpeg.exe` and `ffprobe.exe`, including the `libx264` and `aac` encoders |
-| Node.js | 24, only to build the `web\` frontend (not served yet) |
+| Node.js | 24 with npm, only to build the `web\` browser UI (bootstrap builds it; Node is not used at run time) |
+| Browser | Microsoft Edge (part of Windows 11) or another current browser with H.264/AAC playback |
 | Disk | ~80 GB free in the clone's drive (model files ~75 GB, `.venv` ~3.5 GB) |
 
 ## Setup
@@ -44,7 +45,10 @@ It:
 3. syncs `.venv` exactly from the committed `uv.lock` (`uv sync --locked`) and runs `pip check`;
 4. checks out the pinned LTX-2 source, read-only, under `.local\upstream\LTX-2`;
 5. downloads the pinned CPU llama.cpp build into `.local\tools\llama` and verifies its hashes;
-6. locates FFmpeg and records it in `.local\config\ffmpeg.json`.
+6. locates FFmpeg and records it in `.local\config\ffmpeg.json`;
+7. builds the browser UI into `web\dist` (`npm ci` and `npm run build`, npm cache under
+   `.local\cache\npm`) when it is missing or its sources, `package-lock.json` or the Node
+   version changed; otherwise it only checks the stamp in `.local\cache\web-build.sha256`.
 
 Switches:
 
@@ -104,12 +108,42 @@ pwsh -NoProfile -File scripts\start.ps1 -Port 9000
 
 `start.ps1` runs the app with the clone's `.venv` in isolated mode, never installs
 anything, and binds to `127.0.0.1` only. Startup needs the verified model bundles
-(step 3): it starts the CPU director at once (a few seconds) and the GPU worker on
-the first render. If a bundle is missing, startup fails with the reason in the
-console. Stop the app with Ctrl+C; the director and the GPU worker stop with it.
+(step 3) and the built browser UI (`web\dist`, built by bootstrap; without it
+`start.ps1` stops with that message): it starts the CPU director at once (a few
+seconds) and the GPU worker on the first render. If a bundle is missing, startup
+fails with the reason in the console. Stop the app with Ctrl+C; the director and
+the GPU worker stop with it.
 
-`/` serves the player from `web\dist` once it is built (S08); until then it is a
-placeholder page. The loopback HTTP API (S07):
+### Using the player
+
+Open **http://127.0.0.1:8765/** in Microsoft Edge (or the port you passed). The page is
+one large widescreen player with the direction box underneath:
+
+1. **Add a starting image.** Choose a photo and press *Start scene*. Leave the optional
+   prompt blank and the image itself opens the scene. With a prompt ("describe what
+   happens from this image"), the scene opens with that action starting from this exact
+   image; the prompt cannot move the scene to another place or change its look.
+2. The image appears at once as a still labelled **Starting image** while the status
+   line says *Initializing*. The first render also starts the GPU worker, so the first
+   scene takes about a minute.
+3. The still gives way to the moving **idle loop** (with a seed prompt, the opening
+   action plays first, then its idle loop). The loop repeats for as long as you like.
+4. Type what happens next ("set the table") and press Enter or *Direct →*. You can type
+   a direction while the scene is still initializing; it waits as *queued*. While the
+   next scene renders the idle keeps looping ("Idling while the next scene renders").
+   When the new scene is ready it starts at the end of a loop cycle, plays its whole
+   action (about 10 s) and settles into its own idle loop.
+
+The status line shows *Initializing*, *Rendering next scene* or *Ready*, plus errors;
+the render size and frame rate (576×320 · 24 FPS, the one validated profile) are shown
+next to it. *History* (collapsed under the box) lists your directions verbatim, the
+prompt each one was rendered with, and its status. The video is scaled up smoothly to
+the width of the window; double-click it (or use *Full screen*) for full screen. If the
+browser blocks sound until you interact, the player starts muted; *Sound on* unmutes it.
+
+### HTTP API
+
+The page uses the loopback HTTP API (S07):
 
 | Route | Purpose |
 |---|---|
@@ -132,11 +166,18 @@ script or another tool first loads `/` with a cookie jar. Submissions accept an
 
 ```powershell
 .venv\Scripts\python.exe -I -m pytest -q
+npm --prefix web test
 ```
 
 The default run uses mocks, in-memory data and short real FFmpeg/process
 contracts; it needs the `-Dev` bootstrap but no models or GPU (the FFmpeg
-contracts skip themselves if bootstrap has not recorded FFmpeg).
+contracts skip themselves if bootstrap has not recorded FFmpeg). It includes a
+browser contract (`tests\contract\test_browser_player.py`, about 15 s) that
+drives the built `web\dist` in the system Microsoft Edge, headless, against the
+real app with fake rendering; it skips without Edge or a built `web\dist`. No
+browser is downloaded. `npm --prefix web test` runs the frontend unit tests
+(vitest; set `npm_config_cache` to `.local\cache\npm` to keep npm's cache in
+the clone).
 Two opt-in markers exercise real hardware and models; they are deselected by
 default:
 
@@ -203,8 +244,9 @@ Landed:
 - **S05** Canonical animated idle loops for literal, seeded and action anchors
 - **S06** Pure scene coordinator, anchored commits and the real director-to-publish runtime
 - **S07** Loopback HTTP API: uploads, directions, state, server-sent events and ranged media, with Host/Origin checks and a per-launch request token
+- **S08** Widescreen browser player, starting image and idle loop, direction input, status and history
 
-In progress: S08-S13 (player UI, persistence, cleanup and the Windows
-release). S14 (native NVFP4 Windows build) and S15
+In progress: S09-S13 (two-element seam playback, persistence, cleanup and the
+Windows release). S14 (native NVFP4 Windows build) and S15
 (further performance tuning) are deferred enhancements, not part of the first
 release.

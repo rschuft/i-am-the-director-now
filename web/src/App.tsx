@@ -1,0 +1,378 @@
+// The single page: widescreen player, direction input underneath, small status, collapsed history.
+// No model screen, no chat, no inference knobs.
+
+import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { ApiError, patchPreferences, postScene, postSeed, type Profile, type RevisionView, type StateSnapshot } from "./api";
+import { useSceneFeed } from "./feed";
+import { OPEN_STATUSES, statusFor, type Model, type Status } from "./model";
+import { heldMedia, Player, showing, usePlayback, usePlaybackLeases } from "./playback";
+
+const MAX_TEXT = 2000;
+const DIRECTING = new Set(["received", "queued", "directing", "directed"]);
+
+function message(err: unknown): string {
+  if (err instanceof ApiError) return err.message;
+  if (err instanceof Error) return err.message;
+  return String(err);
+}
+
+export function App() {
+  const playback = usePlayback();
+  const [model, dispatch] = useSceneFeed(playback.send);
+  usePlaybackLeases(heldMedia(playback.state));
+  const [seedOpen, setSeedOpen] = useState(false);
+  const snapshot = model.snapshot;
+  const what = showing(playback.state);
+  const status = statusFor(model, what);
+  const hasScene = snapshot !== null && (snapshot.epoch_status === "initializing" || snapshot.epoch_status === "ready");
+  const showSeed = seedOpen || (snapshot !== null && !hasScene);
+
+  const failedOpening = snapshot?.epoch_status === "failed";
+  const previewNote = failedOpening
+    ? "The opening could not be rendered. Add an image again."
+    : snapshot?.mode === "seeded_opening"
+      ? "Initializing: the opening action renders from this exact frame."
+      : "Initializing: the first idle loop is animated from this image.";
+
+  return (
+    <div className="app">
+      <StatusBar status={status} snapshot={snapshot} />
+      <main className="main">
+        <Player
+          state={playback.state}
+          send={playback.send}
+          previewLabel="Starting image"
+          previewNote={previewNote}
+          overlay={status.overlay}
+          empty={
+            <div className="empty">
+              <p>Add a starting image to open the scene.</p>
+              <button type="button" className="primary" onClick={() => setSeedOpen(true)}>
+                Add image
+              </button>
+            </div>
+          }
+        />
+        <DirectionBar
+          model={model}
+          enabled={hasScene}
+          seedOpen={showSeed}
+          onToggleSeed={() => setSeedOpen((open) => !open)}
+          onSubmitted={(revision, epoch, recordStatus, instruction) =>
+            dispatch({ type: "submitted", revision, epoch, kind: "continuation", status: recordStatus, instruction })
+          }
+        />
+        {showSeed && (
+          <SeedPanel
+            replacing={hasScene}
+            onCancel={hasScene ? () => setSeedOpen(false) : null}
+            onStarted={(accepted) => {
+              setSeedOpen(false);
+              playback.send({ type: "epoch", epoch: accepted.epoch, previewUrl: accepted.preview?.url ?? null });
+              dispatch({
+                type: "submitted",
+                revision: accepted.revision,
+                epoch: accepted.epoch,
+                kind: accepted.mode ?? "literal_anchor",
+                status: accepted.status,
+                instruction: accepted.seedPrompt,
+              });
+            }}
+          />
+        )}
+        <History snapshot={snapshot} />
+      </main>
+    </div>
+  );
+}
+
+// --- status ---------------------------------------------------------------------------------
+
+function StatusBar({ status, snapshot }: { status: Status; snapshot: StateSnapshot | null }) {
+  return (
+    <header className="statusbar">
+      <span className="brand">I Am the Director Now</span>
+      <span className={`status tone-${status.tone}`} data-testid="status" role="status" aria-live="polite">
+        <span className="dot" aria-hidden="true" />
+        <span className="status-label">{status.label}</span>
+        {status.detail && <span className="status-detail">{status.detail}</span>}
+      </span>
+      <Resolution snapshot={snapshot} />
+    </header>
+  );
+}
+
+function profileLabel(p: Profile): string {
+  return `${p.width}×${p.height} · ${p.fps} FPS`;
+}
+
+function Resolution({ snapshot }: { snapshot: StateSnapshot | null }) {
+  const [error, setError] = useState<string | null>(null);
+  if (!snapshot) return <span className="resolution" />;
+  const prefs = snapshot.preferences;
+  if (snapshot.profiles.length <= 1) {
+    // One validated profile: a persistent read-only display, nothing to choose.
+    return (
+      <span className="resolution" data-testid="resolution" title="Render resolution and frame rate">
+        {profileLabel(prefs)}
+      </span>
+    );
+  }
+  const current = snapshot.profiles.findIndex((p) => p.width === prefs.width && p.height === prefs.height && p.fps === prefs.fps);
+  return (
+    <span className="resolution">
+      <select
+        value={current}
+        title="Applies to the next scenes"
+        onChange={(e) => {
+          const p = snapshot.profiles[Number(e.target.value)];
+          setError(null);
+          patchPreferences({ width: p.width, height: p.height, fps: p.fps }).catch((err) => setError(message(err)));
+        }}
+      >
+        {snapshot.profiles.map((p, i) => (
+          <option key={profileLabel(p)} value={i}>
+            {profileLabel(p)}
+          </option>
+        ))}
+      </select>
+      {error && <span className="field-error">{error}</span>}
+    </span>
+  );
+}
+
+// --- direction --------------------------------------------------------------------------------
+
+interface DirectionBarProps {
+  model: Model;
+  enabled: boolean;
+  seedOpen: boolean;
+  onToggleSeed: () => void;
+  onSubmitted: (revision: number, epoch: number | null, status: string | null, instruction: string) => void;
+}
+
+function DirectionBar({ model, enabled, seedOpen, onToggleSeed, onSubmitted }: DirectionBarProps) {
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [note, setNote] = useState<{ text: string; error: boolean; revision: number | null } | null>(null);
+  const initializing = model.snapshot?.epoch_status === "initializing";
+  // An acknowledgement stays only while its direction is still on its way to the screen.
+  const noteRecord = note?.revision != null ? model.snapshot?.revisions.find((r) => r.revision === note.revision) : undefined;
+  const showNote = note !== null && (note.error || noteRecord === undefined || OPEN_STATUSES.has(noteRecord.status));
+
+  const submit = async (event?: FormEvent) => {
+    event?.preventDefault();
+    const instruction = text.trim();
+    if (!instruction || sending || !enabled) return;
+    setSending(true);
+    setNote(null);
+    try {
+      const accepted = await postScene(instruction);
+      setText("");
+      onSubmitted(accepted.revision, accepted.epoch, accepted.status, accepted.instruction);
+      setNote({
+        text: initializing
+          ? "Queued: it starts as soon as the opening is ready."
+          : "Directing: it plays after the current scene reaches its loop.",
+        error: false,
+        revision: accepted.revision,
+      });
+    } catch (err) {
+      setNote({ text: message(err), error: true, revision: null });
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      void submit();
+    }
+  };
+
+  return (
+    <form className="direction" onSubmit={submit}>
+      <div className="direction-row">
+        <textarea
+          className="direction-input"
+          data-testid="direction"
+          rows={1}
+          maxLength={MAX_TEXT}
+          value={text}
+          disabled={!enabled}
+          placeholder={enabled ? "What happens next? Describe the action…" : "Add a starting image first"}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={onKeyDown}
+          aria-label="Direction"
+        />
+        <button type="button" className={`secondary ${seedOpen ? "active" : ""}`} onClick={onToggleSeed} aria-expanded={seedOpen}>
+          Add image
+        </button>
+        <button type="submit" className="primary" disabled={!enabled || sending || !text.trim()}>
+          Direct →
+        </button>
+      </div>
+      {note && showNote && (
+        <p className={note.error ? "field-error" : "field-note"} data-testid="direction-note">
+          {note.text}
+        </p>
+      )}
+    </form>
+  );
+}
+
+// --- starting image -----------------------------------------------------------------------------
+
+interface Started {
+  revision: number;
+  epoch: number;
+  mode: string | null;
+  status: string | null;
+  preview: { url: string } | null;
+  seedPrompt: string | null;
+}
+
+interface SeedPanelProps {
+  replacing: boolean;
+  onCancel: (() => void) | null;
+  onStarted: (accepted: Started) => void;
+}
+
+function SeedPanel({ replacing, onCancel, onStarted }: SeedPanelProps) {
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const [prompt, setPrompt] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const start = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!file || sending) return;
+    setSending(true);
+    setError(null);
+    try {
+      const seedPrompt = prompt.trim() ? prompt : null;
+      const accepted = await postSeed(file, prompt);
+      setFile(null);
+      setPrompt("");
+      if (fileInput.current) fileInput.current.value = "";
+      onStarted({ ...accepted, seedPrompt });
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <form className="seed" onSubmit={start} data-testid="seed-panel">
+      <div className="seed-row">
+        <input
+          ref={fileInput}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/bmp,image/tiff"
+          data-testid="seed-file"
+          className="visually-hidden"
+          onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+        />
+        <button type="button" className="secondary" onClick={() => fileInput.current?.click()}>
+          {file ? "Change image" : "Choose image"}
+        </button>
+        <span className="seed-file">{file ? file.name : "No image chosen"}</span>
+      </div>
+      <textarea
+        className="seed-prompt"
+        data-testid="seed-prompt"
+        rows={2}
+        maxLength={MAX_TEXT}
+        value={prompt}
+        onChange={(e) => setPrompt(e.target.value)}
+        placeholder="Optional: describe what happens from this image"
+        aria-label="Optional seed prompt"
+      />
+      <p className="field-note">
+        Leave it blank and the image itself opens the scene. With a prompt, the scene opens with that action, starting
+        from this exact image: the prompt cannot change the place or the look of the scene.
+      </p>
+      <div className="seed-actions">
+        {replacing && <span className="field-note">Starting a new scene replaces the current one.</span>}
+        {onCancel && (
+          <button type="button" className="secondary" onClick={onCancel}>
+            Cancel
+          </button>
+        )}
+        <button type="submit" className="primary" disabled={!file || sending} data-testid="seed-start">
+          {sending ? "Uploading…" : "Start scene"}
+        </button>
+      </div>
+      {error && <p className="field-error">{error}</p>}
+    </form>
+  );
+}
+
+// --- history ----------------------------------------------------------------------------------
+
+const STATUS_TEXT: Record<string, string> = {
+  received: "received",
+  queued: "queued",
+  directing: "directing",
+  directed: "directed",
+  rendering: "rendering",
+  packaged: "finishing",
+  validated: "finishing",
+  published: "published",
+  superseded: "superseded",
+  failed: "failed",
+};
+
+function kindText(r: RevisionView): string {
+  if (r.kind === "literal_anchor") return "Starting image";
+  if (r.kind === "seeded_opening") return "Starting image + opening";
+  return "Direction";
+}
+
+function pillText(r: RevisionView, snapshot: StateSnapshot): string {
+  // A direction sent before the opening is ready waits for it, whatever the director does meanwhile.
+  const waiting = snapshot.epoch_status === "initializing" && r.epoch === snapshot.epoch && r.kind === "continuation";
+  if (waiting && DIRECTING.has(r.status)) return "queued";
+  return STATUS_TEXT[r.status] ?? r.status;
+}
+
+function History({ snapshot }: { snapshot: StateSnapshot | null }) {
+  const records = snapshot ? [...snapshot.revisions].reverse() : [];
+  return (
+    <details className="history" data-testid="history">
+      <summary>History{records.length > 0 ? ` (${records.length})` : ""}</summary>
+      {records.length === 0 ? (
+        <p className="field-note">Nothing yet.</p>
+      ) : (
+        <ol className="history-list">
+          {records.map((r) => (
+            <li key={r.revision} className={`history-item status-${r.status}`} data-revision={r.revision} data-status={r.status}>
+              <div className="history-head">
+                <span className="history-kind">{kindText(r)}</span>
+                <span className="pill">{snapshot ? pillText(r, snapshot) : r.status}</span>
+                <span className="history-rev">#{r.revision}</span>
+              </div>
+              {r.instruction !== null ? (
+                <p className="history-instruction">“{r.instruction}”</p>
+              ) : (
+                r.kind === "literal_anchor" && <p className="history-instruction muted">The image itself opens the scene.</p>
+              )}
+              {r.resolved_prompt && (
+                <p className="history-prompt">
+                  <span className="muted">Rendered as:</span> {r.resolved_prompt}
+                </p>
+              )}
+              {r.direction_mode === "literal_fallback" && (
+                <p className="field-note">The director was unavailable; your words were rendered literally.</p>
+              )}
+              {r.error && <p className="field-error">{r.error}</p>}
+            </li>
+          ))}
+        </ol>
+      )}
+    </details>
+  );
+}

@@ -291,6 +291,27 @@ def test_submissions_without_a_scene_are_rejected(rig) -> None:
     assert runtime.snapshot().records == () and all(e.kind != "revision.phase" for e in runtime.events_after(0))
 
 
+def test_a_new_launch_never_reuses_ids_already_in_the_media_tree(tmp_path) -> None:
+    # A previous launch published e0002-r000005 and left e0003-r000007 in staging; the counters
+    # restart with every launch until S10, so ids must continue past them (S08 real-run defect).
+    media = FakeMedia(tmp_path / "media")
+    (media.published_root / "e0002-r000005-action").mkdir()
+    (media.staging_root / "e0003-r000007-a0idle").mkdir()
+    (media.published_root / "not-a-job-id").mkdir()
+    image = tmp_path / "table.png"
+    image.write_bytes(b"pixels of table")
+    runtime = SceneRuntime(director=FakeDirector(), renderer=FakeRenderer(), media=media, gpu_bundle_id=GPU)
+    try:
+        revision = runtime.submit_seed(image)
+        record = runtime.wait_for_revision(revision, TIMEOUT)
+        assert (record.epoch, record.revision) == (4, 8)
+        assert record.status is Phase.PUBLISHED and record.result.bundle_id == "e0004-r000008-a0idle"
+        assert (media.published_root / "e0002-r000005-action").is_dir()  # untouched
+    finally:
+        runtime.close()
+    assert runtime.faults == []
+
+
 def test_wait_and_events_use_the_state_change_signal(rig) -> None:
     runtime, _, _, _, images = rig
     seen = runtime.events_after(0)

@@ -1,0 +1,119 @@
+// Server feed: GET /api/state at load and reconnect, SSE (/api/events) for every change.
+// The browser's EventSource reconnects by itself and sends Last-Event-ID; a ``resync`` event
+// (or a new server launch) makes the page re-read the snapshot and re-sync playback.
+
+import { useEffect, useReducer, useRef, type Dispatch } from "react";
+import { fetchState, type ServerEvent } from "./api";
+import { initialModel, playbackInputsForEvent, playbackSyncFor, reduceModel, type Model, type ModelAction } from "./model";
+import type { PlaybackInput } from "./playback";
+
+// Every kind the server emits (StateEvent kinds plus the stream's own resync/closed).
+export const EVENT_KINDS = [
+  "scene.epoch",
+  "revision.phase",
+  "revision.proposal_discarded",
+  "job.discarded",
+  "bundle.published",
+  "director.prompt",
+  "event.ignored",
+] as const;
+
+const RETRY_MS = 2000;
+
+export function useSceneFeed(sendPlayback: (input: PlaybackInput) => void): [Model, Dispatch<ModelAction>] {
+  const [model, dispatch] = useReducer(reduceModel, initialModel);
+  const refresh = useRef<(sync: boolean) => void>(() => undefined);
+
+  useEffect(() => {
+    let closed = false;
+    let source: EventSource | null = null;
+    let fetching = false;
+    let again = false;
+    let syncNext = true;
+    let stream: string | null = null;
+    let retry: number | undefined;
+    let dropped = false;
+
+    const load = async (sync: boolean): Promise<void> => {
+      syncNext ||= sync;
+      if (fetching) {
+        again = true;
+        return;
+      }
+      fetching = true;
+      try {
+        do {
+          again = false;
+          const snapshot = await fetchState();
+          if (closed) return;
+          if (stream !== null && snapshot.stream !== stream) {
+            sendPlayback({ type: "reset" }); // a new server launch: nothing of the old one plays on
+            syncNext = true;
+          }
+          stream = snapshot.stream;
+          dispatch({ type: "snapshot", snapshot });
+          if (syncNext) {
+            syncNext = false;
+            sendPlayback(playbackSyncFor(snapshot));
+          }
+          if (source === null) open(snapshot.seq);
+        } while (again && !closed);
+      } catch {
+        if (!closed) {
+          dispatch({ type: "connection", connection: "reconnecting" });
+          retry = window.setTimeout(() => void load(true), RETRY_MS);
+        }
+      } finally {
+        fetching = false;
+      }
+    };
+
+    const onEvent = (message: MessageEvent<string>) => {
+      let event: ServerEvent;
+      try {
+        event = JSON.parse(message.data) as ServerEvent;
+      } catch {
+        return;
+      }
+      const launch = message.lastEventId.split(".")[0] || stream || "";
+      dispatch({ type: "event", event, stream: launch });
+      for (const input of playbackInputsForEvent(event)) sendPlayback(input);
+    };
+
+    const open = (after: number) => {
+      source = new EventSource(`/api/events?after=${after}`);
+      source.onopen = () => {
+        dispatch({ type: "connection", connection: "live" });
+        if (dropped) {
+          dropped = false;
+          void load(true);
+        }
+      };
+      source.onerror = () => {
+        dropped = true;
+        dispatch({ type: "connection", connection: "reconnecting" });
+      };
+      for (const kind of EVENT_KINDS) source.addEventListener(kind, onEvent as EventListener);
+      source.addEventListener("resync", () => {
+        dispatch({ type: "resync" });
+        void load(true);
+      });
+      source.addEventListener("closed", () => dispatch({ type: "connection", connection: "stopped" }));
+    };
+
+    refresh.current = (sync: boolean) => void load(sync);
+    void load(true);
+    return () => {
+      closed = true;
+      window.clearTimeout(retry);
+      source?.close();
+    };
+  }, [sendPlayback]);
+
+  // Events change only part of the snapshot; re-read the whole of it (coalesced).
+  useEffect(() => {
+    if (model.refetch > 0) refresh.current(false);
+  }, [model.refetch]);
+
+  return [model, dispatch];
+}

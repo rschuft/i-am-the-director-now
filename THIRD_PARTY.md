@@ -35,6 +35,7 @@ model cards' Hub metadata, read on 2026-11-17.
 |---|---|---|
 | fastapi | 0.163.2 | MIT |
 | uvicorn | 0.54.0 | BSD-3-Clause |
+| python-multipart | 0.0.34 | Apache-2.0 |
 | torch | 2.13.0+cu132 | Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause (package metadata). The Windows CUDA wheel bundles NVIDIA CUDA/cuDNN runtime libraries under NVIDIA's license terms. |
 | torchvision | 0.28.0+cu132 | BSD-3-Clause |
 | torchaudio (via ltx-core) | 2.11.1+cu132 | BSD-2-Clause |
@@ -48,7 +49,9 @@ einops (MIT), numpy (BSD-3-Clause and others), scipy (BSD-3-Clause), av / PyAV (
 its wheels bundle LGPL FFmpeg libraries), openimageio (Apache-2.0), pillow (MIT-CMU),
 cloudpickle (BSD-3-Clause), tqdm (MPL-2.0 AND MIT), colour-science (BSD-3-Clause).
 
-Development only: pytest (MIT), httpx (BSD-3-Clause).
+Development only: pytest (MIT), httpx (BSD-3-Clause), playwright 1.65.2 (Apache-2.0; the
+wheel bundles its Node.js driver; no browser is downloaded, the browser contracts drive the
+system-installed Microsoft Edge) with greenlet 3.5.6 (MIT AND PSF-2.0).
 
 ## Test fixtures
 

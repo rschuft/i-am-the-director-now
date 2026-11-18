@@ -10,7 +10,10 @@
     4. Maintains the read-only pinned LTX-2 source checkout under .local/upstream/LTX-2.
     5. Acquires the pinned CPU llama.cpp release into .local/tools/llama/ and verifies SHA-256.
     6. Resolves the existing FFmpeg build and records it in .local/config/ffmpeg.json.
-    7. Only with -Models: downloads and verifies the model bundles (see -Models).
+    7. Builds the browser UI into web/dist (npm ci + npm run build) when it is missing or its
+       sources, lock or the Node version changed (a stamp in .local/cache/web-build.sha256).
+       Node.js is a build-time tool only; the npm cache stays under .local/cache/npm.
+    8. Only with -Models: downloads and verifies the model bundles (see -Models).
 
     Pins come from components.lock.toml (non-Python components) and uv.lock (Python).
     All state stays under the clone: .venv/ and .local/ (both Git-ignored). A second run only
@@ -294,6 +297,48 @@ function Resolve-FFmpeg($Pin, [string]$Override) {
     }
 }
 
+function Get-WebSourceStamp([string]$Web, [string]$NodeVersion) {
+    # SHA-256 over the Node version and every build input (relative path + content hash).
+    $inputs = @('package.json', 'package-lock.json', 'index.html', 'vite.config.ts', 'tsconfig.json') |
+        ForEach-Object { Join-Path $Web $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
+    $inputs += Get-ChildItem -LiteralPath (Join-Path $Web 'src') -File -Recurse | ForEach-Object FullName
+    $lines = @("node $NodeVersion")
+    foreach ($f in $inputs | Sort-Object) {
+        $lines += "$(Get-Sha256 $f)  $([IO.Path]::GetRelativePath($Web, $f) -replace '\\', '/')"
+    }
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($lines -join "`n"))
+    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+}
+
+function Build-Web {
+    $web = Join-Path $Repo 'web'
+    $index = Join-Path $web 'dist\index.html'
+    $stampFile = Join-Path $Local 'cache\web-build.sha256'
+    $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
+    $node = Get-Command node -ErrorAction SilentlyContinue
+    if (-not $npm -or -not $node) {
+        if (Test-Path -LiteralPath $index -PathType Leaf) {
+            Write-Warning 'Node.js/npm not found; keeping the existing web\dist build (it may be out of date).'
+            return
+        }
+        throw 'Node.js 24 with npm is required to build the browser UI (web\dist); install it and rerun.'
+    }
+    $nodeVersion = "$(& $node.Source --version)".Trim()
+    $stamp = Get-WebSourceStamp $web $nodeVersion
+    $built = if (Test-Path -LiteralPath $stampFile -PathType Leaf) { (Get-Content -LiteralPath $stampFile -Raw).Trim() } else { '' }
+    if ((Test-Path -LiteralPath $index -PathType Leaf) -and $built -eq $stamp) {
+        Write-Step "Web UI build is current (Node $nodeVersion)"
+        return
+    }
+    Write-Step "Building the web UI with Node $nodeVersion (npm ci, npm run build)"
+    Invoke-Checked $npm.Source @('--prefix', $web, 'ci')
+    Invoke-Checked $npm.Source @('--prefix', $web, 'run', 'build')
+    if (-not (Test-Path -LiteralPath $index -PathType Leaf)) { throw "The web build did not produce $index" }
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $stampFile) | Out-Null
+    Set-Content -LiteralPath $stampFile -Value $stamp -Encoding ascii -NoNewline
+    Write-Step 'Web UI built into web\dist'
+}
+
 # Keep uv and Python confined to this clone and independent of any activated environment.
 foreach ($name in 'VIRTUAL_ENV', 'CONDA_PREFIX', 'PYTHONHOME', 'PYTHONPATH') {
     Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
@@ -301,6 +346,10 @@ foreach ($name in 'VIRTUAL_ENV', 'CONDA_PREFIX', 'PYTHONHOME', 'PYTHONPATH') {
 $env:UV_PROJECT_ENVIRONMENT = $Venv
 $env:UV_CACHE_DIR = Join-Path $Local 'cache\uv'
 $env:UV_PYTHON_DOWNLOADS = 'never'
+# npm (build time only): cache inside the clone, no update/funding notices.
+$env:npm_config_cache = Join-Path $Local 'cache\npm'
+$env:npm_config_update_notifier = 'false'
+$env:npm_config_fund = 'false'
 
 Initialize-Venv
 $Pins = Read-ComponentsLock
@@ -323,6 +372,7 @@ Invoke-Checked $Py @('-I', '-m', 'pip', 'check')
 Sync-LtxSource $Pins.ltx
 Install-LlamaCpp $Pins.llama_cpp
 Resolve-FFmpeg $Pins.ffmpeg $FFmpegDir
+Build-Web
 
 if ($Models) {
     Write-Step 'Fetching and verifying model bundles (director, LTX-2.5)'

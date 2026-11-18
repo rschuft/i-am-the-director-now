@@ -106,6 +106,15 @@ def job_id_for(epoch: int, revision: int, kind: RevisionKind) -> str:
     return f"e{epoch:04d}-r{revision:06d}-{suffix}"
 
 
+_JOB_ID_RE = re.compile(r"^e(\d{4,})-r(\d{6,})-")
+
+
+def parse_job_id(name: str) -> tuple[int, int] | None:
+    """``(epoch, revision)`` of a job/bundle id made by :func:`job_id_for`, else ``None``."""
+    match = _JOB_ID_RE.match(name)
+    return None if match is None else (int(match.group(1)), int(match.group(2)))
+
+
 def job_seed(job_id: str, prompt: str | None) -> int:
     """Deterministic per-job sampling seed (same job and prompt -> same seed)."""
     return int(hashlib.sha256(f"{job_id}\n{prompt or ''}".encode()).hexdigest()[:15], 16)

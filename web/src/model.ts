@@ -1,0 +1,177 @@
+// Page model: the latest ``GET /api/state`` snapshot kept current by SSE events (pure).
+
+import type { MediaView, RevisionView, ServerEvent, StateSnapshot } from "./api";
+import type { PlaybackBundle, PlaybackInput, Showing } from "./playback/machine";
+
+export type Connection = "connecting" | "live" | "reconnecting" | "stopped";
+
+export interface Model {
+  snapshot: StateSnapshot | null;
+  seq: number; // newest applied event seq (or snapshot seq)
+  stream: string | null;
+  connection: Connection;
+  refetch: number; // bumped whenever a fresh snapshot is wanted (details an event did not carry)
+}
+
+export const initialModel: Model = {
+  snapshot: null,
+  seq: -1,
+  stream: null,
+  connection: "connecting",
+  refetch: 0,
+};
+
+export type ModelAction =
+  | { type: "snapshot"; snapshot: StateSnapshot }
+  | { type: "event"; event: ServerEvent; stream: string }
+  | { type: "resync" }
+  | { type: "connection"; connection: Connection }
+  | { type: "submitted"; revision: number; epoch: number | null; kind: string; status: string | null; instruction: string | null };
+
+function withRevision(snapshot: StateSnapshot, revision: number, patch: Partial<RevisionView>): StateSnapshot {
+  const revisions = snapshot.revisions.map((r) => (r.revision === revision ? { ...r, ...patch } : r));
+  return { ...snapshot, revisions };
+}
+
+function applyEvent(snapshot: StateSnapshot, event: ServerEvent): StateSnapshot {
+  switch (event.kind) {
+    case "scene.epoch":
+      return {
+        ...snapshot,
+        epoch: event.epoch,
+        mode: typeof event.data.mode === "string" ? event.data.mode : snapshot.mode,
+        epoch_status: "initializing",
+        preview: event.preview ?? null,
+        current: null,
+      };
+    case "revision.phase": {
+      if (event.revision === null || typeof event.data.phase !== "string") return snapshot;
+      const patch: Partial<RevisionView> = { status: event.data.phase };
+      if (typeof event.data.error === "string") patch.error = event.data.error;
+      return withRevision(snapshot, event.revision, patch);
+    }
+    case "bundle.published": {
+      if (!event.media || event.epoch !== snapshot.epoch) return snapshot;
+      return {
+        ...snapshot,
+        epoch_status: "ready",
+        current: { ...event.media, revision: event.revision },
+      };
+    }
+    default:
+      return snapshot;
+  }
+}
+
+export function reduceModel(model: Model, action: ModelAction): Model {
+  switch (action.type) {
+    case "snapshot": {
+      const s = action.snapshot;
+      const sameStream = model.stream === null || model.stream === s.stream;
+      if (sameStream && s.seq < model.seq) {
+        // Older than events already applied: keep the newer view and ask again.
+        return { ...model, refetch: model.refetch + 1 };
+      }
+      return { ...model, snapshot: s, seq: s.seq, stream: s.stream };
+    }
+    case "event": {
+      const e = action.event;
+      const sameStream = model.stream === null || model.stream === action.stream;
+      if (sameStream && e.seq <= model.seq) return model; // duplicate after a reconnect
+      const snapshot = model.snapshot ? applyEvent(model.snapshot, e) : null;
+      return { ...model, snapshot, seq: e.seq, stream: action.stream, refetch: model.refetch + 1 };
+    }
+    case "resync":
+      return { ...model, refetch: model.refetch + 1 };
+    case "connection":
+      return { ...model, connection: action.connection };
+    case "submitted": {
+      const s = model.snapshot;
+      if (!s || s.revisions.some((r) => r.revision === action.revision)) return model;
+      const record: RevisionView = {
+        revision: action.revision,
+        epoch: action.epoch ?? s.epoch,
+        kind: action.kind,
+        status: action.status ?? "received",
+        instruction: action.instruction,
+        resolved_prompt: null,
+        direction_mode: null,
+        director_failure: null,
+        error: null,
+        idle_source: null,
+        media: null,
+      };
+      return { ...model, snapshot: { ...s, revisions: [...s.revisions, record] } };
+    }
+  }
+}
+
+// --- playback feed --------------------------------------------------------------------------
+
+export function playbackBundle(media: MediaView | null | undefined, epoch: number, revision: number | null): PlaybackBundle | null {
+  if (!media || !media.idle_url) return null;
+  return { bundleId: media.bundle_id, epoch, revision, actionUrl: media.action_url, idleUrl: media.idle_url };
+}
+
+/** Playback inputs an SSE event implies (``bundle.published``, ``scene.epoch``). */
+export function playbackInputsForEvent(event: ServerEvent): PlaybackInput[] {
+  if (event.kind === "scene.epoch") {
+    return [{ type: "epoch", epoch: event.epoch, previewUrl: event.preview?.url ?? null }];
+  }
+  if (event.kind === "bundle.published") {
+    const bundle = playbackBundle(event.media, event.epoch, event.revision);
+    return bundle ? [{ type: "published", bundle }] : [];
+  }
+  return [];
+}
+
+/** The playback input of a full snapshot (load, reconnect, resync). */
+export function playbackSyncFor(snapshot: StateSnapshot): PlaybackInput {
+  const head = snapshot.current ? playbackBundle(snapshot.current, snapshot.epoch, snapshot.current.revision) : null;
+  return { type: "sync", epoch: snapshot.epoch, previewUrl: snapshot.preview?.url ?? null, head };
+}
+
+// --- status line ----------------------------------------------------------------------------
+
+export type Tone = "neutral" | "busy" | "ok" | "error";
+
+export interface Status {
+  label: string; // the status line: Initializing / Rendering next scene / Ready / errors
+  tone: Tone;
+  detail: string | null;
+  overlay: string | null; // shown on the picture while an idle loop covers a render
+}
+
+export const OPEN_STATUSES = new Set(["received", "queued", "directing", "directed", "rendering", "packaged", "validated"]);
+
+export function queuedDirections(snapshot: StateSnapshot): number {
+  return snapshot.revisions.filter(
+    (r) => r.epoch === snapshot.epoch && r.kind === "continuation" && OPEN_STATUSES.has(r.status),
+  ).length;
+}
+
+function status(label: string, tone: Tone, detail: string | null = null, overlay: string | null = null): Status {
+  return { label, tone, detail, overlay };
+}
+
+export function statusFor(model: Model, playing: Showing): Status {
+  const s = model.snapshot;
+  if (model.connection === "stopped") return status("The app stopped", "error", "Restart it, then reload this page.");
+  if (!s) return status("Connecting", "neutral");
+  const queued = queuedDirections(s);
+  const waiting = queued > 0 ? `${queued} direction${queued > 1 ? "s" : ""} queued` : null;
+  if (s.epoch_status === "none") return status("Add a starting image", "neutral");
+  if (s.epoch_status === "failed") {
+    const opening = s.revisions.find((r) => r.epoch === s.epoch && r.kind !== "continuation" && r.status === "failed");
+    return status("The opening failed", "error", opening?.error ?? s.last_error ?? "Add an image again.");
+  }
+  if (s.epoch_status === "initializing") return status("Initializing", "busy", waiting);
+  const r = s.rendering;
+  if (r.active !== null || r.pending_revision !== null || r.director_busy || queued > 0) {
+    const overlay = playing === "idle" ? "Idling while the next scene renders" : null;
+    return status("Rendering next scene", "busy", queued > 1 ? waiting : null, overlay);
+  }
+  const last = [...s.revisions].reverse().find((rec) => rec.epoch === s.epoch && rec.kind === "continuation");
+  if (last?.status === "failed") return status("Ready", "error", `The last direction failed: ${last.error ?? "unknown error"}`);
+  return status("Ready", "ok");
+}

@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from i_am_the_director_now.domain.coordinator import Coordinator, CoordinatorConfig, SubmissionRejected
+from i_am_the_director_now.domain.coordinator import Coordinator, CoordinatorConfig, SubmissionRejected, parse_job_id
 from i_am_the_director_now.domain.types import (
     TERMINAL_PHASES,
     ActionPackaged,
@@ -323,6 +323,28 @@ class _JobState:
     complete: Complete | None = None
 
 
+def ids_after_existing_media(media: MediaPort) -> tuple[int, int]:
+    """``(first_epoch, first_revision)`` past every job/bundle id already in the media tree.
+
+    Job and bundle ids are ``e<epoch>-r<revision>-<kind>`` and published bundles are
+    immutable, so a new launch must never reuse an id a previous launch published or left in
+    staging (without this, the second launch's first opening failed to publish: observed in
+    S08). Until S10 restores the counters from the persisted session, they continue after the
+    highest ids on disk.
+    """
+    epoch = revision = 0
+    for root in (media.published_root, media.staging_root):
+        try:
+            names = [entry.name for entry in os.scandir(root)]
+        except FileNotFoundError:
+            continue
+        for name in names:
+            parsed = parse_job_id(name)
+            if parsed is not None:
+                epoch, revision = max(epoch, parsed[0]), max(revision, parsed[1])
+    return epoch + 1, revision + 1
+
+
 class SceneRuntime:
     def __init__(
         self,
@@ -349,9 +371,11 @@ class SceneRuntime:
         self._log: deque[StateEvent] = deque(maxlen=EVENT_LOG_LIMIT)
         self._prompt_sha = director.current_prompt_sha()
         profile = profile or RenderProfile(*recipe.ACTION_PROFILE)  # actions; idles use recipe.IDLE_PROFILE
+        first_epoch, first_revision = ids_after_existing_media(media)
         self._coordinator = Coordinator(
             CoordinatorConfig(gpu_bundle_id=gpu_bundle_id, director_id=director.bundle_id,
-                              prompt_sha256=self._prompt_sha, profile=profile)  # fmt: skip
+                              prompt_sha256=self._prompt_sha, profile=profile, first_epoch=first_epoch,
+                              first_revision=first_revision)  # fmt: skip
         )
         self._directions: dict[int, DirectorResult] = {}
         self._jobs: dict[str, _JobState] = {}

@@ -26,10 +26,15 @@ if (-not (Test-Path -LiteralPath $Py -PathType Leaf)) {
     throw "No clone-local environment at $Py. Run scripts\bootstrap.ps1 first."
 }
 
+$WebIndex = Join-Path $Repo 'web\dist\index.html'
+if (-not (Test-Path -LiteralPath $WebIndex -PathType Leaf)) {
+    throw "The browser UI is not built ($WebIndex is missing). Run scripts\bootstrap.ps1 first; it builds web\dist with Node.js."
+}
+
 foreach ($name in 'VIRTUAL_ENV', 'CONDA_PREFIX', 'PYTHONHOME', 'PYTHONPATH') {
     Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
 }
 
-Write-Host "[start] http://127.0.0.1:$Port/"
+Write-Host "[start] Open http://127.0.0.1:$Port/ in your browser (Ctrl+C stops the app)"
 & $Py -I -m i_am_the_director_now --port $Port
 exit $LASTEXITCODE
