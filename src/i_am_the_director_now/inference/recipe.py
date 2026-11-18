@@ -50,10 +50,21 @@ ANCHOR_REPLACE_STRENGTH = 1.0
 # space station. S03c chose 0.5: the guide starts half-noised and each prediction is pulled
 # only halfway back, so the prompt should be able to move the time-0 keyframe. Measured
 # (S03c, 2026-11-17, docs/build-provenance.md): 0.5 and one further trial at 0.3 both still
-# reproduced the reference's layout. Upstream decodes a still by resize_and_center_crop to
-# 576x320, so a 2:3 portrait upload becomes an extreme close-up guide. That crop, not the
-# strength, keeps the setting from changing. 0.5 is kept: lowering it changed nothing
-# visible, and it keeps more of the subject's appearance.
+# reproduced the reference's layout.
+# S03d (2026-11-17) traced it and found the strength intact: the same 0.5 reaches stage 1 AND
+# stage 2 (DistilledPipeline stamps one conditioning factory on each chunk;
+# spatially_upsample_chunks passes it through and denoise_chunks re-encodes the guide at the
+# stage-2 size with the same strength; tests/contract/test_ltx_adapter_binding.py pins this).
+# What it cannot change is WHERE the guide sits: frame_idx=0 puts its tokens on exactly the
+# RoPE time and spatial grid of output latent frame 0. The model treats that as the clip's
+# first frame and copies the guide's composition. Two real renders with the whole portrait
+# fitted into the canvas (blurred fill, then flat grey fill) reproduced the fitted still,
+# fill bars included, in all 49 frames, and no space station appeared. So the earlier reading
+# "the center crop, not the strength, keeps the setting" was wrong: the crop only sets WHICH
+# composition gets copied. Upstream's center crop stays (it yields a full-frame A0 with no
+# invented bars). 0.5 is kept: lowering it changed nothing visible.
+# Measured limitation: a frame-0 guide gives "this image, animated", not "this subject in a
+# new setting".
 BOOTSTRAP_GUIDE_STRENGTH = 0.5
 # Anchor-matched idle (S05): the same anchor also guides the final frame so the clip can
 # return to its start pose. 1.0 matches the upstream keyframe-interpolation CLI examples.

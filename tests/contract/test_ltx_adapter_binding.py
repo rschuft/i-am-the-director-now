@@ -57,6 +57,69 @@ def test_conditioning_maps_to_upstream_bindings() -> None:
     assert ltx_adapter.to_image_input(Conditioning(anchor, 9, "replace", 1.0)).binding == ImageReplace(9)
 
 
+def test_bootstrap_guide_strength_reaches_both_stages_at_output_frame_zero() -> None:
+    """S03d: trace the guide through the real pipeline factory, planner, upscaler pass-through and
+    noised-state build (fake still/encoder/upsampler, no weights): the recipe strength arrives
+    unchanged in stage 1 AND stage 2 as appended tokens with denoise mask ``1 - strength`` on
+    exactly the RoPE time and spatial grid of output latent frame 0, which itself stays fully
+    generated (mask 1). Nothing overrides or drops the strength."""
+    from types import SimpleNamespace
+
+    from ltx_core.components.noisers import GaussianNoiser
+    from ltx_core.components.patchifiers import VideoLatentPatchifier
+    from ltx_core.tools import VideoLatentTools
+    from ltx_core.types import SpatioTemporalScaleFactors, VideoLatentShape, VideoPixelShape
+    from ltx_pipelines.chunks import generate_uniform_chunks, spatially_upsample_chunks
+    from ltx_pipelines.chunks.layout import ChunkConfig
+    from ltx_pipelines.utils.constants import DISTILLED_SIGMAS, STAGE_2_DISTILLED_SIGMAS
+    from ltx_pipelines.utils.helpers import create_noised_state
+    from ltx_pipelines.utils.types import LoadedImageConditioning, VideoAudio
+
+    still = SimpleNamespace(tensor=lambda h, w, dtype, device: torch.ones(1, 3, 1, h, w, dtype=dtype))
+    encoder = lambda px: torch.ones(1, 128, px.shape[2], px.shape[3] // 32, px.shape[4] // 32)  # noqa: E731
+    request = RenderRequest.reference_bootstrap(
+        reference_path="C:\\m\\ref.jpg", job_id="j", revision=1, model_bundle_id="ltx25-distilled@49b093a39c19",
+        prompt="p", seed=1, output_dir="C:\\m\\out",
+    )  # fmt: skip
+    loaded = [
+        LoadedImageConditioning(still=still, strength=i.strength, binding=i.binding)
+        for i in map(ltx_adapter.to_image_input, request.conditioning)
+    ]
+    make = DistilledPipeline._video_conditionings(SimpleNamespace(image_conditioner=lambda fn: fn(encoder)), loaded, 49)
+    scale = SpatioTemporalScaleFactors(time=8, height=32, width=32)
+    stage1 = list(
+        generate_uniform_chunks(
+            target=VideoPixelShape(batch=1, frames=49, height=recipe.STAGE1_HEIGHT, width=recipe.STAGE1_WIDTH, fps=24.0),
+            context=VideoAudio(video=torch.zeros(1, 1, 8), audio=None), device=torch.device("cpu"),
+            dtype=torch.float32, config=ChunkConfig(chunk_pixel_frames=49, next_video_carry_frames=0),
+            video_scale_factors=scale, make_video_conditionings=make,
+        )
+    )  # fmt: skip
+    upsampler = lambda v: v.repeat_interleave(2, -1).repeat_interleave(2, -2)  # noqa: E731
+    stage2 = list(spatially_upsample_chunks(iter(stage1), upsampler))
+    s = recipe.BOOTSTRAP_GUIDE_STRENGTH
+    for (chunk,), sigmas, grid in ((stage1, DISTILLED_SIGMAS, (5, 9)), (stage2, STAGE_2_DISTILLED_SIGMAS, (10, 18))):
+        assert tuple(chunk.video.shape[-2:]) == grid
+        (item,) = chunk.make_video_conditionings(chunk)  # stage 2 re-encodes the guide at its own size
+        assert (type(item).__name__, item.strength, item.frame_idx) == ("VideoConditionByKeyframeIndex", s, 0)
+        tools = VideoLatentTools(
+            VideoLatentPatchifier(patch_size=1), VideoLatentShape.from_torch_shape(chunk.video.shape), 24.0,
+            scale_factors=scale,
+        )  # fmt: skip
+        state = create_noised_state(
+            tools=tools, conditionings=[item], noiser=GaussianNoiser(torch.Generator().manual_seed(0)),
+            dtype=torch.float32, device=torch.device("cpu"), noise_scale=float(sigmas[0]), initial_latent=chunk.video,
+        )  # fmt: skip
+        n, per_frame = tools.target_shape.token_count(), grid[0] * grid[1]
+        mask = state.denoise_mask.tensor
+        assert torch.unique(mask[:, :n]).tolist() == [1.0]  # output frame 0 is generated, not pinned
+        assert mask.shape[1] - n == per_frame and torch.unique(mask[:, n:]).tolist() == [1.0 - s]
+        # The guide's tokens sit on output latent frame 0's positions: same time, same grid.
+        frame0 = state.positions[:, :, :per_frame, :1]
+        assert torch.equal(state.positions[:, 1:, n:, 0], frame0[:, 1:, :, 0])
+        assert torch.equal(state.positions[:, 0, n:, 0], frame0[:, 0, :, 0])
+
+
 def test_weight_policy_is_upstream_cpu_offload_with_pinned_retention() -> None:
     pins = json.loads((REPO / "docs" / "dependency-pins.json").read_text(encoding="utf-8"))
     assert "CPU offload" in pins["recipe"]["offload"]
