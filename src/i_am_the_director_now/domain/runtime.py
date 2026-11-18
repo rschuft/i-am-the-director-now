@@ -1,0 +1,630 @@
+"""Runtime driver: runs the pure coordinator's effects against the real services (S06).
+
+:class:`SceneRuntime` is the single writer around one :class:`~.coordinator.Coordinator`:
+every input event is handled under one lock, in arrival order, and produces ordered
+:class:`~.types.StateEvent` values (kept in a bounded log for SSE, S07) plus effects. Effects
+run off the caller's thread on two lanes, each one worker thread:
+
+* ``director`` - :class:`DirectorPort` (the resident CPU llama.cpp director);
+* ``gpu`` - one render transaction step at a time: :class:`RendererPort` (the resident LTX
+  worker client) and :class:`MediaPort` (FFmpeg packaging, idle build).
+
+``commit`` effects (the atomic bundle publish) run synchronously inside the critical section,
+so no event (a new upload, say) can interleave between the coordinator's last stale check and
+the rename; ``inline`` housekeeping (removing a superseded or failed job's staging directory,
+a few files) also runs there, before the step's state events are signalled.
+
+Nothing here imports torch. The FastAPI app (S07) calls :meth:`SceneRuntime.submit_seed`,
+:meth:`SceneRuntime.submit_instruction`, :meth:`SceneRuntime.snapshot` and
+:meth:`SceneRuntime.events_after` from its worker threads, never from the event loop.
+Scene memory is in-memory here; :class:`SceneStore` is the seam S10 persists through.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import functools
+import hashlib
+import os
+import queue
+import shutil
+import threading
+import time
+import uuid
+from collections import deque
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+from i_am_the_director_now.domain.coordinator import Coordinator, CoordinatorConfig, SubmissionRejected
+from i_am_the_director_now.domain.types import (
+    TERMINAL_PHASES,
+    ActionPackaged,
+    ActionRendered,
+    AnchorInfo,
+    BuildIdle,
+    BundlePublished,
+    DirectionFailed,
+    DirectionResolved,
+    DirectorPromptObserved,
+    DiscardStaging,
+    Effect,
+    IdleBuilt,
+    InstructionSubmitted,
+    JobFailed,
+    Lane,
+    PackageAction,
+    Proposal,
+    PublishBundle,
+    RenderAction,
+    RenderOutcome,
+    RenderProfile,
+    SceneSnapshot,
+    SeedSubmitted,
+    SessionRecord,
+    StartContinuationDirection,
+    StartOpeningDirection,
+    StateEvent,
+    Step,
+)
+from i_am_the_director_now.inference import recipe
+from i_am_the_director_now.inference.protocol import Complete, RenderRequest
+from i_am_the_director_now.media.idle import IdleRenderer
+from i_am_the_director_now.steering.director import AnchorRef, DirectorResult
+from i_am_the_director_now.steering.scene_context import SceneContext
+
+__all__ = [
+    "DirectorPort",
+    "FFmpegMedia",
+    "InMemorySceneStore",
+    "MediaPort",
+    "RendererPort",
+    "SceneRuntime",
+    "SceneStore",
+    "ServiceDirector",
+    "SubmissionRejected",
+    "proposal_from",
+    "start_scene_runtime",
+]
+
+DEFAULT_RENDER_TIMEOUT_S = 1800.0
+EVENT_LOG_LIMIT = 2048
+_STOP = object()
+
+
+# --- ports -------------------------------------------------------------------------------
+
+
+class DirectorPort(Protocol):
+    bundle_id: str
+
+    def current_prompt_sha(self) -> str: ...
+
+    def resolve_opening(self, image: Path, seed_prompt: str, prompt_sha: str) -> DirectorResult: ...
+
+    def resolve_direction(
+        self, anchor: AnchorRef, instruction: str, context: SceneContext, prompt_sha: str
+    ) -> DirectorResult: ...
+
+
+class RendererPort(Protocol):
+    def render(self, request: RenderRequest, *, timeout_s: float) -> Complete: ...
+
+
+@dataclass(frozen=True)
+class NormalizedUpload:
+    path: Path
+    sha256: str
+
+
+@dataclass(frozen=True)
+class StagedAnchor:
+    path: Path
+    sha256: str
+
+
+@dataclass(frozen=True)
+class StagedIdle:
+    anchor_sha256: str
+    source: str
+
+
+@dataclass(frozen=True)
+class Published:
+    path: Path
+    kind: str
+    anchor_path: Path
+    anchor_sha256: str
+
+
+class MediaPort(Protocol):
+    uploads_root: Path
+    staging_root: Path
+    published_root: Path
+
+    def normalize_upload(self, source: Path, dest: Path) -> NormalizedUpload: ...
+
+    def package(self, request: RenderRequest, result: Complete, direction: DirectorResult | None) -> StagedAnchor: ...
+
+    def build_initial_idle(self, anchor: Path, staging_dir: Path, renderer: IdleRenderer) -> StagedIdle: ...
+
+    def build_idle(self, staging_dir: Path, anchor: Path, renderer: IdleRenderer) -> StagedIdle: ...
+
+    def publish(self, staging_dir: Path, bundle_id: str) -> Published: ...
+
+    def discard(self, staging_dir: Path) -> None: ...
+
+
+class SceneStore(Protocol):
+    """Where session records and the committed head/context go (S10: SQLite)."""
+
+    def save_records(self, records: Sequence[SessionRecord]) -> None: ...
+
+    def save_commit(self, anchor: AnchorInfo, bundle_id: str, context: SceneContext) -> None: ...
+
+
+class InMemorySceneStore:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.records: dict[int, SessionRecord] = {}
+        self.commits: list[tuple[AnchorInfo, str, SceneContext]] = []
+
+    def save_records(self, records: Sequence[SessionRecord]) -> None:
+        with self._lock:
+            for record in records:
+                self.records[record.revision] = record
+
+    def save_commit(self, anchor: AnchorInfo, bundle_id: str, context: SceneContext) -> None:
+        with self._lock:
+            self.commits.append((anchor, bundle_id, context))
+
+
+# --- real adapters -----------------------------------------------------------------------
+
+
+class ServiceDirector:
+    """:class:`DirectorPort` over the resident :class:`~...steering.director.DirectorService`."""
+
+    def __init__(self, service: Any) -> None:
+        self.service = service
+        self.bundle_id = service.director.bundle_id
+
+    def current_prompt_sha(self) -> str:
+        return self.service.prompts.current().sha256
+
+    def resolve_opening(self, image: Path, seed_prompt: str, prompt_sha: str) -> DirectorResult:
+        return self.service.director.resolve_opening(image, seed_prompt, prompt_sha)
+
+    def resolve_direction(
+        self, anchor: AnchorRef, instruction: str, context: SceneContext, prompt_sha: str
+    ) -> DirectorResult:
+        return self.service.director.resolve_direction(anchor, instruction, context, prompt_sha)
+
+
+class FFmpegMedia:
+    """:class:`MediaPort` over the S04/S05 media modules, rooted at one media directory."""
+
+    def __init__(self, tools: Any, media_root: Path, *, timeout_s: float | None = None) -> None:
+        from i_am_the_director_now.media.ffmpeg import DEFAULT_TIMEOUT_S
+
+        self.tools = tools
+        self.uploads_root = Path(media_root) / "uploads"
+        self.staging_root = Path(media_root) / "staging"
+        self.published_root = Path(media_root) / "published"
+        for root in (self.uploads_root, self.staging_root, self.published_root):
+            root.mkdir(parents=True, exist_ok=True)
+        self.timeout_s = DEFAULT_TIMEOUT_S if timeout_s is None else timeout_s
+
+    def normalize_upload(self, source: Path, dest: Path) -> NormalizedUpload:
+        from i_am_the_director_now.media.anchors import normalize_upload
+
+        image = normalize_upload(source, dest)
+        return NormalizedUpload(image.path, image.sha256)
+
+    def package(self, request: RenderRequest, result: Complete, direction: DirectorResult | None) -> StagedAnchor:
+        from i_am_the_director_now.media.package import package_action
+
+        packed = package_action(self.tools, staging_root=self.staging_root, request=request, result=result,
+                                direction=direction, timeout_s=self.timeout_s)  # fmt: skip
+        return StagedAnchor(packed.anchor.path, packed.anchor.sha256)
+
+    def build_initial_idle(self, anchor: Path, staging_dir: Path, renderer: IdleRenderer) -> StagedIdle:
+        from i_am_the_director_now.media.idle import build_initial_idle_from_anchor
+
+        built = build_initial_idle_from_anchor(self.tools, anchor, staging_dir=staging_dir, renderer=renderer,
+                                               timeout_s=self.timeout_s)  # fmt: skip
+        return StagedIdle(built.anchor["sha256"], built.source)
+
+    def build_idle(self, staging_dir: Path, anchor: Path, renderer: IdleRenderer) -> StagedIdle:
+        from i_am_the_director_now.media.idle import build_idle
+
+        built = build_idle(self.tools, staging_dir, anchor, renderer=renderer, timeout_s=self.timeout_s)
+        return StagedIdle(built.anchor["sha256"], built.source)
+
+    def publish(self, staging_dir: Path, bundle_id: str) -> Published:
+        from i_am_the_director_now.media.bundle import publish_bundle
+
+        done = publish_bundle(staging_dir, self.published_root, bundle_id)
+        anchor = done.manifest["anchor"]
+        return Published(done.path, done.manifest["kind"], done.path / anchor["file"], anchor["sha256"])
+
+    def discard(self, staging_dir: Path) -> None:
+        if Path(staging_dir).resolve().is_relative_to(self.staging_root.resolve()):
+            shutil.rmtree(staging_dir, ignore_errors=True)
+
+
+def proposal_from(result: DirectorResult) -> Proposal:
+    src = result.source
+    return Proposal(
+        mode=result.mode,
+        original_text=result.original_text,
+        prompt=result.prompt,
+        enhanced=result.enhanced,
+        failure_reason=result.failure_reason,
+        image_sha256=src.image_sha256,
+        anchor_id=src.anchor_id,
+        epoch=src.epoch,
+        context_revision=src.context_revision,
+        prompt_sha256=src.system_prompt_sha256,
+        director_id=src.director_bundle_id,
+        director_ms=result.timings.total_ms,
+    )
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+# --- runtime -----------------------------------------------------------------------------
+
+
+class _Lane:
+    """One worker thread executing one lane's effects in order."""
+
+    def __init__(self, name: str, run: Callable[[Effect], None], on_fault: Callable[[str], None]) -> None:
+        self._queue: queue.Queue[Any] = queue.Queue()
+        self._run = run
+        self._on_fault = on_fault
+        self.thread = threading.Thread(target=self._loop, name=f"scene-{name}", daemon=True)
+        self.thread.start()
+
+    def put(self, effect: Effect) -> None:
+        self._queue.put(effect)
+
+    def stop(self) -> None:
+        self._queue.put(_STOP)
+
+    def _loop(self) -> None:
+        while True:
+            item = self._queue.get()
+            if item is _STOP:
+                return
+            try:
+                self._run(item)
+            except Exception as exc:  # noqa: BLE001 - a driver defect; surfaced, the lane keeps serving
+                self._on_fault(f"{self.thread.name}: {type(exc).__name__}: {exc}"[:1000])
+
+
+@dataclass
+class _JobState:
+    request: RenderRequest | None = None
+    complete: Complete | None = None
+
+
+class SceneRuntime:
+    def __init__(
+        self,
+        *,
+        director: DirectorPort,
+        renderer: RendererPort,
+        media: MediaPort,
+        gpu_bundle_id: str,
+        store: SceneStore | None = None,
+        profile: RenderProfile | None = None,
+        render_timeout_s: float = DEFAULT_RENDER_TIMEOUT_S,
+        clock: Callable[[], float] = time.perf_counter,  # monotonic, sub-ms (time.monotonic ticks ~16 ms on Windows)
+        owned: Sequence[Callable[[], None]] = (),
+    ) -> None:
+        self.director = director
+        self.renderer = renderer
+        self.media = media
+        self.store = store or InMemorySceneStore()
+        self.render_timeout_s = render_timeout_s
+        self._clock = clock
+        self._owned = list(owned)
+        self._lock = threading.RLock()
+        self._changed = threading.Condition(self._lock)
+        self._log: deque[StateEvent] = deque(maxlen=EVENT_LOG_LIMIT)
+        self._prompt_sha = director.current_prompt_sha()
+        profile = profile or RenderProfile(recipe.WIDTH, recipe.HEIGHT, recipe.FPS, recipe.FRAMES)
+        self._coordinator = Coordinator(
+            CoordinatorConfig(gpu_bundle_id=gpu_bundle_id, director_id=director.bundle_id,
+                              prompt_sha256=self._prompt_sha, profile=profile)  # fmt: skip
+        )
+        self._directions: dict[int, DirectorResult] = {}
+        self._jobs: dict[str, _JobState] = {}
+        self._closed = False
+        self.faults: list[str] = []  # driver defects caught on a lane (should stay empty)
+        self._director_lane = _Lane("director", self._run_director, self._fault)
+        self._gpu_lane = _Lane("gpu", self._run_gpu, self._fault)
+
+    # -- submissions -----------------------------------------------------------------
+
+    def submit_seed(self, image: Path, seed_prompt: str | None = None) -> int:
+        """Normalize a starting image and open a new scene epoch; return its revision.
+
+        Image only -> literal anchor; image + non-blank seed prompt -> seeded opening.
+        Raises ``AnchorError`` for an unusable image (nothing changes).
+        """
+        self._check_open()
+        dest = self.media.uploads_root / f"upload_{uuid.uuid4().hex[:16]}.png"
+        upload = self.media.normalize_upload(Path(image), dest)
+        step = self._deliver(SeedSubmitted(os.path.realpath(upload.path), upload.sha256, seed_prompt, self._clock()))
+        assert step.revision is not None
+        return step.revision
+
+    def submit_instruction(self, text: str) -> int:
+        """Queue a continuation instruction; return its revision (raises SubmissionRejected)."""
+        self._check_open()
+        step = self._deliver(InstructionSubmitted(text, self._clock()))
+        assert step.revision is not None
+        return step.revision
+
+    # -- observation ----------------------------------------------------------------
+
+    def snapshot(self) -> SceneSnapshot:
+        with self._lock:
+            return self._coordinator.snapshot()
+
+    def events_after(self, seq: int, *, timeout_s: float | None = None) -> list[StateEvent]:
+        """Events with ``seq`` greater than ``seq``; blocks up to ``timeout_s`` for the first one."""
+        with self._changed:
+            if timeout_s:
+                self._changed.wait_for(lambda: self._last_seq() > seq or self._closed, timeout_s)
+            return [e for e in self._log if e.seq > seq]
+
+    def wait_until(self, predicate: Callable[[SceneSnapshot], bool], timeout_s: float) -> SceneSnapshot:
+        """Block until ``predicate(snapshot)`` holds (re-checked on every state change)."""
+        with self._changed:
+            ok = self._changed.wait_for(lambda: predicate(self._coordinator.snapshot()), timeout_s)
+            snap = self._coordinator.snapshot()
+        if not ok:
+            raise TimeoutError(f"scene state did not reach the expected condition in {timeout_s:g}s: {snap.to_json()}")
+        return snap
+
+    def wait_for_revision(self, revision: int, timeout_s: float) -> SessionRecord:
+        """Block until ``revision`` reaches a terminal phase; return its record."""
+
+        def done(snap: SceneSnapshot) -> bool:
+            record = snap.record(revision)
+            return record is None or record.status in TERMINAL_PHASES
+
+        snap = self.wait_until(done, timeout_s)
+        record = snap.record(revision) or self.store_record(revision)
+        assert record is not None
+        return record
+
+    def store_record(self, revision: int) -> SessionRecord | None:
+        records = getattr(self.store, "records", {})
+        return records.get(revision)
+
+    def _last_seq(self) -> int:
+        return self._log[-1].seq if self._log else 0
+
+    # -- lifecycle ------------------------------------------------------------------
+
+    def close(self, timeout_s: float = 60.0) -> None:
+        """Stop accepting work, let each lane finish its current effect, close owned services."""
+        with self._changed:
+            self._closed = True
+            self._changed.notify_all()
+        self._director_lane.stop()
+        self._gpu_lane.stop()
+        for lane in (self._director_lane, self._gpu_lane):
+            lane.thread.join(timeout_s)
+        for close in reversed(self._owned):
+            try:
+                close()
+            except Exception:  # noqa: BLE001 - best effort; each owner logs its own failure
+                pass
+
+    def __enter__(self) -> SceneRuntime:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def _fault(self, message: str) -> None:
+        with self._changed:
+            self.faults.append(message)
+            self._changed.notify_all()
+
+    def _check_open(self) -> None:
+        if self._closed:
+            raise RuntimeError("the scene runtime is closed")
+
+    # -- the single writer ----------------------------------------------------------
+
+    def _deliver(self, event: object) -> Step:
+        with self._changed:
+            if self._closed and not isinstance(event, (SeedSubmitted, InstructionSubmitted)):
+                return Step((), (), ())
+            self._observe_prompt()
+            return self._apply(event)
+
+    def _observe_prompt(self) -> None:
+        try:
+            sha = self.director.current_prompt_sha()
+        except Exception:  # noqa: BLE001 - keep the last observed revision
+            return
+        if sha != self._prompt_sha:
+            self._prompt_sha = sha
+            self._apply(DirectorPromptObserved(sha, self._clock()))
+
+    def _apply(self, event: object) -> Step:
+        step = self._coordinator.handle(event)  # SubmissionRejected propagates, nothing changed
+        for effect in step.effects:
+            if effect.lane is Lane.INLINE:  # before observers see the step: no half-cleaned state
+                assert isinstance(effect, DiscardStaging)
+                self._run_inline(effect)
+        self._absorb(step)
+        for effect in step.effects:
+            if effect.lane is Lane.DIRECTOR:
+                self._director_lane.put(effect)
+            elif effect.lane is Lane.GPU:
+                self._gpu_lane.put(effect)
+            elif effect.lane is Lane.COMMIT:
+                assert isinstance(effect, PublishBundle)
+                self._apply(self._publish(effect))  # atomic with the coordinator's checks
+        return step
+
+    def _absorb(self, step: Step) -> None:
+        self._log.extend(step.events)
+        if step.records:
+            self.store.save_records(step.records)
+        if step.commit is not None:
+            anchor, bundle_id, context = step.commit
+            self.store.save_commit(anchor, bundle_id, context)
+        for record in step.records:
+            if record.status in TERMINAL_PHASES:
+                self._directions.pop(record.revision, None)
+                if record.job_id is not None:
+                    self._jobs.pop(record.job_id, None)
+        self._changed.notify_all()
+
+    # -- effect execution -----------------------------------------------------------
+
+    def _run_director(self, effect: Effect) -> None:
+        at_start = self._clock()
+        try:
+            if isinstance(effect, StartOpeningDirection):
+                image = Path(effect.image_path)
+                result = self.director.resolve_opening(image, effect.seed_prompt, effect.prompt_sha256)
+            else:
+                assert isinstance(effect, StartContinuationDirection)
+                anchor = AnchorRef(effect.anchor.anchor_id, Path(effect.anchor.path), effect.anchor.revision)
+                result = self.director.resolve_direction(
+                    anchor, effect.instruction, effect.context, effect.prompt_sha256
+                )
+        except Exception as exc:  # noqa: BLE001 - reported as the revision's failure
+            self._deliver(DirectionFailed(effect.effect_id, f"{type(exc).__name__}: {exc}"[:500], self._clock()))
+            return
+        with self._lock:
+            self._directions[effect.revision] = result
+        proposal = proposal_from(result)
+        if not proposal.director_ms:
+            proposal = dataclasses.replace(proposal, director_ms=round((self._clock() - at_start) * 1000.0, 1))
+        self._deliver(DirectionResolved(effect.effect_id, proposal, self._clock()))
+
+    def _staging_dir(self, job_id: str) -> Path:
+        return self.media.staging_root / job_id
+
+    def _idle_renderer(self, job_id: str, revision: int, bundle_id: str) -> IdleRenderer:
+        out = self._staging_dir(job_id) / "idle-raw"
+        render = functools.partial(self.renderer.render, timeout_s=self.render_timeout_s)
+        return IdleRenderer(render, bundle_id, out, revision=revision)
+
+    def _run_gpu(self, effect: Effect) -> None:
+        started = self._clock()
+        stage = {RenderAction: "render", PackageAction: "package", BuildIdle: "idle"}[type(effect)]
+        try:
+            event = self._gpu_step(effect, started)
+        except Exception as exc:  # noqa: BLE001 - any failure of a step fails its revision
+            event = JobFailed(effect.effect_id, stage, f"{type(exc).__name__}: {exc}"[:1000], self._clock())
+        self._deliver(event)
+
+    def _elapsed(self, started: float) -> float:
+        return round((self._clock() - started) * 1000.0, 1)
+
+    def _gpu_step(self, effect: Effect, started: float) -> object:
+        if isinstance(effect, RenderAction):
+            job = effect.job
+            out_dir = self._staging_dir(job.job_id)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            image = os.path.realpath(job.conditioning_path)
+            common = dict(job_id=job.job_id, revision=job.revision, model_bundle_id=job.gpu_bundle_id,
+                          prompt=job.prompt, seed=job.seed, output_dir=os.path.realpath(out_dir),
+                          width=job.profile.width, height=job.profile.height, fps=job.profile.fps,
+                          frames=job.profile.frames)  # fmt: skip
+            if job.render_mode == "seeded_opening":
+                request = RenderRequest.seeded_opening(image_path=image, **common)
+            else:
+                request = RenderRequest.continuation(anchor_path=image, **common)
+            conditioning_sha = _sha256_file(Path(image))  # what is actually dispatched
+            complete = self.renderer.render(request, timeout_s=self.render_timeout_s)
+            with self._lock:
+                self._jobs[job.job_id] = _JobState(request, complete)
+            outcome = RenderOutcome(
+                complete.job_id, complete.revision, complete.mode, complete.model_bundle_id,
+                RenderProfile(complete.width, complete.height, complete.fps, complete.frames),
+                conditioning_sha, complete.media_path, float(complete.timings.get("total_ms", 0.0)),
+            )  # fmt: skip
+            return ActionRendered(effect.effect_id, outcome, self._elapsed(started), self._clock())
+        if isinstance(effect, PackageAction):
+            with self._lock:
+                state = self._jobs.get(effect.job.job_id)
+                direction = self._directions.get(effect.job.revision)
+            if state is None or state.request is None or state.complete is None:
+                raise RuntimeError(f"no render result recorded for {effect.job.job_id}")
+            staged = self.media.package(state.request, state.complete, direction)
+            elapsed = self._elapsed(started)
+            return ActionPackaged(effect.effect_id, str(staged.path), staged.sha256, elapsed, self._clock())
+        assert isinstance(effect, BuildIdle)
+        job = effect.job
+        staging = self._staging_dir(job.job_id)
+        renderer = self._idle_renderer(job.job_id, job.revision, job.gpu_bundle_id)
+        if effect.initial:
+            built = self.media.build_initial_idle(Path(effect.anchor.path), staging, renderer)
+        else:
+            built = self.media.build_idle(staging, Path(effect.anchor.path), renderer)
+        return IdleBuilt(effect.effect_id, built.anchor_sha256, built.source, self._elapsed(started), self._clock())
+
+    def _publish(self, effect: PublishBundle) -> object:
+        started = self._clock()
+        try:
+            done = self.media.publish(self._staging_dir(effect.job.job_id), effect.bundle_id)
+        except Exception as exc:  # noqa: BLE001 - nothing was published; the head is kept
+            return JobFailed(effect.effect_id, "publish", f"{type(exc).__name__}: {exc}"[:1000], self._clock())
+        return BundlePublished(effect.effect_id, effect.bundle_id, done.kind, str(done.anchor_path),
+                               done.anchor_sha256, self._elapsed(started), self._clock())  # fmt: skip
+
+    def _run_inline(self, effect: DiscardStaging) -> None:
+        self._jobs.pop(effect.job_id, None)
+        try:
+            self.media.discard(self._staging_dir(effect.job_id))
+        except Exception:  # noqa: BLE001 - leftover staging is reconciled by S12
+            pass
+
+
+def start_scene_runtime(
+    settings: Any,
+    *,
+    media_root: Path | None = None,
+    worker_config: Any = None,
+    store: SceneStore | None = None,
+) -> SceneRuntime:
+    """Start the resident CPU director and wire it with the (lazily started) GPU worker."""
+    from i_am_the_director_now.inference.client import GpuWorkerClient, default_worker_config, ltx_bundle_probe
+    from i_am_the_director_now.media.ffmpeg import FFmpegTools
+    from i_am_the_director_now.steering.director import start_director_service
+
+    probe = ltx_bundle_probe(settings)
+    gpu_bundle_id = probe()  # WorkerUnavailable when the LTX bundle is not installed
+    tools = FFmpegTools.from_settings(settings)
+    media = FFmpegMedia(tools, media_root or settings.media_dir)
+    client = GpuWorkerClient(worker_config or default_worker_config(settings), bundle_probe=probe)
+    service = start_director_service(settings)
+    try:
+        return SceneRuntime(
+            director=ServiceDirector(service), renderer=client, media=media, gpu_bundle_id=gpu_bundle_id,
+            store=store, owned=(service.close, client.stop),
+        )  # fmt: skip
+    except BaseException:
+        service.close()
+        client.stop()
+        raise

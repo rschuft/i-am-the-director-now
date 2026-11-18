@@ -1,0 +1,768 @@
+"""The pure, single-writer scene coordinator (S06).
+
+A deterministic state machine: :meth:`Coordinator.handle` takes one input event and returns
+a :class:`~i_am_the_director_now.domain.types.Step` (effects to execute, ordered state
+events, changed session records). It performs no I/O, starts no threads and reads no clock;
+the runtime driver executes effects and reports their outcomes as new events.
+
+What it owns:
+
+* **Scene epochs.** Every starting image opens a new epoch and supersedes everything of the
+  previous one: the queued opening, the pending instruction, an in-flight director call and
+  the active GPU job (it cannot be interrupted; its result is discarded when it arrives).
+* **Seed mode.** Image only -> literal anchor: the normalized upload is committed as A0 at
+  once and its idle is the first GPU job. Image + seed prompt -> seeded opening: the director
+  resolves the seed prompt against the upload, the opening renders from it (frame-0 replace),
+  and A0 is the canonical last frame of that render - never the upload.
+* **Revisions.** Monotonic across epochs; each submission gets one, with its session record.
+* **Concurrency.** One GPU render transaction at a time (render -> package -> idle -> publish)
+  and at most one pending instruction: the newest replaces the pending one (also while the
+  director resolves it) but never touches the active transaction, so current playback is
+  never interrupted. One director call at a time.
+* **Commit rules.** No continuation renders before A0 and its idle are published (it is
+  queued; in literal mode it may already be directed against the committed A0). A director
+  proposal is discarded before GPU dispatch when it was computed on an obsolete epoch,
+  anchor, scene context, system prompt or director (and re-resolved), or superseded. A render
+  result publishes only when its job, revision, mode, model bundle, profile and conditioning
+  anchor still match; the published bundle becomes the head atomically (the driver runs the
+  publish inside the coordinator's critical section). Any failure keeps the previously
+  published head (its idle keeps playing).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import dataclass, field
+
+from i_am_the_director_now.domain.types import (
+    TERMINAL_PHASES,
+    ActionPackaged,
+    ActionRendered,
+    ActiveJobView,
+    AnchorInfo,
+    BuildIdle,
+    BundlePublished,
+    DirectionFailed,
+    DirectionMode,
+    DirectionResolved,
+    DirectorPromptObserved,
+    DiscardStaging,
+    Effect,
+    EpochStatus,
+    IdleBuilt,
+    InstructionSubmitted,
+    JobFailed,
+    JobSpec,
+    PackageAction,
+    Phase,
+    Proposal,
+    PublishBundle,
+    RenderAction,
+    RenderOutcome,
+    RenderProfile,
+    RevisionKind,
+    RevisionResult,
+    SceneSnapshot,
+    SeedMode,
+    SeedSubmitted,
+    SessionRecord,
+    StartContinuationDirection,
+    StartOpeningDirection,
+    StateEvent,
+    Step,
+    UploadRef,
+)
+from i_am_the_director_now.steering.scene_context import SceneBeat, SceneContext
+
+MAX_TEXT_CHARS = 2000  # the director's own input bound
+MAX_PROPOSAL_REDIRECTS = 3  # obsolete proposals re-resolved per revision before giving up
+_SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+class SubmissionRejected(ValueError):
+    """A submission cannot be accepted in the current state (nothing changed)."""
+
+
+@dataclass(frozen=True)
+class CoordinatorConfig:
+    gpu_bundle_id: str
+    director_id: str
+    prompt_sha256: str
+    profile: RenderProfile
+    # Seams for S10 restart recovery: counters continue from the persisted session.
+    first_epoch: int = 1
+    first_revision: int = 1
+    first_context_revision: int = 1
+    max_records: int = 64
+
+
+def anchor_id_for(revision: int) -> str:
+    return f"anchor_{revision:06d}"
+
+
+def job_id_for(epoch: int, revision: int, kind: RevisionKind) -> str:
+    suffix = {RevisionKind.LITERAL_ANCHOR: "a0idle", RevisionKind.SEEDED_OPENING: "opening"}.get(kind, "action")
+    return f"e{epoch:04d}-r{revision:06d}-{suffix}"
+
+
+def job_seed(job_id: str, prompt: str | None) -> int:
+    """Deterministic per-job sampling seed (same job and prompt -> same seed)."""
+    return int(hashlib.sha256(f"{job_id}\n{prompt or ''}".encode()).hexdigest()[:15], 16)
+
+
+@dataclass
+class _Revision:
+    revision: int
+    epoch: int
+    kind: RevisionKind
+    instruction: str | None
+    phase: Phase
+    profile: RenderProfile
+    received_at: float | None
+    proposal: Proposal | None = None
+    redirects: int = 0
+    resolved_prompt: str | None = None
+    direction_mode: DirectionMode | None = None
+    director_failure: str | None = None
+    gpu_bundle_id: str | None = None
+    cpu_director_id: str | None = None
+    director_prompt_sha256: str | None = None
+    context_revision: int | None = None
+    boundary_anchor_id: str | None = None
+    boundary_anchor_sha256: str | None = None
+    job_id: str | None = None
+    result: RevisionResult = field(default_factory=RevisionResult)
+    error: str | None = None
+    timings: dict[str, float] = field(default_factory=dict)
+
+    def record(self) -> SessionRecord:
+        return SessionRecord(
+            revision=self.revision,
+            epoch=self.epoch,
+            kind=self.kind,
+            instruction=self.instruction,
+            resolved_prompt=self.resolved_prompt,
+            direction_mode=self.direction_mode,
+            director_failure=self.director_failure,
+            gpu_bundle_id=self.gpu_bundle_id,
+            cpu_director_id=self.cpu_director_id,
+            director_prompt_sha256=self.director_prompt_sha256,
+            context_revision=self.context_revision,
+            render_profile=self.profile,
+            boundary_anchor_id=self.boundary_anchor_id,
+            boundary_anchor_sha256=self.boundary_anchor_sha256,
+            job_id=self.job_id,
+            status=self.phase,
+            result=self.result,
+            error=self.error,
+            timings_ms=dict(self.timings),
+        )
+
+
+@dataclass
+class _DirectorCall:
+    effect_id: int
+    revision: int
+    epoch: int
+    stale: bool = False
+
+
+@dataclass
+class _Active:
+    effect_id: int  # the effect whose outcome is awaited
+    job: JobSpec
+    stage: str  # render | package | idle | publish
+    stale: bool = False
+    staged_anchor: AnchorInfo | None = None  # the anchor the bundle will commit
+
+
+class Coordinator:
+    def __init__(self, config: CoordinatorConfig) -> None:
+        self.config = config
+        self._epoch = config.first_epoch - 1  # no epoch until the first upload
+        self._next_revision = config.first_revision
+        self._next_context_revision = config.first_context_revision
+        self._next_effect = 1
+        self._seq = 0
+        self._mode: SeedMode | None = None
+        self._status = EpochStatus.NONE
+        self._preview: UploadRef | None = None
+        self._head_anchor: AnchorInfo | None = None
+        self._head_bundle: str | None = None
+        self._head_revision: int | None = None
+        self._context = SceneContext(epoch=self._epoch)
+        self._opening: int | None = None  # the epoch's seed revision until it is published
+        self._pending: int | None = None  # at most one instruction not yet on the GPU
+        self._director: _DirectorCall | None = None
+        self._active: _Active | None = None
+        self._revisions: dict[int, _Revision] = {}
+        self._prompt_sha = config.prompt_sha256
+        self._director_id = config.director_id
+        self._gpu_bundle = config.gpu_bundle_id
+        self._last_error: str | None = None
+        self._effects: list[Effect] = []
+        self._events: list[StateEvent] = []
+        self._changed: dict[int, None] = {}
+        self._commit: tuple[AnchorInfo, str, SceneContext] | None = None
+
+    # -- public ------------------------------------------------------------------------
+
+    def handle(self, event: object) -> Step:
+        """Apply one input event; return the effects and ordered state events it produced.
+
+        A rejected submission raises :class:`SubmissionRejected` and changes nothing.
+        """
+        self._effects, self._events, self._changed, self._commit = [], [], {}, None
+        handlers = {
+            SeedSubmitted: self._on_seed,
+            InstructionSubmitted: self._on_instruction,
+            DirectorPromptObserved: self._on_prompt,
+            DirectionResolved: self._on_direction_resolved,
+            DirectionFailed: self._on_direction_failed,
+            ActionRendered: self._on_rendered,
+            ActionPackaged: self._on_packaged,
+            IdleBuilt: self._on_idle,
+            BundlePublished: self._on_published,
+            JobFailed: self._on_job_failed,
+        }
+        handler = handlers.get(type(event))
+        if handler is None:
+            raise TypeError(f"not a coordinator input event: {event!r}")
+        revision = handler(event)
+        self._advance()
+        records = tuple(self._revisions[r].record() for r in self._changed if r in self._revisions)
+        step = Step(tuple(self._effects), tuple(self._events), records, revision, self._commit)
+        self._prune()
+        return step
+
+    def snapshot(self) -> SceneSnapshot:
+        active = self._active
+        return SceneSnapshot(
+            seq=self._seq,
+            epoch=self._epoch,
+            mode=self._mode,
+            epoch_status=self._status,
+            preview=self._preview,
+            head_anchor=self._head_anchor,
+            head_bundle_id=self._head_bundle,
+            head_revision=self._head_revision,
+            active=None
+            if active is None
+            else ActiveJobView(
+                active.job.job_id, active.job.revision, active.job.epoch, active.job.kind, active.stage, active.stale
+            ),
+            pending_revision=self._pending,
+            director_busy=self._director is not None,
+            context=self._context,
+            director_prompt_sha256=self._prompt_sha,
+            director_id=self._director_id,
+            gpu_bundle_id=self._gpu_bundle,
+            profile=self.config.profile,
+            records=tuple(self._revisions[r].record() for r in sorted(self._revisions)),
+            last_error=self._last_error,
+        )
+
+    # -- bookkeeping -------------------------------------------------------------------
+
+    def _emit(self, event_kind: str, revision: int | None, /, *, epoch: int | None = None, **data: object) -> None:
+        self._seq += 1
+        if epoch is None:
+            rec = self._revisions.get(revision) if revision is not None else None
+            epoch = rec.epoch if rec is not None else self._epoch
+        self._events.append(StateEvent(self._seq, event_kind, epoch, revision, dict(data)))
+
+    def _set_phase(self, rec: _Revision, phase: Phase, **data: object) -> None:
+        rec.phase = phase
+        self._changed[rec.revision] = None
+        self._emit("revision.phase", rec.revision, phase=str(phase), kind=str(rec.kind), **data)
+
+    def _effect_id(self) -> int:
+        eid = self._next_effect
+        self._next_effect += 1
+        return eid
+
+    def _take_revision(self) -> int:
+        revision = self._next_revision
+        self._next_revision += 1
+        return revision
+
+    def _take_context_revision(self) -> int:
+        revision = self._next_context_revision
+        self._next_context_revision += 1
+        return revision
+
+    def _rev(self, revision: int | None) -> _Revision | None:
+        return None if revision is None else self._revisions.get(revision)
+
+    def _ignored(self, event: object) -> None:
+        self._emit(
+            "event.ignored", None, type=type(event).__name__, effect_id=getattr(event, "effect_id", None),
+            reason="no outstanding effect with this id",
+        )  # fmt: skip
+
+    def _prune(self) -> None:
+        live = {self._opening, self._pending, self._head_revision}
+        if self._director is not None:
+            live.add(self._director.revision)
+        if self._active is not None:
+            live.add(self._active.job.revision)
+        done = [r for r, rec in sorted(self._revisions.items()) if rec.phase in TERMINAL_PHASES and r not in live]
+        for r in done[: max(0, len(done) - self.config.max_records)]:
+            del self._revisions[r]
+
+    def _fail(self, rec: _Revision, stage: str, error: str) -> None:
+        rec.error = error
+        self._last_error = f"revision {rec.revision} {stage}: {error}"
+        self._set_phase(rec, Phase.FAILED, stage=stage, error=error)
+        if rec.revision == self._pending:
+            self._pending = None
+        if rec.revision == self._opening:
+            # The opening could not be committed: there is no A0 to continue from.
+            self._opening = None
+            self._status = EpochStatus.FAILED
+            pending = self._rev(self._pending)
+            if pending is not None and pending.phase not in TERMINAL_PHASES:
+                pending.error = "the scene opening failed; upload a starting image again"
+                self._set_phase(pending, Phase.FAILED, stage="opening", error=pending.error)
+            self._pending = None
+
+    # -- submissions -------------------------------------------------------------------
+
+    def _on_seed(self, ev: SeedSubmitted) -> int:
+        if not isinstance(ev.image_path, str) or not ev.image_path or not _SHA_RE.match(str(ev.image_sha256)):
+            raise SubmissionRejected("a normalized upload path and its sha256 are required")
+        seed = ev.seed_prompt if isinstance(ev.seed_prompt, str) and ev.seed_prompt.strip() else None
+        if seed is not None and len(seed) > MAX_TEXT_CHARS:
+            raise SubmissionRejected(f"the seed prompt is longer than {MAX_TEXT_CHARS} characters")
+
+        self._supersede_epoch("superseded by a new starting image")
+        self._epoch += 1
+        mode = SeedMode.SEEDED_OPENING if seed is not None else SeedMode.LITERAL_ANCHOR
+        kind = RevisionKind(mode.value)
+        revision = self._take_revision()
+        self._mode, self._status = mode, EpochStatus.INITIALIZING
+        self._preview = UploadRef(ev.image_path, ev.image_sha256)
+        self._head_anchor = self._head_bundle = self._head_revision = None
+        self._context = SceneContext(epoch=self._epoch, context_revision=self._take_context_revision())
+        self._emit(
+            "scene.epoch", revision, epoch=self._epoch, mode=str(mode), upload_sha256=ev.image_sha256,
+            context_revision=self._context.context_revision,
+        )  # fmt: skip
+        rec = _Revision(revision, self._epoch, kind, seed, Phase.RECEIVED, self.config.profile, ev.at)
+        self._revisions[revision] = rec
+        self._set_phase(rec, Phase.RECEIVED)
+        if mode is SeedMode.LITERAL_ANCHOR:
+            # Image only: the normalized upload IS A0, committed now; its idle follows.
+            a0 = AnchorInfo(anchor_id_for(revision), ev.image_sha256, ev.image_path, revision, "upload")
+            self._head_anchor = a0
+            self._context = SceneContext(
+                epoch=self._epoch, context_revision=self._context.context_revision, anchor_revision=revision
+            )
+            rec.boundary_anchor_id, rec.boundary_anchor_sha256 = a0.anchor_id, a0.sha256
+            rec.context_revision = self._context.context_revision
+        else:
+            # Seeded opening: the upload is only the literal first frame (and the preview).
+            rec.boundary_anchor_sha256 = ev.image_sha256
+        self._opening = revision
+        self._set_phase(rec, Phase.QUEUED)
+        return revision
+
+    def _supersede_epoch(self, reason: str) -> None:
+        for revision in (self._opening, self._pending):
+            rec = self._rev(revision)
+            if rec is not None and rec.phase not in TERMINAL_PHASES:
+                self._set_phase(rec, Phase.SUPERSEDED, reason=reason)
+        self._opening = self._pending = None
+        if self._director is not None:
+            self._director.stale = True
+        if self._active is not None and not self._active.stale:
+            self._active.stale = True
+            rec = self._rev(self._active.job.revision)
+            if rec is not None and rec.phase not in TERMINAL_PHASES:
+                self._set_phase(rec, Phase.SUPERSEDED, reason=reason)
+
+    def _on_instruction(self, ev: InstructionSubmitted) -> int:
+        if self._status is EpochStatus.NONE:
+            raise SubmissionRejected("no scene yet: upload a starting image first")
+        if self._status is EpochStatus.FAILED:
+            raise SubmissionRejected("the scene opening failed: upload a starting image again")
+        text = ev.text
+        if not isinstance(text, str) or not text.strip():
+            raise SubmissionRejected("the instruction is empty")
+        if len(text) > MAX_TEXT_CHARS:
+            raise SubmissionRejected(f"the instruction is longer than {MAX_TEXT_CHARS} characters")
+        revision = self._take_revision()
+        previous = self._rev(self._pending)
+        if previous is not None and previous.phase not in TERMINAL_PHASES:
+            # Newest replaces the pending (unrendered) one; the active render is untouched.
+            self._set_phase(previous, Phase.SUPERSEDED, reason=f"replaced by revision {revision}")
+        rec = _Revision(
+            revision, self._epoch, RevisionKind.CONTINUATION, text, Phase.RECEIVED, self.config.profile, ev.at
+        )
+        self._revisions[revision] = rec
+        self._set_phase(rec, Phase.RECEIVED)
+        self._pending = revision
+        if self._status is EpochStatus.INITIALIZING:
+            waiting = "scene opening"
+        else:
+            waiting = "director" if self._active is None else "active render"
+        self._set_phase(rec, Phase.QUEUED, waiting_for=waiting)
+        return revision
+
+    def _on_prompt(self, ev: DirectorPromptObserved) -> None:
+        if ev.sha256 and ev.sha256 != self._prompt_sha:
+            self._prompt_sha = ev.sha256
+            self._emit("director.prompt", None, sha256=ev.sha256)
+
+    # -- director lane -----------------------------------------------------------------
+
+    def _director_outcome(self, ev: DirectionResolved | DirectionFailed) -> _Revision | None:
+        call = self._director
+        if call is None or call.effect_id != ev.effect_id:
+            self._ignored(ev)
+            return None
+        self._director = None
+        rec = self._rev(call.revision)
+        if call.stale or rec is None or rec.phase in TERMINAL_PHASES or rec.epoch != self._epoch:
+            self._emit(
+                "revision.proposal_discarded", call.revision, epoch=call.epoch,
+                reason="superseded before GPU dispatch",
+            )  # fmt: skip
+            return None
+        return rec
+
+    def _on_direction_resolved(self, ev: DirectionResolved) -> None:
+        rec = self._director_outcome(ev)
+        if rec is None:
+            return
+        p = ev.proposal
+        if p.original_text != rec.instruction:
+            self._fail(rec, "director", "the director result does not carry the user's verbatim words")
+            return
+        rec.proposal = p
+        rec.resolved_prompt = p.prompt
+        rec.direction_mode = DirectionMode.IMAGE_GROUNDED if p.enhanced else DirectionMode.LITERAL_FALLBACK
+        rec.director_failure = p.failure_reason
+        rec.cpu_director_id = p.director_id
+        rec.director_prompt_sha256 = p.prompt_sha256
+        rec.context_revision = p.context_revision
+        rec.timings["director_ms"] = p.director_ms
+        self._set_phase(rec, Phase.DIRECTED, direction_mode=str(rec.direction_mode), prompt_sha256=p.prompt_sha256)
+
+    def _on_direction_failed(self, ev: DirectionFailed) -> None:
+        rec = self._director_outcome(ev)
+        if rec is not None:
+            self._fail(rec, "director", ev.error)
+
+    def _drop_proposal(self, rec: _Revision, reason: str) -> None:
+        rec.proposal = None
+        rec.redirects += 1
+        self._emit("revision.proposal_discarded", rec.revision, reason=reason)
+        if rec.redirects > MAX_PROPOSAL_REDIRECTS:
+            self._fail(rec, "director", f"director proposals kept going obsolete ({reason})")
+        else:
+            self._set_phase(rec, Phase.QUEUED, waiting_for="director", reason=reason)
+
+    def _obsolete_opening(self, p: Proposal) -> tuple[str, str] | None:
+        assert self._preview is not None
+        if p.image_sha256 != self._preview.sha256:
+            return "fail", "the director examined an image other than the normalized upload"
+        return self._obsolete_common(p)
+
+    def _obsolete_continuation(self, p: Proposal) -> tuple[str, str] | None:
+        head = self._head_anchor
+        assert head is not None
+        if p.epoch != self._epoch:
+            return "redirect", f"computed for epoch {p.epoch}, the scene is epoch {self._epoch}"
+        if p.anchor_id != head.anchor_id:
+            return "redirect", f"computed on anchor {p.anchor_id}, the committed anchor is {head.anchor_id}"
+        if p.image_sha256 != head.sha256:
+            return "fail", f"the image the director examined does not match committed anchor {head.anchor_id}"
+        if p.context_revision != self._context.context_revision:
+            return "redirect", (
+                f"computed on context revision {p.context_revision}, current is {self._context.context_revision}"
+            )
+        return self._obsolete_common(p)
+
+    def _obsolete_common(self, p: Proposal) -> tuple[str, str] | None:
+        if p.prompt_sha256 != self._prompt_sha:
+            return "redirect", "the director system prompt changed since this proposal"
+        if p.director_id != self._director_id:
+            return "redirect", f"computed by director {p.director_id}, the active director is {self._director_id}"
+        return None
+
+    def _dispatch_director(self) -> bool:
+        if self._director is not None or self._status in (EpochStatus.NONE, EpochStatus.FAILED):
+            return False
+        opening = self._rev(self._opening)
+        if opening is not None and opening.kind is RevisionKind.SEEDED_OPENING and opening.phase is Phase.QUEUED:
+            assert self._preview is not None and opening.instruction is not None
+            eid = self._effect_id()
+            self._director = _DirectorCall(eid, opening.revision, self._epoch)
+            self._set_phase(opening, Phase.DIRECTING, image="upload")
+            self._effects.append(
+                StartOpeningDirection(eid, self._epoch, opening.revision, self._preview.path, opening.instruction,
+                                      self._prompt_sha)  # fmt: skip
+            )
+            return True
+        rec = self._rev(self._pending)
+        if rec is None or rec.phase is not Phase.QUEUED or self._head_anchor is None:
+            return False  # nothing to direct, or A0 is not committed yet (seeded opening)
+        active = self._active
+        if active is not None and not active.stale and active.job.kind is not RevisionKind.LITERAL_ANCHOR:
+            return False  # a running action will move the anchor; direct against its result
+        assert rec.instruction is not None
+        eid = self._effect_id()
+        self._director = _DirectorCall(eid, rec.revision, self._epoch)
+        self._set_phase(rec, Phase.DIRECTING, anchor_id=self._head_anchor.anchor_id)
+        self._effects.append(
+            StartContinuationDirection(eid, self._epoch, rec.revision, self._head_anchor, rec.instruction,
+                                       self._context, self._prompt_sha)  # fmt: skip
+        )
+        return True
+
+    # -- GPU lane ----------------------------------------------------------------------
+
+    def _job(self, rec: _Revision, render_mode: str | None, prompt: str | None, cond_path: str, cond_sha: str,
+             cond_anchor: str | None) -> JobSpec:  # fmt: skip
+        job_id = job_id_for(rec.epoch, rec.revision, rec.kind)
+        rec.job_id = job_id
+        rec.gpu_bundle_id = self._gpu_bundle
+        rec.boundary_anchor_id, rec.boundary_anchor_sha256 = cond_anchor, cond_sha
+        return JobSpec(
+            job_id, rec.epoch, rec.revision, rec.kind, render_mode, prompt, cond_path, cond_sha, cond_anchor,
+            job_seed(job_id, prompt), self._gpu_bundle, self.config.profile,
+        )  # fmt: skip
+
+    def _dispatch_gpu(self) -> bool:
+        if self._active is not None or self._status in (EpochStatus.NONE, EpochStatus.FAILED):
+            return False
+        opening = self._rev(self._opening)
+        if opening is not None:
+            if opening.kind is RevisionKind.LITERAL_ANCHOR and opening.phase is Phase.QUEUED:
+                a0 = self._head_anchor
+                assert a0 is not None
+                job = self._job(opening, None, None, a0.path, a0.sha256, a0.anchor_id)
+                eid = self._effect_id()
+                self._active = _Active(eid, job, "idle", staged_anchor=a0)
+                self._set_phase(opening, Phase.RENDERING, job_id=job.job_id, stage="idle")
+                self._effects.append(BuildIdle(eid, job, a0, initial=True))
+                return True
+            if opening.kind is RevisionKind.SEEDED_OPENING and opening.phase is Phase.DIRECTED:
+                assert opening.proposal is not None and self._preview is not None
+                verdict = self._obsolete_opening(opening.proposal)
+                if verdict is not None:
+                    action, reason = verdict
+                    if action == "fail":
+                        self._fail(opening, "director", reason)
+                    else:
+                        self._drop_proposal(opening, reason)
+                    return True
+                job = self._job(opening, "seeded_opening", opening.proposal.prompt, self._preview.path,
+                                self._preview.sha256, None)  # fmt: skip
+                return self._start_render(opening, job)
+            return False  # nothing else runs until the opening is committed
+        if self._status is not EpochStatus.READY:
+            return False
+        rec = self._rev(self._pending)
+        if rec is None or rec.phase is not Phase.DIRECTED:
+            return False
+        assert rec.proposal is not None and self._head_anchor is not None
+        verdict = self._obsolete_continuation(rec.proposal)
+        if verdict is not None:
+            action, reason = verdict
+            if action == "fail":
+                self._fail(rec, "director", reason)
+            else:
+                self._drop_proposal(rec, reason)
+            return True
+        head = self._head_anchor
+        job = self._job(rec, "continuation", rec.proposal.prompt, head.path, head.sha256, head.anchor_id)
+        self._pending = None
+        return self._start_render(rec, job)
+
+    def _start_render(self, rec: _Revision, job: JobSpec) -> bool:
+        eid = self._effect_id()
+        self._active = _Active(eid, job, "render")
+        self._set_phase(
+            rec, Phase.RENDERING, job_id=job.job_id, stage="render", conditioning_sha256=job.conditioning_sha256
+        )
+        self._effects.append(RenderAction(eid, job))
+        return True
+
+    def _gpu_outcome(self, ev: object, stage: str | None) -> tuple[_Active, _Revision] | None:
+        active = self._active
+        if active is None or active.effect_id != getattr(ev, "effect_id", None) or (stage and active.stage != stage):
+            self._ignored(ev)
+            return None
+        rec = self._rev(active.job.revision)
+        if active.stale or rec is None or rec.phase in TERMINAL_PHASES or active.job.epoch != self._epoch:
+            self._discard_active("result of a superseded job (newer starting image)")
+            return None
+        return active, rec
+
+    def _discard_active(self, reason: str) -> None:
+        active = self._active
+        assert active is not None
+        self._active = None
+        self._emit("job.discarded", active.job.revision, epoch=active.job.epoch, job_id=active.job.job_id,
+                   stage=active.stage, reason=reason)  # fmt: skip
+        self._effects.append(DiscardStaging(self._effect_id(), active.job.job_id, reason))
+
+    def _reject(self, active: _Active, rec: _Revision, stage: str, error: str) -> None:
+        self._active = None
+        self._fail(rec, stage, error)
+        self._effects.append(DiscardStaging(self._effect_id(), active.job.job_id, f"{stage} failed"))
+
+    def _render_problems(self, job: JobSpec, out: RenderOutcome) -> list[str]:
+        problems = []
+        if (out.job_id, out.revision) != (job.job_id, job.revision):
+            problems.append(f"result {out.job_id}/r{out.revision} is not job {job.job_id}/r{job.revision}")
+        if out.mode != job.render_mode:
+            problems.append(f"mode {out.mode} != {job.render_mode}")
+        if out.model_bundle_id != job.gpu_bundle_id or job.gpu_bundle_id != self._gpu_bundle:
+            problems.append(f"model bundle {out.model_bundle_id} is not the active {self._gpu_bundle}")
+        if out.profile != job.profile or job.profile != self.config.profile:
+            problems.append(f"render profile {out.profile} is not {self.config.profile}")
+        if out.conditioning_sha256 != job.conditioning_sha256:
+            problems.append("the conditioning image changed during dispatch")
+        if job.kind is RevisionKind.CONTINUATION:
+            head = self._head_anchor
+            if head is None or head.sha256 != job.conditioning_sha256:
+                problems.append("its conditioning anchor is no longer the committed head")
+        elif job.kind is RevisionKind.SEEDED_OPENING:
+            if self._preview is None or self._preview.sha256 != job.conditioning_sha256:
+                problems.append("its first frame is not this epoch's upload")
+        return problems
+
+    def _on_rendered(self, ev: ActionRendered) -> None:
+        found = self._gpu_outcome(ev, "render")
+        if found is None:
+            return
+        active, rec = found
+        rec.timings["render_ms"] = ev.elapsed_ms
+        rec.timings["worker_ms"] = ev.outcome.worker_ms
+        problems = self._render_problems(active.job, ev.outcome)
+        if problems:
+            self._reject(active, rec, "render", "stale or mismatched render result: " + "; ".join(problems))
+            return
+        active.stage, active.effect_id = "package", self._effect_id()
+        self._effects.append(PackageAction(active.effect_id, active.job))
+
+    def _on_packaged(self, ev: ActionPackaged) -> None:
+        found = self._gpu_outcome(ev, "package")
+        if found is None:
+            return
+        active, rec = found
+        rec.timings["package_ms"] = ev.elapsed_ms
+        if not _SHA_RE.match(ev.anchor_sha256):
+            self._reject(active, rec, "package", "the packaged anchor has no valid sha256")
+            return
+        if active.job.kind is RevisionKind.SEEDED_OPENING and ev.anchor_sha256 == active.job.conditioning_sha256:
+            self._reject(active, rec, "package", "a seeded opening must not commit the uploaded image as A0")
+            return
+        anchor = AnchorInfo(anchor_id_for(rec.revision), ev.anchor_sha256, ev.anchor_path, rec.revision,
+                            "render_last_frame")  # fmt: skip
+        active.staged_anchor = anchor
+        self._set_phase(rec, Phase.PACKAGED, anchor_id=anchor.anchor_id, anchor_sha256=anchor.sha256)
+        active.stage, active.effect_id = "idle", self._effect_id()
+        self._effects.append(BuildIdle(active.effect_id, active.job, anchor, initial=False))
+
+    def _on_idle(self, ev: IdleBuilt) -> None:
+        found = self._gpu_outcome(ev, "idle")
+        if found is None:
+            return
+        active, rec = found
+        rec.timings["idle_ms"] = ev.elapsed_ms
+        assert active.staged_anchor is not None
+        if ev.anchor_sha256 != active.staged_anchor.sha256:
+            self._reject(active, rec, "idle", "the idle loop does not loop on the bundle's anchor")
+            return
+        rec.result = RevisionResult(idle_source=ev.idle_source)
+        self._set_phase(rec, Phase.VALIDATED, idle_source=ev.idle_source)
+        problems = self._commit_problems(active)
+        if problems:
+            self._reject(active, rec, "publish", "; ".join(problems))
+            return
+        active.stage, active.effect_id = "publish", self._effect_id()
+        self._effects.append(PublishBundle(active.effect_id, active.job, active.job.bundle_id))
+
+    def _commit_problems(self, active: _Active) -> list[str]:
+        job = active.job
+        problems = []
+        if job.epoch != self._epoch:
+            problems.append(f"job of epoch {job.epoch}, scene is epoch {self._epoch}")
+        if job.gpu_bundle_id != self._gpu_bundle:
+            problems.append(f"rendered with {job.gpu_bundle_id}, active model bundle is {self._gpu_bundle}")
+        if job.kind is RevisionKind.CONTINUATION:
+            head = self._head_anchor
+            if head is None or head.sha256 != job.conditioning_sha256:
+                problems.append("its conditioning anchor is no longer the committed head")
+        return problems
+
+    def _on_published(self, ev: BundlePublished) -> None:
+        found = self._gpu_outcome(ev, "publish")
+        if found is None:
+            return
+        active, rec = found
+        job, staged = active.job, active.staged_anchor
+        assert staged is not None
+        rec.timings["publish_ms"] = ev.elapsed_ms
+        if ev.bundle_id != job.bundle_id or ev.anchor_sha256 != staged.sha256:
+            self._active = None
+            self._fail(rec, "publish", f"published bundle {ev.bundle_id} does not match job {job.job_id}")
+            return
+        anchor = AnchorInfo(staged.anchor_id, staged.sha256, ev.anchor_path, staged.revision, staged.source)
+        self._head_anchor, self._head_bundle, self._head_revision = anchor, ev.bundle_id, rec.revision
+        if job.kind is not RevisionKind.LITERAL_ANCHOR:
+            # An accepted render advances the scene context with the committed anchor. The
+            # request is recorded as requested, never as an observed fact.
+            assert rec.instruction is not None
+            ctx = self._context
+            self._context = SceneContext(
+                epoch=self._epoch,
+                context_revision=self._take_context_revision(),
+                anchor_revision=rec.revision,
+                summary=ctx.summary,
+                user_constraints=ctx.user_constraints,
+                observed=ctx.observed,
+                recent_beats=(*ctx.recent_beats, SceneBeat(rec.revision, rec.instruction, "committed")),
+            )
+        has_action = job.kind is not RevisionKind.LITERAL_ANCHOR
+        rec.result = RevisionResult(
+            bundle_id=ev.bundle_id,
+            action_id=f"{ev.bundle_id}/action.mp4" if has_action else None,
+            idle_id=f"{ev.bundle_id}/idle.mp4",
+            next_anchor_id=anchor.anchor_id,
+            next_anchor_sha256=anchor.sha256,
+            idle_source=rec.result.idle_source,
+        )
+        if ev.at is not None and rec.received_at is not None:
+            rec.timings["total_ms"] = round((ev.at - rec.received_at) * 1000.0, 1)
+        self._active = None
+        if rec.revision == self._opening:
+            self._opening = None
+            self._status = EpochStatus.READY
+        self._set_phase(rec, Phase.PUBLISHED, bundle_id=ev.bundle_id)
+        self._emit(
+            "bundle.published", rec.revision, bundle_id=ev.bundle_id, kind=ev.kind, anchor_id=anchor.anchor_id,
+            anchor_sha256=anchor.sha256, context_revision=self._context.context_revision,
+        )  # fmt: skip
+        self._commit = (anchor, ev.bundle_id, self._context)
+
+    def _on_job_failed(self, ev: JobFailed) -> None:
+        found = self._gpu_outcome(ev, None)
+        if found is not None:
+            active, rec = found
+            self._reject(active, rec, ev.stage, ev.error)
+
+    # -- scheduling --------------------------------------------------------------------
+
+    def _advance(self) -> None:
+        """Start whatever the free lanes can do now (GPU first, then the director)."""
+        while True:
+            progressed = self._dispatch_gpu()
+            progressed = self._dispatch_director() or progressed
+            if not progressed:
+                return

@@ -179,8 +179,10 @@ Landed:
 - **S02** CPU visual director, opening resolution and editable prompt
 - **S03** Resident LTX GPU worker (protocol v1) with Windows CPU-offload support
 - **S04** FFmpeg action packaging, exact last-frame anchor and atomic bundle publish
+- **S05** Canonical animated idle loops for literal, seeded and action anchors
+- **S06** Pure scene coordinator, anchored commits and the real director-to-publish runtime
 
-In progress: S05-S13 (idle loops, scene coordination, API, player UI, persistence,
-cleanup and the Windows release). S14 (native NVFP4 Windows build) and S15
+In progress: S07-S13 (API, player UI, persistence, cleanup and the Windows
+release). S14 (native NVFP4 Windows build) and S15
 (further performance tuning) are deferred enhancements, not part of the first
 release.
