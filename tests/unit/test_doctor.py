@@ -1,0 +1,418 @@
+"""doctor: one line per check, OK/WARN/FAIL with a fix, exit 1 on any FAIL; read-only, token never read."""
+
+import hashlib
+import json
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from i_am_the_director_now import doctor, ops
+from i_am_the_director_now.doctor import FAIL, OK, WARN, Check, CommandResult, Context
+from i_am_the_director_now.models.manifest import (
+    BUNDLE_SPECS,
+    VERIFIED,
+    LockedBundle,
+    LockedFile,
+    ModelLock,
+    resolved_entry,
+    write_bundle_manifest,
+)
+from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
+from i_am_the_director_now.settings import Settings
+
+REPO = Path(__file__).resolve().parents[2]
+REVISION = {"director": "0314792d7f1f7e229411f620751375812bb9faf2", "ltx": "49b093a39c19169a8a81721dcc541e07e945232f"}
+
+
+class Runner:
+    """Records commands; answers from a {program-name: CommandResult | callable} table."""
+
+    def __init__(self, answers: dict | None = None) -> None:
+        self.answers = answers or {}
+        self.calls: list[tuple[list[str], bool]] = []
+
+    def __call__(self, args, timeout_s, env=None, quiet=False) -> CommandResult:
+        args = list(args)
+        self.calls.append((args, quiet))
+        key = Path(args[0]).name.lower()
+        answer = self.answers.get(key) or self.answers.get(" ".join([key, *args[1:3]]))
+        if callable(answer):
+            return answer(args)
+        return answer or CommandResult(None, "not found")
+
+
+def _clone(tmp_path: Path) -> Path:
+    root = tmp_path / "clone"
+    root.mkdir(parents=True)
+    shutil.copy(REPO / "components.lock.toml", root / "components.lock.toml")
+    return root
+
+
+def _ctx(root: Path, runner: Runner | None = None, **kw) -> Context:
+    return Context(Settings(root), run=runner or Runner(), base_env={"PATH": ""}, **kw)
+
+
+def _install_models(root: Path, installed=("director", "ltx"), lock_only=()) -> dict[str, list[Path]]:
+    """Small stand-in files with a models.lock.json and a verified bundles.json."""
+    lock = ModelLock({})
+    entries, paths = {}, {}
+    for name, spec in BUNDLE_SPECS.items():
+        files, local = [], []
+        bundle_root = root / ".local" / "models" / "downloaded" / name
+        for i, rel in enumerate(spec.files):
+            data = f"{name}-{i}".encode() * (i + 1)
+            files.append(LockedFile(rel, len(data), hashlib.sha256(data).hexdigest(), VERIFIED))
+            path = bundle_root.joinpath(*rel.split("/"))
+            if name in installed or name in lock_only:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            local.append(path)
+        bundle = LockedBundle(spec.label, spec.repo_id, REVISION[name], spec.gated, tuple(files))
+        lock.bundles[name] = bundle
+        if name in installed:
+            entries[name] = resolved_entry(name, bundle, bundle_root, "2026-11-18T00:00:00Z")
+        paths[name] = local
+    lock.save(root / "models.lock.json")
+    if entries:
+        write_bundle_manifest(root / ".local" / "models" / "bundles.json", entries)
+    return paths
+
+
+def test_lines_are_one_per_check_with_the_fix_only_when_not_ok() -> None:
+    assert Check("gpu", OK, "RTX", "ignored").line() == "OK    gpu: RTX"
+    assert Check("web", FAIL, "missing", "run bootstrap").line() == "FAIL  web: missing  -> fix: run bootstrap"
+    assert "\n" not in Check("x", WARN, "a", "b").line()
+
+
+def test_doctor_and_ops_never_import_torch_or_the_app() -> None:
+    code = ("import sys, i_am_the_director_now.doctor, i_am_the_director_now.ops; "
+            "print(any(m in sys.modules for m in ('torch', 'fastapi', 'uvicorn')))")  # fmt: skip
+    out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True,
+                         creationflags=0x08000000)  # fmt: skip
+    assert out.stdout.strip() == "False"
+
+
+# --- models ---------------------------------------------------------------------------------
+
+
+def test_models_ok_by_size_and_deep_rehash_finds_a_changed_file(tmp_path) -> None:
+    root = _clone(tmp_path)
+    paths = _install_models(root)
+    ctx = _ctx(root)
+    checks = doctor.check_models(ctx)
+    assert [(c.name, c.status) for c in checks] == [("models.director", OK), ("models.ltx", OK)]
+    assert "sizes match" in checks[1].detail
+    data = paths["ltx"][2].read_bytes()
+    paths["ltx"][2].write_bytes(bytes([data[0] ^ 1]) + data[1:])  # same size, different bytes
+    assert doctor.check_models(ctx)[1].status == OK  # not re-hashed by default
+    deep = doctor.check_models(_ctx(root, deep=True))
+    assert deep[1].status == FAIL and "SHA-256 differs" in deep[1].detail and "-Models" in deep[1].fix
+
+
+def test_missing_ltx_bundle_fails_with_license_and_login_fix_when_not_logged_in(tmp_path) -> None:
+    root = _clone(tmp_path)
+    _install_models(root, installed=("director",))
+    runner = Runner({"hf.exe": CommandResult(1, "")})
+    ctx = _ctx(root, runner)
+    states = doctor.bundle_states(ctx)
+    ltx = next(s for s in states if s.name == "ltx")
+    assert not ltx.installed and ltx.missing_bytes == sum(f.bytes for f in ModelLock.load(root / "models.lock.json")
+                                                            .bundles["ltx"].files)  # fmt: skip
+    (director, ltx_check) = doctor.check_models(ctx, states)
+    assert director.status == OK
+    assert ltx_check.status == FAIL and "not installed" in ltx_check.detail
+    assert "huggingface.co/Lightricks/LTX-2.5" in ltx_check.fix and "hf.exe auth login" in ltx_check.fix
+    assert "bootstrap.ps1 -Models" in ltx_check.fix
+    hf = doctor.check_huggingface(ctx, ltx_installed=False)
+    assert hf.status == WARN and "not logged in" in hf.detail
+
+
+def test_hf_login_is_only_an_exit_code_with_output_discarded(tmp_path) -> None:
+    root = _clone(tmp_path)
+    runner = Runner({"hf.exe": CommandResult(0, "")})
+    ctx = _ctx(root, runner)
+    assert doctor.check_huggingface(ctx, ltx_installed=False).status == OK
+    assert doctor.check_huggingface(ctx, ltx_installed=True).detail == "logged in"
+    hf_calls = [(args, quiet) for args, quiet in runner.calls if Path(args[0]).name == "hf.exe"]
+    assert hf_calls == [([str(root / ".venv" / "Scripts" / "hf.exe"), "auth", "whoami"], True)]  # once, quiet
+    # The real runner never captures quiet output.
+    assert doctor.run_command([sys.executable, "-I", "-c", "print('secret')"], 30, None, True) == CommandResult(0, "")
+
+
+def test_files_present_but_unverified_and_a_foreign_manifest_entry_fail(tmp_path) -> None:
+    root = _clone(tmp_path)
+    _install_models(root, installed=("director",), lock_only=("ltx",))
+    ctx = _ctx(root, Runner({"hf.exe": CommandResult(0, "")}))
+    ltx = doctor.check_models(ctx)[1]
+    assert ltx.status == FAIL and "not verified" in ltx.detail and ltx.fix.endswith("-Models")
+    manifest = root / ".local" / "models" / "bundles.json"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    data["bundles"]["director"]["bundle_id"] = "director@ffffffffffff"
+    manifest.chmod(0o666)
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    director = doctor.check_models(ctx)[0]
+    assert director.status == FAIL and "not the pinned" in director.detail
+
+
+def test_preflight_prints_only_failures(tmp_path, capsys) -> None:
+    root = _clone(tmp_path)
+    _install_models(root)
+    lines: list[str] = []
+    checks = doctor.run_preflight(_ctx(root, port=_free_port()), lambda c: lines.append(c.line()))
+    assert all(c.status == OK for c in checks) and lines == []
+    root = _clone(tmp_path / "b")
+    _install_models(root, installed=())
+    checks = doctor.run_preflight(_ctx(root, Runner({"hf.exe": CommandResult(0, "")}), port=_free_port()),
+                                  lambda c: lines.append(c.line()))  # fmt: skip
+    assert [c.status for c in checks] == [FAIL, FAIL, OK]
+    assert len(lines) == 2 and all(line.startswith("FAIL  models.") and "-Models" in line for line in lines)
+
+
+# --- environment ------------------------------------------------------------------------------
+
+
+def test_venv_sync_accepts_either_dev_or_runtime_sync_and_fails_otherwise(tmp_path) -> None:
+    root = _clone(tmp_path)
+    uv = root / ".local" / "tools" / "uv" / "uv.exe"
+    ctx = _ctx(root)
+    assert doctor.check_venv_sync(ctx).status == FAIL  # uv not installed
+    uv.parent.mkdir(parents=True)
+    uv.write_bytes(b"uv")
+
+    def answer(code_dev, code_runtime, last="error: The environment is outdated"):
+        return Runner({"uv.exe": lambda args: CommandResult(code_runtime if "--no-dev" in args else code_dev, last)})
+
+    runner = answer(0, 1)
+    check = doctor.check_venv_sync(_ctx(root, runner))
+    assert check.status == OK and "dev group" in check.detail
+    args = runner.calls[0][0]
+    assert args[1:5] == ["sync", "--locked", "--check", "--offline"] and "--no-managed-python" in args
+    assert doctor.check_venv_sync(_ctx(root, answer(1, 0))).detail.startswith(".venv matches uv.lock (runtime")
+    failed = doctor.check_venv_sync(_ctx(root, answer(1, 1)))
+    assert failed.status == FAIL and "outdated" in failed.detail and "bootstrap.ps1" in failed.fix
+
+
+def test_uv_and_llama_hashes_are_verified_against_the_pins(tmp_path, monkeypatch) -> None:
+    root = _clone(tmp_path)
+    ctx = _ctx(root)
+    pins = ctx.components()
+    uv = root / ".local" / "tools" / "uv" / "uv.exe"
+    uv.parent.mkdir(parents=True)
+    uv.write_bytes(b"not uv")
+    assert doctor.check_uv(ctx).status == FAIL
+    monkeypatch.setitem(pins["uv"], "exe_sha256", hashlib.sha256(b"not uv").hexdigest())
+    assert doctor.check_uv(ctx).status == OK
+
+    llama = root / ".local" / "tools" / "llama"
+    assert doctor.check_llama(ctx).status == FAIL
+    llama.mkdir(parents=True)
+    files = {pins["llama_cpp"]["server"]: b"server", "ggml.dll": b"ggml"}
+    for name, data in files.items():
+        (llama / name).write_bytes(data)
+    sums = [f"# archive {pins['llama_cpp']['archive_sha256']}"] + [
+        f"{hashlib.sha256(d).hexdigest()}  {n}" for n, d in files.items()
+    ]
+    (llama / "SHA256SUMS").write_text("\n".join(sums) + "\n", encoding="utf-8")
+    ok = doctor.check_llama(ctx)
+    assert ok.status == OK and "2 files" in ok.detail
+    (llama / "ggml.dll").write_bytes(b"changed")
+    bad = doctor.check_llama(ctx)
+    assert bad.status == FAIL and "ggml.dll" in bad.detail
+
+
+def test_ffmpeg_identity_encoders_and_hash(tmp_path, monkeypatch) -> None:
+    root = _clone(tmp_path)
+    bindir = tmp_path / "ffmpeg"
+    bindir.mkdir()
+    (bindir / "ffmpeg.exe").write_bytes(b"ffmpeg")
+    (bindir / "ffprobe.exe").write_bytes(b"ffprobe")
+    state = root / ".local" / "config" / "ffmpeg.json"
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps({"ffmpeg": str(bindir / "ffmpeg.exe"), "ffprobe": str(bindir / "ffprobe.exe")}),
+                     encoding="utf-8")  # fmt: skip
+    encoders = " V....D libx264              libx264 H.264\n A....D aac                  AAC\n"
+
+    def answer(args):
+        if "-version" in args:
+            return CommandResult(0, "ffmpeg version 8.0.1-full_build-www.gyan.dev Copyright\n")
+        return CommandResult(0, encoders)
+
+    ctx = _ctx(root, Runner({"ffmpeg.exe": answer}))
+    warn = doctor.check_ffmpeg(ctx)
+    assert warn.status == WARN and "differs" in warn.detail  # right version, other binary
+    pins = ctx.components()["ffmpeg"]
+    monkeypatch.setitem(pins, "ffmpeg_sha256", hashlib.sha256(b"ffmpeg").hexdigest())
+    monkeypatch.setitem(pins, "ffprobe_sha256", hashlib.sha256(b"ffprobe").hexdigest())
+    assert doctor.check_ffmpeg(ctx).status == OK
+    encoders = " V....D libx264              libx264 H.264\n"
+    missing = doctor.check_ffmpeg(ctx)
+    assert missing.status == FAIL and "aac" in missing.detail and "-FFmpegDir" in missing.fix
+    state.unlink()
+    assert doctor.check_ffmpeg(ctx).status == FAIL
+
+
+def test_web_needs_node_only_when_dist_is_missing_or_stale(tmp_path) -> None:
+    root = _clone(tmp_path)
+    web = root / "web"
+    (web / "src").mkdir(parents=True)
+    (web / "src" / "main.tsx").write_text("one", encoding="utf-8")
+    runner = Runner({"node": CommandResult(None, "not found")})
+    missing = doctor.check_web(_ctx(root, runner))
+    assert missing.status == FAIL and "missing" in missing.detail and "install Node.js 24" in missing.fix
+    (web / "dist").mkdir()
+    (web / "dist" / "index.html").write_text("x", encoding="utf-8")
+    ops.write_web_stamp(root, "v24.19.0")
+    runner.calls.clear()
+    current = doctor.check_web(_ctx(root, runner))
+    assert current.status == OK and "v24.19.0" in current.detail and runner.calls == []  # Node not asked
+    (web / "src" / "main.tsx").write_text("two", encoding="utf-8")
+    stale = doctor.check_web(_ctx(root, Runner({"node": CommandResult(0, "v24.19.0\n")})))
+    assert stale.status == FAIL and "older than the web sources" in stale.detail and "Node v24.19.0 found" in stale.detail
+
+
+# --- machine ----------------------------------------------------------------------------------
+
+
+def test_gpu_from_nvidia_smi(tmp_path) -> None:
+    root = _clone(tmp_path)
+    ok = doctor.check_gpu(_ctx(root, Runner({"nvidia-smi": CommandResult(0, "NVIDIA GeForce RTX 5090, 616.64, 32607\n")})))
+    assert ok == Check("gpu", OK, "NVIDIA GeForce RTX 5090, driver 616.64, 32607 MiB")
+    small = doctor.check_gpu(_ctx(root, Runner({"nvidia-smi": CommandResult(0, "NVIDIA GeForce RTX 4070, 600.1, 12282\n")})))
+    assert small.status == WARN
+    absent = doctor.check_gpu(_ctx(root))
+    assert absent.status == FAIL and "NVIDIA driver" in absent.fix
+
+
+def test_disk_counts_the_models_still_to_download(tmp_path) -> None:
+    root = _clone(tmp_path)
+    ctx = _ctx(root)
+    gib = doctor.GIB
+
+    def usage(free):
+        return lambda _path: SimpleNamespace(free=free)
+
+    assert doctor.check_disk(ctx, 0, usage(200 * gib)).status == OK
+    short = doctor.check_disk(ctx, 71 * gib, usage(60 * gib))
+    assert short.status == FAIL and "models still to download" in short.detail
+    assert doctor.check_disk(ctx, 71 * gib, usage(90 * gib)).status == WARN
+
+
+def test_ram_warns_below_the_recommended_size(tmp_path) -> None:
+    ctx = _ctx(_clone(tmp_path))
+    gib = doctor.GIB
+    assert doctor.check_ram(ctx, lambda: (int(61.6 * gib), 40 * gib)).status == OK
+    assert doctor.check_ram(ctx, lambda: (32 * gib, 20 * gib)).status == WARN
+
+
+# --- state ------------------------------------------------------------------------------------
+
+
+def test_database_schema_version(tmp_path) -> None:
+    root = _clone(tmp_path)
+    ctx = _ctx(root)
+    assert doctor.check_database(ctx).status == OK  # no database yet
+    db = ctx.settings.state_db_file
+    db.parent.mkdir(parents=True)
+
+    def at(version: int) -> Check:
+        conn = sqlite3.connect(db)
+        conn.execute(f"PRAGMA user_version = {version}")
+        conn.commit()
+        conn.close()
+        return doctor.check_database(ctx)
+
+    assert at(SCHEMA_VERSION).detail.endswith("(current)")
+    older = at(SCHEMA_VERSION - 1)
+    assert older.status == OK and "migrates" in older.detail
+    newer = at(SCHEMA_VERSION + 1)
+    assert newer.status == FAIL and "newer" in newer.detail
+
+
+def test_media_tree_against_the_ceiling(tmp_path, monkeypatch) -> None:
+    from i_am_the_director_now.media import gc
+
+    root = _clone(tmp_path)
+    ctx = _ctx(root)
+    published = ctx.settings.media_published_dir / "b1"
+    published.mkdir(parents=True)
+    (published / "a.mp4").write_bytes(b"x" * 3000)
+    assert doctor.check_media(ctx).status == OK
+    monkeypatch.setattr(gc, "CEILING_BYTES", 2048)
+    over = doctor.check_media(ctx)
+    assert over.status == WARN and "start the app" in over.fix
+
+
+def test_overrides_summary(tmp_path) -> None:
+    root = _clone(tmp_path)
+    ctx = _ctx(root)
+    assert doctor.check_overrides(ctx).detail.startswith("none")
+    slot = ctx.settings.models_overrides_dir / "director"
+    slot.mkdir(parents=True)
+    (slot / "model.gguf").write_bytes(b"x")
+    assert "director" in doctor.check_overrides(ctx).detail
+    (ctx.settings.models_overrides_dir / "stray.txt").write_text("x", encoding="utf-8")
+    assert doctor.check_overrides(ctx).status == WARN
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_port_free_ours_or_foreign(tmp_path) -> None:
+    root = _clone(tmp_path)
+    port = _free_port()
+    assert doctor.check_port(_ctx(root, port=port)).status == OK
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        busy = s.getsockname()[1]
+        ours = doctor.check_port(_ctx(root, port=busy), probe=lambda p: "0.1.0")
+        assert ours.status == WARN and "already running" in ours.detail
+        foreign = doctor.check_port(_ctx(root, port=busy), probe=lambda p: None)
+        assert foreign.status == FAIL and "-Port" in foreign.fix
+
+
+# --- driver -------------------------------------------------------------------------------------
+
+
+def test_run_checks_emits_every_check_and_isolates_a_broken_one(tmp_path, monkeypatch) -> None:
+    root = _clone(tmp_path)
+    _install_models(root)
+    monkeypatch.setattr(doctor, "check_gpu", lambda ctx: 1 / 0)
+    lines: list[str] = []
+    checks = doctor.run_checks(_ctx(root, Runner({"hf.exe": CommandResult(0, "")}), port=_free_port()),
+                               lambda c: lines.append(c.line()))  # fmt: skip
+    names = [c.name for c in checks]
+    for name in ("python", "venv-sync", "pip-check", "uv", "llama.cpp", "ffmpeg", "web", "gpu", "ram", "disk",
+                 "models.director", "models.ltx", "huggingface", "overrides", "database", "media", "port"):
+        assert name in names, name
+    assert len(lines) == len(checks)
+    gpu = next(c for c in checks if c.name == "gpu")
+    assert gpu.status == FAIL and "ZeroDivisionError" in gpu.detail
+
+
+def test_main_exit_code_is_one_on_any_fail(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(doctor, "find_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(doctor, "run_checks", lambda ctx, emit: [emit(c) or c for c in (Check("a", OK, "x"),
+                                                                                       Check("b", WARN, "y", "z"))])  # fmt: skip
+    assert doctor.main([]) == 0
+    monkeypatch.setattr(doctor, "run_checks", lambda ctx, emit: [Check("a", FAIL, "x")])
+    assert doctor.main(["--deep", "--port", "9000"]) == 1
+    assert "WARN  b: y  -> fix: z" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flag", ["--preflight"])
+def test_main_preflight_uses_only_models_and_port(tmp_path, monkeypatch, flag) -> None:
+    seen = []
+    monkeypatch.setattr(doctor, "find_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(doctor, "run_preflight", lambda ctx, emit: seen.append(ctx.port) or [])
+    monkeypatch.setattr(doctor, "run_checks", lambda ctx, emit: pytest.fail("full checks ran"))
+    assert doctor.main([flag, "--port", "9001"]) == 0 and seen == [9001]

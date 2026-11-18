@@ -132,3 +132,19 @@ def test_adapter_wraps_the_pipeline_prompt_encoder_with_the_cache() -> None:
     assert pipeline.prompt_encoder.marker == "inner attribute"  # attribute access still reaches the block
     adapter.close()
     assert len(adapter.prompt_cache) == 0
+
+
+def test_startup_warm_up_makes_the_first_pipeline_call_with_that_prompt_a_hit() -> None:
+    from i_am_the_director_now.inference import recipe
+
+    inner = FakeEncoder()
+    block = lambda *a, **k: None  # noqa: E731
+    pipeline = SimpleNamespace(prompt_encoder=inner, image_conditioner=block, stage=block, upsampler=block,
+                               video_decoder=block, audio_decoder=block)  # fmt: skip
+    adapter = ltx_adapter.LtxAdapter(pipeline, torch.device("cpu"), DeviceInfo("cpu", "0.0", 1), BUNDLE)
+    adapter.warm_prompt_cache([recipe.IDLE_PROMPT])
+    assert len(inner.calls) == 1 and inner.calls[0][0] == [recipe.IDLE_PROMPT]
+    # Exactly the call DistilledPipeline makes for a non-enhanced idle render (distilled.py:284-289).
+    pipeline.prompt_encoder([recipe.IDLE_PROMPT], enhance_first_prompt=False, enhance_static_cache=False,
+                            enhance_prompt_image=None)  # fmt: skip
+    assert len(inner.calls) == 1 and adapter.prompt_cache.hits == 1 and adapter.prompt_cache.misses == 1

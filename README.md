@@ -9,10 +9,10 @@ director (Gemma 4 E2B QAT, via llama.cpp) interprets scene intent, while the
 official LTX-2.5 pipeline renders synchronized video and audio on the GPU.
 Everything runs on your machine; the web server listens on `127.0.0.1` only.
 
-> **Work in progress.** `scripts\start.ps1` serves the browser player and the
-> loopback HTTP API: upload an image, watch its idle loop, type what happens
-> next. Smoother seam switching, persistence, cleanup and the Windows release
-> arrive with the remaining slices (through S13). See [Status](#status).
+> **Version 0.1.0, release in progress.** `scripts\start.ps1` serves the browser
+> player and the loopback HTTP API: upload an image, watch its idle loop, type
+> what happens next. Install with `scripts\bootstrap.ps1`, update with
+> `scripts\update.ps1`, check with `scripts\doctor.ps1`. See [Status](#status).
 
 ## Requirements
 
@@ -27,9 +27,10 @@ Everything runs on your machine; the web server listens on `127.0.0.1` only.
 | Browser | Microsoft Edge (part of Windows 11) or another current browser with H.264/AAC playback |
 | Disk | ~80 GB free in the clone's drive (model files ~75 GB, `.venv` ~3.5 GB) |
 
-## Setup
+## Install
 
-All commands run from the clone root in PowerShell 7.
+All commands run from the clone root in PowerShell 7. Check the result at any
+time with `scripts\doctor.ps1` (see *Doctor*).
 
 ### 1. Bootstrap the environment
 
@@ -48,13 +49,13 @@ It:
 6. locates FFmpeg and records it in `.local\config\ffmpeg.json`;
 7. builds the browser UI into `web\dist` (`npm ci` and `npm run build`, npm cache under
    `.local\cache\npm`) when it is missing or its sources, `package-lock.json` or the Node
-   version changed; otherwise it only checks the stamp in `.local\cache\web-build.sha256`.
+   version changed; otherwise it only checks the stamp in `.local\cache\web-build.json`.
 
 Switches:
 
 | Switch | Effect |
 |---|---|
-| `-Dev` | Also install the dev group (pytest, httpx). Without it, a sync removes them, so pass `-Dev` on every run if you want to run tests. |
+| `-Dev` | Also install the dev group (pytest, httpx, playwright). Without it, a sync removes them, so pass `-Dev` on every run if you want to run tests (`update.ps1` keeps the dev group when it is installed). |
 | `-Models` | Download (only missing or corrupt files) and hash-verify the model bundles; see step 3. |
 | `-FFmpegDir <folder>` | Folder that holds `ffmpeg.exe` and `ffprobe.exe`. Overrides the default from `components.lock.toml` (`[ffmpeg].default_dir`) and is remembered for later runs. |
 | `-Lock` | Maintainers only: re-resolve `uv.lock` from `pyproject.toml` before syncing. |
@@ -99,20 +100,43 @@ The same step without bootstrap:
 .venv\Scripts\python.exe -I -m i_am_the_director_now.models fetch [--bundle director|ltx]
 ```
 
-## Starting
+## Start
 
 ```powershell
 pwsh -NoProfile -File scripts\start.ps1            # http://127.0.0.1:8765/
+pwsh -NoProfile -File scripts\start.ps1 -Open      # ... and open it in the default browser
 pwsh -NoProfile -File scripts\start.ps1 -Port 9000
 ```
 
-`start.ps1` runs the app with the clone's `.venv` in isolated mode, never installs
-anything, and binds to `127.0.0.1` only. Startup needs the verified model bundles
-(step 3) and the built browser UI (`web\dist`, built by bootstrap; without it
-`start.ps1` stops with that message): it starts the CPU director at once (a few
-seconds) and the GPU worker on the first render. If a bundle is missing, startup
-fails with the reason in the console. Stop the app with Ctrl+C; the director and
-the GPU worker stop with it.
+`start.ps1` runs the app with the clone's `.venv` in isolated mode, never installs,
+updates or downloads anything, and binds to `127.0.0.1` only. Before launching it
+checks that `.venv`, the browser build (`web\dist`) and the verified model bundles
+are there and that the port is free; each problem is one line naming the script
+that fixes it (see *Troubleshooting*), and nothing starts.
+
+At startup the CPU director starts at once and the console prints
+
+```
+INFO:     I Am the Director Now 0.1.0 is ready at http://127.0.0.1:8765/ (started in 3.4 s; Ctrl+C stops it)
+```
+
+after a few seconds. The page works from then on. In the background the GPU worker
+loads the video pipeline and pre-encodes the fixed idle-loop prompt, so the first
+scene does not pay for that (`GPU worker ready in 29.3 s` on the target PC; it
+takes about 11 GiB of RAM at that point, which the first scene would otherwise
+take). A scene started before that line appears waits for it. `-NoWarmup` leaves
+the GPU worker to the first scene instead.
+
+Stop the app with **Ctrl+C** in its console: the server shuts down, the GPU worker
+and the director stop, and the console prints `Stopped.` (a few seconds). Closing
+the console window also ends the app, the director and the GPU worker at once.
+Whatever was committed is kept (see *Scene memory and restarts*).
+
+| Switch | Effect |
+|---|---|
+| `-Port <n>` | Loopback TCP port (default 8765) |
+| `-Open` | Open the default browser at the app's URL once it is ready |
+| `-NoWarmup` | Do not start the GPU worker at startup; the first scene starts it |
 
 ### Using the player
 
@@ -124,8 +148,8 @@ one large widescreen player with the direction box underneath:
    happens from this image"), the scene opens with that action starting from this exact
    image; the prompt cannot move the scene to another place or change its look.
 2. The image appears at once as a still labelled **Starting image** while the status
-   line says *Initializing*. The first render also starts the GPU worker, so the first
-   scene takes about a minute.
+   line says *Initializing*. The GPU worker loads at startup (about 30 s, see *Start*);
+   a scene started before it is ready waits for it.
 3. The still gives way to the moving **idle loop** (with a seed prompt, the opening
    action plays first, then its idle loop). The loop repeats for as long as you like.
 4. Type what happens next ("set the table") and press Enter or *Direct →*. You can type
@@ -162,6 +186,83 @@ per-launch token cookie that loading `/` sets (HttpOnly, SameSite=Strict); a
 script or another tool first loads `/` with a cookie jar. Submissions accept an
 `Idempotency-Key` header, so a retried request does not create a second revision.
 
+## Update
+
+```powershell
+pwsh -NoProfile -File scripts\update.ps1
+```
+
+Updates are explicit: the app never updates itself, and an update never runs at
+startup. `update.ps1`:
+
+1. refuses while the app (or any other program from this clone) is running, and
+   while the clone has local changes; nothing is changed then;
+2. runs `git pull --ff-only` on the current branch (never a merge or a rewrite);
+3. prints the new commits and the areas they touch (Python packages, pinned
+   tools, model pins, browser UI, database schema, ...);
+4. runs `bootstrap.ps1`, which re-syncs `.venv` exactly from the new `uv.lock`,
+   re-verifies the pinned tools and rebuilds `web\dist` when its sources changed.
+   It adds `-Models` only when `models.lock.json` changed, and keeps the dev group
+   if it is installed (or pass `-Dev`);
+5. records the step in `.local\logs\update.log` and prints the rollback command.
+
+A change to the scene database layout is applied by the app at its next start,
+after it saves a backup next to the database (`state.sqlite3.v<N>-<time>.bak`).
+
+**Rolling back** (printed by the update with the exact commit):
+
+```powershell
+git reset --keep <previous commit>
+pwsh -NoProfile -File scripts\bootstrap.ps1
+```
+
+If the newer version already migrated the database, the older version refuses
+it; copy the `.bak` it saved back over `.local\data\state.sqlite3` (with the
+app stopped).
+
+## Doctor
+
+```powershell
+pwsh -NoProfile -File scripts\doctor.ps1          # add -Deep to re-hash the ~75 GB of model files
+```
+
+The doctor changes nothing. It prints one line per check, `OK`, `WARN` or `FAIL`,
+with the fix for anything that is not OK, and exits with code 1 if anything
+FAILs. It checks Windows and PowerShell, Git, the base CPython 3.12, `.venv`
+against `uv.lock` (`uv sync --check`) and `pip check`, the pinned `uv` and
+llama.cpp file hashes, FFmpeg's version, encoders and hash, whether `web\dist`
+matches its sources (it asks for Node.js only when a rebuild is needed), the
+NVIDIA GPU and driver (`nvidia-smi`), free disk on the clone's drive (counting
+models still to download), RAM, both model bundles (sizes against the verified
+manifest; `-Deep` re-hashes them), whether you are logged in to Hugging Face
+(yes/no from `hf auth whoami`; the token is never read or shown), model
+overrides, the scene database's schema version, the media folder against its
+2 GiB ceiling, and whether the port is free (`-Port <n>`). Example:
+
+```
+OK    gpu: NVIDIA GeForce RTX 5090, driver 616.64, 32607 MiB
+FAIL  models.ltx: LTX-2.5 bundle: not installed  -> fix: accept the license at https://huggingface.co/Lightricks/LTX-2.5, run .venv\Scripts\hf.exe auth login, then pwsh -NoProfile -File scripts\bootstrap.ps1 -Models (about 71 GB)
+```
+
+## Troubleshooting
+
+| You see | Do this |
+|---|---|
+| `[start] Not installed yet (no .venv)` | `pwsh -NoProfile -File scripts\bootstrap.ps1 -Models` |
+| `[start] The browser UI is not built` | Install Node.js 24, then `pwsh -NoProfile -File scripts\bootstrap.ps1` |
+| `FAIL  models.ltx: ... not installed` (from `start.ps1` or the doctor) | Accept the LTX-2.5 license, `.venv\Scripts\hf.exe auth login`, then `bootstrap.ps1 -Models` (see *Install*) |
+| `FAIL  port: 127.0.0.1:8765 is in use by another program` | `start.ps1 -Port <another port>` |
+| `WARN  port: the app ... is already running` | It is already open at that URL; or stop it with Ctrl+C in its console |
+| `FAIL  venv-sync` or `FAIL  pip-check` | `.venv` was changed by hand (`pip install`, `hf update`): `pwsh -NoProfile -File scripts\bootstrap.ps1` restores it from `uv.lock` (add `-Dev` for tests) |
+| `FAIL  web: web\dist is older than the web sources` | `pwsh -NoProfile -File scripts\bootstrap.ps1` |
+| `FAIL  ffmpeg` | Install FFmpeg 8.0.1 (gyan.dev full build) and run `bootstrap.ps1 -FFmpegDir <folder with ffmpeg.exe>` |
+| `FAIL  gpu: nvidia-smi not found` | Install the current NVIDIA driver |
+| `GPU worker warm-up failed (the first scene retries)` | The first scene tries again; the reason is in `.local\logs\gpu-worker.log` |
+| `FAIL  database: schema version N is newer` | You went back to an older version: update again, or restore the `.bak` that version saved |
+| `[update] Local changes in the clone` | Commit, stash or revert them; the update changed nothing |
+| `[update] The app or another program from this clone is running` | Stop the app (Ctrl+C) and rerun |
+| Anything else | `pwsh -NoProfile -File scripts\doctor.ps1`; logs are in `.local\logs\` (`gpu-worker.log`, `director-llama-server.log`, `update.log`) |
+
 ## Running tests
 
 ```powershell
@@ -190,6 +291,10 @@ default:
 
 # Model replacements across real launches (hard links; runs only while .local\models\overrides is empty)
 .venv\Scripts\python.exe -I -m pytest -m director_live tests\contract\test_model_overrides_live.py
+
+# start.ps1 in a hidden pseudo console: Ctrl+C after the GPU warm-up (GPU), and closing the console (CPU only)
+.venv\Scripts\python.exe -I -m pytest -m windows_gpu tests\windows_gpu\test_console_lifecycle.py
+.venv\Scripts\python.exe -I -m pytest -m director_live tests\windows_gpu\test_console_lifecycle.py
 ```
 
 ## Where things live
@@ -206,10 +311,10 @@ Nothing below is committed; `.venv\` and `.local\` are Git-ignored.
 | `.local\models\overrides\<slot>\` | Your replacement models (see *Replacing models*); empty = the downloaded defaults |
 | `.local\config\ffmpeg.json` | FFmpeg location and hashes recorded by bootstrap |
 | `.local\config\director.system.md` | Your editable director prompt (see below) |
-| `.local\cache\` | uv, Hugging Face and other download caches; `model-hashes.json` caches replacement-model SHA-256 |
+| `.local\cache\` | uv, Hugging Face and other download caches; `model-hashes.json` caches replacement-model SHA-256; `web-build.json` stamps the `web\dist` build |
 | `.local\media\` | Generated media, capped at 2 GiB (see *Storage*): `staging\`, `published\`, `uploads\`, `trash\` |
 | `.local\data\state.sqlite3` | Scene memory (SQLite): scenes, directions, scene context, preferences, model selection per launch |
-| `.local\logs\` | Logs |
+| `.local\logs\` | Logs: `gpu-worker.log`, `director-llama-server.log` (rewritten at each start), `update.log` |
 
 ## Scene memory and restarts
 
@@ -359,6 +464,8 @@ Landed:
 - **S11** File-drop model replacements, validated at launch, with recorded bundle identity and fallback to the downloaded defaults
 - **S12** Media cleanup under a 2 GiB ceiling that never removes current, A0, leased or in-use media; durable playback leases; startup cleanup of interrupted work
 
-In progress: S13 (the Windows release). S14 (native NVFP4 Windows build) and S15
+In progress: S13 (the Windows release). Landed so far: `update.ps1` and `doctor.ps1`,
+friendly `start.ps1` checks with `-Open`, the startup warm-up of the GPU worker, a
+verified Ctrl+C / console-close shutdown, and version 0.1.0. S14 (native NVFP4 Windows build) and S15
 (further performance tuning) are deferred enhancements, not part of the first
 release.

@@ -75,3 +75,10 @@ def test_recipe_is_the_fp8_distilled_baseline() -> None:
     assert (recipe["width"], recipe["height"], recipe["fps"]) == (576, 320, 24)
     assert (recipe["action_frames"], recipe["idle_frames"]) == (241, 49)  # Owner requirement R1
     assert (recipe["stage1_width"], recipe["stage1_height"]) == (288, 160)
+
+
+def test_application_version_is_one_value_everywhere() -> None:
+    from i_am_the_director_now import __version__
+
+    assert PYPROJECT["project"]["version"] == __version__ == _locked("i-am-the-director-now")["version"]
+    assert re.fullmatch(r"\d+\.\d+\.\d+", __version__)

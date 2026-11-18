@@ -2,7 +2,8 @@
 
 Lifecycle: claim stdout for the protocol (any stray library output is redirected to
 stderr), verify the model bundle, initialize CUDA and build the pinned DistilledPipeline
-once, emit ``ready``, then serve ``render`` requests from stdin strictly one at a time
+once, with ``--warm-idle-prompt`` encode the fixed idle prompt into the prompt cache (no
+render), emit ``ready``, then serve ``render`` requests from stdin strictly one at a time
 until ``shutdown`` or end of input. Logs go to stderr only.
 
 Exit codes: 0 clean shutdown, 2 startup failure (bundle/device), 4 fatal CUDA failure; a native
@@ -257,11 +258,27 @@ class Worker:
         self.out.send(ErrorMessage(job_id, code, message, fatal))
 
 
+def warm_idle_prompt(engine: Engine) -> None:
+    """Startup warm-up (S13): encode the fixed idle prompt into the prompt cache before ``ready``.
+
+    No render. A failure is logged and ignored: the first idle then encodes its prompt itself,
+    exactly as without the warm-up.
+    """
+    started = time.perf_counter()
+    try:
+        engine.warm_prompt_cache((recipe.IDLE_PROMPT,))
+    except Exception:  # noqa: BLE001 - an optimization only; the render path reports real faults
+        log.exception("prompt cache warm-up failed; continuing without it")
+        return
+    log.info("prompt encoding cache warmed with the idle prompt in %.0f ms", (time.perf_counter() - started) * 1000.0)
+
+
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="i_am_the_director_now.inference.worker")
     parser.add_argument("--generation", type=int, required=True)
     parser.add_argument("--bundle-id", required=True)
     parser.add_argument("--allow-root", action="append", required=True, help="managed media root (repeatable)")
+    parser.add_argument("--warm-idle-prompt", action="store_true", help="pre-encode the idle prompt before ready")
     return parser.parse_args(argv)
 
 
@@ -284,6 +301,8 @@ def main(argv: list[str] | None = None) -> int:
         log.exception("startup failed")
         out.send(ErrorMessage(None, "INTERNAL", f"{type(exc).__name__}: {exc}", True))
         return EXIT_STARTUP
+    if args.warm_idle_prompt:
+        warm_idle_prompt(engine)
     worker = Worker(engine, out, args.generation, roots)
     worker.ready()
     try:

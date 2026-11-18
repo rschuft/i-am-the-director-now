@@ -11,7 +11,8 @@
     5. Acquires the pinned CPU llama.cpp release into .local/tools/llama/ and verifies SHA-256.
     6. Resolves the existing FFmpeg build and records it in .local/config/ffmpeg.json.
     7. Builds the browser UI into web/dist (npm ci + npm run build) when it is missing or its
-       sources, lock or the Node version changed (a stamp in .local/cache/web-build.sha256).
+       sources, lock or the Node version changed (a stamp in .local/cache/web-build.json,
+       computed by python -m i_am_the_director_now.ops web-stamp; doctor reads the same stamp).
        Node.js is a build-time tool only; the npm cache stays under .local/cache/npm.
     8. Only with -Models: downloads and verifies the model bundles (see -Models).
 
@@ -297,23 +298,11 @@ function Resolve-FFmpeg($Pin, [string]$Override) {
     }
 }
 
-function Get-WebSourceStamp([string]$Web, [string]$NodeVersion) {
-    # SHA-256 over the Node version and every build input (relative path + content hash).
-    $inputs = @('package.json', 'package-lock.json', 'index.html', 'vite.config.ts', 'tsconfig.json') |
-        ForEach-Object { Join-Path $Web $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
-    $inputs += Get-ChildItem -LiteralPath (Join-Path $Web 'src') -File -Recurse | ForEach-Object FullName
-    $lines = @("node $NodeVersion")
-    foreach ($f in $inputs | Sort-Object) {
-        $lines += "$(Get-Sha256 $f)  $([IO.Path]::GetRelativePath($Web, $f) -replace '\\', '/')"
-    }
-    $bytes = [Text.Encoding]::UTF8.GetBytes(($lines -join "`n"))
-    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
-}
-
 function Build-Web {
+    # The build stamp (sources digest + Node version) is computed in Python so that bootstrap,
+    # update and doctor share one definition (i_am_the_director_now/ops.py).
     $web = Join-Path $Repo 'web'
     $index = Join-Path $web 'dist\index.html'
-    $stampFile = Join-Path $Local 'cache\web-build.sha256'
     $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
     $node = Get-Command node -ErrorAction SilentlyContinue
     if (-not $npm -or -not $node) {
@@ -324,9 +313,8 @@ function Build-Web {
         throw 'Node.js 24 with npm is required to build the browser UI (web\dist); install it and rerun.'
     }
     $nodeVersion = "$(& $node.Source --version)".Trim()
-    $stamp = Get-WebSourceStamp $web $nodeVersion
-    $built = if (Test-Path -LiteralPath $stampFile -PathType Leaf) { (Get-Content -LiteralPath $stampFile -Raw).Trim() } else { '' }
-    if ((Test-Path -LiteralPath $index -PathType Leaf) -and $built -eq $stamp) {
+    & $Py -I -m i_am_the_director_now.ops web-stamp check --node $nodeVersion
+    if ($LASTEXITCODE -eq 0) {
         Write-Step "Web UI build is current (Node $nodeVersion)"
         return
     }
@@ -334,8 +322,9 @@ function Build-Web {
     Invoke-Checked $npm.Source @('--prefix', $web, 'ci')
     Invoke-Checked $npm.Source @('--prefix', $web, 'run', 'build')
     if (-not (Test-Path -LiteralPath $index -PathType Leaf)) { throw "The web build did not produce $index" }
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $stampFile) | Out-Null
-    Set-Content -LiteralPath $stampFile -Value $stamp -Encoding ascii -NoNewline
+    Invoke-Checked $Py @('-I', '-m', 'i_am_the_director_now.ops', 'web-stamp', 'write', '--node', $nodeVersion)
+    # The stamp file of earlier versions (a bare SHA-256) is obsolete.
+    Remove-Item -LiteralPath (Join-Path $Local 'cache\web-build.sha256') -ErrorAction SilentlyContinue
     Write-Step 'Web UI built into web\dist'
 }
 

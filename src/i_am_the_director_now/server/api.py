@@ -35,6 +35,7 @@ request returns the first (successful) response without creating another revisio
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import os
 import re
@@ -547,10 +548,10 @@ def context_health(snap: SceneSnapshot) -> dict[str, Any]:
 RuntimeFactory = Callable[[Settings], Any]
 
 
-def default_runtime_factory(settings: Settings) -> Any:
+def default_runtime_factory(settings: Settings, *, warm_up: bool = False) -> Any:
     from i_am_the_director_now.domain.runtime import start_scene_runtime
 
-    return start_scene_runtime(settings)
+    return start_scene_runtime(settings, warm_up=warm_up)
 
 
 def create_app(
@@ -839,14 +840,15 @@ def create_app(
     return app
 
 
-def uvicorn_config(settings: Settings) -> uvicorn.Config:
+def uvicorn_config(settings: Settings, *, warm_up: bool = True) -> uvicorn.Config:
     """Server configuration; the bind host is always the IPv4 loopback address.
 
-    Open event streams never end on their own, so shutdown waits at most
+    ``warm_up`` (the default for a launch) starts the GPU worker with the app and pre-encodes
+    the idle prompt (S13). Open event streams never end on their own, so shutdown waits at most
     ``timeout_graceful_shutdown`` seconds for them before the lifespan closes the runtime.
     """
     return uvicorn.Config(
-        create_app(settings),
+        create_app(settings, runtime_factory=functools.partial(default_runtime_factory, warm_up=warm_up)),
         host=settings.host,
         port=settings.port,
         log_level="info",

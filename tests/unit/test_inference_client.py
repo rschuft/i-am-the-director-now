@@ -109,3 +109,12 @@ def test_worker_spawn_policy(tmp_path, monkeypatch) -> None:
     assert status.pid == 4242 and status.worker_pid == 777
     client.stop()
     assert client.status().state == "stopped"
+
+
+def test_warm_idle_prompt_is_an_explicit_worker_flag(tmp_path) -> None:
+    from i_am_the_director_now.inference.client import build_worker_args
+
+    cfg = WorkerConfig(allow_roots=(tmp_path,), cwd=tmp_path)
+    assert "--warm-idle-prompt" not in build_worker_args(cfg, 1, FAKE_BUNDLE)  # tests and the lazy path
+    warm = WorkerConfig(allow_roots=(tmp_path,), cwd=tmp_path, warm_idle_prompt=True)
+    assert build_worker_args(warm, 2, FAKE_BUNDLE)[-1] == "--warm-idle-prompt"

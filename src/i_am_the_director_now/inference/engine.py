@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import ctypes
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -86,6 +86,10 @@ class Engine(Protocol):
     cuda_init_count: int
 
     def render(self, request: RenderRequest, output_dir: Path, progress: ProgressFn) -> RenderResult: ...
+
+    def warm_prompt_cache(self, prompts: Sequence[str]) -> None:
+        """Encode ``prompts`` into the prompt-encoding cache now, without rendering (startup warm-up)."""
+        ...
 
     def close(self) -> None: ...
 

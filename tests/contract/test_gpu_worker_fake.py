@@ -276,3 +276,53 @@ def test_worker_rejects_malformed_lines_and_shuts_down_cleanly(tmp_path) -> None
     finally:
         child.terminate_tree()
     assert _gone([child.pid, ready.worker_pid])
+
+
+def test_warm_up_pre_encodes_the_idle_prompt_before_ready(tmp_path) -> None:
+    h = Harness(tmp_path, warm_idle_prompt=True)
+    try:
+        ready = h.client.start()
+        h.track()
+        assert ready.fake and h.client.status().state == "ready"
+        # The log (stderr) is drained by its own thread, independently of the protocol (stdout).
+        deadline = time.monotonic() + 15.0
+        idle = threading.Event()
+        while not any("prompt encoding cache warmed with the idle prompt" in line for line in h.client.log_tail()):
+            assert time.monotonic() < deadline, h.client.log_tail()
+            idle.wait(0.05)  # until the drained log shows the line
+        done = h.render(h.request(mode="idle"))  # the warm worker serves jobs as before
+        assert done.jobs_completed == 1 and done.worker_pid == ready.worker_pid
+    finally:
+        h.client.stop()
+    assert _gone(h.pids)
+
+
+def test_stop_during_a_slow_start_kills_the_worker_at_once(tmp_path) -> None:
+    """An app stopped while its worker is still loading must not wait out the shutdown timeout."""
+    h = Harness(tmp_path, env=((FAKE_STARTUP_ENV, "hang"),), ready_timeout_s=120.0, shutdown_timeout_s=60.0)
+    spawned: list[ManagedChild] = []
+    real_spawn = h.client._spawn
+    h.client._spawn = lambda *a, **k: spawned.append(real_spawn(*a, **k)) or spawned[-1]
+    errors: list[BaseException] = []
+    starter = threading.Thread(target=lambda: _capture(h.client.start, errors))
+    starter.start()
+    deadline = time.monotonic() + 30.0
+    idle = threading.Event()
+    while not spawned and time.monotonic() < deadline:
+        idle.wait(0.05)  # until the child exists
+    assert spawned and h.client.status().state == "starting"
+    began = time.monotonic()
+    h.client.stop()
+    stopped_in = time.monotonic() - began
+    starter.join(30)
+    assert not starter.is_alive() and stopped_in < 15.0, stopped_in
+    assert len(errors) == 1 and isinstance(errors[0], WorkerUnavailable)
+    assert h.client.status().state == "stopped"  # not overwritten by the failed start
+    assert _gone([spawned[0].pid])
+
+
+def _capture(fn, errors: list) -> None:
+    try:
+        fn()
+    except BaseException as exc:  # noqa: BLE001 - asserted by the caller
+        errors.append(exc)

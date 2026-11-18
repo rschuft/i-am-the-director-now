@@ -242,7 +242,7 @@ wheels = [
 
 [[package]]
 name = "i-am-the-director-now"
-version = "0.0.0"
+version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },

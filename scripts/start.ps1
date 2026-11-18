@@ -5,16 +5,35 @@
 
 .DESCRIPTION
     Runs the application with the clone-local .venv interpreter in isolated mode
-    (no user site-packages, no PYTHON* environment variables). It never installs or
-    updates dependencies; run scripts/bootstrap.ps1 first. Stop with Ctrl+C.
+    (no user site-packages, no PYTHON* environment variables). It never installs,
+    updates or downloads anything; scripts\bootstrap.ps1 does that, and
+    scripts\update.ps1 updates explicitly.
+
+    Before launching it checks that the environment, the browser build (web\dist)
+    and the verified model bundles are present and that the port is free; each
+    problem is one line naming the script that fixes it.
+
+    At startup the CPU director starts at once and the GPU worker loads in the
+    background, pre-encoding the fixed idle prompt so the first scene does not pay
+    for it (-NoWarmup defers the worker to the first scene). The console prints the
+    URL when the app is ready. Ctrl+C stops the app, the director and the GPU worker;
+    closing the console window ends them as well.
 
 .PARAMETER Port
     Loopback TCP port (default 8765).
+
+.PARAMETER Open
+    Open the default browser at the app's URL once it is ready.
+
+.PARAMETER NoWarmup
+    Do not start the GPU worker at startup; the first scene starts it.
 #>
 [CmdletBinding()]
 param(
     [ValidateRange(1, 65535)]
-    [int]$Port = 8765
+    [int]$Port = 8765,
+    [switch]$Open,
+    [switch]$NoWarmup
 )
 
 Set-StrictMode -Version Latest
@@ -22,19 +41,32 @@ $ErrorActionPreference = 'Stop'
 
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Py = Join-Path $Repo '.venv\Scripts\python.exe'
-if (-not (Test-Path -LiteralPath $Py -PathType Leaf)) {
-    throw "No clone-local environment at $Py. Run scripts\bootstrap.ps1 first."
+
+function Stop-Start([string]$Message) {
+    Write-Host "[start] $Message" -ForegroundColor Red
+    exit 1
 }
 
-$WebIndex = Join-Path $Repo 'web\dist\index.html'
-if (-not (Test-Path -LiteralPath $WebIndex -PathType Leaf)) {
-    throw "The browser UI is not built ($WebIndex is missing). Run scripts\bootstrap.ps1 first; it builds web\dist with Node.js."
+if (-not (Test-Path -LiteralPath $Py -PathType Leaf)) {
+    Stop-Start "Not installed yet (no .venv): run  pwsh -NoProfile -File scripts\bootstrap.ps1 -Models  in $Repo"
+}
+if (-not (Test-Path -LiteralPath (Join-Path $Repo 'web\dist\index.html') -PathType Leaf)) {
+    Stop-Start "The browser UI is not built (web\dist is missing): run  pwsh -NoProfile -File scripts\bootstrap.ps1  (it needs Node.js 24)"
 }
 
 foreach ($name in 'VIRTUAL_ENV', 'CONDA_PREFIX', 'PYTHONHOME', 'PYTHONPATH') {
     Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
 }
 
-Write-Host "[start] Open http://127.0.0.1:$Port/ in your browser (Ctrl+C stops the app)"
-& $Py -I -m i_am_the_director_now --port $Port
+# Model bundles and the port: one line per problem, with its fix (python -m ...doctor --preflight).
+& $Py -I -m i_am_the_director_now.doctor --preflight --port $Port
+if ($LASTEXITCODE -ne 0) {
+    Stop-Start 'Not started; fix the problem above (pwsh -NoProfile -File scripts\doctor.ps1 checks everything).'
+}
+
+$appArgs = @('-I', '-m', 'i_am_the_director_now', '--port', $Port)
+if ($Open) { $appArgs += '--open' }
+if ($NoWarmup) { $appArgs += '--no-warmup' }
+Write-Host "[start] Starting at http://127.0.0.1:$Port/ (Ctrl+C stops the app)"
+& $Py @appArgs
 exit $LASTEXITCODE

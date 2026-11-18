@@ -1,0 +1,604 @@
+"""Read-only installation diagnosis: ``python -I -m i_am_the_director_now.doctor``.
+
+``scripts\\doctor.ps1`` checks what needs no ``.venv`` (Windows, PowerShell, Git, the base
+CPython 3.12, the ``.venv`` interpreter) and then runs this module for everything else. Each
+check prints one line, ``OK``/``WARN``/``FAIL``, with the fix for anything that is not OK; the
+exit code is 1 when any check FAILs. Nothing is installed, downloaded, repaired or rewritten
+(``uv sync --check`` may only touch uv's cache under ``.local\\cache\\uv``).
+
+Options: ``--deep`` re-hashes every model file (about 75 GB; the default compares sizes with
+the verified manifest), ``--port N`` (default 8765), ``--preflight`` (start.ps1: only the checks
+a launch cannot survive - model bundles and the port - printed only when they fail).
+
+The Hugging Face check runs ``hf auth whoami`` with its output discarded and reports only
+whether it succeeded; the token is never read or printed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import tomllib
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from i_am_the_director_now import __version__
+from i_am_the_director_now.settings import DEFAULT_PORT, LOOPBACK_HOST, Settings, find_repo_root
+
+OK, WARN, FAIL = "OK", "WARN", "FAIL"
+GIB = 1 << 30
+CREATE_NO_WINDOW = 0x08000000
+
+BOOTSTRAP = r"pwsh -NoProfile -File scripts\bootstrap.ps1"
+LTX_LICENSE_URL = "https://huggingface.co/Lightricks/LTX-2.5"
+HF_LOGIN = r".venv\Scripts\hf.exe auth login"
+RAM_RECOMMENDED_GIB = 60  # README: ~64 GB (a "64 GB" machine reports a little under 64 GiB)
+VRAM_RECOMMENDED_MIB = 30_000
+DISK_HEADROOM_BYTES = 5 * GIB  # media ceiling (2 GiB), staging, logs and the database
+DISK_WARN_BYTES = 20 * GIB
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    status: str
+    detail: str
+    fix: str = ""
+
+    def line(self) -> str:
+        text = f"{self.status:<4}  {self.name}: {self.detail}"
+        if self.fix and self.status != OK:
+            text += f"  -> fix: {self.fix}"
+        return text
+
+
+@dataclass(frozen=True)
+class CommandResult:
+    code: int | None  # None: could not run (not found / timed out)
+    output: str
+
+
+Runner = Callable[[Sequence[str], float, Mapping[str, str] | None, bool], CommandResult]
+
+
+def run_command(
+    args: Sequence[str], timeout_s: float, env: Mapping[str, str] | None = None, quiet: bool = False
+) -> CommandResult:
+    """Run a windowless command; ``quiet`` discards its output entirely (never captured)."""
+    out = subprocess.DEVNULL if quiet else subprocess.PIPE
+    try:
+        done = subprocess.run(
+            list(args), stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT if not quiet else out,
+            env=None if env is None else dict(env), timeout=timeout_s,
+            creationflags=CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        )  # fmt: skip
+    except FileNotFoundError:
+        return CommandResult(None, "not found")
+    except subprocess.TimeoutExpired:
+        return CommandResult(None, f"timed out after {timeout_s:g} s")
+    except OSError as exc:
+        return CommandResult(None, str(exc))
+    text = "" if quiet or done.stdout is None else done.stdout.decode("utf-8", errors="replace")
+    return CommandResult(done.returncode, text)
+
+
+def _last_line(text: str) -> str:
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    return lines[-1][:300] if lines else ""
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(4 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _gib(n: float) -> str:
+    return f"{n / GIB:.1f} GiB"
+
+
+@dataclass
+class Context:
+    settings: Settings
+    run: Runner = run_command
+    deep: bool = False
+    port: int = DEFAULT_PORT
+    python_exe: Path = field(default_factory=lambda: Path(sys.executable))
+    base_env: Mapping[str, str] = field(default_factory=lambda: dict(os.environ))
+    _components: dict[str, Any] | None = None
+    _hf_logged_in: bool | None = None
+
+    @property
+    def root(self) -> Path:
+        return self.settings.repo_root
+
+    def components(self) -> dict[str, Any]:
+        if self._components is None:
+            self._components = tomllib.loads(self.settings.components_lock_file.read_text(encoding="utf-8"))
+        return self._components
+
+    def uv_exe(self) -> Path:
+        return self.root / Path(self.components()["uv"]["install_dir"]) / "uv.exe"
+
+    def hf_logged_in(self) -> bool:
+        if self._hf_logged_in is None:
+            hf = self.settings.venv_dir / "Scripts" / "hf.exe"
+            env = {k: v for k, v in self.base_env.items() if k.upper() not in ("PYTHONHOME", "PYTHONPATH")}
+            env["HF_HUB_DISABLE_TELEMETRY"] = "1"
+            result = self.run([str(hf), "auth", "whoami"], 60.0, env, True)
+            self._hf_logged_in = result.code == 0
+        return self._hf_logged_in
+
+
+# --- environment ------------------------------------------------------------------------------
+
+
+def check_python(ctx: Context) -> Check:
+    v = sys.version_info
+    version = f"{v.major}.{v.minor}.{v.micro}"
+    in_venv = Path(sys.prefix).resolve() == ctx.settings.venv_dir.resolve()
+    if (v.major, v.minor) != (3, 12) or platform.machine() != "AMD64":
+        return Check("python", FAIL, f"CPython {version} {platform.machine()}; 64-bit CPython 3.12 is required",
+                     f"install CPython 3.12 x64 (py install 3.12) and rerun {BOOTSTRAP}")  # fmt: skip
+    if not in_venv:
+        return Check("python", WARN, f"CPython {version} is not the clone's .venv ({sys.prefix})",
+                     r"run the doctor through scripts\doctor.ps1")  # fmt: skip
+    return Check("python", OK, f"CPython {version} in .venv")
+
+
+def _uv_env(ctx: Context) -> dict[str, str]:
+    drop = {"VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONHOME", "PYTHONPATH"}
+    env = {k: v for k, v in ctx.base_env.items() if k.upper() not in drop}
+    env.update(UV_PROJECT_ENVIRONMENT=str(ctx.settings.venv_dir), UV_CACHE_DIR=str(ctx.settings.cache_dir / "uv"),
+               UV_PYTHON_DOWNLOADS="never", UV_NO_PROGRESS="1")  # fmt: skip
+    return env
+
+
+def check_venv_sync(ctx: Context) -> Check:
+    uv = ctx.uv_exe()
+    if not uv.is_file():
+        return Check("venv-sync", FAIL, "cannot compare .venv with uv.lock: uv is not installed", f"run {BOOTSTRAP}")
+    base = [str(uv), "sync", "--locked", "--check", "--offline", "--no-managed-python",
+            "--python", str(ctx.settings.venv_dir / "Scripts" / "python.exe"), "--project", str(ctx.root)]  # fmt: skip
+    env = _uv_env(ctx)
+    first = ctx.run(base, 120.0, env, False)
+    if first.code == 0:
+        return Check("venv-sync", OK, ".venv matches uv.lock (with the dev group)")
+    runtime = ctx.run([*base, "--no-dev"], 120.0, env, False)
+    if runtime.code == 0:
+        return Check("venv-sync", OK, ".venv matches uv.lock (runtime packages, no dev group)")
+    why = _last_line(runtime.output) or _last_line(first.output) or "uv sync --check failed"
+    return Check("venv-sync", FAIL, f".venv differs from uv.lock ({why})", f"run {BOOTSTRAP} (add -Dev for tests)")
+
+
+def check_pip(ctx: Context) -> Check:
+    result = ctx.run([str(ctx.python_exe), "-I", "-m", "pip", "check"], 120.0, None, False)
+    if result.code == 0:
+        return Check("pip-check", OK, _last_line(result.output) or "no broken requirements")
+    return Check("pip-check", FAIL, _last_line(result.output) or "pip check failed", f"run {BOOTSTRAP}")
+
+
+def check_uv(ctx: Context) -> Check:
+    pin = ctx.components()["uv"]
+    uv = ctx.uv_exe()
+    if not uv.is_file():
+        return Check("uv", FAIL, f"uv {pin['version']} is not installed ({uv})", f"run {BOOTSTRAP}")
+    actual = sha256_file(uv)
+    if actual != pin["exe_sha256"]:
+        return Check("uv", FAIL, f"uv.exe SHA-256 {actual[:12]}... differs from the pin {pin['exe_sha256'][:12]}...",
+                     rf"delete {uv.parent} and run {BOOTSTRAP}")  # fmt: skip
+    return Check("uv", OK, f"uv {pin['version']}, SHA-256 verified")
+
+
+def check_llama(ctx: Context) -> Check:
+    pin = ctx.components()["llama_cpp"]
+    directory = ctx.root / Path(pin["install_dir"])
+    label = f"llama.cpp {pin['release_tag']} ({pin['binary_build_tag']})"
+    sums = directory / "SHA256SUMS"
+    fix = rf"delete {directory} and run {BOOTSTRAP}"
+    if not sums.is_file():
+        return Check("llama.cpp", FAIL, f"{label} is not installed", f"run {BOOTSTRAP}")
+    lines = sums.read_text(encoding="utf-8-sig").splitlines()
+    if not lines or lines[0].strip() != f"# archive {pin['archive_sha256']}":
+        return Check("llama.cpp", FAIL, f"{directory} is not the pinned {pin['asset']}", fix)
+    bad: list[str] = []
+    count = 0
+    for line in lines[1:]:
+        if not line.strip():
+            continue
+        digest, _, name = line.partition("  ")
+        count += 1
+        path = directory / name
+        if not path.is_file() or sha256_file(path) != digest.strip().lower():
+            bad.append(name)
+    if bad or not (directory / pin["server"]).is_file():
+        return Check("llama.cpp", FAIL, f"{label}: {len(bad)} file(s) missing or changed ({', '.join(bad[:3])})", fix)
+    return Check("llama.cpp", OK, f"{label}, {count} files SHA-256 verified")
+
+
+def check_ffmpeg(ctx: Context) -> Check:
+    pin = ctx.components()["ffmpeg"]
+    state_file = ctx.root / Path(pin["state_file"])
+    fix = f"install FFmpeg {pin['version']} and run {BOOTSTRAP} -FFmpegDir <folder with ffmpeg.exe and ffprobe.exe>"
+    if not state_file.is_file():
+        return Check("ffmpeg", FAIL, "FFmpeg is not recorded (bootstrap has not resolved it)", fix)
+    try:
+        state = json.loads(state_file.read_text(encoding="utf-8-sig"))
+        ffmpeg, ffprobe = Path(state["ffmpeg"]), Path(state["ffprobe"])
+    except (OSError, ValueError, KeyError) as exc:
+        return Check("ffmpeg", FAIL, f"unreadable {state_file.name}: {exc}", fix)
+    if not ffmpeg.is_file() or not ffprobe.is_file():
+        return Check("ffmpeg", FAIL, f"ffmpeg.exe/ffprobe.exe not found in {ffmpeg.parent}", fix)
+    version = ctx.run([str(ffmpeg), "-hide_banner", "-version"], 30.0, None, False)
+    first = (version.output.splitlines() or [""])[0].strip()
+    if version.code != 0 or not re.match(rf"^ffmpeg version {re.escape(pin['version'])}\b", first):
+        return Check("ffmpeg", FAIL, f"{ffmpeg} reports {first or version.output!r}; {pin['version']} is required", fix)
+    encoders = ctx.run([str(ffmpeg), "-hide_banner", "-encoders"], 30.0, None, False).output
+    missing = [e for e in pin["required_encoders"]
+               if not re.search(rf"^\s*[VAS][.A-Z]{{5}}\s+{re.escape(e)}\s", encoders, re.MULTILINE)]  # fmt: skip
+    if missing:
+        return Check("ffmpeg", FAIL, f"{ffmpeg} lacks encoder(s) {', '.join(missing)}", fix)
+    pinned = sha256_file(ffmpeg) == pin["ffmpeg_sha256"] and sha256_file(ffprobe) == pin["ffprobe_sha256"]
+    detail = f"{pin['version']} at {ffmpeg.parent} ({', '.join(pin['required_encoders'])})"
+    if not pinned:
+        return Check("ffmpeg", WARN, f"{detail}; its SHA-256 differs from components.lock.toml",
+                     "accepted; use the pinned build for reproducible media")  # fmt: skip
+    return Check("ffmpeg", OK, f"{detail}, SHA-256 matches the pin")
+
+
+def check_web(ctx: Context) -> Check:
+    from i_am_the_director_now.ops import web_build_state
+
+    state = web_build_state(ctx.root)
+    if state.built and state.sources_current:
+        return Check("web", OK, f"web\\dist is current (built with Node {state.built_with_node})")
+    node = ctx.run(["node", "--version"], 30.0, None, False)
+    have_node = node.code == 0
+    why = "web\\dist is missing" if not state.built else "web\\dist is older than the web sources"
+    fix = f"run {BOOTSTRAP}" if have_node else f"install Node.js 24 (build time only), then run {BOOTSTRAP}"
+    node_note = f"; Node {_last_line(node.output)} found" if have_node else "; Node.js not found"
+    return Check("web", FAIL, why + node_note, fix)
+
+
+# --- machine ----------------------------------------------------------------------------------
+
+
+def check_gpu(ctx: Context) -> Check:
+    query = ["nvidia-smi", "--query-gpu=name,driver_version,memory.total", "--format=csv,noheader,nounits"]
+    result = ctx.run(query, 30.0, None, False)
+    if result.code is None:
+        return Check("gpu", FAIL, "nvidia-smi not found: no NVIDIA driver", "install the current NVIDIA driver")
+    if result.code != 0 or not result.output.strip():
+        return Check("gpu", FAIL, f"nvidia-smi failed: {_last_line(result.output)}",
+                     "reinstall the NVIDIA driver and reboot")  # fmt: skip
+    name, _, rest = result.output.strip().splitlines()[0].partition(",")
+    driver, _, memory = rest.partition(",")
+    name, driver = name.strip(), driver.strip()
+    try:
+        mib = int(float(memory.strip()))
+    except ValueError:
+        mib = 0
+    detail = f"{name}, driver {driver}, {mib} MiB"
+    expected = ctx.components().get("gpu", {}).get("name")
+    if mib < VRAM_RECOMMENDED_MIB:
+        return Check("gpu", WARN, f"{detail}; the LTX recipe was verified with 32 GB of VRAM",
+                     "use an RTX 5090-class GPU with 32 GB")  # fmt: skip
+    if expected and name != expected:
+        return Check("gpu", WARN, f"{detail}; verified on {expected}", "expect different speed or memory behavior")
+    return Check("gpu", OK, detail)
+
+
+def total_ram_bytes() -> tuple[int, int]:
+    """(total, available) physical memory."""
+    if sys.platform != "win32":
+        return 0, 0
+
+    class MemoryStatusEx(ctypes.Structure):
+        _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong)] + [
+            (n, ctypes.c_ulonglong)
+            for n in ("total", "avail", "page_total", "page_avail", "virt_total", "virt_avail", "ext")
+        ]
+
+    status = MemoryStatusEx()
+    status.dwLength = ctypes.sizeof(MemoryStatusEx)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        return 0, 0
+    return int(status.total), int(status.avail)
+
+
+def check_ram(ctx: Context, memory: Callable[[], tuple[int, int]] = total_ram_bytes) -> Check:
+    total, avail = memory()
+    detail = f"{_gib(total)} total, {_gib(avail)} available"
+    if total < RAM_RECOMMENDED_GIB * GIB:
+        return Check("ram", WARN, f"{detail}; about 64 GB is needed (the GPU worker keeps ~27 GiB of weights in RAM)",
+                     "close other large applications, or add memory")  # fmt: skip
+    return Check("ram", OK, detail)
+
+
+# --- models -----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class BundleState:
+    name: str
+    installed: bool
+    detail: str
+    missing_bytes: int  # bytes still to download for this bundle
+
+
+def bundle_states(ctx: Context) -> list[BundleState]:
+    """Compare models.lock.json with the verified manifest and the files on disk (sizes; --deep: SHA-256)."""
+    from i_am_the_director_now.models.manifest import BUNDLE_SPECS, ModelLock, files_digest, read_bundle_manifest
+
+    lock = ModelLock.load(ctx.settings.models_lock_file)
+    try:
+        manifest = read_bundle_manifest(ctx.settings.bundle_manifest_file)
+    except (OSError, ValueError):
+        manifest = {}
+    states = []
+    for name in BUNDLE_SPECS:
+        locked = lock.bundles.get(name)
+        if locked is None:
+            states.append(BundleState(name, False, "not pinned in models.lock.json", 0))
+            continue
+        entry = manifest.get(name)
+        local = {f.get("path"): f for f in entry.get("files", [])} if entry else {}
+        missing_bytes = 0
+        problems: list[str] = []
+        for f in locked.files:
+            record = local.get(f.path)
+            path = Path(record["local_path"]) if record else ctx.settings.models_downloaded_dir / name / f.path
+            size = path.stat().st_size if path.is_file() else -1
+            if size != f.bytes:
+                missing_bytes += f.bytes
+                problems.append(f"{f.path} {'missing' if size < 0 else f'is {size} bytes, not {f.bytes}'}")
+            elif ctx.deep and sha256_file(path) != f.sha256:
+                missing_bytes += f.bytes
+                problems.append(f"{f.path} SHA-256 differs from models.lock.json")
+        total = sum(f.bytes for f in locked.files)
+        if entry is None:
+            detail = "not installed" if missing_bytes else "files present but not verified (no bundles.json entry)"
+            states.append(BundleState(name, False, detail, missing_bytes))
+        elif entry.get("bundle_id") != locked.bundle_id or entry.get("files_digest") != files_digest(locked.files):
+            states.append(BundleState(name, False, f"installed {entry.get('bundle_id')} is not the pinned "
+                                                   f"{locked.bundle_id}", missing_bytes or total))  # fmt: skip
+        elif problems:
+            states.append(BundleState(name, False, "; ".join(problems[:2]), missing_bytes))
+        else:
+            how = "SHA-256 re-verified" if ctx.deep else "sizes match the verified manifest"
+            states.append(BundleState(name, True, f"{locked.bundle_id}, {len(locked.files)} files, {_gib(total)}, {how}",
+                                      0))  # fmt: skip
+    return states
+
+
+def check_models(ctx: Context, states: Sequence[BundleState] | None = None) -> list[Check]:
+    checks = []
+    for state in states if states is not None else bundle_states(ctx):
+        name = f"models.{state.name}"
+        if state.installed:
+            checks.append(Check(name, OK, state.detail))
+            continue
+        fix = f"run {BOOTSTRAP} -Models"
+        if state.name == "ltx" and not ctx.hf_logged_in():
+            fix = (f"accept the license at {LTX_LICENSE_URL}, run {HF_LOGIN}, then {BOOTSTRAP} -Models "
+                   "(about 71 GB)")  # fmt: skip
+        what = "LTX-2.5 bundle" if state.name == "ltx" else "director bundle"
+        checks.append(Check(name, FAIL, f"{what}: {state.detail}", fix))
+    return checks
+
+
+def check_huggingface(ctx: Context, ltx_installed: bool) -> Check:
+    if ctx.hf_logged_in():
+        return Check("huggingface", OK, "logged in")
+    if ltx_installed:
+        return Check("huggingface", OK, "not logged in (not needed: the LTX bundle is installed)")
+    return Check("huggingface", WARN, "not logged in, or the Hub is unreachable (needed to download the gated LTX bundle)",
+                 f"accept the license at {LTX_LICENSE_URL}, then run {HF_LOGIN}")  # fmt: skip
+
+
+def check_disk(ctx: Context, missing_model_bytes: int, usage: Callable[[Path], Any] = shutil.disk_usage) -> Check:
+    free = usage(ctx.root).free
+    drive = ctx.root.anchor or str(ctx.root)
+    detail = f"{_gib(free)} free on {drive}"
+    if missing_model_bytes:
+        detail += f" ({_gib(missing_model_bytes)} of models still to download)"
+    need = missing_model_bytes + DISK_HEADROOM_BYTES
+    if free < need:
+        return Check("disk", FAIL, f"{detail}; {_gib(need)} needed", f"free space on {drive}")
+    if free < need + DISK_WARN_BYTES:
+        return Check("disk", WARN, f"{detail}; little room to spare", f"free space on {drive}")
+    return Check("disk", OK, detail)
+
+
+def check_overrides(ctx: Context) -> Check:
+    from i_am_the_director_now.models.overrides import SLOTS, unknown_entries
+
+    root = ctx.settings.models_overrides_dir
+    used = sorted(s for s in SLOTS if (root / s).is_dir() and any((root / s).iterdir()))
+    unknown = unknown_entries(root)
+    if unknown:
+        return Check("overrides", WARN, "; ".join(r.reason for r in unknown[:3]),
+                     rf"move or delete it; slots are {', '.join(SLOTS)}")  # fmt: skip
+    if not used:
+        return Check("overrides", OK, "none (the downloaded models are used)")
+    return Check("overrides", OK, f"files in {', '.join(used)}; validated at the next start "
+                                  "(see GET /api/state diagnostics.models)")  # fmt: skip
+
+
+# --- state ------------------------------------------------------------------------------------
+
+
+def check_database(ctx: Context) -> Check:
+    from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
+
+    db = ctx.settings.state_db_file
+    if not db.is_file():
+        return Check("database", OK, "no scene database yet (the first start creates it)")
+    try:
+        conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
+        try:
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return Check("database", FAIL, f"cannot read {db.name}: {exc}",
+                     f"stop the app; restore a {db.name}.v<N>-<time>.bak backup or move the file away")  # fmt: skip
+    if version == SCHEMA_VERSION:
+        return Check("database", OK, f"schema version {version} (current)")
+    if version < SCHEMA_VERSION:
+        return Check("database", OK, f"schema version {version}; the next start migrates it to {SCHEMA_VERSION} "
+                                     "after saving a backup")  # fmt: skip
+    return Check("database", FAIL, f"schema version {version} is newer than this version supports ({SCHEMA_VERSION})",
+                 f"update the app, or restore the {db.name}.v{SCHEMA_VERSION}-<time>.bak backup")  # fmt: skip
+
+
+def tree_bytes(root: Path) -> int:
+    total = 0
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))]
+        for name in filenames:
+            try:
+                total += os.lstat(os.path.join(dirpath, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def check_media(ctx: Context) -> Check:
+    from i_am_the_director_now.media.gc import CEILING_BYTES
+
+    media = ctx.settings.media_dir
+    used = tree_bytes(media) if media.is_dir() else 0
+    detail = f"{used / (1 << 20):.0f} MiB of the {CEILING_BYTES / GIB:g} GiB media ceiling"
+    if used > CEILING_BYTES:
+        return Check("media", WARN, f"{detail} (over)", "start the app: startup cleanup reclaims down to the ceiling")
+    return Check("media", OK, detail)
+
+
+def _probe_app(port: int) -> str | None:
+    """Our app's version when it answers on the port, else None."""
+    try:
+        with urllib.request.urlopen(f"http://{LOOPBACK_HOST}:{port}/api/health", timeout=3) as response:
+            data = json.loads(response.read(4096).decode("utf-8"))
+    except (OSError, ValueError, urllib.error.URLError):
+        return None
+    if isinstance(data, dict) and data.get("status") == "ok" and "version" in data:
+        return str(data["version"])
+    return None
+
+
+def check_port(ctx: Context, probe: Callable[[int], str | None] = _probe_app) -> Check:
+    port = ctx.port
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        sock.bind((LOOPBACK_HOST, port))
+        free = True
+    except OSError:
+        free = False
+    finally:
+        sock.close()
+    if free:
+        return Check("port", OK, f"{LOOPBACK_HOST}:{port} is free")
+    version = probe(port)
+    if version is not None:
+        return Check("port", WARN, f"the app (version {version}) is already running at http://{LOOPBACK_HOST}:{port}/",
+                     "use it, or stop it with Ctrl+C in its console")  # fmt: skip
+    return Check("port", FAIL, f"{LOOPBACK_HOST}:{port} is in use by another program",
+                 rf"start on another port: pwsh -NoProfile -File scripts\start.ps1 -Port <port>")  # fmt: skip
+
+
+# --- driver -------------------------------------------------------------------------------------
+
+
+def run_checks(ctx: Context, emit: Callable[[Check], None]) -> list[Check]:
+    """All checks, in order; each is emitted as soon as it is known."""
+    results: list[Check] = []
+
+    def add(check: Check) -> None:
+        results.append(check)
+        emit(check)
+
+    def guarded(name: str, fn: Callable[[], Check | list[Check]]) -> None:
+        try:
+            out = fn()
+        except Exception as exc:  # noqa: BLE001 - one broken check must not hide the others
+            add(Check(name, FAIL, f"check failed: {type(exc).__name__}: {exc}"[:400], f"run {BOOTSTRAP}"))
+            return
+        for check in out if isinstance(out, list) else [out]:
+            add(check)
+
+    guarded("python", lambda: check_python(ctx))
+    guarded("venv-sync", lambda: check_venv_sync(ctx))
+    guarded("pip-check", lambda: check_pip(ctx))
+    guarded("uv", lambda: check_uv(ctx))
+    guarded("llama.cpp", lambda: check_llama(ctx))
+    guarded("ffmpeg", lambda: check_ffmpeg(ctx))
+    guarded("web", lambda: check_web(ctx))
+    guarded("gpu", lambda: check_gpu(ctx))
+    guarded("ram", lambda: check_ram(ctx))
+    states: list[BundleState] = []
+    try:
+        states = bundle_states(ctx)
+    except Exception as exc:  # noqa: BLE001
+        add(Check("models", FAIL, f"cannot read the model pins: {type(exc).__name__}: {exc}"[:400],
+                  "restore models.lock.json from Git"))  # fmt: skip
+    guarded("disk", lambda: check_disk(ctx, sum(s.missing_bytes for s in states)))
+    if states:
+        guarded("models", lambda: check_models(ctx, states))
+    ltx = next((s for s in states if s.name == "ltx"), None)
+    guarded("huggingface", lambda: check_huggingface(ctx, bool(ltx and ltx.installed)))
+    guarded("overrides", lambda: check_overrides(ctx))
+    guarded("database", lambda: check_database(ctx))
+    guarded("media", lambda: check_media(ctx))
+    guarded("port", lambda: check_port(ctx))
+    return results
+
+
+def run_preflight(ctx: Context, emit: Callable[[Check], None]) -> list[Check]:
+    """What start.ps1 needs before launching: the model bundles and the port. Prints only failures."""
+    checks = check_models(ctx) + [check_port(ctx)]
+    for check in checks:
+        if check.status == FAIL:
+            emit(check)
+    return checks
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m i_am_the_director_now.doctor")
+    parser.add_argument("--deep", action="store_true", help="re-hash every model file (about 75 GB)")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--preflight", action="store_true", help="start.ps1: models and port only")
+    args = parser.parse_args(argv)
+    ctx = Context(Settings(find_repo_root()), deep=args.deep, port=args.port)
+
+    def emit(check: Check) -> None:
+        print(check.line(), flush=True)
+
+    if args.preflight:
+        checks = run_preflight(ctx, emit)
+    else:
+        print(f"I Am the Director Now {__version__} - {ctx.root}", flush=True)
+        checks = run_checks(ctx, emit)
+    return 1 if any(c.status == FAIL for c in checks) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

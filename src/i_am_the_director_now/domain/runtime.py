@@ -30,6 +30,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import hashlib
+import logging
 import os
 import queue
 import re
@@ -95,6 +96,7 @@ __all__ = [
     "ids_after_existing_media",
     "proposal_from",
     "start_scene_runtime",
+    "warm_gpu_worker",
 ]
 
 DEFAULT_RENDER_TIMEOUT_S = 1800.0
@@ -824,17 +826,52 @@ class SceneRuntime:
             pass
 
 
+_startup_log = logging.getLogger("i_am_the_director_now.startup")
+
+
+def warm_gpu_worker(client: Any, *, log: logging.Logger = _startup_log) -> threading.Thread:
+    """Start the GPU worker now, in the background (S13 startup warm-up).
+
+    The worker loads the pipeline and, with ``warm_idle_prompt``, encodes the fixed idle prompt
+    into its prompt cache before ``ready``; nothing is rendered. A job submitted meanwhile waits
+    for that start (the client starts one worker at a time). A failure is logged; the first job
+    then starts the worker as before. Closing the runtime stops a worker that is still starting.
+    """
+
+    def run() -> None:
+        started = time.perf_counter()
+        log.info("GPU worker warm-up: loading the pipeline and pre-encoding the idle prompt")
+        try:
+            ready = client.start()
+        except Exception as exc:  # noqa: BLE001 - reported; the first job retries the start
+            if client.status().state == "stopped":
+                log.info("GPU worker warm-up cancelled: the app is stopping")
+            else:
+                log.warning("GPU worker warm-up failed (the first scene retries): %s", str(exc).splitlines()[0][:300])
+            return
+        log.info("GPU worker ready in %.1f s (generation %d, worker pid %d)%s", time.perf_counter() - started,
+                 ready.generation, ready.worker_pid, " [FAKE pipeline]" if ready.fake else "")  # fmt: skip
+
+    thread = threading.Thread(target=run, name="gpu-warmup", daemon=True)
+    thread.start()
+    return thread
+
+
 def start_scene_runtime(
     settings: Any,
     *,
     media_root: Path | None = None,
     worker_config: Any = None,
     store: SqliteSceneStore | None = None,
+    warm_up: bool = False,
 ) -> SceneRuntime:
-    """Start the resident CPU director and wire it with the (lazily started) GPU worker.
+    """Start the resident CPU director and wire it with the GPU worker.
 
-    Scene memory is ``settings.state_db_file`` (``.local\\data\\state.sqlite3``) unless ``store``
-    is given; the runtime restores its last committed scene from it.
+    Without ``warm_up`` the GPU worker starts lazily on the first job; with it (the app's
+    launch) the worker starts at once in the background and pre-encodes the idle prompt
+    (:func:`warm_gpu_worker`). Scene memory is ``settings.state_db_file``
+    (``.local\\data\\state.sqlite3``) unless ``store`` is given; the runtime restores its last
+    committed scene from it.
     """
     from i_am_the_director_now.inference.client import (
         BUNDLE_MISSING_MESSAGE,
@@ -858,9 +895,10 @@ def start_scene_runtime(
     if store is None:
         store = SqliteSceneStore.open(settings.state_db_file, MediaRoots.of(media))
     try:
-        client = GpuWorkerClient(
-            worker_config or default_worker_config(settings), bundle_probe=pinned_bundle_probe(gpu.bundle_id)
-        )
+        worker_config = worker_config or default_worker_config(settings)
+        if warm_up:
+            worker_config = dataclasses.replace(worker_config, warm_idle_prompt=True)
+        client = GpuWorkerClient(worker_config, bundle_probe=pinned_bundle_probe(gpu.bundle_id))
         service = start_director_service(settings)
     except BaseException:
         store.close()
@@ -881,4 +919,6 @@ def start_scene_runtime(
     except BaseException:
         runtime.close()
         raise
+    if warm_up:
+        warm_gpu_worker(client)
     return runtime

@@ -84,6 +84,7 @@ class WorkerConfig:
     extra_env: tuple[tuple[str, str], ...] = ()  # test harness only (e.g. the fake pipeline)
     max_restarts: int = 3
     restart_window_s: float = 600.0
+    warm_idle_prompt: bool = False  # S13 startup warm-up: the worker pre-encodes the idle prompt
 
 
 @dataclass(frozen=True)
@@ -136,6 +137,8 @@ def build_worker_args(cfg: WorkerConfig, generation: int, bundle_id: str) -> lis
     args = [str(cfg.python_exe), "-I", "-m", WORKER_MODULE, "--generation", str(generation), "--bundle-id", bundle_id]
     for root in cfg.allow_roots:
         args += ["--allow-root", os.path.realpath(root)]
+    if cfg.warm_idle_prompt:
+        args.append("--warm-idle-prompt")
     return args
 
 
@@ -255,10 +258,13 @@ class GpuWorkerClient:
                 ready = self._wait_ready(child, reader, generation, bundle_id)
             except BaseException as exc:
                 with self._lock:
-                    self._kill()
-                    self._state, self._message = "failed", str(exc)
+                    if self._child is child:  # not already reaped by stop() (an app shutting down)
+                        self._kill()
+                        self._state, self._message = "failed", str(exc)
                 raise
             with self._lock:
+                if self._child is not child:  # stop() reaped it between ready and here
+                    raise WorkerUnavailable("GPU worker stopped during startup")
                 self._generation, self._ready = generation, ready
                 self._state, self._message = "ready", "GPU worker ready" + (" (FAKE pipeline)" if ready.fake else "")
             return ready
@@ -294,11 +300,16 @@ class GpuWorkerClient:
             return reader.messages.get(timeout=remaining)
         except queue.Empty:
             return None
+
     def stop(self) -> None:
-        """Ask the worker to shut down cleanly, then make sure its whole tree is gone."""
+        """Ask a ready worker to shut down cleanly, then make sure its whole tree is gone.
+
+        A worker that is still starting (loading, or warming its prompt cache) does not read
+        its stdin yet, so it is terminated at once instead of waiting out the shutdown timeout.
+        """
         with self._lock:
             child = self._child
-            if child is not None and child.poll() is None:
+            if child is not None and child.poll() is None and self._ready is not None:
                 try:
                     child.stdin.write(protocol.encode(ShutdownRequest()))
                     child.stdin.flush()

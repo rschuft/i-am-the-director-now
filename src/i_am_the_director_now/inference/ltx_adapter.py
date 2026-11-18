@@ -741,6 +741,22 @@ class LtxAdapter:
             vram_reserved_after_bytes=int(torch.cuda.memory_reserved(device)),
         )
 
+    def warm_prompt_cache(self, prompts: Sequence[str]) -> None:
+        """Startup warm-up: encode each prompt into :attr:`prompt_cache` (no render).
+
+        The call has exactly the key the pipeline's own ``prompt_encoder([prompt], ...)`` call
+        has for a non-enhanced render (``distilled.py:284-289``), so the first render with that
+        prompt is a cache hit. Like a render, it runs under ``torch.inference_mode`` and returns
+        the cached blocks afterwards.
+        """
+        with torch.inference_mode():
+            for prompt in prompts:
+                self.prompt_cache([prompt])
+        gc.collect()
+        if self._torch_device.type == "cuda":
+            torch.cuda.empty_cache()
+            log.info("mem warmed: %s", memory_line(self._torch_device, self.registry))
+
     def _write(self, output: Any, request: RenderRequest, output_dir: Path, phases: _Phases) -> RenderResult:
         batches = list(output.video)  # each (frames, height, width, 3), float RGB in [0, 1]
         frames = sum(int(b.shape[0]) for b in batches)
