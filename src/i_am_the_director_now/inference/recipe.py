@@ -38,8 +38,9 @@ STAGE1_HEIGHT = HEIGHT // 2
 ANCHOR_REPLACE_STRENGTH = 1.0
 # Reference bootstrap: the uploaded reference guides frame 0 instead of replacing it, so
 # the seed prompt can move/alter the scene. 0.8 is the guide strength of the upstream
-# conditioning example (ltx-pipelines docs/conditioning.md); provisional until the real
-# smoke (S03 part B) has looked at an actual result. Identity transfer is best-effort.
+# conditioning example (ltx-pipelines docs/conditioning.md). Identity transfer is best-effort.
+# Still provisional: the one S03 part B render (2026-11-17, a close-up prompt) kept the
+# portrait's face and grey backdrop almost unchanged and showed no space-station setting.
 BOOTSTRAP_GUIDE_STRENGTH = 0.8
 # Anchor-matched idle (S05): the same anchor also guides the final frame so the clip can
 # return to its start pose. 1.0 matches the upstream keyframe-interpolation CLI examples.
@@ -51,9 +52,17 @@ QUANTIZATION = "fp8-cast"
 # recipe.offload): transformer blocks and Gemma layers stream from page-locked RAM through
 # small GPU slots. It needs the Windows host_bytes shim in ltx_adapter.py.
 OFFLOAD_MODE = "cpu"
-# Upstream RetentionPolicy: active units stay page-locked in host RAM across builds, so only
-# the first job reads checkpoints.
-RETENTION = "active-units-in-pinned-host-ram"
+# Upstream OffloadMode for the Gemma text encoder alone (upstream PromptEncoder block):
+# "disk" streams its layers from the checkpoint through small pinned buffers on every job.
+TEXT_ENCODER_OFFLOAD_MODE = "disk"
+# Retention (upstream PlacementPolicy): every active unit stays page-locked in host RAM across
+# builds EXCEPT the Gemma text encoder, which is re-read (disk-streamed) once per job.
+# Measured S03 part B, 2026-11-17 (61.6 GiB RAM, 47.5 GiB available at worker start): retaining
+# everything needs about 51 GiB page-locked (Gemma 24.2, embeddings processor 5.9, FP8
+# transformer about 18.5, VAEs/upscaler about 2.6) and failed with "could not page-lock" at
+# 1.3 GiB available. In OffloadMode.CPU the text encoder is RAM-filled (24 GiB pinned) even
+# without retention, so it is disk-streamed instead. Cost: about 24.5 GB read per job.
+RETENTION = "active-units-in-pinned-host-ram-except-text-encoder"
 # Alternative (not selected): OFFLOAD_MODE = "none" with RETENTION = "clean-units-in-host-ram"
 # builds whole blocks on the GPU per call from pageable RAM; ltx_adapter maps both.
 

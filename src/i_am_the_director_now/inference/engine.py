@@ -155,3 +155,58 @@ def host_rss_bytes() -> int:
     if not psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
         return 0
     return int(counters.WorkingSetSize)
+
+
+# --- host memory telemetry (Windows; empty elsewhere) --------------------------------------
+
+
+class _MemoryCountersEx(ctypes.Structure):
+    _fields_ = [*_MemoryCounters._fields_, ("PrivateUsage", ctypes.c_size_t)]
+
+
+class _MemoryStatusEx(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", ctypes.c_ulong),
+        ("dwMemoryLoad", ctypes.c_ulong),
+        ("ullTotalPhys", ctypes.c_ulonglong),
+        ("ullAvailPhys", ctypes.c_ulonglong),
+        ("ullTotalPageFile", ctypes.c_ulonglong),
+        ("ullAvailPageFile", ctypes.c_ulonglong),
+        ("ullTotalVirtual", ctypes.c_ulonglong),
+        ("ullAvailVirtual", ctypes.c_ulonglong),
+        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+    ]
+
+
+def host_memory() -> dict[str, int]:
+    """This process's and the system's memory, in bytes (the worker logs it per phase).
+
+    ``ws``/``ws_peak``: working set; ``private``: private commit (excludes the pagefile-backed
+    sections the Windows ``host_bytes`` shim maps); ``avail_phys``/``total_phys``: system RAM;
+    ``commit``/``commit_limit``: system commit charge and limit (RAM + pagefile), which the
+    shim's sections are charged against.
+    """
+    handle = _current_process()
+    if handle is None:
+        return {}
+    result: dict[str, int] = {}
+    counters = _MemoryCountersEx()
+    counters.cb = ctypes.sizeof(_MemoryCountersEx)
+    psapi = ctypes.WinDLL("psapi", use_last_error=True)
+    psapi.GetProcessMemoryInfo.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)
+    if psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+        result.update(
+            ws=int(counters.WorkingSetSize), ws_peak=int(counters.PeakWorkingSetSize), private=int(counters.PrivateUsage)
+        )
+    status = _MemoryStatusEx()
+    status.dwLength = ctypes.sizeof(_MemoryStatusEx)
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.GlobalMemoryStatusEx.argtypes = (ctypes.c_void_p,)
+    if k32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        result.update(
+            avail_phys=int(status.ullAvailPhys),
+            total_phys=int(status.ullTotalPhys),
+            commit=int(status.ullTotalPageFile - status.ullAvailPageFile),
+            commit_limit=int(status.ullTotalPageFile),
+        )
+    return result

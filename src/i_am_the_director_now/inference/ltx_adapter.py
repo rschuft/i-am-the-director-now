@@ -9,15 +9,21 @@ Bound upstream API (LTX-2 f0f2f860 / ltx-pipelines 1.6.2, see ``recipe.py`` for 
 * ``quantization``: upstream ``fp8_cast.build_policy`` (BF16 checkpoint downcast to FP8 at
   load for the transformer-block linears, upcast at use).
 * ``offload_mode``: upstream ``OffloadMode.CPU`` (the prescribed 32 GiB mode): the
-  transformer blocks and the Gemma layers are RAM-streamed through small reusable GPU
-  slots (``DiffusionStage.from_checkpoint`` / ``PromptEncoder`` build a ``StreamingBuilder``).
-* ``registry``: upstream ``ModelRegistry`` with ``RetentionPolicy(active=pinned host)``.
-  ``StreamingBuilder`` adopts each RAM-filled unit into the registry only when the policy
-  places patched units somewhere (``streaming_builder.py:445-447``) and skips the refill
-  when an ACTIVE entry already sits at the pinned host placement (``:104-106``);
-  ``StateLoader.load_unit`` serves resident and non-streamed units from the same entries
-  (``state_loader.py:139-148``) after one checkpoint read (``:149-152``). So only the first
-  job reads checkpoints; later jobs stream from page-locked RAM.
+  transformer blocks are RAM-streamed through small reusable GPU slots
+  (``DiffusionStage.from_checkpoint`` builds a ``StreamingBuilder``). The pipeline's
+  ``prompt_encoder`` block is rebuilt with the same arguments but ``OffloadMode.DISK``
+  (``recipe.TEXT_ENCODER_OFFLOAD_MODE``): the Gemma layers stream from the checkpoint on
+  every job instead of being RAM-filled into 24 GiB of page-locked memory.
+* ``registry``: upstream ``ModelRegistry`` whose ``PlacementPolicy`` is
+  ``RetentionPolicy(active=pinned host)`` for every unit except the Gemma text encoder
+  (:class:`RetainAllButCheckpoint`). ``StreamingBuilder`` adopts each RAM-filled unit into
+  the registry only when the policy places patched units somewhere
+  (``streaming_builder.py:445-447``) and skips the refill when an ACTIVE entry already sits
+  at the pinned host placement (``:104-106``); ``StateLoader.load_unit`` serves resident and
+  non-streamed units from the same entries (``state_loader.py:139-148``) after one
+  checkpoint read (``:149-152``). So only the first job reads the transformer, embeddings
+  processor, VAEs and upscaler; every job re-reads the text encoder (measured trade-off,
+  ``recipe.RETENTION``).
 * Windows compatibility shim: upstream ``host_bytes`` (``ltx_core/loader/buffers.py:15-30``)
   page-locks buffers >= 2 MiB via ``mmap.mmap(-1, n, flags=MAP_PRIVATE | MAP_ANONYMOUS)``;
   those constants do not exist on Windows. :func:`install_windows_host_bytes_shim`
@@ -38,25 +44,32 @@ from __future__ import annotations
 import gc
 import hashlib
 import inspect
+import json
 import logging
 import mmap
 import os
+import struct
 import sys
+import threading
 import time
 import weakref
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from importlib import metadata
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import torch
 import ltx_core.loader.buffers as _ltx_buffers
-from ltx_core.loader.placement import Placement, RetentionPolicy
+import ltx_core.text_encoders.gemma.gemma_assets as _gemma_assets
+from ltx_core.loader.placement import NO_RETENTION, Placement, RetentionPolicy
 from ltx_core.loader.registry import ModelRegistry
+from ltx_core.loader.units import PatchedUnitSpec, UnitSpec
 from ltx_core.quantization.fp8_cast import build_policy as build_fp8_cast_policy
 from ltx_pipelines.distilled import DistilledPipeline
+from ltx_pipelines.utils.blocks import PromptEncoder
 from ltx_pipelines.utils.media_io import encode_video
 from ltx_pipelines.utils.model_paths import ModelPaths
 from ltx_pipelines.utils.types import ImageConditioningInput, OffloadMode
@@ -69,6 +82,7 @@ from i_am_the_director_now.inference.engine import (
     RenderResult,
     StartupFailure,
     WorkerFailure,
+    host_memory,
 )
 from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_MP4, Conditioning, DeviceInfo, RenderRequest
 
@@ -89,10 +103,39 @@ def _offload_mode() -> OffloadMode:
     return OffloadMode(recipe.OFFLOAD_MODE)
 
 
-def _retention_registry() -> ModelRegistry:
+def _text_encoder_offload_mode() -> OffloadMode:
+    return OffloadMode(recipe.TEXT_ENCODER_OFFLOAD_MODE)
+
+
+@dataclass(frozen=True)
+class RetainAllButCheckpoint:
+    """Upstream ``PlacementPolicy``: ``inner`` for every unit except those read only from ``excluded``.
+
+    Used to keep the Gemma text encoder (``excluded``) out of retention while every other
+    active unit, including the embeddings processor (transformer + text-encoder files), stays
+    page-locked in host RAM. See ``recipe.RETENTION`` for the measured reason.
+    """
+
+    inner: RetentionPolicy
+    excluded: Path
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "excluded", Path(self.excluded).resolve())
+
+    def placement(self, spec: UnitSpec | PatchedUnitSpec) -> Placement:
+        clean = spec.clean if isinstance(spec, PatchedUnitSpec) else spec
+        paths = clean.load_mapping.paths
+        if len(paths) == 1 and Path(paths[0]).resolve() == self.excluded:
+            return NO_RETENTION
+        return self.inner.placement(spec)
+
+
+def _retention_registry(text_encoder_path: str | Path) -> ModelRegistry:
     if recipe.OFFLOAD_MODE == "cpu":
-        # RAM streaming: keep every active (patched) unit page-locked in host RAM across builds.
-        return ModelRegistry(placement_policy=RetentionPolicy(active=Placement(torch.device("cpu"), pin_memory=True)))
+        # RAM streaming: keep every active (patched) unit page-locked in host RAM across builds,
+        # except the text encoder, which is disk-streamed per job (recipe.RETENTION).
+        pinned = RetentionPolicy(active=Placement(torch.device("cpu"), pin_memory=True))
+        return ModelRegistry(placement_policy=RetainAllButCheckpoint(pinned, Path(text_encoder_path)))
     # Alternative recipe ("none"): whole blocks built on the GPU per call, clean units kept pageable.
     return ModelRegistry(placement_policy=RetentionPolicy(clean=Placement(torch.device("cpu"), pin_memory=False)))
 
@@ -163,6 +206,204 @@ def install_windows_host_bytes_shim() -> tuple[str, ...]:
     if missing:
         raise RuntimeError(f"Windows host_bytes shim could not patch {sorted(missing)}")
     return tuple(sorted(patched))
+
+
+# --- Windows compatibility shim for GemmaAssets' whole-file safetensors mapping ------------------
+# Upstream: ltx-core 1.6.2, packages/ltx-core/src/ltx_core/text_encoders/gemma/gemma_assets.py:104-140
+# (``GemmaAssets.from_single_file``), called on every Gemma text-encoder and embeddings-processor
+# shell build, i.e. twice per job. It reads the packed tokenizer and sidecars with
+# ``safetensors.safe_open(path, framework="pt").get_tensor``. On Windows, safetensors 0.8.0 maps
+# the whole file copy-on-write when it opens it, and the "pt" ``get_tensor`` maps it again through
+# ``torch.UntypedStorage.from_file(shared=False)``. Each mapping charges the full 24.5 GiB file to
+# system commit (measured: one ``GemmaAssets.load`` raised commit by 49 GiB). When that exceeds the
+# commit limit, torch returns an invalid storage without raising, and safetensors' slice of it is
+# an access violation (0xC0000005) in ``torch/storage.py`` ``__getitem__``. The shim rebinds the
+# module's ``safetensors`` name to :class:`PositionalSafeOpen`, which serves the same three calls
+# (``metadata``, ``keys``, ``get_tensor``) from the header plus positional reads (the way
+# ``ltx_core.loader.raw`` reads checkpoints): nothing is mapped and nothing is charged beyond the
+# bytes read.
+_UPSTREAM_GEMMA_FROM_SINGLE_FILE_SHA256 = "4cdf69f7558bb9c048417626b2d75a36725fc8f12edb65ce0ea47722005a3ee8"
+_MAX_SAFETENSORS_HEADER_BYTES = 100_000_000  # the safetensors format's own cap
+_SAFETENSORS_DTYPES = {
+    "BOOL": torch.bool, "U8": torch.uint8, "I8": torch.int8, "I16": torch.int16, "U16": torch.uint16,
+    "I32": torch.int32, "U32": torch.uint32, "I64": torch.int64, "U64": torch.uint64, "F16": torch.float16,
+    "BF16": torch.bfloat16, "F32": torch.float32, "F64": torch.float64,
+}  # fmt: skip
+
+
+class PositionalSafeOpen:
+    """``safetensors.safe_open(path, framework="pt")`` for ``metadata``/``keys``/``get_tensor``, unmapped."""
+
+    def __init__(self, filename: str | Path, framework: str = "pt", device: str = "cpu") -> None:
+        if framework != "pt" or str(device) != "cpu":
+            raise ValueError(f"PositionalSafeOpen serves framework='pt' on cpu only, not {framework!r}/{device!r}")
+        self._path = Path(filename)
+        size = self._path.stat().st_size
+        with self._path.open("rb") as handle:
+            prefix = handle.read(8)
+            if len(prefix) != 8:
+                raise ValueError(f"truncated safetensors header in {self._path}")
+            (header_size,) = struct.unpack("<Q", prefix)
+            if header_size > min(size - 8, _MAX_SAFETENSORS_HEADER_BYTES):
+                raise ValueError(f"invalid safetensors header length in {self._path}")
+            header = json.loads(handle.read(header_size))
+        if not isinstance(header, dict):
+            raise ValueError(f"safetensors header in {self._path} is not a JSON object")
+        self._metadata = header.pop("__metadata__", None)
+        self._entries: dict[str, dict] = header
+        self._base = 8 + header_size
+        self._size = size
+
+    def __enter__(self) -> PositionalSafeOpen:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def metadata(self) -> dict[str, str] | None:
+        return None if self._metadata is None else dict(self._metadata)
+
+    def keys(self) -> list[str]:
+        return sorted(self._entries)
+
+    def get_tensor(self, key: str) -> torch.Tensor:
+        entry = self._entries.get(key)
+        if entry is None:
+            raise KeyError(f"safetensors file {self._path} has no tensor {key!r}")
+        dtype = _SAFETENSORS_DTYPES.get(entry["dtype"])
+        if dtype is None:
+            raise ValueError(f"tensor {key!r} has unsupported dtype {entry['dtype']!r}")
+        start, end = (int(v) for v in entry["data_offsets"])
+        # Explicit CPU: upstream calls this inside ``create_shell``'s ``torch.device("meta")`` context.
+        tensor = torch.empty([int(d) for d in entry["shape"]], dtype=dtype, device="cpu")
+        if not 0 <= start <= end or self._base + end > self._size or end - start != tensor.nbytes:
+            raise ValueError(f"invalid data range for {key!r} in {self._path}")
+        if tensor.nbytes:
+            target = memoryview(tensor.view(-1).view(torch.uint8).numpy())
+            with self._path.open("rb", buffering=0) as handle:
+                handle.seek(self._base + start)
+                done = 0
+                while done < tensor.nbytes:
+                    count = handle.readinto(target[done:])
+                    if not count:
+                        raise OSError(f"unexpected end of {self._path} reading {key!r}")
+                    done += count
+        return tensor
+
+
+_POSITIONAL_SAFETENSORS = SimpleNamespace(safe_open=PositionalSafeOpen)
+
+
+def check_upstream_gemma_assets(source: str, version: str) -> None:
+    """Fail loudly unless ``GemmaAssets.from_single_file`` is exactly the code this shim was written against."""
+    digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    if version != _UPSTREAM_LTX_CORE_VERSION or digest != _UPSTREAM_GEMMA_FROM_SINGLE_FILE_SHA256:
+        raise RuntimeError(
+            "ltx_core GemmaAssets.from_single_file changed "
+            f"(ltx-core {version}, source sha256 {digest}); the Windows GemmaAssets shim was written for "
+            f"ltx-core {_UPSTREAM_LTX_CORE_VERSION} sha256 {_UPSTREAM_GEMMA_FROM_SINGLE_FILE_SHA256}. Re-review the shim."
+        )
+
+
+def install_windows_gemma_assets_shim() -> bool:
+    """On Windows, serve gemma_assets' ``safetensors.safe_open`` by positional reads; True when installed."""
+    if sys.platform != "win32":
+        return False
+    check_upstream_gemma_assets(inspect.getsource(_gemma_assets.GemmaAssets.from_single_file), metadata.version("ltx-core"))
+    bound = _gemma_assets.safetensors
+    if bound is _POSITIONAL_SAFETENSORS:
+        return True
+    if getattr(bound, "__name__", None) != "safetensors":
+        raise RuntimeError(f"gemma_assets.safetensors is {bound!r}, not the safetensors module; re-review the shim")
+    _gemma_assets.safetensors = _POSITIONAL_SAFETENSORS  # type: ignore[assignment]
+    return True
+
+
+# --- memory telemetry (worker log only) ------------------------------------------------------
+_GiB = float(1 << 30)
+SAMPLE_INTERVAL_S = 5.0
+
+
+def _retained_bytes(registry: ModelRegistry | None) -> tuple[int, int]:
+    """(pinned, pageable) host bytes of the unit states the upstream registry retains (read-only)."""
+    if registry is None:
+        return 0, 0
+    seen: set[int] = set()
+    pinned = pageable = 0
+    with registry._lock:  # upstream-private; telemetry only
+        entries = list(registry._states.values())
+    for entry in entries:
+        if entry.placement.device is None or entry.placement.device.type != "cpu":
+            continue
+        owners = [entry.buffer] if entry.buffer is not None else list(entry.tensors.values())
+        for tensor in owners:
+            storage = tensor.untyped_storage()
+            if storage.data_ptr() in seen:
+                continue
+            seen.add(storage.data_ptr())
+            if entry.placement.pin_memory:
+                pinned += storage.nbytes()
+            else:
+                pageable += storage.nbytes()
+    return pinned, pageable
+
+
+def memory_line(device: torch.device | None, registry: ModelRegistry | None = None) -> str:
+    """One log line of host, retained, pinned-allocator and VRAM numbers (GiB)."""
+    h = host_memory()
+    parts = [
+        f"{key}={h[key] / _GiB:.2f}"
+        for key in ("ws", "ws_peak", "private", "avail_phys", "commit", "commit_limit")
+        if key in h
+    ]
+    pinned, pageable = _retained_bytes(registry)
+    parts += [f"retained_pinned={pinned / _GiB:.2f}", f"retained_pageable={pageable / _GiB:.2f}"]
+    if device is not None and torch.cuda.is_available():
+        try:
+            host_alloc = int(torch.cuda.host_memory_stats().get("allocated_bytes.current", 0))
+            free, total = torch.cuda.mem_get_info(device)
+            parts += [
+                f"torch_pinned={host_alloc / _GiB:.2f}",
+                f"vram_alloc={torch.cuda.memory_allocated(device) / _GiB:.2f}",
+                f"vram_reserved={torch.cuda.memory_reserved(device) / _GiB:.2f}",
+                f"vram_peak={torch.cuda.max_memory_allocated(device) / _GiB:.2f}",
+                f"vram_device_used={(total - free) / _GiB:.2f}",
+            ]
+        except Exception as exc:  # noqa: BLE001 - telemetry never fails a job
+            parts.append(f"cuda_stats_error={type(exc).__name__}")
+    return " ".join(parts)
+
+
+class _MemorySampler:
+    """Logs ``memory_line`` every few seconds while a job runs, so a crash leaves the trend in the log."""
+
+    def __init__(self, label: str, device: torch.device, registry: ModelRegistry | None) -> None:
+        self._label, self._device, self._registry = label, device, registry
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="gpu-worker-memory", daemon=True)
+
+    def __enter__(self) -> _MemorySampler:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._stop.set()
+        self._thread.join()
+
+    def _run(self) -> None:
+        while not self._stop.wait(SAMPLE_INTERVAL_S):
+            log.info("mem sample %s: %s", self._label, memory_line(self._device, self._registry))
+
+
+class _UpstreamMilestones(logging.Handler):
+    """Logs memory after each upstream pipeline INFO record (they mark model build/free boundaries)."""
+
+    def __init__(self, device: torch.device, registry: ModelRegistry | None) -> None:
+        super().__init__(logging.INFO)
+        self._device, self._registry = device, registry
+
+    def emit(self, record: logging.LogRecord) -> None:
+        log.info("mem @ %s: %s", record.getMessage()[:60], memory_line(self._device, self._registry))
 
 
 def to_image_input(item: Conditioning) -> ImageConditioningInput:
@@ -254,8 +495,16 @@ class _Timed:
 class LtxAdapter:
     fake = False
 
-    def __init__(self, pipeline: DistilledPipeline, device: torch.device, info: DeviceInfo, bundle_id: str) -> None:
+    def __init__(
+        self,
+        pipeline: DistilledPipeline,
+        device: torch.device,
+        info: DeviceInfo,
+        bundle_id: str,
+        registry: ModelRegistry | None = None,
+    ) -> None:
         self.pipeline = pipeline
+        self.registry = registry
         self.device = info
         self._torch_device = device
         self.model_bundle_id = bundle_id
@@ -279,9 +528,12 @@ class LtxAdapter:
         if not torch.cuda.is_available():
             raise StartupFailure("CUDA is not available to the GPU worker", code="CUDA_UNAVAILABLE")
         torch.cuda.init()
+        log.info("mem at load: %s", memory_line(None))
         patched = install_windows_host_bytes_shim()
         if patched:
             log.info("Windows host_bytes compatibility shim installed in %s", ", ".join(patched))
+        if install_windows_gemma_assets_shim():
+            log.info("Windows GemmaAssets compatibility shim installed (positional safetensors reads, no mapping)")
         device = torch.device("cuda", 0)
         props = torch.cuda.get_device_properties(device)
         info = DeviceInfo(props.name, f"{props.major}.{props.minor}", int(props.total_memory))
@@ -294,35 +546,54 @@ class LtxAdapter:
             duration_head_path=None,  # every request carries an explicit frame count
         )
         log.info(
-            "building DistilledPipeline on %s (%s, %.1f GiB): quantization=%s offload=%s retention=%s",
+            "building DistilledPipeline on %s (%s, %.1f GiB): quantization=%s offload=%s text-encoder offload=%s "
+            "retention=%s",
             info.name, info.capability, info.total_vram_bytes / 2**30,
-            recipe.QUANTIZATION, recipe.OFFLOAD_MODE, recipe.RETENTION,
+            recipe.QUANTIZATION, recipe.OFFLOAD_MODE, recipe.TEXT_ENCODER_OFFLOAD_MODE, recipe.RETENTION,
         )  # fmt: skip
+        registry = _retention_registry(files[TEXT_ENCODER])
         pipeline = DistilledPipeline(
             model_paths=model_paths,
             spatial_upsampler_path=files[SPATIAL_UPSCALER],
             loras=[],
             device=device,
             quantization=build_fp8_cast_policy(files[TRANSFORMER]),
-            registry=_retention_registry(),
+            registry=registry,
             compilation_config=None,
             offload_mode=_offload_mode(),
         )
-        adapter = cls(pipeline, device, info, bundle.bundle_id)
+        if _text_encoder_offload_mode() is not _offload_mode():
+            # The pipeline's own block, rebuilt with the same arguments DistilledPipeline passes
+            # (distilled.py: PromptEncoder(model_paths, dtype, device, registry, offload_mode, ...))
+            # except the offload mode; upstream blocks are plain attributes of the pipeline.
+            pipeline.prompt_encoder = PromptEncoder(
+                model_paths, pipeline.dtype, device, registry=registry, offload_mode=_text_encoder_offload_mode()
+            )
+        adapter = cls(pipeline, device, info, bundle.bundle_id, registry)
         adapter.load_ms = (time.perf_counter() - started) * 1000.0
         log.info("pipeline ready in %.0f ms (weights load on first use, then stay in RAM)", adapter.load_ms)
+        log.info("mem ready: %s", memory_line(device, registry))
         return adapter
 
     def render(self, request: RenderRequest, output_dir: Path, progress: ProgressFn) -> RenderResult:
         images = [to_image_input(item) for item in request.conditioning]
         device = self._torch_device
-        phases = _Phases(progress, device)
+        registry = self.registry
+
+        def announce(phase: str) -> None:
+            log.info("mem %s %s: %s", request.job_id, phase, memory_line(device, registry))
+            progress(phase)
+
+        phases = _Phases(announce, device)
         failure: tuple[str, str] | None = None
         result: RenderResult | None = None
         torch.cuda.reset_peak_memory_stats(device)
         self._phases = phases
+        upstream_log = logging.getLogger("ltx_pipelines")
+        milestones = _UpstreamMilestones(device, registry)
+        upstream_log.addHandler(milestones)
         try:
-            with torch.inference_mode():
+            with torch.inference_mode(), _MemorySampler(request.job_id, device, registry):
                 output = self.pipeline(
                     prompt=request.prompt,
                     seed=request.seed,
@@ -344,10 +615,12 @@ class LtxAdapter:
             failure = ("INTERNAL", f"{type(exc).__name__}: {exc}"[:500])
         finally:
             self._phases = None
+            upstream_log.removeHandler(milestones)
             (output_dir / _PARTIAL_NAME).unlink(missing_ok=True)
         # Exception frames are released here, so the cached blocks can actually be returned.
         gc.collect()
         torch.cuda.empty_cache()
+        log.info("mem %s done: %s", request.job_id, memory_line(device, registry))
         if failure is not None:
             code, message = failure
             usable = self._device_usable()

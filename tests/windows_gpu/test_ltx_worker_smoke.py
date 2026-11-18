@@ -37,7 +37,7 @@ pytestmark = [pytest.mark.windows_gpu, pytest.mark.skipif(sys.platform != "win32
 REPO = Path(__file__).resolve().parents[2]
 IMAGES = REPO / "tests" / "fixtures" / "images"
 NO_WINDOW = 0x08000000
-SEED_PROMPT = "use the person from this image but place them in a sunny garden"
+SEED_PROMPT = "use the subject from this image but place them on a space station"
 INSTRUCTION = "set the table"
 GiB = 2**30
 
@@ -128,9 +128,15 @@ def test_bootstrap_then_continuation_on_one_resident_worker(tmp_path) -> None:
         assert boot.worker_pid == cont.worker_pid == ready.worker_pid
         assert status.generation == 1 and status.restarts == 0
         assert (boot.load_count, cont.load_count, cont.cuda_init_count) == (1, 1, 1)
-        # No checkpoint reread on the second job: it reads only a tiny fraction of the bundle.
-        bundle_bytes = sum(f["bytes"] for f in read_bundle_manifest(SETTINGS.bundle_manifest_file)["ltx"]["files"])
-        assert cont.io_read_bytes < 0.02 * bundle_bytes, (boot.io_read_bytes, cont.io_read_bytes, bundle_bytes)
+        # No checkpoint reread on the second job except the Gemma text encoder, which the recipe
+        # disk-streams per job (recipe.RETENTION: everything pinned does not fit in 61.6 GiB RAM).
+        files = read_bundle_manifest(SETTINGS.bundle_manifest_file)["ltx"]["files"]
+        bundle_bytes = sum(f["bytes"] for f in files)
+        text_encoder_bytes = next(f["bytes"] for f in files if f["path"].startswith("text_encoders/"))
+        assert boot.io_read_bytes > bundle_bytes - text_encoder_bytes, (boot.io_read_bytes, bundle_bytes)
+        assert cont.io_read_bytes < text_encoder_bytes + 0.02 * bundle_bytes, (
+            boot.io_read_bytes, cont.io_read_bytes, text_encoder_bytes, bundle_bytes,
+        )  # fmt: skip
         # VRAM does not grow from one job to the next.
         assert cont.vram_allocated_after_bytes <= boot.vram_allocated_after_bytes + GiB // 4
         assert cont.vram_reserved_after_bytes <= boot.vram_reserved_after_bytes + GiB

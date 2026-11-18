@@ -63,12 +63,39 @@ def test_weight_policy_is_upstream_cpu_offload_with_pinned_retention() -> None:
     assert ltx_adapter._offload_mode() is OffloadMode.CPU
     policy = ltx_adapter.build_fp8_cast_policy("unused-by-fp8-cast.safetensors")
     assert policy.sd_ops and policy.module_ops
-    retention = ltx_adapter._retention_registry().placement_policy
+    assert ltx_adapter._text_encoder_offload_mode() is OffloadMode.DISK
+    policy = ltx_adapter._retention_registry("C:\\m\\gemma.safetensors").placement_policy
+    assert isinstance(policy, ltx_adapter.RetainAllButCheckpoint)
+    retention = policy.inner
     assert isinstance(retention, RetentionPolicy)
     # StreamingBuilder adopts RAM units (patched specs) only where the policy places them, and
     # skips a refill only for an ACTIVE entry at the pinned host placement it uses on CUDA.
     assert retention.active == Placement(torch.device("cpu"), pin_memory=True)
     assert retention.clean.device is None and retention.lora.device is None
+
+
+def test_retention_excludes_only_units_read_solely_from_the_text_encoder(tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from ltx_core.loader.units import PatchedUnitSpec
+
+    gemma, transformer = tmp_path / "gemma.safetensors", tmp_path / "transformer.safetensors"
+    policy = ltx_adapter._retention_registry(gemma).placement_policy
+    pinned = Placement(torch.device("cpu"), pin_memory=True)
+
+    def patched(*paths):  # duck-typed spec: the policy reads only clean.load_mapping.paths
+        spec = SimpleNamespace(load_mapping=SimpleNamespace(paths=tuple(paths)))
+        return PatchedUnitSpec.__new__(PatchedUnitSpec), spec
+
+    def placement(*paths):
+        shell, clean = patched(*paths)
+        object.__setattr__(shell, "clean", clean)
+        return policy.placement(shell)
+
+    assert placement(gemma).device is None  # Gemma text encoder: re-read (disk-streamed) per job
+    assert placement(transformer) == pinned
+    assert placement(transformer, gemma) == pinned  # embeddings processor stays retained
+    assert placement(tmp_path / "x" / ".." / "gemma.safetensors").device is None  # resolved paths
 
 
 def test_shim_guard_accepts_the_pinned_upstream_and_trips_on_change() -> None:
@@ -110,3 +137,60 @@ def test_shim_patches_every_binder_and_upstream_alone_still_fails(monkeypatch) -
     assert all(module.host_bytes is ltx_adapter._windows_host_bytes for module in modules)
     assert ltx_adapter.install_windows_host_bytes_shim() == patched  # idempotent
     assert modules[0].host_bytes(4 << 20, pin=False).numel() == 4 << 20
+
+def _packed_text_encoder(path: Path) -> None:
+    from safetensors.torch import save_file
+
+    tensors = {
+        "tokenizer_json": torch.frombuffer(bytearray(b'{"version": "1.0"}'), dtype=torch.uint8),
+        "hf_asset__tokenizer_config.json": torch.frombuffer(bytearray(b"{}"), dtype=torch.uint8),
+        "hf_asset__chat_template.jinja": torch.frombuffer(bytearray(b"{{ x }}"), dtype=torch.uint8),
+        "model.layers.0.weight": torch.arange(12, dtype=torch.bfloat16).reshape(3, 4),
+        "empty": torch.empty(0, dtype=torch.float32),
+        "scalar": torch.tensor(7, dtype=torch.int64),
+    }
+    metadata = {"gemma_config": '{"model_type": "gemma4_unified"}', "processor_config.json": '{"p": 1}'}
+    save_file(tensors, str(path), metadata=metadata)
+
+
+def test_positional_safe_open_matches_safetensors(tmp_path) -> None:
+    import safetensors
+
+    path = tmp_path / "te.safetensors"
+    _packed_text_encoder(path)
+    with safetensors.safe_open(str(path), framework="pt") as real, ltx_adapter.PositionalSafeOpen(path) as shim:
+        assert shim.metadata() == real.metadata()
+        assert shim.keys() == list(real.keys())
+        for key in real.keys():
+            expected, actual = real.get_tensor(key), shim.get_tensor(key)
+            assert (actual.dtype, actual.shape) == (expected.dtype, expected.shape)
+            assert torch.equal(actual, expected)
+        with pytest.raises(KeyError):
+            shim.get_tensor("missing")
+    with pytest.raises(ValueError):
+        ltx_adapter.PositionalSafeOpen(path, framework="numpy")
+
+
+def test_gemma_assets_shim_is_guarded_and_loads_the_same_assets(tmp_path, monkeypatch) -> None:
+    from ltx_core.text_encoders.gemma import gemma_assets
+
+    source = inspect.getsource(gemma_assets.GemmaAssets.from_single_file)
+    ltx_adapter.check_upstream_gemma_assets(source, "1.6.2")
+    with pytest.raises(RuntimeError, match="Re-review the shim"):
+        ltx_adapter.check_upstream_gemma_assets(source.replace("framework=", "framework = "), "1.6.2")
+    with pytest.raises(RuntimeError, match="Re-review the shim"):
+        ltx_adapter.check_upstream_gemma_assets(source, "1.6.3")
+
+    path = tmp_path / "te.safetensors"
+    _packed_text_encoder(path)
+    monkeypatch.setattr(gemma_assets, "safetensors", gemma_assets.safetensors)  # restored after the test
+    upstream = gemma_assets.GemmaAssets.from_single_file(path)
+    if sys.platform == "win32":
+        assert ltx_adapter.install_windows_gemma_assets_shim() is True
+        assert ltx_adapter.install_windows_gemma_assets_shim() is True  # idempotent
+        assert gemma_assets.safetensors.safe_open is ltx_adapter.PositionalSafeOpen
+    else:
+        monkeypatch.setattr(gemma_assets, "safetensors", ltx_adapter._POSITIONAL_SAFETENSORS)
+    assert gemma_assets.GemmaAssets.from_single_file(path) == upstream
+    with torch.device("meta"):  # upstream loads the assets inside create_shell's meta-device context
+        assert gemma_assets.GemmaAssets.from_single_file(path) == upstream

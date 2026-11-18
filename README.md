@@ -18,7 +18,7 @@ Everything runs on your machine; the web server listens on `127.0.0.1` only.
 |---|---|
 | OS | Windows 11 x64, PowerShell 7 (`pwsh`), Git on `PATH`, internet access for setup |
 | GPU | NVIDIA RTX 5090-class with 32 GB VRAM and a current driver (CUDA 13.2 ships in the PyTorch wheels; no CUDA toolkit needed) |
-| RAM | ~64 GB (LTX streams weights from page-locked host memory) |
+| RAM | ~64 GB (LTX keeps about 27 GiB of weights page-locked in host memory and streams the text encoder from disk on every render) |
 | Python | 64-bit CPython 3.12 reachable as `py -3.12`, e.g. via the Python install manager (`py install 3.12`); 3.12.10 is the verified version |
 | FFmpeg | 8.0.1 full build (gyan.dev) with `ffmpeg.exe` and `ffprobe.exe`, including the `libx264` and `aac` encoders |
 | Node.js | 24, only to build the `web\` frontend (not served yet) |

@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any
 
-from i_am_the_director_now.childproc import ManagedChild, child_environment
+from i_am_the_director_now.childproc import ManagedChild, child_environment, describe_exit_code
 from i_am_the_director_now.inference import protocol
 from i_am_the_director_now.inference.protocol import (
     Complete,
@@ -266,7 +266,7 @@ class GpuWorkerClient:
                 except Exception:  # noqa: BLE001 - reported as unknown
                     code = None
                 tail = "\n".join(child.output.lines()[-20:])
-                raise WorkerUnavailable(f"GPU worker exited during startup (code {code}):\n{tail}")
+                raise WorkerUnavailable(f"GPU worker exited during startup (exit {describe_exit_code(code)}):\n{tail}")
             if isinstance(item, ErrorMessage):
                 raise WorkerUnavailable(f"GPU worker startup failed: {item.code}: {item.message}")
             if isinstance(item, Ready):
@@ -413,7 +413,9 @@ class GpuWorkerClient:
                 code = self._last_exit_code
             self._last_exit_code = code
             self._state = "crashed"
-            self._last_error = self._message = f"GPU worker failed during {request.job_id} ({why}, exit {code})"
+            self._last_error = self._message = (
+                f"GPU worker failed during {request.job_id} ({why}, exit {describe_exit_code(code)})"
+            )
         raise WorkerCrashed(f"{self._message}\n{tail}")
     # -- status ----------------------------------------------------------------------
 

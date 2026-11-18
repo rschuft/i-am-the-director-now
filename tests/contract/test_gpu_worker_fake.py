@@ -189,7 +189,7 @@ def test_bad_request_is_rejected_and_worker_survives(harness, tmp_path) -> None:
 def test_crash_mid_job_restarts_with_new_generation(harness) -> None:
     first = harness.render(harness.request())
     old = harness.client.status()
-    with pytest.raises(WorkerCrashed, match="exit 17"):
+    with pytest.raises(WorkerCrashed, match=r"exit 17 \(0x00000011\)"):
         harness.render(harness.request(prompt="[fake:crash] boom"))
     crashed = harness.client.status()
     assert crashed.state == "crashed" and not crashed.ready and crashed.last_exit_code == 17

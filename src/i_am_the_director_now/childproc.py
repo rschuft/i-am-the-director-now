@@ -271,3 +271,29 @@ def child_environment(
     env = {k: v for k, v in source.items() if k.upper() not in names and not k.upper().startswith(prefixes)}
     env.update(extra or {})
     return env
+
+
+# Windows NTSTATUS values a native crash leaves as the process exit code.
+_NTSTATUS_NAMES = {
+    0xC0000005: "STATUS_ACCESS_VIOLATION",
+    0xC0000017: "STATUS_NO_MEMORY",
+    0xC000001D: "STATUS_ILLEGAL_INSTRUCTION",
+    0xC0000094: "STATUS_INTEGER_DIVIDE_BY_ZERO",
+    0xC00000FD: "STATUS_STACK_OVERFLOW",
+    0xC000012D: "STATUS_COMMITMENT_LIMIT",
+    0xC000013A: "STATUS_CONTROL_C_EXIT",
+    0xC0000374: "STATUS_HEAP_CORRUPTION",
+    0xC0000409: "STATUS_STACK_BUFFER_OVERRUN (fail-fast)",
+    0xC0000420: "STATUS_ASSERTION_FAILURE",
+    0xC06D007E: "module not found (delay load)",
+    0xE06D7363: "unhandled C++ exception",
+}
+
+
+def describe_exit_code(code: int | None) -> str:
+    """``17 (0x00000011)`` or ``3221225477 (0xC0000005 STATUS_ACCESS_VIOLATION)``; ``unknown`` for None."""
+    if code is None:
+        return "unknown"
+    status = code & 0xFFFFFFFF
+    name = _NTSTATUS_NAMES.get(status)
+    return f"{code} (0x{status:08X}{' ' + name if name else ''})"

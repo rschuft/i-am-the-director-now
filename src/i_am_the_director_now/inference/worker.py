@@ -5,12 +5,14 @@ stderr), verify the model bundle, initialize CUDA and build the pinned Distilled
 once, emit ``ready``, then serve ``render`` requests from stdin strictly one at a time
 until ``shutdown`` or end of input. Logs go to stderr only.
 
-Exit codes: 0 clean shutdown, 2 startup failure (bundle/device), 4 fatal CUDA failure.
+Exit codes: 0 clean shutdown, 2 startup failure (bundle/device), 4 fatal CUDA failure; a native
+crash exits with its NTSTATUS (the client reports it in hex) after faulthandler's stack dump.
 """
 
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import logging
 import os
 import sys
@@ -265,6 +267,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     out = claim_stdout()
+    # A native crash (access violation in CUDA or a mapped buffer) leaves no Python traceback;
+    # faulthandler writes the faulting exception and every thread's stack to the log (stderr).
+    faulthandler.enable(file=sys.stderr, all_threads=True)
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     args = parse_args(argv)
     roots = tuple(protocol.checked_local_path(os.path.realpath(r), "allow-root") for r in args.allow_root)

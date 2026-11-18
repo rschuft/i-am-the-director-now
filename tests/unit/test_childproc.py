@@ -76,3 +76,11 @@ def test_job_is_inert_off_windows(monkeypatch) -> None:
     job.assign(1)
     job.terminate()
     job.close()
+
+
+def test_exit_codes_are_described_with_their_ntstatus() -> None:
+    assert childproc.describe_exit_code(None) == "unknown"
+    assert childproc.describe_exit_code(17) == "17 (0x00000011)"
+    assert childproc.describe_exit_code(3221225477) == "3221225477 (0xC0000005 STATUS_ACCESS_VIOLATION)"
+    assert childproc.describe_exit_code(-1073741819) == "-1073741819 (0xC0000005 STATUS_ACCESS_VIOLATION)"
+    assert "fail-fast" in childproc.describe_exit_code(0xC0000409)
