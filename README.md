@@ -158,7 +158,7 @@ one large widescreen player with the direction box underneath:
    a direction while the scene is still initializing; it waits as *queued*. While the
    next scene renders the idle keeps looping ("Idling while the next scene renders").
    When the new scene is ready it starts at the end of a loop cycle, plays its whole
-   action (about 10 s) and settles into its own idle loop.
+   action (about 9-10 s) and settles into its own idle loop.
 
 The status line shows *Initializing*, *Rendering next scene* or *Ready*, plus errors;
 the render size and frame rate (576×320 · 24 FPS, the one validated profile) are shown
@@ -185,8 +185,12 @@ Measured on the target PC (RTX 5090, 64 GB RAM) in the release acceptance run
 | An image with a seed prompt, until the opening action plays | about 35 s (once the model is loaded) |
 | The first direction after a restart or after a GPU worker failure | about 75-80 s (the GPU worker starts and loads the model again) |
 
-- **Actions are 10 seconds** (241 frames at 24 FPS, 576×320, scaled up smoothly), with
-  sound. Each one plays to its end; nothing cuts into it.
+- **Actions are about 9-10 seconds** (241 frames rendered at 24 FPS, 576×320, scaled up
+  smoothly), with sound. A direction continues from the last second of the idle loop that
+  was just playing: that second is rendered again as the start of the clip and then cut,
+  so the action you see is 217 frames (about 9 s) long; the opening action and a
+  direction after a zoom idle are the full 241 frames. Each one plays to its end; nothing
+  cuts into it.
 - **Idle loops are about 2 seconds** (4 s for the zoom fallback, see *Known
   limitations*) and repeat until the next action is ready; the
   switch happens at the end of a loop cycle (about 33 ms between the last and the next
@@ -549,11 +553,17 @@ copy edited before this change lacks them, so delete it to take the new default.
 Measured on the target PC; none of them blocks the release. Details and numbers are in
 `docs\build-provenance.md`.
 
-- **The camera is not perfectly still.** In some 10 s actions the framing eases back
-  during the first seconds and then holds, although every prompt asks for a static
-  camera (R1). The first direction after a new image often reframes the most: a tight
-  black-and-white portrait came back as a wider colour shot of the head and shoulders, a
-  half-body shot as a closer one; later directions mostly keep that new framing.
+- **The camera is steadier, not locked.** Every direction continues from the frames that
+  played just before it (the end of the idle loop), not from one still, so the framing and
+  the motion carry across the cut: in the stability test the black-and-white close-up
+  stays a close-up (before: the first direction cut to a wider colour shot) and the
+  half-body table shot held its framing in the first direction (before: it zoomed in a
+  little more with every direction, to a face close-up after five). An action can still
+  move the camera: in the same test one later direction ("she smiles") pushed in from the
+  half-body shot to a close-up of the face, and the following ones kept that close-up. The
+  scene description the director writes can name a framing ("shown from the chest up")
+  that differs from the picture, which invites such a push-in. After a zoom idle (see
+  below) a direction starts from the still frame alone, as before.
 - **Short single actions stretched to 10 s can overshoot.** A seed prompt such as
   "slowly turns his head" has been seen to keep turning until the face is out of view,
   which leaves a weak first frame (A0) for the next direction (R1). Describe a movement
