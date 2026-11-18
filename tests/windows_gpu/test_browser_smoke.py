@@ -54,6 +54,14 @@ if SKIP is None and not (REPO / "web" / "dist" / "index.html").is_file():
     SKIP = "web/dist is not built; run scripts\\bootstrap.ps1"
 
 
+def _mark(phase: str) -> None:
+    """Append a phase mark for ``tests/windows_gpu/memwatch.py`` (a no-op unless it runs this test)."""
+    path = os.environ.get("IATDN_MEMWATCH_MARKS")
+    if path:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": time.time(), "phase": phase}) + "\n")
+
+
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
@@ -134,6 +142,7 @@ def test_browser_upload_idle_direction_action_next_idle(tmp_path) -> None:
     env = child_environment(drop_names=("VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONHOME", "PYTHONPATH"))
     evidence: dict = {"port": port, "shots": []}
     started = time.perf_counter()
+    _mark("app_start")
     app = ManagedChild(
         [str(REPO / ".venv" / "Scripts" / "python.exe"), "-I", "-m", "i_am_the_director_now", "--port", str(port)],
         env=env, cwd=REPO, log_file=tmp_path / "app.log",
@@ -161,6 +170,7 @@ def test_browser_upload_idle_direction_action_next_idle(tmp_path) -> None:
             time.sleep(0.25)
         evidence["app_ready_s"] = round(time.perf_counter() - started, 2)
         pids["director"] = http.get("/api/director/status").json()["server_pid"]
+        _mark("edge_start")
 
         os.environ["TEMP"] = os.environ["TMP"] = str(temp)  # Playwright's driver and Edge inherit it
         playwright = sync_playwright().start()
@@ -177,6 +187,7 @@ def test_browser_upload_idle_direction_action_next_idle(tmp_path) -> None:
         # 1. Upload: the starting image appears at once, labelled, while A0's idle renders.
         page.get_by_test_id("seed-file").set_input_files(str(IMAGE))
         t0 = time.perf_counter()
+        _mark("a0_idle_render")
         page.get_by_test_id("seed-start").click()
         _wait_showing(page, "preview", timeout_ms=30_000)
         evidence["upload_to_starting_image_ms"] = round((time.perf_counter() - t0) * 1000, 1)
@@ -185,6 +196,7 @@ def test_browser_upload_idle_direction_action_next_idle(tmp_path) -> None:
 
         # 2. The A0 idle loop replaces the still.
         a0 = _wait_showing(page, "idle")
+        _mark("a0_idle_playing")
         evidence["upload_to_a0_idle_s"] = round(time.perf_counter() - t0, 2)
         evidence["a0_idle"] = _loops(page, 4500)
         assert evidence["a0_idle"]["wraps"] >= 1 and evidence["a0_idle"]["paused_samples"] == 0, evidence["a0_idle"]
@@ -195,16 +207,19 @@ def test_browser_upload_idle_direction_action_next_idle(tmp_path) -> None:
         box = page.get_by_test_id("direction")
         box.fill(INSTRUCTION)
         t1 = time.perf_counter()
+        _mark("direction_and_render")
         box.press("Enter")
         expect(status).to_contain_text("Rendering next scene", timeout=30_000)
         expect(player).to_contain_text("Idling while the next scene renders")
         bundle = _wait_showing(page, "action", bundle_not=a0)
+        _mark("action_playing")
         evidence["direction_to_action_shown_s"] = round(time.perf_counter() - t1, 2)
         page.wait_for_function("document.querySelector('video').currentTime > 5", timeout=60_000, polling=50)
         shot(page, "s08-3-action-playing")
 
         # 4. The action ends and its idle loops.
         _wait_showing(page, "idle", timeout_ms=120_000)
+        _mark("next_idle_playing")
         assert player.get_attribute("data-bundle") == bundle
         evidence["next_idle"] = _loops(page, 4500)
         assert evidence["next_idle"]["wraps"] >= 1, evidence["next_idle"]
@@ -238,6 +253,7 @@ def test_browser_upload_idle_direction_action_next_idle(tmp_path) -> None:
         context.close()
         http.close()
     finally:
+        _mark("teardown")
         if playwright is not None:
             playwright.stop()
         for k, v in saved.items():
@@ -248,6 +264,7 @@ def test_browser_upload_idle_direction_action_next_idle(tmp_path) -> None:
         t3 = time.perf_counter()
         code = app.terminate_tree()
         evidence["stop"] = {"exit_code": code, "terminate_ms": round((time.perf_counter() - t3) * 1000, 1)}
+        _mark("after_stop")
         evidence["pids"] = pids
         evidence["leftovers"] = [name for name, pid in pids.items() if pid and _alive(pid)]
         evidence["edge_leftovers"] = _edge_processes(str(profile))
