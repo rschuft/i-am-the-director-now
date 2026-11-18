@@ -65,6 +65,74 @@ RETENTION = "active-units-in-pinned-host-ram-except-text-encoder"
 # Alternative (not selected): OFFLOAD_MODE = "none" with RETENTION = "clean-units-in-host-ram"
 # builds whole blocks on the GPU per call from pageable RAM; ltx_adapter maps both.
 
+# --- Animated idle loop (S05) ------------------------------------------------------------
+# The one idle prompt: a fixed template, never derived from user text. It asks for visible
+# but small natural motion that settles back into the opening pose, in the director's LTX
+# prompt form (present tense, an action verb per sentence, "static frame", a closing lingering
+# shot). A first wording that stressed stillness ("stays exactly as it appears", "holds the
+# same pose", "unchanged scene") rendered near-still clips (S05 run 1, build-provenance.md).
+IDLE_PROMPT = (
+    "The scene keeps the framing, lighting and objects of the first frame. "
+    "The people in the frame breathe slowly and visibly, their chests and shoulders gently rising and "
+    "falling, and they blink naturally. "
+    "They make small, relaxed movements, such as a slight tilt or turn of the head and a gentle shift of "
+    "weight, and then settle back into the pose of the first frame. "
+    "Hair and loose fabric stir softly, and the light shifts subtly across the background. "
+    "Nobody speaks, and no new people or objects appear. "
+    "The camera holds a static frame. "
+    "Quiet, steady room tone fills the space. "
+    "A lingering shot holds on the scene as it settles back into its opening pose."
+)
+# The LTX idle renders FRAMES (49) frames; its terminal frame 48 is guided back to the anchor,
+# i.e. it stands for frame 0 of the next cycle, so the loop presents frames 0..47 only.
+IDLE_LOOP_FRAMES = FRAMES - 1
+# The guided end returns to the anchor's content but not to frame 0's exact VAE texture:
+# measured (S05 run 1) the raw wrap step 47 -> 0 is 1.5-3.6 mean luma levels against typical
+# steps of 0.07-0.5. The last IDLE_TAIL_DISSOLVE_FRAMES presented frames are therefore
+# cross-dissolved toward frame 0 (frame 47 - K + j gets weight j / (K + 1) of frame 0), one
+# latent frame's span (8 pixel frames, 1/3 s), so the sequence really returns to its start.
+IDLE_TAIL_DISSOLVE_FRAMES = 8
+# Fallback (an image transform, never character motion): a cosine zoom ping-pong about the
+# canvas centre, scale 1 -> 1 + amplitude -> 1, frame 0 = the exact anchor pixels, the
+# terminal (= frame 0) source frame omitted. Four seconds at 2 % keeps it calm.
+FALLBACK_LOOP_FRAMES = 96
+FALLBACK_ZOOM_AMPLITUDE = 0.02
+# Idle audio is digital silence (AAC LC, the action audio's layout): a loop of a few seconds
+# repeats any non-silent content audibly, and silence can never repeat dialogue or effects.
+IDLE_AUDIO_SAMPLE_RATE = 48000
+IDLE_AUDIO_CHANNELS = 2
+IDLE_AUDIO_MAX_PEAK_DBFS = -60.0
+
+# Loop validation (S05). Seam and motion metrics are on the H.264-DECODED loop (BT.709 tv ->
+# full RGB, the anchor decode path) against the immutable lossless anchor; luma is BT.709 Y in
+# 0..255. Basis: docs/build-provenance.md S05 (real LTX idles of three anchors; CPU encodes of
+# static clips and of the fallback).
+# First AND last presented frame vs the anchor. Frame 0 of an LTX render is the VAE
+# reconstruction of the replaced anchor, so its distance is content dependent (measured raw:
+# 26.7 dB / SSIM 0.84 for the detailed table photo, 30.9 / 0.92 and 34.7 / 0.95 for the
+# others; S03e opening 33.1 dB); the same loss applies to every action's frame 0.
+IDLE_SEAM_MIN_PSNR_DB = 24.0
+IDLE_SEAM_MIN_SSIM = 0.80
+# The render's own terminal frame (the guided return, before dissolve) vs the anchor may be
+# at most this much worse than its frame 0 (measured 0.4-0.6 dB) and above the minimum.
+IDLE_SEAM_MAX_END_DROP_DB = 3.0
+# Visible motion: p90 over the loop of the mean |L(n) - mean_t L| on 16x16-block luma with
+# each frame's global brightness removed. Fine-texture shimmer averages out; a moving body or
+# head does not. Measured on decoded loops: static clips 0.001; near-still LTX idles (texture
+# shimmer only, no structural motion in f0/f24 diffs) 0.37-0.40; LTX idles with a visible body
+# or head movement 0.76-2.38; fallback loops 1.9-2.4.
+IDLE_MOTION_BLOCK = 16
+IDLE_MOTION_FLOOR = 0.6
+IDLE_MAX_ANCHOR_MAD = 20.0  # calm: no presented frame's mean |Y - Y(anchor)| may exceed this
+# Continuity on repeat: the wrap step (mean |Y(first) - Y(last)|) may be at most
+# max(ratio * the loop's 90th-percentile step, codec allowance). The allowance covers the
+# H.264 step alone: the first presented frame opens a GOP, the last ends its prediction chain,
+# and their independent coding errors add up. Measured with the idle encode (media/idle.py,
+# constant QP 16): six loops whose SOURCE wrap is 0.06-0.45 decode to a wrap of 0.76-1.49
+# (static clips 0.01-0.03); a raw LTX end without the tail dissolve is 1.5-3.6.
+IDLE_SEAM_MAX_STEP_RATIO = 2.0
+IDLE_SEAM_CODEC_ALLOWANCE = 2.0
+
 RENDER_PROFILES: frozenset[tuple[int, int, int, int]] = frozenset({(WIDTH, HEIGHT, FPS, FRAMES)})
 
 

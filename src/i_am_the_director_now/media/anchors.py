@@ -114,6 +114,14 @@ def _matrix(color_space: str) -> str:
     return _MATRICES.get(color_space, "bt709")
 
 
+def rgb24_filter(color_space: str) -> str:
+    """The decode-to-RGB filter every anchor and seam comparison uses (stream matrix, tv -> pc)."""
+    return (
+        f"scale=in_color_matrix={_matrix(color_space)}:in_range=tv:out_range=pc"
+        ":flags=accurate_rnd+full_chroma_int+bilinear,format=rgb24"
+    )
+
+
 def extract_last_frame(
     tools: FFmpegTools,
     video: Path,
@@ -143,11 +151,7 @@ def extract_last_frame(
         raise AnchorError(f"{video}: cannot take a last frame of {frames} frames at {width}x{height}")
     last = frames - 1
     raw = dest.with_name(dest.name + ".rgb.partial")
-    vf = (
-        f"select=eq(n\\,{last}),"
-        f"scale=in_color_matrix={_matrix(color_space)}:in_range=tv:out_range=pc"
-        ":flags=accurate_rnd+full_chroma_int+bilinear,format=rgb24"
-    )
+    vf = f"select=eq(n\\,{last}),{rgb24_filter(color_space)}"
     try:
         run_tool(
             ffmpeg_args(
