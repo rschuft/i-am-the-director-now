@@ -94,6 +94,7 @@ def test_the_app_factory_passes_warm_up_through(monkeypatch) -> None:
 class Recorder:
     def __init__(self) -> None:
         self.warm_up: list[bool] = []
+        self.rotated: list[tuple] = []
 
     def config(self, settings, *, warm_up):
         self.warm_up.append(warm_up)
@@ -104,7 +105,9 @@ class Recorder:
 def recorder(monkeypatch, tmp_path):
     rec = Recorder()
     monkeypatch.setattr(entry, "uvicorn_config", rec.config)
-    monkeypatch.setattr(entry, "load_settings", lambda port: SimpleNamespace(host="127.0.0.1", port=port))
+    monkeypatch.setattr(entry, "load_settings",
+                        lambda port: SimpleNamespace(host="127.0.0.1", port=port, run_logs=lambda: ("w.log", "d.log")))
+    monkeypatch.setattr(entry, "rotate_logs", lambda paths: rec.rotated.append(tuple(paths)))
     monkeypatch.setattr(entry, "configure_logging", lambda: None)
     return rec
 
@@ -118,6 +121,7 @@ def test_main_warms_up_by_default_and_returns_zero_after_ctrl_c(monkeypatch, rec
     assert entry.main(["--port", "9100"]) == 0
     assert entry.main(["--no-warmup"]) == 0
     assert recorder.warm_up == [True, False]
+    assert recorder.rotated == [("w.log", "d.log")] * 2  # every app start keeps the previous run's logs
 
 
 def test_main_returns_three_when_the_app_never_started(monkeypatch, recorder) -> None:

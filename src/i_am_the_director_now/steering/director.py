@@ -572,7 +572,7 @@ def _start_server(settings: Any, exe: Path, selection: Any, threads: int | None,
         mmproj=selection.files[DIRECTOR_MMPROJ_FILE],
         model_alias=selection.bundle_id,
         cwd=settings.local_dir,
-        log_file=settings.logs_dir / "director-llama-server.log",
+        log_file=settings.director_log,
         **cfg_kwargs,
     )
     server = factory(cfg)

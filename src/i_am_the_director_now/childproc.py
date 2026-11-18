@@ -6,8 +6,12 @@ created with ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE``. Terminating the job kills t
 and anything it spawned; if this Python process dies, Windows closes the job handle and
 the tree dies with it, so no orphan keeps a port, a model or a GPU allocation.
 
-Output is drained by one reader thread into a bounded in-memory tail and an optional
-size-capped log file, so a chatty child can never block on a full pipe or grow memory.
+Output is drained by one reader thread into a bounded in-memory tail and an optional log
+file, so a chatty child can never block on a full pipe or grow memory. Log files are appended
+to (every child generation of one app run shares its file, each starting with a marker line)
+and rotate by size: ``name.log`` -> ``name.log.1`` ... ``name.log.<LOG_BACKUPS>``, at most
+``LOG_CAP_BYTES`` each. :func:`rotate_logs` starts a fresh file at every app start, so the logs
+of the previous runs are kept (bounded) instead of truncated.
 """
 
 from __future__ import annotations
@@ -17,8 +21,9 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import IO
 
@@ -31,6 +36,135 @@ BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 CHILD_CREATION_FLAGS = CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
 
 _MAX_LINE_CHARS = 4000
+
+LOG_CAP_BYTES = 4 << 20  # one log file; the oldest rotated file is deleted
+LOG_BACKUPS = 4  # name.log.1 .. name.log.4: the current run plus older runs/segments, <= 20 MiB per log
+
+
+def _rotated(path: Path, index: int) -> Path:
+    return path.with_name(f"{path.name}.{index}")
+
+
+def rotate_log(path: Path, backups: int = LOG_BACKUPS) -> None:
+    """Shift ``path`` to ``path.1`` (``.1`` to ``.2`` ...), deleting the oldest; no-op when absent or empty."""
+    try:
+        if not path.is_file() or path.stat().st_size == 0:
+            return
+    except OSError:
+        return
+    _rotated(path, backups).unlink(missing_ok=True)
+    for index in range(backups - 1, 0, -1):
+        older = _rotated(path, index)
+        if older.exists():
+            os.replace(older, _rotated(path, index + 1))
+    os.replace(path, _rotated(path, 1))
+
+
+def rotate_logs(paths: Iterable[Path], backups: int = LOG_BACKUPS) -> None:
+    """Start fresh log files for a new app run, keeping the previous runs' files (bounded)."""
+    for path in paths:
+        with _sink_lock:
+            sink = _sinks.get(os.path.normcase(os.path.abspath(path)))
+        if sink is not None:  # a child of this process still writes it: rotate under its lock
+            sink.rotate()
+            continue
+        try:
+            rotate_log(Path(path), backups)
+        except OSError:
+            pass  # a log that cannot rotate (held by another process) is appended to instead
+
+
+class _LogSink:
+    """One appended, size-rotated log file, shared by every child writing it (generations)."""
+
+    def __init__(self, path: Path, cap_bytes: int, backups: int) -> None:
+        self.path = path
+        self.cap = cap_bytes
+        self.backups = backups
+        self.users = 0
+        self._lock = threading.Lock()
+        self._handle: IO[bytes] | None = None
+        self._size = 0
+
+    def _open(self) -> IO[bytes]:
+        if self._handle is None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._handle = open(self.path, "ab")  # noqa: SIM115 - closed by rotate/close
+            self._size = self._handle.tell()
+        return self._handle
+
+    def _close(self) -> None:
+        if self._handle is not None:
+            self._handle.close()
+            self._handle = None
+
+    def rotate(self) -> None:
+        with self._lock:
+            self._close()
+            try:
+                rotate_log(self.path, self.backups)
+            except OSError:
+                pass
+
+    def write(self, data: bytes) -> None:
+        with self._lock:
+            try:
+                if self._size + len(data) > self.cap and self._size > 0:
+                    self._close()
+                    rotate_log(self.path, self.backups)
+                handle = self._open()
+                handle.write(data)
+                handle.flush()
+                self._size += len(data)
+            except OSError:
+                pass  # logging never breaks the drain of a child's pipe
+
+    def close(self) -> None:
+        with self._lock:
+            self._close()
+
+
+_sink_lock = threading.Lock()
+_sinks: dict[str, _LogSink] = {}
+
+
+def _acquire_sink(path: Path, cap_bytes: int, backups: int) -> _LogSink:
+    key = os.path.normcase(os.path.abspath(path))
+    with _sink_lock:
+        sink = _sinks.get(key)
+        if sink is None:
+            sink = _sinks[key] = _LogSink(Path(path), cap_bytes, backups)
+        sink.users += 1
+        return sink
+
+
+def _release_sink(sink: _LogSink) -> None:
+    with _sink_lock:
+        sink.users -= 1
+        if sink.users > 0:
+            return
+        _sinks.pop(os.path.normcase(os.path.abspath(sink.path)), None)
+    sink.close()
+
+
+# Where a child's own crash report starts in its stderr: a Python traceback, CPython's fatal
+# error report, or faulthandler's report of a native crash (then its thread dumps).
+_CRASH_MARKERS = ("Traceback (most recent call last)", "Fatal Python error", "Windows fatal exception")
+_DUMP_MARKERS = ("Current thread 0x", "Thread 0x")
+CRASH_EXCERPT_LINES = 60
+
+
+def crash_excerpt(lines: Sequence[str], max_lines: int = CRASH_EXCERPT_LINES) -> str:
+    """The end of a child's output that explains its exit: from the last crash report on, else the tail."""
+    start = None
+    for markers in (_CRASH_MARKERS, _DUMP_MARKERS):
+        start = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].lstrip().startswith(markers)), None)
+        if start is not None:
+            break
+    picked = list(lines[start:]) if start is not None else list(lines[-max_lines // 2 :])
+    if len(picked) > max_lines:
+        picked = picked[: max_lines // 4] + ["..."] + picked[-(max_lines - max_lines // 4 - 1) :]
+    return "\n".join(picked)
 
 
 class _Job:
@@ -132,31 +266,37 @@ class _Job:
 class OutputTail:
     """Bounded consumer of a child's merged stdout/stderr."""
 
-    def __init__(self, max_lines: int = 400, log_file: Path | None = None, log_cap_bytes: int = 4 << 20):
+    def __init__(
+        self,
+        max_lines: int = 400,
+        log_file: Path | None = None,
+        log_cap_bytes: int = LOG_CAP_BYTES,
+        log_backups: int = LOG_BACKUPS,
+        header: str | None = None,
+    ):
         self._lines: deque[str] = deque(maxlen=max_lines)
         self._lock = threading.Lock()
         self._log_file = log_file
         self._log_cap = log_cap_bytes
-        self._log_written = 0
+        self._log_backups = log_backups
+        self.header = header
 
     def consume(self, stream: IO[bytes]) -> None:
-        log = None
+        sink = None
         if self._log_file is not None:
-            self._log_file.parent.mkdir(parents=True, exist_ok=True)
-            log = open(self._log_file, "wb")  # noqa: SIM115 - closed in finally
+            sink = _acquire_sink(self._log_file, self._log_cap, self._log_backups)
+            if self.header:
+                sink.write((self.header + "\n").encode("utf-8"))
         try:
             for raw in iter(stream.readline, b""):
                 line = raw.decode("utf-8", errors="replace").rstrip("\r\n")[:_MAX_LINE_CHARS]
                 with self._lock:
                     self._lines.append(line)
-                if log is not None and self._log_written < self._log_cap:
-                    data = (line + "\n").encode("utf-8")
-                    log.write(data)
-                    log.flush()
-                    self._log_written += len(data)
+                if sink is not None:
+                    sink.write((line + "\n").encode("utf-8"))
         finally:
-            if log is not None:
-                log.close()
+            if sink is not None:
+                _release_sink(sink)
 
     def lines(self) -> list[str]:
         with self._lock:
@@ -205,6 +345,11 @@ class ManagedChild:
             self._job.close()
             raise
         self._protocol_pipes = protocol_pipes
+        if log_file is not None:  # marks where this child's lines begin in the shared, appended log
+            self.output.header = (
+                f"----- {time.strftime('%Y-%m-%d %H:%M:%S')} process {self._proc.pid} started "
+                f"({Path(args[0]).name}) -----"
+            )
         drained = self._proc.stderr if protocol_pipes else self._proc.stdout
         self._reader = threading.Thread(
             target=self.output.consume, args=(drained,), name=f"child-output-{self._proc.pid}", daemon=True
@@ -231,6 +376,11 @@ class ManagedChild:
 
     def poll(self) -> int | None:
         return self._proc.poll()
+
+    def drain(self, timeout: float) -> bool:
+        """Wait (bounded) until the drained output reached its end; True when it did."""
+        self._reader.join(timeout)
+        return not self._reader.is_alive()
 
     def wait(self, timeout: float | None = None) -> int:
         return self._proc.wait(timeout)

@@ -264,6 +264,19 @@ class FFmpegMedia:
             shutil.rmtree(staging_dir, ignore_errors=True)
 
 
+MAX_JOB_ERROR_CHARS = 4000
+
+
+def clip_error(text: str, limit: int = MAX_JOB_ERROR_CHARS) -> str:
+    """Bound a failure text, keeping its first line (the summary) and its END (a crash report's
+    exception line comes last), never just the head."""
+    if len(text) <= limit:
+        return text
+    head = text.split("\n", 1)[0][: limit // 4]
+    marker = "\n[...]\n"
+    return head + marker + text[-(limit - len(head) - len(marker)) :]
+
+
 def proposal_from(result: DirectorResult) -> Proposal:
     src = result.source
     return Proposal(
@@ -760,7 +773,7 @@ class SceneRuntime:
         try:
             event = self._gpu_step(effect, started)
         except Exception as exc:  # noqa: BLE001 - any failure of a step fails its revision
-            event = JobFailed(effect.effect_id, stage, f"{type(exc).__name__}: {exc}"[:1000], self._clock())
+            event = JobFailed(effect.effect_id, stage, clip_error(f"{type(exc).__name__}: {exc}"), self._clock())
         self._deliver(event)
 
     def _elapsed(self, started: float) -> float:

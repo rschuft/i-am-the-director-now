@@ -201,6 +201,22 @@ def test_crash_mid_job_restarts_with_new_generation(harness) -> None:
     assert second.worker_pid != first.worker_pid and second.jobs_completed == 1
 
 
+def test_a_crash_records_the_workers_traceback_and_the_log_keeps_every_generation(harness) -> None:
+    harness.render(harness.request())
+    with pytest.raises(WorkerCrashed) as err:
+        harness.render(harness.request(prompt="[fake:uncaught] boom"))
+    message = str(err.value)
+    assert "exit 1 (0x00000001)" in message and "without a Python traceback" not in message
+    report = message.split("worker stderr:\n", 1)[1]
+    assert report.startswith("Traceback (most recent call last)"), message  # the report, not the log tail before it
+    assert "FakeUncaught: fake failure the worker cannot catch" in report
+    assert harness.client.status().last_error.startswith("GPU worker failed during job_0002 (worker exited, exit 1")
+    harness.render(harness.request())  # generation 2 appends to the same log
+    log = (harness.root / "gpu-worker.log").read_text(encoding="utf-8")
+    assert log.count(" started (") == 2 and "FakeUncaught: fake failure" in log
+    assert log.index("FakeUncaught: fake failure") < log.rindex(" started (")
+
+
 def test_fatal_device_error_ends_the_generation(harness) -> None:
     first = harness.render(harness.request())
     with pytest.raises(WorkerJobError) as err:

@@ -6,7 +6,8 @@ environment, which only a test harness sets (the client drops any inherited
 ``complete`` messages say ``fake`` / ``fake/json`` so they can never pass for a render.
 
 Prompt markers drive failure paths: ``[fake:oom]`` (recoverable OOM), ``[fake:fatal]``
-(lost CUDA context), ``[fake:crash]`` (process dies mid-job), ``[fake:hang]`` (never
+(lost CUDA context), ``[fake:crash]`` (process dies mid-job), ``[fake:uncaught]`` (an exception
+outside ``Exception`` escapes the worker: a traceback, exit 1), ``[fake:hang]`` (never
 finishes). ``IATDN_GPU_WORKER_FAKE_STARTUP`` = ``hang`` | ``fail`` exercises startup.
 """
 
@@ -25,6 +26,10 @@ from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_FAKE, RenderRe
 FAKE_ENV = "IATDN_GPU_WORKER_FAKE"
 FAKE_STARTUP_ENV = "IATDN_GPU_WORKER_FAKE_STARTUP"
 FAKE_OUTPUT_NAME = "fake-render.json"
+
+
+class FakeUncaught(BaseException):
+    """Like a Rust panic surfacing from a native extension: not an ``Exception``."""
 
 
 def _block_forever() -> None:
@@ -54,6 +59,8 @@ class FakePipeline:
         prompt = request.prompt
         if "[fake:crash]" in prompt:
             os._exit(17)
+        if "[fake:uncaught]" in prompt:
+            raise FakeUncaught("fake failure the worker cannot catch")
         if "[fake:hang]" in prompt:
             _block_forever()
         if "[fake:oom]" in prompt:

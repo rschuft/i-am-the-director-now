@@ -22,6 +22,7 @@ import uvicorn  # noqa: E402
 from uvicorn.logging import DefaultFormatter  # noqa: E402
 
 from i_am_the_director_now import __version__  # noqa: E402
+from i_am_the_director_now.childproc import rotate_logs  # noqa: E402
 from i_am_the_director_now.server.api import AppServer as _StreamEndingServer  # noqa: E402
 from i_am_the_director_now.server.api import uvicorn_config  # noqa: E402
 from i_am_the_director_now.settings import DEFAULT_PORT, load_settings  # noqa: E402
@@ -65,6 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     configure_logging()
     settings = load_settings(port=args.port)
+    rotate_logs(settings.run_logs())  # keep the previous runs' logs (bounded) instead of truncating them
     server = AppServer(
         uvicorn_config(settings, warm_up=not args.no_warmup),
         url=f"http://{settings.host}:{settings.port}/",

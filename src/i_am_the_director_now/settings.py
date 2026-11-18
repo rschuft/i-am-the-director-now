@@ -118,6 +118,20 @@ class Settings:
         return self.local_dir / "logs"
 
     @property
+    def gpu_worker_log(self) -> Path:
+        """The GPU worker's stderr (every generation of one app run; earlier runs in ``.1`` ...)."""
+        return self.logs_dir / "gpu-worker.log"
+
+    @property
+    def director_log(self) -> Path:
+        """The CPU director's llama-server output (rotated per app run like the worker log)."""
+        return self.logs_dir / "director-llama-server.log"
+
+    def run_logs(self) -> tuple[Path, ...]:
+        """The child-process logs that start fresh at each app start (the previous runs are kept)."""
+        return (self.gpu_worker_log, self.director_log)
+
+    @property
     def default_director_prompt(self) -> Path:
         return self.repo_root / "config" / "director.system.default.md"
 

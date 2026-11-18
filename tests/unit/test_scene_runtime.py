@@ -691,3 +691,14 @@ def test_a_missing_head_bundle_fails_the_epoch_instead_of_serving_nothing(tmp_pa
         assert a0.result.bundle_id in snap.last_error and "does not verify" in snap.last_error
     finally:
         rt.close()
+
+
+def test_job_failure_text_keeps_its_summary_and_its_end() -> None:
+    from i_am_the_director_now.domain.runtime import clip_error
+
+    assert clip_error("short") == "short"
+    text = "WorkerCrashed: GPU worker failed (exit 1)\n" + "x" * 9000 + "\nPanicException: the real cause"
+    clipped = clip_error(text, 1000)
+    assert len(clipped) == 1000
+    assert clipped.startswith("WorkerCrashed: GPU worker failed (exit 1)\n[...]\n")
+    assert clipped.endswith("PanicException: the real cause")

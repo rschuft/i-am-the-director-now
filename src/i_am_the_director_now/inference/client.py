@@ -14,6 +14,7 @@ reports ``bundle_missing`` with an actionable message instead of failing the app
 
 from __future__ import annotations
 
+import logging
 import os
 import queue
 import sys
@@ -25,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any
 
-from i_am_the_director_now.childproc import ManagedChild, child_environment, describe_exit_code
+from i_am_the_director_now.childproc import ManagedChild, child_environment, crash_excerpt, describe_exit_code
 from i_am_the_director_now.inference import protocol
 from i_am_the_director_now.inference.protocol import (
     Complete,
@@ -40,6 +41,9 @@ from i_am_the_director_now.inference.protocol import (
 BUNDLE_MISSING_MESSAGE = "LTX bundle not installed — run bootstrap -Models after Hugging Face access"
 WORKER_MODULE = "i_am_the_director_now.inference.worker"
 _QUEUE_LIMIT = 256
+_DRAIN_S = 10.0  # bound on reading a dead worker's remaining stderr
+
+log = logging.getLogger("i_am_the_director_now.gpu_worker_client")
 _EOF = object()
 
 
@@ -280,7 +284,8 @@ class GpuWorkerClient:
                     code = child.wait(10.0)
                 except Exception:  # noqa: BLE001 - reported as unknown
                     code = None
-                tail = "\n".join(child.output.lines()[-20:])
+                child.drain(_DRAIN_S)  # the last stderr lines (a traceback) arrive after stdout's end
+                tail = crash_excerpt(child.output.lines())
                 raise WorkerUnavailable(f"GPU worker exited during startup (exit {describe_exit_code(code)}):\n{tail}")
             if isinstance(item, ErrorMessage):
                 raise WorkerUnavailable(f"GPU worker startup failed: {item.code}: {item.message}")
@@ -418,25 +423,35 @@ class GpuWorkerClient:
         raise WorkerJobError(error)
 
     def _crashed(self, request: RenderRequest, why: str, *, kill: bool = False) -> None:
-        """Record a crash or protocol break, make sure the worker tree is gone, and raise."""
+        """Record a crash or protocol break, make sure the worker tree is gone, and raise.
+
+        The raised message carries the worker's own crash report (its Python traceback, fatal
+        error or faulthandler dump; else its last log lines), read after the worker exited and
+        its stderr was drained, so the report is complete. The full output stays in the worker
+        log (appended per generation, rotated per app run).
+        """
         with self._lock:
             child = self._child
             code = None
-            tail = self._tail()
             if child is not None and not kill:
                 try:
                     code = child.wait(10.0)
                 except Exception:  # noqa: BLE001 - terminated below
                     code = None
-            self._kill()
+            self._kill()  # terminates the tree and joins the output reader
             if code is None:
                 code = self._last_exit_code
             self._last_exit_code = code
+            report = crash_excerpt(child.output.lines()) if child is not None else ""
             self._state = "crashed"
             self._last_error = self._message = (
                 f"GPU worker failed during {request.job_id} ({why}, exit {describe_exit_code(code)})"
             )
-        raise WorkerCrashed(f"{self._message}\n{tail}")
+            if code == 1 and "Traceback (most recent call last)" not in report:
+                self._last_error += "; exit 1 without a Python traceback (a native exit(1) or an external termination)"
+            message = self._last_error
+        log.error("%s\nworker stderr:\n%s", message, report)
+        raise WorkerCrashed(f"{message}\nworker stderr:\n{report}")
     # -- status ----------------------------------------------------------------------
 
     def status(self) -> WorkerStatus:
@@ -479,5 +494,5 @@ def default_worker_config(settings: Any, *, extra_roots: Sequence[Path] = ()) ->
     return WorkerConfig(
         allow_roots=(settings.media_dir, *extra_roots),
         cwd=settings.local_dir,
-        log_file=settings.logs_dir / "gpu-worker.log",
+        log_file=settings.gpu_worker_log,
     )

@@ -361,7 +361,7 @@ Nothing below is committed; `.venv\` and `.local\` are Git-ignored.
 | `.local\cache\` | uv, Hugging Face and other download caches; `model-hashes.json` caches replacement-model SHA-256; `web-build.json` stamps the `web\dist` build |
 | `.local\media\` | Generated media, capped at 2 GiB (see *Storage*): `staging\`, `published\`, `uploads\`, `trash\` |
 | `.local\data\state.sqlite3` | Scene memory (SQLite): scenes, directions, scene context, preferences, model selection per launch |
-| `.local\logs\` | Logs: `gpu-worker.log`, `director-llama-server.log` (rewritten at each start), `update.log` |
+| `.local\logs\` | Logs: `gpu-worker.log`, `director-llama-server.log` (a new file at each start; the previous runs are kept as `.log.1` ... `.log.4`, at most 4 MiB each), `update.log` |
 
 ## Scene memory and restarts
 
@@ -408,7 +408,8 @@ on a later pass.
 
 Cleanup only ever touches `.local\media\`. Models (`.local\models\`, including your
 replacements), the database, configuration and logs are never removed. Logs do not grow
-without bound: each child-process log is rewritten at every start and capped at 4 MiB.
+without bound: each child-process log starts a new file at every app start and rotates at
+4 MiB, keeping at most four older files (the previous runs, so a crash report survives a restart).
 
 ## Replacing models
 
