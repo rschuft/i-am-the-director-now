@@ -1,7 +1,9 @@
 # I Am the Director Now
 
-A local, continuously steerable video director for Windows. An image and an
-optional seed prompt establish an opening scene; short follow-up directions
+A local, continuously steerable video director for Windows. An uploaded image is
+the opening scene; an optional seed prompt describes the action it opens with
+(it cannot move the scene to a different place or change its look; the pinned
+model always starts from the image as uploaded). Short follow-up directions
 steer new action segments separated by animated idle loops. A small CPU visual
 director (Gemma 4 E2B QAT, via llama.cpp) interprets scene intent, while the
 official LTX-2.5 pipeline renders synchronized video and audio on the GPU.
@@ -174,7 +176,7 @@ Landed:
 
 - **S00** Repository bootstrap and clone-local environment
 - **S01** Pinned dependencies (`uv.lock`, `components.lock.toml`) and verified model assets
-- **S02** CPU visual director, bootstrap resolution and editable prompt
+- **S02** CPU visual director, opening resolution and editable prompt
 - **S03** Resident LTX GPU worker (protocol v1) with Windows CPU-offload support
 - **S04** FFmpeg action packaging, exact last-frame anchor and atomic bundle publish
 

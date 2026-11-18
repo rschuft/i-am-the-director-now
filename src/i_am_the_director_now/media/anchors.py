@@ -9,9 +9,9 @@ Two sources produce an anchor:
   one ``width x height`` RGB frame. YUV -> RGB uses the stream's matrix (BT.709 when the
   stream does not say; upstream ``encode_video`` and the re-encode path both tag BT.709),
   limited -> full range, full-precision chroma.
-* :func:`normalize_upload` - an uploaded still becomes a literal anchor (A0) or a
-  temporary bootstrap reference. It is decoded the way upstream ``media_io.decode_image``
-  feeds an image to LTX (EXIF orientation applied - all eight orientations, where upstream
+* :func:`normalize_upload` - an uploaded still becomes a literal anchor (A0, image only)
+  or the literal first frame of a seeded opening. It is decoded the way upstream
+  ``media_io.decode_image`` feeds an image to LTX (EXIF orientation applied - all eight orientations, where upstream
   handles only the three rotations - embedded ICC profile converted to sRGB, RGB), then
   fitted with upstream's conditioning geometry, ``resize_and_center_crop``:
   scale to COVER the canvas (``ceil(src * max(H/src_h, W/src_w))``) and center-crop

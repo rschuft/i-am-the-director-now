@@ -10,7 +10,7 @@ Credit is given below as a courtesy.
 | File | Use | Commons file page | Author | Original upload | Unsplash source |
 |---|---|---|---|---|---|
 | `person_beside_table.jpg` | continuation: person at a nearly empty table ("set the table") | https://commons.wikimedia.org/wiki/File:Woman_in_empty_restaurant_(Unsplash).jpg | Frank Marino (2017-03-05) | 4610x3073, Commons SHA-1 `74d49c2a4e9add16e4a71b8456dee0128963be80` | https://unsplash.com/photos/ZkcoadIaCzE |
-| `portrait.jpg` | reference bootstrap: portrait subject | https://commons.wikimedia.org/wiki/File:Man_with_a_white_beard_and_glasses,_by_Angelina_Litvin,_2015-10-05_(Unsplash).jpg | Angelina Litvin (2015-10-05) | 3648x5472, Commons SHA-1 `01ae42fc494d2a340fd5001992cfc13ff6e4bae6` | https://unsplash.com/photos/52R7t7x8CPI |
+| `portrait.jpg` | seeded opening: portrait subject | https://commons.wikimedia.org/wiki/File:Man_with_a_white_beard_and_glasses,_by_Angelina_Litvin,_2015-10-05_(Unsplash).jpg | Angelina Litvin (2015-10-05) | 3648x5472, Commons SHA-1 `01ae42fc494d2a340fd5001992cfc13ff6e4bae6` | https://unsplash.com/photos/52R7t7x8CPI |
 
 ## Derivation
 

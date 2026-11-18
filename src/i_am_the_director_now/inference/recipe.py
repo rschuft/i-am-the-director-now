@@ -34,38 +34,13 @@ STAGE1_WIDTH = WIDTH // 2
 STAGE1_HEIGHT = HEIGHT // 2
 
 # Image conditioning strengths (recipe-locked; requests must carry exactly these).
-# Continuation and idle start: the committed anchor replaces latent frame 0.
+# Seeded opening, continuation and idle start: the normalized upload or the committed anchor
+# replaces latent frame 0, so it is the literal first frame.
 ANCHOR_REPLACE_STRENGTH = 1.0
-# Reference bootstrap: the uploaded reference guides frame 0 instead of replacing it, so
-# the seed prompt can move/alter the scene. Identity transfer is best-effort.
-# What strength means upstream (ltx-core VideoConditionByKeyframeIndex, GaussianNoiser,
-# ltx-pipelines helpers.post_process_latent/timesteps_from_mask): the guide is appended as
-# extra tokens at RoPE time frame_idx (0, the same time as the output's first frame) with
-# denoise mask 1 - strength. They start as lerp(reference, noise, 1 - strength), are
-# denoised at timestep sigma * (1 - strength), and every step's prediction is pulled back
-# to strength * reference + (1 - strength) * prediction. At 0.8 (the upstream example for
-# a LATER keyframe, docs/conditioning.md) the guide stays an almost-clean copy of the
-# reference at time 0. The model then continues it like an image-to-video first frame: the
-# S03b render (2026-11-17) kept the portrait's face, framing and grey backdrop and showed no
-# space station. S03c chose 0.5: the guide starts half-noised and each prediction is pulled
-# only halfway back, so the prompt should be able to move the time-0 keyframe. Measured
-# (S03c, 2026-11-17, docs/build-provenance.md): 0.5 and one further trial at 0.3 both still
-# reproduced the reference's layout.
-# S03d (2026-11-17) traced it and found the strength intact: the same 0.5 reaches stage 1 AND
-# stage 2 (DistilledPipeline stamps one conditioning factory on each chunk;
-# spatially_upsample_chunks passes it through and denoise_chunks re-encodes the guide at the
-# stage-2 size with the same strength; tests/contract/test_ltx_adapter_binding.py pins this).
-# What it cannot change is WHERE the guide sits: frame_idx=0 puts its tokens on exactly the
-# RoPE time and spatial grid of output latent frame 0. The model treats that as the clip's
-# first frame and copies the guide's composition. Two real renders with the whole portrait
-# fitted into the canvas (blurred fill, then flat grey fill) reproduced the fitted still,
-# fill bars included, in all 49 frames, and no space station appeared. So the earlier reading
-# "the center crop, not the strength, keeps the setting" was wrong: the crop only sets WHICH
-# composition gets copied. Upstream's center crop stays (it yields a full-frame A0 with no
-# invented bars). 0.5 is kept: lowering it changed nothing visible.
-# Measured limitation: a frame-0 guide gives "this image, animated", not "this subject in a
-# new setting".
-BOOTSTRAP_GUIDE_STRENGTH = 0.5
+# There is no soft frame-0 guide mode. Measured (S03b-S03d, docs/build-provenance.md): a
+# frame-0 ImageGuide at any strength tried (0.8, 0.5, 0.3) reproduces the image as the
+# opening frame; the pinned model cannot place the image's subject in a new setting. A seed
+# prompt therefore describes motion that starts from the image (S03e).
 # Anchor-matched idle (S05): the same anchor also guides the final frame so the clip can
 # return to its start pose. 1.0 matches the upstream keyframe-interpolation CLI examples.
 IDLE_END_GUIDE_STRENGTH = 1.0

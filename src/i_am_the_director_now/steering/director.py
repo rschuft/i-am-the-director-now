@@ -1,10 +1,10 @@
-"""CPU visual director: image-grounded bootstrap and continuation prompts.
+"""CPU visual director: image-grounded opening and continuation prompts.
 
 Two narrow tasks, both served by one resident CPU llama.cpp service:
 
-* :meth:`Director.resolve_bootstrap` - the uploaded reference image plus the user's seed
-  prompt become one compact opening-scene caption. The image is a subject/reference for
-  soft render guidance; subject fidelity is best-effort, never an identity guarantee.
+* :meth:`Director.resolve_opening` - the uploaded image (the literal first frame of the
+  seeded opening) plus the user's seed prompt become one grounded LTX action prompt that
+  starts from that image. There is no prior scene context.
 * :meth:`Director.resolve_direction` - the committed boundary anchor, compact scene
   context and the user's short instruction become one grounded LTX action prompt.
 
@@ -43,7 +43,7 @@ from i_am_the_director_now.steering.llama_server import (
 from i_am_the_director_now.steering.prompt_loader import SPECIAL_TOKEN_RE, PromptLoader
 from i_am_the_director_now.steering.scene_context import SceneContext
 
-MODE_BOOTSTRAP = "reference_bootstrap"
+MODE_OPENING = "seeded_opening"
 MODE_CONTINUATION = "continuation"
 ENHANCEMENT_FAILED = "enhancement_failed"
 
@@ -89,7 +89,7 @@ class AnchorRef:
 
 @dataclass(frozen=True)
 class DirectorSource:
-    image_role: str  # "reference" (bootstrap upload) or "anchor" (committed boundary frame)
+    image_role: str  # "upload" (seeded-opening first frame) or "anchor" (committed boundary frame)
     image_path: str
     image_sha256: str
     anchor_id: str | None
@@ -156,11 +156,11 @@ def neutralize_markup(text: str) -> str:
     return _TAG_RE.sub(lambda m: "‹" + m.group(1) + "›", text)
 
 
-def bootstrap_task_text() -> str:
+def opening_task_text() -> str:
     return (
-        "## Current task: bootstrap mode\n"
-        "The attached image is the uploaded subject/reference image for a NEW scene; there is no prior "
-        "scene context. Write the opening-scene prompt for the user's seed prompt."
+        "## Current task: opening mode\n"
+        "The attached image is the uploaded image and the exact first frame of the opening scene; there is "
+        "no prior scene context. Write the prompt for the opening action requested by the user's seed prompt."
     )
 
 
@@ -208,7 +208,7 @@ _UNTERMINATED_THOUGHT_RE = re.compile(r"<\|channel>|<think>|<thinking>|<thought>
 _FENCE_RE = re.compile(r"^```[\w-]*\s*\n?(.*?)\n?```$", re.DOTALL)
 _LABEL_RE = re.compile(
     r"^(?:#+\s*)?(?:\*\*|__)?(?:here(?:'s| is)\b[^:\n]{0,80}|sure\b[^:\n]{0,60}|okay\b[^:\n]{0,60}"
-    r"|(?:(?:final|generation|cinematic|video|action|bootstrap|opening[- ]scene|ltx)\s+)*"
+    r"|(?:(?:final|generation|cinematic|video|action|opening(?:[- ]scene)?|ltx)\s+)*"
     r"(?:prompt|caption|output|answer|description))(?:\*\*|__)?\s*:\s*(?:\*\*|__)?",
     re.IGNORECASE,
 )
@@ -320,20 +320,19 @@ class Director:
         self.max_output_tokens = max_output_tokens
         self._clock = clock
 
-    def resolve_bootstrap(
-        self, reference_image: Path, seed_prompt: str, system_prompt_sha: str, *, timeout_s: float | None = None
+    def resolve_opening(
+        self, image: Path, seed_prompt: str, system_prompt_sha: str, *, timeout_s: float | None = None
     ) -> DirectorResult:
         seed = _user_text(seed_prompt, "seed prompt")
-        data, mime = read_image(reference_image)
+        data, mime = read_image(image)
         revision = self._prompts.revision(system_prompt_sha)
         source = DirectorSource(
-            "reference", str(reference_image), hashlib.sha256(data).hexdigest(), None, None, 0, None,
-            revision.sha256, self.bundle_id,
+            "upload", str(image), hashlib.sha256(data).hexdigest(), None, None, 0, None, revision.sha256, self.bundle_id
         )  # fmt: skip
         messages = build_messages(
-            revision.text, bootstrap_task_text(), image_data_url(data, mime), "Seed prompt (the user's exact words)", seed
+            revision.text, opening_task_text(), image_data_url(data, mime), "Seed prompt (the user's exact words)", seed
         )
-        return self._resolve(MODE_BOOTSTRAP, seed, messages, source, timeout_s)
+        return self._resolve(MODE_OPENING, seed, messages, source, timeout_s)
 
     def resolve_direction(
         self,

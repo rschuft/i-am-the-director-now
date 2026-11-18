@@ -26,7 +26,7 @@ REPO = Path(__file__).resolve().parents[2]
 BUNDLE = "ltx25-distilled@49b093a39c19"
 OUT = "C:\\media\\staging\\job_0042"
 ANCHOR = "C:\\media\\anchors\\anchor_0041.png"
-REFERENCE = "C:\\media\\uploads\\reference.jpg"
+UPLOAD = "C:\\media\\uploads\\opening.png"
 
 
 def _common(**kw):
@@ -60,11 +60,12 @@ def test_recipe_matches_components_lock() -> None:
 
 
 def test_mode_constructors_lock_the_upstream_bindings() -> None:
-    boot = RenderRequest.reference_bootstrap(reference_path=REFERENCE, **_common())
+    opening = RenderRequest.seeded_opening(image_path=UPLOAD, **_common())
     cont = RenderRequest.continuation(anchor_path=ANCHOR, **_common())
     idle = RenderRequest.idle(anchor_path=ANCHOR, **_common())
-    assert [(c.binding, c.frame_idx, c.strength) for c in boot.conditioning] == [
-        ("guide", 0, recipe.BOOTSTRAP_GUIDE_STRENGTH)
+    # The seeded opening's upload is the literal first frame, bound exactly like an anchor.
+    assert [(c.path, c.binding, c.frame_idx, c.strength) for c in opening.conditioning] == [
+        (UPLOAD, "replace", 0, recipe.ANCHOR_REPLACE_STRENGTH)
     ]
     assert [(c.binding, c.frame_idx, c.strength) for c in cont.conditioning] == [
         ("replace", 0, recipe.ANCHOR_REPLACE_STRENGTH)
@@ -73,7 +74,7 @@ def test_mode_constructors_lock_the_upstream_bindings() -> None:
         (ANCHOR, "replace", 0),
         (ANCHOR, "guide", 48),
     ]
-    for request in (boot, cont, idle):
+    for request in (opening, cont, idle):
         assert (request.width, request.height, request.fps, request.frames) == (576, 320, 24, 49)
         assert decode_server_message(encode(request)) == request
 
@@ -81,12 +82,13 @@ def test_mode_constructors_lock_the_upstream_bindings() -> None:
 @pytest.mark.parametrize(
     ("mode", "items", "why"),
     [
-        ("reference_bootstrap", [(REFERENCE, 0, "replace", 1.0)], "bootstrap must guide, never replace"),
-        ("reference_bootstrap", [(REFERENCE, 0, "guide", 1.0)], "guide strength is recipe-locked"),
+        ("seeded_opening", [(UPLOAD, 0, "guide", 0.5)], "the opening replaces frame 0, never a soft guide"),
+        ("seeded_opening", [(UPLOAD, 0, "replace", 0.5)], "replace strength is recipe-locked"),
+        ("reference_bootstrap", [(UPLOAD, 0, "guide", 0.5)], "the soft-guide mode is gone"),
         ("continuation", [(ANCHOR, 0, "guide", 1.0)], "continuation replaces frame 0"),
         ("continuation", [(ANCHOR, 9, "replace", 1.0)], "continuation anchors frame 0"),
         ("idle", [(ANCHOR, 0, "replace", 1.0)], "idle needs the end guide"),
-        ("idle", [(ANCHOR, 0, "replace", 1.0), (REFERENCE, 48, "guide", 1.0)], "same anchor at both ends"),
+        ("idle", [(ANCHOR, 0, "replace", 1.0), (UPLOAD, 48, "guide", 1.0)], "same anchor at both ends"),
     ],
 )
 def test_mode_conditioning_shapes_are_enforced(mode, items, why) -> None:

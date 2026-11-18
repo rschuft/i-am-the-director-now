@@ -71,19 +71,17 @@ def test_startup_status(service: DirectorService) -> None:
     assert len(status.prompt_revision) == 64
 
 
-def test_continuation_and_bootstrap_share_one_resident_server(service: DirectorService) -> None:
+def test_continuation_and_opening_share_one_resident_server(service: DirectorService) -> None:
     sha = service.prompts.current().sha256
     ctx = SceneContext(epoch=1, context_revision=1, anchor_revision=0)
     cont = service.director.resolve_direction(AnchorRef("anchor_0000", TABLE, 0), "set the table", ctx, sha)
-    boot = service.director.resolve_bootstrap(
-        PORTRAIT, "use the subject from this image but place them on a space station", sha
-    )
-    for result in (cont, boot):
+    opening = service.director.resolve_opening(PORTRAIT, "he smiles and slowly turns his head toward the window", sha)
+    for result in (cont, opening):
         assert result.enhanced, result.failure_reason
         assert result.prompt != result.original_text and 5 <= len(result.prompt.split()) <= 250
     assert cont.original_text == "set the table" and "table" in cont.prompt.lower()
-    assert "station" in boot.prompt.lower()
-    assert cont.server_pid == boot.server_pid == service.server.pid
+    assert "window" in opening.prompt.lower() and opening.source.image_role == "upload"
+    assert cont.server_pid == opening.server_pid == service.server.pid
 
 
 def test_cpu_only(service: DirectorService) -> None:
@@ -122,5 +120,5 @@ def test_timeout_returns_literal_and_service_survives(service: DirectorService) 
     assert result.diagnostic == ENHANCEMENT_FAILED and result.failure_reason == "timeout"
     assert result.prompt == "set the table" and not result.enhanced
     assert service.server.alive and service.server.pid == pid
-    after = service.director.resolve_bootstrap(PORTRAIT, "place them on a space station", sha)
+    after = service.director.resolve_opening(PORTRAIT, "he smiles", sha)
     assert after.enhanced and after.server_pid == pid

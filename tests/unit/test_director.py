@@ -9,7 +9,7 @@ import pytest
 from i_am_the_director_now.steering.director import (
     DEFAULT_SAMPLING,
     ENHANCEMENT_FAILED,
-    MODE_BOOTSTRAP,
+    MODE_OPENING,
     MODE_CONTINUATION,
     AnchorRef,
     Director,
@@ -117,19 +117,19 @@ def test_continuation_message_order_and_payload(prompts, png) -> None:
     assert result.timings.generated_tokens == 40 and result.timings.total_ms >= 0
 
 
-def test_bootstrap_uses_reference_image_and_seed(prompts, tmp_path) -> None:
+def test_opening_uses_the_uploaded_image_and_seed(prompts, tmp_path) -> None:
     jpeg = tmp_path / "portrait.jpg"
     jpeg.write_bytes(b"\xff\xd8\xff\xe0" + b"\x00" * 32)
-    transport = FakeTransport("The same person from the reference image stands in a bright orbital station corridor, calm.")
+    transport = FakeTransport("A medium shot shows the bearded man in glasses; he smiles and slowly turns his head toward the window.")
     director = Director(transport, prompts, BUNDLE)
-    seed = "use the subject from this image but place them on a space station"
-    result = director.resolve_bootstrap(jpeg, seed, prompts.current().sha256)
+    seed = "he smiles and slowly turns his head toward the window"
+    result = director.resolve_opening(jpeg, seed, prompts.current().sha256)
     system, user = transport.calls[0][0]["messages"]
-    assert "bootstrap mode" in system["content"] and "Scene context" not in system["content"]
+    assert "opening mode" in system["content"] and "Scene context" not in system["content"]
     assert user["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
     assert user["content"][1]["text"].endswith(seed)
-    assert result.mode == MODE_BOOTSTRAP and result.enhanced
-    assert result.original_text == seed and result.source.image_role == "reference"
+    assert result.mode == MODE_OPENING and result.enhanced
+    assert result.original_text == seed and result.source.image_role == "upload"
     assert result.source.anchor_id is None
 
 
@@ -152,10 +152,10 @@ def test_failures_fall_back_to_literal_text(prompts, png, failure, reason) -> No
     assert result.failure_reason.startswith(reason)
 
 
-def test_bootstrap_failure_returns_literal_seed(prompts, png) -> None:
+def test_opening_failure_returns_literal_seed(prompts, png) -> None:
     director = Director(FakeTransport(LlamaRequestTimeout("t")), prompts, BUNDLE)
-    seed = "  place them on a space station  "
-    result = director.resolve_bootstrap(png, seed, prompts.current().sha256)
+    seed = "  he smiles and turns toward the window  "
+    result = director.resolve_opening(png, seed, prompts.current().sha256)
     assert result.prompt == seed and result.diagnostic == ENHANCEMENT_FAILED
 
 
@@ -196,7 +196,7 @@ def test_invalid_images_rejected(prompts, tmp_path) -> None:
     gif.write_bytes(b"GIF89a....")
     for path in (gif, tmp_path / "missing.png"):
         with pytest.raises(DirectorInputError):
-            director.resolve_bootstrap(path, "seed", sha)
+            director.resolve_opening(path, "seed", sha)
 
 
 def test_user_markup_is_neutralized_for_the_model_only(prompts, png) -> None:

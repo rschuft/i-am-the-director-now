@@ -14,8 +14,9 @@ Request ``width``/``height`` are FINAL decoded pixels; upstream derives the half
 ``replace`` (``ImageReplace``, a latent-start pixel frame) or ``guide`` (``ImageGuide``,
 any pixel frame), each at a recipe-locked strength:
 
+* ``seeded_opening``: the normalized upload replaces frame 0 (it is the literal first
+  frame; the seed prompt describes the motion that starts from it).
 * ``continuation``: the committed anchor replaces frame 0.
-* ``reference_bootstrap``: the uploaded reference guides frame 0 (never replaces it).
 * ``idle``: the committed anchor replaces frame 0 and the same anchor guides the last
   frame (frame 48 is not a latent start, so the end can only be a guide).
 
@@ -41,7 +42,7 @@ MAX_PROMPT_CHARS = 4000
 MAX_MESSAGE_CHARS = 2000
 MAX_PATH_CHARS = 1024
 
-MODES = ("reference_bootstrap", "continuation", "idle")
+MODES = ("seeded_opening", "continuation", "idle")
 BINDINGS = ("replace", "guide")
 PHASES = ("accepted", "conditioning", "diffusion", "decode", "encode")
 ERROR_CODES = (
@@ -203,9 +204,7 @@ class Conditioning:
 
 def expected_conditioning_shape(mode: str, frames: int) -> tuple[tuple[str, int, float], ...]:
     """(binding, frame_idx, strength) per item, as the locked recipe requires for ``mode``."""
-    if mode == "reference_bootstrap":
-        return (("guide", 0, recipe.BOOTSTRAP_GUIDE_STRENGTH),)
-    if mode == "continuation":
+    if mode in ("seeded_opening", "continuation"):
         return (("replace", 0, recipe.ANCHOR_REPLACE_STRENGTH),)
     if mode == "idle":
         return (("replace", 0, recipe.ANCHOR_REPLACE_STRENGTH), ("guide", frames - 1, recipe.IDLE_END_GUIDE_STRENGTH))
@@ -264,9 +263,9 @@ class RenderRequest:
 
     # Recipe-locked constructors used by the coordinator.
     @classmethod
-    def reference_bootstrap(cls, *, reference_path: str, **kw: Any) -> RenderRequest:
-        cond = (Conditioning(reference_path, 0, "guide", recipe.BOOTSTRAP_GUIDE_STRENGTH),)
-        return cls(mode="reference_bootstrap", conditioning=cond, **_profile_defaults(kw))
+    def seeded_opening(cls, *, image_path: str, **kw: Any) -> RenderRequest:
+        cond = (Conditioning(image_path, 0, "replace", recipe.ANCHOR_REPLACE_STRENGTH),)
+        return cls(mode="seeded_opening", conditioning=cond, **_profile_defaults(kw))
 
     @classmethod
     def continuation(cls, *, anchor_path: str, **kw: Any) -> RenderRequest:

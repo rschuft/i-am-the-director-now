@@ -76,7 +76,7 @@ class Harness:
         self.root = root
         self.media = root / "media"
         self.media.mkdir()
-        shutil.copy(IMAGES / "portrait.jpg", self.media / "reference.jpg")
+        shutil.copy(IMAGES / "portrait.jpg", self.media / "opening.jpg")
         shutil.copy(IMAGES / "person_beside_table.jpg", self.media / "anchor_0001.jpg")
         env = (("IATDN_GPU_WORKER_FAKE", "1"),) + tuple(cfg.pop("env", ()))
         self.client = GpuWorkerClient(
@@ -102,9 +102,9 @@ class Harness:
         out.mkdir(parents=True)
         common = dict(job_id=job, revision=self._jobs, model_bundle_id=FAKE_BUNDLE, prompt=prompt, seed=self._jobs,
                       output_dir=os.path.realpath(out))  # fmt: skip
-        if mode == "reference_bootstrap":
-            return RenderRequest.reference_bootstrap(
-                reference_path=os.path.realpath(self.media / "reference.jpg"), **common
+        if mode == "seeded_opening":
+            return RenderRequest.seeded_opening(
+                image_path=os.path.realpath(self.media / "opening.jpg"), **common
             )
         if mode == "idle":
             return RenderRequest.idle(anchor_path=os.path.realpath(self.media / "anchor_0001.jpg"), **common)
@@ -128,19 +128,19 @@ def harness(tmp_path):
         assert _gone(h.pids), f"leftover worker processes: {[p for p in h.pids if _alive(p)]}"
 
 
-def test_round_trip_same_resident_worker_for_bootstrap_continuation_idle(harness) -> None:
+def test_round_trip_same_resident_worker_for_opening_continuation_idle(harness) -> None:
     phases: list[str] = []
-    boot = harness.render(harness.request("reference_bootstrap"), on_progress=lambda p: phases.append(p.phase))
+    opening = harness.render(harness.request("seeded_opening"), on_progress=lambda p: phases.append(p.phase))
     status = harness.client.status()
     assert status.ready and status.generation == 1 and status.fake
     cont = harness.render(harness.request("continuation"))
     idle = harness.render(harness.request("idle"))
     assert phases == ["accepted", "conditioning", "diffusion", "decode", "encode"]
-    assert boot.worker_pid == cont.worker_pid == idle.worker_pid == status.worker_pid
-    assert [r.jobs_completed for r in (boot, cont, idle)] == [1, 2, 3]
-    assert {r.load_count for r in (boot, cont, idle)} == {1}
-    assert (boot.mode, cont.mode, idle.mode) == ("reference_bootstrap", "continuation", "idle")
-    for done in (boot, cont, idle):
+    assert opening.worker_pid == cont.worker_pid == idle.worker_pid == status.worker_pid
+    assert [r.jobs_completed for r in (opening, cont, idle)] == [1, 2, 3]
+    assert {r.load_count for r in (opening, cont, idle)} == {1}
+    assert (opening.mode, cont.mode, idle.mode) == ("seeded_opening", "continuation", "idle")
+    for done in (opening, cont, idle):
         assert done.media_format == protocol.MEDIA_FORMAT_FAKE and Path(done.media_path).name == FAKE_OUTPUT_NAME
         assert Path(done.media_path).is_file()
         assert (done.width, done.height, done.stage1_width, done.stage1_height) == (576, 320, 288, 160)

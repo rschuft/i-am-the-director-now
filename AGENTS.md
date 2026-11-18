@@ -18,7 +18,7 @@ supersede this baseline explicitly.
 
 ## Build-first policy
 
-The engineering decisions in this seed are settled. **Implement the product, do not
+The engineering decisions in this repository are settled. **Implement the product, do not
 research architecture alternatives.** Work in the stated order through S13 to
 produce the first working Windows application. S14 (native NVFP4 Windows port)
 and S15 (optional further performance tuning) are **deferred enhancements**,
@@ -56,8 +56,9 @@ not automatic next steps or requirements for release.
   and record exact hashes on the Windows machine during S01.
 - CPU Gemma directs scenes; it never uses GPU. RTX 5090 is reserved for LTX.
 - Always separate requested action from observed scene changes.
-- Bootstrap image guidance is best-effort for identity transfer. The generated
-  bootstrap result, not the original reference, provides canonical A0.
+- Image plus seed prompt is a seeded opening: the normalized upload is the first
+  frame and the seed prompt describes the action (it cannot change the setting).
+  The opening render's last frame, not the original upload, provides canonical A0.
 - Only validated, atomic action+idle+anchor bundles are published.
 - Never discard active or leased media; do not leak tokens, weights or uploads.
 

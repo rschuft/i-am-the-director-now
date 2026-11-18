@@ -1,4 +1,4 @@
-"""Real resident LTX worker smoke (S03 part B): one bootstrap + one continuation on one CUDA context.
+"""Real resident LTX worker smoke (S03 part B): one seeded opening + one continuation on one CUDA context.
 
 The same two real renders are then packaged by S04 (media.package): browser MP4 (remux of
 upstream's H.264/AAC), exact last-frame anchor and a part manifest that must retain the
@@ -9,8 +9,8 @@ access). Run explicitly:
     .venv\\Scripts\\python.exe -I -m pytest -m windows_gpu tests/windows_gpu/test_ltx_worker_smoke.py -s
 
 Prompts come from the real CPU director (llama.cpp, CPU only), never hardcoded scene text.
-Bootstrap identity transfer from the reference image is best-effort by design: this test
-checks the render contract, not likeness.
+The seeded opening renders from the normalized upload (the literal first frame, as in the
+product); this test checks the render contract, and the printed media are inspected by hand.
 """
 
 import json
@@ -24,7 +24,7 @@ import pytest
 
 from i_am_the_director_now.inference.client import GpuWorkerClient, WorkerConfig, ltx_bundle_probe
 from i_am_the_director_now.inference.protocol import RenderRequest
-from i_am_the_director_now.media.anchors import sha256_file, verify_anchor
+from i_am_the_director_now.media.anchors import normalize_upload, sha256_file, verify_anchor
 from i_am_the_director_now.media.bundle import read_part_manifest
 from i_am_the_director_now.media.ffmpeg import FFmpegTools
 from i_am_the_director_now.media.package import package_action
@@ -37,7 +37,7 @@ pytestmark = [pytest.mark.windows_gpu, pytest.mark.skipif(sys.platform != "win32
 REPO = Path(__file__).resolve().parents[2]
 IMAGES = REPO / "tests" / "fixtures" / "images"
 NO_WINDOW = 0x08000000
-SEED_PROMPT = "use the subject from this image but place them on a space station"
+SEED_PROMPT = "he smiles and slowly turns his head toward the window"
 INSTRUCTION = "set the table"
 GiB = 2**30
 
@@ -65,14 +65,14 @@ def _director_prompts(media: Path):
     service = start_director_service(SETTINGS)
     try:
         sha = service.prompts.current().sha256
-        boot = service.director.resolve_bootstrap(media / "reference.jpg", SEED_PROMPT, sha)
+        opening = service.director.resolve_opening(media / "opening.png", SEED_PROMPT, sha)
         cont = service.director.resolve_direction(
             AnchorRef("anchor_0000", media / "anchor_0000.jpg", 0), INSTRUCTION, SceneContext(), sha
         )
-        assert boot.enhanced and cont.enhanced, (boot.failure_reason, cont.failure_reason)
+        assert opening.enhanced and cont.enhanced, (opening.failure_reason, cont.failure_reason)
         pid = service.server.pid
         _assert_not_on_gpu(pid)
-        return boot, cont, pid
+        return opening, cont, pid
     finally:
         service.close()
 
@@ -88,12 +88,14 @@ def _assert_not_on_gpu(pid: int) -> None:
 
 
 @pytest.mark.skipif(SKIP is not None, reason=SKIP or "")
-def test_bootstrap_then_continuation_on_one_resident_worker(tmp_path) -> None:
+def test_seeded_opening_then_continuation_on_one_resident_worker(tmp_path) -> None:
     media = tmp_path / "media"
     media.mkdir()
-    shutil.copy(IMAGES / "portrait.jpg", media / "reference.jpg")
+    normalize_upload(IMAGES / "portrait.jpg", media / "opening.png")  # the product's literal first frame
     shutil.copy(IMAGES / "person_beside_table.jpg", media / "anchor_0000.jpg")
-    boot_dir, cont_dir, director_pid = _director_prompts(media)
+    opening_dir, cont_dir, director_pid = _director_prompts(media)
+    for direction in (opening_dir, cont_dir):
+        print(f"\ndirector {direction.mode} ({direction.original_text!r}): {direction.prompt}")
 
     client = GpuWorkerClient(
         WorkerConfig(allow_roots=(media,), cwd=SETTINGS.local_dir, log_file=tmp_path / "gpu-worker.log"),
@@ -112,35 +114,35 @@ def test_bootstrap_then_continuation_on_one_resident_worker(tmp_path) -> None:
                           output_dir=os.path.realpath(out))  # fmt: skip
             path = os.path.realpath(media / image)
             request = (
-                RenderRequest.reference_bootstrap(reference_path=path, **common)
-                if mode == "reference_bootstrap"
+                RenderRequest.seeded_opening(image_path=path, **common)
+                if mode == "seeded_opening"
                 else RenderRequest.continuation(anchor_path=path, **common)
             )
             return request, client.render(request, timeout_s=3600)
 
-        boot_req, boot = job("job_boot", "reference_bootstrap", boot_dir.prompt, "reference.jpg", 1)
+        opening_req, opening = job("job_opening", "seeded_opening", opening_dir.prompt, "opening.png", 1)
         cont_req, cont = job("job_cont", "continuation", cont_dir.prompt, "anchor_0000.jpg", 2)
         status = client.status()
         pids = [p for p in (status.pid, status.worker_pid) if p]
         _assert_not_on_gpu(director_pid)
 
         # Same process, same CUDA context, one pipeline build, no restart.
-        assert boot.worker_pid == cont.worker_pid == ready.worker_pid
+        assert opening.worker_pid == cont.worker_pid == ready.worker_pid
         assert status.generation == 1 and status.restarts == 0
-        assert (boot.load_count, cont.load_count, cont.cuda_init_count) == (1, 1, 1)
+        assert (opening.load_count, cont.load_count, cont.cuda_init_count) == (1, 1, 1)
         # No checkpoint reread on the second job except the Gemma text encoder, which the recipe
         # disk-streams per job (recipe.RETENTION: everything pinned does not fit in 61.6 GiB RAM).
         files = read_bundle_manifest(SETTINGS.bundle_manifest_file)["ltx"]["files"]
         bundle_bytes = sum(f["bytes"] for f in files)
         text_encoder_bytes = next(f["bytes"] for f in files if f["path"].startswith("text_encoders/"))
-        assert boot.io_read_bytes > bundle_bytes - text_encoder_bytes, (boot.io_read_bytes, bundle_bytes)
+        assert opening.io_read_bytes > bundle_bytes - text_encoder_bytes, (opening.io_read_bytes, bundle_bytes)
         assert cont.io_read_bytes < text_encoder_bytes + 0.02 * bundle_bytes, (
-            boot.io_read_bytes, cont.io_read_bytes, text_encoder_bytes, bundle_bytes,
+            opening.io_read_bytes, cont.io_read_bytes, text_encoder_bytes, bundle_bytes,
         )  # fmt: skip
         # VRAM does not grow from one job to the next.
-        assert cont.vram_allocated_after_bytes <= boot.vram_allocated_after_bytes + GiB // 4
-        assert cont.vram_reserved_after_bytes <= boot.vram_reserved_after_bytes + GiB
-        for done in (boot, cont):
+        assert cont.vram_allocated_after_bytes <= opening.vram_allocated_after_bytes + GiB // 4
+        assert cont.vram_reserved_after_bytes <= opening.vram_reserved_after_bytes + GiB
+        for done in (opening, cont):
             assert (done.width, done.height, done.stage1_width, done.stage1_height) == (576, 320, 288, 160)
             assert done.has_audio and done.audio_sample_rate > 0
             probe = _ffprobe(Path(done.media_path))
@@ -156,8 +158,7 @@ def test_bootstrap_then_continuation_on_one_resident_worker(tmp_path) -> None:
                 f"after {done.vram_allocated_after_bytes / GiB:.2f} GiB, RSS {done.host_rss_bytes / GiB:.2f} GiB, "
                 f"read {done.io_read_bytes / GiB:.2f} GiB, media {done.media_path}"
             )
-        print("bootstrap identity transfer is best-effort; inspect the bootstrap media manually")
-        _package_real_actions(media, ((boot_req, boot, boot_dir), (cont_req, cont, cont_dir)))
+        _package_real_actions(media, ((opening_req, opening, opening_dir), (cont_req, cont, cont_dir)))
     finally:
         client.stop()
     for pid in pids:

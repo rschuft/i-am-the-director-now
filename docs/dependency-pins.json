@@ -82,7 +82,7 @@
       "status": "not built; only use when import, kernels and end-to-end A/V continuation pass on RTX 5090"
     },
     "resolution_semantics": "requested width/height are final output; internal stage 1 is half size (576x320 final => 288x160 stage 1)",
-    "bootstrap_binding": "ImageGuide(reference, frame_idx=0, recipe-locked strength) for transformed bootstrap; not hard ImageReplace; reference/identity retention best-effort"
+    "seeded_opening_binding": "ImageReplace(normalized upload, frame_idx=0, strength 1.0), the same binding as continuation; a frame-0 ImageGuide reproduces the image as the opening frame (S03b-S03d), so a seed prompt describes motion from the image and cannot change its setting"
   },
   "weights": {
     "ltx": {

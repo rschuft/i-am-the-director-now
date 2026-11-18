@@ -42,14 +42,15 @@ def test_upstream_derives_stage_one_from_the_final_size() -> None:
 
 
 def test_conditioning_maps_to_upstream_bindings() -> None:
-    anchor, ref = "C:\\m\\anchor.png", "C:\\m\\ref.jpg"
+    anchor, upload = "C:\\m\\anchor.png", "C:\\m\\upload.png"
     out = "C:\\m\\out"
     common = dict(job_id="j", revision=1, model_bundle_id="ltx25-distilled@49b093a39c19", prompt="p", seed=1,
                   output_dir=out)  # fmt: skip
-    boot = [ltx_adapter.to_image_input(c) for c in RenderRequest.reference_bootstrap(reference_path=ref, **common).conditioning]
+    opening = [ltx_adapter.to_image_input(c) for c in RenderRequest.seeded_opening(image_path=upload, **common).conditioning]
     cont = [ltx_adapter.to_image_input(c) for c in RenderRequest.continuation(anchor_path=anchor, **common).conditioning]
     idle = [ltx_adapter.to_image_input(c) for c in RenderRequest.idle(anchor_path=anchor, **common).conditioning]
-    assert boot[0].binding == ImageGuide(0) and boot[0].strength == recipe.BOOTSTRAP_GUIDE_STRENGTH
+    assert opening[0].binding == ImageReplace(0) and opening[0].strength == recipe.ANCHOR_REPLACE_STRENGTH
+    assert opening[0].path == upload
     assert cont[0].binding == ImageReplace(0) and cont[0].strength == recipe.ANCHOR_REPLACE_STRENGTH
     assert [i.binding for i in idle] == [ImageReplace(0), ImageGuide(48)] and idle[0].path == idle[1].path == anchor
     with pytest.raises(ValueError):
@@ -57,12 +58,11 @@ def test_conditioning_maps_to_upstream_bindings() -> None:
     assert ltx_adapter.to_image_input(Conditioning(anchor, 9, "replace", 1.0)).binding == ImageReplace(9)
 
 
-def test_bootstrap_guide_strength_reaches_both_stages_at_output_frame_zero() -> None:
-    """S03d: trace the guide through the real pipeline factory, planner, upscaler pass-through and
-    noised-state build (fake still/encoder/upsampler, no weights): the recipe strength arrives
-    unchanged in stage 1 AND stage 2 as appended tokens with denoise mask ``1 - strength`` on
-    exactly the RoPE time and spatial grid of output latent frame 0, which itself stays fully
-    generated (mask 1). Nothing overrides or drops the strength."""
+def test_seeded_opening_pins_output_frame_zero_in_both_stages() -> None:
+    """S03e: trace the seeded opening's frame-0 replace through the real pipeline factory, planner,
+    upscaler pass-through and noised-state build (fake still/encoder/upsampler, no weights): in
+    stage 1 AND stage 2 the upload replaces output latent frame 0 in place (denoise mask
+    ``1 - strength`` = 0 there, no appended tokens) and every later latent frame is generated."""
     from types import SimpleNamespace
 
     from ltx_core.components.noisers import GaussianNoiser
@@ -77,8 +77,8 @@ def test_bootstrap_guide_strength_reaches_both_stages_at_output_frame_zero() -> 
 
     still = SimpleNamespace(tensor=lambda h, w, dtype, device: torch.ones(1, 3, 1, h, w, dtype=dtype))
     encoder = lambda px: torch.ones(1, 128, px.shape[2], px.shape[3] // 32, px.shape[4] // 32)  # noqa: E731
-    request = RenderRequest.reference_bootstrap(
-        reference_path="C:\\m\\ref.jpg", job_id="j", revision=1, model_bundle_id="ltx25-distilled@49b093a39c19",
+    request = RenderRequest.seeded_opening(
+        image_path="C:\\m\\upload.png", job_id="j", revision=1, model_bundle_id="ltx25-distilled@49b093a39c19",
         prompt="p", seed=1, output_dir="C:\\m\\out",
     )  # fmt: skip
     loaded = [
@@ -97,11 +97,11 @@ def test_bootstrap_guide_strength_reaches_both_stages_at_output_frame_zero() -> 
     )  # fmt: skip
     upsampler = lambda v: v.repeat_interleave(2, -1).repeat_interleave(2, -2)  # noqa: E731
     stage2 = list(spatially_upsample_chunks(iter(stage1), upsampler))
-    s = recipe.BOOTSTRAP_GUIDE_STRENGTH
+    s = recipe.ANCHOR_REPLACE_STRENGTH
     for (chunk,), sigmas, grid in ((stage1, DISTILLED_SIGMAS, (5, 9)), (stage2, STAGE_2_DISTILLED_SIGMAS, (10, 18))):
         assert tuple(chunk.video.shape[-2:]) == grid
-        (item,) = chunk.make_video_conditionings(chunk)  # stage 2 re-encodes the guide at its own size
-        assert (type(item).__name__, item.strength, item.frame_idx) == ("VideoConditionByKeyframeIndex", s, 0)
+        (item,) = chunk.make_video_conditionings(chunk)  # stage 2 re-encodes the upload at its own size
+        assert (type(item).__name__, item.strength, item.latent_idx) == ("VideoConditionByLatentIndex", s, 0)
         tools = VideoLatentTools(
             VideoLatentPatchifier(patch_size=1), VideoLatentShape.from_torch_shape(chunk.video.shape), 24.0,
             scale_factors=scale,
@@ -112,12 +112,9 @@ def test_bootstrap_guide_strength_reaches_both_stages_at_output_frame_zero() -> 
         )  # fmt: skip
         n, per_frame = tools.target_shape.token_count(), grid[0] * grid[1]
         mask = state.denoise_mask.tensor
-        assert torch.unique(mask[:, :n]).tolist() == [1.0]  # output frame 0 is generated, not pinned
-        assert mask.shape[1] - n == per_frame and torch.unique(mask[:, n:]).tolist() == [1.0 - s]
-        # The guide's tokens sit on output latent frame 0's positions: same time, same grid.
-        frame0 = state.positions[:, :, :per_frame, :1]
-        assert torch.equal(state.positions[:, 1:, n:, 0], frame0[:, 1:, :, 0])
-        assert torch.equal(state.positions[:, 0, n:, 0], frame0[:, 0, :, 0])
+        assert mask.shape[1] == n  # replaced in place: no appended guide tokens
+        assert torch.unique(mask[:, :per_frame]).tolist() == [1.0 - s]  # output frame 0 is the upload
+        assert torch.unique(mask[:, per_frame:]).tolist() == [1.0]  # every later frame is generated
 
 
 def test_weight_policy_is_upstream_cpu_offload_with_pinned_retention() -> None:
