@@ -13,7 +13,8 @@ Bound upstream API (LTX-2 f0f2f860 / ltx-pipelines 1.6.2, see ``recipe.py`` for 
   (``DiffusionStage.from_checkpoint`` builds a ``StreamingBuilder``). The pipeline's
   ``prompt_encoder`` block is rebuilt with the same arguments but ``OffloadMode.DISK``
   (``recipe.TEXT_ENCODER_OFFLOAD_MODE``): the Gemma layers stream from the checkpoint on
-  every job instead of being RAM-filled into 24 GiB of page-locked memory.
+  every job with a not-yet-cached prompt instead of being RAM-filled into 24 GiB of
+  page-locked memory.
 * ``registry``: upstream ``ModelRegistry`` whose ``PlacementPolicy`` is
   ``RetentionPolicy(active=pinned host)`` for every unit except the Gemma text encoder
   (:class:`RetainAllButCheckpoint`). ``StreamingBuilder`` adopts each RAM-filled unit into
@@ -22,8 +23,8 @@ Bound upstream API (LTX-2 f0f2f860 / ltx-pipelines 1.6.2, see ``recipe.py`` for 
   at the pinned host placement (``:104-106``); ``StateLoader.load_unit`` serves resident and
   non-streamed units from the same entries (``state_loader.py:139-148``) after one
   checkpoint read (``:149-152``). So only the first job reads the transformer, embeddings
-  processor, VAEs and upscaler; every job re-reads the text encoder (measured trade-off,
-  ``recipe.RETENTION``).
+  processor, VAEs and upscaler; every job whose prompt is not in the prompt-encoding cache
+  re-reads the text encoder (measured trade-off, ``recipe.RETENTION``).
 * Windows compatibility shim: upstream ``host_bytes`` (``ltx_core/loader/buffers.py:15-30``)
   page-locks buffers >= 2 MiB via ``mmap.mmap(-1, n, flags=MAP_PRIVATE | MAP_ANONYMOUS)``;
   those constants do not exist on Windows. :func:`install_windows_host_bytes_shim`
@@ -37,6 +38,11 @@ Bound upstream API (LTX-2 f0f2f860 / ltx-pipelines 1.6.2, see ``recipe.py`` for 
   (``prompt_encoder``/``image_conditioner`` -> conditioning, ``stage``/``upsampler`` ->
   diffusion, ``video_decoder``/``audio_decoder`` -> decode); upstream documents
   substituting ``pipeline.stage`` the same way. No sampler or stage logic is replaced.
+* Prompt-encoding cache (S05.1): upstream has no precomputed-embeddings input on
+  ``DistilledPipeline.__call__``; ``_prepare_run`` calls its ``prompt_encoder`` block
+  (``distilled.py:284-290``) and uses only the returned ``EmbeddingsProcessorOutput``. The
+  block is wrapped by :class:`PromptEncodingCache`, which memoizes that call for an identical
+  prompt (LRU, CPU copies), so a repeated prompt (every idle) skips the Gemma disk stream.
 """
 
 from __future__ import annotations
@@ -53,7 +59,8 @@ import sys
 import threading
 import time
 import weakref
-from collections.abc import Callable, Iterator
+from collections import OrderedDict
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from importlib import metadata
@@ -492,6 +499,102 @@ class _Timed:
         return phases.iterate(self._phase, result) if self._iterates else result
 
 
+# --- prompt-encoding cache (S05.1) -----------------------------------------------------------
+# Upstream: ltx-pipelines 1.6.2, packages/ltx-pipelines/src/ltx_pipelines/utils/blocks/prompt_encoder.py
+# ``PromptEncoder.__call__`` (:148-195). Its output is a list of ``EmbeddingsProcessorOutput``
+# (video_encoding, audio_encoding, attention_mask) computed from the prompt texts, the Gemma text
+# encoder and the embeddings processor (bundle files, fixed dtype/device). The enhance_* arguments
+# are used only when ``enhance_first_prompt`` is true (:159-186); then the first prompt is rewritten
+# by sampled generation conditioned on the image FILE, so those calls are never cached.
+_UPSTREAM_PROMPT_ENCODER_CALL_SHA256 = "0ebe2fe75eaf61bdeea3722532caece95605003bac95eaddd3668b8927407f5f"
+# About 12 MB per entry (one prompt: a padded token sequence x 4096 + 2048 BF16 channels).
+PROMPT_CACHE_ENTRIES = 4
+
+
+def check_upstream_prompt_encoder(source: str, version: str) -> None:
+    """Fail loudly unless ``PromptEncoder.__call__`` is exactly the code the cache key was derived from."""
+    digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    if version != _UPSTREAM_LTX_CORE_VERSION or digest != _UPSTREAM_PROMPT_ENCODER_CALL_SHA256:
+        raise RuntimeError(
+            "ltx_pipelines PromptEncoder.__call__ changed "
+            f"(ltx-pipelines {version}, source sha256 {digest}); the prompt-encoding cache was written for "
+            f"{_UPSTREAM_LTX_CORE_VERSION} sha256 {_UPSTREAM_PROMPT_ENCODER_CALL_SHA256}. Re-review its key."
+        )
+
+
+def _map_tensors(value: Any, fn: Callable[[torch.Tensor], torch.Tensor]) -> Any:
+    """Apply ``fn`` to every tensor of a (named) tuple/list structure; other leaves pass through."""
+    if isinstance(value, torch.Tensor):
+        return fn(value)
+    if isinstance(value, tuple) and hasattr(value, "_fields"):  # NamedTuple (EmbeddingsProcessorOutput)
+        return type(value)(*(_map_tensors(v, fn) for v in value))
+    if isinstance(value, (tuple, list)):
+        return type(value)(_map_tensors(v, fn) for v in value)
+    return value
+
+
+class PromptEncodingCache:
+    """Memoizes the pipeline's ``prompt_encoder`` block call for identical prompts.
+
+    Key: the model bundle id (the text-encoder and embeddings-processor files) and the exact
+    prompt texts; non-enhanced calls only (see the upstream note above). Entries are CPU copies
+    (a few MB each) in an LRU of ``capacity``; a hit returns fresh copies on ``device``, so the
+    pipeline never shares tensors with the cache. The worker serves one job at a time, so the
+    cache needs no lock. It lives in one worker process, i.e. one worker generation: a new
+    generation starts empty, and :meth:`clear` empties it when the adapter closes.
+    """
+
+    def __init__(
+        self,
+        inner: Callable[..., Any],
+        *,
+        bundle_id: str,
+        device: torch.device | str,
+        capacity: int = PROMPT_CACHE_ENTRIES,
+    ) -> None:
+        if capacity < 1:
+            raise ValueError("capacity must be at least 1")
+        self._inner = inner
+        self._bundle_id = bundle_id
+        self._device = torch.device(device)
+        self._capacity = capacity
+        self._entries: OrderedDict[tuple[str, tuple[str, ...]], Any] = OrderedDict()
+        self.hits = self.misses = self.bypassed = 0
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def key(self, prompts: Sequence[str]) -> tuple[str, tuple[str, ...]]:
+        return self._bundle_id, tuple(str(p) for p in prompts)
+
+    def __call__(self, prompts: Sequence[str], *, enhance_first_prompt: bool = False, **enhance: Any) -> Any:
+        if enhance_first_prompt:
+            self.bypassed += 1
+            log.info("prompt encoding cache bypassed (prompt enhancement requested)")
+            return self._inner(prompts, enhance_first_prompt=True, **enhance)
+        key = self.key(prompts)
+        label = hashlib.sha256("\0".join(key[1]).encode("utf-8")).hexdigest()[:12]
+        cached = self._entries.get(key)
+        if cached is not None:
+            self._entries.move_to_end(key)
+            self.hits += 1
+            log.info("prompt encoding cache hit %s (%d/%d entries)", label, len(self._entries), self._capacity)
+            return _map_tensors(cached, lambda t: t.to(device=self._device, copy=True))
+        result = self._inner(prompts, enhance_first_prompt=False, **enhance)
+        self.misses += 1
+        self._entries[key] = _map_tensors(result, lambda t: t.detach().to(device="cpu", copy=True))
+        while len(self._entries) > self._capacity:
+            self._entries.popitem(last=False)
+        log.info("prompt encoding cache miss %s (%d/%d entries)", label, len(self._entries), self._capacity)
+        return result
+
+    def clear(self) -> None:
+        self._entries.clear()
+
+
 class LtxAdapter:
     fake = False
 
@@ -514,7 +617,9 @@ class LtxAdapter:
         self._phases: _Phases | None = None
         current = lambda: self._phases  # noqa: E731
         p = pipeline
-        p.prompt_encoder = _Timed(p.prompt_encoder, "conditioning", current)
+        check_upstream_prompt_encoder(inspect.getsource(PromptEncoder.__call__), metadata.version("ltx-pipelines"))
+        self.prompt_cache = PromptEncodingCache(p.prompt_encoder, bundle_id=bundle_id, device=device)
+        p.prompt_encoder = _Timed(self.prompt_cache, "conditioning", current)
         p.image_conditioner = _Timed(p.image_conditioner, "conditioning", current, methods=("load_conditionings",))
         p.stage = _Timed(p.stage, "diffusion", current)
         p.upsampler = _Timed(p.upsampler, "diffusion", current)
@@ -692,6 +797,7 @@ class LtxAdapter:
             return False
 
     def close(self) -> None:
+        self.prompt_cache.clear()
         self.pipeline = None  # type: ignore[assignment]
         gc.collect()
         if torch.cuda.is_available():
