@@ -145,10 +145,13 @@ describe("events drive playback", () => {
     let s = reducePlayback(initialPlayback, inputs[0]);
     expect(showing(s)).toBe("preview");
     s = reducePlayback(s, inputs[1]);
+    s = reducePlayback(s, { type: "ready", url: A0.idle_url });
     expect(s.current?.url).toBe(A0.idle_url);
     s = reducePlayback(s, inputs[2]);
+    s = reducePlayback(s, { type: "ready", url: B2.action_url }); // preloaded on the standby element
     s = reducePlayback(s, { type: "ended", url: A0.idle_url });
     expect(s.current?.url).toBe(B2.action_url);
+    s = reducePlayback(s, { type: "ready", url: B2.idle_url });
     s = reducePlayback(s, { type: "ended", url: B2.action_url });
     expect(s.current?.url).toBe(B2.idle_url);
   });

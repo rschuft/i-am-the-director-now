@@ -1,6 +1,11 @@
-"""Browser contract (S08): the built page (``web/dist``) in headless Microsoft Edge against the real
-app, the real :class:`SceneRuntime` and coordinator, and real playable media; only the director and
-the GPU renderer are fakes.
+"""Browser contract (S08, S09): the built page (``web/dist``) in headless Microsoft Edge against the
+real app, the real :class:`SceneRuntime` and coordinator, and real playable media; only the director
+and the GPU renderer are fakes.
+
+S09 checks the two-element player frame by frame (``requestVideoFrameCallback`` log, a canvas
+sampler of the visible element) under a DELAYED producer: publications held by gates and released
+at chosen moments of the idle loop or the action, and media served slowly by a test-only ASGI
+throttle in front of the app.
 
 Rendering is replaced by copies of short synthetic H.264/AAC clips made with the recorded FFmpeg
 (a 2 s "action", a 1 s "idle"); bundles are staged and published through the real manifests, so
@@ -12,9 +17,11 @@ temp directory under the test's tmp_path; no browser binary is downloaded. Skips
 Edge, the Playwright dev dependency, a built ``web/dist`` (``scripts\\bootstrap.ps1``) or FFmpeg.
 """
 
+import asyncio
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -154,6 +161,8 @@ class ClipMedia:
             d.mkdir(parents=True)
         self.idle = idle
         self.idle_gate: threading.Event | None = None
+        # revision -> (reached, release): holds that revision's publication (a delayed producer)
+        self.publish_gates: dict[int, tuple[threading.Event, threading.Event]] = {}
 
     def normalize_upload(self, source, dest):
         image = anchors.normalize_upload(Path(source), Path(dest))
@@ -190,12 +199,46 @@ class ClipMedia:
         return self._idle(staging_dir, _sha(anchor), [])
 
     def publish(self, staging_dir, bundle_id):
+        match = re.search(r"-r(\d+)-", bundle_id)
+        gate = self.publish_gates.get(int(match.group(1))) if match else None
+        if gate is not None:
+            gate[0].set()
+            assert gate[1].wait(TIMEOUT)
         done = publish_bundle(staging_dir, self.published_root, bundle_id)
         ref = done.manifest["anchor"]
         return Published(done.path, done.manifest["kind"], done.path / ref["file"], ref["sha256"])
 
     def discard(self, staging_dir):
         shutil.rmtree(staging_dir, ignore_errors=True)
+
+
+class Throttle:
+    """Test-only ASGI wrapper: delays the first byte of chosen ``/media`` responses and paces their
+    body (``rules[path] = (first_byte_delay_s, bytes_per_s or None)``), like a slow producer disk."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+        self.rules: dict[str, tuple[float, float | None]] = {}
+        self.requests: list[tuple[float, str, str | None]] = []  # (monotonic, path, range)
+
+    async def __call__(self, scope, receive, send) -> None:
+        rule = self.rules.get(scope.get("path", "")) if scope["type"] == "http" else None
+        if scope["type"] == "http" and scope["path"].startswith("/media/"):
+            headers = dict(scope.get("headers") or [])
+            self.requests.append((time.monotonic(), scope["path"], (headers.get(b"range") or b"").decode() or None))
+        if rule is None:
+            await self.app(scope, receive, send)
+            return
+        delay_s, rate = rule
+
+        async def paced(message) -> None:
+            if message["type"] == "http.response.start":
+                await asyncio.sleep(delay_s)
+            elif message["type"] == "http.response.body" and rate:
+                await asyncio.sleep(len(message.get("body", b"")) / rate)
+            await send(message)
+
+        await self.app(scope, receive, paced)
 
 
 def _free_port() -> int:
@@ -214,7 +257,8 @@ class App:
         port = _free_port()
         self.app = create_app(Settings(repo_root=root, port=port), runtime_factory=self._factory, web_dist=DIST,
                               heartbeat_s=1.0)  # fmt: skip
-        self.server = uvicorn.Server(uvicorn.Config(self.app, host="127.0.0.1", port=port, log_level="warning",
+        self.throttle = Throttle(self.app)
+        self.server = uvicorn.Server(uvicorn.Config(self.throttle, host="127.0.0.1", port=port, log_level="warning",
                                                     timeout_graceful_shutdown=1))  # fmt: skip
         self.thread = threading.Thread(target=self.server.run, daemon=True)
         self.base = f"http://127.0.0.1:{port}"
@@ -310,7 +354,7 @@ def _wait_showing(page, showing: str, bundle: str | None = None) -> None:
 
 def _video(page) -> dict:
     return page.evaluate(
-        """() => { const v = document.querySelector('video');
+        """() => { const v = document.querySelector('video[data-active=true]');
             return {t: v.currentTime, paused: v.paused, loop: v.loop, src: v.getAttribute('src'),
                     width: v.videoWidth, height: v.videoHeight, error: v.error && v.error.code}; }"""
     )
@@ -320,7 +364,7 @@ def _loops(page, window_ms: int = 2600) -> dict:
     """Sample the playing element for ``window_ms``: it must advance and wrap to its start."""
     return page.evaluate(
         """async (windowMs) => {
-            const v = document.querySelector('video');
+            const v = document.querySelector('video[data-active=true]');
             let last = v.currentTime, max = last, wraps = 0, paused = 0;
             const end = performance.now() + windowMs;
             while (performance.now() < end) {
@@ -374,6 +418,7 @@ def test_image_only_still_then_a0_loop_then_directions_play_whole_actions(edge, 
         app.media.idle_gate = idle_gate = threading.Event()
         app.renderer.gates["continuation"] = render_gate = threading.Event()
         page = edge.new_page()
+        page.add_init_script(BLANK_SAMPLER)
         page.goto(app.base + "/")
         status, player = page.get_by_test_id("status"), _player(page)
         expect(status).to_contain_text("Add a starting image")
@@ -387,7 +432,8 @@ def test_image_only_still_then_a0_loop_then_directions_play_whole_actions(edge, 
         expect(still).to_be_visible()
         expect(player).to_contain_text("Starting image")
         expect(status).to_contain_text("Initializing")
-        expect(page.locator("video")).to_be_hidden()
+        for video in page.locator("video").all():
+            expect(video).to_be_hidden()
         seed = app.record(lambda r: r.kind == "literal_anchor")
         preview_url = still.get_attribute("src")
         assert preview_url.startswith("/media/upload_") and preview_url.endswith("/image.png")
@@ -443,7 +489,8 @@ def test_image_only_still_then_a0_loop_then_directions_play_whole_actions(edge, 
         ], steps
         for kind, _, url, position, duration in shown:
             if kind == "ended":  # every segment ran to its last frame
-                assert duration and position >= duration - 0.05, (url, position, duration)
+                assert duration and position >= duration - 1.5 / FPS, (url, position, duration)
+        _check_playback(page, "s08-image-only", expect_actions=2)  # two elements: no stall, seams on time, never blank
         expect(status).to_contain_text("Ready")
         expect(player).to_have_attribute("data-loop", "true")
 
@@ -470,6 +517,7 @@ def test_image_with_seed_prompt_plays_the_opening_then_the_a0_loop(edge, clips, 
     with App(tmp_path, clips) as app:
         app.renderer.gates["seeded_opening"] = opening_gate = threading.Event()
         page = edge.new_page()
+        page.add_init_script(BLANK_SAMPLER)
         page.goto(app.base + "/")
         player, status = _player(page), page.get_by_test_id("status")
         _upload(page, seed_prompt)
@@ -499,10 +547,331 @@ def test_image_with_seed_prompt_plays_the_opening_then_the_a0_loop(edge, clips, 
         ], steps
         sample = _loops(page)
         assert sample["src"] == _url(bundle, "idle") and sample["wraps"] >= 1 and sample["paused"] == 0, sample
+        # The opening action ran whole, then its A0 idle took over at its end and repeats.
+        summary = _check_playback(page, "s08-seeded-opening", expect_actions=1)
+        assert [s["to"] for s in summary["switches"]] == [_url(bundle, "action"), _url(bundle, "idle")]
+        assert next(r for r in summary["runs"] if r["url"] == _url(bundle, "idle"))["wraps"] >= 1
         expect(status).to_contain_text("Ready")
         page.locator("[data-testid=history] summary").click()
         item = page.locator(".history-item").first
         expect(item).to_contain_text("Starting image + opening")
         expect(item).to_contain_text(f"“{seed_prompt}”")
         expect(item.locator(".pill")).to_have_text("published")
+        page.close()
+
+
+# --- S09: two-element playback under a delayed producer ---------------------------------------
+#
+# The page logs every presented frame of both elements (requestVideoFrameCallback,
+# ``window.__iatdnFrames``) and its playback events (``window.__iatdnPlayback``); a sampler
+# installed before the page loads draws the active element into a small canvas on every
+# animation frame and counts frames where it shows nothing (no decoded frame, or black).
+
+FRAME_MS = 1000 / FPS
+STALL_MS = 2 * FRAME_MS + 1000 / 120  # > 2 frame intervals, plus half a 60 Hz vsync of rounding
+SEAM_MS = FRAME_MS + 1000 / 60  # last frame -> next element's first frame: one frame interval (+ vsync)
+SEAM_ACTION_FRAMES, SEAM_IDLE_FRAMES = 60, 48  # 2.5 s action; a 2 s idle like the real ones
+
+BLANK_SAMPLER = """
+(() => {
+  const S = (window.__iatdnBlank = { samples: 0, blank: 0, events: [], twoActive: 0, seeking: 0 });
+  const presented = new Set();  // "slot url" pairs that have presented a frame
+  let seen = 0;
+  const hasPresented = (v) => {
+    const frames = window.__iatdnFrames || [];
+    if (seen > frames.length) seen = 0;  // the ring buffer was trimmed
+    for (; seen < frames.length; seen++) presented.add(frames[seen].slot + ' ' + frames[seen].url);
+    return presented.has(v.dataset.slot + ' ' + v.getAttribute('src'));
+  };
+  const canvas = document.createElement('canvas');
+  canvas.width = 16; canvas.height = 9;
+  const g = canvas.getContext('2d', { willReadFrequently: true });
+  const tick = (t) => {
+    const player = document.querySelector('[data-testid=player]');
+    const shown = document.querySelectorAll('video[data-active=true]');
+    if (shown.length > 1) S.twoActive += 1;
+    const v = shown[0];
+    if (player && player.dataset.role && v) {  // a segment is on screen
+      // Below HAVE_CURRENT_DATA an element that already presented a frame of this source keeps
+      // showing it (a loop's seek back to 0); one that never did shows nothing.
+      let blank = v.readyState < 2 && !hasPresented(v);
+      if (v.readyState < 2 && !blank) S.seeking += 1;
+      if (v.readyState >= 2) {
+        g.drawImage(v, 0, 0, 16, 9);
+        const d = g.getImageData(0, 0, 16, 9).data;
+        let sum = 0;
+        for (let i = 0; i < d.length; i += 4) sum += d[i] + d[i + 1] + d[i + 2];
+        blank = sum / (16 * 9 * 3) < 8;
+      }
+      S.samples += 1;
+      if (blank) S.events.push({ t, src: v.getAttribute('src'), readyState: v.readyState });
+      if (blank) S.blank += 1;
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+})();
+"""
+
+
+@pytest.fixture(scope="module")
+def seam_clips(tmp_path_factory) -> dict[str, Path]:
+    root = tmp_path_factory.mktemp("seam_clips")
+    return {
+        "action": _clip(root / "action.mp4", "testsrc2", SEAM_ACTION_FRAMES, 440, 0.2),
+        "idle": _clip(root / "idle.mp4", "testsrc", SEAM_IDLE_FRAMES, 220, 0.02),
+    }
+
+
+def _bundle_id(epoch: int, revision: int) -> str:
+    return f"e{epoch:04d}-r{revision:06d}-action"
+
+
+def _logs(page) -> tuple[list[dict], list[dict], dict]:
+    return page.evaluate("[window.__iatdnFrames || [], window.__iatdnPlayback || [], window.__iatdnBlank]")
+
+
+def _wait_phase(page, url: str, low: float, high: float) -> float:
+    """Wait (on animation frames) until the active element plays ``url`` within [low, high] s."""
+    handle = page.wait_for_function(
+        """([url, low, high]) => {
+            const v = document.querySelector('video[data-active=true]');
+            if (!v || v.getAttribute('src') !== url || v.paused) return false;
+            return v.currentTime >= low && v.currentTime <= high ? v.currentTime : false;
+        }""",
+        arg=[url, low, high],
+        polling="raf",
+        timeout=UI_MS,
+    )
+    return handle.json_value()
+
+
+def _runs(frames: list[dict]) -> list[dict]:
+    """Consecutive frames presented by the ACTIVE element, grouped by what it played."""
+    runs: list[dict] = []
+    for f in frames:
+        if not f["active"] or f["role"] == "standby":
+            continue
+        if runs and runs[-1]["url"] == f["url"] and runs[-1]["slot"] == f["slot"]:
+            runs[-1]["frames"].append(f)
+        else:
+            runs.append({"url": f["url"], "role": f["role"], "slot": f["slot"], "frames": [f]})
+    for run in runs:
+        fs = run["frames"]
+        gaps = [b["t"] - a["t"] for a, b in zip(fs, fs[1:])]
+        run.update(
+            first=fs[0]["mediaTime"], last=fs[-1]["mediaTime"], count=len(fs), max_gap=max(gaps, default=0.0),
+            stalls=sum(g > STALL_MS for g in gaps),
+            wraps=sum(b["mediaTime"] + 0.5 < a["mediaTime"] for a, b in zip(fs, fs[1:])),
+            wrap_gaps=[round(b["t"] - a["t"], 1) for a, b in zip(fs, fs[1:]) if b["mediaTime"] + 0.5 < a["mediaTime"]],
+        )  # fmt: skip
+    return runs
+
+
+def _wraps_between(frames: list[dict], url: str, start: float, end: float) -> int:
+    fs = [f for f in frames if f["active"] and f["url"] == url and start <= f["t"] <= end]
+    return sum(b["mediaTime"] + 0.5 < a["mediaTime"] for a, b in zip(fs, fs[1:]))
+
+
+def _phase_at(frames: list[dict], t: float) -> tuple[str | None, float | None]:
+    """What the active element showed at page time ``t``: (url, media seconds)."""
+    before = [f for f in frames if f["active"] and f["role"] != "standby" and f["t"] <= t]
+    if not before:
+        return None, None
+    f = before[-1]
+    return f["url"], f["mediaTime"] + (t - f["t"]) / 1000
+
+
+def _switches(frames: list[dict], log: list[dict]) -> list[dict]:
+    """Each switch with the last frame the element it left presented before it."""
+    out = []
+    for s in (e for e in log if e["kind"] == "switch"):
+        left = [f for f in frames if f["url"] == s["from"] and f["active"] and f["t"] <= s["t"]]
+        last = left[-1] if left else None
+        out.append({
+            "from": s["from"], "to": s["url"], "t": s["t"], "painted": s.get("painted"),
+            "from_position": s["position"], "from_duration": s["duration"], "to_ready_state": s["readyState"],
+            "to_buffered": s["buffered"], "last_from_media": last and last["mediaTime"],
+            "gap_ms": (s["painted"] - last["t"]) if last and s.get("painted") else None,
+            # play() start latency: the pre-rolled first frame is up at ``painted``; the next one
+            # the element presents comes ``start_ms`` later
+            "start_ms": (s["firstFrame"] - s["painted"]) if s.get("firstFrame") and s.get("painted") else None,
+            "first_media": s.get("firstMedia"),
+        })  # fmt: skip
+    return out
+
+
+def _check_playback(page, name: str, *, expect_actions: int, held: frozenset = frozenset()) -> dict:
+    """The S09 playback invariants over everything the page showed; returns the measurements."""
+    page.wait_for_function(  # the element switched to last has presented a new frame
+        """() => { const s = (window.__iatdnPlayback || []).filter((e) => e.kind === 'switch');
+                  return s.length === 0 || s[s.length - 1].firstFrame !== undefined; }""",
+        timeout=UI_MS,
+    )
+    _evidence(name, page, {})  # the raw logs, also when a check below fails
+    frames, log, blank = _logs(page)
+    runs = _runs(frames)
+    actions = [r for r in runs if r["role"] == "action"]
+    switches = _switches(frames, log)
+    durations = {e["url"]: e["duration"] for e in log if e["kind"] == "ended"}
+    assert len(actions) == expect_actions, [(r["url"], r["count"]) for r in runs]
+    for r in actions:  # every action played from its start to its end without a stall
+        # (its first frame is up at the switch, pre-rolled; the next one it presents is frame 1,
+        # or a later one of its first four when play() started slowly - an element's first play
+        # on the page - and it caught up)
+        assert r["first"] <= 3.5 / FPS, (r["url"], r["first"])
+        assert r["last"] >= durations[r["url"]] - 1.5 / FPS, (r["url"], r["last"], durations[r["url"]])
+        assert r["stalls"] == 0 and r["max_gap"] <= STALL_MS, (r["url"], r["max_gap"])
+        assert r["wraps"] == 0, r["url"]
+    action_urls = {r["url"] for r in actions}
+    stalls = [e for e in log if e["kind"] == "stall" or (e["kind"] == "waiting" and e["url"] in action_urls)]
+    assert stalls == [], stalls
+    first, switches = [s for s in switches if s["from"] is None], [s for s in switches if s["from"] is not None]
+    assert len(first) == 1, first  # the scene's first segment, after the still: preloaded, not a cut
+    for s in switches:  # each switch left an element at its end: an idle's seam or an action's end
+        assert s["from_position"] >= s["from_duration"] - 1.5 / FPS, s  # on its last frame
+        assert s["last_from_media"] is not None and s["last_from_media"] >= s["from_duration"] - 1.5 / FPS, s
+        assert s["to_ready_state"] == 4, s
+    for s in switches:  # the next element's first frame is up within one frame interval of the wrap
+        if (s["from"], s["to"]) not in held:
+            assert s["gap_ms"] is not None and s["gap_ms"] <= SEAM_MS, s
+        # then it plays on (a hang guard; the measured start latency is reported)
+        assert s["start_ms"] is not None and s["start_ms"] <= 4 * FRAME_MS, s
+    assert blank["blank"] == 0 and blank["twoActive"] == 0, blank
+    return {
+        "runs": [{k: round(v, 3) if isinstance(v, float) else v for k, v in r.items() if k != "frames"} for r in runs],
+        "switches": first + switches,
+        "blank_samples": blank["samples"],
+        "seeking_samples": blank["seeking"],
+        "holds": [e for e in log if e["kind"] in ("hold", "hold-end")],
+    }
+
+
+def _evidence(name: str, page, summary: dict) -> None:
+    """Optional evidence: ``IATDN_EVIDENCE_DIR=<folder>`` saves the summary and the raw logs."""
+    folder = os.environ.get("IATDN_EVIDENCE_DIR")
+    if folder:
+        frames, log, blank = _logs(page)
+        data = {"summary": summary, "log": log, "frames": frames, "blank": blank}
+        (Path(folder) / f"{name}.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
+
+
+def test_delayed_producer_never_stalls_an_action_and_cuts_only_at_idle_seams(edge, seam_clips, tmp_path) -> None:
+    idle_s = SEAM_IDLE_FRAMES / FPS
+    with App(tmp_path, seam_clips) as app:
+        gates = app.media.publish_gates
+        page = edge.new_page()
+        page.add_init_script(BLANK_SAMPLER)
+        page.goto(app.base + "/")
+        _upload(page)
+        seed = app.record(lambda r: r.kind == "literal_anchor")
+        a0 = app.published(seed.revision)
+        _wait_showing(page, "idle", a0)
+        epoch = seed.epoch
+        page_now = "performance.now()"
+        notes: dict[str, dict] = {}
+
+        def direct(text: str) -> tuple[int, str]:
+            _direct(page, text)
+            rev = app.record(lambda r: r.instruction == text).revision
+            gates[rev] = (threading.Event(), threading.Event())
+            return rev, _bundle_id(epoch, rev)
+
+        def release(rev: int) -> float:
+            assert gates[rev][0].wait(TIMEOUT), f"revision {rev} never reached its publication"
+            t = page.evaluate(page_now)
+            gates[rev][1].set()
+            return t
+
+        # 1. Published early in an A0 idle loop: the idle finishes its loop, then the action starts.
+        rev, b1 = direct("one")
+        assert gates[rev][0].wait(TIMEOUT)
+        _wait_phase(page, _url(a0, "idle"), 0.10, 0.50)
+        notes["early_in_loop"] = {"released": release(rev)}
+        _wait_showing(page, "action", b1)
+
+        # 2. Published while the action plays: the action ends, its idle plays once, then the cut.
+        rev, b2 = direct("two")
+        assert gates[rev][0].wait(TIMEOUT)
+        _wait_phase(page, _url(b1, "action"), 0.50, 1.50)
+        notes["during_action"] = {"released": release(rev)}
+        _wait_showing(page, "action", b2)
+
+        # 3. Published right before an idle seam (the cut is that seam or the next one).
+        rev, b3 = direct("three")
+        assert gates[rev][0].wait(TIMEOUT)
+        _wait_showing(page, "idle", b2)
+        _wait_phase(page, _url(b2, "idle"), idle_s - 0.20, idle_s - 0.08)
+        notes["before_seam"] = {"released": release(rev)}
+        _wait_showing(page, "action", b3)
+
+        # 4. Slow successor media (4.5 s to the first byte, then about 1.5x real time): the idle
+        #    repeats while it buffers, and no GPU work is started meanwhile.
+        rev, b4 = direct("four")
+        assert gates[rev][0].wait(TIMEOUT)
+        size = seam_clips["action"].stat().st_size
+        app.throttle.rules[_url(b4, "action")] = (4.5, 1.5 * size / (SEAM_ACTION_FRAMES / FPS))
+        _wait_showing(page, "idle", b3)
+        _wait_phase(page, _url(b3, "idle"), 0.10, 0.50)
+        renders = len(app.renderer.requests)
+        notes["slow_successor"] = {"released": release(rev)}
+        _wait_showing(page, "action", b4)
+        assert len(app.renderer.requests) == renders  # the idle repeats; the GPU is not asked again
+
+        # 5. Slow idle media (4 s to the first byte): the 2.5 s action ends before its idle is
+        #    ready, so its last frame is held, then the idle starts and loops.
+        rev, b5 = direct("five")
+        assert gates[rev][0].wait(TIMEOUT)
+        app.throttle.rules[_url(b5, "idle")] = (4.0, None)
+        _wait_showing(page, "idle", b4)
+        _wait_phase(page, _url(b4, "idle"), 0.10, 0.50)
+        notes["slow_idle"] = {"released": release(rev)}
+        _wait_showing(page, "action", b5)
+        page.wait_for_function("document.querySelector('[data-testid=player]').dataset.held === 'true'", timeout=UI_MS)
+        _wait_showing(page, "idle", b5)
+        _wait_phase(page, _url(b5, "idle"), 0.10, 0.50)
+        page.wait_for_function(  # the idle loops on: wait for its first wrap
+            """(url) => (window.__iatdnFrames || []).filter((f) => f.active && f.url === url)
+                 .some((f, i, a) => i > 0 && f.mediaTime + 0.5 < a[i - 1].mediaTime)""",
+            arg=_url(b5, "idle"),
+            timeout=UI_MS,
+        )
+        _shot(page, "s09-delayed-producer")
+
+        held = frozenset({(_url(b5, "action"), _url(b5, "idle"))})  # the hold's end is no seam cut
+        summary = _check_playback(page, "s09-delayed-producer", expect_actions=5, held=held)
+        frames, log, _ = _logs(page)
+        order = [s["to"] for s in summary["switches"]]
+        assert order == [_url(a0, "idle"), _url(b1, "action"), _url(b1, "idle"), _url(b2, "action"), _url(b2, "idle"),
+                         _url(b3, "action"), _url(b3, "idle"), _url(b4, "action"), _url(b4, "idle"),
+                         _url(b5, "action"), _url(b5, "idle")], order  # fmt: skip
+        by_to = {s["to"]: s for s in summary["switches"]}
+        published = {e["bundleId"]: e["t"] for e in log if e["kind"] == "published"}
+        for key, bundle, left in (("early_in_loop", b1, a0), ("during_action", b2, b1), ("before_seam", b3, b2),
+                                  ("slow_successor", b4, b3), ("slow_idle", b5, b4)):  # fmt: skip
+            cut = by_to[_url(bundle, "action")]
+            assert cut["from"] == _url(left, "idle"), cut  # every action starts at the previous idle's seam
+            shown, phase = _phase_at(frames, published[bundle])
+            notes[key].update(
+                published_at=(shown, phase and round(phase, 3)), cut_gap_ms=cut["gap_ms"],
+                waited_ms=round(cut["t"] - published[bundle], 1),
+                repeats=_wraps_between(frames, _url(left, "idle"), published[bundle], cut["t"]),
+            )  # fmt: skip
+        # Published early in a loop: that same loop ends at the seam (no extra repeat needed).
+        assert notes["early_in_loop"]["published_at"][0] == _url(a0, "idle")
+        # Published during the action: its idle played exactly one loop, then the cut.
+        assert notes["during_action"]["published_at"][0] == _url(b1, "action")
+        assert next(r for r in summary["runs"] if r["url"] == _url(b1, "idle"))["wraps"] == 0
+        # Slow successor media: the idle repeated while the successor buffered.
+        assert notes["slow_successor"]["repeats"] >= 2, notes["slow_successor"]
+        # Slow idle media: the action's last frame was held, then its idle.
+        holds = summary["holds"]
+        assert [(h["kind"], h["url"]) for h in holds] == [("hold", _url(b5, "action")),
+                                                          ("hold-end", _url(b5, "action"))]  # fmt: skip
+        assert holds[0]["position"] >= holds[0]["duration"] - 1.5 / FPS  # held on its last frame, not mid-action
+        notes["slow_idle"]["held_ms"] = round(holds[1]["gapMs"], 1)
+        summary["scenarios"] = notes
+        print(json.dumps({k: summary[k] for k in ("scenarios", "runs", "switches", "blank_samples", "seeking_samples")},
+                         indent=1))  # fmt: skip
+        _evidence("s09-delayed-producer", page, summary)
         page.close()

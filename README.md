@@ -245,8 +245,9 @@ Landed:
 - **S06** Pure scene coordinator, anchored commits and the real director-to-publish runtime
 - **S07** Loopback HTTP API: uploads, directions, state, server-sent events and ranged media, with Host/Origin checks and a per-launch request token
 - **S08** Widescreen browser player, starting image and idle loop, direction input, status and history
+- **S09** Two-element playback: the next clip preloads underneath; actions always play whole and idles loop until the successor is ready, cutting only at the idle seam
 
-In progress: S09-S13 (two-element seam playback, persistence, cleanup and the
+In progress: S10-S13 (persistence, cleanup and the
 Windows release). S14 (native NVFP4 Windows build) and S15
 (further performance tuning) are deferred enhancements, not part of the first
 release.

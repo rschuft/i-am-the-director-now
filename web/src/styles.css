@@ -149,8 +149,26 @@ input {
   background: #000;
 }
 
-.stage-video[hidden] {
-  display: none;
+/* Two stacked elements (S09): the active one on top, the standby one preloading underneath.
+   The container is its own stacking context, so badges and controls stay above both. */
+.stage-media {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+}
+
+/* Nothing plays yet: keep the elements loading (the standby preloads the first segment) but unseen. */
+.stage-media[hidden] {
+  display: block;
+  visibility: hidden;
+}
+
+.stage-video[data-active="true"] {
+  z-index: 2;
+}
+
+.stage-video[data-active="false"] {
+  z-index: 1;
 }
 
 .stage-still {

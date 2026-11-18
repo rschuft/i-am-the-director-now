@@ -114,7 +114,7 @@ def _wait_showing(page, showing: str, bundle_not: str | None = None, timeout_ms:
 def _loops(page, window_ms: int) -> dict:
     return page.evaluate(
         """async (windowMs) => {
-            const v = document.querySelector('video');
+            const v = document.querySelector('video[data-active=true]');
             let last = v.currentTime, max = last, wraps = 0, paused = 0;
             const end = performance.now() + windowMs;
             while (performance.now() < end) {
@@ -128,6 +128,38 @@ def _loops(page, window_ms: int) -> dict:
                     shown_px: [v.clientWidth, v.clientHeight]};
         }""",
         window_ms,
+    )
+
+
+def _frame_evidence(page, a0: str, bundle: str) -> dict:
+    """S09: per-frame evidence of the real action and both seams (``window.__iatdnFrames``)."""
+    return page.evaluate(
+        """([a0Idle, action, idle]) => {
+            const frames = (window.__iatdnFrames || []).filter((f) => f.active && f.role !== 'standby');
+            const log = window.__iatdnPlayback || [];
+            const of = (url) => frames.filter((f) => f.url === url);
+            const gaps = (fs) => fs.slice(1).map((f, i) => f.t - fs[i].t);
+            const act = of(action), g = gaps(act);
+            const seam = (from, to) => {
+                const s = log.find((e) => e.kind === 'switch' && e.from === from && e.url === to);
+                const last = of(from).filter((f) => f.t <= (s ? s.t : 0)).pop();
+                return s && {gap_ms: last && s.painted ? s.painted - last.t : null, last_media: last && last.mediaTime,
+                             start_ms: s.firstFrame && s.painted ? s.firstFrame - s.painted : null,
+                             from_position: s.position, from_duration: s.duration};
+            };
+            const idleFrames = of(idle);
+            return {
+                action: {frames: act.length, first: act.length ? act[0].mediaTime : null,
+                         last: act.length ? act[act.length - 1].mediaTime : null,
+                         max_gap_ms: Math.max(0, ...g), stalls: g.filter((x) => x > 2 * 1000 / 24 + 1000 / 120).length,
+                         stall_log: log.filter((e) => e.kind === 'stall' && e.url === action).length},
+                a0_seam: seam(a0Idle, action),
+                action_end: seam(action, idle),
+                next_idle_wraps: idleFrames.slice(1)
+                    .filter((f, i) => f.mediaTime + 0.5 < idleFrames[i].mediaTime).length,
+            };
+        }""",
+        [f"/media/{a0}/idle.mp4", f"/media/{bundle}/action.mp4", f"/media/{bundle}/idle.mp4"],
     )
 
 
@@ -214,7 +246,8 @@ def test_browser_upload_idle_direction_action_next_idle(tmp_path) -> None:
         bundle = _wait_showing(page, "action", bundle_not=a0)
         _mark("action_playing")
         evidence["direction_to_action_shown_s"] = round(time.perf_counter() - t1, 2)
-        page.wait_for_function("document.querySelector('video').currentTime > 5", timeout=60_000, polling=50)
+        page.wait_for_function("document.querySelector('video[data-active=true]').currentTime > 5", timeout=60_000,
+                               polling=50)  # fmt: skip
         shot(page, "s08-3-action-playing")
 
         # 4. The action ends and its idle loops.
@@ -241,10 +274,12 @@ def test_browser_upload_idle_direction_action_next_idle(tmp_path) -> None:
             "shown_to_ended_s": round((t_show[("ended", action_url)] - t_show[("show", action_url)]) / 1000, 2),
             "ended_position_s": ended[4], "duration_s": ended[5],
         }  # fmt: skip
-        assert ended[5] and ended[4] >= ended[5] - 0.05, ended
+        assert ended[5] and ended[4] >= ended[5] - 1.5 / 24, ended  # on its last frame (S09 times the end)
         evidence["a0_seam_to_action_ms"] = round(t_show[("show", action_url)] - t_show[("ended", f"/media/{a0}/idle.mp4")], 1)
         evidence["action_end_to_idle_ms"] = round(t_show[("show", idle_url)] - t_show[("ended", action_url)], 1)
         evidence["steps"] = steps
+        evidence["s09_frames"] = _frame_evidence(page, a0, bundle)
+        assert evidence["s09_frames"]["action"]["stalls"] == 0, evidence["s09_frames"]
         state = http.get("/api/state").json()
         record = state["revisions"][-1]
         evidence["server"] = {k: record[k] for k in ("instruction", "resolved_prompt", "direction_mode", "timings_ms")}
