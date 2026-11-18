@@ -226,6 +226,11 @@ _BRACKET_LEAD_RE = re.compile(r"\[([^\[\]{}\"]{1,600})\]\s*")
 _LABEL_LINE_RE = re.compile(
     r"(?:count|people(?:\s+count)?|number of people|visible people|person\s*\d+)\s*:[^\n]{0,300}\n\s*", re.IGNORECASE
 )
+# XML/HTML-like tags such as "<video> <frame> <action>...</action>": a letter must follow "<", so
+# "<3" or "a < b" in prose is not a tag. Special tokens are matched by SPECIAL_TOKEN_RE first.
+_MARKUP_TAG_RE = re.compile(r"</?[A-Za-z][\w.:-]{0,40}(?:\s[^<>]{0,200})?/?>")
+_MARKUP_ELEMENT_RE = re.compile(r"<([A-Za-z][\w.:-]{0,40})(?:\s[^<>]{0,200})?>([^<>]*)</\1\s*>")
+_MIN_PROSE_ELEMENT_WORDS = 3
 
 
 def _strip_preamble(text: str) -> str:
@@ -264,13 +269,38 @@ def _cut_to_sentence(text: str, limit: int) -> str:
     return window[: ends[-1]].strip() if ends else ""
 
 
+def _strip_markup(text: str) -> str:
+    """Remove XML/HTML-like tags, keeping their prose; elements holding no prose are dropped whole."""
+
+    def drop_thin(match: re.Match[str]) -> str:
+        return match.group(0) if len(match.group(2).split()) >= _MIN_PROSE_ELEMENT_WORDS else " "
+
+    previous = None
+    while previous != text:  # innermost first: <url>image_0.jpg</url>, <duration>10s</duration>, then empty parents
+        previous, text = text, _MARKUP_ELEMENT_RE.sub(drop_thin, text)
+    return _MARKUP_TAG_RE.sub(" ", text)
+
+
 def guard_output(content: str, finish_reason: str | None = None, max_chars: int = MAX_OUTPUT_CHARS) -> str:
-    """Return the cleaned single prompt, or raise :class:`GuardRejected` with a reason."""
+    """Return the cleaned single prompt, or raise :class:`GuardRejected` with a reason.
+
+    A reply in XML/HTML-like markup is accepted only as the prose left after removing its tags,
+    and only if that prose passes every check; otherwise it is rejected as ``markup``.
+    """
     if not isinstance(content, str):
         raise GuardRejected("no_text")
     text = _THOUGHT_BLOCK_RE.sub("", content).strip()
     if _UNTERMINATED_THOUGHT_RE.search(text):
         raise GuardRejected("reasoning")
+    if _MARKUP_TAG_RE.search(text) and not SPECIAL_TOKEN_RE.search(text):
+        try:
+            return _guard_text(_strip_markup(text), finish_reason, max_chars)
+        except GuardRejected:
+            raise GuardRejected("markup") from None
+    return _guard_text(text, finish_reason, max_chars)
+
+
+def _guard_text(text: str, finish_reason: str | None, max_chars: int) -> str:
     fenced = _FENCE_RE.match(text)
     if fenced:
         text = fenced.group(1).strip()

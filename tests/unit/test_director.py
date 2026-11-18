@@ -269,6 +269,57 @@ def test_guard_rejects_garbage(raw: str, reason: str) -> None:
     assert info.value.reason == reason
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        # the shape seen from the real director (post-S13b): a markup lead-in, then the paragraph
+        (f"<video> <frame> <action>The man nods slowly.</action> </frame> </video> {GOOD}",
+         f"The man nods slowly. {GOOD}"),
+        (f"<video> <track> <frame> <duration>10s</duration> <visual> <description>{GOOD}</description> "
+         "</visual> </frame> </track> </video>", GOOD),
+        (f"<video> <frame> <video_frame> <image> <url>image_0.jpg</url> </image> </video_frame> </frame> "
+         f"</video> {GOOD}", GOOD),
+        (f"<video> <p>{GOOD}</p> </video>", GOOD),
+        (f'<scene id="1">\n{GOOD}\n</scene>', GOOD),
+    ],
+)  # fmt: skip
+def test_guard_strips_markup_to_prose(raw: str, expected: str) -> None:
+    assert guard_output(raw, "stop") == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "<video><frame><action>He nods.</action></frame></video>",  # too thin once the tags are gone
+        "<action>The man nods slowly.</action>",  # four words: too short
+        "<video> <frame> </frame> </video>",
+        '<data>{"prompt": "x"}</data>',
+        "<video> <frame> table table table table table table table </frame> </video>",
+    ],
+)
+def test_guard_rejects_thin_or_bad_markup(raw: str) -> None:
+    with pytest.raises(GuardRejected) as info:
+        guard_output(raw, "stop")
+    assert info.value.reason == "markup"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "The person, less than a metre from the table, sets down a plate <3 and smiles calmly.",
+        "The person sets the plate where the gap is < 1 m, then smiles and settles calmly.",
+    ],
+)
+def test_guard_keeps_prose_with_angle_brackets(raw: str) -> None:
+    assert guard_output(raw, "stop") == raw
+
+
+def test_guard_special_tokens_are_not_treated_as_markup() -> None:
+    with pytest.raises(GuardRejected) as info:
+        guard_output(f"{GOOD}<end_of_turn>", "stop")
+    assert info.value.reason == "special_tokens"
+
+
 def test_guard_bounds_length_at_sentence() -> None:
     long = " ".join(["The person places a plate on the table."] * 60)
     out = guard_output(long, "stop", max_chars=300)
