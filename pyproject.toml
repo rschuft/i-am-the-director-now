@@ -1,0 +1,40 @@
+[project]
+name = "i-am-the-director-now"
+version = "0.0.0"
+description = "Local Windows continuously steerable image-grounded video director."
+readme = "README.md"
+requires-python = "==3.12.*"
+# Application runtime dependencies. Exact versions and hashes live in uv.lock.
+# S00: loopback placeholder app only. S01 adds the pinned Torch/LTX stack.
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+]
+
+[project.scripts]
+i-am-the-director-now = "i_am_the_director_now.__main__:main"
+
+[dependency-groups]
+dev = [
+    "httpx>=0.27",
+    "pytest>=8.3",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.8,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv]
+# The lock is resolved only for the target ABI: CPython 3.12, Windows x64.
+environments = ["sys_platform == 'win32' and platform_machine == 'AMD64'"]
+required-environments = ["sys_platform == 'win32' and platform_machine == 'AMD64'"]
+python-downloads = "never"
+python-preference = "only-system"
+# S01 adds here, without restructuring this file:
+#   [[tool.uv.index]] name = "pytorch-cu132", url = "https://download.pytorch.org/whl/cu132", explicit = true
+#   [tool.uv.sources] torch/torchvision -> that index; ltx-core/ltx-pipelines -> the
+#   Lightricks/LTX-2 git source at the exact pinned commit (subdirectory per package).
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--import-mode=importlib", "-p", "no:cacheprovider"]
