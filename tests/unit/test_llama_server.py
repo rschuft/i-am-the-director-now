@@ -1,0 +1,221 @@
+"""llama-server supervision without a subprocess or network (fake child, stubbed HTTP)."""
+
+import hashlib
+from pathlib import Path
+
+import pytest
+
+from i_am_the_director_now.settings import Settings
+from i_am_the_director_now.steering import llama_server as ls
+from i_am_the_director_now.steering.llama_server import (
+    LlamaServer,
+    LlamaServerConfig,
+    LlamaServerError,
+    build_server_args,
+    default_thread_count,
+    parse_chat_response,
+    resolve_llama_server,
+)
+
+ALIAS = "director@0314792d7f1f"
+
+
+def _cfg(tmp_path: Path, **kw) -> LlamaServerConfig:
+    return LlamaServerConfig(
+        server_exe=tmp_path / "llama-server.exe",
+        model=tmp_path / "model.gguf",
+        mmproj=tmp_path / "mmproj.gguf",
+        model_alias=ALIAS,
+        cwd=tmp_path,
+        threads=6,
+        ready_timeout_s=kw.pop("ready_timeout_s", 2.0),
+        **kw,
+    )
+
+
+def _flag(args: list[str], name: str) -> str:
+    return args[args.index(name) + 1]
+
+
+def test_server_args_are_cpu_only_loopback_and_bounded(tmp_path) -> None:
+    args = build_server_args(_cfg(tmp_path), 51234)
+    assert args[0].endswith("llama-server.exe")
+    assert _flag(args, "--host") == "127.0.0.1" and _flag(args, "--port") == "51234"
+    assert _flag(args, "--ctx-size") == "8192" and _flag(args, "--parallel") == "1"
+    assert _flag(args, "--threads") == "6" == _flag(args, "--threads-batch")
+    assert _flag(args, "--device") == "none" and _flag(args, "--n-gpu-layers") == "0"
+    assert "--no-mmproj-offload" in args and _flag(args, "--fit") == "off"
+    assert _flag(args, "--model").endswith("model.gguf") and _flag(args, "--mmproj").endswith("mmproj.gguf")
+    assert _flag(args, "--alias") == ALIAS
+    assert "--jinja" in args and _flag(args, "--reasoning") == "off"
+    assert "--cache-prompt" in args and "--no-webui" in args and "--offline" in args
+    assert not {"--chat-template", "--chat-template-file", "--tools", "--agent", "--api-key", "--props"} & set(args)
+
+
+@pytest.mark.parametrize(("logical", "expected"), [(32, 8), (16, 4), (8, 2), (4, 2), (64, 8)])
+def test_thread_budget_leaves_cores_free(logical: int, expected: int) -> None:
+    assert default_thread_count(logical) == expected
+
+
+class FakeChild:
+    instances: list["FakeChild"] = []
+
+    def __init__(self, args, *, env, cwd, log_file=None) -> None:
+        self.args, self.env, self.cwd = args, env, cwd
+        self.pid = 1000 + len(FakeChild.instances)
+        self.code = None
+        self.output = type("Tail", (), {"lines": staticmethod(lambda: ["log line"])})()
+        FakeChild.instances.append(self)
+
+    def poll(self):
+        return self.code
+
+    def terminate_tree(self, timeout: float = 10.0):
+        self.code = 1
+        return 1
+
+
+@pytest.fixture
+def fake_http(monkeypatch):
+    calls: list[tuple[str, str]] = []
+
+    def request(self, method, path, payload, *, timeout_s):
+        calls.append((method, path))
+        if path == "/health":
+            return 200, {"status": "ok"}
+        if path == "/v1/models":
+            return 200, {"data": [{"id": ALIAS}]}
+        if path == "/props":
+            return 200, {"modalities": {"vision": True}}
+        return 200, {"choices": [{"message": {"content": "Red"}, "finish_reason": "stop"}], "timings": {}}
+
+    monkeypatch.setattr(LlamaServer, "_request", request)
+    FakeChild.instances = []
+    return calls
+
+
+def test_start_validates_and_sanitizes_child_environment(tmp_path, fake_http, monkeypatch) -> None:
+    monkeypatch.setenv("HF_TOKEN", "hf_secret")
+    monkeypatch.setenv("LLAMA_ARG_N_GPU_LAYERS", "99")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    server = LlamaServer(_cfg(tmp_path), spawn=FakeChild)
+    server.start()
+    child = FakeChild.instances[0]
+    assert server.alive and server.pid == child.pid
+    assert server.multimodal.ok and server.multimodal.model_id == ALIAS
+    env = child.env
+    assert "HF_TOKEN" not in env and "LLAMA_ARG_N_GPU_LAYERS" not in env
+    assert env["CUDA_VISIBLE_DEVICES"] == "-1"
+    key = env["LLAMA_API_KEY"]
+    assert len(key) >= 32 and key not in " ".join(child.args)
+    assert [p for _, p in fake_http] == ["/health", "/v1/models", "/props", "/v1/chat/completions"]
+    server.stop()
+    assert not server.alive and child.code == 1
+
+
+def test_validation_failure_stops_server(tmp_path, fake_http, monkeypatch) -> None:
+    orig = LlamaServer._request
+
+    def no_vision(self, method, path, payload, *, timeout_s):
+        if path == "/props":
+            return 200, {"modalities": {"vision": False}}
+        return orig(self, method, path, payload, timeout_s=timeout_s)
+
+    monkeypatch.setattr(LlamaServer, "_request", no_vision)
+    server = LlamaServer(_cfg(tmp_path), spawn=FakeChild)
+    with pytest.raises(LlamaServerError, match="vision"):
+        server.start()
+    assert not server.alive and FakeChild.instances[0].code == 1
+
+
+def test_wrong_probe_answer_fails_validation(tmp_path, fake_http, monkeypatch) -> None:
+    orig = LlamaServer._request
+
+    def blue(self, method, path, payload, *, timeout_s):
+        if path == "/v1/chat/completions":
+            return 200, {"choices": [{"message": {"content": "Blue"}, "finish_reason": "stop"}]}
+        return orig(self, method, path, payload, timeout_s=timeout_s)
+
+    monkeypatch.setattr(LlamaServer, "_request", blue)
+    with pytest.raises(LlamaServerError, match="incorrectly"):
+        LlamaServer(_cfg(tmp_path), spawn=FakeChild).start()
+
+
+def test_child_exit_during_startup_reports_log(tmp_path, monkeypatch) -> None:
+    def spawn(args, **kw):
+        child = FakeChild(args, **kw)
+        child.code = 3
+        return child
+
+    monkeypatch.setattr(LlamaServer, "_request", lambda *a, **k: (_ for _ in ()).throw(OSError("refused")))
+    with pytest.raises(LlamaServerError, match="exited during startup"):
+        LlamaServer(_cfg(tmp_path), spawn=spawn).start()
+
+
+def test_crash_restart_is_lazy_and_bounded(tmp_path, fake_http) -> None:
+    server = LlamaServer(_cfg(tmp_path), spawn=FakeChild, max_restarts=2)
+    server.start()
+    for expected in (1, 2):
+        FakeChild.instances[-1].code = -1  # crash
+        assert not server.alive
+        reply = server.chat({"messages": []}, timeout_s=1.0)
+        assert reply.content == "Red" and server.restarts == expected
+        assert reply.pid == FakeChild.instances[-1].pid
+    FakeChild.instances[-1].code = -1
+    with pytest.raises(LlamaServerError, match="restart budget"):
+        server.chat({"messages": []}, timeout_s=1.0)
+
+
+def test_chat_timeout_and_http_errors(tmp_path, fake_http, monkeypatch) -> None:
+    server = LlamaServer(_cfg(tmp_path), spawn=FakeChild)
+    server.start()
+
+    def slow(self, method, path, payload, *, timeout_s):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(LlamaServer, "_request", slow)
+    with pytest.raises(ls.LlamaRequestTimeout):
+        server.chat({}, timeout_s=0.01)
+    monkeypatch.setattr(LlamaServer, "_request", lambda *a, **k: (500, {"error": "boom"}))
+    with pytest.raises(LlamaServerError, match="HTTP 500"):
+        server.chat({}, timeout_s=1.0)
+    assert server.alive  # a failed request does not take the service down
+
+
+def test_parse_chat_response() -> None:
+    body = {"choices": [{"message": {"content": "x", "reasoning_content": "hidden"}, "finish_reason": "length"}],
+            "timings": {"prompt_n": 3}}  # fmt: skip
+    reply = parse_chat_response(body, 7)
+    assert (reply.content, reply.finish_reason, reply.timings, reply.pid) == ("x", "length", {"prompt_n": 3}, 7)
+    with pytest.raises(LlamaServerError):
+        parse_chat_response({"choices": []}, None)
+
+
+def _install(tmp_path: Path, archive_sha: str) -> Settings:
+    root = tmp_path / "clone"
+    install = root / ".local" / "tools" / "llama"
+    install.mkdir(parents=True)
+    (root / "pyproject.toml").write_text("", encoding="utf-8")
+    (root / "components.lock.toml").write_text(
+        f'[llama_cpp]\nrelease_tag = "v0.7.0"\nbinary_build_tag = "b11669"\narchive_sha256 = "{"a" * 64}"\n'
+        'install_dir = ".local/tools/llama"\nserver = "llama-server.exe"\n',
+        encoding="utf-8",
+    )
+    exe = install / "llama-server.exe"
+    exe.write_bytes(b"MZ fake")
+    digest = hashlib.sha256(exe.read_bytes()).hexdigest()
+    (install / "SHA256SUMS").write_text(f"# archive {archive_sha}\n{digest}  llama-server.exe\n", encoding="utf-8")
+    return Settings(repo_root=root)
+
+
+def test_resolve_llama_server_verifies_pinned_install(tmp_path) -> None:
+    settings = _install(tmp_path, "a" * 64)
+    assert resolve_llama_server(settings).name == "llama-server.exe"
+    (settings.tools_dir / "llama" / "llama-server.exe").write_bytes(b"tampered")
+    with pytest.raises(LlamaServerError, match="SHA-256"):
+        resolve_llama_server(settings)
+
+
+def test_resolve_llama_server_rejects_other_build(tmp_path) -> None:
+    with pytest.raises(LlamaServerError, match="not the pinned"):
+        resolve_llama_server(_install(tmp_path, "b" * 64))

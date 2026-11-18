@@ -237,6 +237,7 @@ version = "0.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
+    { name = "huggingface-hub" },
     { name = "ltx-core" },
     { name = "ltx-pipelines" },
     { name = "torch" },
@@ -254,6 +255,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
+    { name = "huggingface-hub", specifier = "==1.33.0" },
     { name = "ltx-core", git = "https://github.com/Lightricks/LTX-2.git?subdirectory=packages%2Fltx-core&rev=f0f2f8607189c78a72420b2b63cb1975b5eca179" },
     { name = "ltx-pipelines", git = "https://github.com/Lightricks/LTX-2.git?subdirectory=packages%2Fltx-pipelines&rev=f0f2f8607189c78a72420b2b63cb1975b5eca179" },
     { name = "torch", specifier = "==2.13.0+cu132", index = "https://download.pytorch.org/whl/cu132" },

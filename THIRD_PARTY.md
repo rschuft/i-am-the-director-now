@@ -41,14 +41,20 @@ model cards' Hub metadata, read on 2026-11-17.
 | transformers | 5.14.1 | Apache-2.0 |
 | ltx-core | 1.6.2 | Apache-2.0 |
 | ltx-pipelines | 1.6.2 | Apache-2.0 |
+| huggingface-hub | 1.33.0 | Apache-2.0 |
 
 Notable packages pulled in by LTX: accelerate (Apache-2.0), safetensors (Apache-2.0),
 einops (MIT), numpy (BSD-3-Clause and others), scipy (BSD-3-Clause), av / PyAV (BSD-3-Clause;
 its wheels bundle LGPL FFmpeg libraries), openimageio (Apache-2.0), pillow (MIT-CMU),
-cloudpickle (BSD-3-Clause), tqdm (MPL-2.0 AND MIT), colour-science (BSD-3-Clause),
-huggingface-hub (Apache-2.0).
+cloudpickle (BSD-3-Clause), tqdm (MPL-2.0 AND MIT), colour-science (BSD-3-Clause).
 
 Development only: pytest (MIT), httpx (BSD-3-Clause).
+
+## Test fixtures
+
+`tests/fixtures/images/` holds two small photographs dedicated to the public domain under
+CC0 1.0 (Wikimedia Commons, originally Unsplash). Sources, authors and derivation are in
+`tests/fixtures/images/PROVENANCE.md`.
 
 ## Web (build-time; only the compiled `web/dist` is served)
 

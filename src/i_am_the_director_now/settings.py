@@ -97,6 +97,16 @@ class Settings:
     def default_director_prompt(self) -> Path:
         return self.repo_root / "config" / "director.system.default.md"
 
+    @property
+    def director_prompt_file(self) -> Path:
+        """Active, user-editable director system prompt (ignored; created from the default)."""
+        return self.config_dir / "director.system.md"
+
+    @property
+    def components_lock_file(self) -> Path:
+        """Tracked pins for non-Python components (llama.cpp, FFmpeg, uv, LTX source)."""
+        return self.repo_root / "components.lock.toml"
+
     def managed_paths(self) -> dict[str, Path]:
         return {
             "venv": self.venv_dir,
