@@ -563,7 +563,10 @@ Measured on the target PC; none of them blocks the release. Details and numbers 
   half-body shot to a close-up of the face, and the following ones kept that close-up. The
   scene description the director writes can name a framing ("shown from the chest up")
   that differs from the picture, which invites such a push-in. After a zoom idle (see
-  below) a direction starts from the still frame alone, as before.
+  below) a direction starts from the still frame alone, as before. A direction that asks
+  for a camera move ("the camera pulls back to show the room") now gets that move instead
+  of a held frame; the video model does not always render it, and the next direction can
+  push in again.
 - **Short single actions stretched to 10 s can overshoot.** A seed prompt such as
   "slowly turns his head" has been seen to keep turning until the face is out of view,
   which leaves a weak first frame (A0) for the next direction (R1). Describe a movement
@@ -591,7 +594,15 @@ Measured on the target PC; none of them blocks the release. Details and numbers 
   The description is written once by the small director and can be wrong (it has called
   a young woman "middle-aged", given her glasses she does not wear, or named a shirt that
   a close-up does not show); the wrong detail then stays for the whole scene. Upload the
-  image again to start over.
+  image again to start over. Over a longer scene faces still drift: in a ten-direction
+  test both people had become visibly different people after three or four directions.
+  Giving every direction a fixed picture of the scene's opening as an extra reference was
+  tried and did not stop it (`docs\build-provenance.md`, D5c).
+- **Clothing and new people are only partly tracked.** A direction that changes clothing
+  ("he puts on a red scarf") or brings someone in ("a second person walks in") is carried
+  out, and a requested scarf stayed on in the tests, but the small director updates the
+  scene's fixed description only part of the time (for clothing about half the time), so
+  later prompts may still describe the old look.
 - **No visual fact check.** Nothing inspects the rendered frames: the scene memory keeps
   what you asked for and what was rendered, never what is actually visible ("observed
   facts" stay empty). The small CPU director can also misdescribe what is in the frame
