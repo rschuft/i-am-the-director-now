@@ -2,6 +2,7 @@
 
 import io
 import subprocess
+import threading
 
 from i_am_the_director_now import childproc
 from i_am_the_director_now.childproc import (
@@ -84,3 +85,51 @@ def test_exit_codes_are_described_with_their_ntstatus() -> None:
     assert childproc.describe_exit_code(3221225477) == "3221225477 (0xC0000005 STATUS_ACCESS_VIOLATION)"
     assert childproc.describe_exit_code(-1073741819) == "-1073741819 (0xC0000005 STATUS_ACCESS_VIOLATION)"
     assert "fail-fast" in childproc.describe_exit_code(0xC0000409)
+
+
+def test_terminate_tree_never_closes_a_pipe_under_a_blocked_reader(tmp_path, monkeypatch) -> None:
+    """A process that escaped the job may keep the drained pipe open: terminate_tree must not hang."""
+    release = threading.Event()
+    closed: list[str] = []
+
+    class BlockingPipe:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def readline(self) -> bytes:  # the reader blocks until the (escaped) writer goes away
+            release.wait(10)
+            return b""
+
+        def __iter__(self):
+            return iter(self.readline, b"")
+
+        def read(self, *a) -> bytes:
+            return self.readline()
+
+        def close(self) -> None:
+            closed.append(self.name)
+
+    class FakePopen:
+        def __init__(self, args, **kwargs) -> None:
+            self.pid = 4321
+            self.stdin, self.stdout, self.stderr = None, BlockingPipe("stdout"), None
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    class FakeJob:
+        def assign(self, pid: int) -> None: ...
+
+        def terminate(self) -> None: ...
+
+        def close(self) -> None: ...
+
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(childproc, "_Job", FakeJob)
+    child = ManagedChild(["server.exe"], env={}, cwd=tmp_path)
+    assert child.terminate_tree(timeout=0.05) == 0
+    assert closed == []  # left to the daemon reader
+    release.set()

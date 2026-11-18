@@ -10,9 +10,9 @@ official LTX-2.5 pipeline renders synchronized video and audio on the GPU.
 Everything runs on your machine; the web server listens on `127.0.0.1` only.
 
 > **Work in progress.** The inference, direction and media building blocks are
-> in place, but the user-facing app is not: `scripts\start.ps1` currently serves
-> a placeholder page and a health endpoint. The player and instruction UI arrive
-> with the remaining slices (through S13). See [Status](#status).
+> in place and `scripts\start.ps1` serves the loopback HTTP API, but the
+> browser player is not built yet (a placeholder page is served at `/`). The
+> player and instruction UI arrive with the remaining slices (through S13). See [Status](#status).
 
 ## Requirements
 
@@ -103,9 +103,30 @@ pwsh -NoProfile -File scripts\start.ps1 -Port 9000
 ```
 
 `start.ps1` runs the app with the clone's `.venv` in isolated mode, never installs
-anything, and binds to `127.0.0.1` only. Stop it with Ctrl+C. Today it serves a
-placeholder page at `/` and `GET /api/health`
-(`{"status": "ok", "version": ...}`); it does not yet render or play scenes.
+anything, and binds to `127.0.0.1` only. Startup needs the verified model bundles
+(step 3): it starts the CPU director at once (a few seconds) and the GPU worker on
+the first render. If a bundle is missing, startup fails with the reason in the
+console. Stop the app with Ctrl+C; the director and the GPU worker stop with it.
+
+`/` serves the player from `web\dist` once it is built (S08); until then it is a
+placeholder page. The loopback HTTP API (S07):
+
+| Route | Purpose |
+|---|---|
+| `POST /api/seed` | Multipart `image` plus an optional `seed_prompt`. Image only = the image is the first scene (literal anchor); with a seed prompt, an opening action renders from it first. Starts a new scene; returns `epoch` and `revision`. |
+| `POST /api/scene` | JSON `{"instruction": "..."}`: the next direction (kept verbatim, at most 2000 characters). Returns its `revision`. Sent before the first idle loop is ready, it waits. |
+| `GET /api/state` | Current action/idle/anchor media URLs, preview, rendering status, recent directions, preferences. |
+| `GET /api/events` | Server-sent events of every state change, resumable with `Last-Event-ID` (or `?after=<seq>` from the state). |
+| `PATCH /api/preferences` | Resolution and FPS; only the validated profile (576x320 at 24 FPS) is accepted. |
+| `POST /api/playback` | Lease heartbeat/release for the media the player holds. |
+| `GET /media/{id}/{file}` | Published media and the normalized upload, with HTTP range requests. |
+| `GET /api/scene-context`, `GET /api/director/context`, `GET /api/director/status` | Read-only diagnostics. |
+
+Security: only `Host: 127.0.0.1:<port>` or `localhost:<port>` is answered, and a
+cross-origin or cross-site request is refused. Every POST/PATCH needs the
+per-launch token cookie that loading `/` sets (HttpOnly, SameSite=Strict); a
+script or another tool first loads `/` with a cookie jar. Submissions accept an
+`Idempotency-Key` header, so a retried request does not create a second revision.
 
 ## Running tests
 
@@ -181,8 +202,9 @@ Landed:
 - **S04** FFmpeg action packaging, exact last-frame anchor and atomic bundle publish
 - **S05** Canonical animated idle loops for literal, seeded and action anchors
 - **S06** Pure scene coordinator, anchored commits and the real director-to-publish runtime
+- **S07** Loopback HTTP API: uploads, directions, state, server-sent events and ranged media, with Host/Origin checks and a per-launch request token
 
-In progress: S07-S13 (API, player UI, persistence, cleanup and the Windows
+In progress: S08-S13 (player UI, persistence, cleanup and the Windows
 release). S14 (native NVFP4 Windows build) and S15
 (further performance tuning) are deferred enhancements, not part of the first
 release.

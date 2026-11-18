@@ -27,6 +27,7 @@ import functools
 import hashlib
 import os
 import queue
+import re
 import shutil
 import threading
 import time
@@ -90,6 +91,8 @@ __all__ = [
 
 DEFAULT_RENDER_TIMEOUT_S = 1800.0
 EVENT_LOG_LIMIT = 2048
+# A normalized upload is ``<uploads_root>/<upload id>.png``; the id is also its media id (S07).
+UPLOAD_ID_RE = re.compile(r"^upload_[0-9a-f]{16}$")
 _STOP = object()
 
 
@@ -192,6 +195,10 @@ class ServiceDirector:
 
     def current_prompt_sha(self) -> str:
         return self.service.prompts.current().sha256
+
+    def status(self) -> Any:
+        """The resident director's :class:`~...steering.director.DirectorStatus` (diagnostics)."""
+        return self.service.status()
 
     def resolve_opening(self, image: Path, seed_prompt: str, prompt_sha: str) -> DirectorResult:
         return self.service.director.resolve_opening(image, seed_prompt, prompt_sha)
@@ -362,7 +369,7 @@ class SceneRuntime:
         Raises ``AnchorError`` for an unusable image (nothing changes).
         """
         self._check_open()
-        dest = self.media.uploads_root / f"upload_{uuid.uuid4().hex[:16]}.png"
+        dest = self.media.uploads_root / f"upload_{uuid.uuid4().hex[:16]}.png"  # see UPLOAD_ID_RE
         upload = self.media.normalize_upload(Path(image), dest)
         step = self._deliver(SeedSubmitted(os.path.realpath(upload.path), upload.sha256, seed_prompt, self._clock()))
         assert step.revision is not None
@@ -415,6 +422,10 @@ class SceneRuntime:
 
     def _last_seq(self) -> int:
         return self._log[-1].seq if self._log else 0
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
 
     # -- lifecycle ------------------------------------------------------------------
 

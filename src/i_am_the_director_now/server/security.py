@@ -1,0 +1,135 @@
+"""Loopback request security: Host/Origin validation and a per-launch request token.
+
+Scheme (architecture "Browser transport": validate Host/Origin, authorize state-changing
+requests; no CORS):
+
+* The server binds ``127.0.0.1`` only (:mod:`..settings`).
+* **Host** must be exactly ``127.0.0.1:<port>`` or ``localhost:<port>`` on every request,
+  so a DNS-rebinding page (``Host: attacker.example``) is refused (400).
+* **Origin**, when the browser sends one, must be the origin of that same Host
+  (``http://<host>``); anything else, including ``null``, is refused (403).
+* **Sec-Fetch-Site**, when sent, must be ``same-origin`` or ``none`` (a typed URL), so a
+  cross-site or same-site-other-port page cannot even embed media or open the event stream
+  (403).
+* **Token.** At start the app generates a random secret (``secrets.token_urlsafe(32)``),
+  held only in memory and never logged. Serving the app page (``GET /``) sets it as the
+  cookie ``iatdn_token_<port>`` with ``HttpOnly; SameSite=Strict; Path=/``. Every
+  state-changing request (any method other than GET/HEAD/OPTIONS) must carry that cookie
+  with the exact value (constant-time compare), or it is refused (403). The page's own
+  ``fetch`` calls send it automatically; scripts cannot read it, and other sites cannot
+  make the browser send it. The cookie name carries the port, so two launches on
+  different ports do not overwrite each other's token. A restart issues a new token; the
+  page reload that follows picks it up.
+* State-changing requests must declare ``Content-Length`` (411 otherwise) within the
+  route's body limit (413), checked before any body byte is read.
+
+No CORS headers are ever emitted, so cross-origin scripts cannot read any response.
+"""
+
+from __future__ import annotations
+
+import json
+import secrets
+from collections.abc import Callable
+from http.cookies import SimpleCookie
+
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+ALLOWED_FETCH_SITES = frozenset({"same-origin", "none"})
+
+
+def new_launch_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def token_cookie_name(port: int) -> str:
+    return f"iatdn_token_{port}"
+
+
+def token_cookie_header(port: int, token: str) -> str:
+    """The ``Set-Cookie`` value that hands the launch token to the same-origin page."""
+    return f"{token_cookie_name(port)}={token}; Path=/; HttpOnly; SameSite=Strict"
+
+
+def allowed_hosts(port: int) -> frozenset[str]:
+    hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    if port == 80:
+        hosts |= {"127.0.0.1", "localhost"}
+    return frozenset(hosts)
+
+
+class LoopbackGuard:
+    """Pure ASGI middleware applying the checks above before any route runs."""
+
+    def __init__(self, app: ASGIApp, *, port: int, token: str, body_limit: Callable[[str], int]) -> None:
+        self.app = app
+        self.hosts = allowed_hosts(port)
+        self.cookie = token_cookie_name(port)
+        self.token = token
+        self.body_limit = body_limit
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "websocket":  # no WebSocket transport exists; refuse outright
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        problem = self.check(scope)
+        if problem is not None:
+            status, detail = problem
+            await _reject(send, status, detail)
+            return
+        await self.app(scope, receive, send)
+
+    def check(self, scope: Scope) -> tuple[int, str] | None:
+        headers = Headers(scope=scope)
+        host = (headers.get("host") or "").lower()
+        if host not in self.hosts:
+            return 400, "invalid Host header"
+        origin = headers.get("origin")
+        if origin is not None and origin.lower() != f"http://{host}":
+            return 403, "cross-origin request refused"
+        site = headers.get("sec-fetch-site")
+        if site is not None and site.lower() not in ALLOWED_FETCH_SITES:
+            return 403, "cross-site request refused"
+        if scope["method"] in SAFE_METHODS:
+            return None
+        if not self._token_ok(headers):
+            return 403, "missing or invalid request token; reload the app page"
+        length = headers.get("content-length")
+        if length is None or not length.isdigit():
+            return 411, "Content-Length is required"
+        if int(length) > self.body_limit(scope["path"]):
+            return 413, "request body too large"
+        return None
+
+    def _token_ok(self, headers: Headers) -> bool:
+        presented: str | None = None
+        for raw in headers.getlist("cookie"):
+            jar = SimpleCookie()
+            try:
+                jar.load(raw)
+            except Exception:  # noqa: BLE001 - a malformed cookie header is simply no token
+                continue
+            if self.cookie in jar:
+                presented = jar[self.cookie].value
+        return presented is not None and secrets.compare_digest(presented.encode(), self.token.encode())
+
+
+async def _reject(send: Send, status: int, detail: str) -> None:
+    body = json.dumps({"detail": detail}).encode()
+    await send(
+        {
+            "type": "http.response.start",
+            "status": status,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode()),
+                (b"cache-control", b"no-store"),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": body})

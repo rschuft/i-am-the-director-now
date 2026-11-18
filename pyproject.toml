@@ -9,6 +9,8 @@ requires-python = "==3.12.*"
 dependencies = [
     "fastapi>=0.115",
     "uvicorn>=0.32",
+    # Streaming multipart parser for POST /api/seed (S07); FastAPI's own form dependency.
+    "python-multipart>=0.0.20",
     "torch==2.13.0+cu132",
     "torchvision==0.28.0+cu132",
     # LTX 1.6.2 documents breakage with 5.15; hard pin.

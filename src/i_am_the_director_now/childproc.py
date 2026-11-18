@@ -247,8 +247,12 @@ class ManagedChild:
             self._proc.kill()
             code = self._proc.wait(timeout)
         self._reader.join(timeout)
+        drained = self._proc.stderr if self._protocol_pipes else self._proc.stdout
         for pipe in (getattr(self._proc, name, None) for name in ("stdin", "stdout", "stderr")):
-            if pipe is not None:
+            # A process outside the job (one that escaped it) can still hold the drained pipe's
+            # write end; closing it under the blocked reader would hang on Windows. Leave it
+            # to the daemon reader.
+            if pipe is not None and not (pipe is drained and self._reader.is_alive()):
                 try:
                     pipe.close()
                 except OSError:

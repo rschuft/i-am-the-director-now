@@ -1,37 +1,806 @@
-"""Loopback FastAPI application (S00 placeholder: health route only)."""
+"""Loopback FastAPI application (S07): scene submissions, state, SSE and ranged media.
+
+The app owns ONE :class:`~..domain.runtime.SceneRuntime` for its lifetime (started in the
+lifespan, closed on shutdown). The CPU director and the GPU worker stay child processes of
+that runtime; this process never imports torch and never renders. Routes (architecture
+"API and GPU-worker contracts"):
+
+=======================  ================================================================
+``GET /``                The app page (``web/dist`` when built, else a placeholder); sets
+                         the per-launch request token cookie (:mod:`.security`).
+``GET /api/health``      Liveness and version.
+``POST /api/seed``       Multipart ``image`` (+ optional ``seed_prompt``; blank = literal
+                         anchor). Starts a new scene epoch; 202 with epoch and revision.
+``POST /api/scene``      JSON ``{"instruction": "..."}``: a continuation (kept verbatim);
+                         202 with its revision. Queued, not started, before A0 is ready.
+``GET /api/state``       Snapshot: head bundle media URLs (action/idle/anchor), preview,
+                         phase, pending work, recent directions, preferences.
+``GET /api/events``      SSE of the ordered state log (:mod:`.events`); no media bytes.
+``PATCH /api/preferences`` Resolution/FPS; only validated profiles; future revisions only.
+``POST /api/playback``   Browser lease heartbeat/release (:mod:`..media.leases`).
+``GET /media/{id}/{file}`` Published bundle files (manifest-listed names only) and the
+                         normalized upload (``upload_<hex>/image.png``); HTTP ranges,
+                         SHA-256 ETag, ``Cache-Control: private``.
+``GET /api/scene-context``, ``GET /api/director/context``, ``GET /api/director/status``
+                         Bounded diagnostics; requested and observed stay separate.
+=======================  ================================================================
+
+Submissions accept an ``Idempotency-Key`` header: a repeat with the same key and the same
+request returns the first (successful) response without creating another revision.
+"""
 
 from __future__ import annotations
 
+import hashlib
+import os
+import re
+import secrets
+import threading
+import uuid
+from collections import OrderedDict
+from collections.abc import Callable
+from contextlib import asynccontextmanager
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+import anyio.to_thread
 import uvicorn
-from fastapi import FastAPI
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
+from python_multipart.exceptions import MultipartParseError
+from python_multipart.multipart import MultipartParser, parse_options_header
+from starlette.concurrency import run_in_threadpool
+from starlette.staticfiles import StaticFiles
 
 from i_am_the_director_now import __version__
+from i_am_the_director_now.domain.coordinator import MAX_TEXT_CHARS, SubmissionRejected
+from i_am_the_director_now.domain.runtime import UPLOAD_ID_RE
+from i_am_the_director_now.domain.types import SceneSnapshot, SessionRecord, StateEvent, UploadRef
+from i_am_the_director_now.inference import recipe
+from i_am_the_director_now.media.anchors import MAX_UPLOAD_BYTES, AnchorError, sha256_file
+from i_am_the_director_now.media.bundle import BundleError, read_published_bundle
+from i_am_the_director_now.media.leases import DEFAULT_TTL_S, MAX_MEDIA_PER_HOLDER, LeaseBook
+from i_am_the_director_now.server.events import HEARTBEAT_S, StaleResumePoint, event_stream, parse_resume_point
+from i_am_the_director_now.server.security import LoopbackGuard, new_launch_token, token_cookie_header
 from i_am_the_director_now.settings import Settings
+from i_am_the_director_now.steering import scene_context as ctx_limits
 
 _PLACEHOLDER_PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>I Am the Director Now</title></head>
-<body><h1>I Am the Director Now</h1><p>Placeholder loopback application.</p></body></html>
+<body><h1>I Am the Director Now</h1><p>Placeholder loopback application: the player
+(web/dist) is not built yet. The API is available under /api/.</p></body></html>
 """
 
+JSON_BODY_LIMIT = 64 << 10
+SEED_BODY_LIMIT = MAX_UPLOAD_BYTES + (256 << 10)  # the image plus multipart framing and the prompt
+SEED_PROMPT_MAX_BYTES = MAX_TEXT_CHARS * 4
+MAX_FORM_PARTS = 4
+RECENT_REVISIONS = 16
+MANIFEST_CACHE = 256
+IDEMPOTENCY_CACHE = 256
+IDEMPOTENCY_HEADER = "Idempotency-Key"
+_KEY_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+_BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")  # media.bundle publish rule
+_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+UPLOAD_FILE = "image.png"
+MEDIA_CACHE_CONTROL = "private, max-age=31536000, immutable"  # content ids are immutable
+CONTENT_TYPES = {".mp4": "video/mp4", ".png": "image/png"}
+NO_STORE = {"Cache-Control": "no-store"}
 
-def create_app(settings: Settings) -> FastAPI:
-    app = FastAPI(title="I Am the Director Now", version=__version__, docs_url=None, redoc_url=None)
+# The validated render profiles (R1: exactly one). A preference is one of these, never free-form.
+PROFILES: tuple[dict[str, int], ...] = (
+    {
+        "width": recipe.WIDTH,
+        "height": recipe.HEIGHT,
+        "fps": recipe.FPS,
+        "action_frames": recipe.ACTION_FRAMES,
+        "idle_frames": recipe.IDLE_FRAMES,
+    },
+)
+
+
+def body_limit(path: str) -> int:
+    return SEED_BODY_LIMIT if path == "/api/seed" else JSON_BODY_LIMIT
+
+
+def _json(body: Any, status: int = 200, headers: dict[str, str] | None = None) -> JSONResponse:
+    return JSONResponse(body, status_code=status, headers={**NO_STORE, **(headers or {})})
+
+
+def media_url(media_id: str, file_name: str) -> str:
+    return f"/media/{media_id}/{file_name}"
+
+
+# --- media resolution --------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ResolvedMedia:
+    path: Path
+    sha256: str
+    content_type: str
+
+
+class MediaLibrary:
+    """Resolves ``/media/{id}/{file}`` by id: published bundles and normalized uploads only.
+
+    A bundle is served only after its ready manifest and every listed file verify
+    (:func:`read_published_bundle`, once per bundle; published bundles are immutable), and
+    only the file names that manifest lists. An upload id is ``upload_<16 hex>`` with the
+    single file :data:`UPLOAD_FILE`. Anything else - other names, traversal, ids of staging
+    directories - does not resolve.
+    """
+
+    def __init__(self, uploads_root: Path, published_root: Path) -> None:
+        self.uploads_root = Path(uploads_root)
+        self.published_root = Path(published_root)
+        self._lock = threading.Lock()
+        self._manifests: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._upload_sha: OrderedDict[str, str] = OrderedDict()
+
+    def manifest(self, bundle_id: str) -> dict[str, Any] | None:
+        if not _BUNDLE_ID_RE.match(bundle_id) or UPLOAD_ID_RE.match(bundle_id):
+            return None
+        with self._lock:
+            cached = self._manifests.get(bundle_id)
+        directory = self.published_root / bundle_id
+        if cached is not None:
+            return cached if directory.is_dir() else self._forget(bundle_id)
+        if not directory.is_dir():
+            return None
+        try:
+            manifest = read_published_bundle(directory)
+        except BundleError:
+            return None
+        with self._lock:
+            self._manifests[bundle_id] = manifest
+            while len(self._manifests) > MANIFEST_CACHE:
+                self._manifests.popitem(last=False)
+        return manifest
+
+    def _forget(self, bundle_id: str) -> None:
+        with self._lock:
+            self._manifests.pop(bundle_id, None)
+        return None
+
+    def resolve(self, media_id: str, file_name: str) -> ResolvedMedia | None:
+        if not _FILE_RE.match(file_name):
+            return None
+        if UPLOAD_ID_RE.match(media_id):
+            return self._resolve_upload(media_id, file_name)
+        manifest = self.manifest(media_id)
+        if manifest is None:
+            return None
+        record = manifest["files"].get(file_name)
+        if record is None:
+            return None
+        root = self.published_root / media_id
+        return self._inside(root, root / file_name, record["sha256"])
+
+    def _resolve_upload(self, upload_id: str, file_name: str, sha256: str | None = None) -> ResolvedMedia | None:
+        if file_name != UPLOAD_FILE:
+            return None
+        path = self.uploads_root / f"{upload_id}.png"
+        if not path.is_file():
+            return None
+        with self._lock:
+            sha256 = sha256 or self._upload_sha.get(upload_id)
+        if sha256 is None:
+            sha256 = sha256_file(path)  # normalized uploads are written once and never rewritten
+        with self._lock:
+            self._upload_sha[upload_id] = sha256
+            while len(self._upload_sha) > MANIFEST_CACHE:
+                self._upload_sha.popitem(last=False)
+        return self._inside(self.uploads_root, path, sha256)
+
+    def _inside(self, root: Path, path: Path, sha256: str) -> ResolvedMedia | None:
+        real_root, real = os.path.realpath(root), os.path.realpath(path)
+        if os.path.dirname(real) != real_root or not os.path.isfile(real):
+            return None
+        content_type = CONTENT_TYPES.get(Path(real).suffix.lower(), "application/octet-stream")
+        return ResolvedMedia(Path(real), sha256, content_type)
+
+    def known(self, media: str) -> bool:
+        media_id, slash, file_name = media.partition("/")
+        return bool(slash) and self.resolve(media_id, file_name) is not None
+
+    # -- views ---------------------------------------------------------------------------
+
+    def bundle_view(self, bundle_id: str | None) -> dict[str, Any] | None:
+        """URLs of a published bundle's action (if any), idle loop and canonical anchor."""
+        if bundle_id is None:
+            return None
+        manifest = self.manifest(bundle_id)
+        if manifest is None:
+            return None
+        by_role = {record.get("role"): name for name, record in manifest["files"].items()}
+        action, idle = by_role.get("action_video"), by_role.get("idle_video")
+        anchor = manifest["anchor"]
+        return {
+            "bundle_id": bundle_id,
+            "kind": manifest["kind"],
+            "action_url": media_url(bundle_id, action) if action else None,
+            "idle_url": media_url(bundle_id, idle) if idle else None,
+            "anchor_url": media_url(bundle_id, anchor["file"]),
+            "anchor_sha256": anchor["sha256"],
+        }
+
+    def upload_view(self, preview: UploadRef | None) -> dict[str, Any] | None:
+        if preview is None:
+            return None
+        upload_id = Path(preview.path).stem
+        if not UPLOAD_ID_RE.match(upload_id) or Path(preview.path).name != f"{upload_id}.png":
+            return None
+        with self._lock:
+            self._upload_sha[upload_id] = preview.sha256
+        return {"id": upload_id, "url": media_url(upload_id, UPLOAD_FILE), "sha256": preview.sha256}
+
+
+# --- idempotent submissions --------------------------------------------------------------
+
+
+class Idempotency:
+    """Replays the first successful response for a repeated ``(route, Idempotency-Key)``.
+
+    Keyed submissions run one at a time, so two concurrent repeats cannot both create a
+    revision. Failures are not stored: they changed nothing, so a retry is a fresh attempt.
+    """
+
+    def __init__(self, limit: int = IDEMPOTENCY_CACHE) -> None:
+        self._lock = threading.Lock()
+        self._limit = limit
+        self._done: OrderedDict[tuple[str, str], tuple[str, int, dict[str, Any]]] = OrderedDict()
+
+    def run(
+        self, route: str, key: str | None, fingerprint: str, submit: Callable[[], tuple[int, dict[str, Any]]]
+    ) -> tuple[int, dict[str, Any], bool]:
+        if key is None:
+            return (*submit(), False)
+        with self._lock:
+            hit = self._done.get((route, key))
+            if hit is not None:
+                seen, status, body = hit
+                if seen != fingerprint:
+                    return 422, {"detail": f"{IDEMPOTENCY_HEADER} was already used for a different request"}, False
+                return status, body, True
+            status, body = submit()
+            if 200 <= status < 300:
+                self._done[(route, key)] = (fingerprint, status, body)
+                while len(self._done) > self._limit:
+                    self._done.popitem(last=False)
+            return status, body, False
+
+
+def _idempotency_key(request: Request) -> str | None:
+    key = request.headers.get(IDEMPOTENCY_HEADER)
+    if key is None:
+        return None
+    if not _KEY_RE.match(key):
+        raise HTTPException(400, f"{IDEMPOTENCY_HEADER} must be 1-128 characters of [A-Za-z0-9._:-]")
+    return key
+
+
+def _fingerprint(*parts: bytes) -> str:
+    digest = hashlib.sha256()
+    for part in parts:
+        digest.update(hashlib.sha256(part).digest())
+    return digest.hexdigest()
+
+
+# --- multipart seed form -----------------------------------------------------------------
+
+
+@dataclass
+class _Part:
+    name: str | None = None
+    data: bytearray | None = None
+    header_field: bytearray | None = None
+    header_value: bytearray | None = None
+
+
+async def read_seed_form(request: Request) -> tuple[bytes, str | None]:
+    """Stream-parse ``multipart/form-data`` with fields ``image`` (required) and ``seed_prompt``.
+
+    Bounded in memory (the image may not exceed :data:`MAX_UPLOAD_BYTES`); nothing touches
+    the disk here and no part is spooled to a system temp directory.
+    """
+    content_type, params = parse_options_header(request.headers.get("content-type"))
+    boundary = params.get(b"boundary")
+    if content_type != b"multipart/form-data" or not boundary:
+        raise HTTPException(415, "POST /api/seed takes multipart/form-data with an 'image' file")
+    parts: list[_Part] = []
+    state: dict[str, Any] = {"part": None, "ended": False}
+
+    def part_begin() -> None:
+        if len(parts) >= MAX_FORM_PARTS:
+            raise HTTPException(400, "too many form fields")
+        state["part"] = _Part(data=bytearray(), header_field=bytearray(), header_value=bytearray())
+
+    def header_field(data: bytes, start: int, end: int) -> None:
+        state["part"].header_field += data[start:end]
+
+    def header_value(data: bytes, start: int, end: int) -> None:
+        state["part"].header_value += data[start:end]
+
+    def header_end() -> None:
+        part: _Part = state["part"]
+        if bytes(part.header_field).lower() == b"content-disposition":
+            disposition, options = parse_options_header(bytes(part.header_value))
+            if disposition == b"form-data" and b"name" in options:
+                part.name = options[b"name"].decode("utf-8", "replace")
+        part.header_field, part.header_value = bytearray(), bytearray()
+
+    def part_data(data: bytes, start: int, end: int) -> None:
+        part: _Part = state["part"]
+        assert part.data is not None
+        part.data += data[start:end]
+        if part.name == "image" and len(part.data) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, f"the image exceeds {MAX_UPLOAD_BYTES} bytes")
+        if part.name != "image" and len(part.data) > SEED_PROMPT_MAX_BYTES:
+            raise HTTPException(422, f"the seed prompt is longer than {MAX_TEXT_CHARS} characters")
+
+    def part_end() -> None:
+        parts.append(state["part"])
+
+    def end() -> None:
+        state["ended"] = True
+
+    parser = MultipartParser(
+        boundary,
+        {"on_part_begin": part_begin, "on_part_data": part_data, "on_part_end": part_end,
+         "on_header_field": header_field, "on_header_value": header_value, "on_header_end": header_end,
+         "on_end": end},
+        max_size=SEED_BODY_LIMIT,
+    )  # fmt: skip
+    try:
+        async for chunk in request.stream():
+            if chunk:
+                parser.write(chunk)
+        parser.finalize()
+    except MultipartParseError as exc:
+        raise HTTPException(400, f"malformed multipart body: {exc}") from None
+    if not state["ended"]:
+        raise HTTPException(400, "incomplete multipart body")
+    fields: dict[str, bytes] = {}
+    for part in parts:
+        if part.name not in ("image", "seed_prompt"):
+            raise HTTPException(400, f"unexpected form field {part.name!r}; expected 'image' and 'seed_prompt'")
+        if part.name in fields:
+            raise HTTPException(400, f"form field {part.name!r} given more than once")
+        assert part.data is not None
+        fields[part.name] = bytes(part.data)
+    image = fields.get("image")
+    if not image:
+        raise HTTPException(422, "an 'image' file is required")
+    prompt: str | None = None
+    if "seed_prompt" in fields:
+        try:
+            prompt = fields["seed_prompt"].decode("utf-8")
+        except UnicodeDecodeError:
+            raise HTTPException(422, "the seed prompt is not valid UTF-8") from None
+        if len(prompt) > MAX_TEXT_CHARS:
+            raise HTTPException(422, f"the seed prompt is longer than {MAX_TEXT_CHARS} characters")
+    return image, prompt
+
+
+# --- request bodies ----------------------------------------------------------------------
+
+
+class SceneBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    instruction: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
+
+
+class PreferencesPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    width: int | None = None
+    height: int | None = None
+    fps: int | None = None
+
+
+class PlaybackBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    holder: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    action: Literal["heartbeat", "release"]
+    media: list[str] = Field(default_factory=list, max_length=MAX_MEDIA_PER_HOLDER)
+    ttl_s: float = Field(default=DEFAULT_TTL_S, gt=0)
+
+
+# --- views -------------------------------------------------------------------------------
+
+
+def _revision_view(record: SessionRecord, library: MediaLibrary) -> dict[str, Any]:
+    bundle = library.bundle_view(record.result.bundle_id) if record.status == "published" else None
+    return {
+        "revision": record.revision,
+        "epoch": record.epoch,
+        "kind": str(record.kind),
+        "status": str(record.status),
+        "instruction": record.instruction,  # the user's words, verbatim (seed prompt for an opening)
+        "resolved_prompt": record.resolved_prompt,
+        "direction_mode": None if record.direction_mode is None else str(record.direction_mode),
+        "director_failure": record.director_failure,
+        "error": record.error,
+        "idle_source": record.result.idle_source,
+        "media": bundle,
+        "timings_ms": record.timings_ms,
+    }
+
+
+def _seed_prompt(snap: SceneSnapshot) -> str | None:
+    for record in snap.records:
+        if record.epoch == snap.epoch and record.kind == "seeded_opening":
+            return record.instruction
+    return None
+
+
+def scene_context_view(snap: SceneSnapshot) -> dict[str, Any]:
+    """User-stated, rendered and visually observed facts as distinct, labelled fields."""
+    c = snap.context
+    seed = _seed_prompt(snap)
+    return {
+        "epoch": snap.epoch,
+        "mode": None if snap.mode is None else str(snap.mode),
+        "context_revision": c.context_revision,
+        "anchor_revision": c.anchor_revision,
+        "summary": c.summary,
+        "user_stated": {
+            "label": "stated by the user; requested, not visually verified",
+            "seed_prompt": seed,
+            "constraints": list(c.user_constraints),
+        },
+        "rendered": {
+            "label": "requests that produced a committed render; not proof that the video shows them",
+            "items": [
+                {"revision": b.revision, "requested": b.requested, "outcome": b.outcome}
+                for b in c.recent_beats
+            ],
+        },
+        "visually_observed": {
+            "label": "seen in a committed frame; probabilistic, with its confidence",
+            "items": [{"fact": o.fact, "confidence": o.confidence} for o in c.observed]
+            + [
+                {"fact": b.observed, "confidence": "visual", "revision": b.revision}
+                for b in c.recent_beats
+                if b.observed
+            ],
+        },
+    }
+
+
+def director_context_view(snap: SceneSnapshot) -> dict[str, Any]:
+    """The bounded context the director receives, with visible / user-specified / requested /
+    uncertain facts in separate lists (no media bytes, no paths)."""
+    c = snap.context
+    seed = _seed_prompt(snap)
+    requested = [{"revision": b.revision, "text": b.requested, "outcome": b.outcome} for b in c.recent_beats]
+    if seed is not None and snap.head_revision is None:
+        requested.insert(0, {"revision": None, "text": seed, "outcome": "seed prompt (opening not committed)"})
+    return {
+        "epoch": snap.epoch,
+        "context_revision": c.context_revision,
+        "anchor_revision": c.anchor_revision,
+        "anchor_id": None if snap.head_anchor is None else snap.head_anchor.anchor_id,
+        "prompt_revision": snap.director_prompt_sha256,
+        "summary": c.summary,
+        "visible": [o.fact for o in c.observed if o.confidence == "visual"],
+        "uncertain": [{"fact": o.fact, "confidence": o.confidence} for o in c.observed if o.confidence != "visual"],
+        "user_specified": list(c.user_constraints),
+        "requested": requested,
+        "director_input": c.render(),
+        "limits": _context_limits(),
+    }
+
+
+def _context_limits() -> dict[str, int]:
+    return {
+        "summary_chars": ctx_limits.MAX_SUMMARY_CHARS,
+        "items": ctx_limits.MAX_ITEMS,
+        "item_chars": ctx_limits.MAX_ITEM_CHARS,
+        "recent_beats": ctx_limits.MAX_RECENT_BEATS,
+    }
+
+
+def context_health(snap: SceneSnapshot) -> dict[str, Any]:
+    c = snap.context
+    return {
+        "context_revision": c.context_revision,
+        "summary_chars": len(c.summary),
+        "user_constraints": len(c.user_constraints),
+        "observed": len(c.observed),
+        "recent_beats": len(c.recent_beats),
+        "limits": _context_limits(),
+        "director_busy": snap.director_busy,
+    }
+
+
+# --- application -------------------------------------------------------------------------
+
+
+RuntimeFactory = Callable[[Settings], Any]
+
+
+def default_runtime_factory(settings: Settings) -> Any:
+    from i_am_the_director_now.domain.runtime import start_scene_runtime
+
+    return start_scene_runtime(settings)
+
+
+def create_app(
+    settings: Settings,
+    *,
+    runtime_factory: RuntimeFactory = default_runtime_factory,
+    web_dist: Path | None = None,
+    heartbeat_s: float = HEARTBEAT_S,
+    token: str | None = None,
+) -> FastAPI:
+    """Build the app; the runtime starts in the lifespan (``runtime_factory(settings)``)."""
+    token = token or new_launch_token()
+    stream = secrets.token_hex(4)  # this launch's SSE id namespace
+    dist = Path(web_dist) if web_dist is not None else settings.repo_root / "web" / "dist"
+    index_file = dist / "index.html"
+    leases = LeaseBook()
+    idempotency = Idempotency()
+    preferences_lock = threading.Lock()
+    preferences: dict[str, int] = {k: PROFILES[0][k] for k in ("width", "height", "fps")}
+    holder: dict[str, Any] = {}
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):  # noqa: ANN202 - FastAPI lifespan protocol
+        runtime = await anyio.to_thread.run_sync(runtime_factory, settings)
+        holder["runtime"] = runtime
+        holder["library"] = MediaLibrary(runtime.media.uploads_root, runtime.media.published_root)
+        app.state.runtime = runtime
+        try:
+            yield
+        finally:
+            await anyio.to_thread.run_sync(runtime.close)
+
+    app = FastAPI(
+        title="I Am the Director Now", version=__version__, docs_url=None, redoc_url=None, openapi_url=None,
+        lifespan=lifespan,
+    )  # fmt: skip
     app.state.settings = settings
+    app.state.leases = leases
+    app.state.stream = stream
+    app.add_middleware(LoopbackGuard, port=settings.port, token=token, body_limit=body_limit)
 
-    @app.get("/api/health")
-    def health() -> dict[str, str]:
-        return {"status": "ok", "version": __version__}
+    def runtime() -> Any:
+        rt = holder.get("runtime")
+        if rt is None or rt.closed:
+            raise HTTPException(503, "the scene runtime is not running")
+        return rt
+
+    def library() -> MediaLibrary:
+        runtime()
+        return holder["library"]
+
+    # -- page ----------------------------------------------------------------------------
 
     @app.get("/", response_class=HTMLResponse)
-    def index() -> str:
-        return _PLACEHOLDER_PAGE
+    def index() -> Response:
+        headers = {
+            "Set-Cookie": token_cookie_header(settings.port, token),
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": "frame-ancestors 'none'",
+            "X-Content-Type-Options": "nosniff",
+        }
+        if index_file.is_file():
+            return FileResponse(index_file, media_type="text/html", headers=headers)
+        return HTMLResponse(_PLACEHOLDER_PAGE, headers=headers)
 
+    @app.get("/api/health")
+    def health() -> JSONResponse:
+        return _json({"status": "ok", "version": __version__})
+
+    # -- submissions ---------------------------------------------------------------------
+
+    def submit_seed(image: bytes, prompt: str | None) -> tuple[int, dict[str, Any]]:
+        rt = runtime()
+        incoming = rt.media.uploads_root / f"incoming_{uuid.uuid4().hex}.bin"
+        try:
+            incoming.write_bytes(image)
+            revision = rt.submit_seed(incoming, prompt)
+        except AnchorError as exc:
+            return 422, {"detail": f"unusable image: {exc}"}
+        except SubmissionRejected as exc:
+            return 422, {"detail": str(exc)}
+        finally:
+            incoming.unlink(missing_ok=True)
+        snap = rt.snapshot()
+        record = snap.record(revision)
+        epoch = record.epoch if record is not None else snap.epoch
+        return 202, {
+            "revision": revision,
+            "epoch": epoch,
+            "mode": None if record is None else str(record.kind),
+            "status": None if record is None else str(record.status),
+            "preview": holder["library"].upload_view(snap.preview) if snap.epoch == epoch else None,
+        }
+
+    @app.post("/api/seed")
+    async def seed(request: Request) -> JSONResponse:
+        key = _idempotency_key(request)
+        runtime()
+        image, prompt = await read_seed_form(request)
+        fingerprint = _fingerprint(image, b"-" if prompt is None else b"+" + prompt.encode("utf-8"))
+        status, body, replayed = await run_in_threadpool(
+            idempotency.run, "seed", key, fingerprint, lambda: submit_seed(image, prompt)
+        )
+        return _json(body, status, {"Idempotent-Replayed": "true"} if replayed else None)
+
+    def submit_scene(text: str) -> tuple[int, dict[str, Any]]:
+        rt = runtime()
+        try:
+            revision = rt.submit_instruction(text)
+        except SubmissionRejected as exc:
+            return 409, {"detail": str(exc)}
+        record = rt.snapshot().record(revision)
+        return 202, {
+            "revision": revision,
+            "epoch": None if record is None else record.epoch,
+            "status": None if record is None else str(record.status),
+            "instruction": text,
+        }
+
+    @app.post("/api/scene")
+    def scene(body: SceneBody, request: Request) -> JSONResponse:
+        key = _idempotency_key(request)
+        if not body.instruction.strip():
+            raise HTTPException(422, "the instruction is empty")
+        fingerprint = _fingerprint(body.instruction.encode("utf-8"))
+        status, payload, replayed = idempotency.run("scene", key, fingerprint, lambda: submit_scene(body.instruction))
+        return _json(payload, status, {"Idempotent-Replayed": "true"} if replayed else None)
+
+    # -- state and events ----------------------------------------------------------------
+
+    @app.get("/api/state")
+    def state() -> JSONResponse:
+        rt, lib = runtime(), library()
+        snap: SceneSnapshot = rt.snapshot()
+        with preferences_lock:
+            prefs = dict(preferences)
+        active = snap.active
+        return _json(
+            {
+                "stream": stream,
+                "seq": snap.seq,
+                "epoch": snap.epoch,
+                "mode": None if snap.mode is None else str(snap.mode),
+                "epoch_status": str(snap.epoch_status),
+                "preview": lib.upload_view(snap.preview),
+                "current": None
+                if snap.head_bundle_id is None
+                else {**(lib.bundle_view(snap.head_bundle_id) or {"bundle_id": snap.head_bundle_id}),
+                      "revision": snap.head_revision},  # fmt: skip
+                "head_anchor": None
+                if snap.head_anchor is None
+                else {k: v for k, v in snap.head_anchor.to_json().items() if k != "path"},
+                "rendering": {
+                    "active": None
+                    if active is None
+                    else {**asdict(active), "kind": str(active.kind)},
+                    "pending_revision": snap.pending_revision,
+                    "director_busy": snap.director_busy,
+                },
+                "revisions": [_revision_view(r, lib) for r in snap.records[-RECENT_REVISIONS:]],
+                "preferences": prefs,
+                "profiles": list(PROFILES),
+                "director": {"id": snap.director_id, "prompt_sha256": snap.director_prompt_sha256},
+                "gpu_bundle_id": snap.gpu_bundle_id,
+                "last_error": snap.last_error,
+            }
+        )
+
+    def enrich(event: StateEvent) -> dict[str, Any]:
+        lib: MediaLibrary = holder["library"]
+        if event.kind == "bundle.published":
+            return {"media": lib.bundle_view(event.data.get("bundle_id"))}
+        if event.kind == "scene.epoch":
+            preview = holder["runtime"].snapshot().preview
+            if preview is not None and preview.sha256 == event.data.get("upload_sha256"):
+                return {"preview": lib.upload_view(preview)}
+        return {}
+
+    @app.get("/api/events")
+    def events(request: Request, after: str | None = None) -> StreamingResponse:
+        rt = runtime()
+        stale = False
+        try:
+            resume = parse_resume_point(stream, request.headers.get("last-event-id"), after)
+        except StaleResumePoint:
+            resume, stale = None, True
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        body = event_stream(rt, stream, resume, stale=stale, heartbeat_s=heartbeat_s, enrich=enrich)
+        return StreamingResponse(
+            body,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no", "X-Content-Type-Options": "nosniff"},
+        )
+
+    # -- preferences and playback ---------------------------------------------------------
+
+    @app.patch("/api/preferences")
+    def patch_preferences(body: PreferencesPatch) -> JSONResponse:
+        changes = body.model_dump(exclude_none=True)
+        with preferences_lock:
+            merged = {**preferences, **changes}
+            supported = [{k: p[k] for k in ("width", "height", "fps")} for p in PROFILES]
+            if merged not in supported:
+                return _json(
+                    {"detail": "only validated render profiles can be selected", "supported": supported}, 422
+                )  # fmt: skip
+            preferences.update(merged)
+            prefs = dict(preferences)
+        return _json({"preferences": prefs, "applies_to": "future revisions"})
+
+    @app.post("/api/playback")
+    def playback(body: PlaybackBody) -> JSONResponse:
+        lib = library()
+        if body.action == "heartbeat":
+            unknown = [m for m in body.media if not lib.known(m)]
+            if unknown:
+                return _json({"detail": "unknown media", "unknown": unknown}, 404)
+            try:
+                held = leases.heartbeat(body.holder, body.media, body.ttl_s)
+            except ValueError as exc:
+                return _json({"detail": str(exc)}, 429)
+        else:
+            held = leases.release(body.holder, body.media or None)
+        return _json({"holder": body.holder, "leases": [lease.media_id for lease in held]})
+
+    # -- media -----------------------------------------------------------------------------
+
+    @app.api_route("/media/{media_id}/{file_name}", methods=["GET", "HEAD"])
+    def media(media_id: str, file_name: str, request: Request) -> Response:
+        resolved = library().resolve(media_id, file_name)
+        if resolved is None:
+            raise HTTPException(404, "no such media")
+        etag = f'"{resolved.sha256}"'
+        headers = {"ETag": etag, "Cache-Control": MEDIA_CACHE_CONTROL, "X-Content-Type-Options": "nosniff"}
+        if_none_match = request.headers.get("if-none-match")
+        if if_none_match is not None:
+            tags = {t.strip().removeprefix("W/") for t in if_none_match.split(",")}
+            if etag in tags or "*" in tags:
+                return Response(status_code=304, headers=headers)
+        return FileResponse(resolved.path, media_type=resolved.content_type, headers=headers)
+
+    # -- diagnostics -------------------------------------------------------------------------
+
+    @app.get("/api/scene-context")
+    def scene_context() -> JSONResponse:
+        return _json(scene_context_view(runtime().snapshot()))
+
+    @app.get("/api/director/context")
+    def director_context() -> JSONResponse:
+        return _json(director_context_view(runtime().snapshot()))
+
+    @app.get("/api/director/status")
+    def director_status() -> JSONResponse:
+        rt = runtime()
+        snap = rt.snapshot()
+        status_fn = getattr(rt.director, "status", None)
+        if status_fn is not None:
+            status = asdict(status_fn())
+        else:
+            status = {"model_id": snap.director_id, "bundle_id": snap.director_id, "multimodal_validated": None,
+                      "prompt_revision": snap.director_prompt_sha256}  # fmt: skip
+        return _json({**status, "context_health": context_health(snap)})
+
+    if dist.is_dir():
+        app.mount("/", StaticFiles(directory=dist), name="web")
     return app
 
 
 def uvicorn_config(settings: Settings) -> uvicorn.Config:
-    """Server configuration; the bind host is always the IPv4 loopback address."""
+    """Server configuration; the bind host is always the IPv4 loopback address.
+
+    Open event streams never end on their own, so shutdown waits at most
+    ``timeout_graceful_shutdown`` seconds for them before the lifespan closes the runtime.
+    """
     return uvicorn.Config(
         create_app(settings),
         host=settings.host,
@@ -39,4 +808,5 @@ def uvicorn_config(settings: Settings) -> uvicorn.Config:
         log_level="info",
         proxy_headers=False,
         server_header=False,
+        timeout_graceful_shutdown=3,
     )
