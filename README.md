@@ -521,6 +521,14 @@ request, not to one already running. An invalid edit (empty, oversized, control
 characters or chat-template tokens) is rejected and the last good revision stays
 in use. Delete the file to restore the default.
 
+Every scene starts with one fixed description of its people and setting: the
+director writes it once from the scene's opening image, and every video prompt of
+the scene begins with it word for word, followed by the action for your direction.
+The director describes the people again only when your direction changes their
+appearance, clothing or setting (for example "she puts on a coat"). The policy's
+"Appearance description mode" and "Write only the action" sections control this; a
+copy edited before this change lacks them, so delete it to take the new default.
+
 ## Project documents
 
 | File | Purpose |
@@ -543,14 +551,19 @@ Measured on the target PC; none of them blocks the release. Details and numbers 
 
 - **The camera is not perfectly still.** In some 10 s actions the framing eases back
   during the first seconds and then holds, although every prompt asks for a static
-  camera (R1).
+  camera (R1). The first direction after a new image often reframes the most: a tight
+  black-and-white portrait came back as a wider colour shot of the head and shoulders, a
+  half-body shot as a closer one; later directions mostly keep that new framing.
 - **Short single actions stretched to 10 s can overshoot.** A seed prompt such as
   "slowly turns his head" has been seen to keep turning until the face is out of view,
   which leaves a weak first frame (A0) for the next direction (R1). Describe a movement
   that ends in a held pose ("turns toward the window, then holds still").
 - **Some idle loops are a gentle zoom instead of animation.** When the rendered idle of
   an anchor is near-still or fails validation, a labelled zoom ping-pong of the anchor
-  frame is used instead (2 of 8 idles in the release run).
+  frame is used instead (2 of 8 idles in the release run). This zoom is what makes the
+  background drift in such an idle: the edges of the picture change about 4-7 times as
+  much as in an animated idle (mean difference 3.9-6.7 vs 0.5-1.3 of 255 between the
+  loop's first and last frame; 19 of 96 idles in the stability runs were zooms).
 - **Frame 0 is not pixel-identical to the anchor.** LTX reconstructs the conditioning
   frame at about 27-35 dB PSNR against it, so fine detail can shift slightly at the
   start of an action (S05/R1).
@@ -560,8 +573,15 @@ Measured on the target PC; none of them blocks the release. Details and numbers 
 - **The first frames of a new clip can start late in the browser.** The first `play()`
   of a video element can take up to about 130 ms; later switches start in about 50-67 ms
   (S09).
-- **Identity drifts over many scenes.** Faces, clothing and details can change gradually
-  across a long chain of directions; there is no identity lock.
+- **Identity is steadier, not locked.** Every prompt of a scene starts with the same
+  description of the people and the setting, so a person's described age, hair, clothing
+  and the background no longer change from direction to direction (before: 4-27
+  attribute changes in a chain of five directions; now 0-1). The video model can still
+  change a face or skin tone a little from clip to clip, mostly in the first direction.
+  The description is written once by the small director and can be wrong (it has called
+  a young woman "middle-aged", given her glasses she does not wear, or named a shirt that
+  a close-up does not show); the wrong detail then stays for the whole scene. Upload the
+  image again to start over.
 - **No visual fact check.** Nothing inspects the rendered frames: the scene memory keeps
   what you asked for and what was rendered, never what is actually visible ("observed
   facts" stay empty). The small CPU director can also misdescribe what is in the frame
