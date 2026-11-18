@@ -422,8 +422,8 @@ changed.
 | Slot folder | Put exactly | Must match |
 |---|---|---|
 | `director\` | `model.gguf` + `mmproj.gguf` (+ optional `manifest.toml`) | A Gemma 4 E2B-compatible multimodal GGUF (fine-tune or other quantization) and its matching vision projector |
-| `transformer\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 22B distilled transformer, BF16 |
-| `text_encoder\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 Gemma text encoder with projection, BF16 |
+| `transformer\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 22B distilled transformer, in one of the weight formats below |
+| `text_encoder\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 Gemma text encoder with projection, in one of the weight formats below |
 | `video_vae\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 video VAE |
 | `audio_vae\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 audio VAE |
 | `spatial_upscaler\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 x2 latent spatial upscaler |
@@ -432,10 +432,13 @@ changed.
 At startup each non-empty slot is checked without loading any weights:
 
 - **LTX slots**: the checkpoint must be complete (its header's data extent equals
-  the file size) and have exactly the tensor names, shapes and dtypes of the
-  downloaded component. A file meant for another slot (for example the audio VAE
-  in `video_vae\`), a GGUF, an integer-quantized (ComfyUI INT8) or FP8 variant, a
-  truncated or still-downloading file, a sub-folder or a second file is rejected.
+  the file size) and, once decoded, have exactly the tensor names, shapes and
+  dtypes of the downloaded component. The `transformer\` and `text_encoder\`
+  slots read the weight formats below directly (nothing is converted on disk);
+  the VAE and upscaler slots take the downloaded component's own dtypes only. A
+  file meant for another slot (for example the audio VAE in `video_vae\`), a
+  GGUF, a format not in the table, a truncated or still-downloading file, a
+  sub-folder or a second file is rejected.
 - **Director**: both files must be complete GGUF; `model.gguf` must have the
   default's architecture (`gemma4`: layers, widths, attention heads), tokenizer,
   vocabulary size and a chat template; `mmproj.gguf` must be the same kind of
@@ -450,9 +453,32 @@ At startup each non-empty slot is checked without loading any weights:
   slots: `base_model`, `recipe_id = "distilled-2.5-two-stage"`, `source`, `notes`.
   A manifest never makes a structurally different file acceptable.
 
+Weight formats read by the `transformer\` and `text_encoder\` slots (detected
+from the file header; the slot report names the format):
+
+| Format (as reported) | What the file stores |
+|---|---|
+| `native BF16/...` | The downloaded component's own dtypes (read as stored) |
+| `F16 cast to BF16`, `F32 cast to BF16` | Another float dtype |
+| `plain F8_E4M3`, `plain F8_E5M2` | Unscaled FP8 tensors |
+| `prequant scaled fp8` | FP8 `X.weight` with a scalar `X.weight_scale` (Lightricks' prequantized convention; `input_scale` is ignored) |
+| `comfy float8_e4m3fn`, `comfy float8_e5m2` | ComfyUI FP8 layers (`comfy_quant` + scalar `weight_scale`) |
+| `comfy scaled_fp8` | ComfyUI's older `scaled_fp8` marker + `scale_weight` |
+| `comfy int8_tensorwise convrot g256` (or without `convrot`) | ComfyUI INT8 layers (`comfy_quant` + `weight_scale`), e.g. the "INT8 ConvRot" community files |
+
+Every format is decoded tensor by tensor, while the model loads, into the
+downloaded component's dtypes; the render recipe (FP8 transformer, streamed text
+encoder) then runs unchanged. An INT8 text encoder is streamed from disk as INT8
+and decoded on the GPU, so each new prompt reads about 14 GB instead of 25 GB. A
+file whose format is not in the table is rejected with the format named, for
+example `uses an unsupported weight format: ...: ComfyUI quantization format
+'nvfp4' is not supported`; other ComfyUI formats (NVFP4, MXFP8, W4A4/W4A8),
+per-row FP8 scales and GGUF weights are not read in this release.
+
 A rejected slot keeps the downloaded default for that role; the other slots are
 unaffected. Every launch gets bundle ids computed from the files actually used
-(role, source, relative path, size and SHA-256, plus the LTX source commit, render
+(role, source, relative path, size and SHA-256 - plus, for a file decoded while it
+loads, its format and the decoder version - and the LTX source commit, render
 recipe and weight policy, or the llama.cpp build for the director). A replacement
 file is hashed once and cached by path, size and modification time, so later
 restarts are quick. Each scene records the bundle ids it was made with.
@@ -540,6 +566,7 @@ Measured on the target PC; none of them blocks the release. Details and numbers 
 - Keeping the text encoder resident on machines with more RAM (removes the per-prompt
   re-read).
 - **S14**: a native NVFP4 Windows build of the LTX kernels.
+- GGUF weights for the LTX slots (together with S14 or later); today they are rejected.
 - **S15**: further performance tuning.
 
 ## Status
