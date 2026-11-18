@@ -84,8 +84,10 @@ else {
     Write-Step "New commits ($($old.Substring(0, 12)) -> $($new.Substring(0, 12))):"
     Invoke-Git log --oneline --no-decorate "$old..$new" | ForEach-Object { Write-Host "  $_" }
     if (Test-Path -LiteralPath $Py -PathType Leaf) {
+        # ops is stdlib-only: import it from the updated sources, whatever state .venv is in before bootstrap.
         Write-Step 'Changed areas:'
-        & $Py -I -m i_am_the_director_now.ops changes $old $new | ForEach-Object { Write-Host "  $_" }
+        $summary = 'import sys; sys.path.insert(0, sys.argv[1]); from i_am_the_director_now.ops import main; sys.exit(main(["changes", sys.argv[2], sys.argv[3]]))'
+        & $Py -I -c $summary (Join-Path $Repo 'src') $old $new | ForEach-Object { Write-Host "  $_" }
     }
     & git -C $Repo diff --quiet $old $new -- models.lock.json
     $modelsChanged = ($LASTEXITCODE -ne 0)
