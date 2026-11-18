@@ -1,0 +1,69 @@
+{
+  "schema": "i-am-the-director-now.models.v1",
+  "verification_legend": {
+    "verified": "Hub metadata bytes and SHA-256 were confirmed against the downloaded bytes.",
+    "metadata-only": "Values come from Hub metadata only; the bytes have not been verified."
+  },
+  "bundles": {
+    "director": {
+      "bundle_id": "director@0314792d7f1f",
+      "label": "director",
+      "repository": "unsloth/gemma-4-E2B-it-GGUF",
+      "revision": "0314792d7f1f7e229411f620751375812bb9faf2",
+      "gated": false,
+      "files": [
+        {
+          "path": "gemma-4-E2B-it-UD-Q4_K_XL.gguf",
+          "bytes": 3184496736,
+          "sha256": "b52f438017efaec5debf1c0d8be690571e212a07c312f1102bbce927258cfc32",
+          "verification": "verified"
+        },
+        {
+          "path": "mmproj-F16.gguf",
+          "bytes": 985654080,
+          "sha256": "140be8d7849741f88c50757d529b84373ee8e27052cc2236855b537f4a8215fa",
+          "verification": "verified"
+        }
+      ]
+    },
+    "ltx": {
+      "bundle_id": "ltx25-distilled@49b093a39c19",
+      "label": "ltx25-distilled",
+      "repository": "Lightricks/LTX-2.5",
+      "revision": "49b093a39c19169a8a81721dcc541e07e945232f",
+      "gated": true,
+      "files": [
+        {
+          "path": "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors",
+          "bytes": 42018190584,
+          "sha256": "31eb3cad89b9e54e99dd3baf286f70825ac4f6c660a70d9184d895be76d7bff4",
+          "verification": "metadata-only"
+        },
+        {
+          "path": "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors",
+          "bytes": 26263858182,
+          "sha256": "ef7243612fdae7a75cb4d5cee9433e81380675fb6c213bd98ae74a9cd16561d1",
+          "verification": "metadata-only"
+        },
+        {
+          "path": "vae/ltx-2.5-video-vae-conv-bf16.safetensors",
+          "bytes": 1452269922,
+          "sha256": "685b06ee3d9b2039647698fc4ea33175112462fc374e2777312c907897dfce8d",
+          "verification": "metadata-only"
+        },
+        {
+          "path": "vae/ltx-2.5-audio-vae-bf16.safetensors",
+          "bytes": 364866540,
+          "sha256": "c52733d37f6a7fb7949c3dc0fb468c6cb2169e4d836983a73babb9f0d54837a5",
+          "verification": "metadata-only"
+        },
+        {
+          "path": "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors",
+          "bytes": 995778752,
+          "sha256": "eb5a71fe4068ee87ccdb1c3aa635e547ca76bd2d30ae20ae889f2c325c0677e8",
+          "verification": "metadata-only"
+        }
+      ]
+    }
+  }
+}

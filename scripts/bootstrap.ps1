@@ -10,17 +10,25 @@
     4. Maintains the read-only pinned LTX-2 source checkout under .local/upstream/LTX-2.
     5. Acquires the pinned CPU llama.cpp release into .local/tools/llama/ and verifies SHA-256.
     6. Resolves the existing FFmpeg build and records it in .local/config/ffmpeg.json.
+    7. Only with -Models: downloads and verifies the model bundles (see -Models).
 
     Pins come from components.lock.toml (non-Python components) and uv.lock (Python).
     All state stays under the clone: .venv/ and .local/ (both Git-ignored). A second run only
     re-verifies hashes and the environment. Tracked files are never modified, except uv.lock
-    when the maintainer explicitly passes -Lock. No model weights are downloaded here.
+    when the maintainer explicitly passes -Lock. No model weights are downloaded without -Models.
 
 .PARAMETER Dev
     Also install the 'dev' dependency group (pytest, httpx) for running the test suite.
 
 .PARAMETER Lock
     Maintainer only: re-resolve uv.lock from pyproject.toml before syncing.
+
+.PARAMETER Models
+    Download (only absent or corrupt files) and hash-verify the CPU director bundle and the
+    gated LTX-2.5 bundle into .local/models/downloaded/, update models.lock.json and write
+    the read-only .local/models/bundles.json. Bundles are independent: a refused gated LTX
+    download prints one actionable message while the director bundle still completes.
+    Equivalent to: .venv\Scripts\python.exe -I -m i_am_the_director_now.models fetch
 
 .PARAMETER FFmpegDir
     Directory holding ffmpeg.exe and ffprobe.exe. Overrides the recorded path and the
@@ -30,6 +38,7 @@
 param(
     [switch]$Dev,
     [switch]$Lock,
+    [switch]$Models,
     [string]$FFmpegDir
 )
 
@@ -314,5 +323,15 @@ Invoke-Checked $Py @('-I', '-m', 'pip', 'check')
 Sync-LtxSource $Pins.ltx
 Install-LlamaCpp $Pins.llama_cpp
 Resolve-FFmpeg $Pins.ffmpeg $FFmpegDir
+
+if ($Models) {
+    Write-Step 'Fetching and verifying model bundles (director, LTX-2.5)'
+    & $Py -I -m i_am_the_director_now.models fetch
+    $code = $LASTEXITCODE
+    if ($code -ne 0) {
+        Write-Step "Model bundles incomplete (exit $code); follow the message above and rerun with -Models."
+        exit $code
+    }
+}
 
 Write-Step 'Bootstrap complete.'

@@ -64,6 +64,16 @@ class Settings:
         return self.local_dir / "models" / "overrides"
 
     @property
+    def models_lock_file(self) -> Path:
+        """Tracked Hub revisions, file sizes and SHA-256 for every model bundle."""
+        return self.repo_root / "models.lock.json"
+
+    @property
+    def bundle_manifest_file(self) -> Path:
+        """Read-only manifest of the bundles verified on this machine."""
+        return self.local_dir / "models" / "bundles.json"
+
+    @property
     def cache_dir(self) -> Path:
         return self.local_dir / "cache"
 

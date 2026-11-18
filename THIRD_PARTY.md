@@ -19,6 +19,16 @@ The LTX-2 repository also carries the LTX-2 and LTX-2.x Community License Agreem
 (`LICENSE-2`, `LICENSE-2_x`), which govern the model weights. Model weights are gated,
 downloaded separately after the owner accepts the terms, and never committed.
 
+## Model weights (downloaded by `bootstrap.ps1 -Models`, never committed)
+
+Exact revisions, files, bytes and SHA-256 are in `models.lock.json`. Licenses below are the
+model cards' Hub metadata, read on 2026-11-17.
+
+| Bundle | Repository | License |
+|---|---|---|
+| CPU director | `unsloth/gemma-4-E2B-it-GGUF` (base `google/gemma-4-E2B-it`) | apache-2.0; license link https://ai.google.dev/gemma/docs/gemma_4_license |
+| GPU LTX | `Lightricks/LTX-2.5` (gated) | LTX-2.x Community License Agreement, https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x |
+
 ## Python packages (direct dependencies)
 
 | Package | Version | License |
