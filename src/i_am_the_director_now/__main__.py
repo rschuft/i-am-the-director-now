@@ -22,14 +22,16 @@ import uvicorn  # noqa: E402
 from uvicorn.logging import DefaultFormatter  # noqa: E402
 
 from i_am_the_director_now import __version__  # noqa: E402
+from i_am_the_director_now.server.api import AppServer as _StreamEndingServer  # noqa: E402
 from i_am_the_director_now.server.api import uvicorn_config  # noqa: E402
 from i_am_the_director_now.settings import DEFAULT_PORT, load_settings  # noqa: E402
 
 log = logging.getLogger("i_am_the_director_now")
 
 
-class AppServer(uvicorn.Server):
-    """uvicorn's server plus a one-line "ready" report (and the optional browser launch)."""
+class AppServer(_StreamEndingServer):
+    """The API server (open event streams end when shutdown begins) plus a one-line "ready" report
+    (and the optional browser launch)."""
 
     def __init__(self, config: uvicorn.Config, *, url: str, open_browser: bool = False) -> None:
         super().__init__(config)

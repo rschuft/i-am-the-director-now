@@ -49,6 +49,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+import anyio
 import anyio.to_thread
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
@@ -576,6 +577,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):  # noqa: ANN202 - FastAPI lifespan protocol
+        holder["stopping"] = anyio.Event()  # set by end_event_streams when the server shuts down
         runtime = await anyio.to_thread.run_sync(runtime_factory, settings)
         holder["runtime"] = runtime
         holder["library"] = MediaLibrary(runtime.media.uploads_root, runtime.media.published_root,
@@ -598,6 +600,13 @@ def create_app(
     )  # fmt: skip
     app.state.settings = settings
     app.state.stream = stream
+
+    def end_streams() -> None:
+        stopping = holder.get("stopping")
+        if stopping is not None:
+            stopping.set()
+
+    app.state.end_event_streams = end_streams
     app.add_middleware(LoopbackGuard, port=settings.port, token=token, body_limit=body_limit)
 
     def runtime() -> Any:
@@ -750,7 +759,8 @@ def create_app(
             resume, stale = None, True
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
-        body = event_stream(rt, stream, resume, stale=stale, heartbeat_s=heartbeat_s, enrich=enrich)
+        body = event_stream(rt, stream, resume, stale=stale, heartbeat_s=heartbeat_s, enrich=enrich,
+                            stopping=holder.get("stopping"))  # fmt: skip
         return StreamingResponse(
             body,
             media_type="text/event-stream",
@@ -840,12 +850,35 @@ def create_app(
     return app
 
 
+def end_event_streams(app: Any) -> None:
+    """End every open ``GET /api/events`` stream now (each sends a final ``closed`` event).
+
+    Call it on the event loop when the server begins to shut down: the streams would otherwise
+    only end when the runtime closes, which the lifespan does after the connections drained.
+    """
+    end = getattr(getattr(app, "state", None), "end_event_streams", None)
+    if end is not None:
+        end()
+
+
+class AppServer(uvicorn.Server):
+    """uvicorn's server that ends the open event streams as soon as its shutdown begins.
+
+    Without this, Ctrl+C with a page open waits ``timeout_graceful_shutdown`` for the SSE stream,
+    then cancels it ("Cancel 1 running task(s)" and a ``CancelledError`` traceback).
+    """
+
+    async def shutdown(self, sockets: Any = None) -> None:
+        end_event_streams(self.config.app)
+        await super().shutdown(sockets=sockets)
+
+
 def uvicorn_config(settings: Settings, *, warm_up: bool = True) -> uvicorn.Config:
     """Server configuration; the bind host is always the IPv4 loopback address.
 
     ``warm_up`` (the default for a launch) starts the GPU worker with the app and pre-encodes
-    the idle prompt (S13). Open event streams never end on their own, so shutdown waits at most
-    ``timeout_graceful_shutdown`` seconds for them before the lifespan closes the runtime.
+    the idle prompt (S13). Run it with :class:`AppServer`, which ends the open event streams
+    when shutdown begins; ``timeout_graceful_shutdown`` only bounds a request that still hangs.
     """
     return uvicorn.Config(
         create_app(settings, runtime_factory=functools.partial(default_runtime_factory, warm_up=warm_up)),

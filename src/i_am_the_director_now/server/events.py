@@ -17,7 +17,9 @@ happens, a comment line (``: keepalive``) every ``heartbeat_s`` keeps the connec
 and lets the server notice a closed tab.
 
 The runtime's blocking wait (:meth:`SceneRuntime.events_after`) runs in a worker thread; the
-event loop never blocks on it.
+event loop never blocks on it. When the server begins to shut down (``stopping`` is set) every
+open stream ends at once with a final ``closed`` event, so a graceful shutdown never waits for
+(or has to cancel) a long-lived stream.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ import json
 from collections.abc import AsyncIterator, Callable
 from typing import Any, Protocol
 
+import anyio
 import anyio.to_thread
 
 from i_am_the_director_now.domain.types import StateEvent
@@ -94,6 +97,34 @@ def _batch(
     return out
 
 
+async def _next_batch(
+    source: EventSource,
+    after: int,
+    heartbeat_s: float,
+    enrich: Callable[[StateEvent], dict[str, Any]],
+    stopping: anyio.Event | None,
+) -> list[tuple[int, str, dict[str, Any]]] | None:
+    """The next batch, or ``None`` when ``stopping`` is set first (the blocked wait is abandoned;
+    it returns by itself within ``heartbeat_s`` or when the runtime closes)."""
+    if stopping is None:
+        return await anyio.to_thread.run_sync(_batch, source, after, heartbeat_s, enrich, abandon_on_cancel=True)
+    result: list[tuple[int, str, dict[str, Any]]] | None = None
+    async with anyio.create_task_group() as group:
+
+        async def fetch() -> None:
+            nonlocal result
+            result = await anyio.to_thread.run_sync(_batch, source, after, heartbeat_s, enrich, abandon_on_cancel=True)
+            group.cancel_scope.cancel()
+
+        async def watch() -> None:
+            await stopping.wait()
+            group.cancel_scope.cancel()
+
+        group.start_soon(fetch)
+        group.start_soon(watch)
+    return result
+
+
 async def event_stream(
     source: EventSource,
     stream: str,
@@ -102,18 +133,22 @@ async def event_stream(
     stale: bool = False,
     heartbeat_s: float = HEARTBEAT_S,
     enrich: Callable[[StateEvent], dict[str, Any]] = lambda _event: {},
+    stopping: anyio.Event | None = None,
 ) -> AsyncIterator[bytes]:
-    """The SSE body; ``stale`` means the client's resume point belongs to another launch."""
+    """The SSE body; ``stale`` means the client's resume point belongs to another launch.
+
+    The stream ends (with a ``closed`` event) when the runtime closes or ``stopping`` is set.
+    """
     yield f"retry: {RETRY_MS}\n\n".encode("ascii")
     current = await anyio.to_thread.run_sync(lambda: source.snapshot().seq)
     if stale or (resume_after is not None and resume_after > current):
         yield format_event(stream, current, "resync", {"after": resume_after, "first_available": current + 1})
         resume_after = current
     position = current if resume_after is None else resume_after
-    while not source.closed:
-        batch = await anyio.to_thread.run_sync(
-            _batch, source, position, heartbeat_s, enrich, abandon_on_cancel=True
-        )  # fmt: skip
+    while not source.closed and not (stopping is not None and stopping.is_set()):
+        batch = await _next_batch(source, position, heartbeat_s, enrich, stopping)
+        if batch is None:  # the server is shutting down
+            break
         if not batch:
             yield format_comment("keepalive")
             continue

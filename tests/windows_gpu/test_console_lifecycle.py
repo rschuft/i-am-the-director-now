@@ -10,7 +10,10 @@ exited afterwards.
 
 - :func:`test_ctrl_c_stops_the_app_director_and_warm_gpu_worker` (``windows_gpu``): the default
   launch, i.e. with the startup warm-up (the GPU worker loads and pre-encodes the idle prompt).
-  After ``GPU worker ready`` Ctrl+C must shut down gracefully: the worker log shows the protocol
+  After ``GPU worker ready`` a page's event stream (``GET /api/events``, as an open tab holds it)
+  is attached, then Ctrl+C must shut down gracefully and promptly: the stream ends with its
+  ``closed`` event, the console shows no ``ERROR`` line, traceback or ``CancelledError`` (uvicorn
+  never cancels a task at its graceful timeout), and the worker log shows the protocol
   ``shutdown`` and a clean exit. Timings go to ``<tmp_path>/s13-console.json``.
 - :func:`test_closing_the_console_kills_the_app_tree` (``director_live``): ``-NoWarmup`` (no GPU),
   then the console is closed; the app's kill-on-close jobs must take the director with it.
@@ -350,6 +353,35 @@ def _health(port: int) -> dict:
         return json.loads(response.read())
 
 
+class EventStream:
+    """An open page's ``GET /api/events`` stream (token cookie from ``GET /``), read in a thread."""
+
+    def __init__(self, port: int) -> None:
+        import http.cookiejar
+
+        self.lines: list[str] = []
+        self.error: BaseException | None = None
+        self.ended = threading.Event()
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        with opener.open(f"http://127.0.0.1:{port}/", timeout=10) as page:
+            page.read()
+        self._response = opener.open(f"http://127.0.0.1:{port}/api/events", timeout=STOP_CEILING_S)
+        assert self._response.headers["content-type"].startswith("text/event-stream")
+        threading.Thread(target=self._read, name="sse-reader", daemon=True).start()
+
+    def _read(self) -> None:
+        try:
+            for raw in self._response:
+                self.lines.append(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
+        except BaseException as exc:  # noqa: BLE001 - recorded: an abrupt end is a finding
+            self.error = exc
+        finally:
+            self.ended.set()
+
+    def close(self) -> None:
+        self._response.close()
+
+
 def _tree(console: PseudoConsole) -> list[tuple[int, int, str]]:
     return [(console.pid, 0, "pwsh.exe"), *descendants(console.pid)]
 
@@ -393,6 +425,7 @@ def test_ctrl_c_stops_the_app_director_and_warm_gpu_worker(tmp_path) -> None:
         assert "llama-server.exe" in names and names.count("python.exe") >= 4, tree  # app + worker (each launcher + interpreter)
         assert int(warm.group(3)) in [pid for pid, _, _ in tree]
         watched = Watched(tree)
+        page = EventStream(port)  # an open tab's event stream, held through Ctrl+C
 
         _mark("ctrl-c")
         stop_started = time.monotonic()
@@ -404,6 +437,12 @@ def test_ctrl_c_stops_the_app_director_and_warm_gpu_worker(tmp_path) -> None:
         assert code is not None, text[-3000:]
         assert alive == [], f"left running after Ctrl+C: {alive}"
         assert "Stopped." in text, text[-3000:]
+        assert page.ended.wait(10.0), "the event stream did not end"
+        page.close()
+        assert page.error is None and "event: closed" in page.lines, (page.error, page.lines[-10:])
+        console_text = strip_vt(text)
+        for bad in ("ERROR", "Traceback", "CancelledError", "timeout graceful shutdown exceeded"):
+            assert bad not in console_text, console_text[-3000:]
         log = _log_tail(SETTINGS.logs_dir / "gpu-worker.log")
         assert "shutdown requested" in log and "exiting" in log  # graceful protocol shutdown, not a kill
         label = hashlib.sha256(recipe.IDLE_PROMPT.encode("utf-8")).hexdigest()[:12]
@@ -415,6 +454,7 @@ def test_ctrl_c_stops_the_app_director_and_warm_gpu_worker(tmp_path) -> None:
             "port": port, "app_ready_s": round(app_ready_s, 2), "app_reported_started_s": float(ready.group(1)),
             "worker_ready_s": round(worker_ready_s, 2), "worker_reported_ready_s": float(warm.group(1)),
             "warm_encode_ms": int(warmed.group(1)), "ctrl_c_to_exit_s": round(stopped_s, 2), "pwsh_exit_code": code,
+            "event_stream_tail": page.lines[-4:],
             "tree": [{"pid": p, "parent": pp, "exe": e} for p, pp, e in tree], "worker_mem": mem,
             "console_tail": text[-2500:],
         }  # fmt: skip

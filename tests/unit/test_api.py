@@ -834,6 +834,40 @@ def test_events_are_ordered_published_with_media_and_resume_after_last_event_id(
         assert client.get("/api/events", headers={"Last-Event-ID": "garbage"}).status_code == 400
 
 
+def test_shutdown_ends_open_event_streams_at_once_without_cancelling_them(rig, caplog) -> None:
+    """Ctrl+C with a page open: the AppServer ends the SSE stream (``closed``) when shutdown begins,
+    so uvicorn never hits its graceful timeout, cancels nothing and logs no error (D-b)."""
+    port = _free_port()
+    rig.settings = Settings(repo_root=rig.settings.repo_root, port=port)
+    app = rig.app(web_dist=rig.settings.repo_root / "no-dist", heartbeat_s=30.0)  # a stream blocked in its wait
+    graceful_s = 20.0
+    server = api.AppServer(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="info",
+                                          timeout_graceful_shutdown=graceful_s))  # fmt: skip
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + TIMEOUT
+    while not server.started:  # uvicorn exposes no completion signal but this flag
+        assert time.monotonic() < deadline and thread.is_alive(), "uvicorn did not start"
+        time.sleep(0.01)
+    caplog.set_level("INFO", logger="uvicorn.error")
+    with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=TIMEOUT) as client:
+        assert client.get("/").status_code == 200
+        with client.stream("GET", "/api/events") as events:
+            lines = events.iter_lines()
+            assert next(lines) == "retry: 2000"
+            stop_at = time.monotonic()
+            server.should_exit = True
+            rest = [line for line in lines if line]
+        thread.join(TIMEOUT)
+        stopped_s = time.monotonic() - stop_at
+    assert not thread.is_alive()
+    assert any(line == "event: closed" for line in rest), rest
+    assert stopped_s < graceful_s / 2, stopped_s  # not the graceful timeout
+    errors = [r for r in caplog.records if r.levelno >= 40 or r.exc_info]
+    assert errors == [], [r.getMessage() for r in errors]
+    assert not any("Cancel" in r.getMessage() for r in caplog.records)
+
+
 # --- restart (S10) ------------------------------------------------------------------------------
 
 DEFAULT_PREFERENCES = {"width": 576, "height": 320, "fps": 24}
