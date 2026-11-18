@@ -144,7 +144,8 @@ def test_round_trip_same_resident_worker_for_opening_continuation_idle(harness) 
         assert done.media_format == protocol.MEDIA_FORMAT_FAKE and Path(done.media_path).name == FAKE_OUTPUT_NAME
         assert Path(done.media_path).is_file()
         assert (done.width, done.height, done.stage1_width, done.stage1_height) == (576, 320, 288, 160)
-        assert (done.fps, done.frames) == (24, 49) and set(done.timings) == set(protocol.TIMING_KEYS)
+        frames = 49 if done.mode == "idle" else 241  # R1: actions about 10 s, idle about 2 s
+        assert (done.fps, done.frames) == (24, frames) and set(done.timings) == set(protocol.TIMING_KEYS)
     final = harness.client.status()
     assert final.generation == 1 and final.restarts == 0 and final.jobs_completed == 3
     assert final.last_timings is not None and final.last_job_id == "job_0003"

@@ -10,7 +10,8 @@ strictly: unknown or missing fields, wrong types (``bool`` is not an ``int``), u
 paths and recipe violations are rejected with :class:`ProtocolError`.
 
 Request ``width``/``height`` are FINAL decoded pixels; upstream derives the half-size stage
-1 itself. Conditioning images are upstream ``ImageConditioningInput`` values: ``binding``
+1 itself. Each mode has one locked profile (``recipe.profile_for``): actions (seeded opening,
+continuation) 241 frames (about 10 s), idle 49 frames (about 2 s), all 576x320 at 24 FPS. Conditioning images are upstream ``ImageConditioningInput`` values: ``binding``
 ``replace`` (``ImageReplace``, a latent-start pixel frame) or ``guide`` (``ImageGuide``,
 any pixel frame), each at a recipe-locked strength:
 
@@ -245,7 +246,7 @@ class RenderRequest:
         for key in ("width", "height", "fps", "frames"):
             _int({key: getattr(self, key)}, key, low=1)
         try:
-            recipe.assert_profile(self.width, self.height, self.fps, self.frames)
+            recipe.assert_profile(self.mode, self.width, self.height, self.fps, self.frames)
         except ValueError as exc:
             raise ProtocolError(str(exc)) from None
         _int({"seed": self.seed}, "seed", low=0, high=_MAX_SEED)
@@ -265,16 +266,16 @@ class RenderRequest:
     @classmethod
     def seeded_opening(cls, *, image_path: str, **kw: Any) -> RenderRequest:
         cond = (Conditioning(image_path, 0, "replace", recipe.ANCHOR_REPLACE_STRENGTH),)
-        return cls(mode="seeded_opening", conditioning=cond, **_profile_defaults(kw))
+        return cls(mode="seeded_opening", conditioning=cond, **_profile_defaults("seeded_opening", kw))
 
     @classmethod
     def continuation(cls, *, anchor_path: str, **kw: Any) -> RenderRequest:
         cond = (Conditioning(anchor_path, 0, "replace", recipe.ANCHOR_REPLACE_STRENGTH),)
-        return cls(mode="continuation", conditioning=cond, **_profile_defaults(kw))
+        return cls(mode="continuation", conditioning=cond, **_profile_defaults("continuation", kw))
 
     @classmethod
     def idle(cls, *, anchor_path: str, **kw: Any) -> RenderRequest:
-        kw = _profile_defaults(kw)
+        kw = _profile_defaults("idle", kw)
         cond = (
             Conditioning(anchor_path, 0, "replace", recipe.ANCHOR_REPLACE_STRENGTH),
             Conditioning(anchor_path, kw["frames"] - 1, "guide", recipe.IDLE_END_GUIDE_STRENGTH),
@@ -321,8 +322,9 @@ class RenderRequest:
         )
 
 
-def _profile_defaults(kw: dict[str, Any]) -> dict[str, Any]:
-    out = {"width": recipe.WIDTH, "height": recipe.HEIGHT, "fps": recipe.FPS, "frames": recipe.FRAMES}
+def _profile_defaults(mode: str, kw: dict[str, Any]) -> dict[str, Any]:
+    width, height, fps, frames = recipe.profile_for(mode)
+    out = {"width": width, "height": height, "fps": fps, "frames": frames}
     out.update(kw)
     return out
 

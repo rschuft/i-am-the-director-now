@@ -60,7 +60,9 @@
       576,
       320
     ],
-    "frames": 49,
+    "action_frames": 241,
+    "idle_frames": 49,
+    "frames_note": "Owner requirement R1, 2026-11-17, supersedes the original 49-frame action; docs/build-provenance.md 'R1 measurement (10 s segments)'",
     "fps": 24,
     "video_vae": "conv",
     "nvfp4_windows_status": "source-level scoped port proposed from pinned Linux upstream; native cp312-win_amd64 wheel not yet built or validated; retain FP8 as reliable default",

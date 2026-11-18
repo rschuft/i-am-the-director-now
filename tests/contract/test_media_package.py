@@ -1,9 +1,9 @@
 """S04 FFmpeg contract: package one action, extract its exact last-frame anchor, normalize uploads.
 
 Synthetic A/V is generated at test time with the bootstrap-resolved FFmpeg (lavfi), never
-committed: 576x320, 49 frames, 24 FPS, stereo 48 kHz sine. Frame ``n`` is a flat grey of
-luma ``16 + 4 * ((20 * n) mod 49)`` - every frame a distinct level and neighbours far
-apart - so a decoded frame identifies its own index. The "upstream-like" source mirrors
+committed: 576x320, 241 frames (the R1 action length), 24 FPS, stereo 48 kHz sine. Frame ``n``
+is a flat grey of luma ``16 + 4 * ((20 * n) mod 49)`` - distinct levels within any 49 frames
+and neighbours far apart - so a decoded frame identifies its index near the end and the start. The "upstream-like" source mirrors
 ``media_io.encode_video``: libx264 High yuv420p, crf 19 veryfast, BT.709 tags, AAC,
 moov at the end (no faststart).
 """
@@ -37,7 +37,8 @@ from i_am_the_director_now.settings import load_settings
 REPO = Path(__file__).resolve().parents[2]
 IMAGES = REPO / "tests" / "fixtures" / "images"
 BUNDLE = "ltx-2.5@0123456789ab"
-W, H, FPS, FRAMES = 576, 320, 24, 49
+W, H, FPS, FRAMES = 576, 320, 24, 241  # recipe.ACTION_PROFILE
+LAST = FRAMES - 1
 FRAME_BYTES = W * H * 3
 
 try:
@@ -186,7 +187,7 @@ def test_upstream_like_output_is_remuxed_not_reencoded(tmp_path, sources) -> Non
     assert packaged_hashes == source_hashes  # bit-identical H.264 and AAC packets
     assert is_faststart(packed.action_path)
     info = probe(TOOLS, packed.action_path)
-    assert (info.video.codec, info.video.pix_fmt, info.video.frames, info.audio.codec) == ("h264", "yuv420p", 49, "aac")
+    assert (info.video.codec, info.video.pix_fmt, info.video.frames, info.audio.codec) == ("h264", "yuv420p", FRAMES, "aac")
     assert not source.exists()  # the worker file inside the job dir is not part of the bundle
     assert sorted(p.name for p in packed.staging_dir.iterdir()) == ["action.mp4", "action.part.json", "anchor.png"]
     m = packed.manifest["metrics"]
@@ -210,7 +211,7 @@ def test_non_browser_source_is_encoded_exactly_once(tmp_path, sources) -> None:
     info = probe(TOOLS, packed.action_path)
     v = info.video
     assert (v.codec, v.profile, v.pix_fmt, v.color_space) == ("h264", "High", "yuv420p", "bt709")
-    assert (info.video.frames, info.audio.codec) == (49, "aac")
+    assert (info.video.frames, info.audio.codec) == (FRAMES, "aac")
     assert is_faststart(packed.action_path)
 
 
@@ -219,7 +220,7 @@ def test_non_browser_source_is_encoded_exactly_once(tmp_path, sources) -> None:
     [
         ("no_audio", "no audio stream"),
         ("wrong_dims", "expected 576x320"),
-        ("wrong_frames", "expected 49"),
+        ("wrong_frames", "expected 241"),
         ("truncated", "not readable media"),
     ],
 )
@@ -269,7 +270,7 @@ def test_anchor_is_the_exact_last_presentation_frame(tmp_path, sources) -> None:
     request, result, staging_root = _job(tmp_path, sources["upstream"])
     packed = package_action(TOOLS, staging_root=staging_root, request=request, result=result)
     anchor = packed.anchor
-    assert (anchor.width, anchor.height, anchor.frame_index, anchor.source) == (W, H, 48, "action_last_frame")
+    assert (anchor.width, anchor.height, anchor.frame_index, anchor.source) == (W, H, LAST, "action_last_frame")
     with Image.open(anchor.path) as img:
         assert (img.format, img.mode, img.size) == ("PNG", "RGB", (W, H))
         assert not ({"exif", "icc_profile", "dpi"} & set(img.info))
@@ -277,23 +278,23 @@ def test_anchor_is_the_exact_last_presentation_frame(tmp_path, sources) -> None:
     assert hashlib.sha256(anchor.path.read_bytes()).hexdigest() == anchor.sha256
 
     reference = decode_all_rgb(packed.action_path)
-    assert len(reference) == FRAMES * FRAME_BYTES  # 49 frames decoded in presentation order
+    assert len(reference) == FRAMES * FRAME_BYTES  # all frames decoded in presentation order
     assert pixels == reference[-FRAME_BYTES:]  # byte-identical to the last decoded frame
     assert pixels != reference[-2 * FRAME_BYTES : -FRAME_BYTES]
     measured = mean(pixels)
-    # Frame 48's grey, not its predecessor's (off by one) nor frame 0's (wrap/seek to start).
-    assert abs(measured - full_range_grey(48)) < 4, (measured, full_range_grey(48))
+    # The last frame's grey, not its predecessor's (off by one) nor frame 0's (wrap/seek to start).
+    assert abs(measured - full_range_grey(LAST)) < 4, (measured, full_range_grey(LAST))
     assert min(abs(measured - full_range_grey(47)), abs(measured - full_range_grey(0))) > 40
     print(
-        f"\nEVIDENCE last frame: anchor == decoded frame 48 of 49 byte-for-byte; mean {measured:.1f} "
-        f"(frame 48 expects {full_range_grey(48):.1f}, frame 47 {full_range_grey(47):.1f})"
+        f"\nEVIDENCE last frame: anchor == decoded frame {LAST} of {FRAMES} byte-for-byte; mean {measured:.1f} "
+        f"(frame {LAST} expects {full_range_grey(LAST):.1f}, frame {LAST - 1} {full_range_grey(LAST - 1):.1f})"
     )
 
 
 def test_anchor_is_write_once(tmp_path, sources) -> None:
     dest = tmp_path / "a.png"
     first = extract_last_frame(TOOLS, sources["upstream"], dest)
-    assert first.frame_index == 48
+    assert first.frame_index == LAST
     with pytest.raises(AnchorError, match="written once"):
         extract_last_frame(TOOLS, sources["upstream"], dest)
 
@@ -323,9 +324,9 @@ def test_manifest_checksums_metrics_and_provenance(tmp_path, sources) -> None:
         record = on_disk["files"][name]
         assert (record["bytes"], record["sha256"]) == (len(data), hashlib.sha256(data).hexdigest())
     assert on_disk["publishable"] is False and on_disk["requires"] == ["idle"]
-    assert on_disk["anchor"]["sha256"] == packed.anchor.sha256 and on_disk["anchor"]["frame_index"] == 48
+    assert on_disk["anchor"]["sha256"] == packed.anchor.sha256 and on_disk["anchor"]["frame_index"] == LAST
     media = on_disk["media"]["action"]
-    assert media["video"]["frames"] == 49 and media["video"]["frame_rate"] == "24/1" and media["faststart"] is True
+    assert media["video"]["frames"] == FRAMES and media["video"]["frame_rate"] == "24/1" and media["faststart"] is True
     assert abs(media["audio"]["duration_s"] - media["video"]["duration_s"]) <= package.AUDIO_SYNC_TOLERANCE_S
     for key in ("encode_ms", "probe_ms", "anchor_ms", "package_ms", "output_bytes"):
         assert on_disk["metrics"][key] > 0

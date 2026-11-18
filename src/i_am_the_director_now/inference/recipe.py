@@ -10,12 +10,15 @@ Upstream facts this recipe relies on (pinned LTX-2 f0f2f860, ltx-pipelines 1.6.2
   upsamples x2 with the spatial upscaler. Requests therefore carry 576x320 and the
   worker never doubles them; stage 1 is 288x160.
 * Two-stage sizes must be multiples of 64 (``helpers.assert_resolution``); frame counts
-  must sit on the causal grid ``8k + 1`` (``helpers.snap_frames_to_grid``): 49 = 8*6 + 1.
+  must sit on the causal grid ``8k + 1`` (``helpers.snap_frames_to_grid``): 241 = 8*30 + 1
+  (actions), 49 = 8*6 + 1 (idle).
+* With no chunk configuration the pipeline renders the whole clip as one chunk
+  (``distilled.py:302-303``); 241 frames decode in 80-frame temporal VAE tiles (24 overlap).
 * The distilled sigma schedules are fixed inside the pipeline (8 stage-1 steps, then the
   stage-2 refinement schedule); there is no step parameter to tune.
 * ``ImageConditioningInput.replace`` must target pixel frame 0 or ``1 + 8k``;
   ``ImageConditioningInput.guide`` accepts any pixel frame. The last frame of a 49-frame
-  clip (48) is therefore guide-only.
+  idle (48) is therefore guide-only.
 """
 
 from __future__ import annotations
@@ -27,7 +30,14 @@ PIPELINE = "ltx_pipelines.distilled.DistilledPipeline"
 WIDTH = 576
 HEIGHT = 320
 FPS = 24
-FRAMES = 49  # 8 * 6 + 1, about 2.04 s at 24 FPS
+# Owner requirement R1 (2026-11-17, supersedes the original 49-frame action): action segments
+# (seeded opening and continuation) last about 10 s; the idle loop stays about 2 s. Basis:
+# docs/build-provenance.md "R1 measurement (10 s segments)" (241 frames at 576x320: warm render
+# about 22.7 s with a new prompt; 448x256 saved about 2 s and was visibly softer, so rejected).
+ACTION_FRAMES = 241  # 8 * 30 + 1, about 10.04 s at 24 FPS
+IDLE_FRAMES = 49  # 8 * 6 + 1, about 2.04 s at 24 FPS
+ACTION_MODES = ("seeded_opening", "continuation")
+IDLE_MODE = "idle"
 
 # Stage 1 as upstream derives it (width // 2, height // 2); recorded, never requested.
 STAGE1_WIDTH = WIDTH // 2
@@ -83,9 +93,9 @@ IDLE_PROMPT = (
     "Quiet, steady room tone fills the space. "
     "A lingering shot holds on the scene as it settles back into its opening pose."
 )
-# The LTX idle renders FRAMES (49) frames; its terminal frame 48 is guided back to the anchor,
+# The LTX idle renders IDLE_FRAMES (49) frames; its terminal frame 48 is guided back to the anchor,
 # i.e. it stands for frame 0 of the next cycle, so the loop presents frames 0..47 only.
-IDLE_LOOP_FRAMES = FRAMES - 1
+IDLE_LOOP_FRAMES = IDLE_FRAMES - 1
 # The guided end returns to the anchor's content but not to frame 0's exact VAE texture:
 # measured (S05 run 1) the raw wrap step 47 -> 0 is 1.5-3.6 mean luma levels against typical
 # steps of 0.07-0.5. The last IDLE_TAIL_DISSOLVE_FRAMES presented frames are therefore
@@ -133,14 +143,26 @@ IDLE_MAX_ANCHOR_MAD = 20.0  # calm: no presented frame's mean |Y - Y(anchor)| ma
 IDLE_SEAM_MAX_STEP_RATIO = 2.0
 IDLE_SEAM_CODEC_ALLOWANCE = 2.0
 
-RENDER_PROFILES: frozenset[tuple[int, int, int, int]] = frozenset({(WIDTH, HEIGHT, FPS, FRAMES)})
+ACTION_PROFILE: tuple[int, int, int, int] = (WIDTH, HEIGHT, FPS, ACTION_FRAMES)
+IDLE_PROFILE: tuple[int, int, int, int] = (WIDTH, HEIGHT, FPS, IDLE_FRAMES)
 
 
-def assert_profile(width: int, height: int, fps: int, frames: int) -> None:
-    if (width, height, fps, frames) not in RENDER_PROFILES:
+def profile_for(mode: str) -> tuple[int, int, int, int]:
+    """The one locked (width, height, fps, frames) of a render mode."""
+    if mode in ACTION_MODES:
+        return ACTION_PROFILE
+    if mode == IDLE_MODE:
+        return IDLE_PROFILE
+    raise ValueError(f"unknown render mode {mode!r}")
+
+
+def assert_profile(mode: str, width: int, height: int, fps: int, frames: int) -> None:
+    expected = profile_for(mode)
+    if (width, height, fps, frames) != expected:
+        w, h, f, n = expected
         raise ValueError(
-            f"unsupported render profile {width}x{height} {fps} FPS {frames} frames; "
-            f"the locked recipe is {WIDTH}x{HEIGHT} {FPS} FPS {FRAMES} frames"
+            f"unsupported {mode} render profile {width}x{height} {fps} FPS {frames} frames; "
+            f"the locked recipe is {w}x{h} {f} FPS {n} frames"
         )
 
 

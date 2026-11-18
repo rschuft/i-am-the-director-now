@@ -9,7 +9,7 @@
 
 Everything runs through ``SceneRuntime`` and the pure coordinator; nothing here chooses a
 prompt. Media go to a scratch media root under the test's temp directory. Opt-in and gated on
-the verified LTX bundle:
+the verified LTX bundle. Actions are 241 frames (about 10 s, Owner requirement R1); idles 49:
     .venv\\Scripts\\python.exe -I -m pytest -m windows_gpu tests/windows_gpu/test_scene_vertical.py -s
 """
 
@@ -27,7 +27,8 @@ from i_am_the_director_now.domain.types import DirectionMode, Phase
 from i_am_the_director_now.inference.client import WorkerConfig
 from i_am_the_director_now.media.anchors import normalize_upload, sha256_file
 from i_am_the_director_now.media.bundle import read_part_manifest, read_published_bundle
-from i_am_the_director_now.media.ffmpeg import FFmpegTools, ffmpeg_args, run_tool
+from i_am_the_director_now.inference import recipe
+from i_am_the_director_now.media.ffmpeg import FFmpegTools, ffmpeg_args, probe, run_tool
 from i_am_the_director_now.models.resolver import BundleUnavailableError, resolve_bundle
 from i_am_the_director_now.settings import load_settings
 
@@ -62,14 +63,14 @@ def _assert_not_on_gpu(pid: int) -> None:
 def _review(tools: FFmpegTools, bundle: Path, out: Path) -> None:
     out.mkdir(parents=True)
     shutil.copyfile(bundle / "anchor.png", out / "anchor.png")
-    for name, frames in (("action", (0, 24, 48)), ("idle", (0, 24, 47))):
+    for name, frames in (("action", (0, 60, 120, 180, 240)), ("idle", (0, 24, 47))):
         video = bundle / f"{name}.mp4"
         if not video.exists():
             continue
         for n in frames:
             run_tool(
                 ffmpeg_args(tools, "-y", "-i", str(video), "-vf", f"select=eq(n\\,{n})", "-fps_mode", "passthrough",
-                            "-frames:v", "1", str(out / f"{name}_f{n:02d}.png")),
+                            "-frames:v", "1", str(out / f"{name}_f{n:03d}.png")),
                 cwd=out,
             )  # fmt: skip
 
@@ -122,7 +123,8 @@ def test_seeded_opening_then_literal_continuation_through_the_runtime(tmp_path) 
     a0_seeded = bundles[r0]["anchor"]["sha256"]
     assert a0_seeded == rec0.result.next_anchor_sha256 != upload0.sha256
     action0 = read_part_manifest(published / rec0.result.bundle_id, "action")
-    assert action0["anchor"]["frame_index"] == 48 and action0["provenance"]["mode"] == "seeded_opening"
+    assert action0["anchor"]["frame_index"] == recipe.ACTION_FRAMES - 1 == 240
+    assert action0["provenance"]["mode"] == "seeded_opening"
     assert action0["provenance"]["conditioning"][0]["sha256"] == upload0.sha256
     assert action0["provenance"]["director"]["original_text"] == SEED_PROMPT
     assert rec0.direction_mode is DirectionMode.IMAGE_GROUNDED, rec0.director_failure
@@ -146,6 +148,11 @@ def test_seeded_opening_then_literal_continuation_through_the_runtime(tmp_path) 
     assert [e.seq for e in events] == list(range(1, len(events) + 1))
 
     tools = FFmpegTools.from_settings(SETTINGS)
+    for rec in (rec0, rec2):  # each action is about 10 s with aligned audio
+        info = probe(tools, published / rec.result.bundle_id / "action.mp4")
+        assert info.video is not None and info.audio is not None and info.video.frames == recipe.ACTION_FRAMES
+        assert abs(info.video.duration_s - 241 / 24) < 0.05 and abs(info.video.duration_s - info.audio.duration_s) < 0.15
+    assert read_part_manifest(published / rec2.result.bundle_id, "action")["anchor"]["frame_index"] == 240
     review = tmp_path / "review"
     for name, rec in (("a_seeded_opening", rec0), ("b0_literal_a0", rec1), ("b1_set_the_table", rec2)):
         _review(tools, published / rec.result.bundle_id, review / name)

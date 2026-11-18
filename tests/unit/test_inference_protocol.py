@@ -52,11 +52,17 @@ def _complete(**kw) -> Complete:
 def test_recipe_matches_components_lock() -> None:
     lock = tomllib.loads((REPO / "components.lock.toml").read_text(encoding="utf-8"))["recipe"]
     assert lock["id"] == recipe.RECIPE_ID and lock["pipeline"] == recipe.PIPELINE
-    assert (lock["width"], lock["height"], lock["fps"], lock["frames"]) == (576, 320, 24, 49)
-    assert (recipe.WIDTH, recipe.HEIGHT, recipe.FPS, recipe.FRAMES) == (576, 320, 24, 49)
+    assert (lock["width"], lock["height"], lock["fps"], lock["action_frames"], lock["idle_frames"]) == (
+        576, 320, 24, 241, 49
+    )
+    assert recipe.ACTION_PROFILE == (576, 320, 24, 241) == (lock["width"], lock["height"], lock["fps"], lock["action_frames"])
+    assert recipe.IDLE_PROFILE == (576, 320, 24, 49) == (lock["width"], lock["height"], lock["fps"], lock["idle_frames"])
     # Upstream halves the FINAL size for stage 1; the request is never doubled.
     assert recipe.stage1_size(576, 320) == (288, 160) == (lock["stage1_width"], lock["stage1_height"])
-    assert (recipe.FRAMES - 1) % 8 == 0 and recipe.WIDTH % 64 == 0 and recipe.HEIGHT % 64 == 0
+    for frames in (recipe.ACTION_FRAMES, recipe.IDLE_FRAMES):
+        assert (frames - 1) % 8 == 0
+    assert recipe.WIDTH % 64 == 0 and recipe.HEIGHT % 64 == 0
+    assert abs(recipe.ACTION_FRAMES / recipe.FPS - 10.0) < 0.1 and abs(recipe.IDLE_FRAMES / recipe.FPS - 2.0) < 0.1
 
 
 def test_mode_constructors_lock_the_upstream_bindings() -> None:
@@ -74,9 +80,18 @@ def test_mode_constructors_lock_the_upstream_bindings() -> None:
         (ANCHOR, "replace", 0),
         (ANCHOR, "guide", 48),
     ]
-    for request in (opening, cont, idle):
-        assert (request.width, request.height, request.fps, request.frames) == (576, 320, 24, 49)
+    for request, frames in ((opening, 241), (cont, 241), (idle, 49)):
+        assert (request.width, request.height, request.fps, request.frames) == (576, 320, 24, frames)
         assert decode_server_message(encode(request)) == request
+
+
+def test_each_mode_accepts_only_its_own_frame_count() -> None:
+    with pytest.raises(ProtocolError, match="241 frames"):
+        RenderRequest.continuation(anchor_path=ANCHOR, frames=49, **_common())
+    with pytest.raises(ProtocolError, match="241 frames"):
+        RenderRequest.seeded_opening(image_path=UPLOAD, frames=49, **_common())
+    with pytest.raises(ProtocolError, match="49 frames"):
+        RenderRequest.idle(anchor_path=ANCHOR, frames=241, **_common())
 
 
 @pytest.mark.parametrize(
@@ -93,8 +108,9 @@ def test_mode_constructors_lock_the_upstream_bindings() -> None:
 )
 def test_mode_conditioning_shapes_are_enforced(mode, items, why) -> None:
     conditioning = tuple(Conditioning(p, f, b, s) for p, f, b, s in items)
-    with pytest.raises(ProtocolError):
-        RenderRequest(mode=mode, conditioning=conditioning, width=576, height=320, fps=24, frames=49, **_common())
+    frames = 49 if mode in ("idle", "reference_bootstrap") else 241  # the mode's own profile
+    with pytest.raises(ProtocolError, match="conditioning must|mode must be"):
+        RenderRequest(mode=mode, conditioning=conditioning, width=576, height=320, fps=24, frames=frames, **_common())
 
 
 def test_replace_must_start_a_causal_latent() -> None:

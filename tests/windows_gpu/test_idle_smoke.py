@@ -61,7 +61,7 @@ def _restage_action(tools: FFmpegTools, source: Path, staging: Path) -> Path:
     action = staging / ACTION_FILE
     action.write_bytes(source.read_bytes())
     info = probe(tools, action)
-    validate_browser_mp4(info, MediaSpec(576, 320, 24, 49))
+    validate_browser_mp4(info, MediaSpec(576, 320, 24, 49))  # S03e evidence predates R1 (49-frame action)
     anchor = extract_last_frame(tools, action, staging / ANCHOR_FILE)
     files = (stage_file_record(action, "action_video"), stage_file_record(anchor.path, "next_anchor"))
     write_part_manifest(

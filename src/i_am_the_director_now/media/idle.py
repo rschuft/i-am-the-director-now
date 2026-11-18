@@ -564,16 +564,16 @@ def _ltx_attempt(
             attempt.problems.append(f"LTX idle media unreadable: {exc}")
             return attempt
         v = info.video
-        if v is None or (v.width, v.height, v.frames) != (recipe.WIDTH, recipe.HEIGHT, recipe.FRAMES):
+        if v is None or (v.width, v.height, v.frames) != (recipe.WIDTH, recipe.HEIGHT, recipe.IDLE_FRAMES):
             got = None if v is None else (v.width, v.height, v.frames)
-            attempt.problems.append(f"LTX idle source is {got}, expected {recipe.WIDTH}x{recipe.HEIGHT}x{recipe.FRAMES}")
+            attempt.problems.append(f"LTX idle source is {got}, expected {recipe.WIDTH}x{recipe.HEIGHT}x{recipe.IDLE_FRAMES}")
             return attempt
         attempt.provenance["source_media"] = info.to_json()
         attempt.provenance["tail_dissolve_frames"] = recipe.IDLE_TAIL_DISSOLVE_FRAMES
         try:
             rendered = decode_rgb_frames(tools, source, info, timeout_s=timeout_s)
-            if len(rendered) != recipe.FRAMES:
-                attempt.problems.append(f"LTX idle source decodes to {len(rendered)} frames, expected {recipe.FRAMES}")
+            if len(rendered) != recipe.IDLE_FRAMES:
+                attempt.problems.append(f"LTX idle source decodes to {len(rendered)} frames, expected {recipe.IDLE_FRAMES}")
                 return attempt
             measured = source_metrics(rendered[0], rendered[-1], load_anchor_rgb(anchor_png))
             loop = ltx_loop_frames(rendered, recipe.IDLE_TAIL_DISSOLVE_FRAMES)

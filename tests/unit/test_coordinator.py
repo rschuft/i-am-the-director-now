@@ -44,7 +44,7 @@ def sha(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-PROFILE = RenderProfile(576, 320, 24, 49)
+PROFILE = RenderProfile(576, 320, 24, 241)  # recipe.ACTION_PROFILE (R1)
 GPU = "ltx25-distilled@0123456789ab"
 DIRECTOR = "gemma4-e2b-qat@abcdef012345"
 PROMPT_1, PROMPT_2 = sha("system prompt 1"), sha("system prompt 2")
@@ -431,7 +431,7 @@ def test_render_result_with_wrong_bundle_or_anchor_never_publishes() -> None:
     literal_ready(sim)
     head_before = sim.c.snapshot().head_anchor
     for override in ({"model_bundle_id": "ltx25-other@000000000000"}, {"conditioning_sha256": sha("swapped")},
-                     {"profile": RenderProfile(768, 448, 24, 49)}, {"revision": 99}):  # fmt: skip
+                     {"profile": RenderProfile(768, 448, 24, 241)}, {"revision": 99}):  # fmt: skip
         r = sim.instruct("set the table").revision
         sim.direct(sim.last(StartContinuationDirection))
         step = sim.render(sim.last(RenderAction), **override)
@@ -569,7 +569,7 @@ def test_session_record_has_the_architecture_fields_and_context_advances() -> No
         GPU, DIRECTOR, PROMPT_1)  # fmt: skip
     assert record["context_revision"] == ctx0.context_revision
     assert record["boundary_anchor_id"] == f"anchor_{r0:06d}"
-    assert record["render_profile"] == {"width": 576, "height": 320, "fps": 24, "frames": 49}
+    assert record["render_profile"] == {"width": 576, "height": 320, "fps": 24, "frames": 241}
     assert record["result"]["next_anchor_id"] == f"anchor_{r1:06d}" == snap.head_anchor.anchor_id
     assert set(record["timings_ms"]) >= {"director_ms", "render_ms", "package_ms", "idle_ms", "publish_ms", "total_ms"}
     assert snap.context.context_revision > ctx0.context_revision and snap.context.anchor_revision == r1

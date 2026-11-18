@@ -341,7 +341,7 @@ class SceneRuntime:
         self._changed = threading.Condition(self._lock)
         self._log: deque[StateEvent] = deque(maxlen=EVENT_LOG_LIMIT)
         self._prompt_sha = director.current_prompt_sha()
-        profile = profile or RenderProfile(recipe.WIDTH, recipe.HEIGHT, recipe.FPS, recipe.FRAMES)
+        profile = profile or RenderProfile(*recipe.ACTION_PROFILE)  # actions; idles use recipe.IDLE_PROFILE
         self._coordinator = Coordinator(
             CoordinatorConfig(gpu_bundle_id=gpu_bundle_id, director_id=director.bundle_id,
                               prompt_sha256=self._prompt_sha, profile=profile)  # fmt: skip

@@ -149,7 +149,7 @@ def test_seeded_opening_then_continuation_on_one_resident_worker(tmp_path) -> No
             video = next(s for s in probe["streams"] if s["codec_type"] == "video")
             audio = next(s for s in probe["streams"] if s["codec_type"] == "audio")
             assert (video["codec_name"], video["width"], video["height"]) == ("h264", 576, 320)
-            assert int(video["nb_read_frames"]) == 49 and video["avg_frame_rate"] == "24/1"
+            assert int(video["nb_read_frames"]) == 241 and video["avg_frame_rate"] == "24/1"  # R1: about 10 s
             assert audio["codec_name"] == "aac"
             assert abs(float(video["duration"]) - float(audio["duration"])) < 0.15
             print(
@@ -178,7 +178,7 @@ def _package_real_actions(media: Path, jobs) -> None:
         manifest = read_part_manifest(packed.staging_dir, "action")  # seal + file checksums verify
         assert manifest == packed.manifest and manifest["publishable"] is False
         verify_anchor(packed.anchor.path, packed.anchor.sha256, 576, 320)
-        assert packed.anchor.frame_index == 48
+        assert packed.anchor.frame_index == 240
         prov = manifest["provenance"]
         assert (prov["mode"], prov["revision"]) == (request.mode, request.revision)
         assert prov["model_bundle_id"] == LTX.bundle_id

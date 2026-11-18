@@ -100,11 +100,11 @@ def returning_source(anchor: np.ndarray) -> list[np.ndarray]:
 
 def drifting_source(anchor: np.ndarray) -> list[np.ndarray]:
     """Never comes back: the picture slides one pixel per frame."""
-    return [with_marker(np.roll(anchor, k, axis=1), k) for k in range(recipe.FRAMES)]
+    return [with_marker(np.roll(anchor, k, axis=1), k) for k in range(recipe.IDLE_FRAMES)]
 
 
 def static_source(anchor: np.ndarray) -> list[np.ndarray]:
-    return [anchor.copy() for _ in range(recipe.FRAMES)]
+    return [anchor.copy() for _ in range(recipe.IDLE_FRAMES)]
 
 
 class FakeRenderer:
@@ -144,7 +144,7 @@ def stage_action(staging: Path) -> Path:
     """A packaged action part (S04 shape): action.mp4 + anchor.png owned by the action."""
     staging.mkdir(parents=True)
     anchor = write_anchor(staging / "anchor.png")
-    encode_source([textured_anchor()] * recipe.FRAMES, staging / "action.mp4")
+    encode_source([textured_anchor()] * recipe.ACTION_FRAMES, staging / "action.mp4")
     files = (stage_file_record(staging / "action.mp4", "action_video"), stage_file_record(anchor, "next_anchor"))
     ref = {"file": "anchor.png", "sha256": sha256_file(anchor), "width": W, "height": H, "format": "png/rgb24"}
     write_part_manifest(staging, "action", files=files, anchor=ref, body={"job_id": staging.name})

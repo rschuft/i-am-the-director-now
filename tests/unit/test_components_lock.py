@@ -72,5 +72,6 @@ def test_recipe_is_the_fp8_distilled_baseline() -> None:
     assert recipe["id"] == "distilled-2.5-two-stage"
     assert recipe["quantization"] == "fp8-cast-from-bf16"
     assert recipe["video_vae"] == "conv"
-    assert (recipe["width"], recipe["height"], recipe["frames"], recipe["fps"]) == (576, 320, 49, 24)
+    assert (recipe["width"], recipe["height"], recipe["fps"]) == (576, 320, 24)
+    assert (recipe["action_frames"], recipe["idle_frames"]) == (241, 49)  # Owner requirement R1
     assert (recipe["stage1_width"], recipe["stage1_height"]) == (288, 160)
