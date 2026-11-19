@@ -4,14 +4,15 @@ A local, continuously steerable video director for Windows. An uploaded image is
 the opening scene; an optional seed prompt describes the action it opens with
 (it cannot move the scene to a different place or change its look; the pinned
 model always starts from the image as uploaded). Short follow-up directions
-steer new action segments separated by animated idle loops. A small CPU visual
+add 12-second segments that continue exactly where the last one ended, so a scene
+grows into one continuous movie, one prompt at a time. A small CPU visual
 director (Gemma 4 E2B QAT, via llama.cpp) interprets scene intent, while the
 official LTX-2.5 pipeline renders synchronized video and audio on the GPU.
 Everything runs on your machine; the web server listens on `127.0.0.1` only.
 
 > **Version 0.1.0: the first working release (S00-S13 complete).** Install with
 > `scripts\bootstrap.ps1`, start with `scripts\start.ps1`, open the page, upload an
-> image, watch its idle loop and type what happens next. Update with
+> image and type what happens next. Update with
 > `scripts\update.ps1`, check with `scripts\doctor.ps1`. See [What to expect](#what-to-expect),
 > [Known limitations](#known-limitations) and [Status](#status).
 
@@ -122,10 +123,9 @@ INFO:     I Am the Director Now 0.1.0 is ready at http://127.0.0.1:8765/ (starte
 ```
 
 after a few seconds. The page works from then on. In the background the GPU worker
-loads the video pipeline and pre-encodes the fixed idle-loop prompt, so the first
-scene does not pay for that (`GPU worker ready in 21-25 s` on the target PC; it
-takes about 12 GiB of RAM at that point, which the first scene would otherwise
-take). A scene started before that line appears waits for it. `-NoWarmup` leaves
+loads the video pipeline, so the first scene does not pay for that (it takes about
+12 GiB of RAM at that point, which the first scene would otherwise take). A scene
+started before that line appears waits for it. `-NoWarmup` leaves
 the GPU worker to the first scene instead.
 
 Stop the app with **Ctrl+C** in its console: the server shuts down, the GPU worker
@@ -152,22 +152,28 @@ one large widescreen player with the direction box underneath:
 2. The image appears at once as a still labelled **Starting image** while the status
    line says *Initializing*. The GPU worker loads at startup (about 25 s, see *Start*);
    a scene started before it is ready waits for it.
-3. The still gives way to the moving **idle loop** (with a seed prompt, the opening
-   action plays first, then its idle loop). The loop repeats for as long as you like.
+3. With a prompt, the opening segment renders and plays as soon as it is ready. With an
+   image alone, the still stays up until your first direction's segment is ready.
 4. Type what happens next ("set the table") and press Enter or *Direct →*. You can type
    a direction while the scene is still initializing; it waits as *queued*. While the
-   next scene renders the idle keeps looping ("Idling while the next scene renders").
-   When the new scene is ready it starts at the end of a loop cycle, plays its whole
-   action (about 9-10 s) and settles into its own idle loop.
+   next segment renders, the scene keeps playing. When the new segment is ready it joins
+   the scene: it plays right after the segment before it, without a gap.
 
-The status line shows *Initializing*, *Rendering next scene* or *Ready*, plus errors.
+**Repeat scene / Repeat segment.** The toggle under the picture says what happens at the end.
+*Repeat scene* (the default) goes back to the first segment and plays the whole scene again,
+so you watch the movie as it grows. *Repeat segment* keeps repeating the segment that is
+playing; a new segment plays when the current pass ends and then becomes the one that
+repeats. The page remembers your choice. Every join between segments is seamless; the jump
+back to the start of the scene is a cut.
+
+The status line shows *Initializing*, *Rendering next segment* or *Ready*, plus errors.
 While a direction is worked on, a **progress bar** next to it shows its steps: the
 director writing the prompt (CPU), the action render (conditioning, diffusion, decoding,
-encoding), finishing, the idle render and publishing. Only the diffusion phase has a real
+encoding), finishing and publishing. Only the diffusion phase has a real
 count (the 8 + 3 denoising steps, shown as "diffusion 5/11" and a filling segment); the
 other steps show as running (striped) without a percentage. "+1 waiting" means another
 direction waits behind it. The bar clears to *Ready* when the scene publishes, fails or is
-replaced. The current scene's size (for example 576×320 · 24 FPS) is shown on the right.
+replaced. The current scene's size (for example 768×448 · 24 FPS) is shown on the right.
 *History* (collapsed under the box) lists your directions verbatim, the prompt each one
 was rendered with, and its status.
 
@@ -176,19 +182,19 @@ was rendered with, and its status.
 remembers your last choice. On (the default), the CPU director turns your words into the
 detailed LTX prompt. Off, your text goes to LTX **exactly as typed**: no rewrite, and the
 scene's fixed description of its people is not added in front. The pictures still continue
-from the last frames that played (the same frame, motion and scene-reference conditioning),
+from the last frames of the scene (the same motion and scene-reference conditioning),
 and a seed prompt sent this way still starts from your image. *History* marks such
 directions *direct*.
 
 **Settings.** *Settings* (top right) opens a window with:
 
-- **Render size** for the **next new scene**: 576×320 (default; an action renders in about
-  15 s), 768×448 (about 21 s) or 1024×576 (about 32 s), measured on this PC with the GPU
-  worker warm; memory use is the same at every size. A running scene keeps its size (every
-  opening, action and idle of one scene has the same size); the new size starts with the
-  next image you add. Larger is sharper, not more stable (see *Known limitations*).
-- **Prompts**: the director system prompt, the director's appearance-description request and
-  the idle prompt (the LTX prompt of every idle loop). Edit and *Save*; an edit applies from
+- **Render size** for the **next new scene**: 576×320 (a 12 s segment renders in about
+  18 s), 768×448 (the default, about 27 s) or 1024×576 (about 42 s), measured on this PC with
+  the GPU worker warm; memory use is about the same at every size. A running scene keeps its
+  size (every segment of one scene has the same size); the new size starts with the next
+  image you add. Larger is sharper, not more stable (see *Known limitations*).
+- **Prompts**: the director system prompt and the director's appearance-description request.
+  Edit and *Save*; an edit applies from
   the next direction on, never to a render that is running. *Restore original* brings back
   the shipped text. An empty or over-long text, control characters or chat-template tokens
   are refused. The video is scaled up smoothly to
@@ -197,42 +203,36 @@ browser blocks sound until you interact, the player starts muted; *Sound on* unm
 
 To start over with another image, press *Add image* next to the direction box; the new
 image begins a new scene. Reloading the page, or restarting the app, brings back the
-last finished scene's idle loop.
+whole scene: it plays from its first segment, and the next direction continues from the last one.
 
 ### What to expect
 
-Measured on the target PC (RTX 5090, 64 GB RAM) in the release acceptance run
-(details in `docs\build-provenance.md`, "Release acceptance on the target PC"):
+Measured on the target PC (RTX 5090, 64 GB RAM) at the default 768×448
+(details in `docs\build-provenance.md`, "Seamless segments (post-S13 E)"):
 
 | | Typical |
 |---|---|
 | App ready after `start.ps1` / GPU worker warmed up | about 3-5 s / about 25 s |
 | Your image on screen after *Start scene* | under 0.1 s |
-| First idle loop of a new image (no prompt), first scene after a start | about 40 s (the first render also loads the video model into RAM) |
-| A direction, from Enter until its action starts playing | about 36-39 s (director ~4-6 s, render ~23 s, idle loop ~7-8 s) |
-| An image with a seed prompt, until the opening action plays | about 35 s (once the model is loaded) |
-| The first direction after a restart or after a GPU worker failure | about 75-80 s (the GPU worker starts and loads the model again) |
+| An image with a seed prompt, until the opening segment plays | about 90 s for the first scene after a start (the first render also loads the video model into RAM) |
+| A direction, from Enter until its segment is ready | about 35 s (director, then a render of about 27 s) |
+| The first direction after a restart or after a GPU worker failure | about 90 s (the GPU worker starts and loads the model again) |
 
-- **Actions are about 9-10 seconds** (241 frames rendered at 24 FPS, 576×320, scaled up
-  smoothly), with sound. A direction continues from the last second of the idle loop that
-  was just playing: that second is rendered again as the start of the clip and then cut,
-  so the action you see is 217 frames (about 9 s) long; the opening action and a
-  direction after a zoom idle are the full 241 frames. Each one plays to its end; nothing
-  cuts into it.
-- **Idle loops are about 2 seconds** (4 s for the zoom fallback, see *Known
-  limitations*) and repeat until the next action is ready; the
-  switch happens at the end of a loop cycle (about 33 ms between the last and the next
-  frame in the measurements).
-- While a direction renders, the current idle keeps looping and the status line says
-  *Rendering next scene*. One direction renders at a time; a newer direction typed
-  meanwhile replaces one that has not started yet.
+- **Every segment is 12 seconds** (288 frames at 24 FPS), with sound. A new segment continues
+  from the last second of the one before it: that second is rendered again as the start of
+  the clip and then cut, so the first picture of the new segment is the one right after the
+  last picture of the previous segment.
+- **Segments join without a gap.** The player puts the whole scene on one timeline, so the next
+  segment simply continues the picture and the sound. The scene keeps playing while the next
+  segment renders. One direction renders at a time; a newer direction typed meanwhile replaces
+  one that has not started yet.
 - **A seed prompt describes action that starts from your image.** It cannot move the
   scene to another place, change the look or add a new setting: the pinned model always
   starts from the image as uploaded. Describe what the people in the picture do.
 - Write directions as visible action ("she sets the table", "he nods slowly"). The CPU
   director turns them into a detailed prompt grounded in the current frame; *History*
   shows what was rendered.
-- If something fails (for example the GPU worker crashes), the idle keeps looping, the
+- If something fails (for example the GPU worker crashes), the scene keeps playing, the
   status line names the failure in one line, and the next direction starts a fresh GPU
   worker automatically.
 
@@ -243,15 +243,15 @@ The page uses the loopback HTTP API (S07):
 | Route | Purpose |
 |---|---|
 | `POST /api/seed` | Multipart `image` plus an optional `seed_prompt` (and `direct=true` to send it to LTX as typed). Image only = the image is the first scene (literal anchor); with a seed prompt, an opening action renders from it first. Starts a new scene at the size chosen in Settings; returns `epoch` and `revision`. |
-| `POST /api/scene` | JSON `{"instruction": "...", "direct": false}`: the next direction (kept verbatim, at most 2000 characters; `"direct": true` = director off, sent as typed). Returns its `revision`. Sent before the first idle loop is ready, it waits. |
-| `GET /api/state` | Current action/idle/anchor media URLs, preview, rendering status, recent directions, preferences, the startup recovery report, the read-only model selection (`diagnostics.models`) and media storage (`diagnostics.media`). |
+| `POST /api/scene` | JSON `{"instruction": "...", "direct": false}`: the next direction (kept verbatim, at most 2000 characters; `"direct": true` = director off, sent as typed). Returns its `revision`. Sent before the scene's opening is committed, it waits. |
+| `GET /api/state` | The scene's segments in order, the current action and anchor media URLs, preview, rendering status, recent directions, preferences, the startup recovery report, the read-only model selection (`diagnostics.models`) and media storage (`diagnostics.media`). |
 | `GET /api/events` | Server-sent events of every state change, resumable with `Last-Event-ID` (or `?after=<seq>` from the state). |
 | `PATCH /api/preferences` | The render size for the next new scene: `{"width": 768, "height": 448, "fps": 24}` (576x320, 768x448 or 1024x576 at 24 FPS). Saved and restored at the next launch; a running scene keeps its size. |
 | `GET /api/settings` | The editable prompts (text, shipped default, edited or not) and the size choices with their measured action time. |
-| `PUT /api/settings/prompts/{id}` | JSON `{"text": "..."}`: save an edit of `director_system`, `appearance_request` or `idle` (applies from the next direction). |
+| `PUT /api/settings/prompts/{id}` | JSON `{"text": "..."}`: save an edit of `director_system` or `appearance_request` (applies from the next direction). |
 | `POST /api/settings/prompts/{id}/restore` | Back to the shipped text. |
 | `POST /api/playback` | Lease heartbeat/release for the media the player holds (kept across restarts until they expire). |
-| `GET /media/{id}/{file}` | Published media and the normalized upload, with HTTP range requests. |
+| `GET /media/{id}/{file}` | Published media and the normalized upload, with HTTP range requests; `action.fmp4` is a segment's action remuxed for the player's gapless timeline. |
 | `GET /api/scene-context`, `GET /api/director/context`, `GET /api/director/status` | Read-only diagnostics. |
 
 Security: only `Host: 127.0.0.1:<port>` or `localhost:<port>` is answered, and a
@@ -368,13 +368,13 @@ default:
 # Model replacements across real launches (hard links; runs only while .local\models\overrides is empty)
 .venv\Scripts\python.exe -I -m pytest -m director_live tests\contract\test_model_overrides_live.py
 
+# A real scene end to end in headless Edge on scratch folders (about 8 minutes): gapless joins, both repeat modes, a restart
+.venv\Scripts\python.exe -I -m pytest -m windows_gpu tests\windows_gpu	est_seamless_app.py
+
 # start.ps1 in a hidden pseudo console: Ctrl+C after the GPU warm-up (GPU), and closing the console (CPU only)
 .venv\Scripts\python.exe -I -m pytest -m windows_gpu tests\windows_gpu\test_console_lifecycle.py
 .venv\Scripts\python.exe -I -m pytest -m director_live tests\windows_gpu\test_console_lifecycle.py
 
-# Release acceptance (about 6 and 5 minutes; real media and scene memory, like a user session):
-# literal + seeded sessions and a prompt edit through headless Edge; then worker/app crash recovery
-.venv\Scripts\python.exe -I -m pytest -m windows_gpu tests\windows_gpu\test_release_acceptance.py
 ```
 
 Run the real GPU tests one at a time in the foreground; `tests\windows_gpu\memwatch.py`
@@ -393,7 +393,7 @@ Nothing below is committed; `.venv\` and `.local\` are Git-ignored.
 | `.local\models\bundles.json` | Read-only list of the bundles verified on this machine |
 | `.local\models\overrides\<slot>\` | Your replacement models (see *Replacing models*); empty = the downloaded defaults |
 | `.local\config\ffmpeg.json` | FFmpeg location and hashes recorded by bootstrap |
-| `.local\config\director.system.md`, `appearance.request.md`, `idle.prompt.md` | Your edits of the built-in prompts (Settings); a missing file means the shipped original |
+| `.local\config\director.system.md`, `appearance.request.md` | Your edits of the built-in prompts (Settings); a missing file means the shipped original. An `idle.prompt.md` left by an earlier version is no longer read |
 | `.local\cache\` | uv, Hugging Face and other download caches; `model-hashes.json` caches replacement-model SHA-256; `web-build.json` stamps the `web\dist` build |
 | `.local\media\` | Generated media, capped at 2 GiB (see *Storage*): `staging\`, `published\`, `uploads\`, `trash\` |
 | `.local\data\state.sqlite3` | Scene memory (SQLite): scenes, directions, scene context, preferences, model selection per launch |
@@ -408,8 +408,8 @@ and anchor frame), the short scene context the director reads, and your
 preferences. Media stay files under `.local\media\`; no image bytes and no model
 cache are stored in the database.
 
-When the app starts again it shows the last committed scene's idle loop at once
-and the next direction continues from it, with the same scene context the
+When the app starts again the whole scene is playable at once, from its first segment,
+and the next direction continues from the end of its last segment, with the same scene context the
 director would have had without the restart. A scene that was still rendering
 when the app stopped is not replayed: it is marked interrupted in the history,
 and its request is never counted as something that happened.
@@ -428,8 +428,9 @@ and at startup. It never decides by age alone; it looks at what is in use.
 
 Always kept:
 
-- the scene that is playing now (its action, idle loop and anchor frame), and the first
-  scene of the current starting image (its canonical first frame, A0);
+- **every segment of the current scene**, however much it adds up to, so that *Repeat scene*
+  never loses its beginning. A current scene above the ceiling stays complete; the status
+  line and the log say so;
 - the current starting image;
 - whatever the player is holding: the player renews a short lease (30 s) on the clips it
   is showing or has preloaded, and those leases survive an app restart until they expire;
@@ -437,7 +438,7 @@ Always kept:
 
 Removed right away: leftovers of renders that were superseded, failed or interrupted, and
 media from earlier runs that no scene record refers to. Removed only when the ceiling is
-reached: older scenes and earlier starting images, oldest first. Their directions stay in
+reached: earlier scenes and earlier starting images, oldest first. Their directions stay in
 the history (what you typed and the prompt used), without the video. A clip that is open
 at that moment (for example while it is being sent to the browser) is skipped and removed
 on a later pass.
@@ -557,7 +558,7 @@ copy you changed is kept.) Each edit applies to the next director request, not t
 already running. An invalid edit (empty, oversized, control characters or chat-template
 tokens) is rejected and the last good revision stays in use. *Restore original* (or
 deleting the file) brings back the default. The appearance-description request
-(`appearance.request.md`) and the idle prompt (`idle.prompt.md`) work the same way.
+(`appearance.request.md`) works the same way.
 Every direction records the fingerprint (SHA-256) of each prompt it used.
 
 The model switches and the prompts are independent: `IATDN_DISABLE_OVERRIDES` (see
@@ -594,7 +595,7 @@ Measured on the target PC; none of them blocks the release. Details and numbers 
 `docs\build-provenance.md`.
 
 - **The camera is steadier, not locked.** Every direction continues from the frames that
-  played just before it (the end of the idle loop), not from one still, so the framing and
+  played just before it (the end of the previous segment), not from one still, so the framing and
   the motion carry across the cut: in the stability test the black-and-white close-up
   stays a close-up (before: the first direction cut to a wider colour shot) and the
   half-body table shot held its framing in the first direction (before: it zoomed in a
@@ -602,30 +603,24 @@ Measured on the target PC; none of them blocks the release. Details and numbers 
   move the camera: in the same test one later direction ("she smiles") pushed in from the
   half-body shot to a close-up of the face, and the following ones kept that close-up. The
   scene description the director writes can name a framing ("shown from the chest up")
-  that differs from the picture, which invites such a push-in. After a zoom idle (see
-  below) a direction starts from the still frame alone, as before. A direction that asks
+  that differs from the picture, which invites such a push-in. A direction that asks
   for a camera move ("the camera pulls back to show the room") now gets that move instead
   of a held frame; the video model does not always render it, and the next direction can
   push in again.
-- **Short single actions stretched to 10 s can overshoot.** A seed prompt such as
+- **Short single actions stretched to 12 s can overshoot.** A seed prompt such as
   "slowly turns his head" has been seen to keep turning until the face is out of view,
   which leaves a weak first frame (A0) for the next direction (R1). Describe a movement
   that ends in a held pose ("turns toward the window, then holds still").
-- **Some idle loops are a gentle zoom instead of animation.** When the rendered idle of
-  an anchor is near-still or fails validation, a labelled zoom ping-pong of the anchor
-  frame is used instead (2 of 8 idles in the release run). This zoom is what makes the
-  background drift in such an idle: the edges of the picture change about 4-7 times as
-  much as in an animated idle (mean difference 3.9-6.7 vs 0.5-1.3 of 255 between the
-  loop's first and last frame; 19 of 96 idles in the stability runs were zooms).
 - **Frame 0 is not pixel-identical to the anchor.** LTX reconstructs the conditioning
   frame at about 27-35 dB PSNR against it, so fine detail can shift slightly at the
   start of an action (S05/R1).
 - **Every new prompt re-reads the text encoder from disk** (about 22.7 GiB, 12-15 s of
   each render) because 64 GB of RAM cannot keep it resident next to the other weights.
-  The idle prompt is cached, so idle loops do not pay this.
-- **The first frames of a new clip can start late in the browser.** The first `play()`
-  of a video element can take up to about 130 ms; later switches start in about 50-67 ms
-  (S09).
+- **A join is continuous, not invisible in every scene.** Each segment continues the motion of
+  the one before it, and its first frames are corrected toward the frame that really played, but the new
+  segment is a new render: fine detail and texture can change slightly across a join. The picture
+  change at a join measured 1.05-1.33 times the usual change between two frames of the
+  surrounding clips (`docs\build-provenance.md`, E).
 - **Identity is steadier, not locked.** Every prompt of a scene starts with the same
   description of the people and the setting, so a person's described age, hair, clothing
   and the background no longer change from direction to direction (before: 4-27
@@ -662,7 +657,8 @@ Measured on the target PC; none of them blocks the release. Details and numbers 
 
 - An opening from text only, without a starting image.
 - Openings in a new setting from an image (an LTX edit LoRA; the Owner is researching it).
-- Longer or variable-length action segments.
+- Variable-length segments and several actions in one direction.
+- A timeline: pause, replay from a chosen segment, a scene list and export.
 - Keeping the text encoder resident on machines with more RAM (removes the per-prompt
   re-read).
 - **S14**: a native NVFP4 Windows build of the LTX kernels.
@@ -682,16 +678,19 @@ Landed:
 - **S02** CPU visual director, opening resolution and editable prompt
 - **S03** Resident LTX GPU worker (protocol v1) with Windows CPU-offload support
 - **S04** FFmpeg action packaging, exact last-frame anchor and atomic bundle publish
-- **S05** Canonical animated idle loops for literal, seeded and action anchors
+- **S05** Opening anchors for literal and seeded scenes (first built as animated idle loops; the idle loop was removed in E)
 - **S06** Pure scene coordinator, anchored commits and the real director-to-publish runtime
 - **S07** Loopback HTTP API: uploads, directions, state, server-sent events and ranged media, with Host/Origin checks and a per-launch request token
-- **S08** Widescreen browser player, starting image and idle loop, direction input, status and history
-- **S09** Two-element playback: the next clip preloads underneath; actions always play whole and idles loop until the successor is ready, cutting only at the idle seam
+- **S08** Widescreen browser player, starting image, direction input, status and history
+- **S09** The browser playback engine (rebuilt in E as one gapless scene timeline)
 - **S10** Persisted scene memory (SQLite) and restart recovery: the last committed scene and its director context resume after a restart
 - **S11** File-drop model replacements, validated at launch, with recorded bundle identity and fallback to the downloaded defaults
-- **S12** Media cleanup under a 2 GiB ceiling that never removes current, A0, leased or in-use media; durable playback leases; startup cleanup of interrupted work
+- **S12** Media cleanup under a 2 GiB ceiling that never removes the current scene, leased or in-use media; durable playback leases; startup cleanup of interrupted work
 
 - **S13** The Windows release: `update.ps1` and `doctor.ps1`, friendly `start.ps1`
   checks with `-Open`, the startup warm-up of the GPU worker, Ctrl+C / console-close
   shutdown, version 0.1.0, and the real acceptance on the target PC (a literal and a
   seeded session, a prompt edit, a GPU worker crash and a killed app, each recovered).
+- **E** Seamless segments: the idle loop is gone; 12 s segments at 768×448 that continue from the last
+  action's tail; one gapless playback timeline with Repeat scene / Repeat segment; the whole current
+  scene is kept.
