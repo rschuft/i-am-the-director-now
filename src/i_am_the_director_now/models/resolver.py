@@ -32,6 +32,7 @@ from i_am_the_director_now.models.overrides import (
     unknown_entries,
 )
 from i_am_the_director_now.settings import Settings
+from i_am_the_director_now.models.lora import REFERENCE_ADAPTER
 
 
 class BundleUnavailableError(RuntimeError):
@@ -97,12 +98,18 @@ def _default_identities(settings: Settings, name: str, base: ResolvedBundle) -> 
 
 
 def select_bundle(
-    settings: Settings, name: str, *, use_overrides: bool = True, disabled: frozenset[str] | None = None
+    settings: Settings, name: str, *, use_overrides: bool = True, disabled: frozenset[str] | None = None,
+    reference_adapter: bool = False,
 ) -> SelectedBundle:
     """The effective bundle ``name`` for this launch (defaults + validated overrides).
 
     ``disabled`` are the override slots to ignore; ``None`` reads ``IATDN_DISABLE_OVERRIDES``
     (:func:`~.overrides.disabled_slots`, which raises on an unknown value).
+
+    ``reference_adapter`` (post-S13 I5b): fuse the LoRA slot's reference-adapter LoRA too (the identity-hold
+    bundle). Without it the adapter is only recorded (``SelectedBundle.reference_adapter``): neither fused nor
+    part of the bundle id, so with identity hold off the bundle is exactly the one without the adapter folder.
+    Identity LoRAs are fused either way (I3).
     """
     if disabled is None:
         disabled = disabled_slots()
@@ -123,6 +130,9 @@ def select_bundle(
             reports = (*reports, *lora_reports)
         files.update(adopted)
         hashes.save()
+    adapters = [lora for lora in loras if lora.kind == REFERENCE_ADAPTER]
+    if not reference_adapter:
+        loras = tuple(lora for lora in loras if lora.kind != REFERENCE_ADAPTER)
     label = BUNDLE_SPECS[name].label
     extra = identity_inputs(settings, name)
     identity = tuple(files[role] for role in BUNDLE_SPECS[name].files)
@@ -137,6 +147,7 @@ def select_bundle(
         slots=reports,
         identity_extra=extra,
         loras=loras,
+        reference_adapter=adapters[0] if adapters else None,
     )
 
 

@@ -146,7 +146,7 @@ def build_worker_args(cfg: WorkerConfig, generation: int, bundle_id: str) -> lis
 def worker_environment(cfg: WorkerConfig) -> dict[str, str]:
     # No tokens or test switches inherited; the fake pipeline needs an explicit harness opt-in.
     return child_environment(
-        drop_prefixes=("HF_", "HUGGING_FACE_", "IATDN_GPU_WORKER_"),
+        drop_prefixes=("HF_", "HUGGING_FACE_", "IATDN_GPU_WORKER_", "IATDN_REFERENCE_ADAPTER"),
         extra=dict(cfg.extra_env),
     )
 
@@ -188,9 +188,17 @@ class GpuWorkerClient:
         *,
         bundle_probe: Callable[[], str],
         spawn: Callable[..., ManagedChild] = ManagedChild,
+        variants: dict[str, tuple[tuple[str, str], ...]] | None = None,
     ) -> None:
+        """``variants`` (post-S13 I5b): bundle id -> the extra environment of a worker serving that bundle (e.g.
+        identity hold's bundle with the reference adapter fused). A request for another known variant than the
+        running worker's makes the client shut that worker down cleanly between jobs and start one for the
+        requested bundle; such a switch is not a crash restart (no restart budget is spent)."""
         self.cfg = cfg
         self._probe = bundle_probe
+        self._variants = dict(variants or {})
+        self._target: str | None = None  # the variant the next start uses (None: the probe's bundle)
+        self.switches = 0
         self._spawn = spawn
         self._lock = threading.RLock()  # lifecycle state (held briefly)
         self._start_lock = threading.Lock()  # one start at a time
@@ -218,11 +226,18 @@ class GpuWorkerClient:
     def _alive(self) -> bool:
         return self._child is not None and self._child.poll() is None and self._ready is not None
 
-    def start(self) -> Ready:
+    def select(self, bundle_id: str) -> None:
+        """Make ``bundle_id`` (a known variant) the bundle the next worker start serves (post-S13 I5b)."""
+        if bundle_id not in self._variants:
+            raise WorkerError(f"bundle {bundle_id} is not a variant of this client")
+        with self._lock:
+            self._target = bundle_id
+
+    def start(self, *, switch: bool = False) -> Ready:
         """Start a new worker generation (no-op while one is alive and ready).
 
         The lifecycle lock is not held while the worker loads, so ``status()`` keeps
-        answering ("starting") during a long model load.
+        answering ("starting") during a long model load. ``switch``: a variant switch, not a restart.
         """
         with self._start_lock:
             with self._lock:
@@ -231,7 +246,7 @@ class GpuWorkerClient:
                     return self._ready
                 self._reap()
                 try:
-                    bundle_id = self._probe()
+                    bundle_id = self._target or self._probe()
                 except WorkerUnavailable as exc:
                     self._state, self._message = "bundle_missing", str(exc)
                     raise
@@ -241,14 +256,17 @@ class GpuWorkerClient:
                 if len(self._starts) > self.cfg.max_restarts:
                     self._state, self._message = "failed", "GPU worker restart budget exhausted; see the worker log"
                     raise WorkerUnavailable(self._message)
-                if self._starts:
-                    self._restarts += 1
-                self._starts.append(now)
+                if not switch:
+                    if self._starts:
+                        self._restarts += 1
+                    self._starts.append(now)
                 generation = self._generation + 1
                 self._state, self._message = "starting", f"starting GPU worker generation {generation}"
+                env = worker_environment(self.cfg)
+                env.update(dict(self._variants.get(bundle_id, ())))
                 child = self._spawn(
                     build_worker_args(self.cfg, generation, bundle_id),
-                    env=worker_environment(self.cfg),
+                    env=env,
                     cwd=self.cfg.cwd,
                     log_file=self.cfg.log_file,
                     protocol_pipes=True,
@@ -352,7 +370,20 @@ class GpuWorkerClient:
         if not self._job_lock.acquire(blocking=False):
             raise WorkerBusy("a GPU job is already running")
         try:
-            self.start()
+            switch = False
+            if request.model_bundle_id in self._variants:
+                with self._lock:
+                    running = self._ready.model_bundle_id if self._alive() and self._ready is not None else None
+                    self._target = request.model_bundle_id
+                if running is not None and running != request.model_bundle_id:
+                    # Post-S13 I5b: another variant (identity hold switched): the running worker finished its last
+                    # job (this lock), so it is shut down cleanly and a worker for the requested bundle starts.
+                    log.info("GPU worker switching bundle %s -> %s before %s", running, request.model_bundle_id,
+                             request.job_id)  # fmt: skip
+                    self.stop()
+                    self.switches += 1
+                    switch = True
+            self.start(switch=switch)
             with self._lock:
                 child, ready, reader = self._child, self._ready, self._reader
                 if child is None or ready is None or reader is None:

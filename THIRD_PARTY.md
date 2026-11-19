@@ -45,9 +45,11 @@ https://github.com/liconstudio/ComfyUI-LTX2.5-MSR, `nodes.py` at commit
 against the pinned ltx-core / ltx-pipelines API (a custom conditioning item instead of ComfyUI's
 `append_keyframe`, the pipeline's own VAE encoder, per-stage factories); audio references, tiled
 encoding and the dilated small-grid path are not ported. The module header lists each reproduced
-line. The positions and the resize rule also reproduce the arithmetic of ComfyUI functions the plugin
-calls (`latent_to_pixel_coords`, `LTXVAddGuide.add_keyframe_index`, `common_upscale`; ComfyUI is
-GPL-3.0), re-written for this API.
+line. The plugin delegates positions and resizing to ComfyUI (GPL-3.0); none of that code is used or
+reproduced (post-S13 I5b): positions come from the pinned ltx-core `get_pixel_coords` (Apache-2.0), and the
+centre crop and bilinear resize from torchvision `center_crop` (BSD-3-Clause) and torch `interpolate`. On 960
+size combinations the result equals the I5 version bit for bit in 956; the other 4 (a source exactly half a
+pixel off the target aspect) shift the crop by one pixel (evidence in `docs/build-provenance.md`, I5b).
 
 ## Python packages (direct dependencies)
 

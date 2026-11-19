@@ -48,6 +48,9 @@ What it owns:
   appearance, and a render's job carries them for the worker request's optional ``references`` key
   (not attached to the render: no reference adapter). No references: the starting image is the implicit
   reference 1 and everything is exactly as before.
+* **GPU bundle switch** (post-S13 I5b). :class:`GpuBundleRequested` names the bundle later renders use
+  (identity hold on or off). It takes effect only while no GPU transaction is active, i.e. before the next
+  render is dispatched: a transaction always renders, validates and publishes with one bundle.
 * **Render progress and prompt revisions** (post-S13 D-ui). The worker's progress of the active
   job's render is kept on the active job and emitted as ``job.progress`` (no record changes). Each
   record lists the fingerprint of every built-in prompt it used (``prompts``).
@@ -77,6 +80,7 @@ from i_am_the_director_now.domain.types import (
     Effect,
     EpochStart,
     EpochStatus,
+    GpuBundleRequested,
     InstructionSubmitted,
     JobFailed,
     JobSpec,
@@ -301,6 +305,7 @@ class Coordinator:
         self._profile = config.profile  # the current scene's render profile
         self._director_id = config.director_id
         self._gpu_bundle = config.gpu_bundle_id
+        self._next_gpu_bundle: str | None = None  # a requested bundle switch, applied between transactions
         self._last_error: str | None = None
         self._effects: list[Effect] = []
         self._events: list[StateEvent] = []
@@ -356,6 +361,7 @@ class Coordinator:
             SeedSubmitted: self._on_seed,
             InstructionSubmitted: self._on_instruction,
             ReferencesChanged: self._on_references,
+            GpuBundleRequested: self._on_bundle_requested,
             DirectorPromptObserved: self._on_prompt,
             RenderProgress: self._on_progress,
             DirectionResolved: self._on_direction_resolved,
@@ -617,6 +623,23 @@ class Coordinator:
                    set_sha256=refs.set_sha256(refs.usable(references)) if references else None,
                    ref_ids=[r.ref_id for r in references])  # fmt: skip
 
+    def _on_bundle_requested(self, ev: GpuBundleRequested) -> None:
+        if not isinstance(ev.bundle_id, str) or not ev.bundle_id:
+            raise SubmissionRejected("a GPU bundle id is required")
+        self._next_gpu_bundle = ev.bundle_id
+        self._emit("gpu.bundle_requested", None, bundle_id=ev.bundle_id, reason=ev.reason)
+        self._apply_bundle()
+
+    def _apply_bundle(self) -> None:
+        """Switch to the requested GPU bundle when no transaction is active (none renders with two bundles)."""
+        wanted = self._next_gpu_bundle
+        if wanted is None or self._active is not None:
+            return
+        self._next_gpu_bundle = None
+        if wanted != self._gpu_bundle:
+            previous, self._gpu_bundle = self._gpu_bundle, wanted
+            self._emit("gpu.bundle", None, bundle_id=wanted, previous=previous)
+
     def _on_prompt(self, ev: DirectorPromptObserved) -> None:
         if ev.sha256 and ev.sha256 != self._prompt_sha:
             self._prompt_sha = ev.sha256
@@ -778,7 +801,10 @@ class Coordinator:
         return self._reference, self._reference_note
 
     def _dispatch_gpu(self) -> bool:
-        if self._active is not None or self._status in (EpochStatus.NONE, EpochStatus.FAILED):
+        if self._active is not None:
+            return False
+        self._apply_bundle()  # a requested bundle switch lands between transactions (post-S13 I5b)
+        if self._status in (EpochStatus.NONE, EpochStatus.FAILED):
             return False
         opening = self._rev(self._opening)
         if opening is not None:

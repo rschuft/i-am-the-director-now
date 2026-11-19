@@ -305,3 +305,75 @@ def test_the_preference_survives_a_restart(arig: AdapterRig) -> None:
     with _client(arig) as c:
         assert c.get("/").status_code == 200
         assert c.get("/api/settings").json()["identity_hold"]["enabled"] is True
+
+
+# --- I5b: the adapter is fused only into the identity-hold bundle ----------------------------------------
+
+HOLD = "ltx25-distilled@feedfacecafe"
+
+
+class HoldRig(AdapterRig):
+    """The runtime as start_scene_runtime builds it: a plain bundle and an identity-hold bundle."""
+
+    def factory(self, settings):  # noqa: ANN001, ANN201
+        from i_am_the_director_now.domain.runtime import SceneRuntime
+        from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
+        from i_am_the_director_now.steering.prompts import PromptCatalog
+
+        from .test_api import GPU, REPO
+
+        store = SqliteSceneStore.open(settings.state_db_file, MediaRoots.of(self.media))
+        prompts = PromptCatalog.open(settings.config_dir, REPO / "config" / "director.system.default.md")
+        self.runtime = SceneRuntime(director=self.director, renderer=self.renderer, media=self.media, gpu_bundle_id=GPU,
+                                    store=store, prompts=prompts, reference_adapter=INFO,
+                                    hold_bundles={False: GPU, True: HOLD})  # fmt: skip
+        return self.runtime
+
+
+def test_switching_identity_hold_switches_the_bundle_between_transactions(tmp_path: Path) -> None:
+    from .test_api import GPU
+
+    rig = HoldRig(tmp_path)
+    gate = __import__("threading").Event()
+    with _client(rig) as c:
+        assert c.get("/").status_code == 200
+        hold = c.get("/api/settings").json()["identity_hold"]
+        assert hold["bundles"] == {"off": GPU, "on": HOLD, "current": GPU} and hold["reload_s"] > 0
+        assert "reloads the video model" in hold["reload_note"]
+        opening = rig.wait_published(_seed(c, prompt=SEED).json()["revision"])
+        # Switch ON while a continuation renders: that render keeps the plain bundle; the next one switches.
+        rig.renderer.gates["continuation"] = gate
+        revision = c.post("/api/scene", json={"instruction": "pour the wine"}).json()["revision"]
+        while not any(r.mode == "continuation" for r in rig.renderer.requests):
+            __import__("time").sleep(0.01)
+        on = c.put("/api/settings/identity-hold", json={"enabled": True}).json()["identity_hold"]
+        assert on["bundles"]["current"] == GPU  # a transaction is active: the switch waits for it
+        gate.set()
+        during = rig.wait_published(revision)
+        assert c.get("/api/settings").json()["identity_hold"]["bundles"]["current"] == HOLD
+        held = _direct(rig, c, "she smiles")
+        assert c.put("/api/settings/identity-hold", json={"enabled": False}).status_code == 200
+        plain = _direct(rig, c, "she nods")
+        assert c.put("/api/settings/identity-hold", json={"enabled": True}).status_code == 200
+        again = _direct(rig, c, "she waves")
+    r = {req.revision: req for req in rig.renderer.requests}
+    assert [r[x.revision].model_bundle_id for x in (opening, during, held, plain, again)] == [GPU, GPU, HOLD, GPU, HOLD]
+    assert r[during.revision].reference_adapter is None and r[during.revision].reference is not None
+    assert during.recipe["reference_mode"] == "guide"
+    for x in (held, again):
+        assert r[x.revision].reference_adapter == ReferenceAdapterRef("licon-msr-v2", SHA)
+        assert x.recipe["reference_mode"] == "msr" and x.gpu_bundle_id == HOLD
+    assert r[plain.revision].reference_adapter is None and plain.recipe["reference_mode"] == "guide"
+    assert plain.gpu_bundle_id == GPU
+
+
+def test_identity_hold_on_at_launch_starts_with_the_hold_bundle(tmp_path: Path) -> None:
+    rig = HoldRig(tmp_path)
+    with _client(rig) as c:
+        assert c.get("/").status_code == 200
+        assert c.put("/api/settings/identity-hold", json={"enabled": True}).status_code == 200
+    with _client(rig) as c:
+        assert c.get("/").status_code == 200
+        assert c.get("/api/settings").json()["identity_hold"]["bundles"]["current"] == HOLD
+        rig.wait_published(_seed(c, prompt=SEED).json()["revision"])
+    assert rig.renderer.requests[-1].model_bundle_id == HOLD

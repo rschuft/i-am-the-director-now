@@ -265,6 +265,12 @@ def identity_hold_status(enabled: bool, available: bool, note: str) -> str:
     return "Identity hold is off: references describe the scene only; turn it on in Settings to condition renders on them."
 
 
+def reload_note(seconds: float) -> str:
+    """What switching identity hold costs, in plain words (post-S13 I5b)."""
+    return (f"Switching reloads the video model before the next segment, so that segment takes about {round(seconds)} s "
+            "longer; the scene keeps playing meanwhile.")
+
+
 def msr_slots(user: Sequence[tuple[Any, ReferenceImage]], starting: tuple[str, str] | None) -> list[dict[str, Any]]:
     """The references identity hold sends, in MSR slot order (subjects as given, the background last).
 
@@ -314,7 +320,7 @@ def reference_prompt(prompt: str, slots: Sequence[dict[str, Any]]) -> tuple[str,
 def recipe_record(*, mode: str, identity_hold: bool, available: bool, adapter: dict[str, Any] | None = None,
                   slots: Sequence[dict[str, Any]] = (), prefix: str | None = None, frames: int | None = None,
                   strength: float | None = None, stage_2_sigmas: Sequence[float] | None = None,
-                  reason: str | None = None) -> dict[str, Any]:  # fmt: skip
+                  reason: str | None = None, placement: str | None = None) -> dict[str, Any]:  # fmt: skip
     """A revision's render recipe record (``scenes.recipe_json``): which reference mode ran and with what.
 
     ``mode``: ``msr`` (identity hold through the adapter), ``guide`` (the scene reference guide) or ``none``.
@@ -327,7 +333,8 @@ def recipe_record(*, mode: str, identity_hold: bool, available: bool, adapter: d
         record.update({
             "adapter": adapter,
             "slots": [{k: s[k] for k in ("slot", "source", "role", "ref_id", "sha256")} for s in slots],
-            "reference_frames": frames, "strength": strength, "prompt_convention": PROMPT_CONVENTION,
+            "reference_frames": frames, "strength": strength, "placement": placement,
+            "prompt_convention": PROMPT_CONVENTION,
             "prompt_prefix": prefix, "stage_2_sigmas": None if stage_2_sigmas is None else list(stage_2_sigmas),
         })  # fmt: skip
     if reason:

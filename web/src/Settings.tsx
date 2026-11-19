@@ -211,6 +211,11 @@ function IdentityHoldSection({ hold, onChanged }: { hold: IdentityHold | null; o
       <p className="field-note" data-testid="identity-hold-note">
         {identityHoldNote(hold)}
       </p>
+      {available && hold?.reload_note && (
+        <p className="field-note" data-testid="identity-hold-reload">
+          {hold.reload_note}
+        </p>
+      )}
       {available && (
         <p className="field-note" data-testid="identity-hold-caveat">
           {IDENTITY_HOLD_CAVEAT}

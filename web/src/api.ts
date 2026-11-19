@@ -302,6 +302,9 @@ export interface IdentityHold {
   note?: string; // which adapter is loaded, or the plain reason there is none
   status: string;
   applies_to?: string;
+  bundles?: { off: string; on: string; current: string } | null; // post-S13 I5b
+  reload_s?: number;
+  reload_note?: string; // switching reloads the video model before the next segment
 }
 
 export interface SettingsView {

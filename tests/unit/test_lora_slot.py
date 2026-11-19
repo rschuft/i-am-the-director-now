@@ -148,10 +148,25 @@ def test_a_reference_adapter_may_carry_extra_tensors_an_identity_lora_may_not(si
     extra = {**GOOD, "reference_slot_embedding.weight": ("BF16", [4, 32])}
     add_lora(site, "ref", extra, kind="reference-adapter")
     add_lora(site, "who", extra)
-    gpu = select_bundle(site.settings, "ltx")
+    gpu = select_bundle(site.settings, "ltx", reference_adapter=True)
     assert [lora.id for lora in gpu.loras] == ["ref"]
     assert gpu.loras[0].format.extras == ("reference_slot_embedding.weight",)
     assert "only a reference-adapter may carry extra tensors" in lora_reports(gpu)["lora/who"].reason
+
+
+def test_the_reference_adapter_is_fused_only_into_the_identity_hold_bundle(site) -> None:
+    """Post-S13 I5b: with identity hold off the bundle (id and fused LoRAs) is the bundle without the adapter folder;
+    identity LoRAs are fused either way."""
+    empty = select_bundle(site.settings, "ltx").bundle_id
+    add_lora(site, "ref", {**GOOD, "reference_slot_embedding.weight": ("BF16", [4, 32])}, kind="reference-adapter")
+    plain, hold = select_bundle(site.settings, "ltx"), select_bundle(site.settings, "ltx", reference_adapter=True)
+    assert plain.bundle_id == empty and plain.loras == () and plain.reference_adapter.id == "ref"
+    assert hold.bundle_id != empty and [lora.id for lora in hold.loras] == ["ref"] and hold.reference_adapter.id == "ref"
+    assert plain.to_json()["reference_adapter"]["fused"] is False and hold.to_json()["reference_adapter"]["fused"] is True
+    add_lora(site, "me")
+    with_identity = select_bundle(site.settings, "ltx")
+    assert [lora.id for lora in with_identity.loras] == ["me"]
+    assert [lora.id for lora in select_bundle(site.settings, "ltx", reference_adapter=True).loras] == ["me", "ref"]
 
 
 def test_limits_one_reference_adapter_two_identity_three_in_all(site) -> None:
@@ -159,7 +174,7 @@ def test_limits_one_reference_adapter_two_identity_three_in_all(site) -> None:
         add_lora(site, name)
     add_lora(site, "r1", kind="reference-adapter")
     add_lora(site, "r2", kind="reference-adapter")
-    gpu = select_bundle(site.settings, "ltx")
+    gpu = select_bundle(site.settings, "ltx", reference_adapter=True)
     assert [lora.id for lora in gpu.loras] == ["a", "b", "r1"]
     reports = lora_reports(gpu)
     assert "over the limit" in reports["lora/c"].reason and "2 of kind identity" in reports["lora/c"].reason
@@ -264,7 +279,7 @@ def test_the_strength_range_ends_and_zero_are_accepted(site) -> None:
     add_lora(site, "a", strength=-2.0)
     add_lora(site, "b", strength=0)
     add_lora(site, "c", strength=2, kind="reference-adapter")
-    assert [lora.strength for lora in select_bundle(site.settings, "ltx").loras] == [-2.0, 0.0, 2.0]
+    assert [lora.strength for lora in select_bundle(site.settings, "ltx", reference_adapter=True).loras] == [-2.0, 0.0, 2.0]
 
 
 def test_folder_layout_refusals(site) -> None:

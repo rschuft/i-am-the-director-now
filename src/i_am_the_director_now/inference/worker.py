@@ -42,6 +42,7 @@ from i_am_the_director_now.inference.protocol import (
 )
 
 LTX_BUNDLE = "ltx"
+REFERENCE_ADAPTER_ENV = "IATDN_REFERENCE_ADAPTER"  # "1": the identity-hold bundle (post-S13 I5b); set by the client
 MAX_CONDITIONING_IMAGE_BYTES = 64 << 20
 MAX_CONDITIONING_VIDEO_BYTES = 256 << 20  # a motion prefix source (a published 12 s action is a few MB)
 
@@ -136,7 +137,9 @@ def verify_ltx_bundle(expected_bundle_id: str):
 
     settings = load_settings()
     try:
-        bundle = select_bundle(settings, LTX_BUNDLE)
+        # Post-S13 I5b: the client says per generation whether this is the identity-hold bundle (the reference
+        # adapter fused) or the plain one.
+        bundle = select_bundle(settings, LTX_BUNDLE, reference_adapter=os.environ.get(REFERENCE_ADAPTER_ENV) == "1")
     except BundleUnavailableError as exc:
         raise StartupFailure(str(exc), code="BUNDLE_UNAVAILABLE") from None
     if bundle.bundle_id != expected_bundle_id:

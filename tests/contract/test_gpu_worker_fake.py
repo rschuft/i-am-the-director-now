@@ -420,3 +420,26 @@ def test_a_reference_adapter_request_needs_that_adapter_and_its_images(tmp_path,
         h.track()
         h.client.stop()
         assert _gone(h.pids)
+
+
+def test_a_bundle_variant_switch_restarts_the_worker_between_jobs(tmp_path) -> None:
+    """Post-S13 I5b: a request for another known bundle variant shuts the worker down after its last job and starts
+    one for that bundle with the variant's environment; it is not a crash restart."""
+    other = "ltx25-distilled@abcdefabcdef"
+    h = Harness(tmp_path)
+    h.client = GpuWorkerClient(
+        dataclasses.replace(h.client.cfg), bundle_probe=lambda: FAKE_BUNDLE,
+        variants={FAKE_BUNDLE: (("IATDN_REFERENCE_ADAPTER", "0"),), other: (("IATDN_REFERENCE_ADAPTER", "1"),)},
+    )  # fmt: skip
+    try:
+        first = h.render(h.request())
+        switched = h.render(dataclasses.replace(h.request(), model_bundle_id=other))
+        again = h.render(dataclasses.replace(h.request(), model_bundle_id=other))
+        back = h.render(h.request())
+        assert first.worker_pid != switched.worker_pid == again.worker_pid != back.worker_pid
+        assert h.client.switches == 2 and h.client.status().restarts == 0
+        assert h.client.status().model_bundle_id == FAKE_BUNDLE and h.client.generation == 3
+    finally:
+        h.track()
+        h.client.stop()
+        assert _gone(h.pids)

@@ -9,11 +9,11 @@ Port of the "ComfyUI-LTX2.5-MSR Multi-Reference Guide" of the Licon MSR plugin:
     (every change is listed below). The plugin's license: docs/licenses/ComfyUI-LTX2.5-MSR.LICENSE.txt;
     attribution: THIRD_PARTY.md "Ported source".
 
-and of the two ComfyUI functions it calls for positions and resizing (ComfyUI, GPL-3.0; only their
-arithmetic is reproduced, from ``Comfy-Org/ComfyUI@1568e6cfd04586a4b3c4e1817ea7dde09b1bf9e7``:
-``comfy_extras/nodes_lt.py`` ``LTXVAddGuide.add_keyframe_index``/``append_keyframe`` and
-``comfy/ldm/lightricks/symmetric_patchifier.py`` ``latent_to_pixel_coords``; ``comfy/utils.py``
-``common_upscale``). The weights are the Apache-2.0 Licon MSR V2 LoRA (``models/reference_adapter.py``).
+The plugin calls ComfyUI (GPL-3.0) for positions and resizing; nothing of ComfyUI is reproduced here (post-S13
+I5b). Positions come from the pinned upstream ``get_pixel_coords`` (ltx-core, Apache-2.0), resizing from torch's
+``interpolate`` and torchvision's ``center_crop`` (BSD-3-Clause): the behaviour the plugin specifies (a centre
+crop to the target aspect, then a bilinear resize; causal-fixed latent-to-pixel coordinates). The weights are
+the Apache-2.0 Licon MSR V2 LoRA (``models/reference_adapter.py``).
 
 What the guide does, per reference, and where it is here (``nodes.py:<line>``):
 
@@ -27,8 +27,8 @@ What the guide does, per reference, and where it is here (``nodes.py:<line>``):
    ``latent_height * 32 / downscale`` (``:1008-1009``, downscale 1 for V2), i.e. at each stage's size:
    stage 1 (half size) and, re-attached by the workflow's second guide (node 169 on the x2-upscaled
    latent), stage 2 (full size). Resizing is ``_resize_reference`` (``:1022-1081``), reproduced in
-   :func:`resize_reference` with ComfyUI's ``common_upscale`` (bilinear, optional centre crop) in
-   :func:`common_upscale`.
+   :func:`resize_reference`; its bilinear resize with an optional centre crop to the target aspect is
+   :func:`bilinear_resize` (torch / torchvision primitives).
 4. **Encode.** One plain VAE encode of the (1, 3, 33, H, W) clip in [-1, 1] (``:1019``; ComfyUI's
    ``VAE.encode`` scales [0, 1] pixels to [-1, 1]): the pipeline's own ``VideoEncoder`` (not tiled,
    ``use_tiled_encode`` is false in the workflow).
@@ -37,11 +37,15 @@ What the guide does, per reference, and where it is here (``nodes.py:<line>``):
    reference (``:793-807``).
 6. **Position.** ``append_keyframe(..., frame_offset, ..., causal_fix=True)`` with
    ``frame_offset = -(num_slots - slot_index)`` (``:835``, ``:847-859``): the reference tokens are
-   APPENDED after the clip's tokens (keyframe tokens), with pixel-time coordinates from
-   ``latent_to_pixel_coords(causal_fix=True)`` shifted by the offset (ComfyUI ``nodes_lt.py:352-376``),
-   so pic1 sits earliest and the last reference ends just before the clip. The time axis is divided by
-   the frame rate like every other token (ComfyUI ``model.py:925-928``). This is
-   :class:`MsrReferenceCondition`. Upstream's own ``VideoConditionByKeyframeIndex`` applies the causal fix
+   APPENDED after the clip's tokens (keyframe tokens), with causal-fixed pixel-time coordinates (upstream
+   ``get_pixel_coords(causal_fix=True)``) shifted by the offset, pic1 earliest; the time axis is divided by
+   the frame rate like every other token. This is :class:`MsrReferenceCondition`. A 33-frame reference then
+   spans pixel times ``offset .. offset + 32``, i.e. it overlaps the clip's first frames. Placement
+   ``before-clip`` (post-S13 I5b, :data:`recipe.MSR_PLACEMENT`, candidate C3) keeps the plugin's order and
+   per-reference extent but gives each slot its own 33-frame window ending before the clip,
+   ``frame_offset = -(num_slots - slot_index) * 33``: the last reference covers -33 .. -1 and nothing
+   overlaps the motion prefix or the clip (the layout the same checkpoint's audio references use,
+   ``:275``: consecutive per-slot windows, pic1 earliest, all before the target). :func:`frame_offset`. Upstream's own ``VideoConditionByKeyframeIndex`` applies the causal fix
    only at ``frame_idx == 0``, so it cannot place these tokens; the custom item does, and is otherwise the
    upstream item (same token, mask and state construction; guarded by a source hash).
 7. **Strength.** ``strength`` 1 (workflow): denoise mask ``1 - strength`` = 0, clean tokens, and no
@@ -68,6 +72,7 @@ from ltx_core.types import VIDEO_SCALE_FACTORS, DenoiseMask, LatentState, VideoL
 from ltx_pipelines.chunks import Chunk, MakeVideoConditionings
 from ltx_pipelines.utils.types import LoadedImageConditioning
 from PIL import Image, ImageOps
+from torchvision.transforms.v2.functional import center_crop
 
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.engine import WorkerFailure
@@ -142,9 +147,21 @@ def ordered_references(items: Sequence[tuple[str, bool]]) -> list[ReferenceSlot]
     return [ReferenceSlot(i, path, background) for i, (path, background) in enumerate(ordered, 1)]
 
 
-def frame_offset(slot_index: int, num_slots: int) -> int:
-    """Pixel-frame offset of the 0-based ``slot_index`` of ``num_slots`` (nodes.py:835)."""
-    return -(num_slots - slot_index)
+PLACEMENTS = ("plugin", "before-clip")
+
+
+def frame_offset(slot_index: int, num_slots: int, placement: str | None = None) -> int:
+    """Pixel-frame offset of the 0-based ``slot_index`` of ``num_slots``.
+
+    ``plugin``: ``-(num_slots - slot_index)`` (nodes.py:835). ``before-clip`` (I5b): the same order with one
+    whole reference window (:data:`REFERENCE_FRAMES` pixel frames) per slot, the last ending at pixel time 0.
+    """
+    placement = placement or recipe.MSR_PLACEMENT
+    if placement == "plugin":
+        return -(num_slots - slot_index)
+    if placement == "before-clip":
+        return -(num_slots - slot_index) * kept_frames(REFERENCE_FRAMES)
+    raise WorkerFailure(f"unknown MSR placement {placement!r}")
 
 
 def kept_frames(frames: int, time_scale: int = VIDEO_SCALE_FACTORS.time) -> int:
@@ -152,21 +169,32 @@ def kept_frames(frames: int, time_scale: int = VIDEO_SCALE_FACTORS.time) -> int:
     return ((frames - 1) // time_scale) * time_scale + 1
 
 
-# --- resizing (nodes.py:1022-1081 with ComfyUI comfy/utils.py common_upscale) ------------------------
+# --- resizing (nodes.py:1022-1081) -------------------------------------------------------------------
 
 
-def common_upscale(samples: torch.Tensor, width: int, height: int, crop: str) -> torch.Tensor:
-    """ComfyUI ``common_upscale(samples, width, height, "bilinear", crop)`` for (N, C, H, W) tensors."""
-    if crop == "center":
-        old_width, old_height = samples.shape[-1], samples.shape[-2]
-        old_aspect = old_width / old_height
-        new_aspect = width / height
-        x = y = 0
-        if old_aspect > new_aspect:
-            x = round((old_width - old_width * (new_aspect / old_aspect)) / 2)
-        elif old_aspect < new_aspect:
-            y = round((old_height - old_height * (old_aspect / new_aspect)) / 2)
-        samples = samples.narrow(-2, y, old_height - y * 2).narrow(-1, x, old_width - x * 2)
+def aspect_crop_size(height: int, width: int, target_height: int, target_width: int) -> tuple[int, int]:
+    """The centred ``(height, width)`` region of a ``height x width`` image with the target's aspect ratio.
+
+    The excess along the long axis is removed in two equal whole-pixel margins, ``round(excess / 2)`` each, so
+    torchvision's ``center_crop`` (which centres the region it is given) cuts exactly that much from each side.
+    """
+    aspect, target = width / height, target_width / target_height
+    if aspect > target:  # wider than the target: trim left and right
+        margin = round((width - height * target) / 2)
+        return height, width - 2 * margin
+    if aspect < target:  # taller: trim top and bottom
+        margin = round((height - width / target) / 2)
+        return height - 2 * margin, width
+    return height, width
+
+
+def bilinear_resize(samples: torch.Tensor, width: int, height: int, *, crop_to_aspect: bool) -> torch.Tensor:
+    """(N, C, H, W) -> (N, C, height, width), bilinear; ``crop_to_aspect``: first the centred region with the
+    target's aspect ratio (torchvision ``center_crop``), so nothing is distorted."""
+    if crop_to_aspect:
+        size = aspect_crop_size(int(samples.shape[-2]), int(samples.shape[-1]), height, width)
+        if size != (int(samples.shape[-2]), int(samples.shape[-1])):
+            samples = center_crop(samples, list(size))
     return torch.nn.functional.interpolate(samples, size=(height, width), mode="bilinear")
 
 
@@ -182,18 +210,18 @@ def _aspect_family(width: int, height: int) -> str:
 def resize_reference(images: torch.Tensor, width: int, height: int, background: bool) -> torch.Tensor:
     """``_resize_reference`` (nodes.py:1022-1081): (N, H, W, C) float images in [0, 1] -> (N, height, width, C)."""
     if background:
-        return common_upscale(images.movedim(-1, 1), width, height, "center").movedim(1, -1)
+        return bilinear_resize(images.movedim(-1, 1), width, height, crop_to_aspect=True).movedim(1, -1)
     source_height, source_width = images.shape[1:3]
     if source_width == width and source_height == height:
         return images
     same_family = _aspect_family(source_width, source_height) == _aspect_family(width, height)
     source_is_smaller = source_width <= width and source_height <= height
     if same_family and not source_is_smaller:  # cover and centre-crop
-        return common_upscale(images.movedim(-1, 1), width, height, "center").movedim(1, -1)
+        return bilinear_resize(images.movedim(-1, 1), width, height, crop_to_aspect=True).movedim(1, -1)
     scale = min(width / source_width, height / source_height)  # contain, white padding
     resized_width = max(1, min(width, round(source_width * scale)))
     resized_height = max(1, min(height, round(source_height * scale)))
-    resized = common_upscale(images.movedim(-1, 1), resized_width, resized_height, "disabled").movedim(1, -1)
+    resized = bilinear_resize(images.movedim(-1, 1), resized_width, resized_height, crop_to_aspect=False).movedim(1, -1)
     canvas = torch.ones((images.shape[0], height, width, images.shape[-1]), dtype=images.dtype, device=images.device)
     left = (width - resized_width) // 2
     top = (height - resized_height) // 2
@@ -280,6 +308,7 @@ class MsrReferences:
         self.slots = list(slots)
         self.stills = list(stills)  # (1, H, W, 3) float32 in [0, 1], CPU
         self.encoded: list[dict[str, Any]] = []  # per stage: size and per-slot latent shape (log/evidence)
+        self.placement = recipe.MSR_PLACEMENT
 
     @classmethod
     def load(cls, adapter: MsrAdapter, items: Sequence[tuple[str, bool]]) -> MsrReferences:
@@ -301,7 +330,7 @@ class MsrReferences:
             if embedding.numel() != latent.shape[1]:
                 raise WorkerFailure(f"slot embedding dim {embedding.numel()} != latent channels {latent.shape[1]}")
             latent = (latent.float() + embedding.view(1, -1, 1, 1, 1)).to(dtype=dtype)  # nodes.py:807
-            items.append(MsrReferenceCondition(latent, frame_offset(index, len(self.slots))))
+            items.append(MsrReferenceCondition(latent, frame_offset(index, len(self.slots), self.placement)))
             shapes.append(list(latent.shape))
         self.encoded.append({"width": width, "height": height, "latents": shapes})
         log.info("MSR references at %dx%d: %s", width, height,

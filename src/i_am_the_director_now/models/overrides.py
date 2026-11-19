@@ -238,7 +238,10 @@ class SelectedBundle:
     identity: tuple[FileIdentity, ...]
     slots: tuple[SlotReport, ...] = ()
     identity_extra: dict[str, str] = field(default_factory=dict)
-    loras: tuple[LoraIdentity, ...] = ()  # launch-time LoRAs (I3), in load order
+    loras: tuple[LoraIdentity, ...] = ()  # launch-time LoRAs (I3) FUSED into this bundle, in load order
+    # Post-S13 I5b: the slot's reference adapter, fused only into the identity-hold bundle
+    # (select_bundle(reference_adapter=True)); listed here in both, so the app knows it can offer it.
+    reference_adapter: LoraIdentity | None = None
 
     @property
     def overridden(self) -> bool:
@@ -256,6 +259,9 @@ class SelectedBundle:
             "identity": dict(self.identity_extra),
             "files": [f.to_json() for f in self.identity],
             "loras": [lora.to_json() for lora in self.loras],
+            "reference_adapter": None if self.reference_adapter is None else {
+                **self.reference_adapter.to_json(),
+                "fused": any(lora is self.reference_adapter for lora in self.loras)},
             "slots": [s.to_json() for s in self.slots],
         }
 

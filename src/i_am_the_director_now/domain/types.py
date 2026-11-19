@@ -244,6 +244,16 @@ class InstructionSubmitted:
 
 
 @dataclass(frozen=True)
+class GpuBundleRequested:
+    """Render with another GPU model bundle from the next transaction on (post-S13 I5b: identity hold
+    switched between the plain bundle and the one with the reference adapter fused)."""
+
+    bundle_id: str
+    reason: str = ""
+    at: float | None = None
+
+
+@dataclass(frozen=True)
 class ReferencesChanged:
     """The user changed the current scene's reference set (post-S13 I4): the complete new ordered set.
 

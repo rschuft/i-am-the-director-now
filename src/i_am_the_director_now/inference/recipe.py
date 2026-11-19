@@ -118,6 +118,14 @@ MSR_GUIDE_STRENGTH = 1.0  # clean reference tokens
 # Stage-2 sigmas with identity hold: None = upstream's STAGE_2_DISTILLED_SIGMAS (0.909375 start). The
 # workflow's refiner starts at 0.85; the I5 measurement kept upstream's (docs/build-provenance.md).
 MSR_STAGE_2_SIGMAS: tuple[float, ...] | None = None
+# Where the reference tokens sit in time (inference/msr.py frame_offset). "plugin": the plugin's -(N - i) pixel
+# frames, which overlap the clip's first frames (I5's C1: broken first frames and cuts at the seams).
+# "before-clip" (post-S13 I5b, candidate C3): one 33-frame window per slot, the last ending at pixel time 0.
+MSR_PLACEMENT = "before-clip"
+# Post-S13 I5b: the reference adapter's LoRA is fused only into the identity-hold bundle, so switching identity
+# hold starts a GPU worker for the other bundle before the next segment (its RAM fill included). Measured extra
+# time of that next segment over a warm one (docs/build-provenance.md "Identity hold (post-S13 I5b)").
+MEASURED_HOLD_SWITCH_S = 60
 
 # Weight policy: BF16 checkpoint, upstream fp8-cast on load (transformer block linears).
 QUANTIZATION = "fp8-cast"

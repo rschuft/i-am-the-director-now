@@ -30,8 +30,11 @@ a render request carries the revision's set in its optional ``references`` key (
 not attached to the render). Nothing here logs a label.
 
 Identity hold (post-S13 I5): a server-side preference (``preferences`` key ``identity_hold``, default
-``references.IDENTITY_HOLD_DEFAULT``), read when each render is dispatched, so a change applies from the next
-segment. When it is on and the launch loaded a usable MSR reference adapter, the request names the adapter
+``references.IDENTITY_HOLD_DEFAULT``). The reference adapter's LoRA is fused only into the identity-hold GPU
+bundle (I5b): the runtime knows both bundle ids (``hold_bundles``), switching the preference asks the
+coordinator for the other bundle (applied between transactions) and the GPU client starts a worker for it
+before the next render, so a change applies from the next segment and the plain bundle is exactly the one
+without the adapter. When it is on and the launch loaded a usable MSR reference adapter, the request names the adapter
 (``reference_adapter``), carries the references in MSR slot order (the user's usable set, else the starting
 image as reference 1), its prompt gets the slot convention (``references.reference_prompt``) and a
 continuation carries no scene reference guide. Every render's choice is recorded in its recipe record
@@ -75,6 +78,7 @@ from i_am_the_director_now.domain.types import (
     DirectorPromptObserved,
     DiscardStaging,
     Effect,
+    GpuBundleRequested,
     InstructionSubmitted,
     JobFailed,
     Lane,
@@ -446,6 +450,7 @@ class SceneRuntime:
         prompts: Any = None,
         reference_adapter: Any = None,
         reference_adapter_note: str | None = None,
+        hold_bundles: Mapping[bool, str] | None = None,
     ) -> None:
         self.director = director
         self.renderer = renderer
@@ -461,6 +466,23 @@ class SceneRuntime:
         self._log: deque[StateEvent] = deque(maxlen=EVENT_LOG_LIMIT)
         self._prompt_sha = director.current_prompt_sha()
         profile = profile or RenderProfile(*recipe.ACTION_PROFILE)  # the default scene size
+        # Post-S13 I5/I5b: the launch's usable MSR reference adapter (models.reference_adapter.ReferenceAdapterInfo)
+        # or None with the plain reason, the identity-hold preference, and the GPU bundle per hold state.
+        self.reference_adapter = reference_adapter
+        self.reference_adapter_note = reference_adapter_note or (
+            f"Reference adapter {reference_adapter.id} (Licon MSR) is loaded." if reference_adapter is not None
+            else UNAVAILABLE_NO_ADAPTER
+        )  # fmt: skip
+        stored = self.store.load_preferences().get(refs.IDENTITY_HOLD_KEY)
+        self._identity_hold = stored if isinstance(stored, bool) else refs.IDENTITY_HOLD_DEFAULT
+        self.hold_bundles = None if hold_bundles is None else {bool(k): v for k, v in hold_bundles.items()}
+        if self.hold_bundles is not None:
+            if set(self.hold_bundles) != {False, True} or gpu_bundle_id != self.hold_bundles[False]:
+                raise ValueError("hold_bundles names the plain bundle (False, the launch bundle) and the hold bundle (True)")
+            gpu_bundle_id = self.hold_bundles[self._identity_hold and reference_adapter is not None]
+            select = getattr(renderer, "select", None)
+            if select is not None:
+                select(gpu_bundle_id)  # the warm-up starts the worker the preference needs
         recovery = recover(self.store, media)  # before any lane runs: the only writer
         self.recovery: RecoveryReport = recovery.report
         self._coordinator = Coordinator(
@@ -476,15 +498,6 @@ class SceneRuntime:
         self._closed = False
         self.faults: list[str] = []  # driver defects caught on a lane (should stay empty)
         self.models: dict[str, Any] | None = None  # this launch's model selection (S11), read-only
-        # Post-S13 I5: the launch's usable MSR reference adapter (models.reference_adapter.ReferenceAdapterInfo)
-        # or None with the plain reason, and the identity-hold preference.
-        self.reference_adapter = reference_adapter
-        self.reference_adapter_note = reference_adapter_note or (
-            f"Reference adapter {reference_adapter.id} (Licon MSR) is loaded." if reference_adapter is not None
-            else UNAVAILABLE_NO_ADAPTER
-        )  # fmt: skip
-        stored = self.store.load_preferences().get(refs.IDENTITY_HOLD_KEY)
-        self._identity_hold = stored if isinstance(stored, bool) else refs.IDENTITY_HOLD_DEFAULT
 
         # S12: durable leases and the lease-aware reclaimer, reconciled before any lane runs.
         roots = {Path(media.uploads_root).parent, Path(media.staging_root).parent, Path(media.published_root).parent}
@@ -703,6 +716,8 @@ class SceneRuntime:
         with self._lock:
             enabled = self._identity_hold
         available = self.reference_adapter is not None
+        current = self._coordinator.snapshot().gpu_bundle_id
+        bundles = self.hold_bundles
         return {
             "enabled": enabled,
             "available": available,
@@ -712,6 +727,11 @@ class SceneRuntime:
             "note": self.reference_adapter_note,
             "status": refs.identity_hold_status(enabled, available, self.reference_adapter_note),
             "applies_to": "the next segment",
+            # Post-S13 I5b: switching changes the GPU bundle (the adapter is fused only with identity hold on): the
+            # next segment starts a GPU worker for it and fills its weights once.
+            "bundles": None if bundles is None else {"off": bundles[False], "on": bundles[True], "current": current},
+            "reload_s": recipe.MEASURED_HOLD_SWITCH_S,
+            "reload_note": refs.reload_note(recipe.MEASURED_HOLD_SWITCH_S),
         }
 
     def set_identity_hold(self, enabled: bool) -> dict[str, Any]:
@@ -725,6 +745,9 @@ class SceneRuntime:
             self._check_open()
             self.store.save_preferences({refs.IDENTITY_HOLD_KEY: enabled})
             self._identity_hold = enabled
+        if self.hold_bundles is not None:
+            self._deliver(GpuBundleRequested(self.hold_bundles[enabled], "identity hold " + ("on" if enabled else "off"),
+                                             self._clock()))  # fmt: skip
         return self.identity_hold_view()
 
     def record_model_launch(self, director_bundle_id: str, gpu_bundle_id: str, report: Mapping[str, Any]) -> dict:
@@ -1157,6 +1180,14 @@ class SceneRuntime:
             enabled = self._identity_hold
         adapter = self.reference_adapter
         available = adapter is not None
+        if self.hold_bundles is not None:
+            # The job's bundle decides (post-S13 I5b): only the identity-hold bundle has the adapter fused.
+            enabled_now = job.gpu_bundle_id == self.hold_bundles[True]
+            if enabled_now != enabled:
+                reason = "identity hold changed while this render was queued; it applies from the next segment"
+                if not enabled_now:
+                    return None, refs.recipe_record(mode="none", identity_hold=enabled, available=available, reason=reason)
+            enabled = enabled_now
         if not (enabled and available):
             reason = None if not enabled else self.reference_adapter_note
             return None, refs.recipe_record(mode="none", identity_hold=enabled, available=available, reason=reason)
@@ -1180,7 +1211,7 @@ class SceneRuntime:
             mode="msr", identity_hold=True, available=True,
             adapter={"id": adapter.id, "sha256": adapter.sha256, "method": adapter.method}, slots=slots,
             prefix=prefix, frames=recipe.MSR_REFERENCE_FRAMES, strength=recipe.MSR_GUIDE_STRENGTH,
-            stage_2_sigmas=recipe.MSR_STAGE_2_SIGMAS,
+            stage_2_sigmas=recipe.MSR_STAGE_2_SIGMAS, placement=recipe.MSR_PLACEMENT,
         )  # fmt: skip
         hold = {"references": references, "reference_adapter": ReferenceAdapterRef(adapter.id, adapter.sha256),
                 "prompt": prompt}  # fmt: skip
@@ -1250,6 +1281,27 @@ def warm_gpu_worker(client: Any, *, log: logging.Logger = _startup_log) -> threa
     return thread
 
 
+def identity_hold_bundles(settings: Any, gpu: Any, disabled: frozenset[str]) -> tuple[Any, str, dict | None, dict | None]:
+    """Identity hold's adapter and bundles for a launch whose plain LTX bundle is ``gpu`` (post-S13 I5b).
+
+    Returns ``(adapter info or None, plain reason, hold_bundles, client variants)``. ``gpu`` is selected without
+    the reference adapter (``select_bundle`` default); with a usable adapter the identity-hold bundle (adapter
+    fused) is selected too, and each bundle gets the worker environment that makes its worker select it.
+    """
+    from i_am_the_director_now.inference.worker import REFERENCE_ADAPTER_ENV
+    from i_am_the_director_now.models.reference_adapter import find_reference_adapter
+    from i_am_the_director_now.models.resolver import select_bundle
+
+    adapter_lora = getattr(gpu, "reference_adapter", None)
+    adapter, note = find_reference_adapter([adapter_lora] if adapter_lora is not None else [])
+    if adapter is None:
+        return None, note, None, None
+    on = select_bundle(settings, "ltx", disabled=disabled, reference_adapter=True)
+    hold_bundles = {False: gpu.bundle_id, True: on.bundle_id}
+    variants = {gpu.bundle_id: ((REFERENCE_ADAPTER_ENV, "0"),), on.bundle_id: ((REFERENCE_ADAPTER_ENV, "1"),)}
+    return adapter, note, hold_bundles, variants
+
+
 def start_scene_runtime(
     settings: Any,
     *,
@@ -1287,9 +1339,7 @@ def start_scene_runtime(
         gpu = select_bundle(settings, "ltx", disabled=disabled)
     except (BundleUnavailableError, ValueError, OSError) as exc:
         raise WorkerUnavailable(BUNDLE_MISSING_MESSAGE) from exc
-    from i_am_the_director_now.models.reference_adapter import find_reference_adapter
-
-    adapter, adapter_note = find_reference_adapter(getattr(gpu, "loras", ()))
+    adapter, adapter_note, hold_bundles, variants = identity_hold_bundles(settings, gpu, disabled)
     tools = FFmpegTools.from_settings(settings)
     media = FFmpegMedia(tools, media_root or settings.media_dir)
     if store is None:
@@ -1301,7 +1351,7 @@ def start_scene_runtime(
         worker_config = worker_config or default_worker_config(settings)
         worker_env = tuple((k, v) for k, v in worker_config.extra_env if k != DISABLE_ENV)
         worker_config = dataclasses.replace(worker_config, extra_env=(*worker_env, (DISABLE_ENV, disabled_setting(disabled))))
-        client = GpuWorkerClient(worker_config, bundle_probe=pinned_bundle_probe(gpu.bundle_id))
+        client = GpuWorkerClient(worker_config, bundle_probe=pinned_bundle_probe(gpu.bundle_id), variants=variants)
         service = start_director_service(settings, disabled=disabled, catalog=prompts)
     except BaseException:
         store.close()
@@ -1310,7 +1360,7 @@ def start_scene_runtime(
         runtime = SceneRuntime(
             director=ServiceDirector(service), renderer=client, media=media, gpu_bundle_id=gpu.bundle_id,
             store=store, owned=(service.close, client.stop), prompts=prompts, reference_adapter=adapter,
-            reference_adapter_note=adapter_note,
+            reference_adapter_note=adapter_note, hold_bundles=hold_bundles,
         )  # fmt: skip
     except BaseException:
         service.close()
