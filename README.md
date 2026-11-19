@@ -217,9 +217,11 @@ marked in the panel and left out of new segments.
   background last), or, without references, the starting image as reference 1; the LTX prompt then
   starts with "Image 1: Anna. Image 2: the setting, Kitchen." (or "Image 1:" before the scene's
   description), and the scene-reference guide is not used. It applies from the next segment and is
-  remembered. Without the adapter the switch is disabled and says why. It is off by default
-  because it did not pass the identity test (`docs\build-provenance.md`, I5): faces still drift and
-  age, and a new segment often starts with a broken frame and a jump.
+  remembered. The adapter's weights are loaded only while it is on, so switching reloads the video
+  model before the next segment (that segment takes about 40-60 s longer; the scene keeps playing).
+  Without the adapter the switch is disabled and says why. It is off by default because it did not
+  pass the identity test (`docs\build-provenance.md`, I5 and I5b): it keeps the opening face closer
+  for a few segments, but faces still drift, darken and age.
 - **Prompts**: the director system prompt and the director's appearance-description request.
   Edit and *Save*; an edit applies from
   the next direction on, never to a render that is running. *Restore original* brings back
@@ -591,10 +593,9 @@ notes = "..."                        # optional
   takes LoRAs). A `reference-adapter` may carry extra tensors; an `identity` LoRA may not.
   The one reference adapter this build can use is **Licon MSR V2**
   (`LiconStudio/LTX-2.5-Multiple-Subject-Reference`, file `LTX-2.5-Licon-MSR-V2.safetensors`,
-  Apache-2.0): its slot embedding drives *Identity hold*. Its LoRA weights are fused like any LoRA
-  **whether Identity hold is on or off**, so with it installed even renders with the switch off
-  differ from renders without it; `IATDN_DISABLE_OVERRIDES=lora` (or moving the folder away)
-  gives the renders without it.
+  Apache-2.0): its slot embedding drives *Identity hold*. Unlike an `identity` LoRA it is fused
+  **only while Identity hold is on**: with the switch off the renders are exactly those without the
+  folder (the same GPU bundle id).
 - **Checks at startup (from the file header, no weights read):** every pair is
   complete, **every** target is a weight of the LTX-2.5 transformer (nothing is
   silently dropped), and the factor shapes fit those weights. `base_model` is
@@ -724,10 +725,9 @@ Measured on the target PC; none of them blocks the release. Details and numbers 
   description (one short description per reference, by the small director, which can
   misdescribe a person or the room just like the scene description above, and sometimes
   still mentions people in a background image). *Identity hold* conditions the render on them
-  through the Licon MSR adapter, but in the I5 test it did not stop faces drifting or ageing over
-  six segments (it kept the opening face closer and held the hood for longer), and new segments
-  often began with a broken frame and a jump; it is off by default. A scene without references
-  and with Identity hold off renders exactly as before (apart from the fused adapter LoRA, above).
+  through the Licon MSR adapter, but in the I5 tests it did not stop faces drifting, darkening or
+  ageing over six segments (it kept the opening face closer and held the hood for longer); it is off
+  by default. With Identity hold off everything renders exactly as before.
 - **Clothing and new people are only partly tracked.** A direction that changes clothing
   ("he puts on a red scarf") or brings someone in ("a second person walks in") is carried
   out, and a requested scarf stayed on in the tests, but the small director updates the

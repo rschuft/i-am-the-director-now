@@ -19,6 +19,10 @@ export const EVENT_KINDS = [
   "job.progress",
   "job.stage",
   "event.ignored",
+  // Post-S13 I5b: identity hold switched (a bundle switch requested / applied): the page re-reads the state, so the
+  // reference panel's status line and Settings follow at once.
+  "gpu.bundle_requested",
+  "gpu.bundle",
 ] as const;
 
 const RETRY_MS = 2000;
