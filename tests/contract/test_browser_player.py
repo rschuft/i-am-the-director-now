@@ -481,6 +481,17 @@ def _stalls(page) -> list[dict]:
     return [e for e in _log(page, "stall") if e["position"] > 0.5]
 
 
+def _assert_no_stall(page) -> None:
+    """No stall, or the failure states every stall in full (wall gap, media advance, position, segment).
+
+    Measured on the target PC (post-S13 E-verify): another browser that loads a page with GPU acceleration on the same
+    machine while this one plays stalls its presentation once by 100-183 ms; with that browser's GPU use disabled it
+    does not. These timings therefore hold on a machine where no other browser starts meanwhile.
+    """
+    stalls = _stalls(page)
+    assert stalls == [], json.dumps(stalls)
+
+
 def _quiet_log(page) -> None:
     assert _log(page, "error") == [], _log(page, "error")
     assert _log(page, "waiting") == [] or all(e["position"] < 0.2 for e in _log(page, "waiting")), _log(page, "waiting")
@@ -521,7 +532,7 @@ def test_every_join_is_gapless_and_repeat_scene_wraps_through_all_segments(edge,
         assert len(wraps) >= 2  # the jump back to the start is on the same continuous timeline
         audio = _check_audio(page.evaluate("window.__audioBlocks"), joins)
         _quiet_log(page)
-        assert _stalls(page) == [], _stalls(page)
+        _assert_no_stall(page)
         _shot(page, "e-repeat-scene-playing")
         gaps = sorted(j["wall_gap_ms"] for j in joins)
         _evidence("repeat-scene", {"order": order, "joins": joins, "audio": audio,
@@ -623,7 +634,7 @@ def test_playback_never_stops_while_the_next_segment_renders(edge, clips, tmp_pa
         fresh = app.published(record.revision)
         _wait_playing(page, fresh)
         _check_joins(_joins(_frames(page)))
-        assert _stalls(page) == []
+        _assert_no_stall(page)
         page.close()
 
 
