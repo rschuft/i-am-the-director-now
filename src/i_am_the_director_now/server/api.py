@@ -11,7 +11,14 @@ that runtime; this process never imports torch and never renders. Routes (archit
 ``GET /api/health``      Liveness and version.
 ``POST /api/seed``       Multipart ``image`` (+ optional ``seed_prompt``; blank = literal
                          anchor; + optional ``direct`` ``true``: the seed prompt goes to LTX as
-                         typed). Starts a new scene epoch at the size preference; 202.
+                         typed; + up to five ``reference`` images with a ``references`` JSON part
+                         ``[{"label", "role"}]``, post-S13 I4). Starts a new scene epoch at the
+                         size preference; 202.
+``/api/references``      The current scene's reference images (post-S13 I4): ``GET`` the set;
+                         ``POST`` multipart ``image`` + ``label`` + ``role`` adds one;
+                         ``PATCH /{id}`` JSON ``{"label", "role"}``; ``PUT /{id}/image`` multipart
+                         ``image`` replaces its image; ``DELETE /{id}``; ``PUT /api/references/order``
+                         JSON ``{"order": [ids]}``. A change applies from the next revision.
 ``POST /api/scene``      JSON ``{"instruction": "...", "direct": false}``: a continuation (kept
                          verbatim; ``direct``: sent to LTX as typed, no director); 202 with its
                          revision. Queued, not started, before A0 is ready.
@@ -70,11 +77,25 @@ from starlette.concurrency import run_in_threadpool
 from starlette.staticfiles import StaticFiles
 
 from i_am_the_director_now import __version__
+import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.coordinator import MAX_TEXT_CHARS, SubmissionRejected
-from i_am_the_director_now.domain.runtime import UPLOAD_ID_RE
-from i_am_the_director_now.domain.types import TERMINAL_PHASES, SceneSnapshot, SessionRecord, StateEvent, UploadRef
+from i_am_the_director_now.domain.runtime import UPLOAD_ID_RE, ReferenceUpload
+from i_am_the_director_now.domain.types import (
+    TERMINAL_PHASES,
+    ReferenceImage,
+    SceneSnapshot,
+    SessionRecord,
+    StateEvent,
+    UploadRef,
+)
 from i_am_the_director_now.inference import recipe
-from i_am_the_director_now.media.anchors import MAX_UPLOAD_BYTES, AnchorError, sha256_file
+from i_am_the_director_now.media.anchors import (
+    MAX_REFERENCE_SIDE,
+    MAX_UPLOAD_BYTES,
+    MAX_UPLOAD_PIXELS,
+    AnchorError,
+    sha256_file,
+)
 from i_am_the_director_now.media.bundle import BundleError, read_published_bundle
 from i_am_the_director_now.media.ffmpeg import FFmpegError
 from i_am_the_director_now.media.leases import DEFAULT_TTL_S, MAX_MEDIA_PER_HOLDER
@@ -93,9 +114,11 @@ _PLACEHOLDER_PAGE = """<!doctype html>
 
 JSON_BODY_LIMIT = 64 << 10
 PROMPT_BODY_LIMIT = 256 << 10  # a 12000-character prompt, JSON-escaped (\uXXXX) at worst 6 bytes a character
-SEED_BODY_LIMIT = MAX_UPLOAD_BYTES + (256 << 10)  # the image plus multipart framing and the prompt
+MAX_REFERENCES = refs.MAX_REFERENCES
+# The image, up to five reference images (post-S13 I4), multipart framing, the prompt and the labels.
+SEED_BODY_LIMIT = (1 + MAX_REFERENCES) * MAX_UPLOAD_BYTES + (256 << 10)
+REFERENCE_BODY_LIMIT = MAX_UPLOAD_BYTES + (64 << 10)  # one reference image, its label and role
 SEED_PROMPT_MAX_BYTES = MAX_TEXT_CHARS * 4
-MAX_FORM_PARTS = 4
 RECENT_REVISIONS = 16
 MANIFEST_CACHE = 256
 IDEMPOTENCY_CACHE = 256
@@ -124,11 +147,14 @@ PROFILES: tuple[dict[str, Any], ...] = tuple(
     for w, h in recipe.SIZES
 )
 _SETTINGS_PROMPT_RE = re.compile(r"^/api/settings/prompts/[a-z_]{1,64}$")
+_REFERENCE_IMAGE_RE = re.compile(r"^/api/references(?:/upload_[0-9a-f]{16}/image)?$")
 
 
 def body_limit(path: str) -> int:
     if path == "/api/seed":
         return SEED_BODY_LIMIT
+    if _REFERENCE_IMAGE_RE.match(path):
+        return REFERENCE_BODY_LIMIT
     return PROMPT_BODY_LIMIT if _SETTINGS_PROMPT_RE.match(path) else JSON_BODY_LIMIT
 
 
@@ -363,22 +389,24 @@ class _Part:
     header_value: bytearray | None = None
 
 
-async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool]:
-    """Stream-parse ``multipart/form-data`` with fields ``image`` (required), ``seed_prompt`` and
-    ``direct`` (``true``/``false``: the director switch, default on = not direct).
+async def read_multipart(request: Request, *, files: dict[str, int], fields: tuple[str, ...], route: str,
+                         limit: int) -> list[tuple[str, bytes]]:  # fmt: skip
+    """Stream-parse ``multipart/form-data`` into ``(name, bytes)`` parts in body order.
 
-    Bounded in memory (the image may not exceed :data:`MAX_UPLOAD_BYTES`); nothing touches
-    the disk here and no part is spooled to a system temp directory.
+    ``files``: image part names and how many of each may appear (each at most :data:`MAX_UPLOAD_BYTES`);
+    ``fields``: small text parts (each at most :data:`SEED_PROMPT_MAX_BYTES`, at most once). Bounded in
+    memory; nothing touches the disk here and no part is spooled to a system temp directory.
     """
     content_type, params = parse_options_header(request.headers.get("content-type"))
     boundary = params.get(b"boundary")
     if content_type != b"multipart/form-data" or not boundary:
-        raise HTTPException(415, "POST /api/seed takes multipart/form-data with an 'image' file")
+        raise HTTPException(415, f"{route} takes multipart/form-data with an 'image' file")
+    max_parts = sum(files.values()) + len(fields)
     parts: list[_Part] = []
     state: dict[str, Any] = {"part": None, "ended": False}
 
     def part_begin() -> None:
-        if len(parts) >= MAX_FORM_PARTS:
+        if len(parts) >= max_parts:
             raise HTTPException(400, "too many form fields")
         state["part"] = _Part(data=bytearray(), header_field=bytearray(), header_value=bytearray())
 
@@ -400,9 +428,9 @@ async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool]:
         part: _Part = state["part"]
         assert part.data is not None
         part.data += data[start:end]
-        if part.name == "image" and len(part.data) > MAX_UPLOAD_BYTES:
+        if part.name in files and len(part.data) > MAX_UPLOAD_BYTES:
             raise HTTPException(413, f"the image exceeds {MAX_UPLOAD_BYTES} bytes")
-        if part.name != "image" and len(part.data) > SEED_PROMPT_MAX_BYTES:
+        if part.name not in files and len(part.data) > SEED_PROMPT_MAX_BYTES:
             raise HTTPException(422, f"the seed prompt is longer than {MAX_TEXT_CHARS} characters")
 
     def part_end() -> None:
@@ -416,7 +444,7 @@ async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool]:
         {"on_part_begin": part_begin, "on_part_data": part_data, "on_part_end": part_end,
          "on_header_field": header_field, "on_header_value": header_value, "on_header_end": header_end,
          "on_end": end},
-        max_size=SEED_BODY_LIMIT,
+        max_size=limit,
     )  # fmt: skip
     try:
         async for chunk in request.stream():
@@ -427,23 +455,72 @@ async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool]:
         raise HTTPException(400, f"malformed multipart body: {exc}") from None
     if not state["ended"]:
         raise HTTPException(400, "incomplete multipart body")
-    fields: dict[str, bytes] = {}
+    names = (*files, *fields)
+    counts: dict[str, int] = {}
+    out: list[tuple[str, bytes]] = []
     for part in parts:
-        if part.name not in ("image", "seed_prompt", "direct"):
-            raise HTTPException(400, f"unexpected form field {part.name!r}; expected 'image', 'seed_prompt', 'direct'")
-        if part.name in fields:
+        if part.name not in names:
+            expected = ", ".join(f"'{n}'" for n in names)
+            raise HTTPException(400, f"unexpected form field {part.name!r}; expected {expected}")
+        counts[part.name] = counts.get(part.name, 0) + 1
+        if counts[part.name] > files.get(part.name, 1):
             raise HTTPException(400, f"form field {part.name!r} given more than once")
         assert part.data is not None
-        fields[part.name] = bytes(part.data)
+        out.append((part.name, bytes(part.data)))
+    return out
+
+
+def _text_field(value: bytes, what: str) -> str:
+    try:
+        return value.decode("utf-8")
+    except UnicodeDecodeError:
+        raise HTTPException(422, f"the {what} is not valid UTF-8") from None
+
+
+@dataclass(frozen=True)
+class FormReference:
+    """A reference image as received (post-S13 I4): its bytes, label and role (checked by the runtime)."""
+
+    image: bytes
+    label: str
+    role: str
+
+
+def _reference_meta(raw: bytes | None, count: int) -> list[dict[str, str]]:
+    """The ``references`` part of a seed form: a JSON list of ``{"label", "role"}``, one per ``reference`` image."""
+    if raw is None:
+        if count:
+            raise HTTPException(422, "reference images need a 'references' part with their labels and roles")
+        return []
+    try:
+        meta = json.loads(_text_field(raw, "references part"))
+    except json.JSONDecodeError:
+        raise HTTPException(422, "'references' must be a JSON list of {label, role}") from None
+    if not isinstance(meta, list) or not all(
+        isinstance(m, dict) and set(m) <= {"label", "role"} and isinstance(m.get("label"), str)
+        and m.get("role", "subject") in ("subject", "background") for m in meta
+    ):  # fmt: skip
+        raise HTTPException(422, "'references' must be a JSON list of {label, role}")
+    if len(meta) != count:
+        raise HTTPException(422, f"'references' lists {len(meta)} labels for {count} reference images")
+    return meta
+
+
+async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool, list[FormReference]]:
+    """Fields ``image`` (required), ``seed_prompt``, ``direct`` (``true``/``false``: the director switch,
+    default on = not direct) and, post-S13 I4, up to five ``reference`` images with one ``references``
+    part (a JSON list of ``{"label", "role"}`` in the same order)."""
+    parts = await read_multipart(request, files={"image": 1, "reference": MAX_REFERENCES},
+                                 fields=("seed_prompt", "direct", "references"), route="POST /api/seed",
+                                 limit=SEED_BODY_LIMIT)  # fmt: skip
+    fields = {name: data for name, data in parts if name != "reference"}
+    images = [data for name, data in parts if name == "reference"]
     image = fields.get("image")
     if not image:
         raise HTTPException(422, "an 'image' file is required")
     prompt: str | None = None
     if "seed_prompt" in fields:
-        try:
-            prompt = fields["seed_prompt"].decode("utf-8")
-        except UnicodeDecodeError:
-            raise HTTPException(422, "the seed prompt is not valid UTF-8") from None
+        prompt = _text_field(fields["seed_prompt"], "seed prompt")
         if len(prompt) > MAX_TEXT_CHARS:
             raise HTTPException(422, f"the seed prompt is longer than {MAX_TEXT_CHARS} characters")
     direct = False
@@ -452,7 +529,26 @@ async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool]:
         if flag not in (b"true", b"false", b"1", b"0"):
             raise HTTPException(422, "'direct' must be true or false")
         direct = flag in (b"true", b"1")
-    return image, prompt, direct
+    meta = _reference_meta(fields.get("references"), len(images))
+    if any(not data for data in images):
+        raise HTTPException(422, "a reference image is empty")
+    references = [FormReference(data, m["label"], m.get("role", "subject")) for data, m in zip(images, meta)]
+    return image, prompt, direct, references
+
+
+async def read_reference_form(request: Request, *, with_meta: bool) -> tuple[bytes, str | None, str | None]:
+    """``image`` (required) and, when adding, ``label`` (required) and ``role`` (default subject)."""
+    fields = ("label", "role") if with_meta else ()
+    parts = dict(await read_multipart(request, files={"image": 1}, fields=fields, route="this route",
+                                      limit=REFERENCE_BODY_LIMIT))  # fmt: skip
+    image = parts.get("image")
+    if not image:
+        raise HTTPException(422, "an 'image' file is required")
+    if not with_meta:
+        return image, None, None
+    label = _text_field(parts["label"], "label") if "label" in parts else ""
+    role = _text_field(parts["role"], "role") if "role" in parts else "subject"
+    return image, label, role
 
 
 # --- request bodies ----------------------------------------------------------------------
@@ -474,6 +570,17 @@ class PreferencesPatch(BaseModel):
     width: int | None = None
     height: int | None = None
     fps: int | None = None
+
+
+class ReferenceEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    label: str | None = Field(default=None, max_length=200)
+    role: Literal["subject", "background"] | None = None
+
+
+class ReferenceOrder(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    order: list[str] = Field(max_length=MAX_REFERENCES)
 
 
 class PlaybackBody(BaseModel):
@@ -504,7 +611,37 @@ def _revision_view(record: SessionRecord, library: MediaLibrary) -> dict[str, An
         "timings_ms": record.timings_ms,
         "size": {"width": record.render_profile.width, "height": record.render_profile.height},
         "prompts": record.prompts,  # the fingerprint of every built-in prompt it used
+        "references": record.references,  # its effective reference set (post-S13 I4); None: an earlier build's
     }
+
+
+def _reference_view(slot: int, ref: ReferenceImage) -> dict[str, Any]:
+    return {
+        "ref_id": ref.ref_id, "slot": slot, "role": ref.role, "label": ref.label, "sha256": ref.sha256,
+        "width": ref.width, "height": ref.height, "status": ref.status,
+        "url": None if ref.status == refs.STATUS_MISSING else media_url(ref.ref_id, UPLOAD_FILE),
+    }  # fmt: skip
+
+
+def references_view(snap: SceneSnapshot, library: MediaLibrary) -> dict[str, Any]:
+    """The scene's reference images (post-S13 I4), the plain status line and the limits."""
+    items = [_reference_view(slot, ref) for slot, ref in enumerate(snap.references, 1)]
+    usable = [r for r in snap.references if r.status == refs.STATUS_OK]
+    scene = snap.epoch_status in ("initializing", "ready")
+    return {
+        "slots": items,
+        # No usable references: the starting image is the implicit reference 1.
+        "implicit": scene and not usable,
+        "implicit_label": refs.IMPLICIT_LABEL,
+        "editable": scene,
+        "attached": False,  # this build has no reference adapter: never attached to a render
+        "status": refs.USE_NOTE,
+        "applies_to": "the next segment",
+        "limits": {"references": refs.MAX_REFERENCES, "subjects": refs.MAX_SUBJECTS,
+                   "backgrounds": refs.MAX_BACKGROUNDS, "label_chars": refs.MAX_LABEL_CHARS,
+                   "image_bytes": MAX_UPLOAD_BYTES, "image_pixels": MAX_UPLOAD_PIXELS,
+                   "long_side": MAX_REFERENCE_SIDE},
+    }  # fmt: skip
 
 
 def _seed_prompt(snap: SceneSnapshot) -> str | None:
@@ -717,20 +854,32 @@ def create_app(
 
     # -- submissions ---------------------------------------------------------------------
 
-    def submit_seed(image: bytes, prompt: str | None, direct: bool) -> tuple[int, dict[str, Any]]:
+    def _incoming(rt: Any) -> Path:
+        return rt.media.uploads_root / f"incoming_{uuid.uuid4().hex}.bin"
+
+    def submit_seed(image: bytes, prompt: str | None, direct: bool,
+                    references: list[FormReference]) -> tuple[int, dict[str, Any]]:  # fmt: skip
         rt = runtime()
-        incoming = rt.media.uploads_root / f"incoming_{uuid.uuid4().hex}.bin"
+        incoming = _incoming(rt)
+        received = [(_incoming(rt), ref) for ref in references]
         with preferences_lock:
             size = (preferences["width"], preferences["height"])  # the size chosen for the next new scene
         try:
             incoming.write_bytes(image)
-            revision = rt.submit_seed(incoming, prompt, size=size, direct=direct)
+            uploads = []
+            for path, ref in received:
+                path.write_bytes(ref.image)
+                uploads.append(ReferenceUpload(path, ref.label, ref.role))
+            extra = {"references": uploads} if uploads else {}
+            revision = rt.submit_seed(incoming, prompt, size=size, direct=direct, **extra)
         except AnchorError as exc:
             return 422, {"detail": f"unusable image: {exc}"}
         except SubmissionRejected as exc:
             return 422, {"detail": str(exc)}
         finally:
             incoming.unlink(missing_ok=True)
+            for path, _ in received:
+                path.unlink(missing_ok=True)
         snap = rt.snapshot()
         record = snap.record(revision)
         epoch = record.epoch if record is not None else snap.epoch
@@ -748,11 +897,12 @@ def create_app(
     async def seed(request: Request) -> JSONResponse:
         key = _idempotency_key(request)
         runtime()
-        image, prompt, direct = await read_seed_form(request)
+        image, prompt, direct, references = await read_seed_form(request)
         fingerprint = _fingerprint(image, b"-" if prompt is None else b"+" + prompt.encode("utf-8"),
-                                   b"direct" if direct else b"director")  # fmt: skip
+                                   b"direct" if direct else b"director",
+                                   *(part for r in references for part in (r.image, r.label.encode(), r.role.encode())))  # fmt: skip
         status, body, replayed = await run_in_threadpool(
-            idempotency.run, "seed", key, fingerprint, lambda: submit_seed(image, prompt, direct)
+            idempotency.run, "seed", key, fingerprint, lambda: submit_seed(image, prompt, direct, references)
         )
         return _json(body, status, {"Idempotent-Replayed": "true"} if replayed else None)
 
@@ -798,6 +948,7 @@ def create_app(
                 "mode": None if snap.mode is None else str(snap.mode),
                 "epoch_status": str(snap.epoch_status),
                 "preview": lib.upload_view(snap.preview),
+                "references": references_view(snap, lib),
                 "segments": _segments(rt, lib, snap),
                 "scene_media": (_media_status(rt) or {}).get("scene"),
                 "current": None
@@ -855,6 +1006,73 @@ def create_app(
             media_type="text/event-stream",
             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no", "X-Content-Type-Options": "nosniff"},
         )
+
+    # -- scene references (post-S13 I4) ----------------------------------------------------
+
+    def _references_body(rt: Any) -> dict[str, Any]:
+        return references_view(rt.snapshot(), holder["library"])
+
+    def _reference_change(change: Callable[[], Any]) -> JSONResponse:
+        rt = runtime()
+        try:
+            change()
+        except KeyError:
+            return _json({"detail": "no such reference in the current scene"}, 404)
+        except AnchorError as exc:
+            return _json({"detail": f"unusable image: {exc}"}, 422)
+        except SubmissionRejected as exc:
+            return _json({"detail": str(exc)}, 409)
+        except RuntimeError:  # closed between the check and the call
+            raise HTTPException(503, "the scene runtime is not running") from None
+        return _json(_references_body(rt))
+
+    def _with_incoming(image: bytes, use: Callable[[Path], Any]) -> Callable[[], Any]:
+        def run() -> Any:
+            rt = runtime()
+            incoming = _incoming(rt)
+            try:
+                incoming.write_bytes(image)
+                return use(incoming)
+            finally:
+                incoming.unlink(missing_ok=True)
+
+        return run
+
+    @app.get("/api/references")
+    def get_references() -> JSONResponse:
+        rt = runtime()
+        library()
+        return _json(_references_body(rt))
+
+    @app.post("/api/references")
+    async def add_reference(request: Request) -> JSONResponse:
+        runtime()
+        image, label, role = await read_reference_form(request, with_meta=True)
+        change = _with_incoming(image, lambda path: runtime().add_reference(path, label or "", role or "subject"))
+        return await run_in_threadpool(_reference_change, change)
+
+    @app.put("/api/references/order")
+    def reorder_references(body: ReferenceOrder) -> JSONResponse:
+        return _reference_change(lambda: runtime().reorder_references(body.order))
+
+    @app.put("/api/references/{ref_id}/image")
+    async def replace_reference(ref_id: str, request: Request) -> JSONResponse:
+        runtime()
+        if not UPLOAD_ID_RE.match(ref_id):
+            raise HTTPException(404, "no such reference in the current scene")
+        image, _, _ = await read_reference_form(request, with_meta=False)
+        change = _with_incoming(image, lambda path: runtime().replace_reference(ref_id, path))
+        return await run_in_threadpool(_reference_change, change)
+
+    @app.patch("/api/references/{ref_id}")
+    def edit_reference(ref_id: str, body: ReferenceEdit) -> JSONResponse:
+        if body.label is None and body.role is None:
+            raise HTTPException(422, "nothing to change: give a label or a role")
+        return _reference_change(lambda: runtime().edit_reference(ref_id, label=body.label, role=body.role))
+
+    @app.delete("/api/references/{ref_id}")
+    def remove_reference(ref_id: str) -> JSONResponse:
+        return _reference_change(lambda: runtime().remove_reference(ref_id))
 
     # -- preferences and playback ---------------------------------------------------------
 

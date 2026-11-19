@@ -22,6 +22,10 @@ Two sources produce an anchor:
 
 Either way the anchor PNG is written once from raw pixels (no EXIF/ICC/text chunks), its
 SHA-256 is its identity, and it is never rewritten.
+
+:func:`normalize_reference` (post-S13 I4) stores a scene reference image the same way - the same
+upload guard, decode, orientation and sRGB conversion, a fresh metadata-free PNG written once - but
+never crops it: its long side is scaled down to at most :data:`MAX_REFERENCE_SIDE` (never up).
 """
 
 from __future__ import annotations
@@ -44,6 +48,7 @@ ANCHOR_SUFFIX = ".png"
 MAX_UPLOAD_BYTES = 32 << 20
 MAX_UPLOAD_PIXELS = 50_000_000
 MIN_UPLOAD_SIDE = 64
+MAX_REFERENCE_SIDE = 2048  # a reference image's long side after normalization (post-S13 I4)
 PNG_COMPRESS_LEVEL = 6
 
 # ffprobe color_space -> swscale matrix name. Anything else (including "unknown") is
@@ -184,20 +189,13 @@ def _cover_crop_box(
     return (new_w, new_h), (left, top, left + width, top + height)
 
 
-def normalize_upload(
-    source: Path,
-    dest: Path,
-    *,
-    width: int = recipe.WIDTH,
-    height: int = recipe.HEIGHT,
-) -> AnchorImage:
-    """Decode an uploaded still and write it as a canonical ``width x height`` anchor PNG.
+def _decoded_upload(source: Path) -> Image.Image:
+    """An uploaded still decoded as a viewer shows it (orientation, sRGB, RGB), after the upload guard.
 
     Guards: at most :data:`MAX_UPLOAD_BYTES` and :data:`MAX_UPLOAD_PIXELS` (checked from
     the header, before decoding), at least :data:`MIN_UPLOAD_SIDE` per side, PNG/JPEG/WebP
-    only. Metadata never survives: the output is rebuilt from pixels.
+    only.
     """
-    started = time.perf_counter()
     source = Path(source)
     try:
         size = source.stat().st_size
@@ -216,14 +214,47 @@ def normalize_upload(
                 raise AnchorError(f"upload is {src_w}x{src_h}; each side must be at least {MIN_UPLOAD_SIDE}")
             image = ImageOps.exif_transpose(opened)  # orientation as a viewer shows it
             icc = opened.info.get("icc_profile")
-            image = _to_srgb_rgb(image, icc)
+            return _to_srgb_rgb(image, icc)
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
         raise AnchorError(f"cannot decode upload {source}: {exc}") from None
+
+
+def normalize_upload(
+    source: Path,
+    dest: Path,
+    *,
+    width: int = recipe.WIDTH,
+    height: int = recipe.HEIGHT,
+) -> AnchorImage:
+    """Decode an uploaded still and write it as a canonical ``width x height`` anchor PNG.
+
+    The upload guard of :func:`_decoded_upload` applies. Metadata never survives: the output is
+    rebuilt from pixels.
+    """
+    started = time.perf_counter()
+    image = _decoded_upload(source)
     (new_w, new_h), box = _cover_crop_box(image.width, image.height, width, height)
     fitted = image.resize((new_w, new_h), Image.Resampling.LANCZOS).crop(box)
     sha, out_bytes = _write_png_once(fitted.tobytes(), (width, height), dest)
     elapsed = (time.perf_counter() - started) * 1000.0
     return AnchorImage(Path(dest), sha, width, height, out_bytes, "upload", None, elapsed)
+
+
+def normalize_reference(source: Path, dest: Path, *, max_side: int = MAX_REFERENCE_SIDE) -> AnchorImage:
+    """Decode an uploaded reference image and store it as a metadata-free PNG, uncropped (post-S13 I4).
+
+    The upload guard of :func:`_decoded_upload` applies. The long side is scaled down to ``max_side``
+    (antialiased Lanczos, aspect kept, never enlarged); the PNG is written once from pixels.
+    """
+    started = time.perf_counter()
+    image = _decoded_upload(source)
+    scale = min(1.0, max_side / max(image.width, image.height))
+    if scale < 1.0:
+        size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
+        image = image.resize(size, Image.Resampling.LANCZOS)
+    sha, out_bytes = _write_png_once(image.tobytes(), image.size, dest)
+    elapsed = (time.perf_counter() - started) * 1000.0
+    return AnchorImage(Path(dest), sha, image.width, image.height, out_bytes, "reference", None, elapsed)
 
 
 def _to_srgb_rgb(image: Image.Image, icc: bytes | None) -> Image.Image:

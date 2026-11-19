@@ -13,6 +13,8 @@ opening / continuation CPU director, the mode switch after the system prompt    
 task text              (:func:`~.director.opening_task_text`, ``continuation_task_text``)
 fixed-appearance note  CPU director: "the application places this description verbatim"    no
 direction notes        CPU director: new person / changed look / camera move notes         no
+reference user turns   CPU director: describe one reference image by its role (I4)         no
+                       (:data:`~.director.DESCRIBE_TEXT`), and the labels note
 user-turn labels       CPU director: "Seed prompt (the user's exact words)", "Direction"   no
 scene context labels   CPU director: requested / observed provenance labels                no
 =====================  ==================================================================  ==========

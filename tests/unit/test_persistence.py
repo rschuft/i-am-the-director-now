@@ -142,10 +142,10 @@ def test_a_newer_schema_is_refused(tmp_path, roots) -> None:
     db = tmp_path / "state.sqlite3"
     SqliteSceneStore.open(db, roots).close()
     conn = sqlite3.connect(db, isolation_level=None)
-    conn.execute("INSERT INTO schema_version VALUES (7, 'from the future', 'x')")
-    conn.execute("PRAGMA user_version = 7")
+    conn.execute("INSERT INTO schema_version VALUES (?, 'from the future', 'x')", (NEXT,))
+    conn.execute(f"PRAGMA user_version = {NEXT}")
     conn.close()
-    with pytest.raises(SchemaTooNew, match="schema 7"):
+    with pytest.raises(SchemaTooNew, match=f"schema {NEXT}"):
         SqliteSceneStore.open(db, roots)
 
 
@@ -384,7 +384,7 @@ def test_scene_size_direct_prompts_and_prompt_fingerprints_survive_and_older_dat
     conn.close()
     store = SqliteSceneStore.open(db, roots)
     try:
-        assert store.migration.applied == (6,) and store.migration.backup is not None
+        assert store.migration.applied == tuple(range(6, SCHEMA_VERSION + 1)) and store.migration.backup is not None
         assert store.migration.backup.name.startswith("state.sqlite3.v5-")
         legacy = _epoch(roots, 1, 1, None, 1)  # an EpochStart without a profile: NULL size
         store.save_step(Step((), (), (_record(1, 1, RevisionKind.LITERAL_ANCHOR, Phase.PUBLISHED, None),),

@@ -20,6 +20,14 @@ writes only the action, which is appended to that description verbatim. Only a d
 explicitly changes appearance, clothing or setting returns an updated description (a leading
 ``Updated appearance:`` section); that update is ``requested``, the first one ``observed``.
 
+Scene references (post-S13 I4). When the user supplied reference images, the appearance anchor is
+composed of one short description per reference instead: each reference is described through the same
+appearance request (one image per call, once per reference; the description is cached by the image's
+SHA-256, its role, the request revision and the director), and the descriptions are joined with the
+user's labels ("Anna: ...; Ben: ...", the background reference as the setting). A changed set is
+composed again at the next direction; an unchanged one keeps the scene's anchor (including a requested
+change). Without references nothing differs from before.
+
 Every result keeps the user's original text verbatim and separate from the prompt,
 records its source attribution (image, anchor, prompt revision, director bundle) and
 timings. On timeout, server error or an output that fails the guard, the prompt is the
@@ -33,6 +41,7 @@ import hashlib
 import json
 import re
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
@@ -52,7 +61,9 @@ from i_am_the_director_now.steering.scene_context import (
     APPEARANCE_OBSERVED,
     APPEARANCE_REQUESTED,
     MAX_APPEARANCE_CHARS,
+    MAX_SCENE_APPEARANCE_CHARS,
     SceneContext,
+    reference_set_sha256,
 )
 
 MODE_OPENING = "seeded_opening"
@@ -101,6 +112,46 @@ class AnchorRef:
 
 
 @dataclass(frozen=True)
+class DirectorReference:
+    """One user-supplied reference image (post-S13 I4); ``sha256`` is the recorded, verified identity."""
+
+    slot: int
+    role: str  # "subject" | "background"
+    label: str
+    path: Path
+    sha256: str
+
+
+@dataclass(frozen=True)
+class DescriptionKey:
+    """What a cached reference description depends on: the image, its role, the request and the director."""
+
+    sha256: str
+    role: str
+    request_sha256: str
+    director_id: str
+
+
+class DescriptionCache(Protocol):
+    def get(self, key: DescriptionKey) -> str | None: ...
+
+    def put(self, key: DescriptionKey, text: str) -> None: ...
+
+
+class MemoryDescriptionCache:
+    """A process-local :class:`DescriptionCache` (the runtime passes its persistent one)."""
+
+    def __init__(self) -> None:
+        self._items: dict[DescriptionKey, str] = {}
+
+    def get(self, key: DescriptionKey) -> str | None:
+        return self._items.get(key)
+
+    def put(self, key: DescriptionKey, text: str) -> None:
+        self._items[key] = text
+
+
+@dataclass(frozen=True)
 class DirectorSource:
     image_role: str  # "upload" (seeded-opening first frame) or "anchor" (committed boundary frame)
     image_path: str
@@ -141,6 +192,10 @@ class DirectorResult:
     appearance_failure: str | None = None  # why no anchor could be written now (the action still renders)
     # The appearance-description request revision sent for this result (None: no description was requested).
     appearance_prompt_sha256: str | None = None
+    # Post-S13 I4: the reference set fingerprint the appearance was composed from (None or "": the original
+    # way, from the scene's opening image) and each described image's description SHA-256 by image SHA-256.
+    appearance_references: str | None = None
+    reference_descriptions: dict[str, str] | None = None
 
 
 # -- input preparation ----------------------------------------------------------------
@@ -193,25 +248,43 @@ def appearance_task_text() -> str:
     return APPEARANCE_TASK
 
 
-def _fixed_appearance(appearance: str | None) -> str:
+# The user turn of a description request (post-S13 I4: one per reference image, by its role). The
+# scene's own description keeps its original words.
+DESCRIBE_SCENE_TEXT = "Write the fixed appearance description."
+DESCRIBE_TEXT = {
+    "subject": (
+        "Write the fixed appearance description of the person in this reference image: only that person, as "
+        "visible (face, hair, clothing). Leave out the background: the reference image is not a frame of the scene."
+    ),
+    "background": (
+        "Write the fixed appearance description of the place in this reference image: the setting and the light "
+        "only, leaving out any people. The reference image is not a frame of the scene."
+    ),
+}
+ROLE_SCENE = "scene"  # the cache role of a description of the starting image (the implicit reference 1)
+LABELS_NOTE = "A name before a colon is the user's label for the person described after it."
+
+
+def _fixed_appearance(appearance: str | None, labelled: bool = False) -> str:
     if not appearance:
         return (
             "\n\nNo fixed appearance description is available for this scene: begin your paragraph by "
             "establishing the shot as the image shows it (who is in frame, where, and the light)."
         )
+    note = f" {LABELS_NOTE}" if labelled else ""
     return (
         "\n\nThe application places this fixed appearance description, verbatim, directly before your "
         "paragraph. Write only the action part: do not repeat, rephrase or add to the people's appearance, "
-        f"clothing or the setting.\n{neutralize_markup(appearance)}"
+        f"clothing or the setting.{note}\n{neutralize_markup(appearance)}"
     )
 
 
-def opening_task_text(appearance: str | None = None) -> str:
+def opening_task_text(appearance: str | None = None, labelled: bool = False) -> str:
     return (
         "## Current task: opening mode\n"
         "The attached image is the uploaded image and the exact first frame of the opening scene; there is "
         "no prior scene context. Write the prompt for the opening action requested by the user's seed prompt."
-        + _fixed_appearance(appearance)
+        + _fixed_appearance(appearance, labelled)
     )
 
 
@@ -270,15 +343,68 @@ def direction_notes(user_text: str) -> str:
     return "".join(f"\n\n{note}" for note in notes)
 
 
-def continuation_task_text(context: SceneContext, appearance: str | None = None, instruction: str = "") -> str:
+def continuation_task_text(context: SceneContext, appearance: str | None = None, instruction: str = "",
+                           labelled: bool = False) -> str:  # fmt: skip
     """``appearance``: the anchor the prompt will start with (default: the context's)."""
     appearance = context.appearance if appearance is None else appearance
     return (
         "## Current task: continuation mode\n"
         "The attached image is the current committed visual anchor. Write the prompt for the next "
         "action beat requested by the user's direction.\n\n" + neutralize_markup(context.render())
-        + _fixed_appearance(appearance) + direction_notes(instruction)
+        + _fixed_appearance(appearance, labelled) + direction_notes(instruction)
     )
+
+
+def references_sha256(references: Sequence[DirectorReference]) -> str:
+    """The fingerprint of the ordered reference set (as ``SceneContext.appearance_references`` holds it)."""
+    return reference_set_sha256((r.role, r.label, r.sha256) for r in references)
+
+
+def _shortened(text: str, limit: int) -> str:
+    """``text`` cut to whole sentences within ``limit`` characters (else at a word boundary)."""
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    cut = _cut_to_sentence(text, limit)
+    if cut:
+        return cut
+    head = text[: max(1, limit - 1)].rsplit(" ", 1)[0].rstrip(",;:")
+    return head + "\u2026"
+
+
+# A subject description's sentences about the reference photo's surroundings ("The setting is ...", "The
+# light is bright."): a reference image is not a frame of the scene, so they are left out of the scene's
+# description (the background reference, or the frame itself, gives the setting).
+_SURROUNDINGS_RE = re.compile(r"^(?:the\s+)?(?:setting|background|backdrop|lighting|light|scene|room)\b", re.I)
+
+
+def _person_only(text: str) -> str:
+    kept = [s for s in _SENTENCE_SPLIT_RE.split(text.strip()) if s.strip() and not _SURROUNDINGS_RE.match(s.strip())]
+    return " ".join(kept) or text
+
+
+def compose_reference_appearance(parts: Sequence[tuple[str, str, str]]) -> str:
+    """The scene's appearance from ``(role, label, description)`` per reference, in slot order.
+
+    Subjects become "Label: description" joined with "; " (one sentence), without the sentences about the
+    reference photo's surroundings; the background reference describes the setting, "Setting (Label):
+    description". Each description is shortened to its share of :data:`MAX_SCENE_APPEARANCE_CHARS`.
+    """
+    if not parts:
+        return ""
+    share = max(80, (MAX_SCENE_APPEARANCE_CHARS - 16 * len(parts)) // len(parts) - 48)
+    subjects = []
+    settings = []
+    for role, label, text in parts:
+        short = _shortened(text if role == "background" else _person_only(text), share)
+        if role == "background":
+            if not re.search(r"[.!?][\"')\]]*$", short):
+                short += "."
+            settings.append(f"Setting ({label}): {short}")
+        else:
+            subjects.append(f"{label}: {short.rstrip(' .;')}")
+    out = "; ".join(subjects) + "." if subjects else ""
+    return " ".join(part for part in (out, *settings) if part)
 
 
 def compose_prompt(appearance: str | None, action: str) -> str:
@@ -601,13 +727,14 @@ def without_static_camera(action: str) -> str:
 _ACTION_PROMPT_RE = re.compile(r"\bholds a static frame\b|\bframing stays exactly\b|\blingering shot holds on\b", re.I)
 
 
-def guard_appearance(content: str, finish_reason: str | None = None) -> str:
+def guard_appearance(content: str, finish_reason: str | None = None, max_chars: int = MAX_APPEARANCE_CHARS) -> str:
     """The cleaned appearance description (a few sentences, bounded), or :class:`GuardRejected`.
 
     A reply that is a video prompt instead (camera/framing/closing-shot sentences) is rejected
     (``not_a_description``): baked into every prompt of the scene it would repeat that action.
+    ``max_chars``: a scene composed of reference descriptions may be longer (post-S13 I4).
     """
-    text = guard_output(content, finish_reason, max_chars=MAX_APPEARANCE_CHARS)
+    text = guard_output(content, finish_reason, max_chars=max_chars)
     if _ACTION_PROMPT_RE.search(text):
         raise GuardRejected("not_a_description")
     return text
@@ -623,6 +750,12 @@ class _Described:
     failure: str | None
     ms: float | None
     prompt_sha256: str | None = None  # the appearance request revision sent (None: none sent)
+    references: str | None = None  # the reference set it was composed from (post-S13 I4; None/"": none)
+    descriptions: dict[str, str] | None = None  # image SHA-256 -> description SHA-256
+
+
+def _text_sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _ms(value: Any) -> float | None:
@@ -644,8 +777,11 @@ class Director:
         max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
         clock: Any = time.perf_counter,
         appearance: PromptLoader | None = None,
+        descriptions: DescriptionCache | None = None,
     ) -> None:
         self._transport = transport
+        # Reference descriptions (post-S13 I4); a call may pass the runtime's persistent cache instead.
+        self._descriptions = descriptions if descriptions is not None else MemoryDescriptionCache()
         self._prompts = prompts
         # The editable appearance-description request (None: the shipped APPEARANCE_TASK).
         self._appearance = appearance
@@ -655,9 +791,16 @@ class Director:
         self._clock = clock
 
     def resolve_opening(
-        self, image: Path, seed_prompt: str, system_prompt_sha: str, *, timeout_s: float | None = None
+        self,
+        image: Path,
+        seed_prompt: str,
+        system_prompt_sha: str,
+        *,
+        timeout_s: float | None = None,
+        references: Sequence[DirectorReference] | None = None,
+        descriptions: DescriptionCache | None = None,
     ) -> DirectorResult:
-        """A new scene: its appearance anchor from the upload, then the opening action."""
+        """A new scene: its appearance anchor from the upload (or its references), then the opening action."""
         seed = _user_text(seed_prompt, "seed prompt")
         data, mime = read_image(image)
         revision = self._prompts.revision(system_prompt_sha)
@@ -666,10 +809,14 @@ class Director:
         )  # fmt: skip
         url = image_data_url(data, mime)
         started = self._clock()
-        described = self._describe(revision.text, url, timeout_s)
+        if references:
+            described = self._describe_references(revision.text, references, descriptions, timeout_s)
+        else:
+            described = self._observed(self._describe(revision.text, url, timeout_s), source.image_sha256)
         messages = build_messages(
-            revision.text, opening_task_text(described.text), url, "Seed prompt (the user's exact words)", seed
-        )
+            revision.text, opening_task_text(described.text, labelled=bool(described.references)), url,
+            "Seed prompt (the user's exact words)", seed,
+        )  # fmt: skip
         return self._resolve(MODE_OPENING, seed, messages, source, timeout_s, described, started)
 
     def resolve_direction(
@@ -680,7 +827,13 @@ class Director:
         system_prompt_sha: str,
         *,
         timeout_s: float | None = None,
+        references: Sequence[DirectorReference] | None = None,
+        descriptions: DescriptionCache | None = None,
+        starting_image: Path | None = None,
     ) -> DirectorResult:
+        """The next action. ``references``: the revision's reference set (composed into the scene's appearance
+        when it differs from the one the anchor was composed from); ``starting_image``: describe the starting
+        image again (every reference was removed after the anchor had been composed from them)."""
         instruction = _user_text(original_instruction, "instruction")
         data, mime = read_image(anchor.path)
         revision = self._prompts.revision(system_prompt_sha)
@@ -690,27 +843,123 @@ class Director:
         )  # fmt: skip
         url = image_data_url(data, mime)
         started = self._clock()
-        if context.appearance:
-            described = _Described(context.appearance, APPEARANCE_KEPT, None, None)
+        kept = _Described(context.appearance, APPEARANCE_KEPT, None, None, references=context.appearance_references)
+        if references:
+            if context.appearance and context.appearance_references == references_sha256(references):
+                described = replace(kept, descriptions=self._cached_descriptions(references, descriptions))
+            else:  # a new or changed reference set: compose the scene's appearance from it
+                described = self._describe_references(revision.text, references, descriptions, timeout_s)
+                if described.text is None and context.appearance:
+                    described = replace(kept, failure=described.failure, ms=described.ms)
+        elif starting_image is not None:
+            described = self._describe_starting(revision.text, Path(starting_image), descriptions, timeout_s)
+            if described.text is None and context.appearance:
+                described = replace(kept, failure=described.failure, ms=described.ms)
+        elif context.appearance:
+            described = kept
         else:  # the scene's first direction (or a scene from before the anchor existed): describe it now
-            described = self._describe(revision.text, url, timeout_s)
+            described = self._observed(self._describe(revision.text, url, timeout_s), source.image_sha256)
         messages = build_messages(
             revision.text,
-            continuation_task_text(context, described.text or "", instruction),
+            continuation_task_text(context, described.text or "", instruction, labelled=bool(described.references)),
             url,
             "Direction (the user's exact words)",
             instruction,
         )
         return self._resolve(MODE_CONTINUATION, instruction, messages, source, timeout_s, described, started)
 
-    def _describe(self, system_prompt: str, image_url: str, timeout_s: float | None) -> _Described:
-        """The scene's appearance anchor from its opening image (one short request), or why not."""
+    def _request(self) -> tuple[str, str]:
+        """The appearance-description request (task text, SHA-256) as it is now."""
         if self._appearance is not None:
             request = self._appearance.current()
-            task, task_sha = request.text, request.sha256
-        else:
-            task, task_sha = APPEARANCE_TASK, hashlib.sha256(APPEARANCE_TASK.encode("utf-8")).hexdigest()
-        messages = build_messages(system_prompt, task, image_url, "Task", "Write the fixed appearance description.")
+            return request.text, request.sha256
+        return APPEARANCE_TASK, hashlib.sha256(APPEARANCE_TASK.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _observed(described: _Described, image_sha256: str) -> _Described:
+        """A description written now from the image ``image_sha256``, with its fingerprint (post-S13 I4)."""
+        if described.text is None:
+            return described
+        return replace(described, descriptions={image_sha256: _text_sha(described.text)})
+
+    def _cached_descriptions(self, references: Sequence[DirectorReference],
+                             cache: DescriptionCache | None) -> dict[str, str]:  # fmt: skip
+        """The fingerprints of the references' cached descriptions (no model call)."""
+        cache = cache if cache is not None else self._descriptions
+        _, task_sha = self._request()
+        found = {}
+        for ref in references:
+            text = cache.get(DescriptionKey(ref.sha256, ref.role, task_sha, self.bundle_id))
+            if text is not None:
+                found[ref.sha256] = _text_sha(text)
+        return found
+
+    def _describe_one(self, system_prompt: str, path: Path, sha256: str, role: str, cache: DescriptionCache,
+                      timeout_s: float | None) -> tuple[str | None, str | None, float]:  # fmt: skip
+        """``(description, failure, ms)`` of one image: from the cache, else one request (then cached)."""
+        task, task_sha = self._request()
+        key = DescriptionKey(sha256, role, task_sha, self.bundle_id)
+        cached = cache.get(key)
+        if cached is not None:
+            return cached, None, 0.0
+        try:
+            data, mime = read_image(path)
+        except DirectorInputError:
+            return None, "its image cannot be read", 0.0
+        if hashlib.sha256(data).hexdigest() != sha256:
+            return None, "its image does not match its SHA-256", 0.0
+        user_text = DESCRIBE_SCENE_TEXT if role == ROLE_SCENE else DESCRIBE_TEXT[role]
+        described = self._describe(system_prompt, image_data_url(data, mime), timeout_s, user_text)
+        if described.text is not None:
+            cache.put(key, described.text)
+        return described.text, described.failure, described.ms or 0.0
+
+    def _describe_references(self, system_prompt: str, references: Sequence[DirectorReference],
+                             cache: DescriptionCache | None, timeout_s: float | None) -> _Described:  # fmt: skip
+        """The scene's appearance composed of one description per reference (post-S13 I4), or why not."""
+        cache = cache if cache is not None else self._descriptions
+        _, task_sha = self._request()
+        parts: list[tuple[str, str, str]] = []
+        descriptions: dict[str, str] = {}
+        failures: list[str] = []
+        ms = 0.0
+        for ref in references:
+            text, failure, spent = self._describe_one(system_prompt, Path(ref.path), ref.sha256, ref.role, cache,
+                                                      timeout_s)  # fmt: skip
+            ms += spent
+            if text is None:
+                failures.append(f"reference {ref.slot}: {failure}")
+                continue
+            parts.append((ref.role, ref.label, text))
+            descriptions[ref.sha256] = _text_sha(text)
+        failure = "; ".join(failures)[:300] or None
+        composed = compose_reference_appearance(parts)
+        if not composed:
+            return _Described(None, None, failure, round(ms, 1), task_sha, descriptions=descriptions or None)
+        # A set with an undescribed reference is composed again at the next direction (cached ones cost nothing).
+        fingerprint = references_sha256(references) if not failures else f"partial:{references_sha256(references)}"
+        return _Described(composed, APPEARANCE_OBSERVED, failure, round(ms, 1), task_sha, fingerprint, descriptions)
+
+    def _describe_starting(self, system_prompt: str, image: Path, cache: DescriptionCache | None,
+                           timeout_s: float | None) -> _Described:  # fmt: skip
+        """The scene's appearance from its starting image again (the implicit reference 1; post-S13 I4)."""
+        cache = cache if cache is not None else self._descriptions
+        _, task_sha = self._request()
+        try:
+            data, _ = read_image(image)
+        except DirectorInputError:
+            return _Described(None, None, "the starting image cannot be read", 0.0, task_sha)
+        sha256 = hashlib.sha256(data).hexdigest()
+        text, failure, ms = self._describe_one(system_prompt, image, sha256, ROLE_SCENE, cache, timeout_s)
+        if text is None:
+            return _Described(None, None, failure, round(ms, 1), task_sha)
+        return _Described(text, APPEARANCE_OBSERVED, None, round(ms, 1), task_sha, "", {sha256: _text_sha(text)})
+
+    def _describe(self, system_prompt: str, image_url: str, timeout_s: float | None,
+                  user_text: str = DESCRIBE_SCENE_TEXT) -> _Described:  # fmt: skip
+        """The scene's appearance anchor from its opening image (one short request), or why not."""
+        task, task_sha = self._request()
+        messages = build_messages(system_prompt, task, image_url, "Task", user_text)
         payload = build_payload(self.bundle_id, messages, self.max_output_tokens)
         started = self._clock()
         try:
@@ -745,8 +994,9 @@ class Director:
             update, body = split_appearance_update(reply.content)
             action = guard_output(body, reply.finish_reason)
             if update is not None:
+                limit = MAX_SCENE_APPEARANCE_CHARS if described.references else MAX_APPEARANCE_CHARS
                 try:
-                    updated = guard_appearance(update)
+                    updated = guard_appearance(update, max_chars=limit)
                 except GuardRejected:
                     updated = None  # an unusable update keeps the scene's anchor
                 if updated and updated != appearance:
@@ -789,6 +1039,8 @@ class Director:
             appearance_origin=origin if appearance else None,
             appearance_failure=described.failure,
             appearance_prompt_sha256=described.prompt_sha256,
+            appearance_references=described.references if appearance else None,
+            reference_descriptions=described.descriptions,
         )
 
 

@@ -24,7 +24,9 @@ Runs once, before the scene runtime starts its lanes (so it is the only writer):
    action's tail, with the director input an uninterrupted run would have sent. A head that no longer verifies fails the epoch. The
    scene's reference frame (post-S13 D5c: the opening anchor, or the result of the latest
    requested appearance change) is re-derived from the records and verified the same way; one
-   that no longer verifies is not restored (continuations then render without it, recorded).
+   that no longer verifies is not restored (continuations then render without it, recorded). The
+   scene's reference images (post-S13 I4) are re-verified by SHA-256: one that is missing or altered
+   keeps its slot with that status, every later revision leaves it out and records why.
 5. **Ids** continue after the persisted counters and never below the ids in the media tree or
    in the asset journal (a reclaimed bundle's id is never reused).
 """
@@ -32,6 +34,7 @@ Runs once, before the scene runtime starts its lanes (so it is the only writer):
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import os
 import time
 from dataclasses import dataclass
@@ -43,6 +46,7 @@ from i_am_the_director_now.domain.types import (
     AnchorInfo,
     EpochStatus,
     Phase,
+    ReferenceImage,
     RestoredScene,
     RenderProfile,
     RevisionKind,
@@ -99,6 +103,8 @@ class RecoveryReport:
     first_ids: dict[str, int]
     store: dict[str, Any]
     elapsed_ms: float
+    # Post-S13 I4: the restored scene's reference images (ids and hashes only; labels are never reported).
+    references: dict[str, Any] | None = None
 
     def to_json(self) -> dict[str, Any]:
         kinds = {kind: sum(1 for o in self.orphans if o.kind == kind) for kind in ("bundle", "staging")}
@@ -114,6 +120,7 @@ class RecoveryReport:
             "first_ids": dict(self.first_ids),
             "store": dict(self.store),
             "elapsed_ms": self.elapsed_ms,
+            "references": self.references,
         }
 
 
@@ -196,6 +203,7 @@ def _adopt(store: SqliteSceneStore, record: SessionRecord, info: PublishedInfo, 
         context = context.with_committed_beat(
             context_revision=next_context_revision, revision=record.revision, requested=record.instruction,
             appearance=record.appearance, appearance_origin=record.appearance_origin,
+            appearance_references=(record.references or {}).get("appearance_references"),
         )  # fmt: skip
         next_context_revision += 1
     adopted = dataclasses.replace(
@@ -230,6 +238,26 @@ def _reference_anchor(store: SqliteSceneStore, media: RecoverableMedia, session:
         return None
     source = "upload" if record.kind is RevisionKind.LITERAL_ANCHOR else "render_last_frame"
     return AnchorInfo(result.next_anchor_id, result.next_anchor_sha256, str(info.anchor_path), record.revision, source)
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def verified_references(references: tuple[ReferenceImage, ...]) -> tuple[ReferenceImage, ...]:
+    """Each reference re-verified on disk: ``ok``, ``missing`` or ``altered`` (its SHA-256 differs)."""
+    out = []
+    for ref in references:
+        try:
+            status = "ok" if _sha256(Path(ref.path)) == ref.sha256 else "altered"
+        except OSError:
+            status = "missing"
+        out.append(dataclasses.replace(ref, status=status))
+    return tuple(out)
 
 
 def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
@@ -313,6 +341,7 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
             last_error = "the scene opening was interrupted before it was committed; upload a starting image again"
         ready = status is EpochStatus.READY
         context = store.scene_context(session.epoch) if ready else SceneContext(epoch=session.epoch)
+        references = verified_references(store.references(session.epoch))
         restored = RestoredScene(
             epoch=session.epoch,
             mode=session.mode,
@@ -326,6 +355,7 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
             last_error=last_error,
             reference_anchor=_reference_anchor(store, media, session, context) if ready else None,
             profile=_scene_profile(session),
+            references=references,
         )
 
     # 5. ids continue after the database and never below the media tree.
@@ -350,5 +380,10 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
         first_ids={"epoch": first_epoch, "revision": first_revision, "context_revision": first_context},
         store=store.describe(),
         elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
+        references=None if restored is None else {
+            "count": len(restored.references),
+            "unavailable": [{"ref_id": r.ref_id, "sha256": r.sha256, "status": r.status}
+                            for r in restored.references if r.status != "ok"],
+        },  # fmt: skip
     )
     return Recovery(restored, first_epoch, first_revision, first_context, report)

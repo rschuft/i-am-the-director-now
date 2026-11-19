@@ -273,6 +273,46 @@ _V6 = (
     "ALTER TABLE scenes ADD COLUMN prompts_json TEXT",
 )
 
+# --- migration 7: scene reference images (post-S13 I4) ----------------------------------------
+#
+# ``scene_references``: the current ordered reference set of each scene epoch (slot = 1-based order;
+# up to five: at most four subjects and one background). Each row is a managed upload (``uploads/...``,
+# normalized without metadata) with its SHA-256 and the user's label, which is the user's words
+# (treated like a prompt). ``reference_descriptions``: the director's description of a reference image,
+# cached by the image's SHA-256, its role, the appearance-request revision and the director bundle.
+# ``scenes.references_json``: each revision's effective reference set (slots with role, label, SHA-256
+# and description fingerprint, a user-supplied change, unavailable images and why). ``contexts.
+# references_sha256``: the reference set the scene's appearance anchor was composed from. Existing rows
+# get NULL: a scene from before references used its starting image, exactly as it still does.
+
+_V7 = (
+    """CREATE TABLE scene_references (
+        epoch INTEGER NOT NULL REFERENCES sessions (epoch),
+        slot INTEGER NOT NULL CHECK (slot BETWEEN 1 AND 5),
+        ref_id TEXT NOT NULL,             -- the managed upload id ('upload_<16 hex>')
+        role TEXT NOT NULL CHECK (role IN ('subject', 'background')),
+        label TEXT NOT NULL,              -- the user's words: never logged
+        upload_ref TEXT NOT NULL,         -- relative to the media root
+        sha256 TEXT NOT NULL,
+        width INTEGER NOT NULL,
+        height INTEGER NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (epoch, slot),
+        UNIQUE (epoch, ref_id)
+    )""",
+    """CREATE TABLE reference_descriptions (
+        sha256 TEXT NOT NULL,
+        role TEXT NOT NULL,
+        request_sha256 TEXT NOT NULL,
+        director_id TEXT NOT NULL,
+        description TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (sha256, role, request_sha256, director_id)
+    )""",
+    "ALTER TABLE scenes ADD COLUMN references_json TEXT",
+    "ALTER TABLE contexts ADD COLUMN references_sha256 TEXT",
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
     Migration(2, "model bundle selection per launch", _V2),
@@ -280,6 +320,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(4, "the scene's appearance anchor", _V4),
     Migration(5, "how each action render was conditioned (motion prefix)", _V5),
     Migration(6, "scene render size, direct prompts and per-revision prompt fingerprints", _V6),
+    Migration(7, "scene reference images, their descriptions and per-revision reference sets", _V7),
 )
 SCHEMA_VERSION = MIGRATIONS[-1].version
 

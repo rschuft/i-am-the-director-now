@@ -211,6 +211,28 @@ def test_a_motion_prefix_crosses_the_pipe_and_its_frames_are_dropped(harness, tm
     assert harness.render(harness.request()).frames == recipe.SEGMENT_FRAMES
 
 
+def test_reference_images_cross_the_pipe_and_are_ignored(harness) -> None:
+    """Post-S13 I4: the optional ``references`` key is accepted and ignored (no reference adapter); the worker
+    log never holds a label."""
+    uploads = harness.media / "uploads"
+    uploads.mkdir()
+    shutil.copy(IMAGES / "portrait.jpg", uploads / "upload_0000000000000001.jpg")
+    items = (protocol.ReferenceInput(os.path.realpath(uploads / "upload_0000000000000001.jpg"), "subject",
+                                     "Zebulon Quarry", 1),)  # fmt: skip
+    plain = harness.render(harness.request())
+    request = dataclasses.replace(harness.request(), references=items)
+    done = harness.render(request)
+    sent = json.loads(Path(done.media_path).read_text(encoding="utf-8"))["request"]
+    assert sent["references"] == [items[0].to_json()]  # it arrived as sent
+    assert (done.width, done.height, done.fps, done.frames, done.media_format) == (
+        plain.width, plain.height, plain.fps, plain.frames, plain.media_format)  # fmt: skip
+    assert done.worker_pid == plain.worker_pid  # the same resident worker; nothing changed for the render
+    # A missing reference image is not checked either: the key is ignored entirely in this build.
+    gone = (protocol.ReferenceInput(os.path.realpath(uploads / "upload_00000000000000ff.png"), "subject", "Gone", 1),)
+    assert harness.render(dataclasses.replace(harness.request(), references=gone)).frames == done.frames
+    assert "Zebulon" not in "\n".join(harness.client.log_tail())
+
+
 def test_a_reference_guide_crosses_the_pipe_and_its_image_is_checked(harness, tmp_path) -> None:
     reference = harness.media / "published" / "e0001-r000001-anchor" / "anchor.png"
     reference.parent.mkdir(parents=True, exist_ok=True)

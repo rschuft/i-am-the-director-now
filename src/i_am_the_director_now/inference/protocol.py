@@ -30,6 +30,12 @@ start of the render and dropped from its output, so the published segment starts
 right after the anchor. ``complete.frames`` is the produced media's frame count
 (``RenderRequest.output_frames``, always ``recipe.SEGMENT_FRAMES`` for a new segment).
 
+A request may also carry an optional ``references`` list (:class:`ReferenceInput`, post-S13 I4): the
+scene's user-supplied reference images in slot order, each with its role and the user's label. This build
+has no reference adapter: the worker validates the key and ignores it (the render is exactly the render of
+the same request without it), and the worker never logs a label. Absent means the request it always was,
+byte for byte.
+
 ``progress`` names the phase a job entered; inside ``diffusion`` it may also carry ``step`` and
 ``steps`` (post-S13 D-ui): the denoising steps finished so far out of the distilled schedule's total
 (stage 1 plus the stage-2 refinement). A progress line without them is the protocol-1 line it always
@@ -221,6 +227,45 @@ class Conditioning:
         return cls(data["path"], data["frame_idx"], data["binding"], data["strength"])
 
 
+REFERENCE_ROLES = ("subject", "background")
+MAX_REFERENCES = 5
+MAX_REFERENCE_LABEL_CHARS = 40
+
+
+@dataclass(frozen=True)
+class ReferenceInput:
+    """One user-supplied reference image (post-S13 I4): accepted and ignored by this build's worker."""
+
+    path: str
+    role: str
+    label: str
+    slot: int
+
+    KEYS: ClassVar[tuple[str, ...]] = ("path", "role", "label", "slot")
+
+    def __post_init__(self) -> None:
+        checked_local_path(self.path, "reference path")
+        if not self.path.lower().endswith(_IMAGE_SUFFIXES):
+            raise ProtocolError(f"reference image must be one of {_IMAGE_SUFFIXES}: {self.path!r}")
+        if self.role not in REFERENCE_ROLES:
+            raise ProtocolError(f"reference role must be one of {REFERENCE_ROLES}")
+        if not isinstance(self.label, str) or not self.label.strip() or len(self.label) > MAX_REFERENCE_LABEL_CHARS:
+            raise ProtocolError(f"reference label must be 1..{MAX_REFERENCE_LABEL_CHARS} characters")
+        if _CONTROL_RE.search(self.label):
+            raise ProtocolError("reference label contains control characters")
+        _int({"slot": self.slot}, "slot", low=1, high=MAX_REFERENCES)
+
+    def to_json(self) -> dict[str, Any]:
+        return {"path": self.path, "role": self.role, "label": self.label, "slot": self.slot}
+
+    @classmethod
+    def from_json(cls, data: Any) -> ReferenceInput:
+        if not isinstance(data, dict):
+            raise ProtocolError("a reference must be an object")
+        _exact_keys(data, cls.KEYS, "reference")
+        return cls(data["path"], data["role"], data["label"], data["slot"])
+
+
 @dataclass(frozen=True)
 class MotionPrefix:
     """The previous action's last frames before its anchor (video extend, ``recipe.MOTION_PREFIX_*``).
@@ -303,14 +348,17 @@ class RenderRequest:
     seed: int
     output_dir: str
     prefix: MotionPrefix | None = None  # continuation only: the motion prefix (video extend)
+    # Post-S13 I4: the scene's reference images (slot order); None: the key is absent.
+    references: tuple[ReferenceInput, ...] | None = None
     type: str = field(default="render", init=False)
 
     KEYS: ClassVar[tuple[str, ...]] = (
         "protocol", "type", "job_id", "revision", "mode", "model_bundle_id", "prompt", "conditioning",
         "width", "height", "fps", "frames", "seed", "output_dir",
     )  # fmt: skip
-    # Absent means no prefix: a request without it is exactly the protocol-1 request it always was.
-    OPTIONAL_KEYS: ClassVar[tuple[str, ...]] = ("prefix",)
+    # Absent means no prefix / no references: a request without them is exactly the protocol-1 request it
+    # always was.
+    OPTIONAL_KEYS: ClassVar[tuple[str, ...]] = ("prefix", "references")
 
     def __post_init__(self) -> None:
         _job_id(self.job_id)
@@ -348,6 +396,15 @@ class RenderRequest:
                 raise ProtocolError(str(exc)) from None
             if float(self.prefix.strength) != recipe.MOTION_PREFIX_STRENGTH:
                 raise ProtocolError(f"motion prefix strength must be {recipe.MOTION_PREFIX_STRENGTH}")
+        if self.references is not None:
+            refs = tuple(self.references)
+            if not 1 <= len(refs) <= MAX_REFERENCES or not all(isinstance(r, ReferenceInput) for r in refs):
+                raise ProtocolError(f"references must hold 1..{MAX_REFERENCES} ReferenceInput items when present")
+            if [r.slot for r in refs] != list(range(1, len(refs) + 1)):
+                raise ProtocolError("reference slots must be 1..n in order")
+            if sum(1 for r in refs if r.role == "background") > 1:
+                raise ProtocolError("at most one reference is a background")
+            object.__setattr__(self, "references", refs)
 
     @property
     def output_frames(self) -> int:
@@ -397,6 +454,8 @@ class RenderRequest:
         }
         if self.prefix is not None:
             data["prefix"] = self.prefix.to_json()
+        if self.references is not None:
+            data["references"] = [r.to_json() for r in self.references]
         return data
 
     @classmethod
@@ -407,7 +466,13 @@ class RenderRequest:
             raise ProtocolError("conditioning must be a list of 1..4 items")
         if "prefix" in data and data["prefix"] is None:
             raise ProtocolError("prefix must be an object when present")
+        references = None
+        if "references" in data:
+            if not isinstance(data["references"], list):
+                raise ProtocolError("references must be a list when present")
+            references = tuple(ReferenceInput.from_json(item) for item in data["references"])
         return cls(
+            references=references,
             prefix=MotionPrefix.from_json(data["prefix"]) if "prefix" in data else None,
             job_id=_job_id(data["job_id"]),
             revision=_int(data, "revision", low=0),

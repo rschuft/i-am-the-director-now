@@ -15,6 +15,7 @@ export const EVENT_KINDS = [
   "job.discarded",
   "bundle.published",
   "director.prompt",
+  "scene.references",
   "job.progress",
   "job.stage",
   "event.ignored",

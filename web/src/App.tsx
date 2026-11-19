@@ -3,11 +3,13 @@
 // No model screen, no chat, no inference knobs.
 
 import { useCallback, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { ApiError, postScene, postSeed, type RevisionView, type StateSnapshot } from "./api";
+import { ApiError, postScene, postSeed, type DraftReference, type RevisionView, type StateSnapshot } from "./api";
 import { useSceneFeed } from "./feed";
 import { errorSummary, OPEN_STATUSES, statusFor, type Model, type Status } from "./model";
 import { heldMedia, Player, usePlayback, usePlaybackLeases } from "./playback";
 import { progressFor, type ProgressView } from "./progress";
+import { DraftReferences, ReferencePanel } from "./References";
+import { setProblem } from "./referenceRules";
 import { SettingsDialog } from "./Settings";
 
 const MAX_TEXT = 2000;
@@ -122,6 +124,9 @@ export function App() {
             dispatch({ type: "submitted", revision, epoch, kind: "continuation", status: recordStatus, instruction, direct })
           }
         />
+        {hasScene && snapshot?.references && (
+          <ReferencePanel view={snapshot.references} onChanged={() => dispatch({ type: "resync" })} />
+        )}
         {showSeed && (
           <SeedPanel
             replacing={hasScene}
@@ -345,20 +350,27 @@ function SeedPanel({ replacing, directorOn, onDirector, onCancel, onStarted }: S
   const fileInput = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [prompt, setPrompt] = useState("");
+  const [drafts, setDrafts] = useState<DraftReference[]>([]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const draftProblem = drafts.length > 0 ? setProblem(drafts) : null;
 
   const start = async (event: FormEvent) => {
     event.preventDefault();
     if (!file || sending) return;
+    if (draftProblem) {
+      setError(draftProblem);
+      return;
+    }
     setSending(true);
     setError(null);
     try {
       const seedPrompt = prompt.trim() ? prompt : null;
       const direct = seedPrompt !== null && !directorOn; // as set at the moment of submitting
-      const accepted = await postSeed(file, prompt, direct);
+      const accepted = await postSeed(file, prompt, direct, drafts);
       setFile(null);
       setPrompt("");
+      setDrafts([]);
       if (fileInput.current) fileInput.current.value = "";
       onStarted({ ...accepted, seedPrompt, direct });
     } catch (err) {
@@ -399,6 +411,7 @@ function SeedPanel({ replacing, directorOn, onDirector, onCancel, onStarted }: S
         from this exact image: the prompt cannot change the place or the look of the scene.
         {!directorOn && " With the director off, the prompt goes to LTX exactly as typed."}
       </p>
+      <DraftReferences drafts={drafts} onChange={setDrafts} />
       <div className="seed-actions">
         {replacing && <span className="field-note">Starting a new scene replaces the current one.</span>}
         {onCancel && (
@@ -407,7 +420,7 @@ function SeedPanel({ replacing, directorOn, onDirector, onCancel, onStarted }: S
           </button>
         )}
         <DirectorSwitch on={directorOn} onChange={onDirector} testId="seed-director-switch" />
-        <button type="submit" className="primary" disabled={!file || sending} data-testid="seed-start">
+        <button type="submit" className="primary" disabled={!file || sending || draftProblem !== null} data-testid="seed-start">
           {sending ? "Uploading…" : "Start scene"}
         </button>
       </div>
@@ -485,6 +498,17 @@ function History({ snapshot }: { snapshot: StateSnapshot | null }) {
                   Scene size {r.size.width}×{r.size.height}
                 </p>
               )}
+              {r.references?.source === "user" && (r.references.change === "user_supplied" || r.kind !== "continuation") && (
+                <p className="field-note" data-testid="history-references">
+                  {r.references.change === "user_supplied" ? "References changed: " : "References: "}
+                  {r.references.slots.map((s) => s.label).join(" · ")}
+                </p>
+              )}
+              {r.references?.unavailable?.map((u) => (
+                <p className="field-note" key={u.ref_id}>
+                  Left out: {u.label} ({u.status === "missing" ? "image missing" : "image changed"})
+                </p>
+              ))}
               {r.direction_mode === "literal_fallback" && (
                 <p className="field-note">The director was unavailable; your words were rendered literally.</p>
               )}

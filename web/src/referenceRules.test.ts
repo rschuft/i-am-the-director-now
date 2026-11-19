@@ -1,0 +1,39 @@
+import { describe, expect, it } from "vitest";
+import { canAdd, labelProblem, moved, normalizedLabel, setProblem, statusText, summaryText } from "./referenceRules";
+
+describe("reference set rules", () => {
+  it("normalizes and checks labels", () => {
+    expect(normalizedLabel("  Anna   Maria ")).toBe("Anna Maria");
+    expect(labelProblem("Anna", [])).toBeNull();
+    expect(labelProblem("   ", [])).toMatch(/label/);
+    expect(labelProblem("x".repeat(41), [])).toMatch(/40/);
+    expect(labelProblem("<b>", [])).toMatch(/cannot/);
+    expect(labelProblem("anna", ["Anna"])).toMatch(/Two references/);
+  });
+
+  it("limits a set to five: four subjects and one background", () => {
+    const subjects = ["A", "B", "C", "D"].map((label) => ({ label, role: "subject" as const }));
+    expect(setProblem(subjects)).toBeNull();
+    expect(canAdd(subjects, "subject")).toBe(false);
+    expect(canAdd(subjects, "background")).toBe(true);
+    const full = [...subjects, { label: "Room", role: "background" as const }];
+    expect(setProblem(full)).toBeNull();
+    expect(canAdd(full, "background")).toBe(false);
+    expect(setProblem([...full, { label: "F", role: "subject" }])).toMatch(/at most 5/);
+    expect(setProblem([...subjects, { label: "E", role: "subject" }])).toMatch(/4 references are subjects/);
+    expect(setProblem([{ label: "R", role: "background" }, { label: "S", role: "background" }])).toMatch(/one reference/);
+    expect(setProblem([{ label: "", role: "subject" }])).toMatch(/label/);
+  });
+
+  it("moves an item and summarizes the set", () => {
+    expect(moved(["a", "b", "c"], 0, 1)).toEqual(["b", "a", "c"]);
+    expect(moved(["a", "b", "c"], 2, -2)).toEqual(["c", "a", "b"]);
+    expect(moved(["a", "b"], 0, -1)).toEqual(["a", "b"]);
+    expect(summaryText([], "Starting image")).toBe("None: the starting image is reference 1");
+    expect(summaryText([{ label: "Anna", status: "ok" }, { label: "Ben", status: "missing" }], "Starting image")).toBe(
+      "Anna · Ben (missing)",
+    );
+    expect(statusText("ok")).toBeNull();
+    expect(statusText("altered")).toMatch(/changed/);
+  });
+});

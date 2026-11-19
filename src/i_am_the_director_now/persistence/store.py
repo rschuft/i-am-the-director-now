@@ -15,7 +15,10 @@ foreign keys on), migrated on open (:mod:`.migrations`). What it holds is small 
   state (published/active -> retiring -> deleted; orphans found at startup), the durable
   browser leases and server holds the S12 reclaimer honours, and the user's render preferences;
 * ``model_launches`` (S11) - per started launch, the effective director/GPU bundle ids and the
-  model selection report; the newest row is the last-known-good bundle set.
+  model selection report; the newest row is the last-known-good bundle set;
+* ``scene_references`` / ``reference_descriptions`` (post-S13 I4) - each scene's current ordered
+  reference set (managed uploads with label, role and SHA-256; each also an ``upload`` asset row) and
+  the director's cached description of each reference image.
 
 Paths are stored relative to the managed media roots (``uploads/...``, ``published/...``);
 no image or video bytes, and no model context or KV cache, are ever stored.
@@ -53,6 +56,7 @@ from i_am_the_director_now.domain.types import (
     EpochStart,
     EpochStatus,
     Phase,
+    ReferenceImage,
     RenderProfile,
     RevisionKind,
     RevisionResult,
@@ -161,7 +165,7 @@ _RECORD_COLUMNS = (
     "gpu_bundle_id", "cpu_director_id", "director_prompt_sha256", "context_revision", "settings_json",
     "boundary_anchor_id", "boundary_anchor_sha256", "job_id", "bundle_id", "action_id", "idle_id", "anchor_id",
     "anchor_sha256", "idle_source", "error", "timings_json", "appearance", "appearance_origin", "conditioning_json",
-    "prompts_json",
+    "prompts_json", "references_json",
 )  # fmt: skip
 
 
@@ -174,7 +178,7 @@ def _record_values(r: SessionRecord) -> tuple[Any, ...]:
         r.boundary_anchor_id, r.boundary_anchor_sha256, r.job_id, res.bundle_id, res.action_id, res.idle_id,
         res.next_anchor_id, res.next_anchor_sha256, res.idle_source, r.error, _json(r.timings_ms), r.appearance,
         r.appearance_origin, None if r.conditioning is None else _json(r.conditioning),
-        None if not r.prompts else _json(r.prompts),
+        None if not r.prompts else _json(r.prompts), None if r.references is None else _json(r.references),
     )  # fmt: skip
 
 
@@ -204,6 +208,7 @@ def _record_from_row(row: sqlite3.Row) -> SessionRecord:
         appearance_origin=row["appearance_origin"],
         conditioning=None if row["conditioning_json"] is None else json.loads(row["conditioning_json"]),
         prompts=None if row["prompts_json"] is None else json.loads(row["prompts_json"]),
+        references=None if row["references_json"] is None else json.loads(row["references_json"]),
     )
 
 
@@ -294,7 +299,7 @@ class SqliteSceneStore:
 
     def save_step(self, step: Step) -> None:
         """Persist what one coordinator step changed, atomically (one transaction)."""
-        if not (step.records or step.commit or step.epoch_start or step.epoch_status):
+        if not (step.records or step.commit or step.epoch_start or step.epoch_status or step.references):
             return
         now = self._now()
         with self._transaction() as db:
@@ -307,6 +312,8 @@ class SqliteSceneStore:
             if step.epoch_status is not None:
                 epoch, status = step.epoch_status
                 db.execute("UPDATE sessions SET status = ?, updated_at = ? WHERE epoch = ?", (str(status), now, epoch))
+            if step.references is not None:
+                self._replace_references(db, *step.references, now)
 
     def _insert_epoch(self, db: sqlite3.Connection, start: EpochStart, now: str) -> None:
         provenance = None if start.seed_prompt is None else SEED_PROMPT_PROVENANCE
@@ -326,13 +333,36 @@ class SqliteSceneStore:
             " VALUES (?, 'upload', ?, 'active', ?, ?, ?, ?)",
             (f"upload:{name}", upload_ref, start.epoch, start.revision, "normalized starting image", now),
         )
+        self._replace_references(db, start.epoch, start.references, now)
+
+    def _replace_references(self, db: sqlite3.Connection, epoch: int, references: Sequence[ReferenceImage],
+                            now: str) -> None:  # fmt: skip
+        """The epoch's reference set becomes ``references`` (slot = order); each image is an upload asset.
+
+        An image no longer in the set keeps its asset row (its revisions recorded it): it is committed
+        history, which the reclaimer removes only under pressure (no server hold keeps it).
+        """
+        db.execute("DELETE FROM scene_references WHERE epoch = ?", (epoch,))
+        for slot, ref in enumerate(references, 1):
+            upload_ref = self.roots.ref(ref.path)
+            db.execute(
+                "INSERT INTO scene_references (epoch, slot, ref_id, role, label, upload_ref, sha256, width, height,"
+                " updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (epoch, slot, ref.ref_id, ref.role, ref.label, upload_ref, ref.sha256, ref.width, ref.height, now),
+            )  # fmt: skip
+            db.execute(
+                "INSERT OR IGNORE INTO assets (id, kind, path, state, epoch, revision, note, updated_at)"
+                " VALUES (?, 'upload', ?, 'active', ?, (SELECT opening_revision FROM sessions WHERE epoch = ?),"
+                " 'scene reference image', ?)",
+                (f"upload:{ref.ref_id}", upload_ref, epoch, epoch, now),
+            )
 
     def _insert_context(self, db: sqlite3.Connection, ctx: SceneContext, now: str) -> None:
         inserted = db.execute(
             "INSERT OR IGNORE INTO contexts (context_revision, epoch, anchor_revision, summary, appearance,"
-            " appearance_origin, appearance_revision, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            " appearance_origin, appearance_revision, references_sha256, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (ctx.context_revision, ctx.epoch, ctx.anchor_revision, ctx.summary, ctx.appearance or None,
-             ctx.appearance_origin or None, ctx.appearance_revision or None, now),
+             ctx.appearance_origin or None, ctx.appearance_revision or None, ctx.appearance_references or None, now),
         ).rowcount  # fmt: skip
         if not inserted:
             return
@@ -475,6 +505,16 @@ class SqliteSceneStore:
                 [(key, _json(value), SCHEMA_VERSION) for key, value in sorted(preferences.items())],
             )
 
+    def save_reference_description(self, sha256: str, role: str, request_sha256: str, director_id: str,
+                                   description: str) -> None:  # fmt: skip
+        """Cache the director's description of a reference image (post-S13 I4; the first one stays)."""
+        with self._transaction() as db:
+            db.execute(
+                "INSERT OR IGNORE INTO reference_descriptions (sha256, role, request_sha256, director_id, description,"
+                " created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (sha256, role, request_sha256, director_id, description, self._now()),
+            )
+
     def record_model_launch(self, director_bundle_id: str, gpu_bundle_id: str, report: Mapping[str, Any]) -> int:
         """Record a launch whose services started with these bundles (S11); returns its id."""
         with self._transaction() as db:
@@ -504,6 +544,23 @@ class SqliteSceneStore:
     def _query(self, sql: str, params: Sequence[Any] = ()) -> list[sqlite3.Row]:
         with self._lock:
             return self._conn.execute(sql, params).fetchall()
+
+    def reference_description(self, sha256: str, role: str, request_sha256: str, director_id: str) -> str | None:
+        rows = self._query(
+            "SELECT description FROM reference_descriptions WHERE sha256 = ? AND role = ? AND request_sha256 = ?"
+            " AND director_id = ?",
+            (sha256, role, request_sha256, director_id),
+        )
+        return rows[0]["description"] if rows else None
+
+    def references(self, epoch: int) -> tuple[ReferenceImage, ...]:
+        """The epoch's reference set in slot order, as stored (``status`` ok: recovery re-verifies it)."""
+        rows = self._query("SELECT * FROM scene_references WHERE epoch = ? ORDER BY slot", (epoch,))
+        return tuple(
+            ReferenceImage(row["ref_id"], row["role"], row["label"], str(self.roots.path(row["upload_ref"])),
+                           row["sha256"], row["width"], row["height"])  # fmt: skip
+            for row in rows
+        )
 
     def load_preferences(self) -> dict[str, Any]:
         return {row["key"]: json.loads(row["value"]) for row in self._query("SELECT key, value FROM preferences")}
@@ -578,7 +635,8 @@ class SqliteSceneStore:
         with self._lock:
             row = self._conn.execute(
                 "SELECT context_revision, anchor_revision, summary, appearance, appearance_origin,"
-                " appearance_revision FROM contexts WHERE epoch = ? ORDER BY context_revision DESC LIMIT 1",
+                " appearance_revision, references_sha256 FROM contexts WHERE epoch = ?"
+                " ORDER BY context_revision DESC LIMIT 1",
                 (epoch,),
             ).fetchone()
             if row is None:
@@ -608,4 +666,5 @@ class SqliteSceneStore:
                 appearance=row["appearance"] or "",
                 appearance_origin=row["appearance_origin"] or "",
                 appearance_revision=row["appearance_revision"] or 0,
+                appearance_references=row["references_sha256"] or "",
             )

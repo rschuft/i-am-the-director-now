@@ -186,6 +186,23 @@ from the last frames of the scene (the same motion and scene-reference condition
 and a seed prompt sent this way still starts from your image. *History* marks such
 directions *direct*.
 
+**Reference images.** A scene can have up to five **reference images** that show who is in it
+(up to four people, the *subjects*, and one *background*), each with a short label such as
+"Anna". Add them with the starting image (*Add reference image* in the starting-image panel)
+or at any time later in **References**, the one-line summary under the direction box: open
+it to add, rename, change the role, replace, remove or reorder them (the arrows; the number
+on each thumbnail is its slot). A change applies from the next segment you direct. Without
+any references the starting image is reference 1 and everything works as before.
+In this build references are **not attached to the render**: the director describes each one
+once (cached by the image) and the scene's fixed description becomes "Anna: ...; Ben: ...",
+with the background describing the setting. The panel says so: *Used for the scene
+description; identity hold needs the reference adapter* (a later build adds that adapter).
+Asking for a new look in a direction never changes a reference; replace the reference
+yourself to change how someone looks. References are stored like the starting image (no
+metadata, at most 2048 pixels on the long side, never cropped; 32 MiB / 50 MP per upload),
+kept for the scene's life and checked again at every start: a missing or altered image is
+marked in the panel and left out of new segments.
+
 **Settings.** *Settings* (top right) opens a window with:
 
 - **Render size** for the **next new scene**: 576×320 (a 12 s segment renders in about
@@ -243,6 +260,7 @@ The page uses the loopback HTTP API (S07):
 | Route | Purpose |
 |---|---|
 | `POST /api/seed` | Multipart `image` plus an optional `seed_prompt` (and `direct=true` to send it to LTX as typed). Image only = the image is the first scene (literal anchor); with a seed prompt, an opening action renders from it first. Starts a new scene at the size chosen in Settings; returns `epoch` and `revision`. |
+| `/api/references` | The current scene's reference images: `GET`; `POST` multipart `image`, `label`, `role` (`subject` or `background`) adds one; `PATCH /api/references/{id}` JSON `{"label", "role"}`; `PUT /api/references/{id}/image` multipart `image` replaces the image; `DELETE /api/references/{id}`; `PUT /api/references/order` JSON `{"order": [ids]}`. `POST /api/seed` also takes up to five `reference` images with a `references` JSON part `[{"label": "Anna", "role": "subject"}]`. A change applies from the next segment. |
 | `POST /api/scene` | JSON `{"instruction": "...", "direct": false}`: the next direction (kept verbatim, at most 2000 characters; `"direct": true` = director off, sent as typed). Returns its `revision`. Sent before the scene's opening is committed, it waits. |
 | `GET /api/state` | The scene's segments in order, the current action and anchor media URLs, preview, rendering status, recent directions, preferences, the startup recovery report, the read-only model selection (`diagnostics.models`) and media storage (`diagnostics.media`). |
 | `GET /api/events` | Server-sent events of every state change, resumable with `Last-Event-ID` (or `?after=<seq>` from the state). |
@@ -686,6 +704,11 @@ Measured on the target PC; none of them blocks the release. Details and numbers 
   requested change of look) as an extra reference: it keeps the framing and the setting a
   little steadier in the first directions, but it does not stop the faces drifting
   (`docs\build-provenance.md`, D5c).
+- **Reference images do not hold identity yet.** In this build they only feed the scene's
+  description (one short description per reference, by the small director, which can
+  misdescribe a person or the room just like the scene description above, and sometimes
+  still mentions people in a background image); the render is not conditioned on them until
+  the reference adapter arrives. A scene without references renders exactly as before.
 - **Clothing and new people are only partly tracked.** A direction that changes clothing
   ("he puts on a red scarf") or brings someone in ("a second person walks in") is carried
   out, and a requested scarf stayed on in the tests, but the small director updates the

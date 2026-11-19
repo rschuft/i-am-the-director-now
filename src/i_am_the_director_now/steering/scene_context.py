@@ -13,6 +13,13 @@ direction explicitly changes appearance, clothing or setting; that update is rec
 ``requested`` (by that revision), the first description as ``observed`` (a visual description,
 probabilistic like every observation).
 
+Scene references (post-S13 I4): when the user supplied reference images, the anchor is composed of
+one short description per reference, labelled with the user's label ("Anna: ...; Ben: ...", the
+background reference as the setting), and :attr:`SceneContext.appearance_references` holds the
+fingerprint of the reference set it was composed from (:func:`reference_set_sha256`); a later change
+of the set makes the next direction compose it again. Empty: the anchor was written the original way
+(from the scene's opening image, the implicit reference 1).
+
 This type enforces the memory budget so a caller cannot exceed the director's context
 window. It is persisted as rows, not as model context (S10, :mod:`...persistence.store`):
 after a restart the same bounded value is rebuilt from SQLite, so the next director input
@@ -21,6 +28,9 @@ equals the one an uninterrupted run would have sent.
 
 from __future__ import annotations
 
+import hashlib
+import json
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 MAX_RECENT_BEATS = 4
@@ -28,9 +38,18 @@ COMMITTED = "committed"  # the outcome of a request whose render was accepted (n
 MAX_SUMMARY_CHARS = 2800  # ~700 tokens
 MAX_ITEMS = 8
 MAX_ITEM_CHARS = 240
-MAX_APPEARANCE_CHARS = 900  # ~200 tokens: a few sentences
+MAX_APPEARANCE_CHARS = 900  # ~200 tokens: a few sentences (one description)
+# A scene's anchor composed of labelled reference descriptions (post-S13 I4) may be longer; an anchor
+# written the original way is one description and never exceeds MAX_APPEARANCE_CHARS.
+MAX_SCENE_APPEARANCE_CHARS = 1200
 APPEARANCE_OBSERVED = "observed"  # described by the director from the scene's opening image
 APPEARANCE_REQUESTED = "requested"  # changed because a direction explicitly asked for it
+
+
+def reference_set_sha256(items: Iterable[tuple[str, str, str]]) -> str:
+    """The fingerprint of an ordered reference set: ``(role, label, image SHA-256)`` per slot, in order."""
+    data = json.dumps([list(item) for item in items], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
 
 def _clip(text: str, limit: int) -> str:
@@ -64,11 +83,15 @@ class SceneContext:
     appearance: str = ""  # the scene's appearance anchor ("" = none yet)
     appearance_origin: str = ""  # APPEARANCE_OBSERVED | APPEARANCE_REQUESTED ("" with no anchor)
     appearance_revision: int = 0  # the revision whose direction wrote it
+    # The reference set the anchor was composed from (reference_set_sha256; post-S13 I4). "": written
+    # the original way, from the scene's opening image (no references supplied).
+    appearance_references: str = ""
 
     def __post_init__(self) -> None:
         # Enforce the memory budget at construction; keep the most recent items.
         object.__setattr__(self, "summary", _clip(self.summary, MAX_SUMMARY_CHARS) if self.summary else "")
-        object.__setattr__(self, "appearance", _clip(self.appearance, MAX_APPEARANCE_CHARS) if self.appearance else "")
+        appearance = _clip(self.appearance, MAX_SCENE_APPEARANCE_CHARS) if self.appearance else ""
+        object.__setattr__(self, "appearance", appearance)
         if self.appearance and self.appearance_origin not in (APPEARANCE_OBSERVED, APPEARANCE_REQUESTED):
             raise ValueError(f"appearance origin must be observed or requested, not {self.appearance_origin!r}")
         object.__setattr__(
@@ -108,13 +131,15 @@ class SceneContext:
         requested: str,
         appearance: str | None = None,
         appearance_origin: str | None = None,
+        appearance_references: str | None = None,
     ) -> SceneContext:
         """The next context revision after an accepted render of ``requested`` at ``revision``.
 
         The request is recorded as requested with outcome ``committed``; it is never promoted
         to an observed fact (``observed`` stays unset until a visual check fills it). A new or
         updated appearance anchor (``appearance`` with its origin) is committed with it;
-        otherwise the scene's anchor is kept unchanged.
+        otherwise the scene's anchor is kept unchanged. ``appearance_references``: the reference set
+        a new anchor was composed from ("" or None: none).
         """
         changed = bool(appearance) and appearance_origin in (APPEARANCE_OBSERVED, APPEARANCE_REQUESTED)
         return SceneContext(
@@ -128,6 +153,7 @@ class SceneContext:
             appearance=appearance if changed else self.appearance,
             appearance_origin=appearance_origin if changed else self.appearance_origin,
             appearance_revision=revision if changed else self.appearance_revision,
+            appearance_references=(appearance_references or "") if changed else self.appearance_references,
         )
 
     def appearance_label(self) -> str:
@@ -136,6 +162,8 @@ class SceneContext:
             return "none"
         if self.appearance_origin == APPEARANCE_REQUESTED:
             return f"changed as requested by the user's direction at revision {self.appearance_revision}"
+        if self.appearance_references:
+            return f"described by the director from the user's reference images (revision {self.appearance_revision})"
         return f"observed by the director in the scene's opening image (revision {self.appearance_revision})"
 
     def render(self) -> str:

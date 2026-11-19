@@ -40,6 +40,14 @@ What it owns:
   scene reference conditioning, the commit rules) is unchanged.
 * **Scene size** (post-S13 D-ui). Each epoch has one render profile, chosen when its starting image
   is submitted (``SeedSubmitted.size``); every segment of the epoch renders at it.
+* **Scene references** (post-S13 I4, :mod:`.references`). The scene's ordered reference set (user-supplied
+  images with label and role) comes with the starting image or later (:class:`ReferencesChanged`). Each
+  revision takes the set as it is when the revision is submitted (a later change applies from the next
+  one) and records it (``SessionRecord.references``), marking a set that differs from the previous
+  revision's as a user-supplied change; the director describes the references for the scene's
+  appearance, and a render's job carries them for the worker request's optional ``references`` key
+  (not attached to the render: no reference adapter). No references: the starting image is the implicit
+  reference 1 and everything is exactly as before.
 * **Render progress and prompt revisions** (post-S13 D-ui). The worker's progress of the active
   job's render is kept on the active job and emitted as ``job.progress`` (no record changes). Each
   record lists the fingerprint of every built-in prompt it used (``prompts``).
@@ -52,6 +60,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.types import (
     TERMINAL_PHASES,
     ActionPackaged,
@@ -78,6 +87,8 @@ from i_am_the_director_now.domain.types import (
     RenderAction,
     RenderOutcome,
     RenderProfile,
+    ReferenceImage,
+    ReferencesChanged,
     RenderProgress,
     RestoredScene,
     RevisionKind,
@@ -192,6 +203,9 @@ class _Revision:
     conditioning: dict[str, Any] | None = None
     direct: bool = False  # the director is off for this submission (post-S13 D-ui)
     prompts: dict[str, str] = field(default_factory=dict)  # prompt id -> SHA-256 of what it used
+    references: dict[str, Any] | None = None  # the effective reference set as recorded (post-S13 I4)
+    ref_images: tuple[ReferenceImage, ...] = ()  # its usable user-supplied images (slot order)
+    appearance_references: str | None = None  # the set the director composed the appearance from
 
     def record(self) -> SessionRecord:
         return SessionRecord(
@@ -218,6 +232,7 @@ class _Revision:
             appearance_origin=self.appearance_origin,
             conditioning=self.conditioning,
             prompts=dict(self.prompts) or None,
+            references=self.references,
         )
 
     @classmethod
@@ -231,7 +246,7 @@ class _Revision:
             boundary_anchor_id=r.boundary_anchor_id, boundary_anchor_sha256=r.boundary_anchor_sha256,
             job_id=r.job_id, result=r.result, error=r.error, timings=dict(r.timings_ms),
             appearance=r.appearance, appearance_origin=r.appearance_origin, conditioning=r.conditioning,
-            direct=r.direction_mode is DirectionMode.DIRECT, prompts=dict(r.prompts or {}),
+            direct=r.direction_mode is DirectionMode.DIRECT, prompts=dict(r.prompts or {}), references=r.references,
         )  # fmt: skip
 
 
@@ -270,6 +285,9 @@ class Coordinator:
         self._head_revision: int | None = None
         self._reference: AnchorInfo | None = None  # the scene's reference frame (post-S13 D5c)
         self._reference_note = "no scene yet"  # which reference it is, or why there is none
+        self._references: tuple[ReferenceImage, ...] = ()  # the scene's user-supplied reference set (post-S13 I4)
+        self._references_last: str | None = None  # the set fingerprint the epoch's latest revision recorded
+        self._references_step: tuple[int, tuple[ReferenceImage, ...]] | None = None
         self._context = SceneContext(epoch=self._epoch)
         self._opening: int | None = None  # the epoch's seed revision until it is published
         self._pending: int | None = None  # at most one instruction not yet on the GPU
@@ -308,6 +326,13 @@ class Coordinator:
         self._context, self._last_error = r.context, r.last_error
         self._profile = r.profile or self.config.profile
         self._reference = r.reference_anchor
+        self._references = tuple(r.references)
+        self._references_last = None
+        for record in sorted(r.records, key=lambda rec: rec.revision):
+            if record.epoch == r.epoch:
+                recorded = (record.references or {}).get("set_sha256")
+                # A revision of an earlier build recorded no set: it used the starting image (implicit).
+                self._references_last = recorded or refs.effective_sha256((), r.preview.sha256)
         self._reference_note = (
             _reference_basis(r.reference_anchor, r.context) if r.reference_anchor is not None
             else "the scene's reference frame could not be restored (its media is missing or does not verify)"
@@ -322,10 +347,12 @@ class Coordinator:
         """
         self._effects, self._events, self._changed, self._commit = [], [], {}, None
         self._epoch_start = None
+        self._references_step = None
         status_before = (self._epoch, self._status)
         handlers = {
             SeedSubmitted: self._on_seed,
             InstructionSubmitted: self._on_instruction,
+            ReferencesChanged: self._on_references,
             DirectorPromptObserved: self._on_prompt,
             RenderProgress: self._on_progress,
             DirectionResolved: self._on_direction_resolved,
@@ -345,7 +372,7 @@ class Coordinator:
         status_after = (self._epoch, self._status)
         step = Step(
             tuple(self._effects), tuple(self._events), records, revision, self._commit, self._epoch_start,
-            status_after if status_after != status_before else None,
+            status_after if status_after != status_before else None, self._references_step,
         )  # fmt: skip
         self._prune()
         return step
@@ -377,6 +404,7 @@ class Coordinator:
             profile=self._profile,
             records=tuple(self._revisions[r].record() for r in sorted(self._revisions)),
             last_error=self._last_error,
+            references=self._references,
         )
 
     # -- bookkeeping -------------------------------------------------------------------
@@ -459,6 +487,10 @@ class Coordinator:
                 choices = ", ".join(f"{w}x{h}" for w, h in sizes)
                 raise SubmissionRejected(f"unsupported render size {size}; the sizes are {choices}")
             profile = RenderProfile(size[0], size[1], profile.fps, profile.frames)
+        try:
+            references = refs.check_set(ev.references)
+        except refs.ReferenceRejected as exc:
+            raise SubmissionRejected(str(exc)) from None
 
         self._supersede_epoch("superseded by a new starting image")
         self._epoch = self._next_epoch
@@ -471,6 +503,7 @@ class Coordinator:
         self._preview = UploadRef(ev.image_path, ev.image_sha256)
         self._head_anchor = self._head_bundle = self._head_revision = None
         self._reference, self._reference_note = None, "the scene's opening is not committed yet"
+        self._references, self._references_last = references, None
         self._context = SceneContext(epoch=self._epoch, context_revision=self._take_context_revision())
         self._emit(
             "scene.epoch", revision, epoch=self._epoch, mode=str(mode), upload_sha256=ev.image_sha256,
@@ -478,6 +511,7 @@ class Coordinator:
         )  # fmt: skip
         rec = _Revision(revision, self._epoch, kind, seed, Phase.RECEIVED, profile, ev.at)
         self._revisions[revision] = rec
+        self._take_references(rec)
         self._set_phase(rec, Phase.RECEIVED)
         if mode is SeedMode.LITERAL_ANCHOR:
             # Image only: the normalized upload IS A0, committed now and published as anchor.png.
@@ -491,7 +525,8 @@ class Coordinator:
         else:
             # Seeded opening: the upload is only the literal first frame (and the preview).
             rec.boundary_anchor_sha256 = ev.image_sha256
-        self._epoch_start = EpochStart(self._epoch, mode, revision, seed, self._preview, self._context, profile)
+        self._epoch_start = EpochStart(self._epoch, mode, revision, seed, self._preview, self._context, profile,
+                                       references)  # fmt: skip
         self._opening = revision
         self._set_phase(rec, Phase.QUEUED)
         if seed is not None and ev.direct:
@@ -539,6 +574,7 @@ class Coordinator:
             revision, self._epoch, RevisionKind.CONTINUATION, text, Phase.RECEIVED, self._profile, ev.at
         )
         self._revisions[revision] = rec
+        self._take_references(rec)
         self._set_phase(rec, Phase.RECEIVED)
         self._pending = revision
         if self._status is EpochStatus.INITIALIZING:
@@ -551,6 +587,32 @@ class Coordinator:
         if ev.direct:
             self._resolve_direct(rec)
         return revision
+
+    def _take_references(self, rec: _Revision) -> None:
+        """The revision uses the scene's reference set as it is now (a later change applies from the next)."""
+        assert self._preview is not None
+        rec.ref_images = refs.usable(self._references)
+        rec.references = refs.record_for(self._references, self._preview.path, self._preview.sha256,
+                                         self._references_last)  # fmt: skip
+        self._references_last = rec.references["set_sha256"]
+
+    def _on_references(self, ev: ReferencesChanged) -> None:
+        if self._status is EpochStatus.NONE:
+            raise SubmissionRejected("no scene yet: references come with a starting image")
+        if self._status is EpochStatus.FAILED:
+            raise SubmissionRejected("the scene opening failed: upload a starting image again")
+        if ev.change not in refs.CHANGES:
+            raise SubmissionRejected(f"unknown reference change {ev.change!r}")
+        try:
+            references = refs.check_set(ev.references)
+        except refs.ReferenceRejected as exc:
+            raise SubmissionRejected(str(exc)) from None
+        self._references = references
+        self._references_step = (self._epoch, references)
+        # Ids and hashes only: labels are the user's words and stay out of the event log.
+        self._emit("scene.references", None, change=ev.change, count=len(references),
+                   set_sha256=refs.set_sha256(refs.usable(references)) if references else None,
+                   ref_ids=[r.ref_id for r in references])  # fmt: skip
 
     def _on_prompt(self, ev: DirectorPromptObserved) -> None:
         if ev.sha256 and ev.sha256 != self._prompt_sha:
@@ -600,6 +662,12 @@ class Coordinator:
         rec.director_prompt_sha256 = p.prompt_sha256
         rec.context_revision = p.context_revision
         rec.appearance, rec.appearance_origin = p.appearance, p.appearance_origin
+        rec.appearance_references = p.appearance_references
+        rec.references = refs.with_descriptions(rec.references, p.reference_descriptions)
+        if rec.references is not None and p.appearance_references:
+            # The set the appearance was composed from, kept so that startup recovery commits an adopted
+            # bundle's context exactly as this publish will.
+            rec.references = {**rec.references, "appearance_references": p.appearance_references}
         rec.timings["director_ms"] = p.director_ms
         rec.prompts["director_system"] = p.prompt_sha256
         if p.appearance_prompt_sha256:
@@ -661,7 +729,7 @@ class Coordinator:
             self._set_phase(opening, Phase.DIRECTING, image="upload")
             self._effects.append(
                 StartOpeningDirection(eid, self._epoch, opening.revision, self._preview.path, opening.instruction,
-                                      self._prompt_sha)  # fmt: skip
+                                      self._prompt_sha, opening.ref_images)  # fmt: skip
             )
             return True
         rec = self._rev(self._pending)
@@ -674,9 +742,14 @@ class Coordinator:
         eid = self._effect_id()
         self._director = _DirectorCall(eid, rec.revision, self._epoch)
         self._set_phase(rec, Phase.DIRECTING, anchor_id=self._head_anchor.anchor_id)
+        # Every reference removed after the appearance was composed from references: describe the starting
+        # image (the implicit reference 1) again, as the scene's opening did.
+        starting = None
+        if not rec.ref_images and self._context.appearance_references and self._preview is not None:
+            starting = self._preview.path
         self._effects.append(
             StartContinuationDirection(eid, self._epoch, rec.revision, self._head_anchor, rec.instruction,
-                                       self._context, self._prompt_sha)  # fmt: skip
+                                       self._context, self._prompt_sha, rec.ref_images, starting)  # fmt: skip
         )
         return True
 
@@ -691,7 +764,7 @@ class Coordinator:
         rec.boundary_anchor_id, rec.boundary_anchor_sha256 = cond_anchor, cond_sha
         return JobSpec(
             job_id, rec.epoch, rec.revision, rec.kind, render_mode, prompt, cond_path, cond_sha, cond_anchor,
-            job_seed(job_id, prompt), self._gpu_bundle, rec.profile, reference, reference_note,
+            job_seed(job_id, prompt), self._gpu_bundle, rec.profile, reference, reference_note, rec.ref_images,
         )  # fmt: skip
 
     def _continuation_reference(self, proposal: Proposal) -> tuple[AnchorInfo | None, str]:
@@ -916,6 +989,7 @@ class Coordinator:
             self._context = self._context.with_committed_beat(
                 context_revision=self._take_context_revision(), revision=rec.revision, requested=rec.instruction,
                 appearance=rec.appearance, appearance_origin=rec.appearance_origin,
+                appearance_references=rec.appearance_references,
             )  # fmt: skip
         has_action = job.kind is not RevisionKind.LITERAL_ANCHOR
         rec.result = published_result(ev.bundle_id, has_action, anchor)

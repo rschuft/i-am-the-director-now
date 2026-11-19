@@ -22,6 +22,13 @@ Post-S13 D-ui: the GPU worker's progress (phases and diffusion steps) is deliver
 coordinator as :class:`~.types.RenderProgress` events (``job.progress`` on the SSE stream); a
 submission carries the scene size (a new scene) and whether the director is off (a direct prompt).
 
+Scene references (post-S13 I4): reference images come with a starting image (:meth:`SceneRuntime.submit_seed`)
+or later (:meth:`SceneRuntime.add_reference` and the other reference operations). Each is normalized into
+the managed uploads (no metadata, long side at most 2048, never cropped) before the coordinator sees the
+change; the current set is held for the scene's life, its director descriptions are cached in SQLite, and
+a render request carries the revision's set in its optional ``references`` key (verified by SHA-256 first;
+not attached to the render). Nothing here logs a label.
+
 Scene memory (S10) is SQLite (:class:`~..persistence.store.SqliteSceneStore`): every step's
 changes are saved in one transaction inside the same critical section, so a publish (the
 rename) is followed by its commit before any other event is handled. On construction,
@@ -47,6 +54,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.coordinator import Coordinator, CoordinatorConfig, SubmissionRejected
 from i_am_the_director_now.domain.types import (
     TERMINAL_PHASES,
@@ -65,6 +73,8 @@ from i_am_the_director_now.domain.types import (
     PackageAction,
     Proposal,
     PublishBundle,
+    ReferenceImage,
+    ReferencesChanged,
     RenderAction,
     RenderOutcome,
     RenderProfile,
@@ -79,7 +89,8 @@ from i_am_the_director_now.domain.types import (
     Step,
 )
 from i_am_the_director_now.inference import recipe
-from i_am_the_director_now.inference.protocol import Complete, Progress, RenderRequest
+from i_am_the_director_now.inference.protocol import Complete, Progress, ReferenceInput, RenderRequest
+from i_am_the_director_now.media.anchors import AnchorError
 from i_am_the_director_now.media.gc import CEILING_BYTES, Holds, MediaReclaimer, tree_bytes
 from i_am_the_director_now.media.leases import Lease, LeaseBook, asset_for_media, from_iso_utc, iso_utc
 from i_am_the_director_now.media.prefix import PrefixChoice, first_frame
@@ -87,7 +98,7 @@ from i_am_the_director_now.media.stream import REMUX_DIR
 from i_am_the_director_now.media.reference import choose_reference
 from i_am_the_director_now.persistence.recovery import RecoveryReport, ids_after_existing_media, recover
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
-from i_am_the_director_now.steering.director import AnchorRef, DirectorResult
+from i_am_the_director_now.steering.director import AnchorRef, DescriptionKey, DirectorReference, DirectorResult
 from i_am_the_director_now.steering.scene_context import SceneContext
 
 __all__ = [
@@ -140,6 +151,17 @@ class RendererPort(Protocol):
 class NormalizedUpload:
     path: Path
     sha256: str
+    width: int = 0
+    height: int = 0
+
+
+@dataclass(frozen=True)
+class ReferenceUpload:
+    """A reference image as submitted (post-S13 I4): the received file, its label and role."""
+
+    source: Path
+    label: str
+    role: str
 
 
 @dataclass(frozen=True)
@@ -163,6 +185,10 @@ class MediaPort(Protocol):
     published_root: Path
 
     def normalize_upload(self, source: Path, dest: Path, *, width: int, height: int) -> NormalizedUpload: ...
+
+    def normalize_reference(self, source: Path, dest: Path) -> NormalizedUpload:
+        """Store a reference image (post-S13 I4): no metadata, long side at most 2048, never cropped."""
+        ...
 
     def package(self, request: RenderRequest, result: Complete, direction: DirectorResult | None) -> StagedAnchor: ...
 
@@ -200,13 +226,13 @@ class ServiceDirector:
         """The resident director's :class:`~...steering.director.DirectorStatus` (diagnostics)."""
         return self.service.status()
 
-    def resolve_opening(self, image: Path, seed_prompt: str, prompt_sha: str) -> DirectorResult:
-        return self.service.director.resolve_opening(image, seed_prompt, prompt_sha)
+    def resolve_opening(self, image: Path, seed_prompt: str, prompt_sha: str, **references: Any) -> DirectorResult:
+        return self.service.director.resolve_opening(image, seed_prompt, prompt_sha, **references)
 
     def resolve_direction(
-        self, anchor: AnchorRef, instruction: str, context: SceneContext, prompt_sha: str
+        self, anchor: AnchorRef, instruction: str, context: SceneContext, prompt_sha: str, **references: Any
     ) -> DirectorResult:
-        return self.service.director.resolve_direction(anchor, instruction, context, prompt_sha)
+        return self.service.director.resolve_direction(anchor, instruction, context, prompt_sha, **references)
 
 
 class FFmpegMedia:
@@ -229,6 +255,12 @@ class FFmpegMedia:
 
         image = normalize_upload(source, dest, width=width, height=height)
         return NormalizedUpload(image.path, image.sha256)
+
+    def normalize_reference(self, source: Path, dest: Path) -> NormalizedUpload:
+        from i_am_the_director_now.media.anchors import normalize_reference
+
+        image = normalize_reference(source, dest)
+        return NormalizedUpload(image.path, image.sha256, image.width, image.height)
 
     def package(self, request: RenderRequest, result: Complete, direction: DirectorResult | None) -> StagedAnchor:
         from i_am_the_director_now.media.package import package_action
@@ -300,6 +332,8 @@ def proposal_from(result: DirectorResult) -> Proposal:
         appearance=result.appearance,
         appearance_origin=result.appearance_origin,
         appearance_prompt_sha256=result.appearance_prompt_sha256,
+        appearance_references=getattr(result, "appearance_references", None),
+        reference_descriptions=getattr(result, "reference_descriptions", None),
     )
 
 
@@ -309,6 +343,28 @@ def _sha256_file(path: Path) -> str:
         for block in iter(lambda: fh.read(1 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+class StoreDescriptionCache:
+    """The director's reference descriptions, cached in SQLite (post-S13 I4); writes go through the runtime."""
+
+    def __init__(self, runtime: SceneRuntime) -> None:
+        self._runtime = runtime
+
+    def get(self, key: DescriptionKey) -> str | None:
+        if self._runtime.closed:
+            return None
+        return self._runtime.store.reference_description(key.sha256, key.role, key.request_sha256, key.director_id)
+
+    def put(self, key: DescriptionKey, text: str) -> None:
+        with self._runtime._lock:
+            if not self._runtime.closed:
+                self._runtime.store.save_reference_description(key.sha256, key.role, key.request_sha256,
+                                                               key.director_id, text)  # fmt: skip
+
+
+def director_references(references: Sequence[ReferenceImage]) -> tuple[DirectorReference, ...]:
+    return tuple(DirectorReference(slot, r.role, r.label, Path(r.path), r.sha256) for slot, r in enumerate(references, 1))
 
 
 # --- runtime -----------------------------------------------------------------------------
@@ -398,6 +454,7 @@ class SceneRuntime:
             recovery.restored,
         )  # fmt: skip
         self._directions: dict[int, DirectorResult] = {}
+        self._descriptions = StoreDescriptionCache(self)
         self._jobs: dict[str, _JobState] = {}
         self._closed = False
         self.faults: list[str] = []  # driver defects caught on a lane (should stay empty)
@@ -434,17 +491,31 @@ class SceneRuntime:
     # -- submissions -----------------------------------------------------------------
 
     def submit_seed(
-        self, image: Path, seed_prompt: str | None = None, *, size: tuple[int, int] | None = None, direct: bool = False
+        self,
+        image: Path,
+        seed_prompt: str | None = None,
+        *,
+        size: tuple[int, int] | None = None,
+        direct: bool = False,
+        references: Sequence[ReferenceUpload] = (),
     ) -> int:
         """Normalize a starting image and open a new scene epoch; return its revision.
 
         Image only -> literal anchor; image + non-blank seed prompt -> seeded opening. ``size``: the
         new scene's render size (one of ``recipe.SIZES``; default the recipe default): the upload is
         normalized to it and every render of the scene uses it. ``direct``: the seed prompt is sent
-        to LTX as typed (no director). Raises ``AnchorError`` for an unusable image and
-        ``SubmissionRejected`` for an unsupported size (nothing changes).
+        to LTX as typed (no director). ``references``: the scene's reference images in slot order (post-S13
+        I4), each normalized into the managed uploads. Raises ``AnchorError`` for an unusable image and
+        ``SubmissionRejected`` for an unsupported size or reference set (nothing changes).
         """
         self._check_open()
+        if len(references) > refs.MAX_REFERENCES:
+            raise SubmissionRejected(f"a scene has at most {refs.MAX_REFERENCES} references")
+        for item in references:
+            try:
+                refs.checked_label(item.label), refs.checked_role(item.role)
+            except refs.ReferenceRejected as exc:
+                raise SubmissionRejected(str(exc)) from None
         if size is None:
             size = (self._coordinator.config.profile.width, self._coordinator.config.profile.height)
         try:
@@ -453,10 +524,91 @@ class SceneRuntime:
             raise SubmissionRejected(str(exc)) from None
         dest = self.media.uploads_root / f"upload_{uuid.uuid4().hex[:16]}.png"  # see UPLOAD_ID_RE
         upload = self.media.normalize_upload(Path(image), dest, width=width, height=height)
-        step = self._deliver(SeedSubmitted(os.path.realpath(upload.path), upload.sha256, seed_prompt, self._clock(),
-                                           (width, height), direct))  # fmt: skip
+        images: list[ReferenceImage] = []
+        try:
+            for item in references:
+                images.append(self._normalized_reference(item.source, item.label, item.role))
+            step = self._deliver(SeedSubmitted(os.path.realpath(upload.path), upload.sha256, seed_prompt, self._clock(),
+                                               (width, height), direct, tuple(images)))  # fmt: skip
+        except (AnchorError, SubmissionRejected):
+            # Nothing was accepted: the images normalized for this submission are not kept.
+            self._drop_files([upload.path, *(r.path for r in images)] if references else [r.path for r in images])
+            raise
         assert step.revision is not None
         return step.revision
+
+    # -- scene references (post-S13 I4) ------------------------------------------------
+
+    def _normalized_reference(self, source: Path, label: str, role: str) -> ReferenceImage:
+        """A received reference image normalized into the managed uploads (raises AnchorError)."""
+        ref_id = f"upload_{uuid.uuid4().hex[:16]}"  # see UPLOAD_ID_RE: served like the starting image
+        done = self.media.normalize_reference(Path(source), self.media.uploads_root / f"{ref_id}.png")
+        return ReferenceImage(ref_id, refs.checked_role(role), refs.checked_label(label), os.path.realpath(done.path),
+                              done.sha256, done.width, done.height)  # fmt: skip
+
+    @staticmethod
+    def _drop_files(paths: Any) -> None:
+        for path in paths:
+            Path(path).unlink(missing_ok=True)
+
+    def references(self) -> tuple[ReferenceImage, ...]:
+        with self._lock:
+            return self._coordinator.snapshot().references
+
+    def _change_references(self, change: str, compute: Callable[[tuple[ReferenceImage, ...]], Any],
+                           new: ReferenceImage | None = None) -> tuple[ReferenceImage, ...]:  # fmt: skip
+        """Apply one reference operation to the current set (inside the single writer); returns the new set.
+
+        Raises ``SubmissionRejected`` (a rule) or ``KeyError`` (no such reference); a new image that was
+        not taken is removed again.
+        """
+        try:
+            with self._lock:
+                self._check_open()
+                current = self._coordinator.snapshot().references
+                try:
+                    updated = tuple(compute(current))
+                except refs.ReferenceRejected as exc:
+                    raise SubmissionRejected(str(exc)) from None
+                self._deliver(ReferencesChanged(updated, change, self._clock()))
+                return updated
+        except BaseException:
+            if new is not None:
+                self._drop_files((new.path,))
+            raise
+
+    def add_reference(self, source: Path, label: str, role: str, *, position: int | None = None) -> ReferenceImage:
+        """Add a reference image to the current scene (from its next revision on)."""
+        self._check_open()
+        try:
+            refs.checked_label(label), refs.checked_role(role)
+        except refs.ReferenceRejected as exc:
+            raise SubmissionRejected(str(exc)) from None
+        if len(self.references()) >= refs.MAX_REFERENCES:
+            raise SubmissionRejected(f"a scene has at most {refs.MAX_REFERENCES} references")
+        new = self._normalized_reference(source, label, role)
+        self._change_references("add", lambda current: refs.added(current, new, position), new)
+        return new
+
+    def replace_reference(self, ref_id: str, source: Path) -> ReferenceImage:
+        """Replace a reference's image (it keeps its slot, label and role)."""
+        self._check_open()
+        current = {r.ref_id: r for r in self.references()}
+        if ref_id not in current:
+            raise KeyError(ref_id)
+        new = self._normalized_reference(source, current[ref_id].label, current[ref_id].role)
+        updated = self._change_references("replace", lambda now: refs.replaced(now, ref_id, new), new)
+        return next(r for r in updated if r.ref_id == new.ref_id)
+
+    def edit_reference(self, ref_id: str, *, label: str | None = None, role: str | None = None) -> ReferenceImage:
+        updated = self._change_references("label", lambda now: refs.relabelled(now, ref_id, label, role))
+        return next(r for r in updated if r.ref_id == ref_id)
+
+    def remove_reference(self, ref_id: str) -> tuple[ReferenceImage, ...]:
+        return self._change_references("remove", lambda now: refs.removed(now, ref_id))
+
+    def reorder_references(self, order: Sequence[str]) -> tuple[ReferenceImage, ...]:
+        return self._change_references("reorder", lambda now: refs.reordered(now, order))
 
     def submit_instruction(self, text: str, *, direct: bool = False) -> int:
         """Queue a continuation instruction; return its revision (raises SubmissionRejected).
@@ -618,6 +770,9 @@ class SceneRuntime:
             hold("reference", snap.reference_anchor.path)  # the scene's reference frame (post-S13 D5c)
         if snap.preview is not None:
             hold("epoch-upload", snap.preview.path)  # the current epoch's starting image (preview / literal A0)
+        for reference in snap.references:  # the scene's reference images, for the scene's life (post-S13 I4)
+            if reference.status != refs.STATUS_MISSING:
+                hold("reference-image", reference.path)
         if snap.epoch:
             opening = self.store.epoch_opening_bundle(snap.epoch)
             if opening:
@@ -675,12 +830,15 @@ class SceneRuntime:
     def _hold_inputs(self, effect: Effect) -> None:
         """Server holds for what a dispatched effect reads or writes, until it is done."""
         if isinstance(effect, StartOpeningDirection):
-            entry = ("director", (effect.image_path,))
+            entry = ("director", (effect.image_path, *(r.path for r in effect.references)))
         elif isinstance(effect, StartContinuationDirection):
-            entry = ("director", (effect.anchor.path,))
+            starting = () if effect.starting_image is None else (effect.starting_image,)
+            entry = ("director", (effect.anchor.path, *(r.path for r in effect.references), *starting))
         elif isinstance(effect, RenderAction):
             reference = () if effect.job.reference is None else (effect.job.reference.path,)
-            entry = ("gpu", (effect.job.conditioning_path, *reference, str(self._staging_dir(effect.job.job_id))))
+            images = tuple(r.path for r in effect.job.references)
+            entry = ("gpu", (effect.job.conditioning_path, *reference, *images,
+                             str(self._staging_dir(effect.job.job_id))))  # fmt: skip
         elif isinstance(effect, StageAnchor):
             entry = ("gpu", (effect.anchor.path, str(self._staging_dir(effect.job.job_id))))
         elif isinstance(effect, PackageAction):
@@ -803,14 +961,21 @@ class SceneRuntime:
     def _run_director(self, effect: Effect) -> None:
         at_start = self._clock()
         try:
+            # Post-S13 I4: the reference keywords only when the revision has references (or must describe its
+            # starting image again), so a scene without references calls the director exactly as before.
+            extra: dict[str, Any] = {}
+            if effect.references:
+                extra = {"references": director_references(effect.references), "descriptions": self._descriptions}
             if isinstance(effect, StartOpeningDirection):
                 image = Path(effect.image_path)
-                result = self.director.resolve_opening(image, effect.seed_prompt, effect.prompt_sha256)
+                result = self.director.resolve_opening(image, effect.seed_prompt, effect.prompt_sha256, **extra)
             else:
                 assert isinstance(effect, StartContinuationDirection)
+                if effect.starting_image is not None:
+                    extra = {"starting_image": Path(effect.starting_image), "descriptions": self._descriptions}
                 anchor = AnchorRef(effect.anchor.anchor_id, Path(effect.anchor.path), effect.anchor.revision)
                 result = self.director.resolve_direction(
-                    anchor, effect.instruction, effect.context, effect.prompt_sha256
+                    anchor, effect.instruction, effect.context, effect.prompt_sha256, **extra
                 )
         except Exception as exc:  # noqa: BLE001 - reported as the revision's failure
             self._deliver(DirectionFailed(effect.effect_id, f"{type(exc).__name__}: {exc}"[:500], self._clock()))
@@ -858,6 +1023,11 @@ class SceneRuntime:
             common = dict(job_id=job.job_id, revision=job.revision, model_bundle_id=job.gpu_bundle_id,
                           prompt=job.prompt, seed=job.seed, output_dir=os.path.realpath(out_dir),
                           width=job.profile.width, height=job.profile.height, fps=job.profile.fps)  # fmt: skip
+            # Post-S13 I4: the revision's reference images (verified now) ride in the optional ``references``
+            # key; without any the key is absent and the request is exactly what it was before references.
+            sent, dropped = self._verified_references(job.references)
+            if sent:
+                common["references"] = sent
             if job.render_mode == "seeded_opening":
                 request = RenderRequest.seeded_opening(image_path=image, **common)
                 choice = first_frame("upload", "seeded opening: the upload is the literal first frame")
@@ -875,6 +1045,13 @@ class SceneRuntime:
                 request = RenderRequest.continuation(anchor_path=image, prefix=choice.prefix,
                                                      reference_path=reference.path, **common)  # fmt: skip
                 record = {**choice.record, "reference": reference.record}
+            if job.references:
+                kept = [r for r in job.references if r.ref_id not in {d["ref_id"] for d in dropped}]
+                record = {**record, "references": {
+                    "attached": False, "adapter": refs.ADAPTER_NONE,
+                    "sent": [{"slot": item.slot, "ref_id": r.ref_id, "sha256": r.sha256} for item, r in zip(sent, kept)],
+                    "dropped": dropped,
+                }}  # fmt: skip
             conditioning_sha = _sha256_file(Path(image))  # what is actually dispatched
             complete = self.renderer.render(request, timeout_s=self.render_timeout_s,
                                             on_progress=self._progress_reporter(effect.effect_id, job.job_id, "action"))  # fmt: skip
@@ -902,6 +1079,23 @@ class SceneRuntime:
         staged = self.media.stage_anchor(job.job_id, Path(effect.anchor.path), width=job.profile.width,
                                          height=job.profile.height)  # fmt: skip
         return AnchorStaged(effect.effect_id, staged.sha256, self._elapsed(started), self._clock())
+
+    @staticmethod
+    def _verified_references(images: Sequence[ReferenceImage]) -> tuple[tuple[ReferenceInput, ...], list[dict[str, Any]]]:
+        """The reference images whose file still matches its SHA-256 (slot order), and those left out and why."""
+        sent: list[ReferenceInput] = []
+        dropped: list[dict[str, Any]] = []
+        for ref in images:
+            try:
+                ok = _sha256_file(Path(ref.path)) == ref.sha256
+                reason = "its image no longer matches its SHA-256"
+            except OSError:
+                ok, reason = False, "its image is missing"
+            if ok:
+                sent.append(ReferenceInput(os.path.realpath(ref.path), ref.role, ref.label, len(sent) + 1))
+            else:
+                dropped.append({"ref_id": ref.ref_id, "sha256": ref.sha256, "reason": reason})
+        return tuple(sent), dropped
 
     def _publish(self, effect: PublishBundle) -> object:
         started = self._clock()

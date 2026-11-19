@@ -39,6 +39,41 @@ export interface RevisionView {
   media: MediaView | null;
   size?: Size;
   prompts?: Record<string, string> | null; // prompt id -> SHA-256 of what this revision used
+  references?: RevisionReferences | null; // its effective reference set (post-S13 I4); null: an earlier build's
+}
+
+/** A revision's effective reference set, as its session record keeps it (post-S13 I4). */
+export interface RevisionReferences {
+  source: "user" | "implicit";
+  set_sha256: string;
+  change: "user_supplied" | null;
+  attached: boolean;
+  slots: { slot: number; ref_id: string; role: string; label: string; sha256: string; description_sha256: string | null }[];
+  unavailable?: { ref_id: string; role: string; label: string; sha256: string; status: string; reason: string }[];
+}
+
+/** One reference slot of the current scene (post-S13 I4). */
+export interface ReferenceSlotView {
+  ref_id: string;
+  slot: number;
+  role: "subject" | "background";
+  label: string;
+  sha256: string;
+  width: number;
+  height: number;
+  status: "ok" | "missing" | "altered";
+  url: string | null;
+}
+
+export interface ReferencesView {
+  slots: ReferenceSlotView[];
+  implicit: boolean; // no usable reference: the starting image is reference 1
+  implicit_label: string;
+  editable: boolean;
+  attached: boolean; // never in this build (no reference adapter)
+  status: string;
+  applies_to: string;
+  limits: { references: number; subjects: number; backgrounds: number; label_chars: number };
 }
 
 export interface Size {
@@ -77,6 +112,7 @@ export interface StateSnapshot {
   mode: string | null;
   epoch_status: "none" | "initializing" | "ready" | "failed";
   preview: PreviewView | null;
+  references?: ReferencesView;
   segments: SegmentView[]; // every playable segment of the scene, oldest first
   scene_media?: { bundles: number; bytes: number; ceiling_bytes: number; over_ceiling: boolean } | null;
   current: (MediaView & { revision: number | null }) | null;
@@ -154,11 +190,21 @@ export interface SeedAccepted {
   preview: PreviewView | null;
 }
 
-export function postSeed(image: File, seedPrompt: string, direct = false): Promise<SeedAccepted> {
+export interface DraftReference {
+  file: File;
+  label: string;
+  role: "subject" | "background";
+}
+
+export function postSeed(image: File, seedPrompt: string, direct = false, references: DraftReference[] = []): Promise<SeedAccepted> {
   const form = new FormData();
   form.append("image", image, image.name || "image");
   if (seedPrompt.trim()) form.append("seed_prompt", seedPrompt);
   if (direct) form.append("direct", "true");
+  if (references.length > 0) {
+    for (const ref of references) form.append("reference", ref.file, ref.file.name || "reference");
+    form.append("references", JSON.stringify(references.map((r) => ({ label: r.label, role: r.role }))));
+  }
   return call<SeedAccepted>("/api/seed", {
     method: "POST",
     body: form,
@@ -178,6 +224,46 @@ export function postScene(instruction: string, direct = false): Promise<SceneAcc
     method: "POST",
     body: JSON.stringify({ instruction, direct }),
     headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey() },
+  });
+}
+
+// --- scene references (post-S13 I4) -----------------------------------------------------------
+
+export function addReference(file: File, label: string, role: "subject" | "background"): Promise<ReferencesView> {
+  const form = new FormData();
+  form.append("image", file, file.name || "reference");
+  form.append("label", label);
+  form.append("role", role);
+  return call<ReferencesView>("/api/references", { method: "POST", body: form });
+}
+
+export function replaceReference(refId: string, file: File): Promise<ReferencesView> {
+  const form = new FormData();
+  form.append("image", file, file.name || "reference");
+  return call<ReferencesView>(`/api/references/${encodeURIComponent(refId)}/image`, { method: "PUT", body: form });
+}
+
+export function editReference(refId: string, change: { label?: string; role?: string }): Promise<ReferencesView> {
+  return call<ReferencesView>(`/api/references/${encodeURIComponent(refId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(change),
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+export function removeReference(refId: string): Promise<ReferencesView> {
+  return call<ReferencesView>(`/api/references/${encodeURIComponent(refId)}`, {
+    method: "DELETE",
+    body: "{}", // a state-changing request declares its body (the loopback guard)
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+export function reorderReferences(order: string[]): Promise<ReferencesView> {
+  return call<ReferencesView>("/api/references/order", {
+    method: "PUT",
+    body: JSON.stringify({ order }),
+    headers: { "Content-Type": "application/json" },
   });
 }
 

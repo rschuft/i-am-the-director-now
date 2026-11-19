@@ -141,6 +141,10 @@ class BundleMedia:
         image = anchors.normalize_upload(Path(source), Path(dest), width=width, height=height)
         return NormalizedUpload(image.path, image.sha256)
 
+    def normalize_reference(self, source, dest):  # post-S13 I4: the real reference normalization
+        image = anchors.normalize_reference(Path(source), Path(dest))
+        return NormalizedUpload(image.path, image.sha256, image.width, image.height)
+
     def package(self, request, result, direction):
         staging = self.staging_root / request.job_id
         action = staging / "action.mp4"

@@ -118,6 +118,27 @@ class UploadRef:
 
 
 @dataclass(frozen=True)
+class ReferenceImage:
+    """One reference slot of a scene (post-S13 I4): a user-supplied image, never a frame of the scene.
+
+    Its slot is its 1-based position in the scene's ordered set. ``status`` is ``ok``, or why the image
+    cannot be used: ``missing`` / ``altered`` (startup re-verification of its SHA-256).
+    """
+
+    ref_id: str  # the managed upload id (``upload_<16 hex>``); also its media id
+    role: str  # "subject" | "background"
+    label: str  # the user's short label (treated like a prompt: never logged)
+    path: str
+    sha256: str
+    width: int
+    height: int
+    status: str = "ok"
+
+    def to_json(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class Proposal:
     """A director result as the coordinator sees it (no image bytes, no model objects)."""
 
@@ -136,6 +157,10 @@ class Proposal:
     appearance: str | None = None  # the scene's appearance anchor this prompt starts with (None: none)
     appearance_origin: str | None = None  # "observed" (new) | "requested" (changed) | "kept" | None
     appearance_prompt_sha256: str | None = None  # the appearance request revision sent (None: none sent)
+    # Post-S13 I4: the reference set fingerprint the appearance was composed from (None/"": none) and
+    # the SHA-256 of each reference's description by the reference image's SHA-256.
+    appearance_references: str | None = None
+    reference_descriptions: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -158,6 +183,9 @@ class JobSpec:
     # None; ``reference_note`` says which reference it is, or why there is none.
     reference: AnchorInfo | None = None
     reference_note: str | None = None
+    # Post-S13 I4: the revision's user-supplied reference images (its effective set, slot order). They
+    # ride in the worker request's optional ``references`` key and are not attached to the render.
+    references: tuple[ReferenceImage, ...] = ()
 
     @property
     def bundle_id(self) -> str:
@@ -199,6 +227,7 @@ class SeedSubmitted:
     at: float | None = None
     size: tuple[int, int] | None = None
     direct: bool = False
+    references: tuple[ReferenceImage, ...] = ()  # post-S13 I4: supplied with the starting image (normalized)
 
 
 @dataclass(frozen=True)
@@ -206,6 +235,19 @@ class InstructionSubmitted:
     text: str
     at: float | None = None
     direct: bool = False  # post-S13 D-ui: the text is the LTX prompt as typed (no director)
+
+
+@dataclass(frozen=True)
+class ReferencesChanged:
+    """The user changed the current scene's reference set (post-S13 I4): the complete new ordered set.
+
+    ``change`` names the operation (add | label | replace | remove | reorder). It applies from the next
+    submitted revision, which records it as a user-supplied change.
+    """
+
+    references: tuple[ReferenceImage, ...]
+    change: str
+    at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -292,6 +334,7 @@ class JobFailed:
 InputEvent = (
     SeedSubmitted
     | InstructionSubmitted
+    | ReferencesChanged
     | DirectorPromptObserved
     | RenderProgress
     | DirectionResolved
@@ -317,6 +360,7 @@ class StartOpeningDirection:
     image_path: str
     seed_prompt: str
     prompt_sha256: str
+    references: tuple[ReferenceImage, ...] = ()  # post-S13 I4: described for the scene's appearance
     lane: ClassVar[Lane] = Lane.DIRECTOR
 
 
@@ -331,6 +375,10 @@ class StartContinuationDirection:
     instruction: str
     context: SceneContext
     prompt_sha256: str
+    references: tuple[ReferenceImage, ...] = ()  # post-S13 I4: the revision's user-supplied references
+    # Post-S13 I4: the starting image (the implicit reference 1) to describe again, when the user removed
+    # every reference after the scene's appearance had been composed from them; None otherwise.
+    starting_image: str | None = None
     lane: ClassVar[Lane] = Lane.DIRECTOR
 
 
@@ -444,6 +492,9 @@ class SessionRecord:
     # Post-S13 D-ui: SHA-256 of every built-in prompt this revision used, by prompt id
     # (steering/prompts.py): director_system, appearance_request (when a description was requested).
     prompts: dict[str, str] | None = None
+    # Post-S13 I4: the revision's effective reference set (domain/references.py ``record_for``): slots with
+    # role, label, SHA-256 and description fingerprint, whether the user changed it, what is unavailable.
+    references: dict[str, Any] | None = None
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)
@@ -487,6 +538,7 @@ class SceneSnapshot:
     records: tuple[SessionRecord, ...]  # recent revisions, oldest first
     last_error: str | None
     reference_anchor: AnchorInfo | None = None  # the scene's reference frame (post-S13 D5c)
+    references: tuple[ReferenceImage, ...] = ()  # the scene's current user-supplied reference set (post-S13 I4)
 
     def record(self, revision: int) -> SessionRecord | None:
         return next((r for r in self.records if r.revision == revision), None)
@@ -512,6 +564,7 @@ class SceneSnapshot:
             "records": [r.to_json() for r in self.records],
             "last_error": self.last_error,
             "reference_anchor": None if self.reference_anchor is None else self.reference_anchor.to_json(),
+            "references": [r.to_json() for r in self.references],
         }
 
 
@@ -526,6 +579,7 @@ class EpochStart:
     upload: UploadRef
     context: SceneContext  # the epoch's first context revision
     profile: RenderProfile | None = None  # the scene's render profile (its size); None: the default
+    references: tuple[ReferenceImage, ...] = ()  # supplied with the starting image (post-S13 I4)
 
 
 @dataclass(frozen=True)
@@ -551,6 +605,9 @@ class RestoredScene:
     # restored (its media is gone or does not verify), so continuations fall back to D5 conditioning.
     reference_anchor: AnchorInfo | None = None
     profile: RenderProfile | None = None  # the scene's render profile (post-S13 D-ui); None: the default
+    # The scene's reference set (post-S13 I4) as recovery re-verified it: an image that is missing or no
+    # longer matches its SHA-256 keeps its slot with that status and is left out of every render.
+    references: tuple[ReferenceImage, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -564,3 +621,4 @@ class Step:
     commit: tuple[AnchorInfo, str, SceneContext] | None = None  # (head anchor, bundle id, context) on publish
     epoch_start: EpochStart | None = None  # a new epoch began in this step
     epoch_status: tuple[int, EpochStatus] | None = None  # (epoch, status) when the status changed
+    references: tuple[int, tuple[ReferenceImage, ...]] | None = None  # (epoch, new set) when the user changed it

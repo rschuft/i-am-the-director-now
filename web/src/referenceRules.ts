@@ -1,0 +1,76 @@
+// Scene reference images (post-S13 I4): the set's rules as the page checks them before sending (pure).
+// The server checks the same rules again (domain/references.py); these only spare a round trip.
+
+export type ReferenceRole = "subject" | "background";
+
+export const MAX_REFERENCES = 5;
+export const MAX_SUBJECTS = 4;
+export const MAX_LABEL_CHARS = 40;
+export const USE_NOTE = "Used for the scene description; identity hold needs the reference adapter";
+
+export interface LabelledRole {
+  label: string;
+  role: ReferenceRole;
+}
+
+/** The label as the server stores it: whitespace collapsed and trimmed. */
+export function normalizedLabel(label: string): string {
+  return label.split(/\s+/).filter(Boolean).join(" ");
+}
+
+/** Why one label is not acceptable among ``others`` (the other labels of the set), or null. */
+export function labelProblem(label: string, others: string[]): string | null {
+  const text = normalizedLabel(label);
+  if (!text) return "Give each reference a short label, for example a name.";
+  if (text.length > MAX_LABEL_CHARS) return `A label is at most ${MAX_LABEL_CHARS} characters.`;
+  if (/[<>{}\u0000-\u001f\u007f]/.test(text)) return "A label cannot contain < > { } or control characters.";
+  const folded = text.toLocaleLowerCase();
+  if (others.some((o) => normalizedLabel(o).toLocaleLowerCase() === folded)) return `Two references are labelled “${text}”.`;
+  return null;
+}
+
+/** Why a whole set is not acceptable, or null. */
+export function setProblem(items: LabelledRole[]): string | null {
+  if (items.length > MAX_REFERENCES) return `A scene has at most ${MAX_REFERENCES} references.`;
+  if (items.filter((i) => i.role === "subject").length > MAX_SUBJECTS) return `At most ${MAX_SUBJECTS} references are subjects.`;
+  if (items.filter((i) => i.role === "background").length > 1) return "At most one reference is the background.";
+  for (let i = 0; i < items.length; i++) {
+    const others = items.filter((_, j) => j !== i).map((o) => o.label);
+    const problem = labelProblem(items[i].label, others);
+    if (problem) return problem;
+  }
+  return null;
+}
+
+/** Whether one more reference of ``role`` fits the set. */
+export function canAdd(items: { role: ReferenceRole }[], role: ReferenceRole): boolean {
+  if (items.length >= MAX_REFERENCES) return false;
+  const count = items.filter((i) => i.role === role).length;
+  return role === "subject" ? count < MAX_SUBJECTS : count < 1;
+}
+
+/** ``list`` with the item at ``index`` moved by ``delta`` places (clamped); a new array. */
+export function moved<T>(list: readonly T[], index: number, delta: number): T[] {
+  const out = [...list];
+  const target = Math.max(0, Math.min(out.length - 1, index + delta));
+  if (index < 0 || index >= out.length || target === index) return out;
+  const [item] = out.splice(index, 1);
+  out.splice(target, 0, item);
+  return out;
+}
+
+/** The one-line summary of the panel: the labels in slot order, or the default. */
+export function summaryText(slots: { label: string; status: string }[], implicitLabel: string): string {
+  if (slots.length === 0) return `None: the ${implicitLabel.toLocaleLowerCase()} is reference 1`;
+  return slots.map((s) => (s.status === "ok" ? s.label : `${s.label} (${s.status})`)).join(" · ");
+}
+
+export function roleText(role: string): string {
+  return role === "background" ? "Background" : "Subject";
+}
+
+export function statusText(status: string): string | null {
+  if (status === "missing") return "Image missing: left out of new segments";
+  if (status === "altered") return "Image changed on disk: left out of new segments";
+  return null;
+}
