@@ -265,7 +265,7 @@ function DirectionBar({ model, enabled, seedOpen, onToggleSeed, directorOn, onDi
       setNote({
         text: initializing
           ? "Queued: it starts as soon as the opening is ready."
-          : "Directing: it plays when the current segment reaches its end.",
+          : "Directing: it joins the scene as soon as it is ready.",
         error: false,
         revision: accepted.revision,
       });
