@@ -165,7 +165,7 @@ _RECORD_COLUMNS = (
     "gpu_bundle_id", "cpu_director_id", "director_prompt_sha256", "context_revision", "settings_json",
     "boundary_anchor_id", "boundary_anchor_sha256", "job_id", "bundle_id", "action_id", "idle_id", "anchor_id",
     "anchor_sha256", "idle_source", "error", "timings_json", "appearance", "appearance_origin", "conditioning_json",
-    "prompts_json", "references_json",
+    "prompts_json", "references_json", "recipe_json",
 )  # fmt: skip
 
 
@@ -179,6 +179,7 @@ def _record_values(r: SessionRecord) -> tuple[Any, ...]:
         res.next_anchor_id, res.next_anchor_sha256, res.idle_source, r.error, _json(r.timings_ms), r.appearance,
         r.appearance_origin, None if r.conditioning is None else _json(r.conditioning),
         None if not r.prompts else _json(r.prompts), None if r.references is None else _json(r.references),
+        None if r.recipe is None else _json(r.recipe),
     )  # fmt: skip
 
 
@@ -209,6 +210,7 @@ def _record_from_row(row: sqlite3.Row) -> SessionRecord:
         conditioning=None if row["conditioning_json"] is None else json.loads(row["conditioning_json"]),
         prompts=None if row["prompts_json"] is None else json.loads(row["prompts_json"]),
         references=None if row["references_json"] is None else json.loads(row["references_json"]),
+        recipe=None if row["recipe_json"] is None else json.loads(row["recipe_json"]),
     )
 
 

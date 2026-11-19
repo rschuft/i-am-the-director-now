@@ -101,7 +101,27 @@ def check_request_paths(request: RenderRequest, roots: tuple[str, ...]) -> Path:
             raise BadRequest(f"motion prefix does not exist: {clip}")
         if clip.stat().st_size > MAX_CONDITIONING_VIDEO_BYTES:
             raise BadRequest(f"motion prefix is larger than {MAX_CONDITIONING_VIDEO_BYTES} bytes: {clip}")
+    if request.reference_adapter is not None:  # post-S13 I5: the references are read only when they condition
+        for ref in request.references or ():
+            image = _real_path_within(ref.path, roots, "reference image")
+            if not image.is_file():
+                raise BadRequest(f"reference image does not exist: {image}")
+            if image.stat().st_size > MAX_CONDITIONING_IMAGE_BYTES:
+                raise BadRequest(f"reference image is larger than {MAX_CONDITIONING_IMAGE_BYTES} bytes: {image}")
     return out
+
+
+def check_reference_adapter(request: RenderRequest, engine: Engine) -> None:
+    """A request's reference adapter must be exactly the one this worker loaded (post-S13 I5)."""
+    wanted = request.reference_adapter
+    if wanted is None:
+        return
+    held = getattr(engine, "reference_adapter_id", None)
+    if held is None:
+        raise BadRequest(f"request conditions through reference adapter {wanted.id}; this worker loaded none")
+    if (wanted.id, wanted.sha256) != tuple(held):
+        raise BadRequest(f"request conditions through reference adapter {wanted.id} ({wanted.sha256[:12]}); "
+                         f"this worker holds {held[0]} ({held[1][:12]})")
 
 
 def verify_ltx_bundle(expected_bundle_id: str):
@@ -198,6 +218,7 @@ class Worker:
                 raise BadRequest(
                     f"request is for bundle {request.model_bundle_id}; this worker holds {self.engine.model_bundle_id}"
                 )
+            check_reference_adapter(request, self.engine)
             output_dir = check_request_paths(request, self.roots)
             self.out.send(Progress(request.job_id, "accepted"))
             read_before = io_read_bytes()

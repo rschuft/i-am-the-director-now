@@ -8,6 +8,23 @@ export const MAX_SUBJECTS = 4;
 export const MAX_LABEL_CHARS = 40;
 export const USE_NOTE = "Used for the scene description; identity hold needs the reference adapter";
 
+/** The panel's status line (the server's identity-hold status), ending in exactly one full stop. */
+export function statusLine(status: string | null | undefined): string {
+  const text = (status || USE_NOTE).trim().replace(/[.\s]+$/, "");
+  return `${text}. Changes apply from the next segment.`;
+}
+
+/** What the Settings switch says about identity hold (post-S13 I5). */
+export function identityHoldNote(hold: { enabled: boolean; available: boolean; note?: string } | null | undefined): string {
+  if (!hold || !hold.available) {
+    const reason = (hold?.note || "No reference adapter is installed.").replace(/^Identity hold is unavailable:\s*/, "");
+    return `Unavailable: ${reason}`;
+  }
+  return hold.enabled
+    ? "On: from the next segment, the scene's reference images (or, with none, the starting image) condition every render through the reference adapter, so faces stay closer to them."
+    : "Off: reference images only describe the scene. Turn it on to condition renders on them from the next segment.";
+}
+
 export interface LabelledRole {
   label: string;
   role: ReferenceRole;

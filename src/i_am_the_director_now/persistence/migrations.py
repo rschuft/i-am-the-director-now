@@ -313,6 +313,16 @@ _V7 = (
     "ALTER TABLE contexts ADD COLUMN references_sha256 TEXT",
 )
 
+# --- migration 8: the render recipe record (post-S13 I5) -------------------------------------------
+#
+# ``scenes.recipe_json``: how each revision's action render was set up beyond its conditioning record:
+# the reference mode that ran (``msr`` through the identity-hold reference adapter, the scene
+# reference ``guide``, or ``none``), the adapter's LoRA id and SHA-256, the slots it used (role, source,
+# image SHA-256), and the stage-2 sigmas when they differ from upstream's. Existing rows get NULL: they
+# were rendered without a reference adapter.
+
+_V8 = ("ALTER TABLE scenes ADD COLUMN recipe_json TEXT",)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
     Migration(2, "model bundle selection per launch", _V2),
@@ -321,6 +331,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(5, "how each action render was conditioned (motion prefix)", _V5),
     Migration(6, "scene render size, direct prompts and per-revision prompt fingerprints", _V6),
     Migration(7, "scene reference images, their descriptions and per-revision reference sets", _V7),
+    Migration(8, "per-revision render recipe record (reference adapter mode)", _V8),
 )
 SCHEMA_VERSION = MIGRATIONS[-1].version
 

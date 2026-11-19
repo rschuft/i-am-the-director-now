@@ -33,6 +33,9 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          size choices with their measured action time (post-S13 D-ui).
 ``PUT /api/settings/prompts/{id}``  ``{"text": ...}``: save an edit (validated); it applies at
                          the next direction. ``POST .../{id}/restore``: back to the shipped default.
+``PUT /api/settings/identity-hold`` ``{"enabled": bool}``: identity hold (post-S13 I5), persisted,
+                         applied from the next segment; 409 with the plain reason when no usable
+                         reference adapter is loaded.
 ``POST /api/playback``   Browser lease heartbeat/release (:mod:`..media.leases`), journaled
                          in SQLite by the runtime; the S12 reclaimer never retires leased media.
 ``GET /media/{id}/{file}`` Published bundle files (manifest-listed names only) and the
@@ -70,7 +73,7 @@ import anyio.to_thread
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import MultipartParser, parse_options_header
 from starlette.concurrency import run_in_threadpool
@@ -572,6 +575,11 @@ class PreferencesPatch(BaseModel):
     fps: int | None = None
 
 
+class IdentityHoldBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: StrictBool
+
+
 class ReferenceEdit(BaseModel):
     model_config = ConfigDict(extra="forbid")
     label: str | None = Field(default=None, max_length=200)
@@ -623,8 +631,18 @@ def _reference_view(slot: int, ref: ReferenceImage) -> dict[str, Any]:
     }  # fmt: skip
 
 
-def references_view(snap: SceneSnapshot, library: MediaLibrary) -> dict[str, Any]:
+_NO_HOLD = {"enabled": False, "available": False, "active": False, "status": refs.USE_NOTE}
+
+
+def identity_hold_view(rt: Any) -> dict[str, Any]:
+    """The runtime's identity-hold view (post-S13 I5); a runtime without one has no adapter."""
+    view = getattr(rt, "identity_hold_view", None)
+    return dict(_NO_HOLD) if view is None else view()
+
+
+def references_view(snap: SceneSnapshot, library: MediaLibrary, hold: dict[str, Any] | None = None) -> dict[str, Any]:
     """The scene's reference images (post-S13 I4), the plain status line and the limits."""
+    hold = hold or dict(_NO_HOLD)
     items = [_reference_view(slot, ref) for slot, ref in enumerate(snap.references, 1)]
     usable = [r for r in snap.references if r.status == refs.STATUS_OK]
     scene = snap.epoch_status in ("initializing", "ready")
@@ -634,8 +652,9 @@ def references_view(snap: SceneSnapshot, library: MediaLibrary) -> dict[str, Any
         "implicit": scene and not usable,
         "implicit_label": refs.IMPLICIT_LABEL,
         "editable": scene,
-        "attached": False,  # this build has no reference adapter: never attached to a render
-        "status": refs.USE_NOTE,
+        "attached": bool(hold.get("active")),  # identity hold conditions the next segment on them (post-S13 I5)
+        "status": hold.get("status", refs.USE_NOTE),
+        "identity_hold": hold,
         "applies_to": "the next segment",
         "limits": {"references": refs.MAX_REFERENCES, "subjects": refs.MAX_SUBJECTS,
                    "backgrounds": refs.MAX_BACKGROUNDS, "label_chars": refs.MAX_LABEL_CHARS,
@@ -948,7 +967,7 @@ def create_app(
                 "mode": None if snap.mode is None else str(snap.mode),
                 "epoch_status": str(snap.epoch_status),
                 "preview": lib.upload_view(snap.preview),
-                "references": references_view(snap, lib),
+                "references": references_view(snap, lib, identity_hold_view(rt)),
                 "segments": _segments(rt, lib, snap),
                 "scene_media": (_media_status(rt) or {}).get("scene"),
                 "current": None
@@ -1010,7 +1029,7 @@ def create_app(
     # -- scene references (post-S13 I4) ----------------------------------------------------
 
     def _references_body(rt: Any) -> dict[str, Any]:
-        return references_view(rt.snapshot(), holder["library"])
+        return references_view(rt.snapshot(), holder["library"], identity_hold_view(rt))
 
     def _reference_change(change: Callable[[], Any]) -> JSONResponse:
         rt = runtime()
@@ -1122,7 +1141,22 @@ def create_app(
                 "applies_to": "the next new scene",
             },
             "prompts_apply_to": "the next direction",
+            "identity_hold": identity_hold_view(rt),
         })  # fmt: skip
+
+    @app.put("/api/settings/identity-hold")
+    def put_identity_hold(body: IdentityHoldBody) -> JSONResponse:
+        rt = runtime()
+        setter = getattr(rt, "set_identity_hold", None)
+        if setter is None:
+            return _json({"detail": "identity hold is not available in this runtime"}, 409)
+        try:
+            view = setter(body.enabled)
+        except SubmissionRejected as exc:
+            return _json({"detail": str(exc), "identity_hold": identity_hold_view(rt)}, 409)
+        except RuntimeError:
+            raise HTTPException(503, "the scene runtime is not running") from None
+        return _json({"identity_hold": view})
 
     def _changed_prompt(prompt_id: str, change: Callable[[Any], Any]) -> JSONResponse:
         rt = runtime()

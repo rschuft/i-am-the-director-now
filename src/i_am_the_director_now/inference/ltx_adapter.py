@@ -57,6 +57,11 @@ Bound upstream API (LTX-2 f0f2f860 / ltx-pipelines 1.6.2, see ``recipe.py`` for 
   an upstream ``ImageConditioningInput.guide`` at a negative pixel frame; ``DistilledPipeline``
   passes it through unchanged (``assert_image_frames_in_clip`` skips guides, ``images_for_chunk``
   places it in the single chunk at its true offset) as a ``VideoConditionByKeyframeIndex``.
+* MSR references (post-S13 I5, identity hold): a request with ``reference_adapter`` names the loaded
+  Licon MSR reference adapter; its references are VAE-encoded at each stage's size, given their learned
+  slot embedding and appended after the clip as clean keyframe tokens at the plugin's negative positions
+  (``inference/msr.py``, wrapping ``_video_conditionings`` like the motion prefix, after it). Such a
+  continuation carries no scene reference guide (the protocol forbids both).
 * Prompt-encoding cache (S05.1): upstream has no precomputed-embeddings input on
   ``DistilledPipeline.__call__``; ``_prepare_run`` calls its ``prompt_encoder`` block
   (``distilled.py:284-290``) and uses only the returned ``EmbeddingsProcessorOutput``. The
@@ -107,7 +112,7 @@ from ltx_pipelines.utils.model_paths import ModelPaths
 from ltx_pipelines.utils.types import ImageConditioningInput, LoadedImageConditioning, OffloadMode
 from PIL import Image
 
-from i_am_the_director_now.inference import lora_fuse, recipe, weight_decode
+from i_am_the_director_now.inference import lora_fuse, msr, recipe, weight_decode
 from i_am_the_director_now.inference.engine import (
     FatalDevice,
     ProgressFn,
@@ -117,6 +122,7 @@ from i_am_the_director_now.inference.engine import (
     WorkerFailure,
     host_memory,
 )
+from i_am_the_director_now.models.reference_adapter import find_reference_adapter
 from i_am_the_director_now.inference.protocol import (
     MEDIA_FORMAT_MP4,
     Conditioning,
@@ -881,9 +887,10 @@ class LtxAdapter:
         self.load_count = 1
         self.cuda_init_count = 1
         self.load_ms = 0.0
-        # Launch-time LoRAs (I3): a reference adapter's extra non-LoRA tensors, by LoRA id, on the
-        # CPU. Loaded and exposed for a later slice; nothing uses them yet.
+        # Launch-time LoRAs (I3): a reference adapter's extra non-LoRA tensors, by LoRA id, on the CPU.
         self.lora_extras: dict[str, dict[str, torch.Tensor]] = {}
+        # Post-S13 I5: the MSR reference adapter built from them (its slot embedding), or None.
+        self.reference_adapter: msr.MsrAdapter | None = None
         self._phases: _Phases | None = None
         current = lambda: self._phases  # noqa: E731
         p = pipeline
@@ -895,6 +902,12 @@ class LtxAdapter:
         p.upsampler = _Timed(p.upsampler, "diffusion", current)
         p.video_decoder = _Timed(p.video_decoder, "decode", current, iterates=True)
         p.audio_decoder = _Timed(p.audio_decoder, "decode", current)
+
+    @property
+    def reference_adapter_id(self) -> tuple[str, str] | None:
+        """(LoRA id, SHA-256) of the loaded MSR reference adapter, or None (the worker's request check)."""
+        adapter = self.reference_adapter
+        return None if adapter is None else (adapter.info.id, adapter.info.sha256)
 
     @classmethod
     def load(cls, bundle: Any) -> LtxAdapter:
@@ -963,8 +976,16 @@ class LtxAdapter:
         for lora in loras:
             if lora.format.extras:
                 adapter.lora_extras[lora.id] = lora_fuse.load_extras(Path(lora.path), lora.format.extras)
-                log.info("LoRA %s: %d extra tensors loaded (unused): %s", lora.id, len(lora.format.extras),
+                log.info("LoRA %s: %d extra tensors loaded: %s", lora.id, len(lora.format.extras),
                          ", ".join(f"{n} {list(t.shape)}" for n, t in adapter.lora_extras[lora.id].items()))  # fmt: skip
+        info, note = find_reference_adapter(loras)
+        if info is not None:
+            adapter.reference_adapter = msr.MsrAdapter(info, msr.slot_state(info, adapter.lora_extras[info.id]))
+            log.info("reference adapter %s (%s): MSR slot embedding dim %d, %d frequencies; references %d frames, "
+                     "strength %g", info.id, info.sha256[:12], info.embedding_dim, info.frequencies,
+                     msr.REFERENCE_FRAMES, msr.GUIDE_STRENGTH)  # fmt: skip
+        elif any(lora.kind == "reference-adapter" for lora in loras):
+            log.warning("reference adapter not usable for identity hold: %s", note)
         adapter.load_ms = (time.perf_counter() - started) * 1000.0
         log.info("pipeline ready in %.0f ms (weights load on first use, then stay in RAM)", adapter.load_ms)
         log.info("mem ready: %s", memory_line(device, registry))
@@ -1003,6 +1024,22 @@ class LtxAdapter:
                     pipeline._video_conditionings = motion.wrap(pipeline._video_conditionings, pipeline.image_conditioner)
                     log.info("job %s: motion prefix %d frames from %s (frame %d on) + anchor, pinned at latent 0",
                              request.job_id, request.prefix.frames, request.prefix.path, request.prefix.start_frame)
+                if request.reference_adapter is not None:
+                    held = self.reference_adapter
+                    if held is None or (held.info.id, held.info.sha256) != (request.reference_adapter.id,
+                                                                            request.reference_adapter.sha256):
+                        raise WorkerFailure(f"job {request.job_id}: reference adapter {request.reference_adapter.id} "
+                                            "is not the one this worker loaded")
+                    with phases.timed("conditioning"):
+                        references = msr.MsrReferences.load(
+                            held, [(r.path, r.role == "background") for r in request.references or ()])
+                    pipeline._video_conditionings = references.wrap(pipeline._video_conditionings,
+                                                                    pipeline.image_conditioner)
+                    log.info("job %s: %d MSR references through %s (slots %s), %d frames each, negative offsets %s",
+                             request.job_id, len(references.slots), held.info.id,
+                             ", ".join(f"{s.slot}{'=background' if s.background else ''}" for s in references.slots),
+                             msr.REFERENCE_FRAMES,
+                             [msr.frame_offset(i, len(references.slots)) for i in range(len(references.slots))])
                 reference = request.reference
                 if reference is not None:
                     log.info("job %s: scene reference %s guides at pixel frame %d (strength %.2f, out of clip)",

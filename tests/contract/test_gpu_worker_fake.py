@@ -386,3 +386,37 @@ def _capture(fn, errors: list) -> None:
         fn()
     except BaseException as exc:  # noqa: BLE001 - asserted by the caller
         errors.append(exc)
+
+
+ADAPTER_SHA = "7cf982168d4f77f44b02943fb458f937f90c89335dcf7cf71b2f425e78bab713"
+
+
+@pytest.mark.parametrize("held", [None, "licon-msr-v2"])
+def test_a_reference_adapter_request_needs_that_adapter_and_its_images(tmp_path, held) -> None:
+    """Post-S13 I5: ``reference_adapter`` is refused unless the worker holds exactly that adapter; then the
+    references are checked like conditioning images."""
+    env = () if held is None else (("IATDN_GPU_WORKER_FAKE_ADAPTER", f"{held}@{ADAPTER_SHA}"),)
+    h = Harness(tmp_path, env=env)
+    try:
+        uploads = h.media / "uploads"
+        uploads.mkdir()
+        shutil.copy(IMAGES / "portrait.jpg", uploads / "upload_0000000000000001.jpg")
+        items = (protocol.ReferenceInput(os.path.realpath(uploads / "upload_0000000000000001.jpg"), "subject", "A", 1),)
+        adapter = protocol.ReferenceAdapterRef("licon-msr-v2", ADAPTER_SHA)
+        request = dataclasses.replace(h.request(), references=items, reference_adapter=adapter)
+        if held is None:
+            with pytest.raises(WorkerJobError) as err:
+                h.render(request)
+            assert err.value.code == "BAD_REQUEST" and "loaded none" in str(err.value)
+            return
+        done = h.render(request)
+        sent = json.loads(Path(done.media_path).read_text(encoding="utf-8"))["request"]
+        assert sent["reference_adapter"] == adapter.to_json() and done.frames == recipe.SEGMENT_FRAMES
+        gone = (protocol.ReferenceInput(os.path.realpath(uploads / "upload_00000000000000ff.png"), "subject", "G", 1),)
+        with pytest.raises(WorkerJobError) as err:
+            h.render(dataclasses.replace(h.request(), references=gone, reference_adapter=adapter))
+        assert err.value.code == "BAD_REQUEST" and "reference image" in str(err.value)
+    finally:
+        h.track()
+        h.client.stop()
+        assert _gone(h.pids)

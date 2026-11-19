@@ -18,9 +18,12 @@ with none left, the default applies again.
 the set as a user-supplied change (:func:`record_for`). A requested appearance change never edits or
 drops a reference.
 
-**No adapter** (this build): references are not attached to renders. They feed the scene's appearance
-description and the evaluation harness only (:data:`USE_NOTE`); the worker request carries them in its
-optional ``references`` key, which the worker accepts and ignores.
+**Identity hold** (post-S13 I5). With the Settings switch on and a usable MSR reference adapter loaded
+(``models/reference_adapter.py``), every new segment's render is conditioned on the revision's references
+through the adapter (:func:`msr_slots`, :func:`reference_prompt`): exactly the user's usable set, or, with
+none, the starting image as reference 1. Off, or with no adapter, references feed the scene's appearance
+description only and the worker request carries them in its optional ``references`` key, which the worker
+ignores. :func:`identity_hold_status` is the panel's plain status line.
 """
 
 from __future__ import annotations
@@ -49,6 +52,12 @@ SOURCE_IMPLICIT = "implicit"
 CHANGE_USER = "user_supplied"
 ADAPTER_NONE = "none"
 USE_NOTE = "Used for the scene description; identity hold needs the reference adapter"
+# Identity hold's default when the user never chose (post-S13 I5): ON only if the I5 measurement passed
+# (docs/build-provenance.md "Identity hold (I5)").
+IDENTITY_HOLD_DEFAULT = False
+IDENTITY_HOLD_KEY = "identity_hold"  # its preferences key
+PROMPT_CONVENTION = "msr-image-slots-v1"
+MAX_PROMPT_CHARS = 4000  # recipe.MAX_LTX_PROMPT_CHARS (kept torch- and inference-free here; a test pins it)
 CHANGES = ("add", "label", "replace", "remove", "reorder")
 _REF_ID_RE = re.compile(r"^upload_[0-9a-f]{16}$")
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -240,3 +249,86 @@ def with_descriptions(record: dict[str, Any] | None, descriptions: dict[str, str
     slots = [{**slot, "description_sha256": descriptions.get(slot["sha256"], slot.get("description_sha256"))}
              for slot in record.get("slots", ())]  # fmt: skip
     return {**record, "slots": slots}
+
+
+# --- identity hold (post-S13 I5) -----------------------------------------------------------------
+
+
+def identity_hold_status(enabled: bool, available: bool, note: str) -> str:
+    """The reference panel's plain status line for the identity-hold state."""
+    if not available:
+        return f"Identity hold is unavailable: {note.removeprefix('Identity hold is unavailable: ')}".rstrip(".") + "."
+    if enabled:
+        return ("Identity hold is on: these references condition every new segment through the reference adapter "
+                "(with none, the starting image does).")
+    return "Identity hold is off: references describe the scene only; turn it on in Settings to condition renders on them."
+
+
+def msr_slots(user: Sequence[tuple[Any, ReferenceImage]], starting: tuple[str, str] | None) -> list[dict[str, Any]]:
+    """The references identity hold sends, in MSR slot order (subjects as given, the background last).
+
+    ``user``: ``(item, image)`` per verified user-supplied reference, in the scene's slot order (``item``
+    is what the request carries, e.g. a protocol ``ReferenceInput``). ``starting``: ``(path, sha256)`` of the
+    verified starting image, sent as reference 1 only when there is no user reference. Each slot:
+    ``{"slot", "source", "role", "label", "path", "ref_id", "sha256"}``; empty: nothing to send.
+    """
+    if user:
+        ordered = [u for u in user if u[1].role == ROLE_SUBJECT] + [u for u in user if u[1].role == ROLE_BACKGROUND]
+        return [{"slot": n, "source": SOURCE_USER, "role": image.role, "label": image.label, "path": str(item.path),
+                 "ref_id": image.ref_id, "sha256": image.sha256} for n, (item, image) in enumerate(ordered, 1)]  # fmt: skip
+    if starting is None:
+        return []
+    path, sha = starting
+    stem = path.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    return [{"slot": 1, "source": SOURCE_IMPLICIT, "role": ROLE_SUBJECT, "label": IMPLICIT_LABEL, "path": path,
+             "ref_id": stem, "sha256": sha}]  # fmt: skip
+
+
+def reference_prompt(prompt: str, slots: Sequence[dict[str, Any]]) -> tuple[str, str | None]:
+    """The LTX prompt with the MSR slot convention, and the prefix it added (``None``: unchanged).
+
+    The adapter's card asks for each reference to be named in the prompt by its slot index ("Use consistent
+    labels such as Image 1, Image 2"; the sample workflow writes "Image 1: <description>" paragraphs before
+    the shot). The scene's description already names each user reference by its label ("Anna: ...",
+    "Setting (Kitchen): ...", director.compose_reference_appearance), so the prefix maps index to label:
+    ``Image 1: Anna. Image 2: the setting, Kitchen.``. With the implicit reference (the starting image) the
+    prompt's own appearance description is that image's description: ``Image 1: <prompt>``. A composition
+    longer than the prompt bound is not made (the prompt goes unchanged).
+    """
+    if not slots:
+        return prompt, None
+    if len(slots) == 1 and slots[0]["source"] == SOURCE_IMPLICIT:
+        prefix = "Image 1:"
+    else:
+        prefix = " ".join(
+            f"Image {s['slot']}: the setting, {s['label']}." if s["role"] == ROLE_BACKGROUND
+            else f"Image {s['slot']}: {s['label']}." for s in slots
+        )  # fmt: skip
+    composed = f"{prefix} {prompt}"
+    if len(composed) > MAX_PROMPT_CHARS:
+        return prompt, None
+    return composed, prefix
+
+
+def recipe_record(*, mode: str, identity_hold: bool, available: bool, adapter: dict[str, Any] | None = None,
+                  slots: Sequence[dict[str, Any]] = (), prefix: str | None = None, frames: int | None = None,
+                  strength: float | None = None, stage_2_sigmas: Sequence[float] | None = None,
+                  reason: str | None = None) -> dict[str, Any]:  # fmt: skip
+    """A revision's render recipe record (``scenes.recipe_json``): which reference mode ran and with what.
+
+    ``mode``: ``msr`` (identity hold through the adapter), ``guide`` (the scene reference guide) or ``none``.
+    Slots carry ids and SHA-256 only (labels are the user's words, kept in ``references_json``).
+    ``stage_2_sigmas``: only when they differ from upstream's (``None``: unchanged).
+    """
+    record: dict[str, Any] = {"reference_mode": mode, "identity_hold": bool(identity_hold),
+                              "adapter_available": bool(available)}  # fmt: skip
+    if mode == "msr":
+        record.update({
+            "adapter": adapter,
+            "slots": [{k: s[k] for k in ("slot", "source", "role", "ref_id", "sha256")} for s in slots],
+            "reference_frames": frames, "strength": strength, "prompt_convention": PROMPT_CONVENTION,
+            "prompt_prefix": prefix, "stage_2_sigmas": None if stage_2_sigmas is None else list(stage_2_sigmas),
+        })  # fmt: skip
+    if reason:
+        record["reason"] = reason
+    return record

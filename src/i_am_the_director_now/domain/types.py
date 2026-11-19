@@ -186,6 +186,9 @@ class JobSpec:
     # Post-S13 I4: the revision's user-supplied reference images (its effective set, slot order). They
     # ride in the worker request's optional ``references`` key and are not attached to the render.
     references: tuple[ReferenceImage, ...] = ()
+    # Post-S13 I5: the scene's starting image (the normalized upload), the implicit reference 1 that
+    # identity hold sends when the revision has no usable user-supplied reference.
+    starting_image: UploadRef | None = None
 
     @property
     def bundle_id(self) -> str:
@@ -208,6 +211,9 @@ class RenderOutcome:
     # {"mode": "first_frame", "image": "anchor"|"upload", "reason": ...}; see media/prefix.py.
     # A continuation's also holds "reference" (post-S13 D5c): see media/reference.py.
     conditioning: dict[str, Any] | None = None
+    # Post-S13 I5: the render recipe record (domain/references.py ``recipe_record``): which reference
+    # mode ran (msr / guide / none), the adapter id and SHA-256, the slots used, stage-2 sigmas if changed.
+    recipe: dict[str, Any] | None = None
 
 
 # --- input events ------------------------------------------------------------------------
@@ -495,6 +501,9 @@ class SessionRecord:
     # Post-S13 I4: the revision's effective reference set (domain/references.py ``record_for``): slots with
     # role, label, SHA-256 and description fingerprint, whether the user changed it, what is unavailable.
     references: dict[str, Any] | None = None
+    # Post-S13 I5: the render recipe record of its action render (RenderOutcome.recipe); None: no render, or
+    # an earlier build's.
+    recipe: dict[str, Any] | None = None
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)

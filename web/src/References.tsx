@@ -22,7 +22,7 @@ import {
   roleText,
   statusText,
   summaryText,
-  USE_NOTE,
+  statusLine,
   type ReferenceRole,
 } from "./referenceRules";
 
@@ -72,7 +72,7 @@ export function ReferencePanel({ view, onChanged }: PanelProps) {
       </summary>
       <div className="ref-body">
         <p className="field-note" data-testid="references-status">
-          {view.status || USE_NOTE}. Changes apply from the next segment.
+          {statusLine(view.status)}
         </p>
         {slots.length > 0 && (
           <ol className="ref-list">
@@ -289,7 +289,8 @@ export function DraftReferences({ drafts, onChange }: DraftProps) {
         <span className="ref-drafts-title">References (optional)</span>
         <span className="field-note">
           Up to {MAX_REFERENCES} images that show who is in the scene (and one background), each with a short label. Without
-          any, the starting image is reference 1. {USE_NOTE}.
+          any, the starting image is reference 1. With Identity hold on (Settings) they condition every render;
+          otherwise they describe the scene.
         </span>
       </div>
       {drafts.length > 0 && (

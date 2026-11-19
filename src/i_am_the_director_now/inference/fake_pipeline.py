@@ -9,6 +9,8 @@ Prompt markers drive failure paths: ``[fake:oom]`` (recoverable OOM), ``[fake:fa
 (lost CUDA context), ``[fake:crash]`` (process dies mid-job), ``[fake:uncaught]`` (an exception
 outside ``Exception`` escapes the worker: a traceback, exit 1), ``[fake:hang]`` (never
 finishes). ``IATDN_GPU_WORKER_FAKE_STARTUP`` = ``hang`` | ``fail`` exercises startup.
+``IATDN_GPU_WORKER_FAKE_ADAPTER`` = ``<id>@<sha256>`` makes the fake hold that reference adapter (post-S13
+I5), so a request with ``reference_adapter`` passes the worker's check; its output JSON echoes the request.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_FAKE, RenderRe
 
 FAKE_ENV = "IATDN_GPU_WORKER_FAKE"
 FAKE_STARTUP_ENV = "IATDN_GPU_WORKER_FAKE_STARTUP"
+FAKE_ADAPTER_ENV = "IATDN_GPU_WORKER_FAKE_ADAPTER"
 FAKE_OUTPUT_NAME = "fake-render.json"
 FAKE_DIFFUSION_STEPS = 11  # 8 stage-1 + 3 stage-2 steps, the real distilled schedule
 
@@ -49,6 +52,8 @@ class FakePipeline:
         if startup == "fail":
             raise StartupFailure("fake startup failure", code="CUDA_UNAVAILABLE")
         self.model_bundle_id = model_bundle_id
+        adapter = os.environ.get(FAKE_ADAPTER_ENV, "")
+        self.reference_adapter_id = tuple(adapter.split("@", 1)) if "@" in adapter else None
         self.load_count = 1
         self.load_ms = (time.perf_counter() - started) * 1000.0
 

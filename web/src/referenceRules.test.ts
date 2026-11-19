@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { canAdd, labelProblem, moved, normalizedLabel, setProblem, statusText, summaryText } from "./referenceRules";
+import {
+  USE_NOTE,
+  canAdd,
+  identityHoldNote,
+  labelProblem,
+  moved,
+  normalizedLabel,
+  setProblem,
+  statusLine,
+  statusText,
+  summaryText,
+} from "./referenceRules";
 
 describe("reference set rules", () => {
   it("normalizes and checks labels", () => {
@@ -35,5 +46,18 @@ describe("reference set rules", () => {
     );
     expect(statusText("ok")).toBeNull();
     expect(statusText("altered")).toMatch(/changed/);
+  });
+
+  it("words the status line and the identity-hold note (post-S13 I5)", () => {
+    expect(statusLine("Identity hold is on: they condition renders.")).toBe(
+      "Identity hold is on: they condition renders. Changes apply from the next segment.",
+    );
+    expect(statusLine(null)).toBe(`${USE_NOTE}. Changes apply from the next segment.`);
+    expect(identityHoldNote(null)).toBe("Unavailable: No reference adapter is installed.");
+    expect(
+      identityHoldNote({ enabled: false, available: false, note: "Identity hold is unavailable: the adapter is broken." }),
+    ).toBe("Unavailable: the adapter is broken.");
+    expect(identityHoldNote({ enabled: true, available: true })).toMatch(/^On: from the next segment/);
+    expect(identityHoldNote({ enabled: false, available: true })).toMatch(/^Off:/);
   });
 });

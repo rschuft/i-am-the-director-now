@@ -206,6 +206,7 @@ class _Revision:
     references: dict[str, Any] | None = None  # the effective reference set as recorded (post-S13 I4)
     ref_images: tuple[ReferenceImage, ...] = ()  # its usable user-supplied images (slot order)
     appearance_references: str | None = None  # the set the director composed the appearance from
+    recipe: dict[str, Any] | None = None  # the render recipe record (post-S13 I5)
 
     def record(self) -> SessionRecord:
         return SessionRecord(
@@ -233,6 +234,7 @@ class _Revision:
             conditioning=self.conditioning,
             prompts=dict(self.prompts) or None,
             references=self.references,
+            recipe=self.recipe,
         )
 
     @classmethod
@@ -247,6 +249,7 @@ class _Revision:
             job_id=r.job_id, result=r.result, error=r.error, timings=dict(r.timings_ms),
             appearance=r.appearance, appearance_origin=r.appearance_origin, conditioning=r.conditioning,
             direct=r.direction_mode is DirectionMode.DIRECT, prompts=dict(r.prompts or {}), references=r.references,
+            recipe=r.recipe,
         )  # fmt: skip
 
 
@@ -765,6 +768,7 @@ class Coordinator:
         return JobSpec(
             job_id, rec.epoch, rec.revision, rec.kind, render_mode, prompt, cond_path, cond_sha, cond_anchor,
             job_seed(job_id, prompt), self._gpu_bundle, rec.profile, reference, reference_note, rec.ref_images,
+            self._preview,
         )  # fmt: skip
 
     def _continuation_reference(self, proposal: Proposal) -> tuple[AnchorInfo | None, str]:
@@ -902,6 +906,11 @@ class Coordinator:
         rec.timings["render_ms"] = ev.elapsed_ms
         rec.timings["worker_ms"] = ev.outcome.worker_ms
         rec.conditioning = ev.outcome.conditioning
+        rec.recipe = ev.outcome.recipe
+        attached = (ev.outcome.recipe or {}).get("adapter")
+        if attached and rec.references is not None:
+            # Post-S13 I5: identity hold attached the references to this render through the adapter.
+            rec.references = {**rec.references, "attached": True, "adapter": attached.get("id")}
         problems = self._render_problems(active.job, ev.outcome)
         if problems:
             self._reject(active, rec, "render", "stale or mismatched render result: " + "; ".join(problems))

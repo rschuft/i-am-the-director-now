@@ -70,8 +70,9 @@ export interface ReferencesView {
   implicit: boolean; // no usable reference: the starting image is reference 1
   implicit_label: string;
   editable: boolean;
-  attached: boolean; // never in this build (no reference adapter)
-  status: string;
+  attached: boolean; // identity hold conditions the next segment on them (post-S13 I5)
+  status: string; // the plain status line (identity hold's state)
+  identity_hold?: IdentityHold;
   applies_to: string;
   limits: { references: number; subjects: number; backgrounds: number; label_chars: number };
 }
@@ -291,10 +292,31 @@ export interface PromptSetting {
   error: string | null;
 }
 
+/** Identity hold (post-S13 I5): the references condition renders through the MSR reference adapter. */
+export interface IdentityHold {
+  enabled: boolean; // the preference
+  available: boolean; // a usable reference adapter is loaded
+  active: boolean; // enabled and available
+  default?: boolean;
+  adapter?: { id: string; sha256: string; method: string } | null;
+  note?: string; // which adapter is loaded, or the plain reason there is none
+  status: string;
+  applies_to?: string;
+}
+
 export interface SettingsView {
   prompts: PromptSetting[];
   size: { next: Size; scene: Size | null; choices: Profile[]; applies_to: string };
   prompts_apply_to: string;
+  identity_hold?: IdentityHold;
+}
+
+export function putIdentityHold(enabled: boolean): Promise<{ identity_hold: IdentityHold }> {
+  return call<{ identity_hold: IdentityHold }>("/api/settings/identity-hold", {
+    method: "PUT",
+    body: JSON.stringify({ enabled }),
+    headers: { "Content-Type": "application/json" },
+  });
 }
 
 export function fetchSettings(): Promise<SettingsView> {

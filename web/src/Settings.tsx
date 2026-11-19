@@ -1,19 +1,23 @@
-// The Settings window (post-S13 D-ui): the render size for the next new scene and the editable
-// built-in prompts, each with "Restore original". Everything is read and written through the local
-// API; a prompt edit applies at the next direction, a size at the next new scene.
+// The Settings window (post-S13 D-ui): the render size for the next new scene, identity hold (post-S13
+// I5) and the editable built-in prompts, each with "Restore original". Everything is read and written
+// through the local API; a prompt edit applies at the next direction, identity hold at the next segment,
+// a size at the next new scene.
 
 import { useEffect, useRef, useState } from "react";
 import {
   ApiError,
   fetchSettings,
   patchPreferences,
+  putIdentityHold,
   putPrompt,
   restorePrompt,
+  type IdentityHold,
   type Profile,
   type PromptSetting,
   type SettingsView,
   type StateSnapshot,
 } from "./api";
+import { identityHoldNote } from "./referenceRules";
 
 function message(err: unknown): string {
   if (err instanceof ApiError) return err.message;
@@ -79,6 +83,7 @@ export function SettingsDialog({ snapshot, onClose }: SettingsDialogProps) {
         {settings && (
           <>
             <SizeSection settings={settings} snapshot={snapshot} onChanged={(next) => setSettings({ ...settings, size: { ...settings.size, next } })} />
+            <IdentityHoldSection hold={settings.identity_hold ?? null} onChanged={(hold) => setSettings({ ...settings, identity_hold: hold })} />
             <section className="settings-section">
               <h3>Prompts</h3>
               <p className="field-note">
@@ -159,6 +164,52 @@ function SizeSection({
             This scene: <strong data-testid="scene-size">{sizeLabel(scene)}</strong>.
           </>
         )}
+      </p>
+      {error && <p className="field-error">{error}</p>}
+    </section>
+  );
+}
+
+function IdentityHoldSection({ hold, onChanged }: { hold: IdentityHold | null; onChanged: (h: IdentityHold) => void }) {
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const available = !!hold?.available;
+  const on = !!hold?.enabled && available;
+
+  const toggle = async () => {
+    if (!hold || !available) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const result = await putIdentityHold(!hold.enabled);
+      onChanged(result.identity_hold);
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section className="settings-section" data-testid="settings-identity-hold">
+      <h3>Identity hold</h3>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        aria-disabled={!available}
+        disabled={!available || saving}
+        className={`director-switch ${on ? "on" : "off"}`}
+        data-testid="identity-hold-switch"
+        onClick={() => void toggle()}
+      >
+        <span className="switch-track" aria-hidden="true">
+          <span className="switch-thumb" />
+        </span>
+        <span className="switch-label">Identity hold {on ? "on" : "off"}</span>
+      </button>
+      <p className="field-note" data-testid="identity-hold-note">
+        {identityHoldNote(hold)}
       </p>
       {error && <p className="field-error">{error}</p>}
     </section>

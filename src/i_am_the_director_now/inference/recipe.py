@@ -107,6 +107,18 @@ SEAM_RESIDUAL_FRAMES = 8
 REFERENCE_GUIDE_FRAME_IDX = -121  # 5 s before the clip (RoPE time only): "the scene earlier", not the next frame
 REFERENCE_GUIDE_STRENGTH = 1.0  # clean keyframe tokens (denoise mask 1 - strength = 0)
 
+# --- Identity hold: MSR reference conditioning (post-S13 I5) ---------------------------------------
+# With identity hold on and the Licon MSR reference adapter loaded (models/reference_adapter.py), the
+# revision's references are VAE-encoded at each stage's size, given their learned slot embedding and
+# appended as clean keyframe tokens just before the clip (inference/msr.py, a port of the plugin's
+# Multi-Reference Guide). That replaces the scene reference guide above; the motion prefix is unchanged.
+# Values: the plugin's sample workflow (LTX2.5-MSR-sample-workflow-V2.json, guide nodes 108 and 169).
+MSR_REFERENCE_FRAMES = 33  # each still repeated to 33 frames (5 latent frames)
+MSR_GUIDE_STRENGTH = 1.0  # clean reference tokens
+# Stage-2 sigmas with identity hold: None = upstream's STAGE_2_DISTILLED_SIGMAS (0.909375 start). The
+# workflow's refiner starts at 0.85; the I5 measurement kept upstream's (docs/build-provenance.md).
+MSR_STAGE_2_SIGMAS: tuple[float, ...] | None = None
+
 # Weight policy: BF16 checkpoint, upstream fp8-cast on load (transformer block linears).
 QUANTIZATION = "fp8-cast"
 # Upstream OffloadMode value: "cpu" is the prescribed 32 GiB mode (dependency-pins.json

@@ -130,7 +130,9 @@ def test_references_with_the_starting_image_are_stored_described_recorded_and_se
     assert [(s["slot"], s["role"], s["label"], s["status"]) for s in view["slots"]] == [
         (1, "subject", "Anna", "ok"), (2, "background", "Kitchen", "ok")]  # fmt: skip
     assert view["implicit"] is False and view["attached"] is False and view["editable"] is True
-    assert view["status"] == "Used for the scene description; identity hold needs the reference adapter"
+    # Post-S13 I5: the status line is identity hold's; this rig loads no reference adapter.
+    assert view["status"].startswith("Identity hold is unavailable: No reference adapter is installed.")
+    assert view["identity_hold"]["available"] is False and view["identity_hold"]["active"] is False
     for slot in view["slots"]:  # stored as managed uploads without metadata, never cropped
         still = client.get(slot["url"])
         assert still.status_code == 200 and hashlib.sha256(still.content).hexdigest() == slot["sha256"]
@@ -414,7 +416,7 @@ def test_references_are_held_for_their_scene_and_reclaimed_with_it_unless_leased
 
 
 def _as_schema_6(db: Path) -> None:
-    """Turn a database into the one the build before references wrote (same rows, migration 7 undone)."""
+    """Turn a database into the one the build before references wrote (same rows, migrations 7 and 8 undone)."""
     conn = sqlite3.connect(db, isolation_level=None)
     try:
         assert conn.execute("SELECT COUNT(*) FROM scene_references").fetchone()[0] == 0
@@ -422,7 +424,8 @@ def _as_schema_6(db: Path) -> None:
         for statement in ("DROP TABLE scene_references", "DROP TABLE reference_descriptions",
                           "ALTER TABLE scenes DROP COLUMN references_json",
                           "ALTER TABLE contexts DROP COLUMN references_sha256",
-                          "DELETE FROM schema_version WHERE version = 7", "PRAGMA user_version = 6"):  # fmt: skip
+                          "ALTER TABLE scenes DROP COLUMN recipe_json",
+                          "DELETE FROM schema_version WHERE version >= 7", "PRAGMA user_version = 6"):  # fmt: skip
             conn.execute(statement)
     finally:
         conn.close()
@@ -443,7 +446,7 @@ def test_an_old_database_migrates_with_a_backup_and_its_scene_behaves_as_before(
         assert c.get("/").status_code == 200
         state = c.get("/api/state").json()
         migration = state["recovery"]["store"]["migration"]
-        assert migration["from_version"] == 6 and migration["applied"] == [7] and SCHEMA_VERSION == 7
+        assert migration["from_version"] == 6 and migration["applied"] == [7, 8] and SCHEMA_VERSION == 8
         assert migration["backup"].startswith("state.sqlite3.v6-")
         for key in ("epoch", "epoch_status", "current", "head_anchor", "segments", "preview"):
             assert state[key] == before[key], key

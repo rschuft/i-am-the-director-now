@@ -29,6 +29,14 @@ change; the current set is held for the scene's life, its director descriptions 
 a render request carries the revision's set in its optional ``references`` key (verified by SHA-256 first;
 not attached to the render). Nothing here logs a label.
 
+Identity hold (post-S13 I5): a server-side preference (``preferences`` key ``identity_hold``, default
+``references.IDENTITY_HOLD_DEFAULT``), read when each render is dispatched, so a change applies from the next
+segment. When it is on and the launch loaded a usable MSR reference adapter, the request names the adapter
+(``reference_adapter``), carries the references in MSR slot order (the user's usable set, else the starting
+image as reference 1), its prompt gets the slot convention (``references.reference_prompt``) and a
+continuation carries no scene reference guide. Every render's choice is recorded in its recipe record
+(``RenderOutcome.recipe`` -> ``scenes.recipe_json``).
+
 Scene memory (S10) is SQLite (:class:`~..persistence.store.SqliteSceneStore`): every step's
 changes are saved in one transaction inside the same critical section, so a publish (the
 rename) is followed by its commit before any other event is handled. On construction,
@@ -89,13 +97,20 @@ from i_am_the_director_now.domain.types import (
     Step,
 )
 from i_am_the_director_now.inference import recipe
-from i_am_the_director_now.inference.protocol import Complete, Progress, ReferenceInput, RenderRequest
+from i_am_the_director_now.inference.protocol import (
+    Complete,
+    Progress,
+    ReferenceAdapterRef,
+    ReferenceInput,
+    RenderRequest,
+)
 from i_am_the_director_now.media.anchors import AnchorError
 from i_am_the_director_now.media.gc import CEILING_BYTES, Holds, MediaReclaimer, tree_bytes
 from i_am_the_director_now.media.leases import Lease, LeaseBook, asset_for_media, from_iso_utc, iso_utc
 from i_am_the_director_now.media.prefix import PrefixChoice, first_frame
 from i_am_the_director_now.media.stream import REMUX_DIR
-from i_am_the_director_now.media.reference import choose_reference
+from i_am_the_director_now.models.reference_adapter import UNAVAILABLE_NO_ADAPTER
+from i_am_the_director_now.media.reference import choose_reference, no_reference
 from i_am_the_director_now.persistence.recovery import RecoveryReport, ids_after_existing_media, recover
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.steering.director import AnchorRef, DescriptionKey, DirectorReference, DirectorResult
@@ -429,6 +444,8 @@ class SceneRuntime:
         wall_clock: Callable[[], float] = time.time,  # lease deadlines (durable across restarts)
         gc_interval_s: float | None = GC_INTERVAL_S,
         prompts: Any = None,
+        reference_adapter: Any = None,
+        reference_adapter_note: str | None = None,
     ) -> None:
         self.director = director
         self.renderer = renderer
@@ -459,6 +476,15 @@ class SceneRuntime:
         self._closed = False
         self.faults: list[str] = []  # driver defects caught on a lane (should stay empty)
         self.models: dict[str, Any] | None = None  # this launch's model selection (S11), read-only
+        # Post-S13 I5: the launch's usable MSR reference adapter (models.reference_adapter.ReferenceAdapterInfo)
+        # or None with the plain reason, and the identity-hold preference.
+        self.reference_adapter = reference_adapter
+        self.reference_adapter_note = reference_adapter_note or (
+            f"Reference adapter {reference_adapter.id} (Licon MSR) is loaded." if reference_adapter is not None
+            else UNAVAILABLE_NO_ADAPTER
+        )  # fmt: skip
+        stored = self.store.load_preferences().get(refs.IDENTITY_HOLD_KEY)
+        self._identity_hold = stored if isinstance(stored, bool) else refs.IDENTITY_HOLD_DEFAULT
 
         # S12: durable leases and the lease-aware reclaimer, reconciled before any lane runs.
         roots = {Path(media.uploads_root).parent, Path(media.staging_root).parent, Path(media.published_root).parent}
@@ -669,6 +695,37 @@ class SceneRuntime:
 
     def _last_seq(self) -> int:
         return self._log[-1].seq if self._log else 0
+
+    # -- identity hold (post-S13 I5) --------------------------------------------------------
+
+    def identity_hold_view(self) -> dict[str, Any]:
+        """The identity-hold switch as Settings and the reference panel show it."""
+        with self._lock:
+            enabled = self._identity_hold
+        available = self.reference_adapter is not None
+        return {
+            "enabled": enabled,
+            "available": available,
+            "active": enabled and available,
+            "default": refs.IDENTITY_HOLD_DEFAULT,
+            "adapter": None if not available else self.reference_adapter.to_json(),
+            "note": self.reference_adapter_note,
+            "status": refs.identity_hold_status(enabled, available, self.reference_adapter_note),
+            "applies_to": "the next segment",
+        }
+
+    def set_identity_hold(self, enabled: bool) -> dict[str, Any]:
+        """Switch identity hold (persisted; applies from the next dispatched render). Raises
+        ``SubmissionRejected`` when it is switched on without a usable reference adapter."""
+        if not isinstance(enabled, bool):
+            raise SubmissionRejected("identity hold is on or off")
+        if enabled and self.reference_adapter is None:
+            raise SubmissionRejected(self.reference_adapter_note)
+        with self._lock:
+            self._check_open()
+            self.store.save_preferences({refs.IDENTITY_HOLD_KEY: enabled})
+            self._identity_hold = enabled
+        return self.identity_hold_view()
 
     def record_model_launch(self, director_bundle_id: str, gpu_bundle_id: str, report: Mapping[str, Any]) -> dict:
         """Persist this launch's model selection (S11) and keep it, with the last-known-good, for diagnostics.
@@ -1028,10 +1085,20 @@ class SceneRuntime:
             sent, dropped = self._verified_references(job.references)
             if sent:
                 common["references"] = sent
+            hold, recipe_rec = self._identity_hold_plan(job, sent, dropped)
+            if hold is not None:
+                common.update(hold)
             if job.render_mode == "seeded_opening":
                 request = RenderRequest.seeded_opening(image_path=image, **common)
                 choice = first_frame("upload", "seeded opening: the upload is the literal first frame")
                 record = choice.record
+            elif hold is not None:
+                # Post-S13 I5: the adapter's references replace the scene reference guide; the motion prefix stays.
+                choice = self.media.motion_prefix(Path(image), job.conditioning_sha256)
+                reference = no_reference("replaced by the reference adapter (identity hold)")
+                request = RenderRequest.continuation(anchor_path=image, prefix=choice.prefix, **common)
+                record = {**choice.record, "reference": reference.record}
+                recipe_rec["replaced_guide"] = job.reference is not None
             else:
                 # Post-S13 D5: the previous action's tail, the frames that played just before this
                 # segment (post-S13 E); without one (an image-only scene's first segment) the anchor alone.
@@ -1045,10 +1112,12 @@ class SceneRuntime:
                 request = RenderRequest.continuation(anchor_path=image, prefix=choice.prefix,
                                                      reference_path=reference.path, **common)  # fmt: skip
                 record = {**choice.record, "reference": reference.record}
+                recipe_rec["reference_mode"] = reference.record.get("mode", "none")
             if job.references:
                 kept = [r for r in job.references if r.ref_id not in {d["ref_id"] for d in dropped}]
                 record = {**record, "references": {
-                    "attached": False, "adapter": refs.ADAPTER_NONE,
+                    "attached": hold is not None,
+                    "adapter": refs.ADAPTER_NONE if hold is None else self.reference_adapter.id,
                     "sent": [{"slot": item.slot, "ref_id": r.ref_id, "sha256": r.sha256} for item, r in zip(sent, kept)],
                     "dropped": dropped,
                 }}  # fmt: skip
@@ -1063,6 +1132,7 @@ class SceneRuntime:
                 complete.job_id, complete.revision, complete.mode, complete.model_bundle_id,
                 RenderProfile(complete.width, complete.height, complete.fps, complete.frames),
                 conditioning_sha, complete.media_path, float(complete.timings.get("total_ms", 0.0)), record,
+                recipe_rec,
             )  # fmt: skip
             return ActionRendered(effect.effect_id, outcome, self._elapsed(started), self._clock())
         if isinstance(effect, PackageAction):
@@ -1079,6 +1149,42 @@ class SceneRuntime:
         staged = self.media.stage_anchor(job.job_id, Path(effect.anchor.path), width=job.profile.width,
                                          height=job.profile.height)  # fmt: skip
         return AnchorStaged(effect.effect_id, staged.sha256, self._elapsed(started), self._clock())
+
+    def _identity_hold_plan(self, job: Any, sent: Sequence[ReferenceInput],
+                            dropped: Sequence[dict[str, Any]]) -> tuple[dict[str, Any] | None, dict[str, Any]]:  # fmt: skip
+        """Identity hold for this render: the request keywords (``None``: not active) and its recipe record."""
+        with self._lock:
+            enabled = self._identity_hold
+        adapter = self.reference_adapter
+        available = adapter is not None
+        if not (enabled and available):
+            reason = None if not enabled else self.reference_adapter_note
+            return None, refs.recipe_record(mode="none", identity_hold=enabled, available=available, reason=reason)
+        dropped_ids = {d["ref_id"] for d in dropped}
+        user = list(zip(sent, [r for r in job.references if r.ref_id not in dropped_ids], strict=True))
+        starting = None
+        if not user and job.starting_image is not None:
+            path = os.path.realpath(job.starting_image.path)
+            try:
+                if _sha256_file(Path(path)) == job.starting_image.sha256:
+                    starting = (path, job.starting_image.sha256)
+            except OSError:
+                pass
+        slots = refs.msr_slots(user, starting)
+        if not slots:
+            return None, refs.recipe_record(mode="none", identity_hold=True, available=True,
+                                            reason="no usable reference image (the starting image does not verify)")  # fmt: skip
+        prompt, prefix = refs.reference_prompt(job.prompt, slots)
+        references = tuple(ReferenceInput(s["path"], s["role"], s["label"], s["slot"]) for s in slots)
+        record = refs.recipe_record(
+            mode="msr", identity_hold=True, available=True,
+            adapter={"id": adapter.id, "sha256": adapter.sha256, "method": adapter.method}, slots=slots,
+            prefix=prefix, frames=recipe.MSR_REFERENCE_FRAMES, strength=recipe.MSR_GUIDE_STRENGTH,
+            stage_2_sigmas=recipe.MSR_STAGE_2_SIGMAS,
+        )  # fmt: skip
+        hold = {"references": references, "reference_adapter": ReferenceAdapterRef(adapter.id, adapter.sha256),
+                "prompt": prompt}  # fmt: skip
+        return hold, record
 
     @staticmethod
     def _verified_references(images: Sequence[ReferenceImage]) -> tuple[tuple[ReferenceInput, ...], list[dict[str, Any]]]:
@@ -1181,6 +1287,9 @@ def start_scene_runtime(
         gpu = select_bundle(settings, "ltx", disabled=disabled)
     except (BundleUnavailableError, ValueError, OSError) as exc:
         raise WorkerUnavailable(BUNDLE_MISSING_MESSAGE) from exc
+    from i_am_the_director_now.models.reference_adapter import find_reference_adapter
+
+    adapter, adapter_note = find_reference_adapter(getattr(gpu, "loras", ()))
     tools = FFmpegTools.from_settings(settings)
     media = FFmpegMedia(tools, media_root or settings.media_dir)
     if store is None:
@@ -1200,7 +1309,8 @@ def start_scene_runtime(
     try:
         runtime = SceneRuntime(
             director=ServiceDirector(service), renderer=client, media=media, gpu_bundle_id=gpu.bundle_id,
-            store=store, owned=(service.close, client.stop), prompts=prompts,
+            store=store, owned=(service.close, client.stop), prompts=prompts, reference_adapter=adapter,
+            reference_adapter_note=adapter_note,
         )  # fmt: skip
     except BaseException:
         service.close()
