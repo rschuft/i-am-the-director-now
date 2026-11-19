@@ -131,13 +131,17 @@ def harness(tmp_path):
 
 
 def test_round_trip_same_resident_worker_for_opening_continuation_idle(harness) -> None:
-    phases: list[str] = []
-    opening = harness.render(harness.request("seeded_opening"), on_progress=lambda p: phases.append(p.phase))
+    progress: list[tuple] = []
+    opening = harness.render(harness.request("seeded_opening"),
+                             on_progress=lambda p: progress.append((p.phase, p.step, p.steps)))  # fmt: skip
     status = harness.client.status()
     assert status.ready and status.generation == 1 and status.fake
     cont = harness.render(harness.request("continuation"))
     idle = harness.render(harness.request("idle"))
-    assert phases == ["accepted", "conditioning", "diffusion", "decode", "encode"]
+    # Each phase once, and inside diffusion every denoising step of the distilled schedule (post-S13 D-ui).
+    steps = [("diffusion", n, 11) for n in range(1, 12)]
+    assert progress == [("accepted", None, None), ("conditioning", None, None), ("diffusion", None, None), *steps,
+                        ("decode", None, None), ("encode", None, None)]  # fmt: skip
     assert opening.worker_pid == cont.worker_pid == idle.worker_pid == status.worker_pid
     assert [r.jobs_completed for r in (opening, cont, idle)] == [1, 2, 3]
     assert {r.load_count for r in (opening, cont, idle)} == {1}

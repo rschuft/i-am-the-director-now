@@ -558,3 +558,27 @@ def test_a_direction_that_changes_clothing_asks_for_an_appearance_update() -> No
 def test_an_update_line_followed_by_the_action_on_the_next_line_is_split() -> None:
     echoed = f"{APPEARANCE}\nUpdated appearance: {WITH_GUEST}\n{NUDGE}"
     assert split_appearance_update(echoed) == (WITH_GUEST, f"{APPEARANCE} {NUDGE}")
+
+
+def test_the_appearance_request_is_editable_and_its_revision_recorded(prompts, tmp_path) -> None:
+    """Post-S13 D-ui: an edited appearance-description request is what the director is asked, and the
+    result names that request's revision; without a description request it names none."""
+    from i_am_the_director_now.steering.director import APPEARANCE_TASK, appearance_task_text
+
+    assert appearance_task_text() == APPEARANCE_TASK
+    jpeg = tmp_path / "portrait.jpg"
+    jpeg.write_bytes(b"\xff\xd8\xff\xe0" + b"\x00" * 32)
+    request = PromptLoader(APPEARANCE_TASK, tmp_path / "appearance.request.md", max_chars=4000)
+    edited = request.save("## Current task: appearance description mode\nDescribe the people's faces only.")
+    transport = FakeTransport(APPEARANCE, "He smiles and slowly turns his head toward the window, then holds still.")
+    result = Director(transport, prompts, BUNDLE, appearance=request).resolve_opening(jpeg, "he smiles",
+                                                                                     prompts.current().sha256)  # fmt: skip
+    described = transport.calls[0][0]["messages"][0]["content"]
+    assert described.endswith("Describe the people's faces only.") and APPEARANCE_TASK not in described
+    assert result.appearance_prompt_sha256 == edited.sha256 and result.appearance == APPEARANCE
+    # A scene that already has its description sends no appearance request.
+    png = tmp_path / "anchor.png"
+    png.write_bytes(solid_png(8, 8, (10, 20, 30)))
+    kept = Director(FakeTransport(GOOD), prompts, BUNDLE, appearance=request).resolve_direction(
+        AnchorRef("a", png, 1), "set the table", _context(), prompts.current().sha256)
+    assert kept.appearance_prompt_sha256 is None

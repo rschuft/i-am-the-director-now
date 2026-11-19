@@ -1,12 +1,18 @@
-"""The editable director system prompt and its SHA-256 revisions.
+"""An editable built-in prompt and its SHA-256 revisions (the director system prompt and others).
 
-``config/director.system.default.md`` (tracked) is the shipped default. On first use the
-loader writes ``.local/config/director.system.md`` as a complete copy; that ignored file
-is the active prompt. Every :meth:`PromptLoader.current` call re-reads it, so an edit
-applies to the next director request only, never to one already in flight (requests
-carry the revision SHA they were issued with and the loader serves that exact text).
+Each prompt has a shipped default that stays in the repository (``config/director.system.default.md``
+for the director system prompt; a text constant for the others, see :mod:`.prompts`) and an
+optional user EDIT, an ignored file under ``.local/config/``. Without that file the prompt is
+*unedited* and follows the shipped default automatically, so a new default ships with an update
+(post-S13 D-ui; before it the loader wrote a full copy on first use, which then hid every later
+default). Every :meth:`PromptLoader.current` call re-reads the edit, so a change applies to the
+next request only, never to one already in flight (requests carry the revision SHA they were
+issued with and the loader serves that exact text).
 
-* deleted active file -> restore the bundled default (a fresh full copy);
+* no edit file (never edited, deleted, or restored) -> the shipped default;
+* an edit file whose text equals the default (the old first-use copy, or a save of the default
+  text) is not an edit: it is removed when the loader starts (:meth:`PromptLoader.adopt_unedited`)
+  and never written by :meth:`PromptLoader.save`;
 * invalid edit (unreadable, empty, oversized, control characters, chat-template special
   tokens or role tags) -> reject it and keep serving the last-known-good revision;
 * the revision is the SHA-256 of the normalized prompt text actually sent to the model
@@ -49,6 +55,10 @@ class StalePromptRevision(LookupError):
     """A request named a prompt revision that is no longer being served."""
 
 
+class PromptRejected(ValueError):
+    """A proposed edit is not a usable prompt (nothing was changed)."""
+
+
 @dataclass(frozen=True)
 class PromptRevision:
     text: str
@@ -65,12 +75,12 @@ def prompt_sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def validate_prompt(text: str) -> str | None:
+def validate_prompt(text: str, max_chars: int = MAX_PROMPT_CHARS) -> str | None:
     """Return a rejection reason for a normalized prompt, or ``None`` when acceptable."""
     if not text:
         return "empty"
-    if len(text) > MAX_PROMPT_CHARS:
-        return f"longer than {MAX_PROMPT_CHARS} characters"
+    if len(text) > max_chars:
+        return f"longer than {max_chars} characters"
     if _CONTROL_RE.search(text):
         return "contains control characters"
     match = SPECIAL_TOKEN_RE.search(text)
@@ -92,46 +102,125 @@ def _atomic_write(path: Path, data: bytes) -> None:
 
 
 class PromptLoader:
-    def __init__(self, default_path: Path, active_path: Path) -> None:
-        self._default_path = default_path
+    """One editable prompt: the shipped default (a tracked file, or text) and its optional edit file.
+
+    ``default`` is the tracked default file (a :class:`~pathlib.Path`) or the default text itself;
+    ``active_path`` is the edit file (``None``: not editable, always the default). The loader
+    removes an edit file that only repeats the default when it is created (:meth:`adopt_unedited`).
+    """
+
+    def __init__(
+        self,
+        default: Path | str,
+        active_path: Path | None,
+        *,
+        max_chars: int = MAX_PROMPT_CHARS,
+        adopt: bool = True,
+    ) -> None:
         self._active_path = active_path
+        self.max_chars = max_chars
         self._lock = threading.Lock()
         self._revisions: OrderedDict[str, PromptRevision] = OrderedDict()
         self._last_good: PromptRevision | None = None
         self.last_error: str | None = None
 
-        default_bytes = default_path.read_bytes()
-        try:
-            default_text = normalize_prompt(default_bytes.decode("utf-8"))
-        except UnicodeDecodeError as exc:
-            raise PromptError(f"{default_path} is not UTF-8: {exc}") from None
-        reason = validate_prompt(default_text)
+        if isinstance(default, Path):
+            source = default
+            try:
+                default_text = normalize_prompt(default.read_bytes().decode("utf-8"))
+            except UnicodeDecodeError as exc:
+                raise PromptError(f"{default} is not UTF-8: {exc}") from None
+        else:
+            source = Path("<built-in>")
+            default_text = normalize_prompt(default)
+        reason = validate_prompt(default_text, max_chars)
         if reason:
-            raise PromptError(f"{default_path} is invalid: {reason}")
-        self._default_bytes = default_bytes
-        self._default = PromptRevision(default_text, prompt_sha256(default_text), default_path, True)
+            raise PromptError(f"{source} is invalid: {reason}")
+        self._default = PromptRevision(default_text, prompt_sha256(default_text), source, True)
+        self.adopted: bool = self.adopt_unedited() if adopt else False
 
     @property
-    def active_path(self) -> Path:
+    def active_path(self) -> Path | None:
         return self._active_path
 
     @property
     def default(self) -> PromptRevision:
         return self._default
 
-    def current(self) -> PromptRevision:
-        """Re-read the active prompt; restore it if deleted, keep last-known-good if invalid."""
+    @property
+    def edited(self) -> bool:
+        """Whether an edit file exists (an invalid one included: it is what the user wrote)."""
+        return self._active_path is not None and self._active_path.is_file()
+
+    def adopt_unedited(self) -> bool:
+        """Remove an edit file whose text is exactly the default; return whether one was removed.
+
+        The pre-D-ui loader wrote the default as a full copy on first use; such a copy (byte for
+        byte, or after CRLF/whitespace normalization) is no edit, and keeping it would pin today's
+        default forever. A file that differs in any character is kept untouched.
+        """
+        path = self._active_path
+        if path is None:
+            return False
         with self._lock:
-            if not self._active_path.is_file():
-                _atomic_write(self._active_path, self._default_bytes)
-            revision = self._read_active()
-            if revision is None:
-                revision = self._last_good or self._default
-            else:
+            try:
+                text = normalize_prompt(path.read_bytes().decode("utf-8"))
+            except (OSError, UnicodeDecodeError):
+                return False  # missing (nothing to adopt) or unreadable (current() reports it)
+            if text != self._default.text:
+                return False
+            try:
+                path.unlink()
+            except OSError:
+                return False
+            return True
+
+    def current(self) -> PromptRevision:
+        """The prompt in effect: the edit if present and valid, last-known-good if it is invalid,
+        else the shipped default."""
+        with self._lock:
+            if self._active_path is None or not self._active_path.is_file():
+                revision = self._default
                 self.last_error = None
-                self._last_good = revision
+                self._last_good = None
+            else:
+                revision = self._read_active()
+                if revision is None:
+                    revision = self._last_good or self._default
+                else:
+                    self.last_error = None
+                    self._last_good = revision
             self._remember(revision)
             return revision
+
+    def check(self, raw: str) -> str:
+        """The normalized text of a proposed edit, or :class:`PromptRejected` with the reason."""
+        if not isinstance(raw, str):
+            raise PromptRejected("the prompt must be text")
+        text = normalize_prompt(raw)
+        reason = validate_prompt(text, self.max_chars)
+        if reason:
+            raise PromptRejected("the prompt is empty" if reason == "empty" else f"the prompt is invalid: {reason}")
+        return text
+
+    def save(self, raw: str) -> PromptRevision:
+        """Store an edit (atomically); the default's own text removes the edit instead."""
+        if self._active_path is None:
+            raise PromptRejected("this prompt cannot be edited")
+        text = self.check(raw)
+        with self._lock:
+            if text == self._default.text:
+                self._active_path.unlink(missing_ok=True)
+            else:
+                _atomic_write(self._active_path, (text + "\n").encode("utf-8"))
+        return self.current()
+
+    def restore(self) -> PromptRevision:
+        """Remove the edit: the prompt follows the shipped default again."""
+        if self._active_path is not None:
+            with self._lock:
+                self._active_path.unlink(missing_ok=True)
+        return self.current()
 
     def revision(self, sha256: str) -> PromptRevision:
         """The exact prompt text for a revision this loader recently served."""
@@ -142,12 +231,13 @@ class PromptLoader:
         return found
 
     def _read_active(self) -> PromptRevision | None:
+        assert self._active_path is not None
         try:
             text = normalize_prompt(self._active_path.read_bytes().decode("utf-8"))
         except (OSError, UnicodeDecodeError) as exc:
             self.last_error = f"cannot read {self._active_path.name}: {exc}"
             return None
-        reason = validate_prompt(text)
+        reason = validate_prompt(text, self.max_chars)
         if reason:
             self.last_error = f"rejected edit of {self._active_path.name}: {reason}"
             return None

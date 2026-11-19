@@ -318,3 +318,44 @@ def test_the_reference_guide_is_recipe_locked_and_continuation_only() -> None:
         Conditioning(REFERENCE, -1, "replace", 1.0)
     with pytest.raises(ProtocolError):
         protocol.expected_conditioning_shape("idle", 49, reference=True)
+
+
+# --- post-S13 D-ui: selectable sizes and per-step diffusion progress ---------------------------
+
+
+@pytest.mark.parametrize("size", recipe.SIZES)
+def test_every_selectable_size_is_a_two_stage_size_for_every_mode(size) -> None:
+    width, height = size
+    assert width % 64 == 0 and height % 64 == 0 and recipe.stage1_size(width, height) == (width // 2, height // 2)
+    kw = _common(width=width, height=height)
+    for request in (RenderRequest.seeded_opening(image_path=UPLOAD, **kw), RenderRequest.continuation(anchor_path=ANCHOR, **kw),
+                    RenderRequest.idle(anchor_path=ANCHOR, **kw)):  # fmt: skip
+        assert (request.width, request.height, request.fps) == (width, height, 24)
+        assert request.frames == (49 if request.mode == "idle" else 241)
+        assert decode_server_message(encode(request)) == request
+    assert recipe.MEASURED_ACTION_S[size] > 0
+
+
+def test_unsupported_sizes_are_rejected() -> None:
+    for width, height in ((640, 360), (1280, 720), (800, 448), (448, 256)):
+        with pytest.raises(ProtocolError):
+            RenderRequest.continuation(anchor_path=ANCHOR, **_common(width=width, height=height))
+        with pytest.raises(ValueError):
+            recipe.check_size(width, height)
+    assert recipe.DEFAULT_SIZE == (recipe.WIDTH, recipe.HEIGHT) == recipe.SIZES[0]
+
+
+def test_diffusion_progress_may_count_steps() -> None:
+    plain, stepped = Progress("job_1", "diffusion"), Progress("job_1", "diffusion", 4, 11)
+    assert encode(plain) == b'{"protocol":1,"type":"progress","job_id":"job_1","phase":"diffusion"}\n'  # protocol-1 line
+    assert decode_worker_message(encode(stepped)) == stepped
+    assert json.loads(encode(stepped))["step"] == 4
+    for bad in (dict(phase="decode", step=1, steps=11), dict(phase="diffusion", step=1), dict(phase="diffusion", step=12,
+                steps=11), dict(phase="diffusion", step=-1, steps=11), dict(phase="diffusion", step=1, steps=0)):  # fmt: skip
+        with pytest.raises(ProtocolError):
+            Progress("job_1", **bad)
+    with pytest.raises(ProtocolError):
+        decode_worker_message(_line({"protocol": 1, "type": "progress", "job_id": "j", "phase": "diffusion", "step": 2}))
+    with pytest.raises(ProtocolError):
+        decode_worker_message(_line({"protocol": 1, "type": "progress", "job_id": "j", "phase": "diffusion", "step": True,
+                                     "steps": 11}))  # fmt: skip

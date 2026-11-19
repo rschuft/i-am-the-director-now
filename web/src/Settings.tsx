@@ -1,0 +1,247 @@
+// The Settings window (post-S13 D-ui): the render size for the next new scene and the editable
+// built-in prompts, each with "Restore original". Everything is read and written through the local
+// API; a prompt edit applies at the next direction, a size at the next new scene.
+
+import { useEffect, useRef, useState } from "react";
+import {
+  ApiError,
+  fetchSettings,
+  patchPreferences,
+  putPrompt,
+  restorePrompt,
+  type Profile,
+  type PromptSetting,
+  type SettingsView,
+  type StateSnapshot,
+} from "./api";
+
+function message(err: unknown): string {
+  if (err instanceof ApiError) return err.message;
+  if (err instanceof Error) return err.message;
+  return String(err);
+}
+
+function sizeLabel(p: { width: number; height: number }): string {
+  return `${p.width}×${p.height}`;
+}
+
+interface SettingsDialogProps {
+  snapshot: StateSnapshot | null;
+  onClose: () => void;
+}
+
+export function SettingsDialog({ snapshot, onClose }: SettingsDialogProps) {
+  const [settings, setSettings] = useState<SettingsView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const dialog = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let live = true;
+    fetchSettings()
+      .then((view) => live && setSettings(view))
+      .catch((err) => live && setError(message(err)));
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    dialog.current?.focus();
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const replacePrompt = (updated: PromptSetting) =>
+    setSettings((s) => (s ? { ...s, prompts: s.prompts.map((p) => (p.id === updated.id ? updated : p)) } : s));
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-title"
+        data-testid="settings"
+        tabIndex={-1}
+        ref={dialog}
+      >
+        <div className="modal-head">
+          <h2 id="settings-title">Settings</h2>
+          <button type="button" className="secondary small" data-testid="settings-close" onClick={onClose}>
+            Close
+          </button>
+        </div>
+        {error && <p className="field-error">{error}</p>}
+        {!settings && !error && <p className="field-note">Loading…</p>}
+        {settings && (
+          <>
+            <SizeSection settings={settings} snapshot={snapshot} onChanged={(next) => setSettings({ ...settings, size: { ...settings.size, next } })} />
+            <section className="settings-section">
+              <h3>Prompts</h3>
+              <p className="field-note">
+                Each prompt starts as the shipped original. An edit applies from the next direction on (never to a
+                render that is running); “Restore original” goes back to the shipped text.
+              </p>
+              {settings.prompts.map((p) => (
+                <PromptEditor key={p.id} prompt={p} onSaved={replacePrompt} />
+              ))}
+            </section>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function SizeSection({
+  settings,
+  snapshot,
+  onChanged,
+}: {
+  settings: SettingsView;
+  snapshot: StateSnapshot | null;
+  onChanged: (next: { width: number; height: number }) => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const next = settings.size.next;
+  const scene = snapshot && snapshot.epoch_status !== "none" ? (snapshot.scene_size ?? settings.size.scene) : null;
+
+  const choose = async (p: Profile) => {
+    const previous = next;
+    setSaving(true);
+    setError(null);
+    onChanged({ width: p.width, height: p.height }); // shown at once; reverted if the server refuses it
+    try {
+      await patchPreferences(p);
+    } catch (err) {
+      onChanged(previous);
+      setError(message(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section className="settings-section" data-testid="settings-size">
+      <h3>Render size</h3>
+      <div className="size-choices" role="radiogroup" aria-label="Render size for the next new scene">
+        {settings.size.choices.map((p) => {
+          const checked = p.width === next.width && p.height === next.height;
+          return (
+            <label key={sizeLabel(p)} className={`size-choice ${checked ? "checked" : ""}`}>
+              <input
+                type="radio"
+                name="render-size"
+                value={sizeLabel(p)}
+                checked={checked}
+                disabled={saving}
+                data-testid={`size-${p.width}x${p.height}`}
+                onChange={() => void choose(p)}
+              />
+              <span className="size-name">{sizeLabel(p)}</span>
+              <span className="size-time muted">
+                action ~{p.action_s} s{p.default ? " · default" : ""}
+              </span>
+            </label>
+          );
+        })}
+      </div>
+      <p className="field-note">
+        Applies to the next new scene; a running scene keeps its size. Times are measured warm 10 s action renders on
+        this PC.
+        {scene && (
+          <>
+            {" "}
+            This scene: <strong data-testid="scene-size">{sizeLabel(scene)}</strong>.
+          </>
+        )}
+      </p>
+      {error && <p className="field-error">{error}</p>}
+    </section>
+  );
+}
+
+function PromptEditor({ prompt, onSaved }: { prompt: PromptSetting; onSaved: (p: PromptSetting) => void }) {
+  const [text, setText] = useState(prompt.text);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  useEffect(() => setText(prompt.text), [prompt.text]);
+
+  const dirty = text !== prompt.text;
+  const tooLong = text.length > prompt.max_chars;
+  const empty = text.trim() === "";
+
+  const run = async (action: () => Promise<PromptSetting>, done: string) => {
+    setBusy(true);
+    setError(null);
+    setNote(null);
+    try {
+      const updated = await action();
+      onSaved(updated);
+      setText(updated.text);
+      setNote(done);
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="prompt-editor" data-testid={`prompt-${prompt.id}`} data-edited={prompt.edited}>
+      <div className="prompt-head">
+        <strong>{prompt.label}</strong>
+        <span className={`pill ${prompt.edited ? "pill-edited" : ""}`} data-testid={`prompt-${prompt.id}-state`}>
+          {prompt.edited ? "edited" : "original"}
+        </span>
+        <span className="muted prompt-sha" title={`SHA-256 ${prompt.sha256}`}>
+          {prompt.sha256.slice(0, 12)}
+        </span>
+      </div>
+      <p className="field-note">{prompt.description}</p>
+      <textarea
+        className="prompt-text"
+        data-testid={`prompt-${prompt.id}-text`}
+        value={text}
+        rows={6}
+        spellCheck={false}
+        disabled={!prompt.editable || busy}
+        onChange={(e) => setText(e.target.value)}
+        aria-label={prompt.label}
+      />
+      <div className="prompt-actions">
+        <span className={`muted prompt-count ${tooLong ? "over" : ""}`}>
+          {text.length} / {prompt.max_chars}
+        </span>
+        {error && <span className="field-error">{error}</span>}
+        {prompt.error && <span className="field-error">{prompt.error}</span>}
+        {note && !error && <span className="field-note">{note}</span>}
+        <button
+          type="button"
+          className="secondary small"
+          data-testid={`prompt-${prompt.id}-restore`}
+          disabled={busy || (!prompt.edited && !dirty)}
+          onClick={() =>
+            dirty && !prompt.edited ? setText(prompt.text) : void run(() => restorePrompt(prompt.id), "Restored the original.")
+          }
+        >
+          Restore original
+        </button>
+        <button
+          type="button"
+          className="primary small"
+          data-testid={`prompt-${prompt.id}-save`}
+          disabled={busy || !dirty || tooLong || empty || !prompt.editable}
+          onClick={() => void run(() => putPrompt(prompt.id, text), "Saved: applies from the next direction.")}
+        >
+          Save
+        </button>
+      </div>
+    </div>
+  );
+}

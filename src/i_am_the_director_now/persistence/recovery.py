@@ -44,12 +44,22 @@ from i_am_the_director_now.domain.types import (
     EpochStatus,
     Phase,
     RestoredScene,
+    RenderProfile,
     RevisionKind,
     SessionRecord,
     Step,
 )
+from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.persistence.store import OrphanAsset, SessionRow, SqliteSceneStore, StoredState
 from i_am_the_director_now.steering.scene_context import APPEARANCE_REQUESTED, SceneContext
+
+def _scene_profile(session: SessionRow) -> RenderProfile | None:
+    """The restored scene's action profile (post-S13 D-ui); None: the default size (pre-D-ui scenes, NULL)."""
+    if session.size is None:
+        return None
+    width, height, fps, frames = recipe.profile_for(recipe.ACTION_MODES[0], *session.size)
+    return RenderProfile(width, height, fps, frames)
+
 
 INTERRUPTED_ERROR = "interrupted: the application stopped before this revision was published; not publishable"
 RESTORED_RECORDS = 64  # history shown after a restart (the coordinator's own record bound)
@@ -309,6 +319,7 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
             records=store.records(limit=RESTORED_RECORDS),
             last_error=last_error,
             reference_anchor=_reference_anchor(store, media, session, context) if ready else None,
+            profile=_scene_profile(session),
         )
 
     # 5. ids continue after the database and never below the media tree.

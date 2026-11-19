@@ -1,19 +1,70 @@
-// The single page: widescreen player, direction input underneath, small status, collapsed history.
+// The single page: widescreen player, direction input underneath, small status with the render
+// progress, collapsed history, and a Settings window (prompts and the render size; post-S13 D-ui).
 // No model screen, no chat, no inference knobs.
 
-import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { ApiError, patchPreferences, postScene, postSeed, type Profile, type RevisionView, type StateSnapshot } from "./api";
+import { useCallback, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { ApiError, postScene, postSeed, type RevisionView, type StateSnapshot } from "./api";
 import { useSceneFeed } from "./feed";
 import { errorSummary, OPEN_STATUSES, statusFor, type Model, type Status } from "./model";
 import { heldMedia, Player, showing, usePlayback, usePlaybackLeases } from "./playback";
+import { progressFor, type ProgressView } from "./progress";
+import { SettingsDialog } from "./Settings";
 
 const MAX_TEXT = 2000;
 const DIRECTING = new Set(["received", "queued", "directing", "directed"]);
 
-function message(err: unknown): string {
+export function message(err: unknown): string {
   if (err instanceof ApiError) return err.message;
   if (err instanceof Error) return err.message;
   return String(err);
+}
+
+// --- the director switch (per submission; the last choice is remembered in this browser) ------
+
+const DIRECTOR_KEY = "iatdn.director";
+
+function readDirectorOn(): boolean {
+  try {
+    return window.localStorage.getItem(DIRECTOR_KEY) !== "off";
+  } catch {
+    return true; // no storage (private window, blocked site data): the default, director on
+  }
+}
+
+function useDirectorSwitch(): [boolean, (on: boolean) => void] {
+  const [on, setOn] = useState<boolean>(readDirectorOn);
+  const set = useCallback((value: boolean) => {
+    setOn(value);
+    try {
+      window.localStorage.setItem(DIRECTOR_KEY, value ? "on" : "off");
+    } catch {
+      // not remembered; the switch still applies to this page
+    }
+  }, []);
+  return [on, set];
+}
+
+function DirectorSwitch({ on, onChange, testId }: { on: boolean; onChange: (on: boolean) => void; testId: string }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      className={`director-switch ${on ? "on" : "off"}`}
+      data-testid={testId}
+      title={
+        on
+          ? "Director on: the CPU director turns your words into the LTX prompt"
+          : "Director off: your words go to LTX exactly as typed"
+      }
+      onClick={() => onChange(!on)}
+    >
+      <span className="switch-track" aria-hidden="true">
+        <span className="switch-thumb" />
+      </span>
+      <span className="switch-label">Director {on ? "on" : "off"}</span>
+    </button>
+  );
 }
 
 export function App() {
@@ -21,6 +72,8 @@ export function App() {
   const [model, dispatch] = useSceneFeed(playback.send);
   usePlaybackLeases(heldMedia(playback.state));
   const [seedOpen, setSeedOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [directorOn, setDirectorOn] = useDirectorSwitch();
   const snapshot = model.snapshot;
   const what = showing(playback.state);
   const status = statusFor(model, what);
@@ -36,7 +89,13 @@ export function App() {
 
   return (
     <div className="app">
-      <StatusBar status={status} snapshot={snapshot} />
+      <StatusBar
+        status={status}
+        progress={progressFor(snapshot)}
+        snapshot={snapshot}
+        onSettings={() => setSettingsOpen(true)}
+      />
+      {settingsOpen && <SettingsDialog snapshot={snapshot} onClose={() => setSettingsOpen(false)} />}
       <main className="main">
         <Player
           state={playback.state}
@@ -58,13 +117,17 @@ export function App() {
           enabled={hasScene}
           seedOpen={showSeed}
           onToggleSeed={() => setSeedOpen((open) => !open)}
-          onSubmitted={(revision, epoch, recordStatus, instruction) =>
-            dispatch({ type: "submitted", revision, epoch, kind: "continuation", status: recordStatus, instruction })
+          directorOn={directorOn}
+          onDirector={setDirectorOn}
+          onSubmitted={(revision, epoch, recordStatus, instruction, direct) =>
+            dispatch({ type: "submitted", revision, epoch, kind: "continuation", status: recordStatus, instruction, direct })
           }
         />
         {showSeed && (
           <SeedPanel
             replacing={hasScene}
+            directorOn={directorOn}
+            onDirector={setDirectorOn}
             onCancel={hasScene ? () => setSeedOpen(false) : null}
             onStarted={(accepted) => {
               setSeedOpen(false);
@@ -76,6 +139,7 @@ export function App() {
                 kind: accepted.mode ?? "literal_anchor",
                 status: accepted.status,
                 instruction: accepted.seedPrompt,
+                direct: accepted.direct,
               });
             }}
           />
@@ -88,7 +152,14 @@ export function App() {
 
 // --- status ---------------------------------------------------------------------------------
 
-function StatusBar({ status, snapshot }: { status: Status; snapshot: StateSnapshot | null }) {
+interface StatusBarProps {
+  status: Status;
+  progress: ProgressView | null;
+  snapshot: StateSnapshot | null;
+  onSettings: () => void;
+}
+
+function StatusBar({ status, progress, snapshot, onSettings }: StatusBarProps) {
   return (
     <header className="statusbar">
       <span className="brand">I Am the Director Now</span>
@@ -97,46 +168,65 @@ function StatusBar({ status, snapshot }: { status: Status; snapshot: StateSnapsh
         <span className="status-label">{status.label}</span>
         {status.detail && <span className="status-detail">{status.detail}</span>}
       </span>
+      {progress && <RenderProgress view={progress} />}
       <Resolution snapshot={snapshot} />
+      <button type="button" className="settings-button" data-testid="settings-open" onClick={onSettings}>
+        Settings
+      </button>
     </header>
   );
 }
 
-function profileLabel(p: Profile): string {
-  return `${p.width}×${p.height} · ${p.fps} FPS`;
+/** The current scene's render size (read-only; the size for the next scene is chosen in Settings). */
+function Resolution({ snapshot }: { snapshot: StateSnapshot | null }) {
+  if (!snapshot) return <span className="resolution" />;
+  const hasScene = snapshot.epoch_status !== "none" && snapshot.scene_size;
+  const size = hasScene && snapshot.scene_size ? snapshot.scene_size : snapshot.preferences;
+  return (
+    <span
+      className="resolution"
+      data-testid="resolution"
+      title={hasScene ? "This scene's render size (Settings chooses the next scene's)" : "The next scene's render size"}
+    >
+      {size.width}×{size.height} · {snapshot.preferences.fps} FPS
+    </span>
+  );
 }
 
-function Resolution({ snapshot }: { snapshot: StateSnapshot | null }) {
-  const [error, setError] = useState<string | null>(null);
-  if (!snapshot) return <span className="resolution" />;
-  const prefs = snapshot.preferences;
-  if (snapshot.profiles.length <= 1) {
-    // One validated profile: a persistent read-only display, nothing to choose.
-    return (
-      <span className="resolution" data-testid="resolution" title="Render resolution and frame rate">
-        {profileLabel(prefs)}
-      </span>
-    );
-  }
-  const current = snapshot.profiles.findIndex((p) => p.width === prefs.width && p.height === prefs.height && p.fps === prefs.fps);
+function RenderProgress({ view }: { view: ProgressView }) {
+  const current = view.steps.find((s) => s.state === "active");
   return (
-    <span className="resolution">
-      <select
-        value={current}
-        title="Applies to the next scenes"
-        onChange={(e) => {
-          const p = snapshot.profiles[Number(e.target.value)];
-          setError(null);
-          patchPreferences({ width: p.width, height: p.height, fps: p.fps }).catch((err) => setError(message(err)));
-        }}
-      >
-        {snapshot.profiles.map((p, i) => (
-          <option key={profileLabel(p)} value={i}>
-            {profileLabel(p)}
-          </option>
+    <span
+      className="progress"
+      data-testid="progress"
+      data-revision={view.revision}
+      data-step={current?.key ?? ""}
+      title={`Direction #${view.revision}: ${view.title}`}
+    >
+      <span className="progress-bar" role="list" aria-label="Render progress">
+        {view.steps.map((s) => (
+          <span
+            key={s.key}
+            role="listitem"
+            aria-label={`${s.label}: ${s.state}`}
+            className={`progress-seg ${s.state} ${s.state === "active" && s.fraction === null ? "indeterminate" : ""}`}
+            data-key={s.key}
+            data-state={s.state}
+          >
+            {s.state === "active" && s.fraction !== null && (
+              <span className="progress-fill" style={{ width: `${Math.round(s.fraction * 100)}%` }} />
+            )}
+          </span>
         ))}
-      </select>
-      {error && <span className="field-error">{error}</span>}
+      </span>
+      <span className="progress-label" data-testid="progress-label">
+        {view.title}
+      </span>
+      {view.waiting > 0 && (
+        <span className="progress-queue" data-testid="progress-queue">
+          +{view.waiting} waiting
+        </span>
+      )}
     </span>
   );
 }
@@ -148,10 +238,12 @@ interface DirectionBarProps {
   enabled: boolean;
   seedOpen: boolean;
   onToggleSeed: () => void;
-  onSubmitted: (revision: number, epoch: number | null, status: string | null, instruction: string) => void;
+  directorOn: boolean;
+  onDirector: (on: boolean) => void;
+  onSubmitted: (revision: number, epoch: number | null, status: string | null, instruction: string, direct: boolean) => void;
 }
 
-function DirectionBar({ model, enabled, seedOpen, onToggleSeed, onSubmitted }: DirectionBarProps) {
+function DirectionBar({ model, enabled, seedOpen, onToggleSeed, directorOn, onDirector, onSubmitted }: DirectionBarProps) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [note, setNote] = useState<{ text: string; error: boolean; revision: number | null } | null>(null);
@@ -166,10 +258,11 @@ function DirectionBar({ model, enabled, seedOpen, onToggleSeed, onSubmitted }: D
     if (!instruction || sending || !enabled) return;
     setSending(true);
     setNote(null);
+    const direct = !directorOn; // as set at the moment of submitting
     try {
-      const accepted = await postScene(instruction);
+      const accepted = await postScene(instruction, direct);
       setText("");
-      onSubmitted(accepted.revision, accepted.epoch, accepted.status, accepted.instruction);
+      onSubmitted(accepted.revision, accepted.epoch, accepted.status, accepted.instruction, direct);
       setNote({
         text: initializing
           ? "Queued: it starts as soon as the opening is ready."
@@ -201,7 +294,13 @@ function DirectionBar({ model, enabled, seedOpen, onToggleSeed, onSubmitted }: D
           maxLength={MAX_TEXT}
           value={text}
           disabled={!enabled}
-          placeholder={enabled ? "What happens next? Describe the action…" : "Add a starting image first"}
+          placeholder={
+            !enabled
+              ? "Add a starting image first"
+              : directorOn
+                ? "What happens next? Describe the action…"
+                : "Your LTX prompt, sent exactly as typed…"
+          }
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKeyDown}
           aria-label="Direction"
@@ -209,7 +308,8 @@ function DirectionBar({ model, enabled, seedOpen, onToggleSeed, onSubmitted }: D
         <button type="button" className={`secondary ${seedOpen ? "active" : ""}`} onClick={onToggleSeed} aria-expanded={seedOpen}>
           Add image
         </button>
-        <button type="submit" className="primary" disabled={!enabled || sending || !text.trim()}>
+        <DirectorSwitch on={directorOn} onChange={onDirector} testId="director-switch" />
+        <button type="submit" className="primary" data-testid="direct-submit" disabled={!enabled || sending || !text.trim()}>
           Direct →
         </button>
       </div>
@@ -231,15 +331,18 @@ interface Started {
   status: string | null;
   preview: { url: string } | null;
   seedPrompt: string | null;
+  direct: boolean;
 }
 
 interface SeedPanelProps {
   replacing: boolean;
+  directorOn: boolean;
+  onDirector: (on: boolean) => void;
   onCancel: (() => void) | null;
   onStarted: (accepted: Started) => void;
 }
 
-function SeedPanel({ replacing, onCancel, onStarted }: SeedPanelProps) {
+function SeedPanel({ replacing, directorOn, onDirector, onCancel, onStarted }: SeedPanelProps) {
   const fileInput = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [prompt, setPrompt] = useState("");
@@ -253,11 +356,12 @@ function SeedPanel({ replacing, onCancel, onStarted }: SeedPanelProps) {
     setError(null);
     try {
       const seedPrompt = prompt.trim() ? prompt : null;
-      const accepted = await postSeed(file, prompt);
+      const direct = seedPrompt !== null && !directorOn; // as set at the moment of submitting
+      const accepted = await postSeed(file, prompt, direct);
       setFile(null);
       setPrompt("");
       if (fileInput.current) fileInput.current.value = "";
-      onStarted({ ...accepted, seedPrompt });
+      onStarted({ ...accepted, seedPrompt, direct });
     } catch (err) {
       setError(message(err));
     } finally {
@@ -294,6 +398,7 @@ function SeedPanel({ replacing, onCancel, onStarted }: SeedPanelProps) {
       <p className="field-note">
         Leave it blank and the image itself opens the scene. With a prompt, the scene opens with that action, starting
         from this exact image: the prompt cannot change the place or the look of the scene.
+        {!directorOn && " With the director off, the prompt goes to LTX exactly as typed."}
       </p>
       <div className="seed-actions">
         {replacing && <span className="field-note">Starting a new scene replaces the current one.</span>}
@@ -302,6 +407,7 @@ function SeedPanel({ replacing, onCancel, onStarted }: SeedPanelProps) {
             Cancel
           </button>
         )}
+        <DirectorSwitch on={directorOn} onChange={onDirector} testId="seed-director-switch" />
         <button type="submit" className="primary" disabled={!file || sending} data-testid="seed-start">
           {sending ? "Uploading…" : "Start scene"}
         </button>
@@ -332,6 +438,10 @@ function kindText(r: RevisionView): string {
   return "Direction";
 }
 
+function isDirect(r: RevisionView): boolean {
+  return r.direct === true || r.direction_mode === "direct";
+}
+
 function pillText(r: RevisionView, snapshot: StateSnapshot): string {
   // A direction sent before the opening is ready waits for it, whatever the director does meanwhile.
   const waiting = snapshot.epoch_status === "initializing" && r.epoch === snapshot.epoch && r.kind === "continuation";
@@ -352,6 +462,11 @@ function History({ snapshot }: { snapshot: StateSnapshot | null }) {
             <li key={r.revision} className={`history-item status-${r.status}`} data-revision={r.revision} data-status={r.status}>
               <div className="history-head">
                 <span className="history-kind">{kindText(r)}</span>
+                {isDirect(r) && (
+                  <span className="pill pill-direct" data-testid="history-direct" title="Sent to LTX exactly as typed">
+                    direct
+                  </span>
+                )}
                 <span className="pill">{snapshot ? pillText(r, snapshot) : r.status}</span>
                 <span className="history-rev">#{r.revision}</span>
               </div>
@@ -360,9 +475,15 @@ function History({ snapshot }: { snapshot: StateSnapshot | null }) {
               ) : (
                 r.kind === "literal_anchor" && <p className="history-instruction muted">The image itself opens the scene.</p>
               )}
-              {r.resolved_prompt && (
+              {r.resolved_prompt && !isDirect(r) && (
                 <p className="history-prompt">
                   <span className="muted">Rendered as:</span> {r.resolved_prompt}
+                </p>
+              )}
+              {isDirect(r) && <p className="field-note">Director off: sent to LTX exactly as typed.</p>}
+              {r.size && r.kind !== "continuation" && (
+                <p className="field-note" data-testid="history-size">
+                  Scene size {r.size.width}×{r.size.height}
                 </p>
               )}
               {r.direction_mode === "literal_fallback" && (

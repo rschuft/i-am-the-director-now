@@ -41,7 +41,8 @@ class RevisionKind(StrEnum):
 class Phase(StrEnum):
     """Revision lifecycle: Received -> Queued -> (Directing -> Directed) -> Rendering ->
     Packaged -> Validated -> Published. Directing/Directed are the CPU director step before
-    GPU dispatch; Retired (media lifecycle) belongs to S12. Superseded and Failed are terminal."""
+    GPU dispatch (a direct prompt, post-S13 D-ui, is Directed at once: no director call);
+    Retired (media lifecycle) belongs to S12. Superseded and Failed are terminal."""
 
     RECEIVED = "received"
     QUEUED = "queued"
@@ -68,6 +69,9 @@ class EpochStatus(StrEnum):
 class DirectionMode(StrEnum):
     IMAGE_GROUNDED = "image_grounded_enhancement"
     LITERAL_FALLBACK = "literal_fallback"  # the director failed; the user's literal words render
+    # Post-S13 D-ui: the user switched the director off for this submission; the typed text is the
+    # LTX prompt as typed (no rewrite, no appearance description), and the director never ran.
+    DIRECT = "direct"
 
 
 class Lane(StrEnum):
@@ -131,6 +135,7 @@ class Proposal:
     director_ms: float = 0.0
     appearance: str | None = None  # the scene's appearance anchor this prompt starts with (None: none)
     appearance_origin: str | None = None  # "observed" (new) | "requested" (changed) | "kept" | None
+    appearance_prompt_sha256: str | None = None  # the appearance request revision sent (None: none sent)
 
 
 @dataclass(frozen=True)
@@ -153,6 +158,11 @@ class JobSpec:
     # None; ``reference_note`` says which reference it is, or why there is none.
     reference: AnchorInfo | None = None
     reference_note: str | None = None
+    # Post-S13 D-ui: the idle prompt (text and revision) this job's idle renders with, fixed when the
+    # job is created, so an edit applies to the next direction and never to a running transaction.
+    # None: the shipped recipe idle prompt.
+    idle_prompt: str | None = None
+    idle_prompt_sha256: str | None = None
 
     @property
     def bundle_id(self) -> str:
@@ -182,17 +192,46 @@ class RenderOutcome:
 
 @dataclass(frozen=True)
 class SeedSubmitted:
-    """A new starting image (already normalized by the driver). Starts a new epoch."""
+    """A new starting image (already normalized by the driver). Starts a new epoch.
+
+    ``size``: the scene's render size (``recipe.SIZES``; None: the configured default), which every
+    render of the new scene uses. ``direct``: the seed prompt goes to LTX as typed (no director).
+    """
 
     image_path: str
     image_sha256: str
     seed_prompt: str | None = None  # blank or None means literal anchor
     at: float | None = None
+    size: tuple[int, int] | None = None
+    direct: bool = False
 
 
 @dataclass(frozen=True)
 class InstructionSubmitted:
     text: str
+    at: float | None = None
+    direct: bool = False  # post-S13 D-ui: the text is the LTX prompt as typed (no director)
+
+
+@dataclass(frozen=True)
+class IdlePromptObserved:
+    """The driver saw the idle prompt in effect (it may have been edited); used by jobs created next."""
+
+    sha256: str
+    text: str
+    at: float | None = None
+
+
+@dataclass(frozen=True)
+class RenderProgress:
+    """The GPU worker reported progress of the effect's render (``render``: "action" or "idle")."""
+
+    effect_id: int
+    job_id: str
+    render: str
+    phase: str
+    step: int | None = None
+    steps: int | None = None
     at: float | None = None
 
 
@@ -267,6 +306,8 @@ InputEvent = (
     SeedSubmitted
     | InstructionSubmitted
     | DirectorPromptObserved
+    | IdlePromptObserved
+    | RenderProgress
     | DirectionResolved
     | DirectionFailed
     | ActionRendered
@@ -370,7 +411,7 @@ class StateEvent:
 
     seq: int
     kind: str  # scene.epoch | revision.phase | revision.proposal_discarded | job.discarded |
-    #            bundle.published | director.prompt | event.ignored
+    #            bundle.published | director.prompt | idle.prompt | job.progress | job.stage | event.ignored
     epoch: int
     revision: int | None
     data: dict[str, Any] = field(default_factory=dict)
@@ -415,6 +456,9 @@ class SessionRecord:
     appearance: str | None = None  # the appearance anchor in resolved_prompt (verbatim), if any
     appearance_origin: str | None = None  # "observed" | "requested" (written by this revision) | "kept"
     conditioning: dict[str, Any] | None = None  # how its action render was conditioned (RenderOutcome)
+    # Post-S13 D-ui: SHA-256 of every built-in prompt this revision used, by prompt id
+    # (steering/prompts.py): director_system, appearance_request (when a description was requested), idle.
+    prompts: dict[str, str] | None = None
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)
@@ -432,6 +476,9 @@ class ActiveJobView:
     kind: RevisionKind
     stage: str  # render | package | idle | publish
     stale: bool  # superseded by a newer epoch; its result will be discarded
+    # The GPU worker's latest progress of this job's current render (post-S13 D-ui):
+    # {"render": "action"|"idle", "phase": ..., "step": n|None, "steps": n|None}; None before any.
+    progress: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -493,6 +540,7 @@ class EpochStart:
     seed_prompt: str | None  # verbatim; a requested action, never an observed fact
     upload: UploadRef
     context: SceneContext  # the epoch's first context revision
+    profile: RenderProfile | None = None  # the scene's render profile (its size); None: the default
 
 
 @dataclass(frozen=True)
@@ -517,6 +565,7 @@ class RestoredScene:
     # The scene's reference frame (post-S13 D5c) as recovery re-verified it; None: it could not be
     # restored (its media is gone or does not verify), so continuations fall back to D5 conditioning.
     reference_anchor: AnchorInfo | None = None
+    profile: RenderProfile | None = None  # the scene's render profile (post-S13 D-ui); None: the default
 
 
 @dataclass(frozen=True)

@@ -14,7 +14,10 @@ that the successor action's frame-0 conditioning uses.
 
 Primary source (``idle_source: "ltx"``): one render on the resident GPU worker in mode
 ``idle`` - the anchor replaces frame 0 and guides frame 48 - with the recipe-locked
-:data:`~i_am_the_director_now.inference.recipe.IDLE_PROMPT`. The loop presents source frames
+:data:`~i_am_the_director_now.inference.recipe.IDLE_PROMPT` (the shipped default; post-S13 D-ui the
+idle prompt is editable and each job carries the revision in effect, :attr:`IdleRenderer.prompt`).
+Every idle renders at its scene's size (:attr:`IdleRenderer.width` x ``height``, one of
+``recipe.SIZES``), which is also its anchor's size. The loop presents source frames
 0..47: frame 48 is the guided return to the anchor, i.e. the next cycle's frame 0, so it
 is dropped and playback never shows the seam frame twice. The guided end matches the
 anchor's content but not frame 0's exact VAE texture, so the last
@@ -39,6 +42,7 @@ keeps the labeled still (nothing is claimed as a moving loop).
 
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import shutil
@@ -110,7 +114,9 @@ class IdleRenderer:
     writes its raw MP4; it must lie inside the worker's allow roots. When it lies inside the
     staging directory the raw file (and that directory, if left empty) is removed after the
     build; otherwise it is left for diagnosis. ``seed`` defaults to one derived from the
-    anchor's SHA-256, so an anchor always gets the same idle.
+    anchor's SHA-256, so an anchor always gets the same idle (for the same idle prompt).
+    ``prompt`` is the idle prompt of the job (default: the shipped one); ``width`` x ``height`` is
+    the scene's size.
     """
 
     render: Callable[[RenderRequest], Complete]
@@ -118,6 +124,9 @@ class IdleRenderer:
     output_dir: Path
     revision: int = 0
     seed: int | None = None
+    prompt: str = recipe.IDLE_PROMPT
+    width: int = recipe.WIDTH
+    height: int = recipe.HEIGHT
 
 
 @dataclass(frozen=True)
@@ -475,11 +484,12 @@ def _validate(
     source: dict[str, float],
     attempt: _Attempt,
     timeout_s: float,
+    size: tuple[int, int],
 ) -> None:
     started = time.perf_counter()
     try:
         info = probe(tools, partial, timeout_s=timeout_s)
-        validate_browser_mp4(info, MediaSpec(recipe.WIDTH, recipe.HEIGHT, recipe.FPS, frames))
+        validate_browser_mp4(info, MediaSpec(size[0], size[1], recipe.FPS, frames))
         metrics = measure_loop(tools, partial, anchor_png, info=info, source=source, timeout_s=timeout_s)
     except (FFmpegError, MediaValidationError) as exc:
         attempt.problems.append(f"encoded loop is invalid: {exc}")
@@ -511,8 +521,10 @@ def _ltx_attempt(
     staging_dir: Path,
     partial: Path,
     timeout_s: float,
+    size: tuple[int, int],
 ) -> _Attempt:
     attempt = _Attempt(SOURCE_LTX, False, [])
+    width, height = size
     output_dir = Path(renderer.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     seed = renderer.seed if renderer.seed is not None else _anchor_seed(anchor_sha)
@@ -522,9 +534,11 @@ def _ltx_attempt(
             job_id=job_id,
             revision=renderer.revision,
             model_bundle_id=renderer.model_bundle_id,
-            prompt=recipe.IDLE_PROMPT,
+            prompt=renderer.prompt,
             seed=seed,
             output_dir=os.path.realpath(output_dir),
+            width=width,
+            height=height,
         )
     except ProtocolError as exc:
         attempt.problems.append(f"idle request rejected: {exc}")
@@ -534,6 +548,7 @@ def _ltx_attempt(
         "mode": request.mode,
         "model_bundle_id": request.model_bundle_id,
         "prompt": request.prompt,
+        "prompt_sha256": hashlib.sha256(request.prompt.encode("utf-8")).hexdigest(),
         "seed": seed,
         "revision": request.revision,
         "profile": {"width": request.width, "height": request.height, "fps": request.fps, "frames": request.frames},
@@ -564,9 +579,9 @@ def _ltx_attempt(
             attempt.problems.append(f"LTX idle media unreadable: {exc}")
             return attempt
         v = info.video
-        if v is None or (v.width, v.height, v.frames) != (recipe.WIDTH, recipe.HEIGHT, recipe.IDLE_FRAMES):
+        if v is None or (v.width, v.height, v.frames) != (width, height, recipe.IDLE_FRAMES):
             got = None if v is None else (v.width, v.height, v.frames)
-            attempt.problems.append(f"LTX idle source is {got}, expected {recipe.WIDTH}x{recipe.HEIGHT}x{recipe.IDLE_FRAMES}")
+            attempt.problems.append(f"LTX idle source is {got}, expected {width}x{height}x{recipe.IDLE_FRAMES}")
             return attempt
         attempt.provenance["source_media"] = info.to_json()
         attempt.provenance["tail_dissolve_frames"] = recipe.IDLE_TAIL_DISSOLVE_FRAMES
@@ -579,13 +594,13 @@ def _ltx_attempt(
             loop = ltx_loop_frames(rendered, recipe.IDLE_TAIL_DISSOLVE_FRAMES)
             del rendered
             attempt.encode_ms = encode_rgb_loop(
-                tools, (f.tobytes() for f in loop), len(loop), (recipe.WIDTH, recipe.HEIGHT), partial,
+                tools, (f.tobytes() for f in loop), len(loop), (width, height), partial,
                 timeout_s=timeout_s,
             )  # fmt: skip
         except (FFmpegError, MediaValidationError) as exc:
             attempt.problems.append(f"loop construction failed: {exc}")
             return attempt
-        _validate(tools, partial, anchor_png, recipe.IDLE_LOOP_FRAMES, measured, attempt, timeout_s)
+        _validate(tools, partial, anchor_png, recipe.IDLE_LOOP_FRAMES, measured, attempt, timeout_s, size)
         return attempt
     finally:
         if _inside(source, staging_dir):
@@ -597,7 +612,9 @@ def _ltx_attempt(
                     pass
 
 
-def _fallback_attempt(tools: FFmpegTools, anchor_png: Path, partial: Path, timeout_s: float) -> _Attempt:
+def _fallback_attempt(
+    tools: FFmpegTools, anchor_png: Path, partial: Path, timeout_s: float, size: tuple[int, int]
+) -> _Attempt:
     attempt = _Attempt(
         SOURCE_FALLBACK,
         False,
@@ -617,7 +634,7 @@ def _fallback_attempt(tools: FFmpegTools, anchor_png: Path, partial: Path, timeo
     # By construction the sequence starts at the exact anchor and its omitted terminal frame is
     # frame 0 again (scale(n) == scale(0) == 1).
     exact = {"source_start_psnr_db": math.inf, "source_end_psnr_db": math.inf, "source_end_mad": 0.0}
-    _validate(tools, partial, anchor_png, recipe.FALLBACK_LOOP_FRAMES, exact, attempt, timeout_s)
+    _validate(tools, partial, anchor_png, recipe.FALLBACK_LOOP_FRAMES, exact, attempt, timeout_s, size)
     return attempt
 
 
@@ -631,6 +648,7 @@ def _build(
     job_id: str,
     kind: str,
     timeout_s: float,
+    size: tuple[int, int],
 ) -> BuiltIdle:
     started = time.perf_counter()
     anchor_png = staging_dir / anchor_ref["file"]
@@ -638,20 +656,21 @@ def _build(
     manifest_path = staging_dir / part_manifest_name("idle")
     if idle_path.exists() or manifest_path.exists():
         raise BundleError(f"{staging_dir} already holds an idle part; staging is write-once")
-    anchors.verify_anchor(anchor_png, anchor_ref["sha256"], recipe.WIDTH, recipe.HEIGHT)
+    anchors.verify_anchor(anchor_png, anchor_ref["sha256"], *size)  # the anchor is at the scene's size
     partial = staging_dir / (IDLE_FILE + ".partial")
     attempts: list[_Attempt] = []
     try:
         if renderer is not None:
             partial.unlink(missing_ok=True)
             attempts.append(
-                _ltx_attempt(tools, renderer, anchor_png, anchor_ref["sha256"], job_id, staging_dir, partial, timeout_s)
+                _ltx_attempt(tools, renderer, anchor_png, anchor_ref["sha256"], job_id, staging_dir, partial, timeout_s,
+                             size)  # fmt: skip
             )
         else:
             attempts.append(_Attempt(SOURCE_LTX, False, ["no GPU idle renderer available"]))
         if not attempts[-1].ok:
             partial.unlink(missing_ok=True)
-            attempts.append(_fallback_attempt(tools, anchor_png, partial, timeout_s))
+            attempts.append(_fallback_attempt(tools, anchor_png, partial, timeout_s, size))
         chosen = attempts[-1]
         diagnostics = [a.diagnostic() for a in attempts]
         if not chosen.ok:
@@ -662,7 +681,7 @@ def _build(
             )
         assert chosen.metrics is not None and chosen.info is not None
         os.replace(partial, idle_path)
-        anchors.verify_anchor(anchor_png, anchor_ref["sha256"], recipe.WIDTH, recipe.HEIGHT)  # still immutable
+        anchors.verify_anchor(anchor_png, anchor_ref["sha256"], *size)  # still immutable
         files = [stage_file_record(idle_path, "idle_video")]
         if owns_anchor:
             files.append(stage_file_record(anchor_png, "canonical_anchor"))
@@ -672,7 +691,7 @@ def _build(
             "kind": kind,
             "idle_source": chosen.source,
             "motion": (
-                "LTX image-conditioned scene motion (recipe idle prompt)"
+                "LTX image-conditioned scene motion (the job's idle prompt)"
                 if chosen.source == SOURCE_LTX
                 else "deterministic geometric micro-motion of the anchor image; not character motion"
             ),
@@ -719,6 +738,14 @@ def _idle_job_id(staging_dir: Path) -> str:
     return f"{staging_dir.name[: _JOB_ID_MAX - 5]}-idle"
 
 
+def _scene_size(size: tuple[int, int] | None, renderer: IdleRenderer | None) -> tuple[int, int]:
+    """The idle's size: ``size``, else the renderer's, else the default; they must agree and be supported."""
+    chosen = size if size is not None else (renderer.width, renderer.height) if renderer is not None else recipe.DEFAULT_SIZE
+    if renderer is not None and (renderer.width, renderer.height) != tuple(chosen):
+        raise BundleError(f"idle size {chosen} differs from the renderer's {renderer.width}x{renderer.height}")
+    return recipe.check_size(*chosen)
+
+
 def build_initial_idle_from_anchor(
     tools: FFmpegTools,
     anchor_image: anchors.AnchorImage | Path,
@@ -726,22 +753,25 @@ def build_initial_idle_from_anchor(
     staging_dir: Path,
     renderer: IdleRenderer | None = None,
     timeout_s: float = DEFAULT_TIMEOUT_S,
+    size: tuple[int, int] | None = None,
 ) -> BuiltIdle:
     """Stage the A0 idle (A0 -> motion -> A0) as an idle-only part that owns ``anchor.png``.
 
     ``anchor_image`` is the committed opening anchor: the normalized upload (literal anchor)
     or the seeded opening's canonical last frame. If it is not already
-    ``staging_dir/anchor.png`` it is copied there byte for byte (same SHA-256).
+    ``staging_dir/anchor.png`` it is copied there byte for byte (same SHA-256). ``size``: the
+    scene's size (default: the renderer's, else the recipe default); the anchor must have it.
     """
     staging_dir = Path(staging_dir)
     staging_dir.mkdir(parents=True, exist_ok=True)
+    width, height = _scene_size(size, renderer)
     if isinstance(anchor_image, anchors.AnchorImage):
         src, ref = anchor_image.path, anchor_image.to_json()
     else:
         src = Path(anchor_image)
-        ref = {"sha256": anchors.sha256_file(src), "width": recipe.WIDTH, "height": recipe.HEIGHT,
+        ref = {"sha256": anchors.sha256_file(src), "width": width, "height": height,
                "bytes": src.stat().st_size, "source": None, "frame_index": None, "format": "png/rgb24"}  # fmt: skip
-    anchors.verify_anchor(src, ref["sha256"], recipe.WIDTH, recipe.HEIGHT)
+    anchors.verify_anchor(src, ref["sha256"], width, height)
     target = staging_dir / ANCHOR_FILE
     if src.resolve() != target.resolve():
         if target.exists():
@@ -752,7 +782,8 @@ def build_initial_idle_from_anchor(
             raise BundleError(f"copying {src} changed its bytes")
     ref = {**ref, "file": ANCHOR_FILE}
     return _build(tools, staging_dir=staging_dir, anchor_ref=ref, owns_anchor=True, renderer=renderer,
-                  job_id=_idle_job_id(staging_dir), kind="initial-idle", timeout_s=timeout_s)  # fmt: skip
+                  job_id=_idle_job_id(staging_dir), kind="initial-idle", timeout_s=timeout_s,
+                  size=(width, height))  # fmt: skip
 
 
 def build_idle(
@@ -762,6 +793,7 @@ def build_idle(
     *,
     renderer: IdleRenderer | None = None,
     timeout_s: float = DEFAULT_TIMEOUT_S,
+    size: tuple[int, int] | None = None,
 ) -> BuiltIdle:
     """Stage the idle (A1 -> motion -> A1) for a packaged action, next to it.
 
@@ -780,4 +812,5 @@ def build_idle(
     if anchors.sha256_file(anchor_path) != ref["sha256"]:
         raise BundleError(f"{anchor_path} does not match the action's anchor sha256")
     return _build(tools, staging_dir=staging_dir, anchor_ref=ref, owns_anchor=False, renderer=renderer,
-                  job_id=_idle_job_id(staging_dir), kind="action-idle", timeout_s=timeout_s)  # fmt: skip
+                  job_id=_idle_job_id(staging_dir), kind="action-idle", timeout_s=timeout_s,
+                  size=_scene_size(size, renderer))  # fmt: skip

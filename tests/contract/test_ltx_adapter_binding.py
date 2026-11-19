@@ -449,3 +449,39 @@ def test_gemma_assets_shim_is_guarded_and_loads_the_same_assets(tmp_path, monkey
     assert gemma_assets.GemmaAssets.from_single_file(path) == upstream
     with torch.device("meta"):  # upstream loads the assets inside create_shell's meta-device context
         assert gemma_assets.GemmaAssets.from_single_file(path) == upstream
+
+
+def test_per_step_progress_binds_to_the_upstream_denoising_loop(monkeypatch) -> None:
+    """Post-S13 D-ui: upstream calls the stage with keyword ``denoiser=`` and every loop calls that denoiser
+    once per step; the adapter's counting denoiser reports step k of the distilled schedule's total."""
+    import ltx_pipelines.chunks.operators as operators
+    import ltx_pipelines.utils.samplers as samplers
+    from ltx_pipelines.utils.constants import DISTILLED_SIGMA_VALUES, STAGE_2_DISTILLED_SIGMA_VALUES
+
+    assert "stage(\n            denoiser=denoiser," in inspect.getsource(operators.denoise_chunks)
+    for loop in (samplers.euler_denoising_loop, samplers._ancestral_euler_denoising_loop):
+        source = inspect.getsource(loop)
+        assert "for step_idx in" in source and source.count("= denoiser(") == 1  # one model call per step
+    assert ltx_adapter.DIFFUSION_STEPS == len(DISTILLED_SIGMA_VALUES) - 1 + len(STAGE_2_DISTILLED_SIGMA_VALUES) - 1 == 11
+
+    reported: list[tuple] = []
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda *a, **k: None)  # CPU only: nothing to wait for
+    phases = ltx_adapter._Phases(lambda phase, step=None, steps=None: reported.append((phase, step, steps)),
+                                 torch.device("cpu"))  # fmt: skip
+
+    class Stage:
+        video_scale_factors = "upstream attribute"
+
+        def __call__(self, *, denoiser, sigmas, **kw):
+            for i in range(len(sigmas) - 1):
+                denoiser("transformer", i)
+            return "states"
+
+    stage = ltx_adapter._Stepped(Stage(), lambda: phases)
+    assert stage.video_scale_factors == "upstream attribute"  # attributes still delegate
+    assert stage(denoiser=lambda *a: None, sigmas=DISTILLED_SIGMA_VALUES, noiser=None) == "states"
+    assert stage(denoiser=lambda *a: None, sigmas=STAGE_2_DISTILLED_SIGMA_VALUES, noiser=None) == "states"
+    assert reported == [("diffusion", n, 11) for n in range(1, 12)]
+    # Without a render in progress (no phases) the stage is called untouched.
+    untouched = ltx_adapter._Stepped(Stage(), lambda: None)
+    assert untouched(denoiser=lambda *a: None, sigmas=[1.0, 0.0]) == "states" and len(reported) == 11

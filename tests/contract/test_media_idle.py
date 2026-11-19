@@ -34,6 +34,7 @@ from i_am_the_director_now.settings import load_settings
 
 BUNDLE = "ltx-2.5@0123456789ab"
 W, H, FPS = recipe.WIDTH, recipe.HEIGHT, recipe.FPS
+IMAGES = Path(__file__).resolve().parents[1] / "fixtures" / "images"
 MARK = 16
 
 try:
@@ -371,3 +372,34 @@ def test_metrics_reject_static_and_flag_a_seam_pop() -> None:
     off = idle.LoopMetrics(**idle.measure_frames(static, anchor), source_start_psnr_db=33.0, source_end_psnr_db=29.0,
                            source_end_mad=5.0, audio_peak_dbfs=-math.inf)  # fmt: skip
     assert any("does not return to the anchor" in p for p in idle.loop_problems(off, 48))
+
+
+# --- scene sizes (post-S13 D-ui) -------------------------------------------------------------
+
+
+def test_an_idle_renders_and_validates_at_its_scene_size(media, tmp_path) -> None:
+    """A 768x448 scene: the LTX idle request carries the scene's size and the job's idle prompt, and the
+    loop (here the fallback, after a worker failure) is encoded and validated at that size."""
+    from i_am_the_director_now.media import anchors
+
+    staging_root, _ = media
+    upload = anchors.normalize_upload(IMAGES / "person_beside_table.jpg", tmp_path / "u.png", width=768, height=448)
+    fake = FakeRenderer(returning_source, fail=WorkerTimeout("simulated"))
+    out = tmp_path / "r"
+    sized = idle.IdleRenderer(render=fake, model_bundle_id=BUNDLE, output_dir=out, prompt="The people breathe calmly.",
+                              width=768, height=448)  # fmt: skip
+    built = idle.build_initial_idle_from_anchor(TOOLS, upload, staging_dir=staging_root / "s768", renderer=sized)
+    (request,) = fake.requests
+    assert (request.width, request.height, request.frames) == (768, 448, recipe.IDLE_FRAMES)
+    assert request.prompt == "The people breathe calmly."
+    assert built.source == idle.SOURCE_FALLBACK
+    info = probe(TOOLS, built.idle_path)
+    assert (info.video.width, info.video.height) == (768, 448)
+    assert built.manifest["metrics"]["output_bytes"] > 0
+    # An anchor of another size than the scene's is refused (the bundle contract: one size per scene).
+    with pytest.raises(anchors.AnchorError):
+        idle.build_initial_idle_from_anchor(TOOLS, write_anchor(tmp_path / "small.png"), staging_dir=staging_root / "x",
+                                            size=(768, 448))  # fmt: skip
+    with pytest.raises(BundleError):
+        idle.build_initial_idle_from_anchor(TOOLS, upload.path, staging_dir=staging_root / "y", renderer=sized,
+                                            size=(1024, 576))  # fmt: skip

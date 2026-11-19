@@ -20,7 +20,7 @@ from i_am_the_director_now.domain.runtime import (
     StagedIdle,
     SubmissionRejected,
 )
-from i_am_the_director_now.domain.types import TERMINAL_PHASES, EpochStatus, Phase, SeedMode
+from i_am_the_director_now.domain.types import TERMINAL_PHASES, EpochStatus, Phase, RenderProfile, SeedMode
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.client import WorkerJobError
 from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_MP4, Complete, ErrorMessage, MotionPrefix, RenderRequest
@@ -84,7 +84,7 @@ class FakeRenderer:
         self.overlaps = 0
         self.ignore_prefix = False  # a defective worker that does not drop a motion prefix's frames
 
-    def render(self, request: RenderRequest, *, timeout_s: float) -> Complete:
+    def render(self, request: RenderRequest, *, timeout_s: float, on_progress=None) -> Complete:
         if not self._running.acquire(blocking=False):
             self.overlaps += 1
             raise AssertionError("two GPU renders at once")
@@ -121,7 +121,7 @@ class FakeMedia:
         self.prefix_frames = recipe.MOTION_PREFIX_FRAMES  # 0: the head idle is not scene motion
         self.prefix_calls: list[tuple[Path, str]] = []
 
-    def normalize_upload(self, source, dest):
+    def normalize_upload(self, source, dest, *, width=576, height=320):
         shutil.copyfile(source, dest)
         return NormalizedUpload(Path(dest), _sha(dest))
 
@@ -137,8 +137,8 @@ class FakeMedia:
     def _idle(self, staging: Path, anchor: Path, renderer) -> StagedIdle:
         request = RenderRequest.idle(
             anchor_path=os.path.realpath(anchor), job_id=f"{staging.name}-idle", revision=renderer.revision,
-            model_bundle_id=renderer.model_bundle_id, prompt=recipe.IDLE_PROMPT, seed=1,
-            output_dir=os.path.realpath(renderer.output_dir),
+            model_bundle_id=renderer.model_bundle_id, prompt=renderer.prompt, seed=1,
+            output_dir=os.path.realpath(renderer.output_dir), width=renderer.width, height=renderer.height,
         )  # fmt: skip
         done = renderer.render(request)
         os.replace(done.media_path, staging / "idle.mp4")
@@ -939,5 +939,28 @@ def test_a_reference_that_cannot_be_restored_is_recorded_and_the_scene_goes_on(t
             "mode": "none",
             "reason": "the scene's reference frame could not be restored (its media is missing or does not verify)"}
         assert _continuations(site.renderer)[-1].reference is None
+    finally:
+        rt.close()
+
+
+def test_a_restarted_scene_keeps_its_size(tmp_path) -> None:
+    """Post-S13 D-ui: the scene's size is persisted with its epoch; after a restart the next action
+    of that scene still renders at it (never at the default or at a newer preference)."""
+    site = Site(tmp_path)
+    rt = site.start()
+    try:
+        _published(rt, rt.submit_seed(site.image, size=(768, 448)))
+        _published(rt, rt.submit_instruction("she waves"))
+        assert (site.renderer.requests[-1].width, site.renderer.requests[-1].height) == (768, 448)
+    finally:
+        rt.close()
+    rt = site.start()
+    try:
+        assert rt.snapshot().profile == RenderProfile(768, 448, 24, 241)
+        _published(rt, rt.submit_instruction("she sits down"))
+        assert (site.renderer.requests[-1].width, site.renderer.requests[-1].height) == (768, 448)
+        with pytest.raises(SubmissionRejected):
+            rt.submit_seed(site.image, size=(640, 360))  # not a supported size: nothing changes
+        assert rt.snapshot().profile.width == 768
     finally:
         rt.close()

@@ -10,8 +10,10 @@ strictly: unknown or missing fields, wrong types (``bool`` is not an ``int``), u
 paths and recipe violations are rejected with :class:`ProtocolError`.
 
 Request ``width``/``height`` are FINAL decoded pixels; upstream derives the half-size stage
-1 itself. Each mode has one locked profile (``recipe.profile_for``): actions (seeded opening,
-continuation) 241 frames (about 10 s), idle 49 frames (about 2 s), all 576x320 at 24 FPS. Conditioning images are upstream ``ImageConditioningInput`` values: ``binding``
+1 itself. Each mode has one locked profile per size (``recipe.profile_for``): actions (seeded
+opening, continuation) 241 frames (about 10 s), idle 49 frames (about 2 s), all at 24 FPS and one
+of ``recipe.SIZES`` (576x320 by default; a scene's renders all share its size). Conditioning
+images are upstream ``ImageConditioningInput`` values: ``binding``
 ``replace`` (``ImageReplace``, a latent-start pixel frame) or ``guide`` (``ImageGuide``,
 any pixel frame), each at a recipe-locked strength:
 
@@ -29,6 +31,11 @@ frames that played just before the seam, which, with the anchor as their last fr
 pinned at the start of the render and dropped from its output. Without ``prefix`` a request is
 byte for byte the protocol-1 request it always was; ``complete.frames`` is the produced
 media's frame count (``RenderRequest.output_frames``).
+
+``progress`` names the phase a job entered; inside ``diffusion`` it may also carry ``step`` and
+``steps`` (post-S13 D-ui): the denoising steps finished so far out of the distilled schedule's total
+(stage 1 plus the stage-2 refinement). A progress line without them is the protocol-1 line it always
+was.
 
 The upstream ``DistilledPipeline.__call__`` returns ``PipelineOutput(video, audio, ...)``;
 the worker writes it with upstream ``encode_video`` into one H.264/AAC MP4, so ``complete``
@@ -48,7 +55,7 @@ from i_am_the_director_now.inference import recipe
 
 PROTOCOL_VERSION = 1
 MAX_LINE_BYTES = 64 * 1024
-MAX_PROMPT_CHARS = 4000
+MAX_PROMPT_CHARS = recipe.MAX_LTX_PROMPT_CHARS
 MAX_MESSAGE_CHARS = 2000
 MAX_PATH_CHARS = 1024
 
@@ -429,7 +436,12 @@ class RenderRequest:
 
 
 def _profile_defaults(mode: str, kw: dict[str, Any]) -> dict[str, Any]:
-    width, height, fps, frames = recipe.profile_for(mode)
+    """The mode's locked profile at the requested size (default size when none is given)."""
+    size = (kw.get("width", recipe.WIDTH), kw.get("height", recipe.HEIGHT))
+    try:
+        width, height, fps, frames = recipe.profile_for(mode, *size)
+    except ValueError as exc:
+        raise ProtocolError(str(exc)) from None
     out = {"width": width, "height": height, "fps": fps, "frames": frames}
     out.update(kw)
     return out
@@ -523,19 +535,41 @@ class Ready:
         )
 
 
+MAX_STEPS = 1000
+
+
 @dataclass(frozen=True)
 class Progress:
+    """A job entered ``phase``; in ``diffusion`` optionally ``step`` of ``steps`` denoising steps done."""
+
     job_id: str
     phase: str
+    step: int | None = None
+    steps: int | None = None
     type: str = field(default="progress", init=False)
 
+    def __post_init__(self) -> None:
+        if (self.step is None) != (self.steps is None):
+            raise ProtocolError("progress step and steps go together")
+        if self.step is not None:
+            if self.phase != "diffusion":
+                raise ProtocolError("only diffusion progress counts steps")
+            _int({"steps": self.steps}, "steps", low=1, high=MAX_STEPS)
+            _int({"step": self.step}, "step", low=0, high=self.steps)
+
     def to_json(self) -> dict[str, Any]:
-        return {"protocol": PROTOCOL_VERSION, "type": "progress", "job_id": self.job_id, "phase": self.phase}
+        data: dict[str, Any] = {"protocol": PROTOCOL_VERSION, "type": "progress", "job_id": self.job_id,
+                                "phase": self.phase}  # fmt: skip
+        if self.step is not None:
+            data["step"], data["steps"] = self.step, self.steps
+        return data
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Progress:
-        _exact_keys(data, ("protocol", "type", "job_id", "phase"), "progress")
-        return cls(_job_id(data["job_id"]), _choice(data, "phase", PHASES))
+        _exact_keys(data, ("protocol", "type", "job_id", "phase"), "progress", optional=("step", "steps"))
+        step = _int(data, "step", low=0) if "step" in data else None
+        steps = _int(data, "steps", low=1) if "steps" in data else None
+        return cls(_job_id(data["job_id"]), _choice(data, "phase", PHASES), step, steps)
 
 
 @dataclass(frozen=True)

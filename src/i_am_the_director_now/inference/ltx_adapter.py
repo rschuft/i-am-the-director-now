@@ -38,6 +38,12 @@ Bound upstream API (LTX-2 f0f2f860 / ltx-pipelines 1.6.2, see ``recipe.py`` for 
   (``prompt_encoder``/``image_conditioner`` -> conditioning, ``stage``/``upsampler`` ->
   diffusion, ``video_decoder``/``audio_decoder`` -> decode); upstream documents
   substituting ``pipeline.stage`` the same way. No sampler or stage logic is replaced.
+* Per-step diffusion progress (post-S13 D-ui): upstream ``denoise_chunks`` calls the stage with
+  keyword ``denoiser=`` (``chunks/operators.py``), and every denoising loop calls that denoiser
+  once per step (``utils/samplers.py``). :class:`_Stepped` wraps the stage and hands the loop a
+  counting denoiser, so after each step's model evaluation the worker reports ``step`` of the
+  distilled schedule's total (:data:`DIFFUSION_STEPS`: stage 1 plus the stage-2 refinement,
+  8 + 3). A stage call without that keyword reports phases only.
 * Motion prefix (post-S13 D5, video extend): a continuation with ``request.prefix`` is pinned
   at latent 0 on the played frames + the anchor (:class:`MotionPrefixConditioning`, the
   upstream chunk-carry mechanism) and its first ``prefix.frames`` decoded frames are dropped.
@@ -88,6 +94,7 @@ from ltx_core.types import VIDEO_SCALE_FACTORS, Audio
 from ltx_pipelines.chunks import Chunk, MakeVideoConditionings
 from ltx_pipelines.distilled import DistilledPipeline
 from ltx_pipelines.utils.blocks import PromptEncoder
+from ltx_pipelines.utils.constants import DISTILLED_SIGMAS, STAGE_2_DISTILLED_SIGMAS
 from ltx_pipelines.utils.media_io import decode_video_by_frame, encode_video, video_preprocess
 from ltx_pipelines.utils.model_paths import ModelPaths
 from ltx_pipelines.utils.types import ImageConditioningInput, LoadedImageConditioning, OffloadMode
@@ -121,6 +128,9 @@ SPATIAL_UPSCALER = "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf1
 
 MEDIA_NAME = "render.mp4"
 _PARTIAL_NAME = "render.partial.mp4"
+# Denoising steps of one render: DistilledPipeline.__call__'s default schedules (the adapter never
+# passes others): stage 1 (len - 1 steps) and the stage-2 refinement after the x2 upsampler.
+DIFFUSION_STEPS = (len(DISTILLED_SIGMAS) - 1) + (len(STAGE_2_DISTILLED_SIGMAS) - 1)
 
 
 def _offload_mode() -> OffloadMode:
@@ -535,14 +545,23 @@ def drop_leading_audio(audio: Audio, seconds: float) -> Audio:
 
 
 class _Phases:
-    """Exclusive per-phase wall time (CUDA-synchronized) and first-entry progress events."""
+    """Exclusive per-phase wall time (CUDA-synchronized), first-entry progress events and diffusion steps."""
 
-    def __init__(self, progress: ProgressFn, device: torch.device) -> None:
+    def __init__(self, progress: ProgressFn, device: torch.device, steps: int = DIFFUSION_STEPS) -> None:
         self.ms = {"conditioning": 0.0, "diffusion": 0.0, "decode": 0.0, "encode": 0.0}
         self._progress = progress
         self._device = device
         self._announced: set[str] = set()
         self._stack: list[tuple[str, float]] = []
+        self.steps = steps
+        self.steps_done = 0
+
+    def step_done(self) -> None:
+        """One denoising step's model evaluation finished on the device: report it."""
+        torch.cuda.synchronize(self._device)  # the step really ran, not just queued
+        self.steps_done += 1
+        self.steps = max(self.steps, self.steps_done)  # a longer schedule than planned stays truthful
+        self._progress("diffusion", self.steps_done, self.steps)
 
     @contextmanager
     def timed(self, phase: str) -> Iterator[None]:
@@ -575,6 +594,33 @@ class _Phases:
                 except StopIteration:
                     return
             yield item
+
+
+class _Stepped:
+    """Delegating stage proxy: hands each denoising loop a denoiser that reports finished steps."""
+
+    def __init__(self, inner: Any, current: Callable[[], _Phases | None]) -> None:
+        self._inner = inner
+        self._current = current
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        phases = self._current()
+        denoiser = kwargs.get("denoiser")
+        if phases is not None and denoiser is not None:
+            kwargs["denoiser"] = _counting(denoiser, phases)
+        return self._inner(*args, **kwargs)
+
+
+def _counting(denoiser: Callable[..., Any], phases: _Phases) -> Callable[..., Any]:
+    def call(*args: Any, **kwargs: Any) -> Any:
+        result = denoiser(*args, **kwargs)
+        phases.step_done()
+        return result
+
+    return call
 
 
 class _Timed:
@@ -740,7 +786,7 @@ class LtxAdapter:
         self.prompt_cache = PromptEncodingCache(p.prompt_encoder, bundle_id=bundle_id, device=device)
         p.prompt_encoder = _Timed(self.prompt_cache, "conditioning", current)
         p.image_conditioner = _Timed(p.image_conditioner, "conditioning", current, methods=("load_conditionings",))
-        p.stage = _Timed(p.stage, "diffusion", current)
+        p.stage = _Timed(_Stepped(p.stage, current), "diffusion", current)
         p.upsampler = _Timed(p.upsampler, "diffusion", current)
         p.video_decoder = _Timed(p.video_decoder, "decode", current, iterates=True)
         p.audio_decoder = _Timed(p.audio_decoder, "decode", current)
@@ -812,9 +858,10 @@ class LtxAdapter:
         device = self._torch_device
         registry = self.registry
 
-        def announce(phase: str) -> None:
-            log.info("mem %s %s: %s", request.job_id, phase, memory_line(device, registry))
-            progress(phase)
+        def announce(phase: str, step: int | None = None, steps: int | None = None) -> None:
+            if step is None:
+                log.info("mem %s %s: %s", request.job_id, phase, memory_line(device, registry))
+            progress(phase, step, steps)
 
         phases = _Phases(announce, device)
         failure: tuple[str, str] | None = None

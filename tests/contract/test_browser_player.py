@@ -134,7 +134,7 @@ class ClipRenderer:
         self.requests: list = []
         self.gates: dict[str, threading.Event] = {}
 
-    def render(self, request, *, timeout_s: float) -> Complete:
+    def render(self, request, *, timeout_s: float, on_progress=None) -> Complete:
         self.requests.append(request)
         gate = self.gates.get(request.mode)
         if gate is not None:
@@ -165,8 +165,8 @@ class ClipMedia:
         # revision -> (reached, release): holds that revision's publication (a delayed producer)
         self.publish_gates: dict[int, tuple[threading.Event, threading.Event]] = {}
 
-    def normalize_upload(self, source, dest):
-        image = anchors.normalize_upload(Path(source), Path(dest))
+    def normalize_upload(self, source, dest, *, width=576, height=320):
+        image = anchors.normalize_upload(Path(source), Path(dest), width=width, height=height)
         return NormalizedUpload(image.path, image.sha256)
 
     def package(self, request, result, direction):

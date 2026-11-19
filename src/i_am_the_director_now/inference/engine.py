@@ -9,14 +9,17 @@ from __future__ import annotations
 
 import ctypes
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
 from i_am_the_director_now.inference.protocol import DeviceInfo, RenderRequest
 
-ProgressFn = Callable[[str], None]
+class ProgressFn(Protocol):
+    """Reports that a job entered ``phase``; in ``diffusion`` optionally ``step`` of ``steps`` done."""
+
+    def __call__(self, phase: str, step: int | None = None, steps: int | None = None) -> None: ...
 
 
 class WorkerFailure(Exception):

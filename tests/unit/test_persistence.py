@@ -371,3 +371,47 @@ def test_how_each_render_was_conditioned_is_recorded_and_older_databases_migrate
         assert [store.load_record(r).conditioning for r in (1, 2, 3)] == [None, prefix, anchor_only]
     finally:
         store.close()
+
+
+def test_scene_size_direct_prompts_and_prompt_fingerprints_survive_and_older_databases_migrate(tmp_path, roots) -> None:
+    """Migration 6 (post-S13 D-ui) on a database written before it: backed up first, old rows keep NULL
+    (a pre-D-ui scene reads as the default size), new rows round-trip their size, direction mode and
+    prompt fingerprints."""
+    db = tmp_path / "state.sqlite3"
+    conn = sqlite3.connect(db, isolation_level=None)
+    migrate(conn, db, MIGRATIONS[:5])  # a database written before scene sizes existed
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.close()
+    store = SqliteSceneStore.open(db, roots)
+    try:
+        assert store.migration.applied == (6,) and store.migration.backup is not None
+        assert store.migration.backup.name.startswith("state.sqlite3.v5-")
+        legacy = _epoch(roots, 1, 1, None, 1)  # an EpochStart without a profile: NULL size
+        store.save_step(Step((), (), (_record(1, 1, RevisionKind.LITERAL_ANCHOR, Phase.PUBLISHED, None),),
+                             epoch_start=legacy))  # fmt: skip
+        sized = dataclasses.replace(_epoch(roots, 2, 2, "he smiles", 2), profile=RenderProfile(768, 448, 24, 241))
+        prompts = {"idle": _sha("idle")}
+        direct = _record(2, 2, RevisionKind.SEEDED_OPENING, Phase.PUBLISHED, "he smiles", resolved_prompt="he smiles",
+                         direction_mode=DirectionMode.DIRECT, render_profile=RenderProfile(768, 448, 24, 241),
+                         prompts=prompts)  # fmt: skip
+        directed = _record(3, 2, RevisionKind.CONTINUATION, Phase.PUBLISHED, "she waves",
+                           direction_mode=DirectionMode.IMAGE_GROUNDED, render_profile=RenderProfile(768, 448, 24, 241),
+                           prompts={"director_system": _sha("p"), "appearance_request": _sha("a"), "idle": _sha("i")})  # fmt: skip
+        store.save_step(Step((), (), (direct,), epoch_start=sized))
+        store.save_step(Step((), (), (directed,)))
+    finally:
+        store.close()
+    store = SqliteSceneStore.open(db, roots)
+    try:
+        assert store.migration.applied == () and store.migration.backup is None
+        assert store.session(1).size is None and store.session(2).size == (768, 448)
+        assert store.load_record(1).prompts is None
+        assert store.load_record(2) == direct and store.load_record(2).direction_mode is DirectionMode.DIRECT
+        assert store.load_record(3) == directed
+    finally:
+        store.close()
+    backup = sqlite3.connect(next(tmp_path.glob("state.sqlite3.v5-*.bak")))
+    try:
+        assert backup.execute("PRAGMA user_version").fetchone()[0] == 5  # the pre-upgrade copy
+    finally:
+        backup.close()

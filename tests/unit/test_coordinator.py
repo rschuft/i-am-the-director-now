@@ -621,3 +621,134 @@ def test_the_appearance_anchor_is_committed_once_and_changes_only_as_requested()
     assert (ctx.appearance, ctx.appearance_origin, ctx.appearance_revision) == (coat, "requested", r3)
     assert "changed as requested by the user's direction at revision" in ctx.render()
     assert ctx.observed == ()  # a requested change is never an observed fact
+
+
+# --- post-S13 D-ui: direct prompts, scene size, render progress, prompt fingerprints -----------
+
+
+SIZES = ((576, 320), (768, 448), (1024, 576))
+IDLE_1, IDLE_2 = ("The idle prompt.", sha("The idle prompt.")), ("An edited idle prompt.", sha("An edited idle prompt."))
+
+
+def sized_sim(**config) -> Sim:
+    sim = Sim()
+    sim.c = Coordinator(CoordinatorConfig(GPU, DIRECTOR, PROMPT_1, PROFILE, sizes=SIZES, idle_prompt=IDLE_1, **config))
+    return sim
+
+
+def test_a_direct_continuation_skips_the_director_and_renders_the_text_as_typed() -> None:
+    sim = sized_sim()
+    sim.seed()
+    sim.complete_literal()
+    typed = "  A woman lifts a red cup.  "
+    step = sim.send(InstructionSubmitted(typed, sim.tick(), direct=True))
+    rev = step.revision
+    assert not [e for e in step.effects if isinstance(e, (StartContinuationDirection, StartOpeningDirection))]
+    (render,) = [e for e in step.effects if isinstance(e, RenderAction)]
+    assert render.job.prompt == typed and render.job.render_mode == "continuation"
+    assert render.job.reference is not None  # the scene reference conditioning still applies
+    assert sim.phases(rev) == ["received", "queued", "directed", "rendering"]
+    sim.complete_action(render)
+    record = sim.c.snapshot().record(rev)
+    assert record.direction_mode is DirectionMode.DIRECT and record.resolved_prompt == typed
+    assert record.appearance is None and record.appearance_origin is None  # no director-observed change
+    assert record.director_prompt_sha256 is None and record.prompts == {"idle": IDLE_1[1]}
+    context = sim.c.snapshot().context
+    assert context.recent_beats[-1].requested == typed.strip() and context.appearance == ""  # requested, never observed
+
+
+def test_a_direct_prompt_is_never_redirected_by_a_director_prompt_change() -> None:
+    sim = sized_sim()
+    sim.seed()
+    sim.complete_literal()
+    sim.instruct("she waves")
+    sim.direct(sim.last(StartContinuationDirection))
+    first = sim.last(RenderAction)
+    queued = sim.send(InstructionSubmitted("A man nods.", sim.tick(), direct=True)).revision
+    sim.send(DirectorPromptObserved(PROMPT_2, sim.tick()))
+    sim.complete_action(first)
+    render = sim.last(RenderAction)
+    assert render.job.revision == queued and render.job.prompt == "A man nods."
+    assert not [e for e in sim.events if e.kind == "revision.proposal_discarded" and e.revision == queued]
+
+
+def test_a_direct_seeded_opening_renders_the_seed_prompt_and_keeps_the_opening_protocol() -> None:
+    sim = sized_sim()
+    step = sim.send(SeedSubmitted(r"D:\media\uploads\a.png", UPLOAD_A, SEED, sim.tick(), (768, 448), True))
+    rev = step.revision
+    assert not [e for e in step.effects if isinstance(e, StartOpeningDirection)]
+    (render,) = [e for e in step.effects if isinstance(e, RenderAction)]
+    assert render.job.render_mode == "seeded_opening" and render.job.prompt == SEED
+    assert render.job.conditioning_sha256 == UPLOAD_A and render.job.conditioning_anchor_id is None
+    assert render.job.profile == RenderProfile(768, 448, 24, 241)
+    sim.complete_action(render)
+    snap = sim.c.snapshot()
+    assert snap.epoch_status is EpochStatus.READY and snap.head_anchor.sha256 != UPLOAD_A  # A0: the last frame
+    assert snap.record(rev).direction_mode is DirectionMode.DIRECT
+
+
+def test_the_scene_size_is_fixed_per_epoch_and_checked_on_every_render() -> None:
+    sim = sized_sim()
+    with pytest.raises(SubmissionRejected):
+        sim.send(SeedSubmitted(r"D:\media\uploads\a.png", UPLOAD_A, None, sim.tick(), (800, 448)))
+    step = sim.send(SeedSubmitted(r"D:\media\uploads\a.png", UPLOAD_A, None, sim.tick(), (1024, 576)))
+    assert sim.c.snapshot().profile == RenderProfile(1024, 576, 24, 241)
+    assert sim.last(BuildIdle).job.profile == RenderProfile(1024, 576, 24, 241)
+    assert step.epoch_start.profile == RenderProfile(1024, 576, 24, 241)
+    sim.complete_literal()
+    sim.instruct("she waves")
+    sim.direct(sim.last(StartContinuationDirection))
+    render = sim.last(RenderAction)
+    assert render.job.profile.width == 1024
+    # A result at another size than the scene's is rejected (it would break the bundle contract).
+    sim.render(render, profile=RenderProfile(576, 320, 24, 241))
+    assert sim.c.snapshot().record(render.job.revision).status is Phase.FAILED
+    # A new scene without a size uses the default profile.
+    sim.seed(UPLOAD_B)
+    assert sim.c.snapshot().profile == PROFILE
+
+
+def test_render_progress_is_kept_for_the_active_job_only() -> None:
+    from i_am_the_director_now.domain.types import RenderProgress
+
+    sim = sized_sim()
+    sim.seed()
+    sim.complete_literal()
+    sim.instruct("she waves")
+    sim.direct(sim.last(StartContinuationDirection))
+    render = sim.last(RenderAction)
+    step = sim.send(RenderProgress(render.effect_id, render.job.job_id, "action", "diffusion", 4, 11, sim.tick()))
+    (event,) = step.events
+    assert event.kind == "job.progress" and event.data["step"] == 4 and event.data["stage"] == "render"
+    assert sim.c.snapshot().active.progress == {"render": "action", "phase": "diffusion", "step": 4, "steps": 11}
+    assert not step.records  # nothing to persist
+    stale = sim.send(RenderProgress(render.effect_id + 99, render.job.job_id, "action", "decode", None, None))
+    assert stale.events == ()  # another effect's progress is dropped quietly (no event.ignored noise)
+    step = sim.render(render)
+    assert [e.kind for e in step.events] == ["job.stage"] and step.events[0].data["stage"] == "package"
+    assert sim.c.snapshot().active.progress is None
+
+
+def test_the_idle_prompt_is_fixed_into_each_job_when_it_is_created() -> None:
+    from i_am_the_director_now.domain.types import IdlePromptObserved
+
+    sim = sized_sim()
+    sim.seed()
+    assert sim.last(BuildIdle).job.idle_prompt == IDLE_1[0]
+    sim.complete_literal()
+    sim.instruct("she waves")
+    sim.direct(sim.last(StartContinuationDirection))
+    running = sim.last(RenderAction)
+    step = sim.send(IdlePromptObserved(IDLE_2[1], IDLE_2[0], sim.tick()))
+    assert [e.kind for e in step.events] == ["idle.prompt"]
+    assert running.job.idle_prompt_sha256 == IDLE_1[1]  # the running transaction keeps its idle prompt
+    sim.complete_action(running)
+    assert sim.last(BuildIdle).job.idle_prompt == IDLE_1[0]
+    sim.instruct("she sits down")
+    sim.direct(sim.last(StartContinuationDirection))
+    nxt = sim.last(RenderAction)
+    assert (nxt.job.idle_prompt, nxt.job.idle_prompt_sha256) == IDLE_2
+    sim.complete_action(nxt)
+    records = sim.c.snapshot()
+    assert records.record(running.job.revision).prompts == {"director_system": PROMPT_1, "idle": IDLE_1[1]}
+    assert records.record(nxt.job.revision).prompts == {"director_system": PROMPT_1, "idle": IDLE_2[1]}

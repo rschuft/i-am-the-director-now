@@ -22,17 +22,43 @@ export interface RevisionView {
   status: string; // received | queued | directing | ... | published | superseded | failed
   instruction: string | null;
   resolved_prompt: string | null;
-  direction_mode: string | null;
+  direction_mode: string | null; // image_grounded_enhancement | literal_fallback | direct
+  direct?: boolean; // the director was off: rendered as typed
   director_failure: string | null;
   error: string | null;
   idle_source: string | null;
   media: MediaView | null;
+  size?: Size;
+  prompts?: Record<string, string> | null; // prompt id -> SHA-256 of what this revision used
+}
+
+export interface Size {
+  width: number;
+  height: number;
 }
 
 export interface Profile {
   width: number;
   height: number;
   fps: number;
+  action_s?: number; // measured warm action render time on the target PC
+  default?: boolean;
+}
+
+/** The GPU worker's latest progress of the active job's render. */
+export interface RenderProgressView {
+  render: "action" | "idle" | string;
+  phase: string; // accepted | conditioning | diffusion | decode | encode
+  step: number | null;
+  steps: number | null;
+}
+
+export interface ActiveJob {
+  revision: number;
+  stage: string; // render | package | idle | publish
+  kind: string;
+  job_id?: string;
+  progress?: RenderProgressView | null;
 }
 
 export interface StateSnapshot {
@@ -44,13 +70,14 @@ export interface StateSnapshot {
   preview: PreviewView | null;
   current: (MediaView & { revision: number | null }) | null;
   rendering: {
-    active: { revision: number; stage: string; kind: string } | null;
+    active: ActiveJob | null;
     pending_revision: number | null;
     director_busy: boolean;
   };
   revisions: RevisionView[];
-  preferences: Profile;
+  preferences: Profile; // the size the next new scene renders at
   profiles: Profile[];
+  scene_size?: Size; // the current scene's size
   last_error: string | null;
 }
 
@@ -115,10 +142,11 @@ export interface SeedAccepted {
   preview: PreviewView | null;
 }
 
-export function postSeed(image: File, seedPrompt: string): Promise<SeedAccepted> {
+export function postSeed(image: File, seedPrompt: string, direct = false): Promise<SeedAccepted> {
   const form = new FormData();
   form.append("image", image, image.name || "image");
   if (seedPrompt.trim()) form.append("seed_prompt", seedPrompt);
+  if (direct) form.append("direct", "true");
   return call<SeedAccepted>("/api/seed", {
     method: "POST",
     body: form,
@@ -133,10 +161,10 @@ export interface SceneAccepted {
   instruction: string;
 }
 
-export function postScene(instruction: string): Promise<SceneAccepted> {
+export function postScene(instruction: string, direct = false): Promise<SceneAccepted> {
   return call<SceneAccepted>("/api/scene", {
     method: "POST",
-    body: JSON.stringify({ instruction }),
+    body: JSON.stringify({ instruction, direct }),
     headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey() },
   });
 }
@@ -144,7 +172,49 @@ export function postScene(instruction: string): Promise<SceneAccepted> {
 export function patchPreferences(profile: Profile): Promise<unknown> {
   return call("/api/preferences", {
     method: "PATCH",
-    body: JSON.stringify(profile),
+    body: JSON.stringify({ width: profile.width, height: profile.height, fps: profile.fps }),
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+// --- settings (post-S13 D-ui) ----------------------------------------------------------------
+
+export interface PromptSetting {
+  id: string;
+  label: string;
+  description: string;
+  text: string;
+  sha256: string;
+  default_text: string;
+  default_sha256: string;
+  edited: boolean;
+  editable: boolean;
+  max_chars: number;
+  error: string | null;
+}
+
+export interface SettingsView {
+  prompts: PromptSetting[];
+  size: { next: Size; scene: Size | null; choices: Profile[]; applies_to: string };
+  prompts_apply_to: string;
+}
+
+export function fetchSettings(): Promise<SettingsView> {
+  return call<SettingsView>("/api/settings");
+}
+
+export function putPrompt(id: string, text: string): Promise<PromptSetting> {
+  return call<PromptSetting>(`/api/settings/prompts/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    body: JSON.stringify({ text }),
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+export function restorePrompt(id: string): Promise<PromptSetting> {
+  return call<PromptSetting>(`/api/settings/prompts/${encodeURIComponent(id)}/restore`, {
+    method: "POST",
+    body: "{}",
     headers: { "Content-Type": "application/json" },
   });
 }

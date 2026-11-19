@@ -139,6 +139,8 @@ class DirectorResult:
     appearance: str | None = None  # the scene's appearance anchor the prompt starts with (None: none)
     appearance_origin: str | None = None  # observed (written now) | requested (changed now) | kept | None
     appearance_failure: str | None = None  # why no anchor could be written now (the action still renders)
+    # The appearance-description request revision sent for this result (None: no description was requested).
+    appearance_prompt_sha256: str | None = None
 
 
 # -- input preparation ----------------------------------------------------------------
@@ -174,16 +176,21 @@ def neutralize_markup(text: str) -> str:
     return _TAG_RE.sub(lambda m: "‹" + m.group(1) + "›", text)
 
 
+# The shipped appearance-description request (the default of the editable prompt, post-S13 D-ui;
+# an edit lives in .local/config/appearance.request.md, see steering/prompts.py). Self-contained,
+# so an edited policy written before the anchor existed still gets a description.
+APPEARANCE_TASK = (
+    "## Current task: appearance description mode\n"
+    "The attached image is the scene's opening image. Write the scene's fixed appearance description "
+    "as the appearance description section asks: a few short sentences about the visible people (gender "
+    "as it appears, how much of them the frame shows, face, hair, clothing) and the setting and light, "
+    "describing only what is clearly visible. It is not a video prompt: no action, movement, camera, "
+    "sound or closing shot."
+)
+
+
 def appearance_task_text() -> str:
-    # Self-contained, so an edited policy written before the anchor existed still gets a description.
-    return (
-        "## Current task: appearance description mode\n"
-        "The attached image is the scene's opening image. Write the scene's fixed appearance description "
-        "as the appearance description section asks: a few short sentences about the visible people (gender "
-        "as it appears, how much of them the frame shows, face, hair, clothing) and the setting and light, "
-        "describing only what is clearly visible. It is not a video prompt: no action, movement, camera, "
-        "sound or closing shot."
-    )
+    return APPEARANCE_TASK
 
 
 def _fixed_appearance(appearance: str | None) -> str:
@@ -615,6 +622,7 @@ class _Described:
     origin: str | None  # APPEARANCE_OBSERVED (written now) | APPEARANCE_KEPT (the scene's) | None
     failure: str | None
     ms: float | None
+    prompt_sha256: str | None = None  # the appearance request revision sent (None: none sent)
 
 
 def _ms(value: Any) -> float | None:
@@ -635,9 +643,12 @@ class Director:
         request_timeout_s: float = DEFAULT_REQUEST_TIMEOUT_S,
         max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
         clock: Any = time.perf_counter,
+        appearance: PromptLoader | None = None,
     ) -> None:
         self._transport = transport
         self._prompts = prompts
+        # The editable appearance-description request (None: the shipped APPEARANCE_TASK).
+        self._appearance = appearance
         self.bundle_id = bundle_id
         self.request_timeout_s = request_timeout_s
         self.max_output_tokens = max_output_tokens
@@ -694,22 +705,25 @@ class Director:
 
     def _describe(self, system_prompt: str, image_url: str, timeout_s: float | None) -> _Described:
         """The scene's appearance anchor from its opening image (one short request), or why not."""
-        messages = build_messages(
-            system_prompt, appearance_task_text(), image_url, "Task", "Write the fixed appearance description."
-        )
+        if self._appearance is not None:
+            request = self._appearance.current()
+            task, task_sha = request.text, request.sha256
+        else:
+            task, task_sha = APPEARANCE_TASK, hashlib.sha256(APPEARANCE_TASK.encode("utf-8")).hexdigest()
+        messages = build_messages(system_prompt, task, image_url, "Task", "Write the fixed appearance description.")
         payload = build_payload(self.bundle_id, messages, self.max_output_tokens)
         started = self._clock()
         try:
             reply = self._transport.chat(payload, self.request_timeout_s if timeout_s is None else timeout_s)
             text = guard_appearance(reply.content, reply.finish_reason)
-            return _Described(text, APPEARANCE_OBSERVED, None, round((self._clock() - started) * 1000.0, 1))
+            return _Described(text, APPEARANCE_OBSERVED, None, round((self._clock() - started) * 1000.0, 1), task_sha)
         except LlamaRequestTimeout:
             failure = "timeout"
         except LlamaServerError as exc:
             failure = f"server_error: {exc}"[:300]
         except GuardRejected as exc:
             failure = f"guard: {exc.reason}"
-        return _Described(None, None, failure, round((self._clock() - started) * 1000.0, 1))
+        return _Described(None, None, failure, round((self._clock() - started) * 1000.0, 1), task_sha)
 
     def _resolve(
         self,
@@ -774,6 +788,7 @@ class Director:
             appearance=appearance or None,
             appearance_origin=origin if appearance else None,
             appearance_failure=described.failure,
+            appearance_prompt_sha256=described.prompt_sha256,
         )
 
 
@@ -855,6 +870,7 @@ def start_director_service(
     server_exe: Path | None = None,
     server_factory: Any = LlamaServer,
     disabled: frozenset[str] | None = None,
+    catalog: Any = None,
     **director_options: Any,
 ) -> DirectorService:
     """Select the director bundle (overrides read once, here), start and validate the service.
@@ -863,15 +879,18 @@ def start_director_service(
     image-grounded startup probe; if it does not, the override is rejected with that reason and
     the service starts on the verified downloaded default (the last-known-good director) instead.
     A failure of the default itself is raised. ``disabled``: override slots to ignore (``None``
-    reads ``IATDN_DISABLE_OVERRIDES``).
+    reads ``IATDN_DISABLE_OVERRIDES``). ``catalog``: the editable prompts
+    (:class:`~.prompts.PromptCatalog`; default: the ones under ``settings.config_dir``).
     """
     from i_am_the_director_now.models.overrides import rejected_by_validation
     from i_am_the_director_now.models.resolver import select_bundle
+    from i_am_the_director_now.steering.prompts import APPEARANCE_REQUEST, DIRECTOR_SYSTEM, PromptCatalog
 
     selection = select_bundle(settings, DIRECTOR_BUNDLE, disabled=disabled)
     settings.local_dir.mkdir(parents=True, exist_ok=True)
-    prompts = PromptLoader(settings.default_director_prompt, settings.director_prompt_file)
-    prompts.current()  # first use creates the editable copy
+    catalog = catalog if catalog is not None else PromptCatalog.for_settings(settings)
+    prompts = catalog.loader(DIRECTOR_SYSTEM)
+    director_options.setdefault("appearance", catalog.loader(APPEARANCE_REQUEST))
     exe = server_exe or resolve_llama_server(settings)
     fallback_reason = None
     try:

@@ -10,16 +10,22 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          the per-launch request token cookie (:mod:`.security`).
 ``GET /api/health``      Liveness and version.
 ``POST /api/seed``       Multipart ``image`` (+ optional ``seed_prompt``; blank = literal
-                         anchor). Starts a new scene epoch; 202 with epoch and revision.
-``POST /api/scene``      JSON ``{"instruction": "..."}``: a continuation (kept verbatim);
-                         202 with its revision. Queued, not started, before A0 is ready.
+                         anchor; + optional ``direct`` ``true``: the seed prompt goes to LTX as
+                         typed). Starts a new scene epoch at the size preference; 202.
+``POST /api/scene``      JSON ``{"instruction": "...", "direct": false}``: a continuation (kept
+                         verbatim; ``direct``: sent to LTX as typed, no director); 202 with its
+                         revision. Queued, not started, before A0 is ready.
 ``GET /api/state``       Snapshot: head bundle media URLs (action/idle/anchor), preview,
                          phase, pending work, recent directions, preferences and the
                          startup recovery report (S10: after a restart ``current`` is the
                          restored head, so the player resumes its idle loop).
 ``GET /api/events``      SSE of the ordered state log (:mod:`.events`); no media bytes.
-``PATCH /api/preferences`` Resolution/FPS; only validated profiles; future revisions only;
-                         persisted in SQLite and restored at the next launch.
+``PATCH /api/preferences`` Render size (``recipe.SIZES``) for the NEXT new scene (a running
+                         scene keeps its size); persisted in SQLite, restored at the next launch.
+``GET /api/settings``    The editable prompts (text, shipped default, edited or not) and the
+                         size choices with their measured action time (post-S13 D-ui).
+``PUT /api/settings/prompts/{id}``  ``{"text": ...}``: save an edit (validated); it applies at
+                         the next direction. ``POST .../{id}/restore``: back to the shipped default.
 ``POST /api/playback``   Browser lease heartbeat/release (:mod:`..media.leases`), journaled
                          in SQLite by the runtime; the S12 reclaimer never retires leased media.
 ``GET /media/{id}/{file}`` Published bundle files (manifest-listed names only) and the
@@ -72,6 +78,7 @@ from i_am_the_director_now.server.events import HEARTBEAT_S, StaleResumePoint, e
 from i_am_the_director_now.server.security import LoopbackGuard, new_launch_token, token_cookie_header
 from i_am_the_director_now.settings import Settings
 from i_am_the_director_now.steering import scene_context as ctx_limits
+from i_am_the_director_now.steering.prompt_loader import PromptRejected
 
 _PLACEHOLDER_PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>I Am the Director Now</title></head>
@@ -80,6 +87,7 @@ _PLACEHOLDER_PAGE = """<!doctype html>
 """
 
 JSON_BODY_LIMIT = 64 << 10
+PROMPT_BODY_LIMIT = 256 << 10  # a 12000-character prompt, JSON-escaped (\uXXXX) at worst 6 bytes a character
 SEED_BODY_LIMIT = MAX_UPLOAD_BYTES + (256 << 10)  # the image plus multipart framing and the prompt
 SEED_PROMPT_MAX_BYTES = MAX_TEXT_CHARS * 4
 MAX_FORM_PARTS = 4
@@ -95,20 +103,28 @@ MEDIA_CACHE_CONTROL = "private, max-age=31536000, immutable"  # content ids are 
 CONTENT_TYPES = {".mp4": "video/mp4", ".png": "image/png"}
 NO_STORE = {"Cache-Control": "no-store"}
 
-# The validated render profiles (R1: exactly one). A preference is one of these, never free-form.
-PROFILES: tuple[dict[str, int], ...] = (
+# The validated render profiles, one per size (post-S13 D-ui; R1 had exactly one). A preference is
+# one of these, never free-form; ``action_s`` is the measured warm action render time on the target
+# PC (recipe.MEASURED_ACTION_S, docs/build-provenance.md D5d).
+PROFILES: tuple[dict[str, Any], ...] = tuple(
     {
-        "width": recipe.WIDTH,
-        "height": recipe.HEIGHT,
+        "width": w,
+        "height": h,
         "fps": recipe.FPS,
         "action_frames": recipe.ACTION_FRAMES,
         "idle_frames": recipe.IDLE_FRAMES,
-    },
+        "action_s": recipe.MEASURED_ACTION_S[(w, h)],
+        "default": (w, h) == recipe.DEFAULT_SIZE,
+    }
+    for w, h in recipe.SIZES
 )
+_SETTINGS_PROMPT_RE = re.compile(r"^/api/settings/prompts/[a-z_]{1,64}$")
 
 
 def body_limit(path: str) -> int:
-    return SEED_BODY_LIMIT if path == "/api/seed" else JSON_BODY_LIMIT
+    if path == "/api/seed":
+        return SEED_BODY_LIMIT
+    return PROMPT_BODY_LIMIT if _SETTINGS_PROMPT_RE.match(path) else JSON_BODY_LIMIT
 
 
 def _json(body: Any, status: int = 200, headers: dict[str, str] | None = None) -> JSONResponse:
@@ -309,8 +325,9 @@ class _Part:
     header_value: bytearray | None = None
 
 
-async def read_seed_form(request: Request) -> tuple[bytes, str | None]:
-    """Stream-parse ``multipart/form-data`` with fields ``image`` (required) and ``seed_prompt``.
+async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool]:
+    """Stream-parse ``multipart/form-data`` with fields ``image`` (required), ``seed_prompt`` and
+    ``direct`` (``true``/``false``: the director switch, default on = not direct).
 
     Bounded in memory (the image may not exceed :data:`MAX_UPLOAD_BYTES`); nothing touches
     the disk here and no part is spooled to a system temp directory.
@@ -374,8 +391,8 @@ async def read_seed_form(request: Request) -> tuple[bytes, str | None]:
         raise HTTPException(400, "incomplete multipart body")
     fields: dict[str, bytes] = {}
     for part in parts:
-        if part.name not in ("image", "seed_prompt"):
-            raise HTTPException(400, f"unexpected form field {part.name!r}; expected 'image' and 'seed_prompt'")
+        if part.name not in ("image", "seed_prompt", "direct"):
+            raise HTTPException(400, f"unexpected form field {part.name!r}; expected 'image', 'seed_prompt', 'direct'")
         if part.name in fields:
             raise HTTPException(400, f"form field {part.name!r} given more than once")
         assert part.data is not None
@@ -391,7 +408,13 @@ async def read_seed_form(request: Request) -> tuple[bytes, str | None]:
             raise HTTPException(422, "the seed prompt is not valid UTF-8") from None
         if len(prompt) > MAX_TEXT_CHARS:
             raise HTTPException(422, f"the seed prompt is longer than {MAX_TEXT_CHARS} characters")
-    return image, prompt
+    direct = False
+    if "direct" in fields:
+        flag = fields["direct"].strip().lower()
+        if flag not in (b"true", b"false", b"1", b"0"):
+            raise HTTPException(422, "'direct' must be true or false")
+        direct = flag in (b"true", b"1")
+    return image, prompt, direct
 
 
 # --- request bodies ----------------------------------------------------------------------
@@ -400,6 +423,12 @@ async def read_seed_form(request: Request) -> tuple[bytes, str | None]:
 class SceneBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     instruction: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
+    direct: bool = False  # the director switch is off: the instruction is the LTX prompt as typed
+
+
+class PromptBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(max_length=64_000)
 
 
 class PreferencesPatch(BaseModel):
@@ -430,11 +459,14 @@ def _revision_view(record: SessionRecord, library: MediaLibrary) -> dict[str, An
         "instruction": record.instruction,  # the user's words, verbatim (seed prompt for an opening)
         "resolved_prompt": record.resolved_prompt,
         "direction_mode": None if record.direction_mode is None else str(record.direction_mode),
+        "direct": record.direction_mode == "direct",  # the director was off: rendered as typed
         "director_failure": record.director_failure,
         "error": record.error,
         "idle_source": record.result.idle_source,
         "media": bundle,
         "timings_ms": record.timings_ms,
+        "size": {"width": record.render_profile.width, "height": record.render_profile.height},
+        "prompts": record.prompts,  # the fingerprint of every built-in prompt it used
     }
 
 
@@ -639,12 +671,14 @@ def create_app(
 
     # -- submissions ---------------------------------------------------------------------
 
-    def submit_seed(image: bytes, prompt: str | None) -> tuple[int, dict[str, Any]]:
+    def submit_seed(image: bytes, prompt: str | None, direct: bool) -> tuple[int, dict[str, Any]]:
         rt = runtime()
         incoming = rt.media.uploads_root / f"incoming_{uuid.uuid4().hex}.bin"
+        with preferences_lock:
+            size = (preferences["width"], preferences["height"])  # the size chosen for the next new scene
         try:
             incoming.write_bytes(image)
-            revision = rt.submit_seed(incoming, prompt)
+            revision = rt.submit_seed(incoming, prompt, size=size, direct=direct)
         except AnchorError as exc:
             return 422, {"detail": f"unusable image: {exc}"}
         except SubmissionRejected as exc:
@@ -659,6 +693,8 @@ def create_app(
             "epoch": epoch,
             "mode": None if record is None else str(record.kind),
             "status": None if record is None else str(record.status),
+            "direct": None if record is None else record.direction_mode == "direct",
+            "size": {"width": size[0], "height": size[1]},
             "preview": holder["library"].upload_view(snap.preview) if snap.epoch == epoch else None,
         }
 
@@ -666,17 +702,18 @@ def create_app(
     async def seed(request: Request) -> JSONResponse:
         key = _idempotency_key(request)
         runtime()
-        image, prompt = await read_seed_form(request)
-        fingerprint = _fingerprint(image, b"-" if prompt is None else b"+" + prompt.encode("utf-8"))
+        image, prompt, direct = await read_seed_form(request)
+        fingerprint = _fingerprint(image, b"-" if prompt is None else b"+" + prompt.encode("utf-8"),
+                                   b"direct" if direct else b"director")  # fmt: skip
         status, body, replayed = await run_in_threadpool(
-            idempotency.run, "seed", key, fingerprint, lambda: submit_seed(image, prompt)
+            idempotency.run, "seed", key, fingerprint, lambda: submit_seed(image, prompt, direct)
         )
         return _json(body, status, {"Idempotent-Replayed": "true"} if replayed else None)
 
-    def submit_scene(text: str) -> tuple[int, dict[str, Any]]:
+    def submit_scene(text: str, direct: bool) -> tuple[int, dict[str, Any]]:
         rt = runtime()
         try:
-            revision = rt.submit_instruction(text)
+            revision = rt.submit_instruction(text, direct=direct)
         except SubmissionRejected as exc:
             return 409, {"detail": str(exc)}
         record = rt.snapshot().record(revision)
@@ -685,6 +722,7 @@ def create_app(
             "epoch": None if record is None else record.epoch,
             "status": None if record is None else str(record.status),
             "instruction": text,
+            "direct": direct,
         }
 
     @app.post("/api/scene")
@@ -692,8 +730,9 @@ def create_app(
         key = _idempotency_key(request)
         if not body.instruction.strip():
             raise HTTPException(422, "the instruction is empty")
-        fingerprint = _fingerprint(body.instruction.encode("utf-8"))
-        status, payload, replayed = idempotency.run("scene", key, fingerprint, lambda: submit_scene(body.instruction))
+        fingerprint = _fingerprint(body.instruction.encode("utf-8"), b"direct" if body.direct else b"director")
+        status, payload, replayed = idempotency.run("scene", key, fingerprint,
+                                                    lambda: submit_scene(body.instruction, body.direct))  # fmt: skip
         return _json(payload, status, {"Idempotent-Replayed": "true"} if replayed else None)
 
     # -- state and events ----------------------------------------------------------------
@@ -728,8 +767,9 @@ def create_app(
                     "director_busy": snap.director_busy,
                 },
                 "revisions": [_revision_view(r, lib) for r in snap.records[-RECENT_REVISIONS:]],
-                "preferences": prefs,
+                "preferences": prefs,  # the size the next new scene renders at
                 "profiles": list(PROFILES),
+                "scene_size": {"width": snap.profile.width, "height": snap.profile.height},  # this scene's
                 "director": {"id": snap.director_id, "prompt_sha256": snap.director_prompt_sha256},
                 "gpu_bundle_id": snap.gpu_bundle_id,
                 "last_error": snap.last_error,
@@ -782,7 +822,63 @@ def create_app(
             rt.save_preferences(merged)  # durable first; the runtime is the single writer
             preferences.update(merged)
             prefs = dict(preferences)
-        return _json({"preferences": prefs, "applies_to": "future revisions"})
+        # A running scene keeps its size: a mid-scene change would condition the next action on
+        # frames of another size than what just played (post-S13 D-ui).
+        return _json({"preferences": prefs, "applies_to": "the next new scene"})
+
+    # -- settings: the editable prompts (post-S13 D-ui) ------------------------------------
+
+    def catalog() -> Any:
+        prompts = getattr(runtime(), "prompts", None)
+        if prompts is None:
+            raise HTTPException(503, "the editable prompts are not available in this runtime")
+        return prompts
+
+    def prompt_view(prompt_id: str) -> dict[str, Any]:
+        try:
+            return catalog().view(prompt_id)
+        except KeyError:
+            raise HTTPException(404, f"no prompt {prompt_id!r}") from None
+
+    @app.get("/api/settings")
+    def get_settings() -> JSONResponse:
+        rt = runtime()
+        snap = rt.snapshot()
+        with preferences_lock:
+            prefs = dict(preferences)
+        return _json({
+            "prompts": catalog().views(),
+            "size": {
+                "next": {"width": prefs["width"], "height": prefs["height"]},
+                "scene": None if not snap.epoch else {"width": snap.profile.width, "height": snap.profile.height},
+                "choices": list(PROFILES),
+                "applies_to": "the next new scene",
+            },
+            "prompts_apply_to": "the next direction",
+        })  # fmt: skip
+
+    def _changed_prompt(prompt_id: str, change: Callable[[Any], Any]) -> JSONResponse:
+        rt = runtime()
+        try:
+            loader = catalog().loader(prompt_id)
+        except KeyError:
+            raise HTTPException(404, f"no prompt {prompt_id!r}") from None
+        try:
+            change(loader)
+        except PromptRejected as exc:
+            return _json({"detail": str(exc)}, 422)
+        refresh = getattr(rt, "refresh_prompts", None)
+        if refresh is not None:
+            refresh()  # the runtime observes the new revision now (it applies at the next direction)
+        return _json(prompt_view(prompt_id))
+
+    @app.put("/api/settings/prompts/{prompt_id}")
+    def put_prompt(prompt_id: str, body: PromptBody) -> JSONResponse:
+        return _changed_prompt(prompt_id, lambda loader: loader.save(body.text))
+
+    @app.post("/api/settings/prompts/{prompt_id}/restore")
+    def restore_prompt(prompt_id: str) -> JSONResponse:
+        return _changed_prompt(prompt_id, lambda loader: loader.restore())
 
     @app.post("/api/playback")
     def playback(body: PlaybackBody) -> JSONResponse:

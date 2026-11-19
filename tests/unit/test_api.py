@@ -43,7 +43,11 @@ from i_am_the_director_now.server import api
 from i_am_the_director_now.server.api import create_app, uvicorn_config
 from i_am_the_director_now.server.security import LoopbackGuard, token_cookie_name
 from i_am_the_director_now.settings import Settings, load_settings
+from i_am_the_director_now.inference import recipe
+from i_am_the_director_now.inference.protocol import Progress
 from i_am_the_director_now.steering.director import DirectorResult, DirectorSource, DirectorStatus, DirectorTimings
+from i_am_the_director_now.steering.prompt_loader import prompt_sha256
+from i_am_the_director_now.steering.prompts import PromptCatalog
 from i_am_the_director_now.steering.scene_context import ObservedFact, SceneBeat, SceneContext
 
 GPU = "ltx25-distilled@0123456789ab"
@@ -56,6 +60,7 @@ TIMEOUT = 30.0
 ACTION_BYTES = bytes(range(256)) * 800  # 204800 bytes of "video"
 IDLE_BYTES = b"idle-loop-bytes" * 1000
 IMAGES = Path(__file__).resolve().parents[1] / "fixtures" / "images"
+REPO = Path(__file__).resolve().parents[2]
 
 
 def _sha(path: Path) -> str:
@@ -99,9 +104,14 @@ class FakeRenderer:
     def __init__(self) -> None:
         self.requests: list = []
         self.gates: dict[str, threading.Event] = {}
+        # mode -> progress messages reported before the render's gate (post-S13 D-ui)
+        self.progress: dict[str, list[Progress]] = {}
 
-    def render(self, request, *, timeout_s: float) -> Complete:
+    def render(self, request, *, timeout_s: float, on_progress=None) -> Complete:
         self.requests.append(request)
+        for item in self.progress.get(request.mode, ()):
+            if on_progress is not None:
+                on_progress(Progress(request.job_id, item.phase, item.step, item.steps))
         gate = self.gates.get(request.mode)
         if gate is not None:
             assert gate.wait(TIMEOUT)
@@ -127,9 +137,10 @@ class BundleMedia:
         for d in (self.uploads_root, self.staging_root, self.published_root):
             d.mkdir(parents=True)
         self.idle_gate: threading.Event | None = None
+        self.idle_renderers: list = []  # the IdleRenderer of every idle built (its prompt and size)
 
-    def normalize_upload(self, source, dest):
-        image = anchors.normalize_upload(Path(source), Path(dest))
+    def normalize_upload(self, source, dest, *, width=576, height=320):
+        image = anchors.normalize_upload(Path(source), Path(dest), width=width, height=height)
         return NormalizedUpload(image.path, image.sha256)
 
     def package(self, request, result, direction):
@@ -156,12 +167,14 @@ class BundleMedia:
         return StagedIdle(anchor_sha, "ltx")
 
     def build_initial_idle(self, anchor, staging_dir, renderer):
+        self.idle_renderers.append(renderer)
         staging_dir.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(anchor, staging_dir / "anchor.png")
         record = stage_file_record(staging_dir / "anchor.png", "canonical_anchor")
         return self._idle(staging_dir, record.sha256, [record])
 
     def build_idle(self, staging_dir, anchor, renderer):
+        self.idle_renderers.append(renderer)
         return self._idle(staging_dir, _sha(anchor), [])
 
     def motion_prefix(self, anchor, anchor_sha256):
@@ -196,8 +209,10 @@ class Rig:
     def factory(self, settings: Settings) -> SceneRuntime:
         store = SqliteSceneStore.open(settings.state_db_file, MediaRoots.of(self.media)) if self.persistent else None
         extra = {} if self.ceiling is None else {"media_ceiling_bytes": self.ceiling}
+        # The editable prompts under this rig's own .local/config (the tracked default director prompt).
+        prompts = PromptCatalog.open(settings.config_dir, REPO / "config" / "director.system.default.md")
         self.runtime = SceneRuntime(director=self.director, renderer=self.renderer, media=self.media,
-                                    gpu_bundle_id=GPU, store=store, **extra)  # fmt: skip
+                                    gpu_bundle_id=GPU, store=store, prompts=prompts, **extra)  # fmt: skip
         return self.runtime
 
     def app(self, **kwargs):
@@ -237,9 +252,12 @@ def _jpeg(width=800, height=600, color=(180, 120, 60), exif: bool = False) -> by
     return buf.getvalue()
 
 
-def _seed(client, image: bytes | None = None, prompt: str | None = None, key: str | None = None, **kw):
+def _seed(client, image: bytes | None = None, prompt: str | None = None, key: str | None = None,
+          direct: bool | None = None, **kw):  # fmt: skip
     files = {"image": ("photo.jpg", image if image is not None else _jpeg(), "image/jpeg")}
     data = {} if prompt is None else {"seed_prompt": prompt}
+    if direct is not None:
+        data["direct"] = "true" if direct else "false"
     headers = {} if key is None else {"Idempotency-Key": key}
     return client.post("/api/seed", files=files, data=data, headers=headers, **kw)
 
@@ -446,16 +464,195 @@ def test_seed_rejects_oversize_invalid_and_malformed_uploads(client, rig, monkey
 # --- preferences and playback ----------------------------------------------------------------
 
 
-def test_preferences_accept_only_the_validated_profile(client) -> None:
+def test_preferences_accept_only_the_validated_profiles(client) -> None:
     state = client.get("/api/state").json()
     assert state["preferences"] == {"width": 576, "height": 320, "fps": 24}
-    assert state["profiles"] == [{"width": 576, "height": 320, "fps": 24, "action_frames": 241, "idle_frames": 49}]
-    ok = client.patch("/api/preferences", json={"width": 576, "height": 320, "fps": 24})
-    assert ok.status_code == 200 and ok.json()["applies_to"] == "future revisions"
-    for bad in ({"fps": 30}, {"width": 1280, "height": 720}, {"width": 448, "height": 256}, {"quality": "max"}):
+    assert state["profiles"] == [
+        {"width": 576, "height": 320, "fps": 24, "action_frames": 241, "idle_frames": 49, "action_s": 15.0, "default": True},
+        {"width": 768, "height": 448, "fps": 24, "action_frames": 241, "idle_frames": 49, "action_s": 21.0, "default": False},
+        {"width": 1024, "height": 576, "fps": 24, "action_frames": 241, "idle_frames": 49, "action_s": 32.0,
+         "default": False},
+    ]  # fmt: skip
+    ok = client.patch("/api/preferences", json={"width": 768, "height": 448, "fps": 24})
+    assert ok.status_code == 200 and ok.json()["applies_to"] == "the next new scene"
+    for bad in ({"fps": 30}, {"width": 1280, "height": 720}, {"width": 448, "height": 256}, {"width": 800, "height": 448},
+                {"quality": "max"}):  # fmt: skip
         response = client.patch("/api/preferences", json=bad)
         assert response.status_code == 422, bad
-    assert client.get("/api/state").json()["preferences"] == {"width": 576, "height": 320, "fps": 24}
+    assert client.get("/api/state").json()["preferences"] == {"width": 768, "height": 448, "fps": 24}
+    assert all(w % 64 == 0 and h % 64 == 0 for w, h in recipe.SIZES)  # two-stage sizes (stage 1 = half)
+
+
+def test_a_size_change_applies_to_the_next_new_scene_only(client, rig) -> None:
+    first = _seed(client).json()
+    assert first["size"] == {"width": 576, "height": 320}
+    rig.wait_published(first["revision"])
+    assert client.patch("/api/preferences", json={"width": 1024, "height": 576, "fps": 24}).status_code == 200
+    # The running scene keeps its size: its next action renders at 576x320.
+    cont = client.post("/api/scene", json={"instruction": "she waves"}).json()
+    rig.wait_published(cont["revision"])
+    assert (rig.renderer.requests[-1].width, rig.renderer.requests[-1].height) == (576, 320)
+    state = client.get("/api/state").json()
+    assert state["scene_size"] == {"width": 576, "height": 320}
+    assert state["preferences"] == {"width": 1024, "height": 576, "fps": 24}
+    # The next new scene renders every part at the new size: the upload, the opening and its idle.
+    second = _seed(client, prompt=SEED).json()
+    assert second["size"] == {"width": 1024, "height": 576}
+    assert Image.open(io.BytesIO(client.get(second["preview"]["url"]).content)).size == (1024, 576)
+    rig.wait_published(second["revision"])
+    opening = rig.renderer.requests[-1]
+    assert (opening.mode, opening.width, opening.height, opening.frames) == ("seeded_opening", 1024, 576, 241)
+    idle = rig.media.idle_renderers[-1]
+    assert (idle.width, idle.height) == (1024, 576)
+    cont2 = client.post("/api/scene", json={"instruction": "he sits down"}).json()
+    rig.wait_published(cont2["revision"])
+    assert (rig.renderer.requests[-1].width, rig.renderer.requests[-1].height) == (1024, 576)
+    state = client.get("/api/state").json()
+    assert state["scene_size"] == {"width": 1024, "height": 576}
+    sizes = {r["revision"]: r["size"] for r in state["revisions"]}
+    assert sizes[first["revision"]] == sizes[cont["revision"]] == {"width": 576, "height": 320}
+    assert sizes[second["revision"]] == sizes[cont2["revision"]] == {"width": 1024, "height": 576}
+    settings = client.get("/api/settings").json()["size"]
+    assert settings["next"] == {"width": 1024, "height": 576} and settings["scene"] == {"width": 1024, "height": 576}
+
+
+def test_director_off_sends_the_typed_text_as_is(client, rig) -> None:
+    seed = _seed(client).json()
+    rig.wait_published(seed["revision"])
+    typed = "  A woman lifts a red cup; the camera holds a static frame.  "
+    response = client.post("/api/scene", json={"instruction": typed, "direct": True})
+    assert response.status_code == 202 and response.json()["direct"] is True
+    rig.wait_published(response.json()["revision"])
+    assert rig.director.calls == []  # the director never ran for it
+    request = rig.renderer.requests[-1]
+    assert request.mode == "continuation" and request.prompt == typed  # exactly as typed, no appearance prefix
+    record = next(r for r in client.get("/api/state").json()["revisions"] if r["revision"] == response.json()["revision"])
+    assert record["direct"] is True and record["direction_mode"] == "direct"
+    assert record["instruction"] == typed and record["resolved_prompt"] == typed
+    assert set(record["prompts"]) == {"idle"}  # no director prompt was used
+    # Director on (default) for the next submission: the director runs again.
+    on = client.post("/api/scene", json={"instruction": "she sits down"}).json()
+    rig.wait_published(on["revision"])
+    assert rig.director.calls == [("continuation", "she sits down")]
+    record = next(r for r in client.get("/api/state").json()["revisions"] if r["revision"] == on["revision"])
+    assert record["direct"] is False and record["direction_mode"] == "image_grounded_enhancement"
+    assert set(record["prompts"]) == {"director_system", "idle"}
+    # The idempotency fingerprint covers the switch: the same key with another switch is another request.
+    headers = {"Idempotency-Key": "k-direct"}
+    assert client.post("/api/scene", json={"instruction": "x y", "direct": True}, headers=headers).status_code == 202
+    assert client.post("/api/scene", json={"instruction": "x y", "direct": False}, headers=headers).status_code == 422
+
+
+def test_seeded_opening_with_the_director_off(client, rig) -> None:
+    body = _seed(client, prompt=SEED, direct=True).json()
+    assert body["mode"] == "seeded_opening" and body["direct"] is True
+    rig.wait_published(body["revision"])
+    assert rig.director.calls == []
+    opening = rig.renderer.requests[-1]
+    assert opening.mode == "seeded_opening" and opening.prompt == SEED
+    assert opening.conditioning[0].path.endswith(".png")  # the opening protocol is unchanged: the upload is frame 0
+    state = client.get("/api/state").json()
+    assert state["head_anchor"]["sha256"] != body["preview"]["sha256"]  # A0 is still the opening's last frame
+    record = state["revisions"][-1]
+    assert record["direct"] is True and record["resolved_prompt"] == SEED
+    # No scene description was written; the next director-on direction describes the anchor itself.
+    assert client.get("/api/director/context").json()["director_input"].count("Fixed appearance description") == 1
+    files = {"image": ("photo.jpg", _jpeg(), "image/jpeg")}
+    bad = client.post("/api/seed", files=files, data={"seed_prompt": SEED, "direct": "maybe"})
+    assert bad.status_code == 422 and "direct" in bad.json()["detail"]
+
+
+def test_render_progress_reaches_the_state_and_the_event_log(client, rig) -> None:
+    seed = _seed(client).json()
+    rig.wait_published(seed["revision"])
+    rig.renderer.progress["continuation"] = [Progress("x", "accepted"), Progress("x", "diffusion"),
+                                             Progress("x", "diffusion", 3, 11)]  # fmt: skip
+    rig.renderer.gates["continuation"] = gate = threading.Event()
+    cont = client.post("/api/scene", json={"instruction": "she waves"}).json()
+    rt = rig.runtime
+    snap = rt.wait_until(lambda s: s.active is not None and (s.active.progress or {}).get("step") == 3, TIMEOUT)
+    assert snap.active.progress == {"render": "action", "phase": "diffusion", "step": 3, "steps": 11}
+    active = client.get("/api/state").json()["rendering"]["active"]
+    assert active["revision"] == cont["revision"] and active["stage"] == "render"
+    assert active["progress"] == {"render": "action", "phase": "diffusion", "step": 3, "steps": 11}
+    gate.set()
+    rig.wait_published(cont["revision"])
+    kinds = [(e.kind, e.data.get("phase"), e.data.get("step"), e.data.get("stage")) for e in rt.events_after(0)
+             if e.kind in ("job.progress", "job.stage") and e.revision == cont["revision"]]  # fmt: skip
+    assert kinds == [("job.progress", "accepted", None, "render"), ("job.progress", "diffusion", None, "render"),
+                     ("job.progress", "diffusion", 3, "render"), ("job.stage", None, None, "package"),
+                     ("job.stage", None, None, "idle"), ("job.stage", None, None, "publish")]  # fmt: skip
+    assert client.get("/api/state").json()["rendering"]["active"] is None  # cleared on publish
+
+
+def test_settings_list_edit_restore_and_record_prompt_fingerprints(client, rig) -> None:
+    settings = client.get("/api/settings").json()
+    prompts = {p["id"]: p for p in settings["prompts"]}
+    assert list(prompts) == ["director_system", "appearance_request", "idle"]
+    idle = prompts["idle"]
+    assert idle["text"] == idle["default_text"] == recipe.IDLE_PROMPT and not idle["edited"] and idle["editable"]
+    assert idle["sha256"] == prompt_sha256(recipe.IDLE_PROMPT) and idle["max_chars"] == recipe.MAX_LTX_PROMPT_CHARS
+    edit_file = rig.settings.config_dir / "idle.prompt.md"
+    assert not edit_file.exists()
+
+    seed = _seed(client).json()
+    rig.wait_published(seed["revision"])
+    first = client.post("/api/scene", json={"instruction": "she waves"}).json()
+    rig.wait_published(first["revision"])
+
+    edited_text = "The people breathe calmly. The camera holds a static frame."
+    saved = client.put("/api/settings/prompts/idle", json={"text": edited_text + "\r\n"})
+    assert saved.status_code == 200
+    view = saved.json()
+    assert view["edited"] and view["text"] == edited_text and view["sha256"] == prompt_sha256(edited_text)
+    assert edit_file.read_text(encoding="utf-8") == edited_text + "\n"
+    second = client.post("/api/scene", json={"instruction": "she sits down"}).json()
+    rig.wait_published(second["revision"])
+    assert rig.media.idle_renderers[-1].prompt == edited_text  # the next direction's idle renders with the edit
+
+    restored = client.post("/api/settings/prompts/idle/restore", content=b"{}",
+                           headers={"Content-Type": "application/json"})  # fmt: skip
+    assert restored.status_code == 200 and not restored.json()["edited"] and not edit_file.exists()
+    third = client.post("/api/scene", json={"instruction": "she stands up"}).json()
+    rig.wait_published(third["revision"])
+    assert rig.media.idle_renderers[-1].prompt == recipe.IDLE_PROMPT
+
+    records = {r["revision"]: r for r in client.get("/api/state").json()["revisions"]}
+    default_sha, edited_sha = prompt_sha256(recipe.IDLE_PROMPT), prompt_sha256(edited_text)
+    assert records[seed["revision"]]["prompts"] == {"idle": default_sha}
+    assert records[first["revision"]]["prompts"]["idle"] == default_sha
+    assert records[second["revision"]]["prompts"]["idle"] == edited_sha  # the fingerprint change is recorded
+    assert records[third["revision"]]["prompts"]["idle"] == default_sha
+    assert rig.runtime.store.load_record(second["revision"]).prompts["idle"] == edited_sha  # persisted too
+    assert any(e.kind == "idle.prompt" and e.data["sha256"] == edited_sha for e in rig.runtime.events_after(0))
+
+
+def test_settings_reject_invalid_prompts_and_unknown_ids(client, rig) -> None:
+    for bad in ("", "   ", "x" * (recipe.MAX_LTX_PROMPT_CHARS + 1), "<|turn>system", "bad \x00 byte"):
+        response = client.put("/api/settings/prompts/idle", json={"text": bad})
+        assert response.status_code == 422, bad
+    assert not (rig.settings.config_dir / "idle.prompt.md").exists()
+    assert client.put("/api/settings/prompts/nope", json={"text": "x"}).status_code == 404
+    assert client.post("/api/settings/prompts/nope/restore", content=b"{}").status_code == 404
+    assert client.put("/api/settings/prompts/idle", json={"text": "ok", "extra": 1}).status_code == 422
+    # Saving the shipped text is no edit (no file); a director prompt edit is long but within its limit.
+    assert not client.put("/api/settings/prompts/idle", json={"text": recipe.IDLE_PROMPT}).json()["edited"]
+    long = "# Director\n" + "Keep every sentence short and visual. " * 300
+    view = client.put("/api/settings/prompts/director_system", json={"text": long}).json()
+    assert view["edited"] and len(view["text"]) <= view["max_chars"] == 12_000
+    restored = client.post("/api/settings/prompts/director_system/restore", content=b"{}").json()
+    assert not restored["edited"] and restored["text"] == restored["default_text"]
+
+
+def test_settings_writes_need_the_launch_token(rig) -> None:
+    with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as c:
+        # No GET / first: no token cookie.
+        assert c.get("/api/settings").status_code == 200  # reads are allowed (same-origin page)
+        assert c.put("/api/settings/prompts/idle", json={"text": "x y z"}).status_code == 403
+        assert c.post("/api/settings/prompts/idle/restore", content=b"{}").status_code == 403
+        assert c.put("/api/settings/prompts/idle", json={"text": "x y z"},
+                     headers={"Origin": "http://evil.example"}).status_code == 403  # fmt: skip
+    assert not (rig.settings.config_dir / "idle.prompt.md").exists()
 
 
 def test_playback_leases_are_idempotent_and_media_must_exist(client, rig) -> None:

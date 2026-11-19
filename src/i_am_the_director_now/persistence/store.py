@@ -4,10 +4,11 @@ One database, ``.local\\data\\state.sqlite3`` (stdlib :mod:`sqlite3`, WAL, ``syn
 foreign keys on), migrated on open (:mod:`.migrations`). What it holds is small metadata only:
 
 * ``sessions`` - one row per scene epoch: seed mode (literal anchor / seeded opening), the
-  seed prompt with its provenance (``user_requested``), the normalized upload and the latest
-  FULLY committed head (bundle + anchor);
+  seed prompt with its provenance (``user_requested``), the normalized upload, the scene's render
+  size and the latest FULLY committed head (bundle + anchor);
 * ``scenes`` - one row per revision (the architecture's session record): the user's words as
-  requested, the resolved prompt, director/GPU bundle and prompt revisions, status, result;
+  requested, the resolved prompt, how it was directed (``direct`` when the director was off),
+  director/GPU bundle and prompt revisions (every built-in prompt's fingerprint), status, result;
 * ``contexts`` + ``facts`` - each scene-context revision: rolling summary, user-stated
   constraints and visually observed facts with their confidence and provenance;
 * ``assets`` / ``leases`` / ``preferences`` - media the metadata refers to with its lifecycle
@@ -126,6 +127,7 @@ class SessionRow:
     head_revision: int | None
     head_bundle_id: str | None
     head_anchor: AnchorInfo | None
+    size: tuple[int, int] | None = None  # the scene's render size; None: the 576x320 of pre-D-ui scenes
 
 
 @dataclass(frozen=True)
@@ -159,6 +161,7 @@ _RECORD_COLUMNS = (
     "gpu_bundle_id", "cpu_director_id", "director_prompt_sha256", "context_revision", "settings_json",
     "boundary_anchor_id", "boundary_anchor_sha256", "job_id", "bundle_id", "action_id", "idle_id", "anchor_id",
     "anchor_sha256", "idle_source", "error", "timings_json", "appearance", "appearance_origin", "conditioning_json",
+    "prompts_json",
 )  # fmt: skip
 
 
@@ -171,6 +174,7 @@ def _record_values(r: SessionRecord) -> tuple[Any, ...]:
         r.boundary_anchor_id, r.boundary_anchor_sha256, r.job_id, res.bundle_id, res.action_id, res.idle_id,
         res.next_anchor_id, res.next_anchor_sha256, res.idle_source, r.error, _json(r.timings_ms), r.appearance,
         r.appearance_origin, None if r.conditioning is None else _json(r.conditioning),
+        None if not r.prompts else _json(r.prompts),
     )  # fmt: skip
 
 
@@ -199,6 +203,7 @@ def _record_from_row(row: sqlite3.Row) -> SessionRecord:
         appearance=row["appearance"],
         appearance_origin=row["appearance_origin"],
         conditioning=None if row["conditioning_json"] is None else json.loads(row["conditioning_json"]),
+        prompts=None if row["prompts_json"] is None else json.loads(row["prompts_json"]),
     )
 
 
@@ -306,11 +311,13 @@ class SqliteSceneStore:
     def _insert_epoch(self, db: sqlite3.Connection, start: EpochStart, now: str) -> None:
         provenance = None if start.seed_prompt is None else SEED_PROMPT_PROVENANCE
         upload_ref = self.roots.ref(start.upload.path)
+        width, height = (None, None) if start.profile is None else (start.profile.width, start.profile.height)
         db.execute(
             "INSERT INTO sessions (epoch, seed_mode, seed_prompt, seed_prompt_provenance, opening_revision,"
-            " upload_ref, upload_sha256, status, started_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " upload_ref, upload_sha256, status, render_width, render_height, started_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (start.epoch, str(start.mode), start.seed_prompt, provenance, start.revision, upload_ref,
-             start.upload.sha256, str(EpochStatus.INITIALIZING), now, now),
+             start.upload.sha256, str(EpochStatus.INITIALIZING), width, height, now, now),
         )  # fmt: skip
         self._insert_context(db, start.context, now)
         name = PurePosixPath(upload_ref).stem
@@ -525,6 +532,7 @@ class SqliteSceneStore:
             head_revision=row["head_revision"],
             head_bundle_id=row["head_bundle_id"],
             head_anchor=anchor,
+            size=None if row["render_width"] is None else (row["render_width"], row["render_height"]),
         )
 
     def load_state(self) -> StoredState:

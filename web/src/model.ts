@@ -26,7 +26,18 @@ export type ModelAction =
   | { type: "event"; event: ServerEvent; stream: string }
   | { type: "resync" }
   | { type: "connection"; connection: Connection }
-  | { type: "submitted"; revision: number; epoch: number | null; kind: string; status: string | null; instruction: string | null };
+  | {
+      type: "submitted";
+      revision: number;
+      epoch: number | null;
+      kind: string;
+      status: string | null;
+      instruction: string | null;
+      direct?: boolean;
+    };
+
+// Events that carry everything the page needs: they never trigger a snapshot re-read.
+const SELF_CONTAINED = new Set(["job.progress", "job.stage"]);
 
 function withRevision(snapshot: StateSnapshot, revision: number, patch: Partial<RevisionView>): StateSnapshot {
   const revisions = snapshot.revisions.map((r) => (r.revision === revision ? { ...r, ...patch } : r));
@@ -49,6 +60,34 @@ function applyEvent(snapshot: StateSnapshot, event: ServerEvent): StateSnapshot 
       const patch: Partial<RevisionView> = { status: event.data.phase };
       if (typeof event.data.error === "string") patch.error = event.data.error;
       return withRevision(snapshot, event.revision, patch);
+    }
+    case "job.progress": {
+      // The worker's progress of the active job's render (phase, diffusion step of steps).
+      if (event.revision === null || typeof event.data.phase !== "string") return snapshot;
+      const d = event.data;
+      const progress = {
+        render: typeof d.render === "string" ? d.render : "action",
+        phase: d.phase as string,
+        step: typeof d.step === "number" ? d.step : null,
+        steps: typeof d.steps === "number" ? d.steps : null,
+      };
+      const current = snapshot.rendering.active;
+      const stage = typeof d.stage === "string" ? d.stage : current?.stage ?? "render";
+      const active =
+        current && current.revision === event.revision
+          ? { ...current, stage, progress }
+          : { revision: event.revision, stage, kind: current?.kind ?? "continuation", progress };
+      return { ...snapshot, rendering: { ...snapshot.rendering, active } };
+    }
+    case "job.stage": {
+      // The active transaction moved on (package, idle, publish): no render progress yet.
+      const current = snapshot.rendering.active;
+      if (event.revision === null || typeof event.data.stage !== "string") return snapshot;
+      const active =
+        current && current.revision === event.revision
+          ? { ...current, stage: event.data.stage, progress: null }
+          : { revision: event.revision, stage: event.data.stage, kind: current?.kind ?? "continuation", progress: null };
+      return { ...snapshot, rendering: { ...snapshot.rendering, active } };
     }
     case "bundle.published": {
       if (!event.media || event.epoch !== snapshot.epoch) return snapshot;
@@ -79,7 +118,8 @@ export function reduceModel(model: Model, action: ModelAction): Model {
       const sameStream = model.stream === null || model.stream === action.stream;
       if (sameStream && e.seq <= model.seq) return model; // duplicate after a reconnect
       const snapshot = model.snapshot ? applyEvent(model.snapshot, e) : null;
-      return { ...model, snapshot, seq: e.seq, stream: action.stream, refetch: model.refetch + 1 };
+      const refetch = SELF_CONTAINED.has(e.kind) ? model.refetch : model.refetch + 1;
+      return { ...model, snapshot, seq: e.seq, stream: action.stream, refetch };
     }
     case "resync":
       return { ...model, refetch: model.refetch + 1 };
@@ -95,7 +135,8 @@ export function reduceModel(model: Model, action: ModelAction): Model {
         status: action.status ?? "received",
         instruction: action.instruction,
         resolved_prompt: null,
-        direction_mode: null,
+        direction_mode: action.direct ? "direct" : null,
+        direct: action.direct ?? false,
         director_failure: null,
         error: null,
         idle_source: null,

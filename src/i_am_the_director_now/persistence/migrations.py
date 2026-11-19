@@ -257,12 +257,29 @@ _V4 = (
 
 _V5 = ("ALTER TABLE scenes ADD COLUMN conditioning_json TEXT",)
 
+# --- migration 6: scene size, direct prompts and prompt fingerprints (post-S13 D-ui) ------------
+#
+# ``sessions.render_width/render_height``: the size every render of the scene uses (chosen for the
+# next new scene in Settings; one of recipe.SIZES). Existing scenes get NULL, read as the 576x320
+# they were rendered at. ``scenes.direction_mode`` gains the value ``direct`` (the user switched the
+# director off: the typed text is the LTX prompt as typed); the column has no CHECK, so only its
+# documented values change. ``scenes.prompts_json``: the SHA-256 of every built-in prompt the
+# revision used, by prompt id (director_system, appearance_request, idle); existing rows keep NULL
+# (their director_prompt_sha256 stays the record of the system prompt).
+
+_V6 = (
+    "ALTER TABLE sessions ADD COLUMN render_width INTEGER",
+    "ALTER TABLE sessions ADD COLUMN render_height INTEGER",
+    "ALTER TABLE scenes ADD COLUMN prompts_json TEXT",
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
     Migration(2, "model bundle selection per launch", _V2),
     Migration(3, "media lifecycle states and durable leases", _V3),
     Migration(4, "the scene's appearance anchor", _V4),
     Migration(5, "how each action render was conditioned (motion prefix)", _V5),
+    Migration(6, "scene render size, direct prompts and per-revision prompt fingerprints", _V6),
 )
 SCHEMA_VERSION = MIGRATIONS[-1].version
 

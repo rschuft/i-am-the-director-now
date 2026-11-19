@@ -160,10 +160,38 @@ one large widescreen player with the direction box underneath:
    When the new scene is ready it starts at the end of a loop cycle, plays its whole
    action (about 9-10 s) and settles into its own idle loop.
 
-The status line shows *Initializing*, *Rendering next scene* or *Ready*, plus errors;
-the render size and frame rate (576×320 · 24 FPS, the one validated profile) are shown
-next to it. *History* (collapsed under the box) lists your directions verbatim, the
-prompt each one was rendered with, and its status. The video is scaled up smoothly to
+The status line shows *Initializing*, *Rendering next scene* or *Ready*, plus errors.
+While a direction is worked on, a **progress bar** next to it shows its steps: the
+director writing the prompt (CPU), the action render (conditioning, diffusion, decoding,
+encoding), finishing, the idle render and publishing. Only the diffusion phase has a real
+count (the 8 + 3 denoising steps, shown as "diffusion 5/11" and a filling segment); the
+other steps show as running (striped) without a percentage. "+1 waiting" means another
+direction waits behind it. The bar clears to *Ready* when the scene publishes, fails or is
+replaced. The current scene's size (for example 576×320 · 24 FPS) is shown on the right.
+*History* (collapsed under the box) lists your directions verbatim, the prompt each one
+was rendered with, and its status.
+
+**Director switch.** The *Director on/off* switch right next to *Direct →* (and next to
+*Start scene*) applies to each submission as it is set when you press the button; the page
+remembers your last choice. On (the default), the CPU director turns your words into the
+detailed LTX prompt. Off, your text goes to LTX **exactly as typed**: no rewrite, and the
+scene's fixed description of its people is not added in front. The pictures still continue
+from the last frames that played (the same frame, motion and scene-reference conditioning),
+and a seed prompt sent this way still starts from your image. *History* marks such
+directions *direct*.
+
+**Settings.** *Settings* (top right) opens a window with:
+
+- **Render size** for the **next new scene**: 576×320 (default; an action renders in about
+  15 s), 768×448 (about 21 s) or 1024×576 (about 32 s), measured on this PC with the GPU
+  worker warm; memory use is the same at every size. A running scene keeps its size (every
+  opening, action and idle of one scene has the same size); the new size starts with the
+  next image you add. Larger is sharper, not more stable (see *Known limitations*).
+- **Prompts**: the director system prompt, the director's appearance-description request and
+  the idle prompt (the LTX prompt of every idle loop). Edit and *Save*; an edit applies from
+  the next direction on, never to a render that is running. *Restore original* brings back
+  the shipped text. An empty or over-long text, control characters or chat-template tokens
+  are refused. The video is scaled up smoothly to
 the width of the window; double-click it (or use *Full screen*) for full screen. If the
 browser blocks sound until you interact, the player starts muted; *Sound on* unmutes it.
 
@@ -214,11 +242,14 @@ The page uses the loopback HTTP API (S07):
 
 | Route | Purpose |
 |---|---|
-| `POST /api/seed` | Multipart `image` plus an optional `seed_prompt`. Image only = the image is the first scene (literal anchor); with a seed prompt, an opening action renders from it first. Starts a new scene; returns `epoch` and `revision`. |
-| `POST /api/scene` | JSON `{"instruction": "..."}`: the next direction (kept verbatim, at most 2000 characters). Returns its `revision`. Sent before the first idle loop is ready, it waits. |
+| `POST /api/seed` | Multipart `image` plus an optional `seed_prompt` (and `direct=true` to send it to LTX as typed). Image only = the image is the first scene (literal anchor); with a seed prompt, an opening action renders from it first. Starts a new scene at the size chosen in Settings; returns `epoch` and `revision`. |
+| `POST /api/scene` | JSON `{"instruction": "...", "direct": false}`: the next direction (kept verbatim, at most 2000 characters; `"direct": true` = director off, sent as typed). Returns its `revision`. Sent before the first idle loop is ready, it waits. |
 | `GET /api/state` | Current action/idle/anchor media URLs, preview, rendering status, recent directions, preferences, the startup recovery report, the read-only model selection (`diagnostics.models`) and media storage (`diagnostics.media`). |
 | `GET /api/events` | Server-sent events of every state change, resumable with `Last-Event-ID` (or `?after=<seq>` from the state). |
-| `PATCH /api/preferences` | Resolution and FPS; only the validated profile (576x320 at 24 FPS) is accepted. Saved and restored at the next launch. |
+| `PATCH /api/preferences` | The render size for the next new scene: `{"width": 768, "height": 448, "fps": 24}` (576x320, 768x448 or 1024x576 at 24 FPS). Saved and restored at the next launch; a running scene keeps its size. |
+| `GET /api/settings` | The editable prompts (text, shipped default, edited or not) and the size choices with their measured action time. |
+| `PUT /api/settings/prompts/{id}` | JSON `{"text": "..."}`: save an edit of `director_system`, `appearance_request` or `idle` (applies from the next direction). |
+| `POST /api/settings/prompts/{id}/restore` | Back to the shipped text. |
 | `POST /api/playback` | Lease heartbeat/release for the media the player holds (kept across restarts until they expire). |
 | `GET /media/{id}/{file}` | Published media and the normalized upload, with HTTP range requests. |
 | `GET /api/scene-context`, `GET /api/director/context`, `GET /api/director/status` | Read-only diagnostics. |
@@ -362,7 +393,7 @@ Nothing below is committed; `.venv\` and `.local\` are Git-ignored.
 | `.local\models\bundles.json` | Read-only list of the bundles verified on this machine |
 | `.local\models\overrides\<slot>\` | Your replacement models (see *Replacing models*); empty = the downloaded defaults |
 | `.local\config\ffmpeg.json` | FFmpeg location and hashes recorded by bootstrap |
-| `.local\config\director.system.md` | Your editable director prompt (see below) |
+| `.local\config\director.system.md`, `appearance.request.md`, `idle.prompt.md` | Your edits of the built-in prompts (Settings); a missing file means the shipped original |
 | `.local\cache\` | uv, Hugging Face and other download caches; `model-hashes.json` caches replacement-model SHA-256; `web-build.json` stamps the `web\dist` build |
 | `.local\media\` | Generated media, capped at 2 GiB (see *Storage*): `staging\`, `published\`, `uploads\`, `trash\` |
 | `.local\data\state.sqlite3` | Scene memory (SQLite): scenes, directions, scene context, preferences, model selection per launch |
@@ -515,15 +546,24 @@ Remove-Item Env:IATDN_DISABLE_OVERRIDES   # back to normal in this console
 instead of a copy (`New-Item -ItemType HardLink -Path <slot>\model.gguf -Target <file>`,
 same drive); deleting the link leaves the original file alone.
 
-## The director prompt
+## The director prompt and the other prompts
 
 `config\director.system.default.md` is the shipped instruction policy for the CPU
-director. The first time the director runs it copies the default to
-`.local\config\director.system.md`, and that copy is the active prompt. Edit it
-to change how scenes are directed; each edit applies to the next director
-request, not to one already running. An invalid edit (empty, oversized, control
-characters or chat-template tokens) is rejected and the last good revision stays
-in use. Delete the file to restore the default.
+director. Edit it in *Settings* (or edit `.local\config\director.system.md` by hand): the
+file holds only YOUR edit, and without it the shipped default is used, so an update's new
+default takes effect by itself. (Before this version the app copied the default there on
+first use; at the next start a copy that is identical to the default is removed, and a
+copy you changed is kept.) Each edit applies to the next director request, not to one
+already running. An invalid edit (empty, oversized, control characters or chat-template
+tokens) is rejected and the last good revision stays in use. *Restore original* (or
+deleting the file) brings back the default. The appearance-description request
+(`appearance.request.md`) and the idle prompt (`idle.prompt.md`) work the same way.
+Every direction records the fingerprint (SHA-256) of each prompt it used.
+
+The model switches and the prompts are independent: `IATDN_DISABLE_OVERRIDES` (see
+*Replacing models*) still only chooses which model files load at start, and your prompt
+edits apply to whichever director model runs. The *Director* switch decides per direction
+whether any director runs at all; with it off, no director prompt is used.
 
 Every scene starts with one fixed description of its people and setting: the
 director writes it once from the scene's opening image, and every video prompt of
@@ -531,7 +571,7 @@ the scene begins with it word for word, followed by the action for your directio
 The director describes the people again only when your direction changes their
 appearance, clothing or setting (for example "she puts on a coat"). The policy's
 "Appearance description mode" and "Write only the action" sections control this; a
-copy edited before this change lacks them, so delete it to take the new default.
+copy edited before this change lacks them, so use *Restore original* to take the new default.
 
 ## Project documents
 
@@ -613,8 +653,8 @@ Measured on the target PC; none of them blocks the release. Details and numbers 
   prompt described one concrete person as an example (the test image's "young woman in the
   light grey hooded jacket"), and the small director copied it into other scenes: 6 of 40
   portrait test prompts gave the bearded man a hooded jacket. The prompt now has no concrete
-  person example (0 of 40). If you edited `.local\config\director.system.md`, your copy keeps
-  the old text; delete it to take the new default.
+  person example (0 of 40). If you edited the director prompt, your edit keeps the old
+  text; *Restore original* in Settings takes the new default.
 - **Headless measurements.** The timings above come from headless Edge; a headed
   browser with other tabs and applications open was not measured.
 

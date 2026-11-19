@@ -18,6 +18,12 @@ Nothing here imports torch. The FastAPI app (S07) calls :meth:`SceneRuntime.subm
 :meth:`SceneRuntime.submit_instruction`, :meth:`SceneRuntime.snapshot` and
 :meth:`SceneRuntime.events_after` from its worker threads, never from the event loop.
 
+Post-S13 D-ui: the GPU worker's progress (phases and diffusion steps) is delivered to the
+coordinator as :class:`~.types.RenderProgress` events (``job.progress`` on the SSE stream); the
+editable prompts (:class:`~..steering.prompts.PromptCatalog`) are observed before every event like
+the director prompt, so an edited idle prompt is fixed into the next job; a submission carries the
+scene size (a new scene) and whether the director is off (a direct prompt).
+
 Scene memory (S10) is SQLite (:class:`~..persistence.store.SqliteSceneStore`): every step's
 changes are saved in one transaction inside the same critical section, so a publish (the
 rename) is followed by its commit before any other event is handled. On construction,
@@ -57,6 +63,7 @@ from i_am_the_director_now.domain.types import (
     DiscardStaging,
     Effect,
     IdleBuilt,
+    IdlePromptObserved,
     InstructionSubmitted,
     JobFailed,
     Lane,
@@ -66,6 +73,7 @@ from i_am_the_director_now.domain.types import (
     RenderAction,
     RenderOutcome,
     RenderProfile,
+    RenderProgress,
     SceneSnapshot,
     SeedSubmitted,
     SessionRecord,
@@ -75,7 +83,7 @@ from i_am_the_director_now.domain.types import (
     Step,
 )
 from i_am_the_director_now.inference import recipe
-from i_am_the_director_now.inference.protocol import Complete, RenderRequest
+from i_am_the_director_now.inference.protocol import Complete, Progress, RenderRequest
 from i_am_the_director_now.media.gc import CEILING_BYTES, Holds, MediaReclaimer
 from i_am_the_director_now.media.idle import IdleRenderer
 from i_am_the_director_now.media.leases import Lease, LeaseBook, asset_for_media, from_iso_utc, iso_utc
@@ -127,7 +135,9 @@ class DirectorPort(Protocol):
 
 
 class RendererPort(Protocol):
-    def render(self, request: RenderRequest, *, timeout_s: float) -> Complete: ...
+    def render(
+        self, request: RenderRequest, *, timeout_s: float, on_progress: Callable[[Progress], None] | None = None
+    ) -> Complete: ...
 
 
 @dataclass(frozen=True)
@@ -162,11 +172,13 @@ class MediaPort(Protocol):
     staging_root: Path
     published_root: Path
 
-    def normalize_upload(self, source: Path, dest: Path) -> NormalizedUpload: ...
+    def normalize_upload(self, source: Path, dest: Path, *, width: int, height: int) -> NormalizedUpload: ...
 
     def package(self, request: RenderRequest, result: Complete, direction: DirectorResult | None) -> StagedAnchor: ...
 
-    def build_initial_idle(self, anchor: Path, staging_dir: Path, renderer: IdleRenderer) -> StagedIdle: ...
+    def build_initial_idle(self, anchor: Path, staging_dir: Path, renderer: IdleRenderer) -> StagedIdle:
+        """``renderer`` carries the scene's size and the job's idle prompt."""
+        ...
 
     def build_idle(self, staging_dir: Path, anchor: Path, renderer: IdleRenderer) -> StagedIdle: ...
 
@@ -223,10 +235,10 @@ class FFmpegMedia:
             root.mkdir(parents=True, exist_ok=True)
         self.timeout_s = DEFAULT_TIMEOUT_S if timeout_s is None else timeout_s
 
-    def normalize_upload(self, source: Path, dest: Path) -> NormalizedUpload:
+    def normalize_upload(self, source: Path, dest: Path, *, width: int, height: int) -> NormalizedUpload:
         from i_am_the_director_now.media.anchors import normalize_upload
 
-        image = normalize_upload(source, dest)
+        image = normalize_upload(source, dest, width=width, height=height)
         return NormalizedUpload(image.path, image.sha256)
 
     def package(self, request: RenderRequest, result: Complete, direction: DirectorResult | None) -> StagedAnchor:
@@ -305,6 +317,7 @@ def proposal_from(result: DirectorResult) -> Proposal:
         director_ms=result.timings.total_ms,
         appearance=result.appearance,
         appearance_origin=result.appearance_origin,
+        appearance_prompt_sha256=result.appearance_prompt_sha256,
     )
 
 
@@ -377,10 +390,13 @@ class SceneRuntime:
         media_ceiling_bytes: int = CEILING_BYTES,
         wall_clock: Callable[[], float] = time.time,  # lease deadlines (durable across restarts)
         gc_interval_s: float | None = GC_INTERVAL_S,
+        prompts: Any = None,
     ) -> None:
         self.director = director
         self.renderer = renderer
         self.media = media
+        # The editable prompts (steering.prompts.PromptCatalog); None: the shipped idle prompt only.
+        self.prompts = prompts
         # The runtime owns its store (closed with it); without one, a private in-memory database.
         self.store = store if store is not None else SqliteSceneStore.in_memory(MediaRoots.of(media))
         self.render_timeout_s = render_timeout_s
@@ -390,14 +406,16 @@ class SceneRuntime:
         self._changed = threading.Condition(self._lock)
         self._log: deque[StateEvent] = deque(maxlen=EVENT_LOG_LIMIT)
         self._prompt_sha = director.current_prompt_sha()
-        profile = profile or RenderProfile(*recipe.ACTION_PROFILE)  # actions; idles use recipe.IDLE_PROFILE
+        self._idle_prompt = self._current_idle_prompt()
+        profile = profile or RenderProfile(*recipe.ACTION_PROFILE)  # the default scene size; idles use 49 frames
         recovery = recover(self.store, media)  # before any lane runs: the only writer
         self.recovery: RecoveryReport = recovery.report
         self._coordinator = Coordinator(
             CoordinatorConfig(gpu_bundle_id=gpu_bundle_id, director_id=director.bundle_id,
                               prompt_sha256=self._prompt_sha, profile=profile, first_epoch=recovery.first_epoch,
                               first_revision=recovery.first_revision,
-                              first_context_revision=recovery.first_context_revision),
+                              first_context_revision=recovery.first_context_revision,
+                              idle_prompt=self._idle_prompt, sizes=recipe.SIZES),
             recovery.restored,
         )  # fmt: skip
         self._directions: dict[int, DirectorResult] = {}
@@ -435,23 +453,38 @@ class SceneRuntime:
 
     # -- submissions -----------------------------------------------------------------
 
-    def submit_seed(self, image: Path, seed_prompt: str | None = None) -> int:
+    def submit_seed(
+        self, image: Path, seed_prompt: str | None = None, *, size: tuple[int, int] | None = None, direct: bool = False
+    ) -> int:
         """Normalize a starting image and open a new scene epoch; return its revision.
 
-        Image only -> literal anchor; image + non-blank seed prompt -> seeded opening.
-        Raises ``AnchorError`` for an unusable image (nothing changes).
+        Image only -> literal anchor; image + non-blank seed prompt -> seeded opening. ``size``: the
+        new scene's render size (one of ``recipe.SIZES``; default the recipe default): the upload is
+        normalized to it and every render of the scene uses it. ``direct``: the seed prompt is sent
+        to LTX as typed (no director). Raises ``AnchorError`` for an unusable image and
+        ``SubmissionRejected`` for an unsupported size (nothing changes).
         """
         self._check_open()
+        if size is None:
+            size = (self._coordinator.config.profile.width, self._coordinator.config.profile.height)
+        try:
+            width, height = recipe.check_size(*size)
+        except (TypeError, ValueError) as exc:
+            raise SubmissionRejected(str(exc)) from None
         dest = self.media.uploads_root / f"upload_{uuid.uuid4().hex[:16]}.png"  # see UPLOAD_ID_RE
-        upload = self.media.normalize_upload(Path(image), dest)
-        step = self._deliver(SeedSubmitted(os.path.realpath(upload.path), upload.sha256, seed_prompt, self._clock()))
+        upload = self.media.normalize_upload(Path(image), dest, width=width, height=height)
+        step = self._deliver(SeedSubmitted(os.path.realpath(upload.path), upload.sha256, seed_prompt, self._clock(),
+                                           (width, height), direct))  # fmt: skip
         assert step.revision is not None
         return step.revision
 
-    def submit_instruction(self, text: str) -> int:
-        """Queue a continuation instruction; return its revision (raises SubmissionRejected)."""
+    def submit_instruction(self, text: str, *, direct: bool = False) -> int:
+        """Queue a continuation instruction; return its revision (raises SubmissionRejected).
+
+        ``direct``: the text is sent to LTX as typed (no director, no appearance description).
+        """
         self._check_open()
-        step = self._deliver(InstructionSubmitted(text, self._clock()))
+        step = self._deliver(InstructionSubmitted(text, self._clock(), direct))
         assert step.revision is not None
         return step.revision
 
@@ -704,14 +737,36 @@ class SceneRuntime:
                 self._collect(trigger)
             return step
 
+    def refresh_prompts(self) -> None:
+        """Observe the editable prompts now (after a Settings change); they apply to work created next."""
+        with self._changed:
+            if not self._closed:
+                self._observe_prompt()
+
     def _observe_prompt(self) -> None:
         try:
             sha = self.director.current_prompt_sha()
         except Exception:  # noqa: BLE001 - keep the last observed revision
-            return
+            sha = self._prompt_sha
         if sha != self._prompt_sha:
             self._prompt_sha = sha
             self._apply(DirectorPromptObserved(sha, self._clock()))
+        idle = self._current_idle_prompt()
+        if idle is not None and idle != self._idle_prompt:
+            self._idle_prompt = idle
+            self._apply(IdlePromptObserved(idle[1], idle[0], self._clock()))
+
+    def _current_idle_prompt(self) -> tuple[str, str] | None:
+        """(text, sha256) of the idle prompt in effect; None without a prompt catalog (the recipe's)."""
+        if self.prompts is None:
+            return None
+        try:
+            from i_am_the_director_now.steering.prompts import IDLE
+
+            revision = self.prompts.current(IDLE)
+        except Exception:  # noqa: BLE001 - keep the last observed revision
+            return getattr(self, "_idle_prompt", None)
+        return revision.text, revision.sha256
 
     def _apply(self, event: object) -> Step:
         step = self._coordinator.handle(event)  # SubmissionRejected propagates, nothing changed
@@ -778,10 +833,26 @@ class SceneRuntime:
     def _staging_dir(self, job_id: str) -> Path:
         return self.media.staging_root / job_id
 
-    def _idle_renderer(self, job_id: str, revision: int, bundle_id: str) -> IdleRenderer:
-        out = self._staging_dir(job_id) / "idle-raw"
-        render = functools.partial(self.renderer.render, timeout_s=self.render_timeout_s)
-        return IdleRenderer(render, bundle_id, out, revision=revision)
+    def _idle_renderer(self, effect: BuildIdle) -> IdleRenderer:
+        job = effect.job
+        out = self._staging_dir(job.job_id) / "idle-raw"
+        render = functools.partial(self.renderer.render, timeout_s=self.render_timeout_s,
+                                   on_progress=self._progress_reporter(effect.effect_id, job.job_id, "idle"))  # fmt: skip
+        return IdleRenderer(render, job.gpu_bundle_id, out, revision=job.revision,
+                            prompt=job.idle_prompt or recipe.IDLE_PROMPT, width=job.profile.width,
+                            height=job.profile.height)  # fmt: skip
+
+    def _progress_reporter(self, effect_id: int, job_id: str, render: str) -> Callable[[Progress], None]:
+        """Hands the worker's progress of one render to the coordinator (``job.progress``)."""
+
+        def report(progress: Progress) -> None:
+            try:
+                self._deliver(RenderProgress(effect_id, job_id, render, progress.phase, progress.step, progress.steps,
+                                             self._clock()))  # fmt: skip
+            except Exception as exc:  # noqa: BLE001 - progress is display only; a defect never fails the render
+                self._fault(f"progress: {type(exc).__name__}: {exc}"[:1000])
+
+        return report
 
     def _run_gpu(self, effect: Effect) -> None:
         started = self._clock()
@@ -822,7 +893,8 @@ class SceneRuntime:
                                                      reference_path=reference.path, **common)  # fmt: skip
                 record = {**choice.record, "reference": reference.record}
             conditioning_sha = _sha256_file(Path(image))  # what is actually dispatched
-            complete = self.renderer.render(request, timeout_s=self.render_timeout_s)
+            complete = self.renderer.render(request, timeout_s=self.render_timeout_s,
+                                            on_progress=self._progress_reporter(effect.effect_id, job.job_id, "action"))  # fmt: skip
             with self._lock:
                 self._jobs[job.job_id] = _JobState(request, complete)
             # The render profile includes a motion prefix's frames, which the produced media drops.
@@ -845,7 +917,7 @@ class SceneRuntime:
         assert isinstance(effect, BuildIdle)
         job = effect.job
         staging = self._staging_dir(job.job_id)
-        renderer = self._idle_renderer(job.job_id, job.revision, job.gpu_bundle_id)
+        renderer = self._idle_renderer(effect)
         if effect.initial:
             built = self.media.build_initial_idle(Path(effect.anchor.path), staging, renderer)
         else:
@@ -927,6 +999,7 @@ def start_scene_runtime(
     from i_am_the_director_now.models.overrides import DISABLE_ENV, disabled_setting, disabled_slots
     from i_am_the_director_now.models.resolver import BundleUnavailableError, launch_report, select_bundle
     from i_am_the_director_now.steering.director import start_director_service
+    from i_am_the_director_now.steering.prompts import IDLE, PromptCatalog
 
     # Model overrides are read here, once per launch (S11): every worker generation of this launch
     # gets the same pinned bundle id, and the director is selected (with its fallback) at its start.
@@ -942,20 +1015,24 @@ def start_scene_runtime(
     if store is None:
         store = SqliteSceneStore.open(settings.state_db_file, MediaRoots.of(media))
     try:
+        # The editable prompts (post-S13 D-ui); opening them adopts an edit file that only repeats
+        # its default (the pre-D-ui first-use copy of the director prompt) as unedited.
+        prompts = PromptCatalog.for_settings(settings)
         worker_config = worker_config or default_worker_config(settings)
         if warm_up:
-            worker_config = dataclasses.replace(worker_config, warm_idle_prompt=True)
+            worker_config = dataclasses.replace(worker_config, warm_idle_prompt=True,
+                                                idle_prompt=lambda: prompts.current(IDLE).text)  # fmt: skip
         worker_env = tuple((k, v) for k, v in worker_config.extra_env if k != DISABLE_ENV)
         worker_config = dataclasses.replace(worker_config, extra_env=(*worker_env, (DISABLE_ENV, disabled_setting(disabled))))
         client = GpuWorkerClient(worker_config, bundle_probe=pinned_bundle_probe(gpu.bundle_id))
-        service = start_director_service(settings, disabled=disabled)
+        service = start_director_service(settings, disabled=disabled, catalog=prompts)
     except BaseException:
         store.close()
         raise
     try:
         runtime = SceneRuntime(
             director=ServiceDirector(service), renderer=client, media=media, gpu_bundle_id=gpu.bundle_id,
-            store=store, owned=(service.close, client.stop),
+            store=store, owned=(service.close, client.stop), prompts=prompts,
         )  # fmt: skip
     except BaseException:
         service.close()

@@ -317,7 +317,7 @@ class Renderer:
     def __init__(self) -> None:
         self.gates: dict[str, threading.Event] = {}
 
-    def render(self, request: RenderRequest, *, timeout_s: float) -> Complete:
+    def render(self, request: RenderRequest, *, timeout_s: float, on_progress=None) -> Complete:
         gate = self.gates.get(request.mode)
         if gate is not None:
             assert gate.wait(TIMEOUT)
@@ -343,7 +343,7 @@ class SizedMedia:
         self.sizes = sizes
         self.staged_peaks: list[int] = []  # the whole tree when a job's staging is complete (pre-publish)
 
-    def normalize_upload(self, source, dest):
+    def normalize_upload(self, source, dest, *, width=576, height=320):
         shutil.copyfile(source, dest)
         return NormalizedUpload(Path(dest), _sha(dest))
 
@@ -360,8 +360,8 @@ class SizedMedia:
     def _idle(self, staging: Path, anchor: Path, renderer) -> StagedIdle:
         request = RenderRequest.idle(
             anchor_path=os.path.realpath(anchor), job_id=f"{staging.name}-idle", revision=renderer.revision,
-            model_bundle_id=renderer.model_bundle_id, prompt=recipe.IDLE_PROMPT, seed=1,
-            output_dir=os.path.realpath(renderer.output_dir),
+            model_bundle_id=renderer.model_bundle_id, prompt=renderer.prompt, seed=1,
+            output_dir=os.path.realpath(renderer.output_dir), width=renderer.width, height=renderer.height,
         )  # fmt: skip
         done = renderer.render(request)
         os.replace(done.media_path, staging / "idle.mp4")

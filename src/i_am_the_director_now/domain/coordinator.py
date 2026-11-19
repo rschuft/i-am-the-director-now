@@ -32,6 +32,18 @@ What it owns:
   opened the epoch (A0), replaced by the committed anchor of a revision that carried out a
   *requested* appearance change (``appearance_origin`` ``requested``). The revision carrying out
   such a change renders without the reference (it would pull the people back into the old look).
+* **Direct prompts** (post-S13 D-ui). A submission with the director switched off is its own
+  resolved prompt, as typed: it is Directed at once (``direction_mode`` ``direct``), never sent to
+  the director, never checked for director obsolescence, and it writes no appearance description
+  (the requested action is the user's text; there is no director-observed change). Everything else
+  (one GPU transaction at a time, the newest pending replaces the older, the motion prefix and the
+  scene reference conditioning, the commit rules) is unchanged.
+* **Scene size** (post-S13 D-ui). Each epoch has one render profile, chosen when its starting image
+  is submitted (``SeedSubmitted.size``); every opening, action and idle of the epoch renders at it.
+* **Render progress and prompt revisions** (post-S13 D-ui). The worker's progress of the active
+  job's render is kept on the active job and emitted as ``job.progress`` (no record changes). The
+  idle prompt in effect is fixed into each job when the job is created; each record lists the
+  fingerprint of every built-in prompt it used (``prompts``).
 """
 
 from __future__ import annotations
@@ -58,6 +70,7 @@ from i_am_the_director_now.domain.types import (
     EpochStart,
     EpochStatus,
     IdleBuilt,
+    IdlePromptObserved,
     InstructionSubmitted,
     JobFailed,
     JobSpec,
@@ -68,6 +81,7 @@ from i_am_the_director_now.domain.types import (
     RenderAction,
     RenderOutcome,
     RenderProfile,
+    RenderProgress,
     RestoredScene,
     RevisionKind,
     RevisionResult,
@@ -83,7 +97,7 @@ from i_am_the_director_now.domain.types import (
 )
 from i_am_the_director_now.steering.scene_context import APPEARANCE_REQUESTED, SceneContext
 
-MAX_TEXT_CHARS = 2000  # the director's own input bound
+MAX_TEXT_CHARS = 2000  # the director's own input bound (and, below the LTX prompt bound, a direct prompt's)
 MAX_PROPOSAL_REDIRECTS = 3  # obsolete proposals re-resolved per revision before giving up
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -107,12 +121,17 @@ class CoordinatorConfig:
     gpu_bundle_id: str
     director_id: str
     prompt_sha256: str
-    profile: RenderProfile
+    profile: RenderProfile  # the default scene profile (a new scene may choose another size)
     # S10 restart recovery: counters continue past the persisted session and the media tree.
     first_epoch: int = 1
     first_revision: int = 1
     first_context_revision: int = 1
     max_records: int = 64
+    # The idle prompt in effect at start, (text, sha256); None: the shipped recipe idle prompt.
+    idle_prompt: tuple[str, str] | None = None
+    # The render sizes a new scene may choose (the runtime passes recipe.SIZES); empty: the
+    # default profile's size only.
+    sizes: tuple[tuple[int, int], ...] = ()
 
 
 def anchor_id_for(revision: int) -> str:
@@ -177,6 +196,8 @@ class _Revision:
     appearance: str | None = None
     appearance_origin: str | None = None
     conditioning: dict[str, Any] | None = None
+    direct: bool = False  # the director is off for this submission (post-S13 D-ui)
+    prompts: dict[str, str] = field(default_factory=dict)  # prompt id -> SHA-256 of what it used
 
     def record(self) -> SessionRecord:
         return SessionRecord(
@@ -202,6 +223,7 @@ class _Revision:
             appearance=self.appearance,
             appearance_origin=self.appearance_origin,
             conditioning=self.conditioning,
+            prompts=dict(self.prompts) or None,
         )
 
     @classmethod
@@ -215,6 +237,7 @@ class _Revision:
             boundary_anchor_id=r.boundary_anchor_id, boundary_anchor_sha256=r.boundary_anchor_sha256,
             job_id=r.job_id, result=r.result, error=r.error, timings=dict(r.timings_ms),
             appearance=r.appearance, appearance_origin=r.appearance_origin, conditioning=r.conditioning,
+            direct=r.direction_mode is DirectionMode.DIRECT, prompts=dict(r.prompts or {}),
         )  # fmt: skip
 
 
@@ -233,6 +256,7 @@ class _Active:
     stage: str  # render | package | idle | publish
     stale: bool = False
     staged_anchor: AnchorInfo | None = None  # the anchor the bundle will commit
+    progress: dict[str, Any] | None = None  # the worker's latest progress of the current render
 
 
 class Coordinator:
@@ -259,6 +283,8 @@ class Coordinator:
         self._active: _Active | None = None
         self._revisions: dict[int, _Revision] = {}
         self._prompt_sha = config.prompt_sha256
+        self._idle_prompt = config.idle_prompt  # (text, sha256) fixed into each new job
+        self._profile = config.profile  # the current scene's render profile
         self._director_id = config.director_id
         self._gpu_bundle = config.gpu_bundle_id
         self._last_error: str | None = None
@@ -287,6 +313,7 @@ class Coordinator:
         self._epoch, self._mode, self._status, self._preview = r.epoch, r.mode, r.status, r.preview
         self._head_anchor, self._head_bundle, self._head_revision = r.head_anchor, r.head_bundle_id, r.head_revision
         self._context, self._last_error = r.context, r.last_error
+        self._profile = r.profile or self.config.profile
         self._reference = r.reference_anchor
         self._reference_note = (
             _reference_basis(r.reference_anchor, r.context) if r.reference_anchor is not None
@@ -307,6 +334,8 @@ class Coordinator:
             SeedSubmitted: self._on_seed,
             InstructionSubmitted: self._on_instruction,
             DirectorPromptObserved: self._on_prompt,
+            IdlePromptObserved: self._on_idle_prompt,
+            RenderProgress: self._on_progress,
             DirectionResolved: self._on_direction_resolved,
             DirectionFailed: self._on_direction_failed,
             ActionRendered: self._on_rendered,
@@ -344,7 +373,8 @@ class Coordinator:
             active=None
             if active is None
             else ActiveJobView(
-                active.job.job_id, active.job.revision, active.job.epoch, active.job.kind, active.stage, active.stale
+                active.job.job_id, active.job.revision, active.job.epoch, active.job.kind, active.stage, active.stale,
+                None if active.progress is None else dict(active.progress),
             ),
             pending_revision=self._pending,
             director_busy=self._director is not None,
@@ -352,7 +382,7 @@ class Coordinator:
             director_prompt_sha256=self._prompt_sha,
             director_id=self._director_id,
             gpu_bundle_id=self._gpu_bundle,
-            profile=self.config.profile,
+            profile=self._profile,
             records=tuple(self._revisions[r].record() for r in sorted(self._revisions)),
             last_error=self._last_error,
         )
@@ -429,6 +459,14 @@ class Coordinator:
         seed = ev.seed_prompt if isinstance(ev.seed_prompt, str) and ev.seed_prompt.strip() else None
         if seed is not None and len(seed) > MAX_TEXT_CHARS:
             raise SubmissionRejected(f"the seed prompt is longer than {MAX_TEXT_CHARS} characters")
+        profile = self.config.profile
+        if ev.size is not None:
+            sizes = self.config.sizes or ((profile.width, profile.height),)
+            size = tuple(ev.size)
+            if size not in sizes:
+                choices = ", ".join(f"{w}x{h}" for w, h in sizes)
+                raise SubmissionRejected(f"unsupported render size {size}; the sizes are {choices}")
+            profile = RenderProfile(size[0], size[1], profile.fps, profile.frames)
 
         self._supersede_epoch("superseded by a new starting image")
         self._epoch = self._next_epoch
@@ -437,15 +475,16 @@ class Coordinator:
         kind = RevisionKind(mode.value)
         revision = self._take_revision()
         self._mode, self._status = mode, EpochStatus.INITIALIZING
+        self._profile = profile
         self._preview = UploadRef(ev.image_path, ev.image_sha256)
         self._head_anchor = self._head_bundle = self._head_revision = None
         self._reference, self._reference_note = None, "the scene's opening is not committed yet"
         self._context = SceneContext(epoch=self._epoch, context_revision=self._take_context_revision())
         self._emit(
             "scene.epoch", revision, epoch=self._epoch, mode=str(mode), upload_sha256=ev.image_sha256,
-            context_revision=self._context.context_revision,
+            context_revision=self._context.context_revision, width=profile.width, height=profile.height,
         )  # fmt: skip
-        rec = _Revision(revision, self._epoch, kind, seed, Phase.RECEIVED, self.config.profile, ev.at)
+        rec = _Revision(revision, self._epoch, kind, seed, Phase.RECEIVED, profile, ev.at)
         self._revisions[revision] = rec
         self._set_phase(rec, Phase.RECEIVED)
         if mode is SeedMode.LITERAL_ANCHOR:
@@ -460,10 +499,20 @@ class Coordinator:
         else:
             # Seeded opening: the upload is only the literal first frame (and the preview).
             rec.boundary_anchor_sha256 = ev.image_sha256
-        self._epoch_start = EpochStart(self._epoch, mode, revision, seed, self._preview, self._context)
+        self._epoch_start = EpochStart(self._epoch, mode, revision, seed, self._preview, self._context, profile)
         self._opening = revision
         self._set_phase(rec, Phase.QUEUED)
+        if seed is not None and ev.direct:
+            self._resolve_direct(rec)
         return revision
+
+    def _resolve_direct(self, rec: _Revision) -> None:
+        """A direct prompt resolves to itself at once: no director call, no appearance description."""
+        assert rec.instruction is not None
+        rec.direct = True
+        rec.resolved_prompt = rec.instruction
+        rec.direction_mode = DirectionMode.DIRECT
+        self._set_phase(rec, Phase.DIRECTED, direction_mode=str(DirectionMode.DIRECT))
 
     def _supersede_epoch(self, reason: str) -> None:
         for revision in (self._opening, self._pending):
@@ -495,7 +544,7 @@ class Coordinator:
             # Newest replaces the pending (unrendered) one; the active render is untouched.
             self._set_phase(previous, Phase.SUPERSEDED, reason=f"replaced by revision {revision}")
         rec = _Revision(
-            revision, self._epoch, RevisionKind.CONTINUATION, text, Phase.RECEIVED, self.config.profile, ev.at
+            revision, self._epoch, RevisionKind.CONTINUATION, text, Phase.RECEIVED, self._profile, ev.at
         )
         self._revisions[revision] = rec
         self._set_phase(rec, Phase.RECEIVED)
@@ -504,13 +553,34 @@ class Coordinator:
             waiting = "scene opening"
         else:
             waiting = "director" if self._active is None else "active render"
+        if ev.direct and waiting == "director":
+            waiting = "GPU"
         self._set_phase(rec, Phase.QUEUED, waiting_for=waiting)
+        if ev.direct:
+            self._resolve_direct(rec)
         return revision
 
     def _on_prompt(self, ev: DirectorPromptObserved) -> None:
         if ev.sha256 and ev.sha256 != self._prompt_sha:
             self._prompt_sha = ev.sha256
             self._emit("director.prompt", None, sha256=ev.sha256)
+
+    def _on_idle_prompt(self, ev: IdlePromptObserved) -> None:
+        if not ev.sha256 or not isinstance(ev.text, str) or not ev.text.strip():
+            return
+        if self._idle_prompt is None or self._idle_prompt[1] != ev.sha256:
+            self._idle_prompt = (ev.text, ev.sha256)
+            self._emit("idle.prompt", None, sha256=ev.sha256)
+
+    def _on_progress(self, ev: RenderProgress) -> None:
+        """The active job's render progressed; anything else (a finished or other job) is dropped quietly."""
+        active = self._active
+        if active is None or active.effect_id != ev.effect_id or active.job.job_id != ev.job_id or active.stale:
+            return
+        progress = {"render": ev.render, "phase": ev.phase, "step": ev.step, "steps": ev.steps}
+        active.progress = progress
+        self._emit("job.progress", active.job.revision, epoch=active.job.epoch, job_id=active.job.job_id,
+                   stage=active.stage, **progress)  # fmt: skip
 
     # -- director lane -----------------------------------------------------------------
 
@@ -546,6 +616,11 @@ class Coordinator:
         rec.context_revision = p.context_revision
         rec.appearance, rec.appearance_origin = p.appearance, p.appearance_origin
         rec.timings["director_ms"] = p.director_ms
+        rec.prompts["director_system"] = p.prompt_sha256
+        if p.appearance_prompt_sha256:
+            rec.prompts["appearance_request"] = p.appearance_prompt_sha256
+        else:
+            rec.prompts.pop("appearance_request", None)
         self._set_phase(rec, Phase.DIRECTED, direction_mode=str(rec.direction_mode), prompt_sha256=p.prompt_sha256)
 
     def _on_direction_failed(self, ev: DirectionFailed) -> None:
@@ -629,9 +704,12 @@ class Coordinator:
         rec.job_id = job_id
         rec.gpu_bundle_id = self._gpu_bundle
         rec.boundary_anchor_id, rec.boundary_anchor_sha256 = cond_anchor, cond_sha
+        idle_text, idle_sha = self._idle_prompt if self._idle_prompt is not None else (None, None)
+        if idle_sha is not None:
+            rec.prompts["idle"] = idle_sha
         return JobSpec(
             job_id, rec.epoch, rec.revision, rec.kind, render_mode, prompt, cond_path, cond_sha, cond_anchor,
-            job_seed(job_id, prompt), self._gpu_bundle, self.config.profile, reference, reference_note,
+            job_seed(job_id, prompt), self._gpu_bundle, rec.profile, reference, reference_note, idle_text, idle_sha,
         )  # fmt: skip
 
     def _continuation_reference(self, proposal: Proposal) -> tuple[AnchorInfo | None, str]:
@@ -655,7 +733,13 @@ class Coordinator:
                 self._effects.append(BuildIdle(eid, job, a0, initial=True))
                 return True
             if opening.kind is RevisionKind.SEEDED_OPENING and opening.phase is Phase.DIRECTED:
-                assert opening.proposal is not None and self._preview is not None
+                assert self._preview is not None
+                if opening.direct:  # the seed prompt as typed: nothing a director computed can be obsolete
+                    assert opening.resolved_prompt is not None
+                    job = self._job(opening, "seeded_opening", opening.resolved_prompt, self._preview.path,
+                                    self._preview.sha256, None)  # fmt: skip
+                    return self._start_render(opening, job)
+                assert opening.proposal is not None
                 verdict = self._obsolete_opening(opening.proposal)
                 if verdict is not None:
                     action, reason = verdict
@@ -673,6 +757,13 @@ class Coordinator:
         rec = self._rev(self._pending)
         if rec is None or rec.phase is not Phase.DIRECTED:
             return False
+        if rec.direct:  # the typed text as is; the scene's reference frame still guides it
+            head = self._head_anchor
+            assert head is not None and rec.resolved_prompt is not None
+            job = self._job(rec, "continuation", rec.resolved_prompt, head.path, head.sha256, head.anchor_id,
+                            self._reference, self._reference_note)  # fmt: skip
+            self._pending = None
+            return self._start_render(rec, job)
         assert rec.proposal is not None and self._head_anchor is not None
         verdict = self._obsolete_continuation(rec.proposal)
         if verdict is not None:
@@ -730,8 +821,8 @@ class Coordinator:
             problems.append(f"mode {out.mode} != {job.render_mode}")
         if out.model_bundle_id != job.gpu_bundle_id or job.gpu_bundle_id != self._gpu_bundle:
             problems.append(f"model bundle {out.model_bundle_id} is not the active {self._gpu_bundle}")
-        if out.profile != job.profile or job.profile != self.config.profile:
-            problems.append(f"render profile {out.profile} is not {self.config.profile}")
+        if out.profile != job.profile or job.profile != self._profile:
+            problems.append(f"render profile {out.profile} is not the scene's {self._profile}")
         if out.conditioning_sha256 != job.conditioning_sha256:
             problems.append("the conditioning image changed during dispatch")
         if job.kind is RevisionKind.CONTINUATION:
@@ -742,6 +833,11 @@ class Coordinator:
             if self._preview is None or self._preview.sha256 != job.conditioning_sha256:
                 problems.append("its first frame is not this epoch's upload")
         return problems
+
+    def _next_stage(self, active: _Active, stage: str) -> None:
+        """The active transaction moves on to its next GPU-lane step (``job.stage`` for the progress bar)."""
+        active.stage, active.effect_id, active.progress = stage, self._effect_id(), None
+        self._emit("job.stage", active.job.revision, epoch=active.job.epoch, job_id=active.job.job_id, stage=stage)
 
     def _on_rendered(self, ev: ActionRendered) -> None:
         found = self._gpu_outcome(ev, "render")
@@ -755,7 +851,7 @@ class Coordinator:
         if problems:
             self._reject(active, rec, "render", "stale or mismatched render result: " + "; ".join(problems))
             return
-        active.stage, active.effect_id = "package", self._effect_id()
+        self._next_stage(active, "package")
         self._effects.append(PackageAction(active.effect_id, active.job))
 
     def _on_packaged(self, ev: ActionPackaged) -> None:
@@ -774,7 +870,7 @@ class Coordinator:
                             "render_last_frame")  # fmt: skip
         active.staged_anchor = anchor
         self._set_phase(rec, Phase.PACKAGED, anchor_id=anchor.anchor_id, anchor_sha256=anchor.sha256)
-        active.stage, active.effect_id = "idle", self._effect_id()
+        self._next_stage(active, "idle")
         self._effects.append(BuildIdle(active.effect_id, active.job, anchor, initial=False))
 
     def _on_idle(self, ev: IdleBuilt) -> None:
@@ -793,7 +889,7 @@ class Coordinator:
         if problems:
             self._reject(active, rec, "publish", "; ".join(problems))
             return
-        active.stage, active.effect_id = "publish", self._effect_id()
+        self._next_stage(active, "publish")
         self._effects.append(PublishBundle(active.effect_id, active.job, active.job.bundle_id))
 
     def _commit_problems(self, active: _Active) -> list[str]:

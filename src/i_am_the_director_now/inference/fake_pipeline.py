@@ -26,6 +26,7 @@ from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_FAKE, RenderRe
 FAKE_ENV = "IATDN_GPU_WORKER_FAKE"
 FAKE_STARTUP_ENV = "IATDN_GPU_WORKER_FAKE_STARTUP"
 FAKE_OUTPUT_NAME = "fake-render.json"
+FAKE_DIFFUSION_STEPS = 11  # 8 stage-1 + 3 stage-2 steps, the real distilled schedule
 
 
 class FakeUncaught(BaseException):
@@ -72,6 +73,9 @@ class FakePipeline:
         os.write(1, b"fake pipeline: stray write to fd 1\n")
         for phase in ("conditioning", "diffusion", "decode", "encode"):
             progress(phase)
+            if phase == "diffusion":  # the distilled schedule's step count, as the real engine reports it
+                for step in range(1, FAKE_DIFFUSION_STEPS + 1):
+                    progress(phase, step, FAKE_DIFFUSION_STEPS)
         media = output_dir / FAKE_OUTPUT_NAME
         media.write_text(
             json.dumps({"fake": True, "note": "fake pipeline output, not media", "request": request.to_json()}),

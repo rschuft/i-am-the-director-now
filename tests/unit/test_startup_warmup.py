@@ -154,3 +154,15 @@ def test_main_refuses_an_unknown_disable_overrides_value(monkeypatch, recorder, 
     with caplog.at_level(logging.ERROR, logger="i_am_the_director_now"):
         assert entry.main([]) == 2
     assert "IATDN_DISABLE_OVERRIDES='directr'" in caplog.text and recorder.warm_up == []
+
+
+def test_worker_warm_up_encodes_an_edited_idle_prompt() -> None:
+    class Engine:
+        prompts = None
+
+        def warm_prompt_cache(self, prompts) -> None:
+            self.prompts = tuple(prompts)
+
+    engine = Engine()
+    worker_module.warm_idle_prompt(engine, "An edited idle prompt.")
+    assert engine.prompts == ("An edited idle prompt.",)

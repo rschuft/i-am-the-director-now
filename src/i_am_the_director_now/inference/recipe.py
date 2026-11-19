@@ -7,8 +7,8 @@ Upstream facts this recipe relies on (pinned LTX-2 f0f2f860, ltx-pipelines 1.6.2
 
 * ``DistilledPipeline`` takes the FINAL decoded ``height``/``width`` and derives stage 1
   itself as ``width // 2`` x ``height // 2`` (``distilled.py`` ``_prepare_run``), then
-  upsamples x2 with the spatial upscaler. Requests therefore carry 576x320 and the
-  worker never doubles them; stage 1 is 288x160.
+  upsamples x2 with the spatial upscaler. Requests therefore carry the final size (576x320
+  by default) and the worker never doubles them; stage 1 is 288x160 at the default size.
 * Two-stage sizes must be multiples of 64 (``helpers.assert_resolution``); frame counts
   must sit on the causal grid ``8k + 1`` (``helpers.snap_frames_to_grid``): 241 = 8*30 + 1
   (actions), 49 = 8*6 + 1 (idle).
@@ -26,10 +26,19 @@ from __future__ import annotations
 RECIPE_ID = "distilled-2.5-two-stage"
 PIPELINE = "ltx_pipelines.distilled.DistilledPipeline"
 
-# Final decoded output (what every request's width/height mean).
+# Final decoded output (what every request's width/height mean). WIDTH x HEIGHT is the default
+# size; a scene may render at any of SIZES (below), chosen for the next new scene.
 WIDTH = 576
 HEIGHT = 320
 FPS = 24
+# Owner-selectable render sizes (post-S13 D-ui), each a two-stage size (multiples of 64, stage 1
+# half of it), with the measured warm action and idle render time on the target PC
+# (docs/build-provenance.md "Identity drift diagnosis (post-S13 D5d)", H4: medians of 2 x 10
+# directions per size, rounded; VRAM peak about 8.2 GiB allocated / 9.0 GiB reserved at every size).
+# Every opening, action and idle of one scene renders at that scene's size.
+SIZES: tuple[tuple[int, int], ...] = ((576, 320), (768, 448), (1024, 576))
+DEFAULT_SIZE: tuple[int, int] = (WIDTH, HEIGHT)
+MEASURED_ACTION_S: dict[tuple[int, int], float] = {(576, 320): 15.0, (768, 448): 21.0, (1024, 576): 32.0}
 # Owner requirement R1 (2026-11-17, supersedes the original 49-frame action): action segments
 # (seeded opening and continuation) last about 10 s; the idle loop stays about 2 s. Basis:
 # docs/build-provenance.md "R1 measurement (10 s segments)" (241 frames at 576x320: warm render
@@ -42,6 +51,11 @@ IDLE_MODE = "idle"
 # Stage 1 as upstream derives it (width // 2, height // 2); recorded, never requested.
 STAGE1_WIDTH = WIDTH // 2
 STAGE1_HEIGHT = HEIGHT // 2
+
+# --- Text the GPU worker receives ----------------------------------------------------------------
+# An LTX prompt (a director result, a direct prompt or the idle prompt) is at most this long; the
+# worker protocol enforces the same bound (protocol.MAX_PROMPT_CHARS).
+MAX_LTX_PROMPT_CHARS = 4000
 
 # Image conditioning strengths (recipe-locked; requests must carry exactly these).
 # Seeded opening, continuation and idle start: the normalized upload or the committed anchor
@@ -107,7 +121,8 @@ RETENTION = "active-units-in-pinned-host-ram-except-text-encoder"
 # builds whole blocks on the GPU per call from pageable RAM; ltx_adapter maps both.
 
 # --- Animated idle loop (S05) ------------------------------------------------------------
-# The one idle prompt: a fixed template, never derived from user text. It asks for visible
+# The shipped idle prompt (the default of the editable idle prompt, post-S13 D-ui: an edit lives in
+# .local/config/idle.prompt.md, see steering/prompt_loader.py). Never derived from user text. It asks for visible
 # but small natural motion that settles back into the opening pose, in the director's LTX
 # prompt form (present tense, an action verb per sentence, "static frame", a closing lingering
 # shot). A first wording that stressed stillness ("stays exactly as it appears", "holds the
@@ -174,21 +189,33 @@ IDLE_MAX_ANCHOR_MAD = 20.0  # calm: no presented frame's mean |Y - Y(anchor)| ma
 IDLE_SEAM_MAX_STEP_RATIO = 2.0
 IDLE_SEAM_CODEC_ALLOWANCE = 2.0
 
+# Default-size profiles (a scene at another size uses profile_for(mode, width, height)).
 ACTION_PROFILE: tuple[int, int, int, int] = (WIDTH, HEIGHT, FPS, ACTION_FRAMES)
 IDLE_PROFILE: tuple[int, int, int, int] = (WIDTH, HEIGHT, FPS, IDLE_FRAMES)
 
 
-def profile_for(mode: str) -> tuple[int, int, int, int]:
-    """The one locked (width, height, fps, frames) of a render mode."""
+def check_size(width: int, height: int) -> tuple[int, int]:
+    """``(width, height)`` if it is one of :data:`SIZES`, else ``ValueError``."""
+    if isinstance(width, bool) or isinstance(height, bool) or (width, height) not in SIZES:
+        choices = ", ".join(f"{w}x{h}" for w, h in SIZES)
+        raise ValueError(f"unsupported render size {width}x{height}; the sizes are {choices}")
+    return width, height
+
+
+def profile_for(mode: str, width: int = WIDTH, height: int = HEIGHT) -> tuple[int, int, int, int]:
+    """The locked (width, height, fps, frames) of a render mode at a supported size."""
+    check_size(width, height)
     if mode in ACTION_MODES:
-        return ACTION_PROFILE
+        return (width, height, FPS, ACTION_FRAMES)
     if mode == IDLE_MODE:
-        return IDLE_PROFILE
+        return (width, height, FPS, IDLE_FRAMES)
     raise ValueError(f"unknown render mode {mode!r}")
 
 
 def assert_profile(mode: str, width: int, height: int, fps: int, frames: int) -> None:
-    expected = profile_for(mode)
+    """The size must be one of :data:`SIZES`; FPS and frame count are locked per mode."""
+    check_size(width, height)
+    expected = profile_for(mode, width, height)
     if (width, height, fps, frames) != expected:
         w, h, f, n = expected
         raise ValueError(
