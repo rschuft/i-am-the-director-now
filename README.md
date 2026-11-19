@@ -203,6 +203,10 @@ yourself to change how someone looks. References are stored like the starting im
 metadata, at most 2048 pixels on the long side, never cropped; 32 MiB / 50 MP per upload),
 kept for the scene's life and checked again at every start: a missing or altered image is
 marked in the panel and left out of new segments.
+Each subject can also be bound to an identity LoRA you installed (its *Identity LoRA* list in
+the panel; see *Binding an identity LoRA to a person*): with the director on, the LoRA's trigger
+word is then added to that person's description in every new segment's prompt. Loaded LoRAs
+affect every render; binding only adds the trigger.
 
 **Settings.** *Settings* (top right) opens a window with:
 
@@ -396,11 +400,14 @@ default:
 # Real CPU llama-server with the Gemma director bundle
 .venv\Scripts\python.exe -I -m pytest -m director_live tests\contract\test_director_live.py
 
+# Reference images and identity LoRA binding with the real director (scratch folders, a synthetic LoRA manifest)
+.venv\Scripts\python.exe -I -m pytest -m director_live tests\contract\test_references_live.py tests\contract\test_lora_binding_live.py
+
 # Model replacements across real launches (hard links; runs only while .local\models\overrides is empty)
 .venv\Scripts\python.exe -I -m pytest -m director_live tests\contract\test_model_overrides_live.py
 
 # A real scene end to end in headless Edge on scratch folders (about 8 minutes): gapless joins, both repeat modes, a restart
-.venv\Scripts\python.exe -I -m pytest -m windows_gpu tests\windows_gpu	est_seamless_app.py
+.venv\Scripts\python.exe -I -m pytest -m windows_gpu tests\windows_gpu\test_seamless_app.py
 
 # start.ps1 in a hidden pseudo console: Ctrl+C after the GPU warm-up (GPU), and closing the console (CPU only)
 .venv\Scripts\python.exe -I -m pytest -m windows_gpu tests\windows_gpu\test_console_lifecycle.py
@@ -577,7 +584,7 @@ LoRA menu. Put each LoRA in **its own folder** under `.local\models\overrides\lo
 base_model = "LTX-2.5 distilled"   # what the LoRA was trained for (reported, not checked)
 strength = 0.8                       # -2 .. 2; the total multiplier (0 = loaded, but changes nothing)
 kind = "identity"                    # "identity" or "reference-adapter"
-trigger = "ohwx man"                 # optional: the word it was trained with (put it in your prompts)
+trigger = "ohwx man"                 # optional: the word it was trained with (see "Binding" below)
 source = "https://..."               # optional
 notes = "..."                        # optional
 ```
@@ -612,6 +619,52 @@ notes = "..."                        # optional
   changing a LoRA (or its strength) gives the GPU bundle a new id; an empty `lora\`
   folder keeps the id of a launch without LoRAs.
 - **Turning them off** without moving files: `IATDN_DISABLE_OVERRIDES=lora`.
+
+#### Binding an identity LoRA to a person
+
+A loaded `identity` LoRA can be **bound** to one person of the scene, so that its trigger
+word reaches that person's part of the prompt. Example: a LoRA trained on "Anna" with the
+trigger `ohwx woman`:
+
+```text
+.local\models\overrides\lora\anna\
+    anna-ltx25.safetensors
+    manifest.toml
+```
+
+```toml
+base_model = "LTX-2.5 distilled"
+strength = 0.8
+kind = "identity"
+trigger = "ohwx woman"
+```
+
+1. Put the folder in place and (re)start the app; `diagnostics.models` shows it as `selected`.
+2. Give the scene a reference image of Anna as a **subject**, labelled `Anna` (*References*).
+3. In the open *References* panel, choose `anna · "ohwx woman"` in Anna's **Identity LoRA**
+   list. It applies from the next segment you direct, like any reference change.
+
+**What the trigger does.** With the **director on**, the trigger is inserted, exactly as written
+in the manifest, after every place where the prompt names the person by her label: the scene's
+description "Anna: ..." becomes "Anna (ohwx woman): ...", and an action the director writes as
+"Anna smiles" becomes "Anna (ohwx woman) smiles" (the label must match as you typed it, as a
+whole word). If the prompt names her nowhere (for example after an appearance change rewrote the
+description), "Anna (ohwx woman)." goes in front of it. With the **director off**, your text is
+sent exactly as you typed it and nothing is added; a hint under the direction box lists the bound
+triggers so you can type them yourself.
+
+**What binding does not do.** LoRAs are loaded at startup and **every loaded LoRA affects every
+render**, bound or not: binding only adds the trigger to that person's description. To render
+without a LoRA, remove its folder (or `IATDN_DISABLE_OVERRIDES=lora`) and restart.
+
+- One LoRA per person and one person per LoRA (a LoRA bound to Anna is greyed out for Ben); a
+  background is never bound.
+- A LoRA without a `trigger` can still be bound: it then only labels the person (nothing is inserted).
+- If a bound LoRA is no longer loaded after a restart (folder removed, refused or disabled), the
+  panel shows it as *not loaded*, the scene keeps rendering without it and its trigger is not
+  added; each segment's record says why. Choose *None* (or another LoRA) to clear it.
+- Each segment records its bindings and what was inserted (`references` of the revision in
+  `/api/state`: `slots[].lora` and `triggers`).
 
 **Running without your replacements (files stay in place):** set
 `IATDN_DISABLE_OVERRIDES` before starting. `1`, `true` or `all` ignores every

@@ -24,16 +24,25 @@ through the adapter (:func:`msr_slots`, :func:`reference_prompt`): exactly the u
 none, the starting image as reference 1. Off, or with no adapter, references feed the scene's appearance
 description only and the worker request carries them in its optional ``references`` key, which the worker
 ignores. :func:`identity_hold_status` is the panel's plain status line.
+
+**Identity LoRA binding** (post-S13 I6). A subject slot may be bound to one identity LoRA the launch
+loaded (``ReferenceImage.lora_id``, the LoRA slot folder name); a LoRA is bound to at most one subject
+and a background is never bound (:func:`check_set`, :func:`bound`). Binding never changes what is
+fused: every loaded LoRA is fused at launch for every render (I3). A binding applies from the next
+submitted revision, like any other reference change, and that revision's record keeps it per slot
+(:func:`record_for`: ``lora`` with ``status`` ``bound``, or ``unavailable`` and why when the LoRA is no
+longer loaded); what it does to the prompt is ``domain/lora_bindings.py``.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
-from i_am_the_director_now.domain.types import ReferenceImage
+from i_am_the_director_now.domain.types import IdentityLora, ReferenceImage
 from i_am_the_director_now.steering.scene_context import reference_set_sha256
 
 MAX_REFERENCES = 5
@@ -59,8 +68,11 @@ IDENTITY_HOLD_DEFAULT = False
 IDENTITY_HOLD_KEY = "identity_hold"  # its preferences key
 PROMPT_CONVENTION = "msr-image-slots-v1"
 MAX_PROMPT_CHARS = 4000  # recipe.MAX_LTX_PROMPT_CHARS (kept torch- and inference-free here; a test pins it)
-CHANGES = ("add", "label", "replace", "remove", "reorder")
+CHANGES = ("add", "label", "replace", "remove", "reorder", "lora")
 _REF_ID_RE = re.compile(r"^upload_[0-9a-f]{16}$")
+_LORA_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$")  # models/lora.py: a LoRA slot folder name
+LORA_BOUND = "bound"
+LORA_UNAVAILABLE = "unavailable"
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f  ]")
 
@@ -117,7 +129,24 @@ def check_set(references: Sequence[ReferenceImage]) -> tuple[ReferenceImage, ...
             raise ReferenceRejected(f"two references are labelled {r.label!r}; labels tell them apart")
         ids.add(r.ref_id)
         labels.add(r.label.casefold())
+    _check_bindings(items)
     return items
+
+
+def _check_bindings(items: Sequence[ReferenceImage]) -> None:
+    """One identity LoRA per subject (the field holds one), one subject per LoRA, never a background."""
+    owner: dict[str, str] = {}
+    for r in items:
+        if r.lora_id is None:
+            continue
+        if not isinstance(r.lora_id, str) or not _LORA_ID_RE.match(r.lora_id):
+            raise ReferenceRejected("an identity LoRA is named by its LoRA folder name")
+        if r.role != ROLE_SUBJECT:
+            raise ReferenceRejected(f"the background {r.label!r} cannot be bound to an identity LoRA; unbind it first")
+        if r.lora_id in owner:
+            raise ReferenceRejected(f"identity LoRA {r.lora_id!r} is already bound to {owner[r.lora_id]!r}; a LoRA is "
+                                    "bound to one subject at a time (unbind it there first)")
+        owner[r.lora_id] = r.label
 
 
 # --- operations (each returns the complete new set; the coordinator checks it again) -------------
@@ -158,7 +187,7 @@ def replaced(references: Sequence[ReferenceImage], ref_id: str, new: ReferenceIm
     """The image of slot ``ref_id`` replaced by ``new``'s (the slot keeps its label and role)."""
     items = list(references)
     i = _index(items, ref_id)
-    items[i] = replace(new, label=items[i].label, role=items[i].role)
+    items[i] = replace(new, label=items[i].label, role=items[i].role, lora_id=items[i].lora_id)
     return check_set(items)
 
 
@@ -173,6 +202,24 @@ def reordered(references: Sequence[ReferenceImage], order: Sequence[str]) -> tup
     if sorted(order) != sorted(items) or len(set(order)) != len(order):
         raise ReferenceRejected("a new order must name every current reference exactly once")
     return check_set([items[ref_id] for ref_id in order])
+
+
+def bound(references: Sequence[ReferenceImage], ref_id: str, lora_id: str | None,
+          loaded: Sequence[str]) -> tuple[ReferenceImage, ...]:  # fmt: skip
+    """Subject ``ref_id`` bound to identity LoRA ``lora_id`` (``None``: unbound) (post-S13 I6).
+
+    ``loaded``: the ids of the identity LoRAs this launch loaded. A new binding must name one of them; a
+    binding that is no longer loaded (after a restart) can be kept as it is or removed.
+    """
+    items = list(references)
+    i = _index(items, ref_id)
+    if lora_id is not None and lora_id != items[i].lora_id and lora_id not in loaded:
+        raise ReferenceRejected(f"identity LoRA {lora_id!r} is not loaded in this launch; the loaded ones are: "
+                                + (", ".join(repr(x) for x in loaded) or "none"))  # fmt: skip
+    if lora_id is not None and items[i].role != ROLE_SUBJECT:
+        raise ReferenceRejected("only a subject reference can be bound to an identity LoRA")
+    items[i] = replace(items[i], lora_id=lora_id)
+    return check_set(items)
 
 
 # --- the effective set of a revision ----------------------------------------------------------
@@ -208,36 +255,97 @@ _REASONS = {
     STATUS_ALTERED: "its image no longer matches its SHA-256 (checked at startup); the revision continues without it",
 }
 
+# --- identity LoRA bindings (post-S13 I6) ----------------------------------------------------------
+
+MAX_TRIGGER_CHARS = 80
+LORA_EFFECT_NOTE = ("Loaded LoRAs affect every render; binding adds the trigger to that person's description "
+                    "(director on).")  # fmt: skip
+UNAVAILABLE_LORA = ("identity LoRA {id!r} is not loaded in this launch (removed, refused or disabled); renders "
+                    "continue without it and its trigger is not added")  # fmt: skip
+
+
+def usable_trigger(trigger: Any) -> tuple[str | None, str | None]:
+    """``(trigger, None)`` as the prompt takes it (trimmed, otherwise verbatim), or ``(None, why not)``.
+
+    A trigger is 1..:data:`MAX_TRIGGER_CHARS` characters without control characters or ``<>{}`` (the
+    label's rules). None, blank or unusable: a binding then only labels the subject.
+    """
+    if trigger is None:
+        return None, "its manifest has no trigger: the binding only labels the subject"
+    text = str(trigger).strip()
+    if not text:
+        return None, "its manifest trigger is blank: the binding only labels the subject"
+    if len(text) > MAX_TRIGGER_CHARS or _CONTROL_RE.search(text) or any(ch in text for ch in "<>{}"):
+        return None, (f"its manifest trigger is not usable (at most {MAX_TRIGGER_CHARS} characters, no control "
+                      "characters or <>{}): the binding only labels the subject")  # fmt: skip
+    return text, None
+
+
+def binding_record(lora_id: str, loras: Mapping[str, IdentityLora]) -> dict[str, Any]:
+    """One slot's binding as a revision records it (and the panel shows it)."""
+    lora = loras.get(lora_id)
+    if lora is None:
+        reason = UNAVAILABLE_LORA.format(id=lora_id)
+        return {"id": lora_id, "trigger": None, "status": LORA_UNAVAILABLE, "reason": reason}
+    trigger, note = usable_trigger(lora.trigger)
+    record: dict[str, Any] = {"id": lora_id, "trigger": trigger, "sha256": lora.sha256, "status": LORA_BOUND}
+    if note:
+        record["note"] = note
+    return record
+
+
+def bindings_sha256(references: Sequence[ReferenceImage]) -> str | None:
+    """The fingerprint of the usable references' bindings (``None``: no usable reference is bound)."""
+    pairs = [(r.ref_id, r.lora_id) for r in usable(references) if r.lora_id is not None]
+    if not pairs:
+        return None
+    return hashlib.sha256("\n".join(f"{ref}\t{lora}" for ref, lora in pairs).encode("utf-8")).hexdigest()
+
 
 def record_for(references: Sequence[ReferenceImage], upload_path: str, upload_sha256: str,
-               previous_sha256: str | None) -> dict[str, Any]:  # fmt: skip
+               previous_sha256: str | None, *, previous_bindings: str | None = None,
+               loras: Mapping[str, IdentityLora] | None = None) -> dict[str, Any]:  # fmt: skip
     """A revision's effective reference set, as its session record keeps it (``references_json``).
 
     ``previous_sha256``: the set fingerprint the scene's previous revision recorded (None: this is the
-    scene's first revision, or none was recorded): a different set is a user-supplied change.
+    scene's first revision, or none was recorded): a different set is a user-supplied change, and so are
+    different bindings (``previous_bindings``, post-S13 I6). ``loras``: the identity LoRAs this launch
+    loaded, by id; a bound slot records its ``lora`` (bound, or unavailable and why). Without bindings the
+    record is exactly what it was before I6.
     """
+    loras = loras or {}
     use = usable(references)
     if use:
         slots = [{"slot": i, "ref_id": r.ref_id, "role": r.role, "label": r.label, "sha256": r.sha256,
                   "description_sha256": None} for i, r in enumerate(use, 1)]  # fmt: skip
+        for slot, r in zip(slots, use, strict=True):
+            if r.lora_id is not None:
+                slot["lora"] = binding_record(r.lora_id, loras)
         source = SOURCE_USER
     else:
         slots = [implicit_slot(upload_path, upload_sha256)]
         source = SOURCE_IMPLICIT
     fingerprint = effective_sha256(references, upload_sha256)
+    binding_fp = bindings_sha256(references)
+    changed = previous_sha256 is not None and (previous_sha256 != fingerprint or previous_bindings != binding_fp)
     record: dict[str, Any] = {
         "source": source,
         "set_sha256": fingerprint,
-        "change": CHANGE_USER if previous_sha256 is not None and previous_sha256 != fingerprint else None,
+        "change": CHANGE_USER if changed else None,
         "attached": False,  # never attached to the render in this build (no reference adapter)
         "adapter": ADAPTER_NONE,
         "slots": slots,
     }
+    if binding_fp is not None:
+        record["lora_bindings_sha256"] = binding_fp
     unavailable = [
         {"ref_id": r.ref_id, "role": r.role, "label": r.label, "sha256": r.sha256, "status": r.status,
          "reason": _REASONS.get(r.status, r.status)}
         for r in references if r.status != STATUS_OK
     ]  # fmt: skip
+    for entry, r in zip(unavailable, [r for r in references if r.status != STATUS_OK], strict=True):
+        if r.lora_id is not None:
+            entry["lora_id"] = r.lora_id  # its binding is kept on the slot but unused while the image is
     if unavailable:
         record["unavailable"] = unavailable
     return record

@@ -323,6 +323,14 @@ _V7 = (
 
 _V8 = ("ALTER TABLE scenes ADD COLUMN recipe_json TEXT",)
 
+# --- migration 9: identity LoRA bindings (post-S13 I6) ----------------------------------------------
+#
+# ``scene_references.lora_id``: the identity LoRA (its LoRA slot folder name) a subject reference is
+# bound to; NULL: none. Existing rows get NULL: nothing was bound before I6. Each revision records its
+# bindings in ``scenes.references_json`` (no new column there).
+
+_V9 = ("ALTER TABLE scene_references ADD COLUMN lora_id TEXT",)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
     Migration(2, "model bundle selection per launch", _V2),
@@ -332,6 +340,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(6, "scene render size, direct prompts and per-revision prompt fingerprints", _V6),
     Migration(7, "scene reference images, their descriptions and per-revision reference sets", _V7),
     Migration(8, "per-revision render recipe record (reference adapter mode)", _V8),
+    Migration(9, "identity LoRA bound to a subject reference", _V9),
 )
 SCHEMA_VERSION = MIGRATIONS[-1].version
 

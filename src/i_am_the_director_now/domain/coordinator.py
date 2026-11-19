@@ -48,6 +48,12 @@ What it owns:
   appearance, and a render's job carries them for the worker request's optional ``references`` key
   (not attached to the render: no reference adapter). No references: the starting image is the implicit
   reference 1 and everything is exactly as before.
+* **Identity LoRA bindings** (post-S13 I6, :mod:`.lora_bindings`). A subject reference may be bound to an
+  identity LoRA the launch loaded (``CoordinatorConfig.identity_loras``); the binding is part of the
+  reference set (a ``lora`` change, from the next revision) and recorded per revision. With the director
+  on, the bound subjects' triggers are inserted into the director's prompt where the subjects are named
+  (``resolved_prompt`` is the prompt with them; the director never sees a trigger); direct prompts are
+  never changed. Without a binding the prompt, its seed and the request are exactly as before.
 * **GPU bundle switch** (post-S13 I5b). :class:`GpuBundleRequested` names the bundle later renders use
   (identity hold on or off). It takes effect only while no GPU transaction is active, i.e. before the next
   render is dispatched: a transaction always renders, validates and publishes with one bundle.
@@ -63,6 +69,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+import i_am_the_director_now.domain.lora_bindings as bindings
 import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.types import (
     TERMINAL_PHASES,
@@ -81,6 +88,7 @@ from i_am_the_director_now.domain.types import (
     EpochStart,
     EpochStatus,
     GpuBundleRequested,
+    IdentityLora,
     InstructionSubmitted,
     JobFailed,
     JobSpec,
@@ -143,6 +151,8 @@ class CoordinatorConfig:
     # The render sizes a new scene may choose (the runtime passes recipe.SIZES); empty: the
     # default profile's size only.
     sizes: tuple[tuple[int, int], ...] = ()
+    # Post-S13 I6: the identity LoRAs this launch loaded (fused into every render): what a subject can be bound to.
+    identity_loras: tuple[IdentityLora, ...] = ()
 
 
 def anchor_id_for(revision: int) -> str:
@@ -294,6 +304,8 @@ class Coordinator:
         self._reference_note = "no scene yet"  # which reference it is, or why there is none
         self._references: tuple[ReferenceImage, ...] = ()  # the scene's user-supplied reference set (post-S13 I4)
         self._references_last: str | None = None  # the set fingerprint the epoch's latest revision recorded
+        self._bindings_last: str | None = None  # its identity LoRA bindings' fingerprint (post-S13 I6)
+        self._loras = {lora.id: lora for lora in config.identity_loras}
         self._references_step: tuple[int, tuple[ReferenceImage, ...]] | None = None
         self._context = SceneContext(epoch=self._epoch)
         self._opening: int | None = None  # the epoch's seed revision until it is published
@@ -335,12 +347,13 @@ class Coordinator:
         self._profile = r.profile or self.config.profile
         self._reference = r.reference_anchor
         self._references = tuple(r.references)
-        self._references_last = None
+        self._references_last = self._bindings_last = None
         for record in sorted(r.records, key=lambda rec: rec.revision):
             if record.epoch == r.epoch:
                 recorded = (record.references or {}).get("set_sha256")
                 # A revision of an earlier build recorded no set: it used the starting image (implicit).
                 self._references_last = recorded or refs.effective_sha256((), r.preview.sha256)
+                self._bindings_last = (record.references or {}).get("lora_bindings_sha256")
         self._reference_note = (
             _reference_basis(r.reference_anchor, r.context) if r.reference_anchor is not None
             else "the scene's reference frame could not be restored (its media is missing or does not verify)"
@@ -512,7 +525,7 @@ class Coordinator:
         self._preview = UploadRef(ev.image_path, ev.image_sha256)
         self._head_anchor = self._head_bundle = self._head_revision = None
         self._reference, self._reference_note = None, "the scene's opening is not committed yet"
-        self._references, self._references_last = references, None
+        self._references, self._references_last, self._bindings_last = references, None, None
         self._context = SceneContext(epoch=self._epoch, context_revision=self._take_context_revision())
         self._emit(
             "scene.epoch", revision, epoch=self._epoch, mode=str(mode), upload_sha256=ev.image_sha256,
@@ -548,6 +561,10 @@ class Coordinator:
         rec.direct = True
         rec.resolved_prompt = rec.instruction
         rec.direction_mode = DirectionMode.DIRECT
+        if bindings.has_bindings(rec.references):  # post-S13 I6: typed text is never changed
+            assert rec.references is not None
+            hint = bindings.direct_record(bindings.bound_slots(rec.references))
+            rec.references = {**rec.references, "triggers": hint}
         self._set_phase(rec, Phase.DIRECTED, direction_mode=str(DirectionMode.DIRECT))
 
     def _supersede_epoch(self, reason: str) -> None:
@@ -602,8 +619,10 @@ class Coordinator:
         assert self._preview is not None
         rec.ref_images = refs.usable(self._references)
         rec.references = refs.record_for(self._references, self._preview.path, self._preview.sha256,
-                                         self._references_last)  # fmt: skip
+                                         self._references_last, previous_bindings=self._bindings_last,
+                                         loras=self._loras)  # fmt: skip
         self._references_last = rec.references["set_sha256"]
+        self._bindings_last = rec.references.get("lora_bindings_sha256")
 
     def _on_references(self, ev: ReferencesChanged) -> None:
         if self._status is EpochStatus.NONE:
@@ -694,6 +713,13 @@ class Coordinator:
             # The set the appearance was composed from, kept so that startup recovery commits an adopted
             # bundle's context exactly as this publish will.
             rec.references = {**rec.references, "appearance_references": p.appearance_references}
+        if bindings.has_bindings(rec.references):
+            # Post-S13 I6: the bound subjects' triggers where the prompt names them (the LTX prompt; the
+            # director's own prompt keeps its SHA-256 in the record).
+            assert rec.references is not None
+            prompt, report = bindings.insert_triggers(p.prompt, p.appearance, bindings.bound_slots(rec.references))
+            rec.resolved_prompt = prompt
+            rec.references = {**rec.references, "triggers": report}
         rec.timings["director_ms"] = p.director_ms
         rec.prompts["director_system"] = p.prompt_sha256
         if p.appearance_prompt_sha256:
@@ -833,7 +859,8 @@ class Coordinator:
                     else:
                         self._drop_proposal(opening, reason)
                     return True
-                job = self._job(opening, "seeded_opening", opening.proposal.prompt, self._preview.path,
+                assert opening.resolved_prompt is not None
+                job = self._job(opening, "seeded_opening", opening.resolved_prompt, self._preview.path,
                                 self._preview.sha256, None)  # fmt: skip
                 return self._start_render(opening, job)
             return False  # nothing else runs until the opening is committed
@@ -860,7 +887,8 @@ class Coordinator:
             return True
         head = self._head_anchor
         reference, note = self._continuation_reference(rec.proposal)
-        job = self._job(rec, "continuation", rec.proposal.prompt, head.path, head.sha256, head.anchor_id, reference,
+        assert rec.resolved_prompt is not None
+        job = self._job(rec, "continuation", rec.resolved_prompt, head.path, head.sha256, head.anchor_id, reference,
                         note)  # fmt: skip
         self._pending = None
         return self._start_render(rec, job)

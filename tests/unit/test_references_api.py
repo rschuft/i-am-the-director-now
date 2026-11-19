@@ -416,7 +416,7 @@ def test_references_are_held_for_their_scene_and_reclaimed_with_it_unless_leased
 
 
 def _as_schema_6(db: Path) -> None:
-    """Turn a database into the one the build before references wrote (same rows, migrations 7 and 8 undone)."""
+    """Turn a database into the one the build before references wrote (same rows, migrations 7 and later undone)."""
     conn = sqlite3.connect(db, isolation_level=None)
     try:
         assert conn.execute("SELECT COUNT(*) FROM scene_references").fetchone()[0] == 0
@@ -446,7 +446,7 @@ def test_an_old_database_migrates_with_a_backup_and_its_scene_behaves_as_before(
         assert c.get("/").status_code == 200
         state = c.get("/api/state").json()
         migration = state["recovery"]["store"]["migration"]
-        assert migration["from_version"] == 6 and migration["applied"] == [7, 8] and SCHEMA_VERSION == 8
+        assert migration["from_version"] == 6 and migration["applied"] == list(range(7, SCHEMA_VERSION + 1))
         assert migration["backup"].startswith("state.sqlite3.v6-")
         for key in ("epoch", "epoch_status", "current", "head_anchor", "segments", "preview"):
             assert state[key] == before[key], key

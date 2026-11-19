@@ -122,7 +122,8 @@ class ReferenceImage:
     """One reference slot of a scene (post-S13 I4): a user-supplied image, never a frame of the scene.
 
     Its slot is its 1-based position in the scene's ordered set. ``status`` is ``ok``, or why the image
-    cannot be used: ``missing`` / ``altered`` (startup re-verification of its SHA-256).
+    cannot be used: ``missing`` / ``altered`` (startup re-verification of its SHA-256). ``lora_id``
+    (post-S13 I6): the identity LoRA bound to this subject (its LoRA slot folder name), or ``None``.
     """
 
     ref_id: str  # the managed upload id (``upload_<16 hex>``); also its media id
@@ -133,6 +134,24 @@ class ReferenceImage:
     width: int
     height: int
     status: str = "ok"
+    lora_id: str | None = None  # the bound identity LoRA (post-S13 I6); a background is never bound
+
+    def to_json(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class IdentityLora:
+    """An identity LoRA this launch loaded and fused (post-S13 I6): what a subject can be bound to.
+
+    ``id`` is its LoRA slot folder name, ``trigger`` the manifest's trigger as declared (``None``: none).
+    It is fused into every render of the launch whether or not a subject is bound to it (I3).
+    """
+
+    id: str
+    trigger: str | None = None
+    sha256: str | None = None
+    strength: float | None = None
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -257,7 +276,7 @@ class GpuBundleRequested:
 class ReferencesChanged:
     """The user changed the current scene's reference set (post-S13 I4): the complete new ordered set.
 
-    ``change`` names the operation (add | label | replace | remove | reorder). It applies from the next
+    ``change`` names the operation (add | label | replace | remove | reorder | lora). It applies from the next
     submitted revision, which records it as a user-supplied change.
     """
 
@@ -509,7 +528,8 @@ class SessionRecord:
     # (steering/prompts.py): director_system, appearance_request (when a description was requested).
     prompts: dict[str, str] | None = None
     # Post-S13 I4: the revision's effective reference set (domain/references.py ``record_for``): slots with
-    # role, label, SHA-256 and description fingerprint, whether the user changed it, what is unavailable.
+    # role, label, SHA-256 and description fingerprint, whether the user changed it, what is unavailable;
+    # post-S13 I6 also each bound slot's identity LoRA and the triggers inserted (domain/lora_bindings.py).
     references: dict[str, Any] | None = None
     # Post-S13 I5: the render recipe record of its action render (RenderOutcome.recipe); None: no render, or
     # an earlier build's.

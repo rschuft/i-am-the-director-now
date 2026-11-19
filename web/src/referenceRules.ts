@@ -95,3 +95,45 @@ export function statusText(status: string): string | null {
   if (status === "altered") return "Image changed on disk: left out of new segments";
   return null;
 }
+
+// --- identity LoRA bindings (post-S13 I6) ---------------------------------------------------------
+
+/** What binding does, in the page's words (the server's ``references.LORA_EFFECT_NOTE`` without "director on"). */
+export const LORA_EFFECT_NOTE = "Loaded LoRAs affect every render; binding adds the trigger to that person's description.";
+
+interface LoraLike {
+  id: string;
+  trigger: string | null;
+}
+
+interface BindableSlot {
+  label: string;
+  role: string;
+  status: string;
+  lora?: { id: string; trigger: string | null; status: string } | null;
+}
+
+/** One choice of the Identity LoRA list: its id and trigger, and the subject it is bound to elsewhere. */
+export function loraOptionText(lora: LoraLike, boundTo: string | null = null): string {
+  const text = lora.trigger ? `${lora.id} · “${lora.trigger}”` : `${lora.id} · no trigger`;
+  return boundTo ? `${text} (bound to ${boundTo})` : text;
+}
+
+/** The triggers a direct prompt could carry: each usable subject bound to a loaded LoRA with a trigger. */
+export function boundTriggers(slots: BindableSlot[]): { label: string; trigger: string }[] {
+  const out: { label: string; trigger: string }[] = [];
+  for (const s of slots) {
+    if (s.role === "subject" && s.status === "ok" && s.lora?.status === "bound" && s.lora.trigger) {
+      out.push({ label: s.label, trigger: s.lora.trigger });
+    }
+  }
+  return out;
+}
+
+/** The hint near the prompt with the director off (null: nothing bound with a trigger). Nothing is inserted. */
+export function triggerHint(slots: BindableSlot[]): string | null {
+  const bound = boundTriggers(slots);
+  if (bound.length === 0) return null;
+  const list = bound.map((b) => `${b.label}: “${b.trigger}”`).join(" · ");
+  return `Director off: sent exactly as typed, so type the triggers yourself: ${list}. ${LORA_EFFECT_NOTE}`;
+}

@@ -40,6 +40,11 @@ image as reference 1), its prompt gets the slot convention (``references.referen
 continuation carries no scene reference guide. Every render's choice is recorded in its recipe record
 (``RenderOutcome.recipe`` -> ``scenes.recipe_json``).
 
+Identity LoRA bindings (post-S13 I6): ``identity_loras`` are the identity LoRAs the launch loaded (fused into every
+render, I3); :meth:`SceneRuntime.bind_reference_lora` binds one to a subject reference from the next revision. The
+coordinator inserts the bound triggers into director prompts (``domain/lora_bindings.py``); the worker request has no
+new key, and without a binding it is exactly what it was.
+
 Scene memory (S10) is SQLite (:class:`~..persistence.store.SqliteSceneStore`): every step's
 changes are saved in one transaction inside the same critical section, so a publish (the
 rename) is followed by its commit before any other event is handled. On construction,
@@ -79,6 +84,7 @@ from i_am_the_director_now.domain.types import (
     DiscardStaging,
     Effect,
     GpuBundleRequested,
+    IdentityLora,
     InstructionSubmitted,
     JobFailed,
     Lane,
@@ -451,6 +457,7 @@ class SceneRuntime:
         reference_adapter: Any = None,
         reference_adapter_note: str | None = None,
         hold_bundles: Mapping[bool, str] | None = None,
+        identity_loras: Sequence[IdentityLora] = (),
     ) -> None:
         self.director = director
         self.renderer = renderer
@@ -476,6 +483,8 @@ class SceneRuntime:
         stored = self.store.load_preferences().get(refs.IDENTITY_HOLD_KEY)
         self._identity_hold = stored if isinstance(stored, bool) else refs.IDENTITY_HOLD_DEFAULT
         self.hold_bundles = None if hold_bundles is None else {bool(k): v for k, v in hold_bundles.items()}
+        # Post-S13 I6: the identity LoRAs this launch loaded (fused into every render), what subjects can be bound to.
+        self.identity_loras = tuple(identity_loras)
         if self.hold_bundles is not None:
             if set(self.hold_bundles) != {False, True} or gpu_bundle_id != self.hold_bundles[False]:
                 raise ValueError("hold_bundles names the plain bundle (False, the launch bundle) and the hold bundle (True)")
@@ -489,7 +498,8 @@ class SceneRuntime:
             CoordinatorConfig(gpu_bundle_id=gpu_bundle_id, director_id=director.bundle_id,
                               prompt_sha256=self._prompt_sha, profile=profile, first_epoch=recovery.first_epoch,
                               first_revision=recovery.first_revision,
-                              first_context_revision=recovery.first_context_revision, sizes=recipe.SIZES),
+                              first_context_revision=recovery.first_context_revision, sizes=recipe.SIZES,
+                              identity_loras=self.identity_loras),
             recovery.restored,
         )  # fmt: skip
         self._directions: dict[int, DirectorResult] = {}
@@ -648,6 +658,24 @@ class SceneRuntime:
 
     def reorder_references(self, order: Sequence[str]) -> tuple[ReferenceImage, ...]:
         return self._change_references("reorder", lambda now: refs.reordered(now, order))
+
+    def bind_reference_lora(self, ref_id: str, lora_id: str | None) -> ReferenceImage:
+        """Bind subject ``ref_id`` to a loaded identity LoRA (``None``: unbind), from the next revision (post-S13 I6).
+
+        Binding fuses nothing (every loaded LoRA is fused at launch); with the director on it puts the LoRA's
+        trigger where the prompt names that subject.
+        """
+        loaded = [lora.id for lora in self.identity_loras]
+        updated = self._change_references("lora", lambda now: refs.bound(now, ref_id, lora_id, loaded))
+        return next(r for r in updated if r.ref_id == ref_id)
+
+    def identity_lora_view(self) -> dict[str, Any]:
+        """The loaded identity LoRAs a subject can be bound to, and what binding does (the panel's note)."""
+        loras = []
+        for lora in self.identity_loras:
+            trigger, note = refs.usable_trigger(lora.trigger)
+            loras.append({"id": lora.id, "trigger": trigger, "strength": lora.strength, "note": note})
+        return {"loras": loras, "note": refs.LORA_EFFECT_NOTE}
 
     def submit_instruction(self, text: str, *, direct: bool = False) -> int:
         """Queue a continuation instruction; return its revision (raises SubmissionRejected).
@@ -1302,6 +1330,16 @@ def identity_hold_bundles(settings: Any, gpu: Any, disabled: frozenset[str]) -> 
     return adapter, note, hold_bundles, variants
 
 
+def identity_loras_of(gpu: Any) -> tuple[IdentityLora, ...]:
+    """The identity LoRAs fused into the launch's LTX bundle (post-S13 I6), in load order.
+
+    The reference adapter is not one (it is fused only into the identity-hold bundle); a strength-0 identity
+    LoRA is loaded and listed, though it changes no weight.
+    """
+    return tuple(IdentityLora(lora.id, lora.trigger, lora.sha256, float(lora.strength))
+                 for lora in getattr(gpu, "loras", ()) if lora.kind == "identity")  # fmt: skip
+
+
 def start_scene_runtime(
     settings: Any,
     *,
@@ -1340,6 +1378,7 @@ def start_scene_runtime(
     except (BundleUnavailableError, ValueError, OSError) as exc:
         raise WorkerUnavailable(BUNDLE_MISSING_MESSAGE) from exc
     adapter, adapter_note, hold_bundles, variants = identity_hold_bundles(settings, gpu, disabled)
+    identity_loras = identity_loras_of(gpu)
     tools = FFmpegTools.from_settings(settings)
     media = FFmpegMedia(tools, media_root or settings.media_dir)
     if store is None:
@@ -1360,7 +1399,7 @@ def start_scene_runtime(
         runtime = SceneRuntime(
             director=ServiceDirector(service), renderer=client, media=media, gpu_bundle_id=gpu.bundle_id,
             store=store, owned=(service.close, client.stop), prompts=prompts, reference_adapter=adapter,
-            reference_adapter_note=adapter_note, hold_bundles=hold_bundles,
+            reference_adapter_note=adapter_note, hold_bundles=hold_bundles, identity_loras=identity_loras,
         )  # fmt: skip
     except BaseException:
         service.close()

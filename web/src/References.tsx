@@ -1,21 +1,25 @@
 // Scene reference images (post-S13 I4): a compact panel under the direction row (never inside it), and
 // the optional references of a new scene in the starting-image panel. Each reference is one image with a
-// short label and a role; its slot is its position. A change applies from the next segment.
+// short label and a role; its slot is its position. A change applies from the next segment. Post-S13 I6: a
+// subject can be bound to one identity LoRA the launch loaded (its trigger joins that person's description).
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   addReference,
+  bindReferenceLora,
   editReference,
   removeReference,
   reorderReferences,
   replaceReference,
   type DraftReference,
+  type LoraOption,
   type ReferenceSlotView,
   type ReferencesView,
 } from "./api";
 import {
   canAdd,
   labelProblem,
+  loraOptionText,
   MAX_LABEL_CHARS,
   MAX_REFERENCES,
   moved,
@@ -43,6 +47,8 @@ export function ReferencePanel({ view, onChanged }: PanelProps) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const slots = view.slots;
+  const loras = view.loras ?? [];
+  const bindings = loras.length > 0 || slots.some((s) => s.lora);
 
   const run = async (change: () => Promise<unknown>) => {
     if (busy) return;
@@ -74,6 +80,11 @@ export function ReferencePanel({ view, onChanged }: PanelProps) {
         <p className="field-note" data-testid="references-status">
           {statusLine(view.status)}
         </p>
+        {bindings && view.lora_note && (
+          <p className="field-note" data-testid="lora-note">
+            {view.lora_note}
+          </p>
+        )}
         {slots.length > 0 && (
           <ol className="ref-list">
             {slots.map((slot, index) => (
@@ -84,6 +95,7 @@ export function ReferencePanel({ view, onChanged }: PanelProps) {
                 first={index === 0}
                 last={index === slots.length - 1}
                 busy={busy}
+                loras={loras}
                 onMove={(delta) => move(index, delta)}
                 onRun={run}
               />
@@ -107,11 +119,12 @@ interface ItemProps {
   first: boolean;
   last: boolean;
   busy: boolean;
+  loras: LoraOption[];
   onMove: (delta: number) => void;
   onRun: (change: () => Promise<unknown>) => Promise<void>;
 }
 
-function ReferenceItem({ slot, others, first, last, busy, onMove, onRun }: ItemProps) {
+function ReferenceItem({ slot, others, first, last, busy, loras, onMove, onRun }: ItemProps) {
   const [label, setLabel] = useState(slot.label);
   const replaceInput = useRef<HTMLInputElement>(null);
   useEffect(() => setLabel(slot.label), [slot.label]);
@@ -164,6 +177,9 @@ function ReferenceItem({ slot, others, first, last, busy, onMove, onRun }: ItemP
             </option>
           ))}
         </select>
+        {slot.role === "subject" && (loras.length > 0 || slot.lora) && (
+          <LoraChoice slot={slot} others={others} loras={loras} busy={busy} onRun={onRun} />
+        )}
         {warning && <span className="ref-warning">{warning}</span>}
         {problem && <span className="ref-warning">{problem}</span>}
       </span>
@@ -202,6 +218,53 @@ function ReferenceItem({ slot, others, first, last, busy, onMove, onRun }: ItemP
         </button>
       </span>
     </li>
+  );
+}
+
+interface LoraChoiceProps {
+  slot: ReferenceSlotView;
+  others: ReferenceSlotView[];
+  loras: LoraOption[];
+  busy: boolean;
+  onRun: (change: () => Promise<unknown>) => Promise<void>;
+}
+
+// The subject's identity LoRA (post-S13 I6): none, or one loaded LoRA not bound to another subject.
+function LoraChoice({ slot, others, loras, busy, onRun }: LoraChoiceProps) {
+  const binding = slot.lora ?? null;
+  const unavailable = binding?.status === "unavailable";
+  return (
+    <>
+      <span className="ref-lora-caption">Identity LoRA</span>
+      <select
+        className="ref-role ref-lora"
+        data-testid="ref-lora"
+        value={binding?.id ?? ""}
+        aria-label={`Identity LoRA of reference ${slot.slot}`}
+        title="Identity LoRA: its trigger joins this person's description from the next segment (director on)"
+        disabled={busy}
+        onChange={(e) => void onRun(() => bindReferenceLora(slot.ref_id, e.target.value || null))}
+      >
+        <option value="">None</option>
+        {unavailable && binding && <option value={binding.id}>{binding.id} · not loaded</option>}
+        {loras.map((lora) => {
+          const owner = others.find((o) => o.lora?.id === lora.id);
+          return (
+            <option key={lora.id} value={lora.id} disabled={owner !== undefined}>
+              {loraOptionText(lora, owner?.label ?? null)}
+            </option>
+          );
+        })}
+      </select>
+      {unavailable && binding && (
+        <span className="ref-warning" data-testid="ref-lora-unavailable">
+          LoRA {binding.id} is not loaded in this launch: renders continue without it and its trigger is not added.
+        </span>
+      )}
+      {binding?.status === "bound" && !binding.trigger && (
+        <span className="field-note">No trigger: the binding only labels {slot.label}.</span>
+      )}
+    </>
   );
 }
 

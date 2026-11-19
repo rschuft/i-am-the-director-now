@@ -9,7 +9,7 @@ import { errorSummary, OPEN_STATUSES, statusFor, type Model, type Status } from 
 import { heldMedia, Player, usePlayback, usePlaybackLeases } from "./playback";
 import { progressFor, type ProgressView } from "./progress";
 import { DraftReferences, ReferencePanel } from "./References";
-import { setProblem } from "./referenceRules";
+import { setProblem, triggerHint } from "./referenceRules";
 import { SettingsDialog } from "./Settings";
 
 const MAX_TEXT = 2000;
@@ -255,6 +255,8 @@ function DirectionBar({ model, enabled, seedOpen, onToggleSeed, directorOn, onDi
   // An acknowledgement stays only while its direction is still on its way to the screen.
   const noteRecord = note?.revision != null ? model.snapshot?.revisions.find((r) => r.revision === note.revision) : undefined;
   const showNote = note !== null && (note.error || noteRecord === undefined || OPEN_STATUSES.has(noteRecord.status));
+  // Post-S13 I6: with the director off nothing is added to the typed text; the bound triggers are shown instead.
+  const hint = enabled && !directorOn ? triggerHint(model.snapshot?.references?.slots ?? []) : null;
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
@@ -320,6 +322,11 @@ function DirectionBar({ model, enabled, seedOpen, onToggleSeed, directorOn, onDi
       {note && showNote && (
         <p className={note.error ? "field-error" : "field-note"} data-testid="direction-note">
           {note.text}
+        </p>
+      )}
+      {hint && (
+        <p className="field-note direction-hint" data-testid="trigger-hint">
+          {hint}
         </p>
       )}
     </form>

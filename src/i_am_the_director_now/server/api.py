@@ -18,7 +18,8 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          ``POST`` multipart ``image`` + ``label`` + ``role`` adds one;
                          ``PATCH /{id}`` JSON ``{"label", "role"}``; ``PUT /{id}/image`` multipart
                          ``image`` replaces its image; ``DELETE /{id}``; ``PUT /api/references/order``
-                         JSON ``{"order": [ids]}``. A change applies from the next revision.
+                         JSON ``{"order": [ids]}``; ``PUT /{id}/lora`` JSON ``{"lora": id | null}`` binds a
+                         subject to a loaded identity LoRA (post-S13 I6). A change applies from the next revision.
 ``POST /api/scene``      JSON ``{"instruction": "...", "direct": false}``: a continuation (kept
                          verbatim; ``direct``: sent to LTX as typed, no director); 202 with its
                          revision. Queued, not started, before A0 is ready.
@@ -85,6 +86,7 @@ from i_am_the_director_now.domain.coordinator import MAX_TEXT_CHARS, SubmissionR
 from i_am_the_director_now.domain.runtime import UPLOAD_ID_RE, ReferenceUpload
 from i_am_the_director_now.domain.types import (
     TERMINAL_PHASES,
+    IdentityLora,
     ReferenceImage,
     SceneSnapshot,
     SessionRecord,
@@ -591,6 +593,11 @@ class ReferenceOrder(BaseModel):
     order: list[str] = Field(max_length=MAX_REFERENCES)
 
 
+class ReferenceLora(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    lora: str | None = Field(max_length=64)  # a loaded identity LoRA's id (its folder name); null: unbind
+
+
 class PlaybackBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     holder: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
@@ -623,11 +630,13 @@ def _revision_view(record: SessionRecord, library: MediaLibrary) -> dict[str, An
     }
 
 
-def _reference_view(slot: int, ref: ReferenceImage) -> dict[str, Any]:
+def _reference_view(slot: int, ref: ReferenceImage, loras: dict[str, IdentityLora] | None = None) -> dict[str, Any]:
     return {
         "ref_id": ref.ref_id, "slot": slot, "role": ref.role, "label": ref.label, "sha256": ref.sha256,
         "width": ref.width, "height": ref.height, "status": ref.status,
         "url": None if ref.status == refs.STATUS_MISSING else media_url(ref.ref_id, UPLOAD_FILE),
+        # Post-S13 I6: the bound identity LoRA (bound with its trigger, or unavailable and why); None: unbound.
+        "lora": None if ref.lora_id is None else refs.binding_record(ref.lora_id, loras or {}),
     }  # fmt: skip
 
 
@@ -640,10 +649,17 @@ def identity_hold_view(rt: Any) -> dict[str, Any]:
     return dict(_NO_HOLD) if view is None else view()
 
 
-def references_view(snap: SceneSnapshot, library: MediaLibrary, hold: dict[str, Any] | None = None) -> dict[str, Any]:
-    """The scene's reference images (post-S13 I4), the plain status line and the limits."""
+def identity_loras(rt: Any) -> tuple[IdentityLora, ...]:
+    """The runtime's loaded identity LoRAs (post-S13 I6); a runtime without them has none."""
+    return tuple(getattr(rt, "identity_loras", ()) or ())
+
+
+def references_view(snap: SceneSnapshot, library: MediaLibrary, hold: dict[str, Any] | None = None,
+                    loras: tuple[IdentityLora, ...] = ()) -> dict[str, Any]:  # fmt: skip
+    """The scene's reference images (post-S13 I4), the plain status line, the limits and the bindable LoRAs."""
     hold = hold or dict(_NO_HOLD)
-    items = [_reference_view(slot, ref) for slot, ref in enumerate(snap.references, 1)]
+    loaded = {lora.id: lora for lora in loras}
+    items = [_reference_view(slot, ref, loaded) for slot, ref in enumerate(snap.references, 1)]
     usable = [r for r in snap.references if r.status == refs.STATUS_OK]
     scene = snap.epoch_status in ("initializing", "ready")
     return {
@@ -656,6 +672,10 @@ def references_view(snap: SceneSnapshot, library: MediaLibrary, hold: dict[str, 
         "status": hold.get("status", refs.USE_NOTE),
         "identity_hold": hold,
         "applies_to": "the next segment",
+        # Post-S13 I6: the identity LoRAs this launch loaded (fused into every render) a subject can be bound to.
+        "loras": [{"id": lora.id, "trigger": refs.usable_trigger(lora.trigger)[0], "strength": lora.strength,
+                   "note": refs.usable_trigger(lora.trigger)[1]} for lora in loras],
+        "lora_note": refs.LORA_EFFECT_NOTE,
         "limits": {"references": refs.MAX_REFERENCES, "subjects": refs.MAX_SUBJECTS,
                    "backgrounds": refs.MAX_BACKGROUNDS, "label_chars": refs.MAX_LABEL_CHARS,
                    "image_bytes": MAX_UPLOAD_BYTES, "image_pixels": MAX_UPLOAD_PIXELS,
@@ -967,7 +987,7 @@ def create_app(
                 "mode": None if snap.mode is None else str(snap.mode),
                 "epoch_status": str(snap.epoch_status),
                 "preview": lib.upload_view(snap.preview),
-                "references": references_view(snap, lib, identity_hold_view(rt)),
+                "references": references_view(snap, lib, identity_hold_view(rt), identity_loras(rt)),
                 "segments": _segments(rt, lib, snap),
                 "scene_media": (_media_status(rt) or {}).get("scene"),
                 "current": None
@@ -1029,7 +1049,7 @@ def create_app(
     # -- scene references (post-S13 I4) ----------------------------------------------------
 
     def _references_body(rt: Any) -> dict[str, Any]:
-        return references_view(rt.snapshot(), holder["library"], identity_hold_view(rt))
+        return references_view(rt.snapshot(), holder["library"], identity_hold_view(rt), identity_loras(rt))
 
     def _reference_change(change: Callable[[], Any]) -> JSONResponse:
         rt = runtime()
@@ -1092,6 +1112,10 @@ def create_app(
     @app.delete("/api/references/{ref_id}")
     def remove_reference(ref_id: str) -> JSONResponse:
         return _reference_change(lambda: runtime().remove_reference(ref_id))
+
+    @app.put("/api/references/{ref_id}/lora")
+    def bind_reference_lora(ref_id: str, body: ReferenceLora) -> JSONResponse:
+        return _reference_change(lambda: runtime().bind_reference_lora(ref_id, body.lora))
 
     # -- preferences and playback ---------------------------------------------------------
 

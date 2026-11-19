@@ -422,13 +422,14 @@ def test_coordinator_is_pure() -> None:
     import ast
 
     import i_am_the_director_now.domain.coordinator as coordinator
+    import i_am_the_director_now.domain.lora_bindings as lora_bindings
     import i_am_the_director_now.domain.references as references
     import i_am_the_director_now.domain.types as types
 
     allowed = {"__future__", "hashlib", "re", "dataclasses", "enum", "typing", "collections.abc",
                "i_am_the_director_now.domain.types", "i_am_the_director_now.domain.references",
-               "i_am_the_director_now.steering.scene_context"}  # fmt: skip
-    for module in (coordinator, types, references):
+               "i_am_the_director_now.domain.lora_bindings", "i_am_the_director_now.steering.scene_context"}  # fmt: skip
+    for module in (coordinator, types, references, lora_bindings):
         tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
         imported = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         imported |= {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}

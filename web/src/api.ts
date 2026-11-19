@@ -48,8 +48,34 @@ export interface RevisionReferences {
   set_sha256: string;
   change: "user_supplied" | null;
   attached: boolean;
-  slots: { slot: number; ref_id: string; role: string; label: string; sha256: string; description_sha256: string | null }[];
-  unavailable?: { ref_id: string; role: string; label: string; sha256: string; status: string; reason: string }[];
+  slots: {
+    slot: number;
+    ref_id: string;
+    role: string;
+    label: string;
+    sha256: string;
+    description_sha256: string | null;
+    lora?: LoraBinding; // the bound identity LoRA (post-S13 I6); absent: unbound
+  }[];
+  unavailable?: { ref_id: string; role: string; label: string; sha256: string; status: string; reason: string; lora_id?: string }[];
+  triggers?: { mode: "director" | "direct"; inserted: { ref_id: string; lora: string; trigger: string }[] };
+}
+
+/** A subject's identity LoRA binding (post-S13 I6): bound (with its trigger, if usable) or unavailable and why. */
+export interface LoraBinding {
+  id: string;
+  trigger: string | null;
+  status: "bound" | "unavailable";
+  reason?: string;
+  note?: string;
+}
+
+/** An identity LoRA this launch loaded (fused into every render) that a subject can be bound to. */
+export interface LoraOption {
+  id: string;
+  trigger: string | null;
+  strength: number | null;
+  note: string | null;
 }
 
 /** One reference slot of the current scene (post-S13 I4). */
@@ -63,6 +89,7 @@ export interface ReferenceSlotView {
   height: number;
   status: "ok" | "missing" | "altered";
   url: string | null;
+  lora?: LoraBinding | null; // post-S13 I6
 }
 
 export interface ReferencesView {
@@ -74,6 +101,8 @@ export interface ReferencesView {
   status: string; // the plain status line (identity hold's state)
   identity_hold?: IdentityHold;
   applies_to: string;
+  loras?: LoraOption[]; // post-S13 I6: the loaded identity LoRAs a subject can be bound to
+  lora_note?: string;
   limits: { references: number; subjects: number; backgrounds: number; label_chars: number };
 }
 
@@ -265,6 +294,15 @@ export function reorderReferences(order: string[]): Promise<ReferencesView> {
     method: "PUT",
     body: JSON.stringify({ order }),
     headers: { "Content-Type": "application/json" },
+  });
+}
+
+/** Bind a subject to a loaded identity LoRA, or unbind it (``null``), from the next segment (post-S13 I6). */
+export function bindReferenceLora(refId: string, lora: string | null): Promise<ReferencesView> {
+  return call<ReferencesView>(`/api/references/${encodeURIComponent(refId)}/lora`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ lora }),
   });
 }
 

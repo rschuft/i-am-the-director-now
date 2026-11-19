@@ -784,6 +784,19 @@ button:disabled {
   max-width: 100%;
 }
 
+.ref-lora {
+  max-width: 100%;
+}
+
+.ref-lora-caption {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.direction-hint {
+  margin: 6px 0 0;
+}
+
 .ref-label:focus,
 .ref-role:focus {
   border-color: var(--accent);

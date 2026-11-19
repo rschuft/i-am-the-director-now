@@ -17,8 +17,8 @@ foreign keys on), migrated on open (:mod:`.migrations`). What it holds is small 
 * ``model_launches`` (S11) - per started launch, the effective director/GPU bundle ids and the
   model selection report; the newest row is the last-known-good bundle set;
 * ``scene_references`` / ``reference_descriptions`` (post-S13 I4) - each scene's current ordered
-  reference set (managed uploads with label, role and SHA-256; each also an ``upload`` asset row) and
-  the director's cached description of each reference image.
+  reference set (managed uploads with label, role and SHA-256; each also an ``upload`` asset row; since
+  post-S13 I6 a subject's bound identity LoRA id) and the director's cached description of each reference image.
 
 Paths are stored relative to the managed media roots (``uploads/...``, ``published/...``);
 no image or video bytes, and no model context or KV cache, are ever stored.
@@ -349,8 +349,9 @@ class SqliteSceneStore:
             upload_ref = self.roots.ref(ref.path)
             db.execute(
                 "INSERT INTO scene_references (epoch, slot, ref_id, role, label, upload_ref, sha256, width, height,"
-                " updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (epoch, slot, ref.ref_id, ref.role, ref.label, upload_ref, ref.sha256, ref.width, ref.height, now),
+                " updated_at, lora_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (epoch, slot, ref.ref_id, ref.role, ref.label, upload_ref, ref.sha256, ref.width, ref.height, now,
+                 ref.lora_id),
             )  # fmt: skip
             db.execute(
                 "INSERT OR IGNORE INTO assets (id, kind, path, state, epoch, revision, note, updated_at)"
@@ -560,7 +561,7 @@ class SqliteSceneStore:
         rows = self._query("SELECT * FROM scene_references WHERE epoch = ? ORDER BY slot", (epoch,))
         return tuple(
             ReferenceImage(row["ref_id"], row["role"], row["label"], str(self.roots.path(row["upload_ref"])),
-                           row["sha256"], row["width"], row["height"])  # fmt: skip
+                           row["sha256"], row["width"], row["height"], lora_id=row["lora_id"])  # fmt: skip
             for row in rows
         )
 
