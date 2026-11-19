@@ -59,7 +59,7 @@ not automatic next steps or requirements for release.
 - Image plus seed prompt is a seeded opening: the normalized upload is the first
   frame and the seed prompt describes the action (it cannot change the setting).
   The opening render's last frame, not the original upload, provides canonical A0.
-- Only validated, atomic action+idle+anchor bundles are published.
+- Only validated, atomic action+anchor bundles are published.
 - Never discard active or leased media; do not leak tokens, weights or uploads.
 
 ## Verification discipline

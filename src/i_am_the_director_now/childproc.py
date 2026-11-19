@@ -174,6 +174,8 @@ class _Job:
     _EXTENDED_LIMIT_INFORMATION = 9
     _PROCESS_SET_QUOTA = 0x0100
     _PROCESS_TERMINATE = 0x0001
+    _SYNCHRONIZE = 0x00100000
+    _WAIT_OBJECT_0 = 0
 
     def __init__(self) -> None:
         self._handle = None
@@ -226,6 +228,8 @@ class _Job:
         k32.OpenProcess.restype = wintypes.HANDLE
         k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
         k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        k32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        k32.WaitForSingleObject.restype = wintypes.DWORD
         self._k32 = k32
 
         handle = k32.CreateJobObjectW(None, None)
@@ -244,12 +248,15 @@ class _Job:
     def assign(self, pid: int) -> None:
         if self._handle is None:
             return
-        proc = self._k32.OpenProcess(self._PROCESS_SET_QUOTA | self._PROCESS_TERMINATE, False, pid)
+        proc = self._k32.OpenProcess(self._PROCESS_SET_QUOTA | self._PROCESS_TERMINATE | self._SYNCHRONIZE, False, pid)
         if not proc:
             raise ctypes.WinError(ctypes.get_last_error())
         try:
             if not self._k32.AssignProcessToJobObject(self._handle, proc):
-                raise ctypes.WinError(ctypes.get_last_error())
+                error = ctypes.get_last_error()
+                # A very short-lived child (an FFmpeg remux, say) can exit before it is assigned: nothing to contain.
+                if self._k32.WaitForSingleObject(proc, 0) != self._WAIT_OBJECT_0:
+                    raise ctypes.WinError(error)
         finally:
             self._k32.CloseHandle(proc)
 

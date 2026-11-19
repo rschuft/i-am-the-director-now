@@ -9,6 +9,7 @@ import json
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from i_am_the_director_now.inference import recipe
@@ -313,6 +314,34 @@ def test_the_output_drops_the_regenerated_prefix_and_trims_the_audio_to_the_segm
     for waveform, axis in ((torch.zeros(2, rate * 14), 1), (torch.zeros(rate * 14, 2), 0)):
         out = ltx_adapter.trim_audio(Audio(waveform, rate), 25 / 24, 12.0)
         assert out.waveform.shape[axis] == rate * 12 and out.sampling_rate == rate
+
+
+def test_the_seam_residual_continues_from_the_real_anchor_and_fades_out(tmp_path) -> None:
+    from PIL import Image
+
+    # A 30-frame render whose frame 24 is the render's own (slightly dark) reconstruction of the anchor.
+    video = torch.full((30, 4, 4, 3), 0.5)
+    video[24] = 0.4
+    batches = [video[:10], video[10:]]
+    rebuilt = ltx_adapter.frame_at(batches, 24)
+    assert float(rebuilt[0, 0, 0]) == pytest.approx(0.4)
+    with pytest.raises(Exception, match="shorter"):
+        ltx_adapter.frame_at(batches, 30)
+    anchor = tmp_path / "anchor.png"
+    Image.new("RGB", (4, 4), (128, 128, 128)).save(anchor)
+    residual = ltx_adapter.load_anchor_pixels(str(anchor), rebuilt) - rebuilt
+    assert float(residual[0, 0, 0]) == pytest.approx(128 / 255 - 0.4, abs=1e-6)
+    kept = ltx_adapter.drop_leading_frames(batches, 25)
+    fixed = ltx_adapter.carry_seam_residual(kept, residual, recipe.SEAM_RESIDUAL_FRAMES)
+    values = torch.cat(fixed)[:, 0, 0, 0]
+    assert values.shape[0] == 5 and bool((values > 0.5).all())  # the first new frames carry the correction
+    assert bool((values.diff() < 0).all())  # it fades out frame by frame
+    long = [torch.full((12, 4, 4, 3), 0.5)]
+    faded = ltx_adapter.carry_seam_residual(long, residual, recipe.SEAM_RESIDUAL_FRAMES)[0][:, 0, 0, 0]
+    assert float(faded[0]) == pytest.approx(0.5 + float(residual[0, 0, 0]) * 0.5 * (1 + np.cos(np.pi / 9)), abs=1e-5)
+    assert bool((faded[recipe.SEAM_RESIDUAL_FRAMES:] == 0.5).all())  # later frames are untouched
+    with pytest.raises(Exception, match="the anchor is"):
+        ltx_adapter.load_anchor_pixels(str(anchor), torch.zeros(8, 8, 3))
 
 
 def test_a_short_audio_tail_is_mirrored_and_the_edges_are_faded() -> None:

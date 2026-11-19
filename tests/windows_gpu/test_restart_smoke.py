@@ -1,7 +1,7 @@
 """Real S10 restart smoke: persisted scene memory across a clean stop and a new launch.
 
-Launch 1: literal upload -> A0 idle -> "set the table" published; clean stop. Launch 2: GET
-/api/state must serve the same head immediately (its idle loop), the director context must be
+Launch 1: literal upload -> A0 -> "set the table" published; clean stop. Launch 2: GET
+/api/state must serve the same head immediately (its action), the director context must be
 rebuilt from SQLite unchanged, and "she sits down and looks out the window" must be directed with
 that restored context against the persisted head anchor and published.
 
@@ -161,7 +161,7 @@ def test_restart_restores_the_head_and_the_director_context(tmp_path) -> None:
             assert seed.status_code == 202, seed.text
             assert seed.json()["mode"] == "literal_anchor"
             _wait_published(stream, seed.json()["revision"], t0)
-            evidence["a0_idle_published_s"] = round(time.perf_counter() - t0, 2)
+            evidence["a0_published_s"] = round(time.perf_counter() - t0, 2)
             _mark("a0_published")
             t1 = time.perf_counter()
             first = http.post("/api/scene", json={"instruction": FIRST}).json()
@@ -191,8 +191,9 @@ def test_restart_restores_the_head_and_the_director_context(tmp_path) -> None:
         assert state["current"] == before["current"], (state["current"], before["current"])
         assert state["head_anchor"] == before["head_anchor"] and state["epoch_status"] == "ready"
         assert state["rendering"]["active"] is None and state["rendering"]["pending_revision"] is None
-        idle = http.get(state["current"]["idle_url"], headers={"Range": "bytes=0-65535"})
-        assert idle.status_code == 206 and idle.content[4:8] == b"ftyp"  # the head idle loop is served
+        action = http.get(state["current"]["action_url"], headers={"Range": "bytes=0-65535"})
+        assert action.status_code == 206 and action.content[4:8] == b"ftyp"  # the head action is served
+        assert [s["bundle_id"] for s in state["segments"]] == [before["current"]["bundle_id"]]  # the whole scene
         evidence["launch2_recovery"] = state["recovery"]
         pids["director_2"] = http.get("/api/director/status").json()["server_pid"]
         context = http.get("/api/director/context").json()

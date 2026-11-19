@@ -12,7 +12,7 @@
   --busy: #f2b33d;
   --error: #ff6b6b;
   /* Vertical room kept for the status bar, the direction row and the history line. */
-  --chrome: 200px;
+  --chrome: 244px;
   font-family: system-ui, "Segoe UI", Roboto, sans-serif;
   font-size: 15px;
   line-height: 1.45;

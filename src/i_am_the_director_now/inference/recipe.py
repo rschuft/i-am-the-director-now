@@ -36,7 +36,7 @@ FPS = 24
 # Every segment of one scene renders at that scene's size.
 SIZES: tuple[tuple[int, int], ...] = ((576, 320), (768, 448), (1024, 576))
 DEFAULT_SIZE: tuple[int, int] = (WIDTH, HEIGHT)
-MEASURED_ACTION_S: dict[tuple[int, int], float] = {(576, 320): 15.0, (768, 448): 21.0, (1024, 576): 32.0}
+MEASURED_ACTION_S: dict[tuple[int, int], float] = {(576, 320): 18.0, (768, 448): 27.0, (1024, 576): 42.0}
 # Owner decision (post-S13 E, supersedes R1's 241-frame action and the idle loop): a published
 # segment is exactly 12 s at 24 FPS. A continuation renders 313 frames = 24 prefix frames + the
 # anchor + 288 new frames; the worker drops the 25 regenerated prefix frames, so the published
@@ -85,6 +85,12 @@ MOTION_PREFIX_MAX_FRAMES = 48
 # The audio of every segment is faded in and out over this long (raised cosine, inside the worker,
 # before the AAC encode), so joining two independently generated tracks can never click.
 AUDIO_EDGE_FADE_S = 0.008
+# The render reproduces its prefix through the VAE, so its copy of the anchor (pixel frame 24) differs
+# slightly from the anchor that actually played (about 31-33 dB). That difference, added to the
+# first new frames and faded out over this many frames (raised cosine), carries the picture across the
+# join: the first published frame continues from the real anchor, and the correction is gone 1/3 s later.
+# Basis: docs/build-provenance.md "Seamless segments (post-S13 E)".
+SEAM_RESIDUAL_FRAMES = 8
 
 # --- Scene reference guide (post-S13 D5c) ----------------------------------------------------
 # A continuation also sees the scene's REFERENCE FRAME (the anchor that opened the scene, or the

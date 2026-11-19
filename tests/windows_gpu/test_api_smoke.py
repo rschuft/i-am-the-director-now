@@ -1,5 +1,5 @@
 """Real S07 smoke through HTTP only: the app started by its real start path, one literal upload,
-the A0 idle over SSE, "set the table", its bundle, and a ranged fetch of the action MP4.
+the A0 anchor over SSE, "set the table", its bundle, and a ranged fetch of the action MP4.
 
 The app runs exactly as ``scripts\\start.ps1`` starts it (``.venv\\Scripts\\python.exe -I -m
 i_am_the_director_now --port N`` without VIRTUAL_ENV/CONDA_PREFIX/PYTHONHOME/PYTHONPATH), hidden in
@@ -92,7 +92,7 @@ def _wait_published(stream, revision: int, started: float, log: list[dict]) -> d
 
 
 @pytest.mark.skipif(SKIP is not None, reason=SKIP or "")
-def test_http_seed_idle_direction_action_and_range(tmp_path) -> None:
+def test_http_seed_direction_action_and_range(tmp_path) -> None:
     port = _free_port()
     base = f"http://127.0.0.1:{port}"
     env = child_environment(drop_names=("VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONHOME", "PYTHONPATH"))
@@ -139,8 +139,8 @@ def test_http_seed_idle_direction_action_and_range(tmp_path) -> None:
             assert seed["mode"] == "literal_anchor"
             assert http.get(seed["preview"]["url"]).status_code == 200
             a0 = _wait_published(stream, seed["revision"], t0, log)
-            evidence["a0_idle_published_s"] = round(time.perf_counter() - t0, 2)
-            assert a0["data"]["kind"] == "initial-idle" and a0["media"]["idle_url"]
+            evidence["a0_published_s"] = round(time.perf_counter() - t0, 2)
+            assert a0["data"]["kind"] == "anchor" and a0["media"]["anchor_url"]
 
             t1 = time.perf_counter()
             scene = http.post("/api/scene", json={"instruction": INSTRUCTION})
@@ -163,9 +163,9 @@ def test_http_seed_idle_direction_action_and_range(tmp_path) -> None:
         evidence["action"] = {"url": url, "bytes": total, "etag": ranged.headers["etag"]}
 
         final = http.get("/api/state").json()
-        assert final["current"]["revision"] == revision and final["current"]["kind"] == "action+idle"
+        assert final["current"]["revision"] == revision and final["current"]["kind"] == "action"
         record = final["revisions"][-1]
-        keys = ("instruction", "direction_mode", "timings_ms", "idle_source")
+        keys = ("instruction", "direction_mode", "timings_ms")
         evidence["continuation"] = {k: record[k] for k in keys}
         bundle = SETTINGS.media_published_dir / action["data"]["bundle_id"]
         part = json.loads((bundle / "action.part.json").read_text(encoding="ascii"))

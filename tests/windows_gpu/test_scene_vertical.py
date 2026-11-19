@@ -2,14 +2,14 @@
 
 (a) Seeded opening: ``portrait.jpg`` + "he smiles and slowly turns his head toward the window"
     -> director (opening mode, the normalized upload) -> opening render (upload replaces frame 0)
-    -> package -> A0 = canonical last frame -> A0 idle -> publish (action+idle).
-(b) A new upload, ``person_beside_table.jpg`` alone, supersedes (a): literal A0 -> A0 idle ->
-    publish (initial-idle); then "set the table" -> director (continuation mode, the published A0
-    and the scene context) -> action render from A0 -> package -> idle -> publish -> next anchor.
+    -> package -> A0 = canonical last frame -> publish (action).
+(b) A new upload, ``person_beside_table.jpg`` alone, supersedes (a): literal A0 -> publish
+    (anchor); then "set the table" -> director (continuation mode, the published A0 and the scene
+    context) -> action render from A0 -> package -> publish -> next anchor.
 
 Everything runs through ``SceneRuntime`` and the pure coordinator; nothing here chooses a
 prompt. Media go to a scratch media root under the test's temp directory. Opt-in and gated on
-the verified LTX bundle. Actions are 241 frames (about 10 s, Owner requirement R1); idles 49:
+the verified LTX bundle. A segment publishes 288 frames (12 s, the Owner's post-S13 E decision):
     .venv\\Scripts\\python.exe -I -m pytest -m windows_gpu tests/windows_gpu/test_scene_vertical.py -s
 """
 
@@ -63,16 +63,15 @@ def _assert_not_on_gpu(pid: int) -> None:
 def _review(tools: FFmpegTools, bundle: Path, out: Path) -> None:
     out.mkdir(parents=True)
     shutil.copyfile(bundle / "anchor.png", out / "anchor.png")
-    for name, frames in (("action", (0, 60, 120, 180, 240)), ("idle", (0, 24, 47))):
-        video = bundle / f"{name}.mp4"
-        if not video.exists():
-            continue
-        for n in frames:
-            run_tool(
-                ffmpeg_args(tools, "-y", "-i", str(video), "-vf", f"select=eq(n\\,{n})", "-fps_mode", "passthrough",
-                            "-frames:v", "1", str(out / f"{name}_f{n:03d}.png")),
-                cwd=out,
-            )  # fmt: skip
+    video = bundle / "action.mp4"
+    if not video.exists():
+        return
+    for n in (0, 72, 144, 216, 287):
+        run_tool(
+            ffmpeg_args(tools, "-y", "-i", str(video), "-vf", f"select=eq(n\\,{n})", "-fps_mode", "passthrough",
+                        "-frames:v", "1", str(out / f"action_f{n:03d}.png")),
+            cwd=out,
+        )  # fmt: skip
 
 
 @pytest.mark.skipif(SKIP is not None, reason=SKIP or "")
@@ -105,7 +104,7 @@ def test_seeded_opening_then_literal_continuation_through_the_runtime(tmp_path) 
         status = client.status()
         pids = [p for p in (status.pid, status.worker_pid, director_pid) if p]
         _assert_not_on_gpu(director_pid)
-        assert status.generation == 1 and status.restarts == 0 and status.jobs_completed == 5
+        assert status.generation == 1 and status.restarts == 0 and status.jobs_completed == 2
         snap = runtime.snapshot()
         events = runtime.events_after(0)
     finally:
@@ -113,7 +112,7 @@ def test_seeded_opening_then_literal_continuation_through_the_runtime(tmp_path) 
 
     published = media / "published"
     bundles = {rec.revision: read_published_bundle(published / rec.result.bundle_id) for rec in (rec0, rec1, rec2)}
-    assert [bundles[r]["kind"] for r in (r0, r1, r2)] == ["action+idle", "initial-idle", "action+idle"]
+    assert [bundles[r]["kind"] for r in (r0, r1, r2)] == ["action", "anchor", "action"]
 
     # (a) Seeded opening: A0 is the opening's canonical last frame, never the upload.
     scratch = tmp_path / "check"
@@ -123,7 +122,7 @@ def test_seeded_opening_then_literal_continuation_through_the_runtime(tmp_path) 
     a0_seeded = bundles[r0]["anchor"]["sha256"]
     assert a0_seeded == rec0.result.next_anchor_sha256 != upload0.sha256
     action0 = read_part_manifest(published / rec0.result.bundle_id, "action")
-    assert action0["anchor"]["frame_index"] == recipe.ACTION_FRAMES - 1 == 240
+    assert action0["anchor"]["frame_index"] == recipe.SEGMENT_FRAMES - 1 == 287
     assert action0["provenance"]["mode"] == "seeded_opening"
     assert action0["provenance"]["conditioning"][0]["sha256"] == upload0.sha256
     assert action0["provenance"]["director"]["original_text"] == SEED_PROMPT
@@ -148,11 +147,11 @@ def test_seeded_opening_then_literal_continuation_through_the_runtime(tmp_path) 
     assert [e.seq for e in events] == list(range(1, len(events) + 1))
 
     tools = FFmpegTools.from_settings(SETTINGS)
-    for rec in (rec0, rec2):  # each action is about 10 s with aligned audio
+    for rec in (rec0, rec2):  # each segment is 12 s with aligned audio
         info = probe(tools, published / rec.result.bundle_id / "action.mp4")
-        assert info.video is not None and info.audio is not None and info.video.frames == recipe.ACTION_FRAMES
-        assert abs(info.video.duration_s - 241 / 24) < 0.05 and abs(info.video.duration_s - info.audio.duration_s) < 0.15
-    assert read_part_manifest(published / rec2.result.bundle_id, "action")["anchor"]["frame_index"] == 240
+        assert info.video is not None and info.audio is not None and info.video.frames == recipe.SEGMENT_FRAMES
+        assert abs(info.video.duration_s - 12.0) < 0.05 and abs(info.video.duration_s - info.audio.duration_s) < 0.15
+    assert read_part_manifest(published / rec2.result.bundle_id, "action")["anchor"]["frame_index"] == 287
     review = tmp_path / "review"
     for name, rec in (("a_seeded_opening", rec0), ("b0_literal_a0", rec1), ("b1_set_the_table", rec2)):
         _review(tools, published / rec.result.bundle_id, review / name)
@@ -164,15 +163,10 @@ def test_seeded_opening_then_literal_continuation_through_the_runtime(tmp_path) 
         "revisions": {},
     }
     for name, rec in (("a_seeded_opening", rec0), ("b0_literal_a0", rec1), ("b1_set_the_table", rec2)):
-        parts = {p: read_part_manifest(published / rec.result.bundle_id, p) for p in ("action", "idle")}
-        ltx_idle = parts["idle"]["diagnostics"][0]  # the LTX attempt, accepted or not
+        action = read_part_manifest(published / rec.result.bundle_id, "action")
         summary["revisions"][name] = {
             "record": rec.to_json(),
-            "worker_action_timings": parts["action"]["provenance"]["worker"]["timings"] if parts["action"] else None,
-            "idle_source": parts["idle"]["idle_source"],
-            "idle_ltx_attempt": {"accepted": ltx_idle["accepted"], "problems": ltx_idle["problems"],
-                                 "worker_timings": ((ltx_idle["provenance"] or {}).get("worker") or {}).get("timings")},
-            "idle_metrics": parts["idle"]["metrics"],
+            "worker_action_timings": action["provenance"]["worker"]["timings"] if action else None,
             "anchor_sha256": bundles[rec.revision]["anchor"]["sha256"],
         }  # fmt: skip
     summary["event_kinds"] = [f"{e.seq}:{e.kind}:{e.revision}:{e.data.get('phase', '')}" for e in events]

@@ -96,19 +96,25 @@ export class SceneStream {
   private onFrame = (now: number, meta: VideoFrameCallbackMetadata): void => {
     if (this.closed) return;
     const entry = this.entryAt(meta.mediaTime);
-    if (entry && !entry.started) {
-      entry.started = true;
-      logPlayback({ kind: "segment", bundleId: entry.segment.bundleId, position: entry.start });
-      this.hooks.onStarted(entry.segment.bundleId);
-    }
+    if (entry) this.markStarted(entry);
     this.hooks.onFrame(entry, meta.mediaTime, now, meta.presentedFrames, meta.expectedDisplayTime);
     this.frameHandle = this.video.requestVideoFrameCallback(this.onFrame);
     this.pump();
   };
 
+  private markStarted(entry: TimelineEntry): void {
+    if (entry.started) return;
+    entry.started = true;
+    logPlayback({ kind: "segment", bundleId: entry.segment.bundleId, position: entry.start });
+    this.hooks.onStarted(entry.segment.bundleId);
+  }
+
   private pump = (): void => {
     if (this.closed || this.busy || !this.buffer || this.buffer.updating) return;
     const t = this.video.currentTime;
+    // A hidden page presents no frames (no frame callback); the clock alone still moves the scene on.
+    const playing = this.entryAt(t);
+    if (playing && t > 0) this.markStarted(playing);
     const last = this.entries[this.entries.length - 1];
     if (!last) {
       if (this.desired) void this.place(this.desired, 0);

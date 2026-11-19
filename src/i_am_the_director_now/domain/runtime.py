@@ -83,6 +83,7 @@ from i_am_the_director_now.inference.protocol import Complete, Progress, RenderR
 from i_am_the_director_now.media.gc import CEILING_BYTES, Holds, MediaReclaimer, tree_bytes
 from i_am_the_director_now.media.leases import Lease, LeaseBook, asset_for_media, from_iso_utc, iso_utc
 from i_am_the_director_now.media.prefix import PrefixChoice, first_frame
+from i_am_the_director_now.media.stream import REMUX_DIR
 from i_am_the_director_now.media.reference import choose_reference
 from i_am_the_director_now.persistence.recovery import RecoveryReport, ids_after_existing_media, recover
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
@@ -220,6 +221,7 @@ class FFmpegMedia:
         self.published_root = Path(media_root) / "published"
         for root in (self.uploads_root, self.staging_root, self.published_root):
             root.mkdir(parents=True, exist_ok=True)
+        shutil.rmtree(Path(media_root) / REMUX_DIR, ignore_errors=True)  # what a stopped app left half-written
         self.timeout_s = DEFAULT_TIMEOUT_S if timeout_s is None else timeout_s
 
     def normalize_upload(self, source: Path, dest: Path, *, width: int, height: int) -> NormalizedUpload:
@@ -583,8 +585,9 @@ class SceneRuntime:
 
     def scene_bundle_ids(self) -> list[str]:
         """Every bundle of the current scene, oldest first: all of them stay playable."""
-        epoch = self._coordinator.snapshot().epoch
-        return self.store.epoch_bundles(epoch) if epoch else []
+        with self._lock:
+            epoch = self._coordinator.snapshot().epoch
+            return self.store.epoch_bundles(epoch) if epoch else []
 
     def _holds(self) -> tuple[dict[str, list[str]], set[str], list[tuple[str, str]]]:
         """Browser leases + server holds: (asset -> holders, in-flight staging, server rows)."""

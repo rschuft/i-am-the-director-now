@@ -3,12 +3,12 @@
 Two narrow real checks (run each in its OWN pytest invocation, under memwatch):
 
 * ``test_int8_overrides_render_on_the_resident_worker``: the effective LTX bundle must select a
-  decoded (non-native) transformer AND text encoder; one resident worker (idle-prompt warm-up as
-  the app starts it), then an idle (the first job: the transformer is RAM-filled and decoded) and a
-  241-frame continuation with a new prompt (Gemma disk-streamed as INT8, decoded on the GPU).
+  decoded (non-native) transformer AND text encoder; one resident worker, then a seeded opening (the first
+  job: the transformer is RAM-filled and decoded) and a continuation with a new prompt (Gemma disk-streamed
+  as INT8, decoded on the GPU).
 * ``test_default_bundle_still_renders``: the default bundle (``select_bundle(use_overrides=False)``,
   the Owner's files stay where they are) loaded IN-PROCESS through the same ``LtxAdapter.load``:
-  no decode stage, one 241-frame continuation.
+  no decode stage, one continuation.
 
 The prompt is a fixed narrow test prompt (this checks weights, not direction). Evidence JSON,
 MP4s and frame grabs go to ``IATDN_SMOKE_OUT`` (default ``<basetemp>``). Opt-in:
@@ -33,7 +33,6 @@ from i_am_the_director_now.inference.client import GpuWorkerClient, WorkerConfig
 from i_am_the_director_now.inference.protocol import RenderRequest
 from i_am_the_director_now.media.anchors import normalize_upload
 from i_am_the_director_now.media.ffmpeg import FFmpegTools, ffmpeg_args, probe, run_tool
-from i_am_the_director_now.media.idle import decode_rgb_frames
 from i_am_the_director_now.models.resolver import BundleUnavailableError, select_bundle
 from i_am_the_director_now.settings import load_settings
 
@@ -61,10 +60,20 @@ def _out(tmp_path: Path, name: str) -> Path:
     return out
 
 
+def decode_rgb_frames(tools: FFmpegTools, media: Path, width: int, height: int) -> np.ndarray:
+    raw = media.with_suffix(".rgb")
+    run_tool(ffmpeg_args(tools, "-y", "-i", str(media), "-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", "rgb24", str(raw)),
+             cwd=media.parent, timeout_s=300)  # fmt: skip
+    try:
+        return np.frombuffer(raw.read_bytes(), np.uint8).reshape(-1, height, width, 3)
+    finally:
+        raw.unlink(missing_ok=True)
+
+
 def video_stats(tools: FFmpegTools, media: Path, grab_dir: Path, label: str) -> dict:
     """Not black, not noise, moving: luma level/contrast, neighbour-pixel roughness, frame-to-frame change."""
     info = probe(tools, media)
-    frames = decode_rgb_frames(tools, media, info, timeout_s=300).astype(np.float32)
+    frames = decode_rgb_frames(tools, media, info.video.width, info.video.height).astype(np.float32)
     y = frames @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
     std = float(y.std(axis=(1, 2)).mean())
     roughness = float(np.abs(np.diff(y, axis=2)).mean())  # horizontal neighbour |dY|; noise ~ 1.1 * std
@@ -92,8 +101,6 @@ def worker_log_numbers(log: str) -> dict:
     out: dict = {}
     m = re.search(r"pipeline ready in (\d+) ms", log)
     out["pipeline_ready_ms"] = int(m.group(1)) if m else None
-    m = re.search(r"prompt encoding cache warmed with the idle prompt in (\d+) ms", log)
-    out["idle_prompt_warm_ms"] = int(m.group(1)) if m else None
     mem = [line.split(": ws=", 1)[1] for line in log.splitlines() if " mem " in line and ": ws=" in line]
     values = [dict(kv.split("=", 1) for kv in ("ws=" + line).split() if "=" in kv) for line in mem]
     if values:
@@ -106,14 +113,15 @@ def worker_log_numbers(log: str) -> dict:
 
 
 def _requests(media: Path, anchor: Path, bundle_id: str):
-    idle = RenderRequest.idle(anchor_path=os.path.realpath(anchor), job_id="idle", revision=1, model_bundle_id=bundle_id,
-                              prompt=recipe.IDLE_PROMPT, seed=11, output_dir=os.path.realpath(media / "idle"))  # fmt: skip
+    opening = RenderRequest.seeded_opening(image_path=os.path.realpath(anchor), job_id="opening", revision=1,
+                                           model_bundle_id=bundle_id, prompt=ACTION_PROMPT, seed=11,
+                                           output_dir=os.path.realpath(media / "opening"))  # fmt: skip
     action = RenderRequest.continuation(anchor_path=os.path.realpath(anchor), job_id="action", revision=2,
                                         model_bundle_id=bundle_id, prompt=ACTION_PROMPT, seed=12,
                                         output_dir=os.path.realpath(media / "action"))  # fmt: skip
-    for r in (idle, action):
+    for r in (opening, action):
         Path(r.output_dir).mkdir(parents=True, exist_ok=True)
-    return idle, action
+    return opening, action
 
 
 def _done_json(done) -> dict:
@@ -131,7 +139,7 @@ def test_int8_overrides_render_on_the_resident_worker(tmp_path) -> None:
     anchor = normalize_upload(IMAGES / "person_beside_table.jpg", media / "anchor.png").path
     log_file = tmp_path / "gpu-worker.log"
     client = GpuWorkerClient(
-        WorkerConfig(allow_roots=(media,), cwd=SETTINGS.local_dir, log_file=log_file, warm_idle_prompt=True),
+        WorkerConfig(allow_roots=(media,), cwd=SETTINGS.local_dir, log_file=log_file),
         bundle_probe=ltx_bundle_probe(SETTINGS),
     )
     evidence: dict = {"bundle_id": LTX.bundle_id, "formats": DECODED,
@@ -141,8 +149,8 @@ def test_int8_overrides_render_on_the_resident_worker(tmp_path) -> None:
         ready = client.start()
         evidence["worker_ready_s"] = time.perf_counter() - started
         assert not ready.fake and ready.model_bundle_id == LTX.bundle_id
-        idle_req, action_req = _requests(media, anchor, LTX.bundle_id)
-        for name, request in (("idle", idle_req), ("action", action_req)):
+        opening_req, action_req = _requests(media, anchor, LTX.bundle_id)
+        for name, request in (("opening", opening_req), ("action", action_req)):
             t0 = time.perf_counter()
             done = client.render(request, timeout_s=3600)
             evidence[name] = {**_done_json(done), "wall_s": time.perf_counter() - t0}
@@ -152,7 +160,7 @@ def test_int8_overrides_render_on_the_resident_worker(tmp_path) -> None:
     log = log_file.read_text(encoding="utf-8", errors="replace")
     evidence["worker_log"] = worker_log_numbers(log)
     assert len(evidence["worker_log"]["decode_lines"]) >= 2, evidence["worker_log"]
-    for name in ("idle", "action"):
+    for name in ("opening", "action"):
         dest = out / f"int8-{name}.mp4"
         shutil.copyfile(evidence[name]["media_path"], dest)
         evidence[name]["copied_to"] = str(dest)
@@ -160,9 +168,9 @@ def test_int8_overrides_render_on_the_resident_worker(tmp_path) -> None:
     shutil.copyfile(log_file, out / "gpu-worker.log")
     (out / "s-int8-smoke.json").write_text(json.dumps(evidence, indent=1, default=str), encoding="utf-8")
     print(json.dumps(evidence, indent=1, default=str))
-    for name in ("idle", "action"):
+    for name in ("opening", "action"):
         assert_picture(evidence[name]["picture"])
-    assert evidence["action"]["frames"] == recipe.ACTION_FRAMES
+    assert evidence["action"]["frames"] == recipe.SEGMENT_FRAMES
 
 
 @pytest.mark.skipif(LTX is None, reason=SKIP or "")

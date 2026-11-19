@@ -14,7 +14,7 @@
     problem is one line naming the script that fixes it.
 
     At startup the CPU director starts at once and the GPU worker loads in the
-    background, pre-encoding the idle prompt (shipped or edited in Settings) so the first scene does not pay
+    background so the first scene does not pay
     for it (-NoWarmup defers the worker to the first scene). The console prints the
     URL when the app is ready. Ctrl+C stops the app, the director and the GPU worker;
     closing the console window ends them as well.

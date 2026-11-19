@@ -83,6 +83,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import torch
 import ltx_core.loader.buffers as _ltx_buffers
 import ltx_core.text_encoders.gemma.gemma_assets as _gemma_assets
@@ -100,6 +101,7 @@ from ltx_pipelines.utils.constants import DISTILLED_SIGMAS, STAGE_2_DISTILLED_SI
 from ltx_pipelines.utils.media_io import decode_video_by_frame, encode_video, video_preprocess
 from ltx_pipelines.utils.model_paths import ModelPaths
 from ltx_pipelines.utils.types import ImageConditioningInput, LoadedImageConditioning, OffloadMode
+from PIL import Image
 
 from i_am_the_director_now.inference import recipe, weight_decode
 from i_am_the_director_now.inference.engine import (
@@ -547,6 +549,45 @@ def drop_trailing_frames(batches: list[torch.Tensor], count: int) -> list[torch.
         if frames > count:
             out.append(last[: frames - count])
         count -= frames
+    return out
+
+
+def frame_at(batches: list[torch.Tensor], index: int) -> torch.Tensor:
+    """Decoded frame ``index`` across the batches."""
+    for batch in batches:
+        frames = int(batch.shape[0])
+        if index < frames:
+            return batch[index]
+        index -= frames
+    raise WorkerFailure("decoded video is shorter than the motion prefix it must drop")
+
+
+def load_anchor_pixels(path: str, reference: torch.Tensor) -> torch.Tensor:
+    """The anchor PNG as a float RGB frame in [0, 1], shaped and placed like ``reference``."""
+    with Image.open(path) as image:
+        pixels = np.asarray(image.convert("RGB"), dtype=np.uint8).copy()
+    frame = torch.from_numpy(pixels).to(device=reference.device, dtype=reference.dtype) / 255.0
+    if frame.shape != reference.shape:
+        raise WorkerFailure(f"the anchor is {tuple(frame.shape)}, the render's frames are {tuple(reference.shape)}")
+    return frame
+
+
+def carry_seam_residual(batches: list[torch.Tensor], residual: torch.Tensor, frames: int) -> list[torch.Tensor]:
+    """Add ``residual`` to the first ``frames`` kept frames, fading out (raised cosine) to nothing."""
+    out: list[torch.Tensor] = []
+    done = 0
+    for batch in batches:
+        count = int(batch.shape[0])
+        if done >= frames:
+            out.append(batch)
+            done += count
+            continue
+        steps = torch.arange(done, min(done + count, frames), device=batch.device, dtype=batch.dtype)
+        weights = 0.5 * (1.0 + torch.cos(torch.pi * (steps + 1.0) / (frames + 1.0)))
+        fixed = batch.clone()
+        fixed[: steps.numel()] = (fixed[: steps.numel()] + weights.view(-1, 1, 1, 1) * residual).clamp(0.0, 1.0)
+        out.append(fixed)
+        done += count
     return out
 
 
@@ -1006,7 +1047,14 @@ class LtxAdapter:
         # every new segment publishes exactly recipe.SEGMENT_FRAMES.
         dropped = request.frames - request.output_frames
         lead = dropped if request.prefix is not None else 0
+        residual = None
+        if lead:
+            # What the render's reconstruction of the anchor lost: carried into the first new frames.
+            rebuilt = frame_at(batches, lead - 1)
+            residual = load_anchor_pixels(request.conditioning[0].path, rebuilt) - rebuilt
         batches = drop_leading_frames(batches, lead) if lead else drop_trailing_frames(batches, dropped)
+        if residual is not None:
+            batches = carry_seam_residual(batches, residual, recipe.SEAM_RESIDUAL_FRAMES)
         frames = sum(int(b.shape[0]) for b in batches)
         if frames != request.output_frames:
             raise WorkerFailure(f"kept {frames} frames of the render, expected {request.output_frames}")

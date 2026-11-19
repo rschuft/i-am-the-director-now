@@ -144,13 +144,13 @@ def test_seeded_opening_then_continuation_on_one_resident_worker(tmp_path) -> No
         assert cont.vram_allocated_after_bytes <= opening.vram_allocated_after_bytes + GiB // 4
         assert cont.vram_reserved_after_bytes <= opening.vram_reserved_after_bytes + GiB
         for done in (opening, cont):
-            assert (done.width, done.height, done.stage1_width, done.stage1_height) == (576, 320, 288, 160)
+            assert (done.width, done.height, done.stage1_width, done.stage1_height) == (768, 448, 384, 224)
             assert done.has_audio and done.audio_sample_rate > 0
             probe = _ffprobe(Path(done.media_path))
             video = next(s for s in probe["streams"] if s["codec_type"] == "video")
             audio = next(s for s in probe["streams"] if s["codec_type"] == "audio")
-            assert (video["codec_name"], video["width"], video["height"]) == ("h264", 576, 320)
-            assert int(video["nb_read_frames"]) == 241 and video["avg_frame_rate"] == "24/1"  # R1: about 10 s
+            assert (video["codec_name"], video["width"], video["height"]) == ("h264", 768, 448)
+            assert int(video["nb_read_frames"]) == 288 and video["avg_frame_rate"] == "24/1"  # 12 s published
             assert audio["codec_name"] == "aac"
             assert abs(float(video["duration"]) - float(audio["duration"])) < 0.15
             print(
@@ -178,7 +178,7 @@ def _package_real_actions(media: Path, jobs) -> None:
         packed = package_action(tools, staging_root=staging, request=request, result=done, direction=direction)
         manifest = read_part_manifest(packed.staging_dir, "action")  # seal + file checksums verify
         assert manifest == packed.manifest and manifest["publishable"] is False
-        verify_anchor(packed.anchor.path, packed.anchor.sha256, 576, 320)
+        verify_anchor(packed.anchor.path, packed.anchor.sha256, 768, 448)
         assert packed.anchor.frame_index == 240
         prov = manifest["provenance"]
         assert (prov["mode"], prov["revision"]) == (request.mode, request.revision)

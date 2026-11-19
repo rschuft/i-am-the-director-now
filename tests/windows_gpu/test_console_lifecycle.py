@@ -9,7 +9,7 @@ interpreter) is captured while the app runs, with handles held, and every one of
 exited afterwards.
 
 - :func:`test_ctrl_c_stops_the_app_director_and_warm_gpu_worker` (``windows_gpu``): the default
-  launch, i.e. with the startup warm-up (the GPU worker loads and pre-encodes the idle prompt).
+  launch, i.e. with the startup warm-up (the GPU worker loads its pipeline before the first scene).
   After ``GPU worker ready`` a page's event stream (``GET /api/events``, as an open tab holds it)
   is attached, then Ctrl+C must shut down gracefully and promptly: the stream ends with its
   ``closed`` event, the console shows no ``ERROR`` line, traceback or ``CancelledError`` (uvicorn
@@ -28,7 +28,6 @@ Opt-in, gated on the verified model bundles; run in the foreground under memwatc
 from __future__ import annotations
 
 import ctypes
-import hashlib
 import json
 import os
 import re
@@ -44,7 +43,6 @@ from pathlib import Path
 import pytest
 
 from i_am_the_director_now import __version__
-from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.models.resolver import BundleUnavailableError, resolve_bundle
 from i_am_the_director_now.settings import load_settings
 
@@ -445,15 +443,11 @@ def test_ctrl_c_stops_the_app_director_and_warm_gpu_worker(tmp_path) -> None:
             assert bad not in console_text, console_text[-3000:]
         log = _log_tail(SETTINGS.logs_dir / "gpu-worker.log")
         assert "shutdown requested" in log and "exiting" in log  # graceful protocol shutdown, not a kill
-        label = hashlib.sha256(recipe.IDLE_PROMPT.encode("utf-8")).hexdigest()[:12]
-        assert f"prompt encoding cache miss {label}" in log  # the warm-up encoded exactly the idle prompt key
-        warmed = re.search(r"prompt encoding cache warmed with the idle prompt in (\d+) ms", log)
-        assert warmed, log[-3000:]
-        mem = re.findall(r"mem (ready|warmed): (.*)", log)
+        mem = re.findall(r"mem (ready): (.*)", log)
         evidence = {
             "port": port, "app_ready_s": round(app_ready_s, 2), "app_reported_started_s": float(ready.group(1)),
             "worker_ready_s": round(worker_ready_s, 2), "worker_reported_ready_s": float(warm.group(1)),
-            "warm_encode_ms": int(warmed.group(1)), "ctrl_c_to_exit_s": round(stopped_s, 2), "pwsh_exit_code": code,
+            "ctrl_c_to_exit_s": round(stopped_s, 2), "pwsh_exit_code": code,
             "event_stream_tail": page.lines[-4:],
             "tree": [{"pid": p, "parent": pp, "exe": e} for p, pp, e in tree], "worker_mem": mem,
             "console_tail": text[-2500:],
