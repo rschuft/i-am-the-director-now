@@ -31,6 +31,9 @@ dev = [
     # headless; no browser binaries are downloaded.
     "playwright>=1.65",
     "pytest>=8.3",
+    # Identity/ageing yardstick (dev/identity_eval, post-S13 I1): YuNet face detection and SFace
+    # identity through OpenCV's DNN module. Evaluation tooling only; the app never imports it.
+    "opencv-python-headless==4.14.0.94",
 ]
 
 [build-system]

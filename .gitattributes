@@ -6,3 +6,5 @@
 *.mp4 binary
 *.gguf binary
 *.safetensors binary
+# The frozen yardstick thresholds are hashed byte for byte (dev/identity_eval/thresholds.py).
+dev/identity_eval/thresholds.json text eol=lf

@@ -51,7 +51,18 @@ cloudpickle (BSD-3-Clause), tqdm (MPL-2.0 AND MIT), colour-science (BSD-3-Clause
 
 Development only: pytest (MIT), httpx (BSD-3-Clause), playwright 1.65.2 (Apache-2.0; the
 wheel bundles its Node.js driver; no browser is downloaded, the browser contracts drive the
-system-installed Microsoft Edge) with greenlet 3.5.6 (MIT AND PSF-2.0).
+system-installed Microsoft Edge) with greenlet 3.5.6 (MIT AND PSF-2.0), and opencv-python-headless
+4.14.0.94 (Apache-2.0; the wheel bundles third-party libraries under their own licenses) for the
+identity/ageing yardstick in `dev/identity_eval/` (evaluation tooling; the app never imports it).
+
+Evaluation models (fetched into `.local/cache/eval-models/` by `dev/identity_eval/fetch_models.py`,
+never committed, never used by the app), from the official OpenCV Zoo (https://github.com/opencv/opencv_zoo),
+read 2026-11-19:
+
+| Model | Zoo commit | License | SHA-256 |
+|---|---|---|---|
+| YuNet face detector `face_detection_yunet_2023mar.onnx` | f12e1279 | MIT | `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4` |
+| SFace face recognizer `face_recognition_sface_2021dec.onnx` | ba91a3b9 | Apache-2.0 | `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79` |
 
 ## Test fixtures
 
