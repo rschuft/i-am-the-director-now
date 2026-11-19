@@ -26,7 +26,7 @@ from i_am_the_director_now.childproc import rotate_logs  # noqa: E402
 from i_am_the_director_now.models.overrides import OverrideSettingError, disabled_slots  # noqa: E402
 from i_am_the_director_now.server.api import AppServer as _StreamEndingServer  # noqa: E402
 from i_am_the_director_now.server.api import uvicorn_config  # noqa: E402
-from i_am_the_director_now.settings import DEFAULT_PORT, load_settings  # noqa: E402
+from i_am_the_director_now.settings import DEFAULT_PORT, STATE_ROOT_ENV, StateRootError, load_settings  # noqa: E402
 
 log = logging.getLogger("i_am_the_director_now")
 
@@ -68,10 +68,12 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging()
     try:
         disabled_slots()  # a mistyped IATDN_DISABLE_OVERRIDES stops the launch before anything starts
-    except OverrideSettingError as exc:
+        settings = load_settings(port=args.port)  # so does an unusable IATDN_STATE_ROOT (never a .local fallback)
+    except (OverrideSettingError, StateRootError) as exc:
         log.error("%s", exc)
         return 2
-    settings = load_settings(port=args.port)
+    if settings.state_root is not None:
+        log.info("State root %s (%s): database, media, logs and prompt edits", settings.state_root, STATE_ROOT_ENV)
     rotate_logs(settings.run_logs())  # keep the previous runs' logs (bounded) instead of truncating them
     server = AppServer(
         uvicorn_config(settings, warm_up=not args.no_warmup),

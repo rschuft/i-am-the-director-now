@@ -3,17 +3,33 @@
 The clone is the installation root: every managed path resolves under it, and
 runtime state lives under the ignored ``.local/`` directory. The web server
 binds to the IPv4 loopback address only; the host is not configurable.
+
+Test seam: ``IATDN_STATE_ROOT=<absolute dir>`` moves the user's state - the scene
+database, the media tree, the run logs and the prompt edit files - to
+``<dir>\\data``, ``\\media``, ``\\logs`` and ``\\config``, for ``start.ps1``, the
+doctor and the app alike (models, tools, the recorded FFmpeg and caches stay the
+clone's). Unset, nothing changes. Set, it fails closed: a value that is empty,
+relative, or overlaps the clone's own ``.local`` state folders stops the launch
+(:class:`StateRootError`); there is no fallback to ``.local``.
 """
 
 from __future__ import annotations
 
+import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 LOOPBACK_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
+STATE_ROOT_ENV = "IATDN_STATE_ROOT"
+STATE_DIRS = ("config", "data", "media", "logs")  # the user's state under .local (or under a state root)
 
 _PACKAGE_DIR = Path(__file__).resolve().parent
+
+
+class StateRootError(ValueError):
+    """``IATDN_STATE_ROOT`` is set but unusable: nothing may start on it (and nothing falls back to ``.local``)."""
 
 
 def find_repo_root(start: Path = _PACKAGE_DIR) -> Path:
@@ -28,12 +44,22 @@ def find_repo_root(start: Path = _PACKAGE_DIR) -> Path:
 class Settings:
     repo_root: Path
     port: int = DEFAULT_PORT
+    state_root: Path | None = None  # None: the state lives under .local (see IATDN_STATE_ROOT)
 
     def __post_init__(self) -> None:
         root = self.repo_root.resolve()
         object.__setattr__(self, "repo_root", root)
         if not 1 <= self.port <= 65535:
             raise ValueError(f"port out of range: {self.port}")
+        if self.state_root is not None:
+            object.__setattr__(self, "state_root", _checked_state_root(root, Path(self.state_root)))
+            outside = {name: path for name, path in self.state_paths().items()
+                       if not path.is_relative_to(self.state_root)}  # fmt: skip
+            if outside:
+                raise StateRootError(f"state paths outside the state root {self.state_root}: {outside}")
+
+    def _state_dir(self, name: str) -> Path:
+        return (self.state_root if self.state_root is not None else self.local_dir) / name
 
     @property
     def host(self) -> str:
@@ -79,11 +105,12 @@ class Settings:
 
     @property
     def config_dir(self) -> Path:
-        return self.local_dir / "config"
+        """The user's prompt edit files (``ffmpeg.json`` stays under the clone's ``.local\\config``)."""
+        return self._state_dir("config")
 
     @property
     def data_dir(self) -> Path:
-        return self.local_dir / "data"
+        return self._state_dir("data")
 
     @property
     def state_db_file(self) -> Path:
@@ -92,7 +119,7 @@ class Settings:
 
     @property
     def media_dir(self) -> Path:
-        return self.local_dir / "media"
+        return self._state_dir("media")
 
     @property
     def media_staging_dir(self) -> Path:
@@ -111,11 +138,11 @@ class Settings:
     @property
     def ffmpeg_config_file(self) -> Path:
         """FFmpeg/ffprobe resolution recorded by bootstrap; never a hardcoded tool path."""
-        return self.config_dir / "ffmpeg.json"
+        return self.local_dir / "config" / "ffmpeg.json"
 
     @property
     def logs_dir(self) -> Path:
-        return self.local_dir / "logs"
+        return self._state_dir("logs")
 
     @property
     def gpu_worker_log(self) -> Path:
@@ -145,6 +172,22 @@ class Settings:
         """Tracked pins for non-Python components (llama.cpp, FFmpeg, uv, LTX source)."""
         return self.repo_root / "components.lock.toml"
 
+    def state_paths(self) -> dict[str, Path]:
+        """Every path of the user's state: what ``IATDN_STATE_ROOT`` moves (prompt edits are files in ``config``)."""
+        return {
+            "config": self.config_dir,
+            "director_prompt": self.director_prompt_file,
+            "data": self.data_dir,
+            "state_db": self.state_db_file,
+            "media": self.media_dir,
+            "media_staging": self.media_staging_dir,
+            "media_published": self.media_published_dir,
+            "media_uploads": self.media_uploads_dir,
+            "logs": self.logs_dir,
+            "gpu_worker_log": self.gpu_worker_log,
+            "director_log": self.director_log,
+        }
+
     def managed_paths(self) -> dict[str, Path]:
         return {
             "venv": self.venv_dir,
@@ -164,5 +207,45 @@ class Settings:
         }
 
 
-def load_settings(port: int = DEFAULT_PORT) -> Settings:
-    return Settings(repo_root=find_repo_root(), port=port)
+def _checked_state_root(repo_root: Path, given: Path) -> Path:
+    """The resolved state root, refusing one that is relative or overlaps the clone's own state folders.
+
+    The clone's ``.local`` state folders are compared by name only (never opened or resolved), and the
+    given path is checked by name before it is resolved, so a value naming one of them is refused
+    without touching it; the resolved path (junctions followed) is checked again.
+    """
+    if not given.is_absolute():
+        raise StateRootError(f"{STATE_ROOT_ENV} must be an absolute path, not {str(given)!r}")
+    named = _refuse_overlap(repo_root, Path(os.path.normpath(given)))  # by name first: never resolve .local\data
+    return _refuse_overlap(repo_root, named.resolve())
+
+
+def _refuse_overlap(repo_root: Path, root: Path) -> Path:
+    for name in STATE_DIRS:
+        own = repo_root / ".local" / name
+        if root.is_relative_to(own) or own.is_relative_to(root):
+            raise StateRootError(f"{STATE_ROOT_ENV}={root} overlaps the clone's own state folder {own}; "
+                                 "use a separate folder")  # fmt: skip
+    return root
+
+
+def state_root_from(environ: Mapping[str, str]) -> Path | None:
+    """``IATDN_STATE_ROOT`` from ``environ``: None when unset; set but empty is an error, never "unset"."""
+    if STATE_ROOT_ENV not in environ:
+        return None
+    value = environ[STATE_ROOT_ENV]
+    if not value.strip():
+        raise StateRootError(f"{STATE_ROOT_ENV} is set but empty")
+    return Path(value)
+
+
+def load_settings(
+    port: int = DEFAULT_PORT, *, repo_root: Path | None = None, environ: Mapping[str, str] | None = None
+) -> Settings:
+    """The settings every entry point uses (the app, the doctor, the GPU worker); honours ``IATDN_STATE_ROOT``.
+
+    Raises :class:`StateRootError` when that variable is set but unusable.
+    """
+    root = find_repo_root() if repo_root is None else repo_root
+    state_root = state_root_from(os.environ if environ is None else environ)
+    return Settings(repo_root=root, port=port, state_root=state_root)

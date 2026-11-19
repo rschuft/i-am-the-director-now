@@ -433,3 +433,18 @@ def test_main_preflight_uses_only_models_and_port(tmp_path, monkeypatch, flag) -
     monkeypatch.setattr(doctor, "run_preflight", lambda ctx, emit: seen.append(ctx.port) or [])
     monkeypatch.setattr(doctor, "run_checks", lambda ctx, emit: pytest.fail("full checks ran"))
     assert doctor.main([flag, "--port", "9001"]) == 0 and seen == [9001]
+
+
+@pytest.mark.parametrize("flag", [[], ["--preflight"]])
+def test_main_honours_the_state_root_and_refuses_an_unusable_one(tmp_path, monkeypatch, capsys, flag) -> None:
+    seen = []
+    monkeypatch.setattr(doctor, "find_repo_root", lambda: tmp_path / "clone")
+    monkeypatch.setattr(doctor, "run_preflight", lambda ctx, emit: seen.append(ctx.settings) or [])
+    monkeypatch.setattr(doctor, "run_checks", lambda ctx, emit: seen.append(ctx.settings) or [])
+    monkeypatch.setenv("IATDN_STATE_ROOT", str(tmp_path / "roots"))
+    assert doctor.main(flag) == 0
+    assert seen[0].state_db_file == (tmp_path / "roots" / "data" / "state.sqlite3").resolve()
+    assert seen[0].media_dir == (tmp_path / "roots" / "media").resolve()  # what check_database / check_media read
+    monkeypatch.setenv("IATDN_STATE_ROOT", str(tmp_path / "clone" / ".local"))
+    assert doctor.main(flag) == 1 and len(seen) == 1  # no check ran: start.ps1 stops before the app
+    assert "FAIL  state-root:" in capsys.readouterr().out

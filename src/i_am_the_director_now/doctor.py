@@ -9,6 +9,8 @@ exit code is 1 when any check FAILs. Nothing is installed, downloaded, repaired 
 Options: ``--deep`` re-hashes every model file (about 75 GB; the default compares sizes with
 the verified manifest), ``--port N`` (default 8765), ``--preflight`` (start.ps1: only the checks
 a launch cannot survive - model bundles and the port - printed only when they fail).
+``IATDN_STATE_ROOT`` (a test seam, see :mod:`.settings`) moves the database and media checks to
+that root with the app; set but unusable, it is a FAIL in both modes.
 
 The Hugging Face check runs ``hf auth whoami`` with its output discarded and reports only
 whether it succeeded; the token is never read or printed.
@@ -37,7 +39,15 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now import __version__
-from i_am_the_director_now.settings import DEFAULT_PORT, LOOPBACK_HOST, Settings, find_repo_root
+from i_am_the_director_now.settings import (
+    DEFAULT_PORT,
+    LOOPBACK_HOST,
+    STATE_ROOT_ENV,
+    Settings,
+    StateRootError,
+    find_repo_root,
+    load_settings,
+)
 
 OK, WARN, FAIL = "OK", "WARN", "FAIL"
 GIB = 1 << 30
@@ -606,15 +616,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--preflight", action="store_true", help="start.ps1: models and port only")
     args = parser.parse_args(argv)
-    ctx = Context(Settings(find_repo_root()), deep=args.deep, port=args.port)
 
     def emit(check: Check) -> None:
         print(check.line(), flush=True)
 
+    try:  # the app's own resolution, IATDN_STATE_ROOT included: an unusable value stops start.ps1 here
+        settings = load_settings(args.port, repo_root=find_repo_root())
+    except StateRootError as exc:
+        emit(Check("state-root", FAIL, str(exc), f"fix or remove the {STATE_ROOT_ENV} environment variable"))
+        return 1
+    ctx = Context(settings, deep=args.deep, port=args.port)
     if args.preflight:
         checks = run_preflight(ctx, emit)
     else:
         print(f"I Am the Director Now {__version__} - {ctx.root}", flush=True)
+        if settings.state_root is not None:
+            emit(Check("state-root", OK, f"database, media, logs and prompt edits under {settings.state_root} "
+                                         f"({STATE_ROOT_ENV})"))  # fmt: skip
         checks = run_checks(ctx, emit)
     return 1 if any(c.status == FAIL for c in checks) else 0
 

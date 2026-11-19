@@ -2,15 +2,17 @@
 
 Each launch is the real :func:`create_app` with the real runtime factory, in this process
 (TestClient lifespan): overrides are read, the real CPU llama-server starts and runs its
-image-grounded probe, the selection is recorded in the real ``.local\\data\\state.sqlite3`` and
-served by ``/api/state`` and ``/api/director/status``. The GPU worker starts lazily and is never
-started here (no render). Overrides are NTFS hard links to the verified downloaded files (same
+image-grounded probe, the selection is recorded in the scene database and served by ``/api/state`` and
+``/api/director/status``. The app's state is on scratch roots (tests/windows_gpu/scratch_roots.py: database,
+media, logs and prompt edits under ``<tmp_path>/roots``, shared by the five launches); nothing of the Owner's
+configuration, data, media or logs is read or written. The models and overrides are the clone's own.
+The GPU worker starts lazily and is never started here (no render). Overrides are NTFS hard links to the verified downloaded files (same
 volume, no copies); only the links are deleted afterwards, never the downloaded files.
 
 Launches: A defaults -> B director pair (model.gguf + mmproj.gguf) selected and validated ->
 C an incompatible pair (the projector as model.gguf) rejected, default director, the GPU bundle
-unchanged and the persisted scene still served -> D the video VAE in ``video_vae\\`` selected ->
-E the audio VAE in ``video_vae\\`` rejected. Evidence: ``<tmp_path>/s11-overrides.json``.
+unchanged (a persisted scene, if the roots held one, still served) -> D the video VAE in ``video_vae\\``
+selected -> E the audio VAE in ``video_vae\\`` rejected. Evidence: ``<tmp_path>/s11-overrides.json``.
 
 Opt-in; refuses to run unless ``.local\\models\\overrides`` is absent or empty:
     .venv\\Scripts\\python.exe -I -m pytest -m director_live tests/contract/test_model_overrides_live.py -s
@@ -19,6 +21,7 @@ Opt-in; refuses to run unless ``.local\\models\\overrides`` is absent or empty:
 from __future__ import annotations
 
 import ctypes
+import importlib.util
 import json
 import os
 import sys
@@ -34,7 +37,8 @@ from i_am_the_director_now.settings import load_settings
 
 pytestmark = [pytest.mark.director_live, pytest.mark.skipif(sys.platform != "win32", reason="Windows app")]
 
-SETTINGS = load_settings()
+SETTINGS = load_settings(environ={})  # the clone's models and overrides; the app's state is on scratch roots
+REPO = Path(__file__).resolve().parents[2]
 BASE = f"http://127.0.0.1:{SETTINGS.port}"
 OVERRIDES = SETTINGS.models_overrides_dir
 try:
@@ -80,9 +84,17 @@ def _clear_slot(slot: str) -> None:
         directory.rmdir()
 
 
-def _launch(name: str, evidence: dict) -> dict:
+def _scratch(root: Path):
+    spec = importlib.util.spec_from_file_location("scratch_roots", REPO / "tests" / "windows_gpu" / "scratch_roots.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module.scratch_settings(root, SETTINGS.port)
+
+
+def _launch(name: str, evidence: dict, roots) -> dict:
     started = time.perf_counter()
-    with TestClient(create_app(SETTINGS), base_url=BASE) as c:
+    with TestClient(create_app(roots), base_url=BASE) as c:
         ready_s = time.perf_counter() - started
         assert c.get("/").status_code == 200
         state = c.get("/api/state").json()
@@ -121,17 +133,18 @@ def _launch(name: str, evidence: dict) -> dict:
 @pytest.mark.skipif(SKIP is not None, reason=SKIP or "")
 def test_file_drop_overrides_across_real_launches(tmp_path) -> None:
     evidence: dict = {}
+    roots = _scratch(tmp_path / "roots")
     cache = SETTINGS.cache_dir / "model-hashes.json"
     cache_existed = cache.exists()
     try:
-        a = _launch("A_defaults", evidence)
+        a = _launch("A_defaults", evidence, roots)
         assert a["director_source"] == "default" and a["slots"] == {} and a["multimodal_validated"]
         d0, g0 = a["director_bundle_id"], a["gpu_bundle_id"]
 
         _link(DIRECTOR.files[MODEL], "director", "model.gguf")
         _link(DIRECTOR.files[MMPROJ], "director", "mmproj.gguf")
         t = time.perf_counter()
-        b = _launch("B_director_pair", evidence)
+        b = _launch("B_director_pair", evidence, roots)
         evidence["B_director_pair"]["launch_incl_first_hash_s"] = round(time.perf_counter() - t, 2)
         assert b["slots"]["director"]["status"] == "selected" and b["director_source"] == "override"
         assert b["multimodal_validated"] and b["director_bundle_id"] != d0 and b["gpu_bundle_id"] == g0
@@ -140,7 +153,7 @@ def test_file_drop_overrides_across_real_launches(tmp_path) -> None:
 
         (OVERRIDES / "director" / "model.gguf").unlink()
         _link(DIRECTOR.files[MMPROJ], "director", "model.gguf")  # the projector posing as the model
-        c = _launch("C_incompatible_director", evidence)
+        c = _launch("C_incompatible_director", evidence, roots)
         assert c["slots"]["director"]["status"] == "rejected" and "is a projector" in c["slots"]["director"]["reason"]
         assert c["director_bundle_id"] == d0 and c["director_source"] == "default" and c["multimodal_validated"]
         assert c["gpu_bundle_id"] == g0 and c["last_known_good"]["director_bundle_id"] == b["director_bundle_id"]
@@ -149,12 +162,12 @@ def test_file_drop_overrides_across_real_launches(tmp_path) -> None:
         _clear_slot("director")
 
         _link(LTX.files[VIDEO_VAE], "video_vae", "ltx-2.5-video-vae-conv-bf16.safetensors")
-        d = _launch("D_video_vae", evidence)
+        d = _launch("D_video_vae", evidence, roots)
         assert d["slots"]["video_vae"]["status"] == "selected" and d["gpu_bundle_id"] != g0 and d["director_bundle_id"] == d0
         _clear_slot("video_vae")
 
         _link(LTX.files[AUDIO_VAE], "video_vae", "ltx-2.5-audio-vae-bf16.safetensors")
-        e = _launch("E_audio_vae_in_video_slot", evidence)
+        e = _launch("E_audio_vae_in_video_slot", evidence, roots)
         assert e["slots"]["video_vae"]["status"] == "rejected" and "belongs in the audio_vae slot" in e["slots"]["video_vae"]["reason"]
         assert e["gpu_bundle_id"] == g0 and e["last_known_good"]["gpu_bundle_id"] == d["gpu_bundle_id"]
     finally:

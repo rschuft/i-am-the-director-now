@@ -32,6 +32,12 @@
     Ignore every model override in .local\models\overrides for this run (the files stay
     in place): sets IATDN_DISABLE_OVERRIDES=all. To ignore single slots, set the variable
     yourself, e.g.  $env:IATDN_DISABLE_OVERRIDES = 'director'
+
+.NOTES
+    Test seam: when IATDN_STATE_ROOT names an absolute folder, the doctor's preflight and the
+    app keep the scene database, media, logs and prompt edits in its data, media, logs and
+    config subfolders instead of .local (models, tools and FFmpeg stay the clone's). An empty,
+    relative or overlapping value stops the launch; unset, nothing changes.
 #>
 [CmdletBinding()]
 param(
@@ -64,6 +70,9 @@ foreach ($name in 'VIRTUAL_ENV', 'CONDA_PREFIX', 'PYTHONHOME', 'PYTHONPATH') {
     Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
 }
 if ($NoOverrides) { $env:IATDN_DISABLE_OVERRIDES = 'all' }  # this process and its children only
+if (Test-Path -LiteralPath 'Env:IATDN_STATE_ROOT') {
+    Write-Host "[start] State root (IATDN_STATE_ROOT): $env:IATDN_STATE_ROOT"  # checked by the doctor and the app
+}
 
 # Model bundles and the port: one line per problem, with its fix (python -m ...doctor --preflight).
 & $Py -I -m i_am_the_director_now.doctor --preflight --port $Port

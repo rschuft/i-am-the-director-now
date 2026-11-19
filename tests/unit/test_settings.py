@@ -5,7 +5,10 @@ import pytest
 from i_am_the_director_now.settings import (
     DEFAULT_PORT,
     LOOPBACK_HOST,
+    STATE_DIRS,
+    STATE_ROOT_ENV,
     Settings,
+    StateRootError,
     find_repo_root,
     load_settings,
 )
@@ -51,3 +54,67 @@ def test_find_repo_root_fails_outside_a_clone(tmp_path: Path) -> None:
 def test_port_out_of_range_rejected(port: int) -> None:
     with pytest.raises(ValueError):
         Settings(repo_root=REPO_ROOT, port=port)
+
+
+# --- IATDN_STATE_ROOT: the user's state on another root (test seam), fail-closed ------------------
+
+
+def test_without_a_state_root_the_state_stays_under_local(tmp_path: Path) -> None:
+    settings = load_settings(repo_root=tmp_path, environ={})
+    local = tmp_path.resolve() / ".local"
+    assert settings.state_root is None
+    assert (settings.config_dir, settings.data_dir, settings.media_dir, settings.logs_dir) == tuple(
+        local / n for n in STATE_DIRS)
+    assert settings.state_db_file == local / "data" / "state.sqlite3"
+    assert settings.director_prompt_file == local / "config" / "director.system.md"
+    assert settings.ffmpeg_config_file == local / "config" / "ffmpeg.json"
+
+
+def test_a_state_root_moves_every_state_path_and_nothing_else(tmp_path: Path) -> None:
+    clone, scratch = tmp_path / "clone", tmp_path / "scratch"
+    settings = load_settings(port=9001, repo_root=clone, environ={STATE_ROOT_ENV: str(scratch)})
+    plain = Settings(repo_root=clone)
+    assert settings.state_root == scratch.resolve() and settings.port == 9001
+    for name, path in settings.state_paths().items():
+        assert path.is_relative_to(scratch.resolve()) and not path.is_relative_to(plain.local_dir), name
+    assert settings.config_dir == scratch.resolve() / "config" and settings.logs_dir == scratch.resolve() / "logs"
+    for unchanged in ("ffmpeg_config_file", "models_downloaded_dir", "models_overrides_dir", "bundle_manifest_file",
+                      "cache_dir", "tools_dir", "upstream_dir", "local_dir", "default_director_prompt"):
+        assert getattr(settings, unchanged) == getattr(plain, unchanged), unchanged
+
+
+@pytest.mark.parametrize("value", ["", "   ", "relative\roots", ".local"])
+def test_an_empty_or_relative_state_root_is_refused(tmp_path: Path, value: str) -> None:
+    with pytest.raises(StateRootError):
+        load_settings(repo_root=tmp_path, environ={STATE_ROOT_ENV: value})
+
+
+@pytest.mark.parametrize("rel", ["", ".local", ".local/data", ".local/media/x", ".local/logs", ".local/config",
+                                 ".local/config/sub"])
+def test_a_state_root_overlapping_the_clones_own_state_is_refused(tmp_path: Path, rel: str, monkeypatch) -> None:
+    clone = tmp_path / "clone"
+    resolved: list[Path] = []
+    real_resolve = Path.resolve
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: resolved.append(self) or real_resolve(self, strict))
+    with pytest.raises(StateRootError, match="overlaps"):
+        load_settings(repo_root=clone, environ={STATE_ROOT_ENV: str(clone / rel)})
+    # refused by name: the clone's own state folders are never resolved (resolving opens the folder)
+    assert not [p for p in resolved for n in STATE_DIRS if p.is_relative_to(clone / ".local" / n)], resolved
+    with pytest.raises(StateRootError, match="overlaps"):
+        Settings(repo_root=clone, state_root=Path(clone.anchor))  # a drive root holds everything
+
+
+def test_a_state_root_beside_the_state_folders_is_accepted(tmp_path: Path) -> None:
+    clone = tmp_path / "clone"
+    settings = load_settings(repo_root=clone, environ={STATE_ROOT_ENV: str(clone / ".local" / "cache" / "roots")})
+    assert settings.state_db_file == (clone / ".local" / "cache" / "roots" / "data" / "state.sqlite3").resolve()
+
+
+def test_a_subclass_moving_a_state_path_off_the_state_root_is_refused(tmp_path: Path) -> None:
+    class Leaky(Settings):
+        @property
+        def logs_dir(self) -> Path:
+            return self.local_dir / "logs"
+
+    with pytest.raises(StateRootError, match="outside the state root"):
+        Leaky(repo_root=tmp_path / "clone", state_root=tmp_path / "scratch")

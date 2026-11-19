@@ -18,6 +18,11 @@ exited afterwards.
 - :func:`test_closing_the_console_kills_the_app_tree` (``director_live``): ``-NoWarmup`` (no GPU),
   then the console is closed; the app's kill-on-close jobs must take the director with it.
 
+Both run on scratch roots: the console's environment sets ``IATDN_STATE_ROOT=<tmp_path>/roots``, so the
+doctor's preflight and the app keep the database, media, logs and prompt edits there (asserted before the
+console is created, and afterwards from the console's own lines and the files written). The Owner's
+``.local`` state is never read or written.
+
 The test process restores normal Ctrl+C processing before it creates the console, because a
 harness may have started it in a process group that ignores Ctrl+C, and children inherit that.
 Opt-in, gated on the verified model bundles; run in the foreground under memwatch:
@@ -44,12 +49,14 @@ import pytest
 
 from i_am_the_director_now import __version__
 from i_am_the_director_now.models.resolver import BundleUnavailableError, resolve_bundle
-from i_am_the_director_now.settings import load_settings
+from i_am_the_director_now.settings import Settings, load_settings
+
+from .scratch_roots import assert_scratch_only, scratch_environment
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows console")
 
 REPO = Path(__file__).resolve().parents[2]
-SETTINGS = load_settings()
+SETTINGS = load_settings(environ={})  # the clone's models only; the launched app's state is on scratch roots
 APP_READY_CEILING_S = 180.0  # hang bounds, not expected durations
 WORKER_READY_CEILING_S = 900.0
 STOP_CEILING_S = 120.0
@@ -72,6 +79,7 @@ k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
 HPCON = ctypes.c_void_p
 EXTENDED_STARTUPINFO_PRESENT = 0x00080000
+CREATE_UNICODE_ENVIRONMENT = 0x00000400
 PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE = 0x00020016
 STARTF_USESTDHANDLES = 0x00000100
 SYNCHRONIZE = 0x00100000
@@ -158,7 +166,7 @@ def _check(ok, what: str) -> None:
 class PseudoConsole:
     """One process in its own pseudo console. Output is drained continuously (ConPTY needs it)."""
 
-    def __init__(self, command_line: str, cwd: str, cols: int = 400, rows: int = 50) -> None:
+    def __init__(self, command_line: str, cwd: str, env: dict[str, str], cols: int = 400, rows: int = 50) -> None:
         in_read, in_write, out_read, out_write = (wintypes.HANDLE() for _ in range(4))
         _check(k32.CreatePipe(ctypes.byref(in_read), ctypes.byref(in_write), None, 0), "CreatePipe")
         _check(k32.CreatePipe(ctypes.byref(out_read), ctypes.byref(out_write), None, 0), "CreatePipe")
@@ -189,8 +197,13 @@ class PseudoConsole:
             info.lpAttributeList = ctypes.cast(attrs, ctypes.c_void_p)
             pi = PROCESS_INFORMATION()
             cmd = ctypes.create_unicode_buffer(command_line)
-            _check(k32.CreateProcessW(None, cmd, None, None, False, EXTENDED_STARTUPINFO_PRESENT, None, cwd,
-                                      ctypes.byref(info), ctypes.byref(pi)), "CreateProcessW")  # fmt: skip
+            block = "".join(f"{k}={v}\0" for k, v in sorted(env.items(), key=lambda kv: kv[0].upper())) + "\0"
+            environment = (ctypes.c_wchar * len(block))(*block)  # embedded NULs kept (not a C string)
+            # No CREATE_NO_WINDOW: it detaches the child from the pseudo console (no output, Ctrl+C never
+            # arrives). The pseudo console itself has no window.
+            _check(k32.CreateProcessW(None, cmd, None, None, False, EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                                      ctypes.cast(environment, ctypes.c_void_p), cwd, ctypes.byref(info),
+                                      ctypes.byref(pi)), "CreateProcessW")  # fmt: skip
         finally:
             k32.DeleteProcThreadAttributeList(attrs)
         k32.CloseHandle(pi.hThread)
@@ -338,12 +351,30 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def _launch(port: int, *switches: str) -> PseudoConsole:
+def _launch(port: int, roots: Path, *switches: str) -> tuple[PseudoConsole, Settings]:
+    """``start.ps1`` with ``IATDN_STATE_ROOT=roots``: the doctor and the app keep every state path under ``roots``.
+
+    Fail-closed before anything runs: the state paths as the doctor and the app resolve them (both through
+    ``load_settings`` from this exact environment) must all be under ``roots`` and none in the clone's ``.local``.
+    """
+    roots.mkdir(parents=True, exist_ok=True)
+    env = scratch_environment(roots)
+    settings = load_settings(port, environ=env)  # doctor.main and the app's main resolve exactly this
+    assert_scratch_only(settings, roots)
     k32.SetConsoleCtrlHandler.argtypes = (ctypes.c_void_p, wintypes.BOOL)
     k32.SetConsoleCtrlHandler(None, False)  # normal Ctrl+C processing, inherited by the console's processes
     script = REPO / "scripts" / "start.ps1"
     command = f'"{shutil.which("pwsh")}" -NoProfile -NonInteractive -File "{script}" -Port {port} {" ".join(switches)}'
-    return PseudoConsole(command.strip(), str(REPO))
+    return PseudoConsole(command.strip(), str(REPO), env), settings
+
+
+def _assert_ran_on_scratch(console: PseudoConsole, settings: Settings) -> None:
+    """start.ps1 and the app announced the scratch root; the app's database and logs were written there."""
+    text = console.text()
+    assert f"[start] State root (IATDN_STATE_ROOT): {settings.state_root}" in text, text[-3000:]
+    assert f"State root {settings.state_root} (IATDN_STATE_ROOT)" in text, text[-3000:]
+    for path in (settings.state_db_file, settings.director_log):
+        assert path.is_file(), path
 
 
 def _health(port: int) -> dict:
@@ -405,7 +436,7 @@ def test_ctrl_c_stops_the_app_director_and_warm_gpu_worker(tmp_path) -> None:
     port = _free_port()
     _mark("launch")
     launched = time.monotonic()
-    console = _launch(port)
+    console, settings = _launch(port, tmp_path / "roots")
     watched = None
     try:
         ready = console.wait_for(rf"is ready at http://127\.0\.0\.1:{port}/ \(started in ([0-9.]+) s", APP_READY_CEILING_S)
@@ -441,13 +472,14 @@ def test_ctrl_c_stops_the_app_director_and_warm_gpu_worker(tmp_path) -> None:
         console_text = strip_vt(text)
         for bad in ("ERROR", "Traceback", "CancelledError", "timeout graceful shutdown exceeded"):
             assert bad not in console_text, console_text[-3000:]
-        log = _log_tail(SETTINGS.logs_dir / "gpu-worker.log")
+        _assert_ran_on_scratch(console, settings)
+        log = _log_tail(settings.gpu_worker_log)
         assert "shutdown requested" in log and "exiting" in log  # graceful protocol shutdown, not a kill
         mem = re.findall(r"mem (ready): (.*)", log)
         evidence = {
             "port": port, "app_ready_s": round(app_ready_s, 2), "app_reported_started_s": float(ready.group(1)),
             "worker_ready_s": round(worker_ready_s, 2), "worker_reported_ready_s": float(warm.group(1)),
-            "ctrl_c_to_exit_s": round(stopped_s, 2), "pwsh_exit_code": code,
+            "ctrl_c_to_exit_s": round(stopped_s, 2), "pwsh_exit_code": code, "state_root": str(settings.state_root),
             "event_stream_tail": page.lines[-4:],
             "tree": [{"pid": p, "parent": pp, "exe": e} for p, pp, e in tree], "worker_mem": mem,
             "console_tail": text[-2500:],
@@ -467,7 +499,7 @@ def test_ctrl_c_stops_the_app_director_and_warm_gpu_worker(tmp_path) -> None:
 @pytest.mark.skipif(SKIP is not None, reason=SKIP or "")
 def test_closing_the_console_kills_the_app_tree(tmp_path) -> None:
     port = _free_port()
-    console = _launch(port, "-NoWarmup")
+    console, settings = _launch(port, tmp_path / "roots", "-NoWarmup")
     watched = None
     try:
         assert console.wait_for(rf"is ready at http://127\.0\.0\.1:{port}/", APP_READY_CEILING_S), console.text()[-3000:]
@@ -480,7 +512,9 @@ def test_closing_the_console_kills_the_app_tree(tmp_path) -> None:
         code, alive = _ensure_gone(console, watched, 30.0)
         gone_s = time.monotonic() - closed_at
         assert code is not None and alive == [], f"left running after the console closed: {alive}"
+        _assert_ran_on_scratch(console, settings)
         evidence = {"port": port, "close_to_gone_s": round(gone_s, 2), "pwsh_exit_code": code,
+                    "state_root": str(settings.state_root),
                     "tree": [{"pid": p, "parent": pp, "exe": e} for p, pp, e in tree]}  # fmt: skip
         (tmp_path / "s13-console-close.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
         print(json.dumps(evidence, indent=2))

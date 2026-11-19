@@ -7,10 +7,12 @@ director override in ``.local\\models\\overrides\\director`` that passes its che
 Opt-in (needs the director bundle from ``bootstrap.ps1 -Models``):
     .venv\\Scripts\\python.exe -I -m pytest -m director_live tests/contract/test_director_live.py
 
-Uses the CC0 fixtures in tests/fixtures/images. Prompt-edit checks use a temporary prompt
-file, never the user's .local/config/director.system.md.
+Uses the CC0 fixtures in tests/fixtures/images. Runs on scratch roots (tests/windows_gpu/scratch_roots.py):
+the prompts are the shipped defaults, the server log is a scratch file, and prompt-edit checks use a
+temporary prompt file; nothing of the Owner's configuration, data, media or logs is read or written.
 """
 
+import importlib.util
 import re
 import shutil
 import subprocess
@@ -19,7 +21,6 @@ from pathlib import Path
 
 import pytest
 
-from i_am_the_director_now.settings import load_settings
 from i_am_the_director_now.steering.director import (
     ENHANCEMENT_FAILED,
     AnchorRef,
@@ -35,6 +36,7 @@ from i_am_the_director_now.steering.scene_context import MAX_APPEARANCE_CHARS, S
 
 pytestmark = [pytest.mark.director_live, pytest.mark.skipif(sys.platform != "win32", reason="Windows build")]
 
+REPO = Path(__file__).resolve().parents[2]
 IMAGES = Path(__file__).resolve().parents[1] / "fixtures" / "images"
 TABLE = IMAGES / "person_beside_table.jpg"
 PORTRAIT = IMAGES / "portrait.jpg"
@@ -49,9 +51,17 @@ def _pid_alive(pid: int) -> bool:
     return f'"{pid}"' in out
 
 
+def _scratch(root: Path):
+    spec = importlib.util.spec_from_file_location("scratch_roots", REPO / "tests" / "windows_gpu" / "scratch_roots.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module.scratch_settings(root)
+
+
 @pytest.fixture(scope="module")
-def service():
-    svc = start_director_service(load_settings())
+def service(tmp_path_factory):
+    svc = start_director_service(_scratch(tmp_path_factory.mktemp("roots")))
     pid = svc.server.pid
     try:
         yield svc

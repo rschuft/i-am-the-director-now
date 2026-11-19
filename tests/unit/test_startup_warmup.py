@@ -85,7 +85,8 @@ def recorder(monkeypatch, tmp_path):
     rec = Recorder()
     monkeypatch.setattr(entry, "uvicorn_config", rec.config)
     monkeypatch.setattr(entry, "load_settings",
-                        lambda port: SimpleNamespace(host="127.0.0.1", port=port, run_logs=lambda: ("w.log", "d.log")))
+                        lambda port: SimpleNamespace(host="127.0.0.1", port=port, state_root=None,
+                                                    run_logs=lambda: ("w.log", "d.log")))
     monkeypatch.setattr(entry, "rotate_logs", lambda paths: rec.rotated.append(tuple(paths)))
     monkeypatch.setattr(entry, "configure_logging", lambda: None)
     return rec
@@ -133,3 +134,12 @@ def test_main_refuses_an_unknown_disable_overrides_value(monkeypatch, recorder, 
     with caplog.at_level(logging.ERROR, logger="i_am_the_director_now"):
         assert entry.main([]) == 2
     assert "IATDN_DISABLE_OVERRIDES='directr'" in caplog.text and recorder.warm_up == []
+
+
+def test_main_refuses_an_unusable_state_root_before_anything_starts(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(entry, "configure_logging", lambda: None)
+    monkeypatch.setattr(entry, "rotate_logs", lambda paths: pytest.fail("logs rotated"))
+    monkeypatch.setattr(entry, "uvicorn_config", lambda *a, **k: pytest.fail("app configured"))
+    for value in ("", "relative"):
+        monkeypatch.setenv("IATDN_STATE_ROOT", value)
+        assert entry.main([]) == 2
