@@ -29,6 +29,26 @@ model cards' Hub metadata, read on 2026-11-17.
 | CPU director | `unsloth/gemma-4-E2B-it-GGUF` (base `google/gemma-4-E2B-it`) | apache-2.0; license link https://ai.google.dev/gemma/docs/gemma_4_license |
 | GPU LTX | `Lightricks/LTX-2.5` (gated) | LTX-2.x Community License Agreement, https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x |
 
+### Optional reference adapter (downloaded by the owner into the LoRA slot, never committed)
+
+| Model | Repository / file | License | SHA-256 |
+|---|---|---|---|
+| Licon MSR V2 (LoRA + reference-slot embedding) | `LiconStudio/LTX-2.5-Multiple-Subject-Reference` @ aa19b48f, `LTX-2.5-Licon-MSR-V2.safetensors` (2,215,094,328 bytes) | Apache-2.0 (model card and repository metadata, read 2026-11-19) | `7cf982168d4f77f44b02943fb458f937f90c89335dcf7cf71b2f425e78bab713` |
+
+## Ported source
+
+`src/i_am_the_director_now/inference/msr.py` is a port of the "Multi-Reference Guide" (and the slot
+embedding of the "IC-LoRA Loader") of **ComfyUI-LTX2.5-MSR** by LiconStudio,
+https://github.com/liconstudio/ComfyUI-LTX2.5-MSR, `nodes.py` at commit
+`03061c18f8a79d26f3c63931dd8e28f5e5d872a6`, licensed under the Apache License 2.0 (copy:
+`docs/licenses/ComfyUI-LTX2.5-MSR.LICENSE.txt`; the plugin has no NOTICE file). Changes: re-expressed
+against the pinned ltx-core / ltx-pipelines API (a custom conditioning item instead of ComfyUI's
+`append_keyframe`, the pipeline's own VAE encoder, per-stage factories); audio references, tiled
+encoding and the dilated small-grid path are not ported. The module header lists each reproduced
+line. The positions and the resize rule also reproduce the arithmetic of ComfyUI functions the plugin
+calls (`latent_to_pixel_coords`, `LTXVAddGuide.add_keyframe_index`, `common_upscale`; ComfyUI is
+GPL-3.0), re-written for this API.
+
 ## Python packages (direct dependencies)
 
 | Package | Version | License |

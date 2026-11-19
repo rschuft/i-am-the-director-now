@@ -17,7 +17,7 @@ import {
   type SettingsView,
   type StateSnapshot,
 } from "./api";
-import { identityHoldNote } from "./referenceRules";
+import { IDENTITY_HOLD_CAVEAT, identityHoldNote } from "./referenceRules";
 
 function message(err: unknown): string {
   if (err instanceof ApiError) return err.message;
@@ -211,6 +211,11 @@ function IdentityHoldSection({ hold, onChanged }: { hold: IdentityHold | null; o
       <p className="field-note" data-testid="identity-hold-note">
         {identityHoldNote(hold)}
       </p>
+      {available && (
+        <p className="field-note" data-testid="identity-hold-caveat">
+          {IDENTITY_HOLD_CAVEAT}
+        </p>
+      )}
       {error && <p className="field-error">{error}</p>}
     </section>
   );

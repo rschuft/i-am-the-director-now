@@ -193,10 +193,11 @@ or at any time later in **References**, the one-line summary under the direction
 it to add, rename, change the role, replace, remove or reorder them (the arrows; the number
 on each thumbnail is its slot). A change applies from the next segment you direct. Without
 any references the starting image is reference 1 and everything works as before.
-In this build references are **not attached to the render**: the director describes each one
-once (cached by the image) and the scene's fixed description becomes "Anna: ...; Ben: ...",
-with the background describing the setting. The panel says so: *Used for the scene
-description; identity hold needs the reference adapter* (a later build adds that adapter).
+The director describes each one once (cached by the image) and the scene's fixed description
+becomes "Anna: ...; Ben: ...", with the background describing the setting. Whether the
+references also **condition the render** is the *Identity hold* switch in Settings (below); the
+panel's status line says which: *Identity hold is on ...*, *... is off ...*, or *... is unavailable*
+with the reason (no reference adapter installed).
 Asking for a new look in a direction never changes a reference; replace the reference
 yourself to change how someone looks. References are stored like the starting image (no
 metadata, at most 2048 pixels on the long side, never cropped; 32 MiB / 50 MP per upload),
@@ -210,6 +211,15 @@ marked in the panel and left out of new segments.
   the GPU worker warm; memory use is about the same at every size. A running scene keeps its
   size (every segment of one scene has the same size); the new size starts with the next
   image you add. Larger is sharper, not more stable (see *Known limitations*).
+- **Identity hold** (on/off, **off by default**): with the Licon MSR reference adapter installed
+  (a `reference-adapter` LoRA, see *Your own LoRAs*), every new segment is also conditioned on the
+  scene's reference images through the adapter: exactly your usable set (subjects first, the
+  background last), or, without references, the starting image as reference 1; the LTX prompt then
+  starts with "Image 1: Anna. Image 2: the setting, Kitchen." (or "Image 1:" before the scene's
+  description), and the scene-reference guide is not used. It applies from the next segment and is
+  remembered. Without the adapter the switch is disabled and says why. It is off by default
+  because it did not pass the identity test (`docs\build-provenance.md`, I5): faces still drift and
+  age, and a new segment often starts with a broken frame and a jump.
 - **Prompts**: the director system prompt and the director's appearance-description request.
   Edit and *Save*; an edit applies from
   the next direction on, never to a render that is running. *Restore original* brings back
@@ -268,6 +278,7 @@ The page uses the loopback HTTP API (S07):
 | `GET /api/settings` | The editable prompts (text, shipped default, edited or not) and the size choices with their measured action time. |
 | `PUT /api/settings/prompts/{id}` | JSON `{"text": "..."}`: save an edit of `director_system` or `appearance_request` (applies from the next direction). |
 | `POST /api/settings/prompts/{id}/restore` | Back to the shipped text. |
+| `PUT /api/settings/identity-hold` | JSON `{"enabled": true}`: switch Identity hold (applies from the next segment; saved). `409` with the reason when no usable reference adapter is loaded. `GET /api/settings` and the `references` part of `GET /api/state` show its state (`identity_hold`). |
 | `POST /api/playback` | Lease heartbeat/release for the media the player holds (kept across restarts until they expire). |
 | `GET /media/{id}/{file}` | Published media and the normalized upload, with HTTP range requests; `action.fmp4` is a segment's action remuxed for the player's gapless timeline. |
 | `GET /api/scene-context`, `GET /api/director/context`, `GET /api/director/status` | Read-only diagnostics. |
@@ -577,8 +588,13 @@ notes = "..."                        # optional
   the `diffusion_model.` prefix, with or without `alpha` (folded in as alpha / rank).
   Refused by name: LoKr, LoHa, DoRA, full-weight or difference patches, kohya
   `lora_unet_...` names, and any text-encoder or VAE tensors (only the transformer
-  takes LoRAs). A `reference-adapter` may carry extra tensors (they are loaded but
-  not used yet); an `identity` LoRA may not.
+  takes LoRAs). A `reference-adapter` may carry extra tensors; an `identity` LoRA may not.
+  The one reference adapter this build can use is **Licon MSR V2**
+  (`LiconStudio/LTX-2.5-Multiple-Subject-Reference`, file `LTX-2.5-Licon-MSR-V2.safetensors`,
+  Apache-2.0): its slot embedding drives *Identity hold*. Its LoRA weights are fused like any LoRA
+  **whether Identity hold is on or off**, so with it installed even renders with the switch off
+  differ from renders without it; `IATDN_DISABLE_OVERRIDES=lora` (or moving the folder away)
+  gives the renders without it.
 - **Checks at startup (from the file header, no weights read):** every pair is
   complete, **every** target is a weight of the LTX-2.5 transformer (nothing is
   silently dropped), and the factor shapes fit those weights. `base_model` is
@@ -704,11 +720,14 @@ Measured on the target PC; none of them blocks the release. Details and numbers 
   requested change of look) as an extra reference: it keeps the framing and the setting a
   little steadier in the first directions, but it does not stop the faces drifting
   (`docs\build-provenance.md`, D5c).
-- **Reference images do not hold identity yet.** In this build they only feed the scene's
+- **Reference images do not hold identity.** By default they only feed the scene's
   description (one short description per reference, by the small director, which can
   misdescribe a person or the room just like the scene description above, and sometimes
-  still mentions people in a background image); the render is not conditioned on them until
-  the reference adapter arrives. A scene without references renders exactly as before.
+  still mentions people in a background image). *Identity hold* conditions the render on them
+  through the Licon MSR adapter, but in the I5 test it did not stop faces drifting or ageing over
+  six segments (it kept the opening face closer and held the hood for longer), and new segments
+  often began with a broken frame and a jump; it is off by default. A scene without references
+  and with Identity hold off renders exactly as before (apart from the fused adapter LoRA, above).
 - **Clothing and new people are only partly tracked.** A direction that changes clothing
   ("he puts on a red scarf") or brings someone in ("a second person walks in") is carried
   out, and a requested scarf stayed on in the tests, but the small director updates the

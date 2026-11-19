@@ -52,8 +52,9 @@ SOURCE_IMPLICIT = "implicit"
 CHANGE_USER = "user_supplied"
 ADAPTER_NONE = "none"
 USE_NOTE = "Used for the scene description; identity hold needs the reference adapter"
-# Identity hold's default when the user never chose (post-S13 I5): ON only if the I5 measurement passed
-# (docs/build-provenance.md "Identity hold (I5)").
+# Identity hold's default when the user never chose (post-S13 I5): ON only if the I5 measurement passed.
+# It did not (identity/ageing thresholds and the seam gate failed; docs/build-provenance.md "Identity hold
+# (post-S13 I5)"), so the switch ships OFF.
 IDENTITY_HOLD_DEFAULT = False
 IDENTITY_HOLD_KEY = "identity_hold"  # its preferences key
 PROMPT_CONVENTION = "msr-image-slots-v1"

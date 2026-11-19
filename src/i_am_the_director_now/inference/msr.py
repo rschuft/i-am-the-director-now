@@ -6,7 +6,8 @@ Port of the "ComfyUI-LTX2.5-MSR Multi-Reference Guide" of the Licon MSR plugin:
     03061c18f8a79d26f3c63931dd8e28f5e5d872a6. Copyright LiconStudio. Licensed under the Apache License,
     Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0). The plugin ships no NOTICE file.
     Modified: re-expressed against the pinned ltx-core/ltx-pipelines API instead of ComfyUI nodes
-    (see NOTICE at the repository root and below for every change).
+    (every change is listed below). The plugin's license: docs/licenses/ComfyUI-LTX2.5-MSR.LICENSE.txt;
+    attribution: THIRD_PARTY.md "Ported source".
 
 and of the two ComfyUI functions it calls for positions and resizing (ComfyUI, GPL-3.0; only their
 arithmetic is reproduced, from ``Comfy-Org/ComfyUI@1568e6cfd04586a4b3c4e1817ea7dde09b1bf9e7``:

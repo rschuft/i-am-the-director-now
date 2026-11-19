@@ -21,9 +21,13 @@ export function identityHoldNote(hold: { enabled: boolean; available: boolean; n
     return `Unavailable: ${reason}`;
   }
   return hold.enabled
-    ? "On: from the next segment, the scene's reference images (or, with none, the starting image) condition every render through the reference adapter, so faces stay closer to them."
+    ? "On: from the next segment, the scene's reference images (or, with none, the starting image) condition every render through the reference adapter."
     : "Off: reference images only describe the scene. Turn it on to condition renders on them from the next segment.";
 }
+
+/** The measured limitation shown under the switch while the adapter is available (I5 measurement). */
+export const IDENTITY_HOLD_CAVEAT =
+  "Experimental: in the I5 test it kept the opening face closer but did not stop the drift, and a new segment often started with a broken frame and a jump. Off by default.";
 
 export interface LabelledRole {
   label: string;
