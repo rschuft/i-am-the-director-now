@@ -1,329 +1,211 @@
+// Pure playback decisions (post-S13 E): which segment plays next, in each repeat mode.
+
 import { describe, expect, it } from "vitest";
 import {
   heldMedia,
   initialPlayback,
-  looping,
   mediaKey,
+  nextSegment,
+  position,
   reducePlayback,
   showing,
-  standby,
-  switchReady,
-  type PlaybackBundle,
   type PlaybackInput,
+  type PlaybackSegment,
   type PlaybackState,
+  type RepeatMode,
 } from "./machine";
 
-const PREVIEW = "/media/upload_0123456789abcdef/image.png";
-
-function bundle(id: string, epoch = 1, withAction = true): PlaybackBundle {
-  return {
-    bundleId: id,
-    epoch,
-    revision: null,
-    actionUrl: withAction ? `/media/${id}/action.mp4` : null,
-    idleUrl: `/media/${id}/idle.mp4`,
-  };
+function seg(id: string, epoch = 1): PlaybackSegment {
+  return { bundleId: id, epoch, revision: null, url: `/media/${id}/action.fmp4`, duration: 12 };
 }
 
-function run(...inputs: PlaybackInput[]): PlaybackState {
-  return inputs.reduce(reducePlayback, initialPlayback);
-}
-
-function from(state: PlaybackState, ...inputs: PlaybackInput[]): PlaybackState {
+function apply(state: PlaybackState, ...inputs: PlaybackInput[]): PlaybackState {
   return inputs.reduce(reducePlayback, state);
 }
 
-/** The standby element reports ``url`` ready, then the active element ends ``ending``. */
-function play(state: PlaybackState, url: string, ending: string): PlaybackState {
-  expect(standby(state)?.url).toBe(url);
-  const ready = reducePlayback(state, { type: "ready", url });
-  const next = reducePlayback(ready, { type: "ended", url: ending });
-  expect(next.current?.url).toBe(url);
-  return next;
+function scene(ids: string[], mode: RepeatMode = "scene"): PlaybackState {
+  const base: PlaybackState = { ...initialPlayback, mode };
+  return apply(base, { type: "epoch", epoch: 1, previewUrl: "/media/up/image.png" }, ...ids.map((id) => ({ type: "published", segment: seg(id) }) as const));
 }
 
-describe("starting image and A0", () => {
-  it("shows the upload as a still until the A0 idle is published, then loops the idle", () => {
-    let s = run({ type: "epoch", epoch: 1, previewUrl: PREVIEW });
-    expect(showing(s)).toBe("preview");
-    expect(s.preview).toBe(PREVIEW);
-    expect(heldMedia(s)).toEqual(["upload_0123456789abcdef/image.png"]);
+function play(state: PlaybackState, bundleId: string): PlaybackState {
+  return reducePlayback(state, { type: "started", bundleId });
+}
 
-    s = reducePlayback(s, { type: "published", bundle: bundle("a0", 1, false) });
-    expect(showing(s)).toBe("preview"); // the still stays while the idle preloads
-    expect(standby(s)?.url).toBe("/media/a0/idle.mp4");
-    expect(heldMedia(s)).toEqual(["upload_0123456789abcdef/image.png", "a0/idle.mp4"]);
-    expect(reducePlayback(s, { type: "ended", url: "/media/a0/idle.mp4" })).toBe(s);
-    s = reducePlayback(s, { type: "ready", url: "/media/a0/idle.mp4" });
-    expect(showing(s)).toBe("idle");
-    expect(s.preview).toBeNull();
-    expect(s.current?.url).toBe("/media/a0/idle.mp4");
-    expect(looping(s)).toBe(true);
-    expect(heldMedia(s)).toEqual(["a0/idle.mp4"]);
+describe("what plays next", () => {
+  it("starts with the first segment and keeps the still up until it is on screen", () => {
+    const s = scene(["a", "b"]);
+    expect(showing(s)).toBe("preview");
+    expect(nextSegment(s)?.bundleId).toBe("a");
+    const playing = play(s, "a");
+    expect(showing(playing)).toBe("playing");
+    expect(playing.preview).toBeNull();
+    expect(position(playing)).toEqual({ index: 1, total: 2 });
   });
 
-  it("plays a seeded opening's action first, then its idle", () => {
-    let s = run({ type: "epoch", epoch: 1, previewUrl: PREVIEW }, { type: "published", bundle: bundle("open") });
+  it("Repeat scene plays through every segment and wraps to the first", () => {
+    let s = play(scene(["a", "b", "c"]), "a");
+    expect(nextSegment(s)?.bundleId).toBe("b");
+    s = play(s, "b");
+    expect(nextSegment(s)?.bundleId).toBe("c");
+    s = play(s, "c");
+    expect(nextSegment(s)?.bundleId).toBe("a"); // the wrap back to the start of the scene
+    s = play(s, "a");
+    expect(nextSegment(s)?.bundleId).toBe("b");
+  });
+
+  it("Repeat scene plays a segment published during the last pass when the pass reaches it", () => {
+    let s = play(scene(["a", "b"]), "b");
+    expect(nextSegment(s)?.bundleId).toBe("a"); // nothing newer: wrap
+    s = reducePlayback(s, { type: "published", segment: seg("c") });
+    expect(nextSegment(s)?.bundleId).toBe("c"); // the new one continues the pass instead
+    s = play(s, "c");
+    expect(nextSegment(s)?.bundleId).toBe("a");
+  });
+
+  it("Repeat scene does not jump ahead when a segment is published mid-scene", () => {
+    let s = play(scene(["a", "b", "c"]), "a");
+    s = reducePlayback(s, { type: "published", segment: seg("d") });
+    expect(nextSegment(s)?.bundleId).toBe("b");
+  });
+
+  it("Repeat segment loops the segment on screen", () => {
+    const s = play(scene(["a", "b", "c"], "segment"), "b");
+    expect(nextSegment(s)?.bundleId).toBe("b");
+    expect(nextSegment(play(s, "b"))?.bundleId).toBe("b");
+  });
+
+  it("Repeat segment finishes the pass, then advances to a new segment, which becomes the loop", () => {
+    let s = play(scene(["a", "b"], "segment"), "b");
+    s = reducePlayback(s, { type: "published", segment: seg("c") });
+    expect(s.unplayed).toEqual(["c"]);
+    expect(nextSegment(s)?.bundleId).toBe("c"); // after the current pass
+    s = play(s, "c");
+    expect(s.unplayed).toEqual([]);
+    expect(nextSegment(s)?.bundleId).toBe("c"); // the new segment loops
+  });
+
+  it("Repeat segment plays several new segments in order, then loops the last", () => {
+    let s = play(scene(["a"], "segment"), "a");
+    s = apply(s, { type: "published", segment: seg("b") }, { type: "published", segment: seg("c") });
+    expect(nextSegment(s)?.bundleId).toBe("b");
+    s = play(s, "b");
+    expect(nextSegment(s)?.bundleId).toBe("c");
+    s = play(s, "c");
+    expect(nextSegment(s)?.bundleId).toBe("c");
+  });
+
+  it("switching to Repeat segment loops what is on screen, whatever else exists", () => {
+    let s = play(scene(["a", "b", "c"]), "a");
+    s = reducePlayback(s, { type: "mode", mode: "segment" });
+    expect(nextSegment(s)?.bundleId).toBe("a");
+    s = reducePlayback(s, { type: "mode", mode: "scene" });
+    expect(nextSegment(s)?.bundleId).toBe("b");
+  });
+
+  it("a mode switch forgets the segments that were waiting for the loop to end", () => {
+    let s = play(scene(["a"], "segment"), "a");
+    s = reducePlayback(s, { type: "published", segment: seg("b") });
+    s = reducePlayback(s, { type: "mode", mode: "scene" });
+    expect(s.unplayed).toEqual([]);
+    expect(nextSegment(s)?.bundleId).toBe("b"); // Repeat scene still reaches it in order
+  });
+
+  it("a segment that cannot be played is skipped in both modes", () => {
+    let s = play(scene(["a", "b", "c"]), "a");
+    s = reducePlayback(s, { type: "failed", bundleId: "b" });
+    expect(nextSegment(s)?.bundleId).toBe("c");
+    s = play(s, "c");
+    expect(nextSegment(s)?.bundleId).toBe("a");
+    let looped = play(scene(["a"], "segment"), "a");
+    looped = apply(looped, { type: "published", segment: seg("b") }, { type: "failed", bundleId: "b" });
+    expect(looped.unplayed).toEqual([]);
+    expect(nextSegment(looped)?.bundleId).toBe("a");
+  });
+
+  it("nothing plays until a segment exists", () => {
+    const s = apply(initialPlayback, { type: "epoch", epoch: 1, previewUrl: "/media/up/image.png" });
+    expect(nextSegment(s)).toBeNull();
     expect(showing(s)).toBe("preview");
-    s = reducePlayback(s, { type: "ready", url: "/media/open/action.mp4" });
-    expect(showing(s)).toBe("action");
-    expect(looping(s)).toBe(false);
-    expect(standby(s)?.url).toBe("/media/open/idle.mp4");
-    s = play(s, "/media/open/idle.mp4", "/media/open/action.mp4");
-    expect(showing(s)).toBe("idle");
-    expect(s.current?.url).toBe("/media/open/idle.mp4");
-    expect(looping(s)).toBe(true);
+    expect(showing(initialPlayback)).toBe("empty");
   });
 });
 
-describe("actions are never cut", () => {
-  const ready = run(
-    { type: "epoch", epoch: 1, previewUrl: PREVIEW },
-    { type: "published", bundle: bundle("a0", 1, false) },
-    { type: "ready", url: "/media/a0/idle.mp4" },
-  );
-
-  it("an action published while the idle loops starts at the idle's seam", () => {
-    let s = reducePlayback(ready, { type: "published", bundle: bundle("b1") });
-    expect(showing(s)).toBe("idle"); // not switched mid-loop
-    expect(standby(s)?.url).toBe("/media/b1/action.mp4"); // preloading on the standby element
-    expect(looping(s)).toBe(true); // keeps looping until the successor is ready
-    s = reducePlayback(s, { type: "ready", url: "/media/b1/action.mp4" });
-    expect(looping(s)).toBe(false); // the element stops looping so the seam ends the cycle
-    expect(showing(s)).toBe("idle");
-    s = reducePlayback(s, { type: "ended", url: "/media/a0/idle.mp4" });
-    expect(s.current?.role).toBe("action");
-    expect(s.current?.bundle.bundleId).toBe("b1");
+describe("scene changes", () => {
+  it("a new scene forgets the old one, keeps the mode and restarts the timeline", () => {
+    const s = play(scene(["a", "b"], "segment"), "a");
+    const next = reducePlayback(s, { type: "epoch", epoch: 2, previewUrl: "/media/up2/image.png" });
+    expect(next.segments).toEqual([]);
+    expect(next.current).toBeNull();
+    expect(next.preview).toBe("/media/up2/image.png");
+    expect(next.mode).toBe("segment");
+    expect(next.generation).toBe(s.generation + 1);
   });
 
-  it("a bundle published during an action waits for the action and one idle cycle", () => {
-    let s = reducePlayback(ready, { type: "published", bundle: bundle("b1") });
-    s = play(s, "/media/b1/action.mp4", "/media/a0/idle.mp4");
-    s = reducePlayback(s, { type: "published", bundle: bundle("b2") });
-    expect(s.current?.url).toBe("/media/b1/action.mp4");
-    expect(standby(s)?.url).toBe("/media/b1/idle.mp4"); // the action's own idle first
-    expect(s.queue.map((b) => b.bundleId)).toEqual(["b2"]);
-    expect(heldMedia(s)).toEqual(["b1/action.mp4", "b1/idle.mp4", "b2/action.mp4", "b2/idle.mp4"]);
-
-    s = play(s, "/media/b1/idle.mp4", "/media/b1/action.mp4");
-    expect(s.current?.url).toBe("/media/b1/idle.mp4");
-    expect(standby(s)?.url).toBe("/media/b2/action.mp4");
-    s = reducePlayback(s, { type: "ready", url: "/media/b2/action.mp4" });
-    expect(looping(s)).toBe(false);
-    s = reducePlayback(s, { type: "ended", url: "/media/b1/idle.mp4" });
-    expect(s.current?.url).toBe("/media/b2/action.mp4");
-    s = play(s, "/media/b2/idle.mp4", "/media/b2/action.mp4");
-    expect(s.current?.url).toBe("/media/b2/idle.mp4");
-    expect(looping(s)).toBe(true);
-    expect(heldMedia(s)).toEqual(["b2/action.mp4", "b2/idle.mp4"]);
+  it("a publication of an older scene is ignored; one of a newer scene starts it", () => {
+    const s = play(scene(["a"]), "a");
+    expect(reducePlayback(s, { type: "published", segment: seg("z", 0) })).toBe(s);
+    const newer = reducePlayback(s, { type: "published", segment: seg("n", 2) });
+    expect(newer.epoch).toBe(2);
+    expect(newer.segments.map((x) => x.bundleId)).toEqual(["n"]);
+    expect(newer.generation).toBe(s.generation + 1);
   });
 
-  it("ignores an ended event of a segment no longer shown", () => {
-    const s = reducePlayback(ready, { type: "ended", url: "/media/old/action.mp4" });
-    expect(s).toBe(ready);
+  it("a duplicate publication changes nothing", () => {
+    const s = scene(["a"]);
+    expect(reducePlayback(s, { type: "published", segment: seg("a") })).toBe(s);
   });
 
-  it("an idle ending with nothing queued restarts itself", () => {
-    const s = reducePlayback(ready, { type: "ended", url: "/media/a0/idle.mp4" });
-    expect(s.current).toBe(ready.current);
-    expect(s.cycle).toBe(ready.cycle + 1);
+  it("a page load adopts the whole scene and starts from its first segment", () => {
+    const s = reducePlayback(initialPlayback, {
+      type: "sync",
+      epoch: 3,
+      previewUrl: "/media/up/image.png",
+      segments: [seg("a", 3), seg("b", 3), seg("c", 3)],
+    });
+    expect(s.epoch).toBe(3);
+    expect(s.segments.map((x) => x.bundleId)).toEqual(["a", "b", "c"]);
+    expect(nextSegment(s)?.bundleId).toBe("a");
+    expect(showing(s)).toBe("preview");
   });
 
-  it("does not queue a bundle twice", () => {
-    const once = reducePlayback(ready, { type: "published", bundle: bundle("b1") });
-    expect(reducePlayback(once, { type: "published", bundle: bundle("b1") })).toBe(once);
-    expect(reducePlayback(ready, { type: "published", bundle: bundle("a0", 1, false) })).toBe(ready);
+  it("a resync keeps playing and adds what it missed", () => {
+    let s = play(scene(["a", "b"]), "b");
+    s = reducePlayback(s, { type: "sync", epoch: 1, previewUrl: null, segments: [seg("a"), seg("b"), seg("c")] });
+    expect(s.current).toBe("b");
+    expect(s.segments.map((x) => x.bundleId)).toEqual(["a", "b", "c"]);
+    expect(nextSegment(s)?.bundleId).toBe("c");
+    expect(s.generation).toBe(0 + scene([]).generation);
   });
 
-  it("an unplayable action is skipped to its idle", () => {
-    let s = reducePlayback(ready, { type: "published", bundle: bundle("b1") });
-    s = play(s, "/media/b1/action.mp4", "/media/a0/idle.mp4");
-    s = reducePlayback(s, { type: "failed", url: "/media/b1/action.mp4" });
-    expect(s.held).toBe(true); // its idle is not ready yet: nothing to switch to
-    s = reducePlayback(s, { type: "ready", url: "/media/b1/idle.mp4" });
-    expect(s.current?.url).toBe("/media/b1/idle.mp4");
+  it("a resync during Repeat segment treats a missed publication as new", () => {
+    let s = play(scene(["a"], "segment"), "a");
+    s = reducePlayback(s, { type: "sync", epoch: 1, previewUrl: null, segments: [seg("a"), seg("b")] });
+    expect(nextSegment(s)?.bundleId).toBe("b");
+  });
+
+  it("a stale snapshot of an older scene is ignored", () => {
+    const s = play(scene(["a"]), "a");
+    expect(reducePlayback(s, { type: "sync", epoch: 0, previewUrl: null, segments: [] })).toBe(s);
+  });
+
+  it("a server restart forgets everything but the mode", () => {
+    const s = play(scene(["a"], "segment"), "a");
+    const reset = reducePlayback(s, { type: "reset" });
+    expect(reset.segments).toEqual([]);
+    expect(reset.current).toBeNull();
+    expect(reset.mode).toBe("segment");
+    expect(reset.generation).toBe(s.generation + 1);
   });
 });
 
-describe("two elements: preload, then switch only at an end and only when ready (S09)", () => {
-  const ready = run(
-    { type: "epoch", epoch: 1, previewUrl: PREVIEW },
-    { type: "published", bundle: bundle("a0", 1, false) },
-    { type: "ready", url: "/media/a0/idle.mp4" },
-  );
-
-  it("preloads in play order: the successor action during the idle, the action's own idle during the action", () => {
-    expect(standby(ready)).toBeNull(); // nothing queued: the standby element stays empty
-    let s = from(ready, { type: "published", bundle: bundle("b1") }, { type: "published", bundle: bundle("b2") });
-    expect(standby(s)?.url).toBe("/media/b1/action.mp4");
-    s = play(s, "/media/b1/action.mp4", "/media/a0/idle.mp4");
-    expect(standby(s)?.url).toBe("/media/b1/idle.mp4"); // not b2's action: the idle follows its action
-    s = play(s, "/media/b1/idle.mp4", "/media/b1/action.mp4");
-    expect(standby(s)?.url).toBe("/media/b2/action.mp4");
-    expect(s.ready).toBeNull(); // readiness never carries over to another segment
-  });
-
-  it("an idle reaching its seam before the successor is ready repeats instead of switching", () => {
-    let s = reducePlayback(ready, { type: "published", bundle: bundle("b1") });
-    for (let i = 1; i <= 3; i++) {
-      s = reducePlayback(s, { type: "ended", url: "/media/a0/idle.mp4" });
-      expect(s.current?.url).toBe("/media/a0/idle.mp4");
-      expect(s.cycle).toBe(ready.cycle + i);
-      expect(looping(s)).toBe(true);
-      expect(switchReady(s)).toBe(false);
-    }
-    // The successor arrives late: the next seam is the cut, never the middle of a loop.
-    s = reducePlayback(s, { type: "ready", url: "/media/b1/action.mp4" });
-    expect(s.current?.url).toBe("/media/a0/idle.mp4");
-    expect(switchReady(s)).toBe(true);
-    expect(looping(s)).toBe(false);
-    s = reducePlayback(s, { type: "ended", url: "/media/a0/idle.mp4" });
-    expect(s.current?.url).toBe("/media/b1/action.mp4");
-  });
-
-  it("ignores readiness of anything but the upcoming segment", () => {
-    const s = from(ready, { type: "published", bundle: bundle("b1") }, { type: "published", bundle: bundle("b2") });
-    expect(reducePlayback(s, { type: "ready", url: "/media/b2/action.mp4" })).toBe(s);
-    expect(reducePlayback(s, { type: "ready", url: "/media/b1/idle.mp4" })).toBe(s);
-    expect(reducePlayback(ready, { type: "ready", url: "/media/a0/idle.mp4" })).toBe(ready); // the current one
-    const once = reducePlayback(s, { type: "ready", url: "/media/b1/action.mp4" });
-    expect(reducePlayback(once, { type: "ready", url: "/media/b1/action.mp4" })).toBe(once);
-  });
-
-  it("a ready successor superseded by a new starting image is dropped before its switch", () => {
-    let s = from(ready, { type: "published", bundle: bundle("b1") }, { type: "ready", url: "/media/b1/action.mp4" });
-    expect(switchReady(s)).toBe(true);
-    s = reducePlayback(s, { type: "epoch", epoch: 2, previewUrl: "/media/upload_ffffffffffffffff/image.png" });
-    expect(showing(s)).toBe("preview");
-    expect(standby(s)).toBeNull();
-    expect(s.ready).toBeNull();
-    // Late element events of the old scene change nothing.
-    expect(reducePlayback(s, { type: "ended", url: "/media/a0/idle.mp4" })).toBe(s);
-    expect(reducePlayback(s, { type: "ready", url: "/media/b1/action.mp4" })).toBe(s);
-    // The same holds after a server restart.
-    const r = reducePlayback(from(ready, { type: "published", bundle: bundle("b1") }), { type: "reset" });
-    expect(standby(r)).toBeNull();
-    expect(reducePlayback(r, { type: "ready", url: "/media/b1/action.mp4" })).toBe(r);
-  });
-
-  it("an action that ends before its idle is ready holds its last frame until the idle is ready", () => {
-    let s = reducePlayback(ready, { type: "published", bundle: bundle("b1") });
-    s = play(s, "/media/b1/action.mp4", "/media/a0/idle.mp4");
-    s = reducePlayback(s, { type: "ended", url: "/media/b1/action.mp4" });
-    expect(s.held).toBe(true);
-    expect(showing(s)).toBe("action"); // its last frame, the anchor the idle starts from
-    expect(s.current?.url).toBe("/media/b1/action.mp4");
-    expect(looping(s)).toBe(false);
-    expect(reducePlayback(s, { type: "ended", url: "/media/b1/action.mp4" })).toBe(s);
-    // A publication during the hold queues behind the idle; it never skips it.
-    s = reducePlayback(s, { type: "published", bundle: bundle("b2") });
-    expect(standby(s)?.url).toBe("/media/b1/idle.mp4");
-    expect(reducePlayback(s, { type: "ready", url: "/media/b2/action.mp4" })).toBe(s);
-    s = reducePlayback(s, { type: "ready", url: "/media/b1/idle.mp4" });
-    expect(s.held).toBe(false);
-    expect(s.current?.url).toBe("/media/b1/idle.mp4"); // switched as soon as the idle was ready
-    expect(standby(s)?.url).toBe("/media/b2/action.mp4");
-  });
-
-  it("an unplayable successor action is skipped to its idle; the standby reloads", () => {
-    let s = from(ready, { type: "published", bundle: bundle("b1") }, { type: "ready", url: "/media/b1/action.mp4" });
-    s = reducePlayback(s, { type: "failed", url: "/media/b1/action.mp4" });
-    expect(s.ready).toBeNull();
-    expect(standby(s)?.url).toBe("/media/b1/idle.mp4");
-    expect(looping(s)).toBe(true);
-    s = play(s, "/media/b1/idle.mp4", "/media/a0/idle.mp4");
-    expect(s.queue).toEqual([]);
-    expect(standby(s)).toBeNull();
-  });
-
-  it("an action whose idle cannot be played keeps its last frame until a successor is ready", () => {
-    let s = reducePlayback(ready, { type: "published", bundle: bundle("b1") });
-    s = play(s, "/media/b1/action.mp4", "/media/a0/idle.mp4");
-    s = reducePlayback(s, { type: "failed", url: "/media/b1/idle.mp4" });
-    expect(standby(s)).toBeNull();
-    s = reducePlayback(s, { type: "ended", url: "/media/b1/action.mp4" });
-    expect(s.held).toBe(true);
-    s = reducePlayback(s, { type: "published", bundle: bundle("b2") });
-    expect(standby(s)?.url).toBe("/media/b2/action.mp4");
-    s = reducePlayback(s, { type: "ready", url: "/media/b2/action.mp4" });
-    expect(s.current?.url).toBe("/media/b2/action.mp4");
-  });
-
-  it("the scene's first bundle starts only once ready; a new starting image before that drops it", () => {
-    let s = run({ type: "epoch", epoch: 1, previewUrl: PREVIEW }, { type: "published", bundle: bundle("open") });
-    expect(showing(s)).toBe("preview");
-    expect(standby(s)?.url).toBe("/media/open/action.mp4");
-    s = reducePlayback(s, { type: "epoch", epoch: 2, previewUrl: "/media/upload_ffffffffffffffff/image.png" });
-    expect(standby(s)).toBeNull();
-    expect(reducePlayback(s, { type: "ready", url: "/media/open/action.mp4" })).toBe(s);
-    expect(showing(s)).toBe("preview");
-  });
-
-  it("an unplayable first segment is skipped while the still stays up", () => {
-    let s = run({ type: "epoch", epoch: 1, previewUrl: PREVIEW }, { type: "published", bundle: bundle("open") });
-    s = reducePlayback(s, { type: "failed", url: "/media/open/action.mp4" });
-    expect(showing(s)).toBe("preview");
-    expect(standby(s)?.url).toBe("/media/open/idle.mp4");
-    s = reducePlayback(s, { type: "ready", url: "/media/open/idle.mp4" });
-    expect(s.current?.url).toBe("/media/open/idle.mp4");
-  });
-
-  it("an unrelated failure report changes nothing", () => {
-    expect(reducePlayback(ready, { type: "failed", url: "/media/other/action.mp4" })).toBe(ready);
-  });
-});
-
-describe("epochs, sync and reset", () => {
-  it("a new starting image drops the old scene and queue", () => {
-    let s = run(
-      { type: "epoch", epoch: 1, previewUrl: PREVIEW },
-      { type: "published", bundle: bundle("a0", 1, false) },
-      { type: "published", bundle: bundle("b1") },
-    );
-    s = reducePlayback(s, { type: "epoch", epoch: 2, previewUrl: "/media/upload_ffffffffffffffff/image.png" });
-    expect(showing(s)).toBe("preview");
-    expect(s.queue).toEqual([]);
-    // A late event of the old epoch changes nothing.
-    expect(reducePlayback(s, { type: "published", bundle: bundle("late", 1) })).toBe(s);
-  });
-
-  it("a page load adopts the head idle loop without replaying its action", () => {
-    let s = run({ type: "sync", epoch: 3, previewUrl: PREVIEW, head: bundle("h", 3) });
-    expect(showing(s)).toBe("loading"); // a black stage for the moment the idle preloads
-    expect(standby(s)?.url).toBe("/media/h/idle.mp4");
-    expect(heldMedia(s)).toEqual(["h/idle.mp4"]);
-    s = reducePlayback(s, { type: "ready", url: "/media/h/idle.mp4" });
-    expect(s.current?.url).toBe("/media/h/idle.mp4");
-    expect(looping(s)).toBe(true);
-  });
-
-  it("a page load while initializing shows the starting image", () => {
-    const s = run({ type: "sync", epoch: 3, previewUrl: PREVIEW, head: null });
-    expect(showing(s)).toBe("preview");
-  });
-
-  it("a resync with an unseen head plays it like a publication; a seen head changes nothing", () => {
-    const ready = run({ type: "sync", epoch: 3, previewUrl: null, head: bundle("h", 3) }, { type: "ready", url: "/media/h/idle.mp4" });
-    expect(reducePlayback(ready, { type: "sync", epoch: 3, previewUrl: null, head: bundle("h", 3) })).toBe(ready);
-    const s = reducePlayback(ready, { type: "sync", epoch: 3, previewUrl: null, head: bundle("missed", 3) });
-    expect(s.current?.bundle.bundleId).toBe("h");
-    expect(s.queue.map((b) => b.bundleId)).toEqual(["missed"]);
-  });
-
-  it("a server restart resets playback so lower epochs of the new launch are accepted", () => {
-    let s = run({ type: "sync", epoch: 5, previewUrl: null, head: bundle("old", 5) });
-    s = reducePlayback(s, { type: "reset" });
-    expect(showing(s)).toBe("empty");
-    s = reducePlayback(s, { type: "sync", epoch: 1, previewUrl: PREVIEW, head: null });
-    expect(showing(s)).toBe("preview");
-  });
-});
-
-describe("mediaKey", () => {
-  it("maps media URLs to lease keys and rejects anything else", () => {
-    expect(mediaKey("/media/abc_1/idle.mp4")).toBe("abc_1/idle.mp4");
-    expect(mediaKey("/media/../x")).toBeNull();
-    expect(mediaKey("https://example.com/media/a/b.mp4")).toBeNull();
-    expect(mediaKey(null)).toBeNull();
+describe("leases", () => {
+  it("hold the segment on screen and the one after it, or the preview before anything plays", () => {
+    const waiting = scene(["a", "b"]);
+    expect(heldMedia(waiting)).toEqual(["up/image.png", "a/action.mp4"]);
+    const s = play(scene(["a", "b", "c"]), "a");
+    expect(heldMedia(s)).toEqual(["a/action.mp4", "b/action.mp4"]);
+    expect(mediaKey("/media/x/action.fmp4")).toBe("x/action.fmp4");
+    expect(mediaKey("https://elsewhere/x")).toBeNull();
   });
 });

@@ -8,7 +8,7 @@ Everything here is an immutable value: no I/O, no threads, no clock. Three famil
 * **Effects** (:class:`StartOpeningDirection`, :class:`RenderAction`, ...) - what the
   coordinator asks the driver to do. Each belongs to one *lane*: ``director`` (the CPU
   director, one call at a time), ``gpu`` (one render transaction at a time: render,
-  package, idle, all on the resident worker / FFmpeg), ``commit`` (the atomic publish,
+  package, or the opening anchor of an image-only scene), ``commit`` (the atomic publish,
   executed by the driver inside the coordinator's critical section so no event can
   interleave between the final stale check and the rename) and ``inline`` (housekeeping).
 * **Outputs** - ordered :class:`StateEvent` values (for SSE), :class:`SessionRecord` (one per
@@ -33,9 +33,9 @@ class SeedMode(StrEnum):
 
 
 class RevisionKind(StrEnum):
-    LITERAL_ANCHOR = "literal_anchor"  # the upload commits as A0; one A0 idle job
-    SEEDED_OPENING = "seeded_opening"  # director -> opening render from the upload -> A0 -> A0 idle
-    CONTINUATION = "continuation"  # director -> action render from the head anchor -> idle
+    LITERAL_ANCHOR = "literal_anchor"  # the upload commits as A0 (published as an anchor-only bundle)
+    SEEDED_OPENING = "seeded_opening"  # director -> opening render from the upload -> A0 = its last frame
+    CONTINUATION = "continuation"  # director -> action render from the head action's tail and anchor
 
 
 class Phase(StrEnum):
@@ -61,8 +61,8 @@ TERMINAL_PHASES = frozenset({Phase.PUBLISHED, Phase.SUPERSEDED, Phase.FAILED})
 
 class EpochStatus(StrEnum):
     NONE = "none"  # no starting image yet
-    INITIALIZING = "initializing"  # A0 and/or its idle not committed yet; continuations queue
-    READY = "ready"  # A0 + idle published; continuations render
+    INITIALIZING = "initializing"  # A0 not committed yet; continuations queue
+    READY = "ready"  # A0 published; continuations render
     FAILED = "failed"  # the opening could not be committed; a new upload is needed
 
 
@@ -140,14 +140,14 @@ class Proposal:
 
 @dataclass(frozen=True)
 class JobSpec:
-    """One render transaction on the GPU lane (an action + its idle, or the A0 idle alone)."""
+    """One render transaction on the GPU lane (a rendered segment, or an image-only scene's A0)."""
 
     job_id: str
     epoch: int
     revision: int
     kind: RevisionKind
-    render_mode: str | None  # "seeded_opening" | "continuation"; None for the literal A0 idle
-    prompt: str | None  # the resolved action prompt; None for the literal A0 idle
+    render_mode: str | None  # "seeded_opening" | "continuation"; None for a literal A0
+    prompt: str | None  # the resolved action prompt; None for a literal A0
     conditioning_path: str  # upload (seeded opening) or committed head anchor
     conditioning_sha256: str
     conditioning_anchor_id: str | None  # None for the seeded opening (the upload is no anchor)
@@ -158,11 +158,6 @@ class JobSpec:
     # None; ``reference_note`` says which reference it is, or why there is none.
     reference: AnchorInfo | None = None
     reference_note: str | None = None
-    # Post-S13 D-ui: the idle prompt (text and revision) this job's idle renders with, fixed when the
-    # job is created, so an edit applies to the next direction and never to a running transaction.
-    # None: the shipped recipe idle prompt.
-    idle_prompt: str | None = None
-    idle_prompt_sha256: str | None = None
 
     @property
     def bundle_id(self) -> str:
@@ -214,17 +209,8 @@ class InstructionSubmitted:
 
 
 @dataclass(frozen=True)
-class IdlePromptObserved:
-    """The driver saw the idle prompt in effect (it may have been edited); used by jobs created next."""
-
-    sha256: str
-    text: str
-    at: float | None = None
-
-
-@dataclass(frozen=True)
 class RenderProgress:
-    """The GPU worker reported progress of the effect's render (``render``: "action" or "idle")."""
+    """The GPU worker reported progress of the effect's render (``render``: "action")."""
 
     effect_id: int
     job_id: str
@@ -275,10 +261,11 @@ class ActionPackaged:
 
 
 @dataclass(frozen=True)
-class IdleBuilt:
+class AnchorStaged:
+    """An image-only scene's opening anchor is staged (the bundle has no video)."""
+
     effect_id: int
-    anchor_sha256: str  # the anchor the staged idle loops on
-    idle_source: str  # "ltx" | "fallback_micromotion"
+    anchor_sha256: str
     elapsed_ms: float = 0.0
     at: float | None = None
 
@@ -287,7 +274,7 @@ class IdleBuilt:
 class BundlePublished:
     effect_id: int
     bundle_id: str
-    kind: str  # "initial-idle" | "action+idle"
+    kind: str  # "action" | "anchor"
     anchor_path: str  # the published anchor.png
     anchor_sha256: str
     elapsed_ms: float = 0.0
@@ -297,7 +284,7 @@ class BundlePublished:
 @dataclass(frozen=True)
 class JobFailed:
     effect_id: int
-    stage: str  # "render" | "package" | "idle" | "publish"
+    stage: str  # "render" | "package" | "anchor" | "publish"
     error: str
     at: float | None = None
 
@@ -306,13 +293,12 @@ InputEvent = (
     SeedSubmitted
     | InstructionSubmitted
     | DirectorPromptObserved
-    | IdlePromptObserved
     | RenderProgress
     | DirectionResolved
     | DirectionFailed
     | ActionRendered
     | ActionPackaged
-    | IdleBuilt
+    | AnchorStaged
     | BundlePublished
     | JobFailed
 )
@@ -363,13 +349,12 @@ class PackageAction:
 
 
 @dataclass(frozen=True)
-class BuildIdle:
-    """Stage the idle loop on ``anchor``: the A0 idle (``initial``) or a packaged action's idle."""
+class StageAnchor:
+    """Stage the opening anchor of an image-only scene (the normalized upload, as a bundle part)."""
 
     effect_id: int
     job: JobSpec
     anchor: AnchorInfo
-    initial: bool
     lane: ClassVar[Lane] = Lane.GPU
 
 
@@ -396,7 +381,7 @@ Effect = (
     | StartContinuationDirection
     | RenderAction
     | PackageAction
-    | BuildIdle
+    | StageAnchor
     | PublishBundle
     | DiscardStaging
 )
@@ -411,7 +396,7 @@ class StateEvent:
 
     seq: int
     kind: str  # scene.epoch | revision.phase | revision.proposal_discarded | job.discarded |
-    #            bundle.published | director.prompt | idle.prompt | job.progress | job.stage | event.ignored
+    #            bundle.published | director.prompt | job.progress | job.stage | event.ignored
     epoch: int
     revision: int | None
     data: dict[str, Any] = field(default_factory=dict)
@@ -424,10 +409,10 @@ class StateEvent:
 class RevisionResult:
     bundle_id: str | None = None
     action_id: str | None = None
-    idle_id: str | None = None
+    idle_id: str | None = None  # only a revision of an earlier build has one
     next_anchor_id: str | None = None
     next_anchor_sha256: str | None = None
-    idle_source: str | None = None
+    idle_source: str | None = None  # only a revision of an earlier build has one
 
 
 @dataclass(frozen=True)
@@ -457,7 +442,7 @@ class SessionRecord:
     appearance_origin: str | None = None  # "observed" | "requested" (written by this revision) | "kept"
     conditioning: dict[str, Any] | None = None  # how its action render was conditioned (RenderOutcome)
     # Post-S13 D-ui: SHA-256 of every built-in prompt this revision used, by prompt id
-    # (steering/prompts.py): director_system, appearance_request (when a description was requested), idle.
+    # (steering/prompts.py): director_system, appearance_request (when a description was requested).
     prompts: dict[str, str] | None = None
 
     def to_json(self) -> dict[str, Any]:
@@ -474,10 +459,10 @@ class ActiveJobView:
     revision: int
     epoch: int
     kind: RevisionKind
-    stage: str  # render | package | idle | publish
+    stage: str  # render | package | anchor | publish
     stale: bool  # superseded by a newer epoch; its result will be discarded
     # The GPU worker's latest progress of this job's current render (post-S13 D-ui):
-    # {"render": "action"|"idle", "phase": ..., "step": n|None, "steps": n|None}; None before any.
+    # {"render": "action", "phase": ..., "step": n|None, "steps": n|None}; None before any.
     progress: dict[str, Any] | None = None
 
 

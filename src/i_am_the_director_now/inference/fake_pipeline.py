@@ -51,10 +51,6 @@ class FakePipeline:
         self.model_bundle_id = model_bundle_id
         self.load_count = 1
         self.load_ms = (time.perf_counter() - started) * 1000.0
-        self.warmed: tuple[str, ...] = ()
-
-    def warm_prompt_cache(self, prompts) -> None:
-        self.warmed += tuple(prompts)  # nothing to encode; the worker logs the warm-up
 
     def render(self, request: RenderRequest, output_dir: Path, progress: ProgressFn) -> RenderResult:
         prompt = request.prompt

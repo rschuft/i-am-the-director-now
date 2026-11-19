@@ -13,7 +13,7 @@ from i_am_the_director_now.domain.coordinator import (
 from i_am_the_director_now.domain.types import (
     ActionPackaged,
     ActionRendered,
-    BuildIdle,
+    AnchorStaged,
     BundlePublished,
     DirectionFailed,
     DirectionMode,
@@ -21,7 +21,6 @@ from i_am_the_director_now.domain.types import (
     DirectorPromptObserved,
     DiscardStaging,
     EpochStatus,
-    IdleBuilt,
     InstructionSubmitted,
     JobFailed,
     Lane,
@@ -35,6 +34,7 @@ from i_am_the_director_now.domain.types import (
     RevisionKind,
     SeedMode,
     SeedSubmitted,
+    StageAnchor,
     StartContinuationDirection,
     StartOpeningDirection,
 )
@@ -44,7 +44,7 @@ def sha(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-PROFILE = RenderProfile(576, 320, 24, 241)  # recipe.ACTION_PROFILE (R1)
+PROFILE = RenderProfile(576, 320, 24, 288)  # a scene's published segment profile
 GPU = "ltx25-distilled@0123456789ab"
 DIRECTOR = "gemma4-e2b-qat@abcdef012345"
 PROMPT_1, PROMPT_2 = sha("system prompt 1"), sha("system prompt 2")
@@ -106,32 +106,29 @@ class Sim:
     def package(self, eff: PackageAction, anchor_sha: str | None = None):
         anchor_sha = anchor_sha or sha(f"last frame of {eff.job.job_id}")
         path = rf"D:\media\staging\{eff.job.job_id}\anchor.png"
+        self.staged[eff.job.job_id] = anchor_sha
         return self.send(ActionPackaged(eff.effect_id, path, anchor_sha, 400.0, self.tick()))
 
-    def idle(self, eff: BuildIdle, anchor_sha: str | None = None, source: str = "ltx"):
+    def stage_anchor(self, eff: StageAnchor, anchor_sha: str | None = None):
         self.staged[eff.job.job_id] = eff.anchor.sha256
-        return self.send(IdleBuilt(eff.effect_id, anchor_sha or eff.anchor.sha256, source, 20000.0, self.tick()))
+        return self.send(AnchorStaged(eff.effect_id, anchor_sha or eff.anchor.sha256, 5.0, self.tick()))
 
     def publish(self, eff: PublishBundle):
-        kind = "initial-idle" if eff.job.kind is RevisionKind.LITERAL_ANCHOR else "action+idle"
+        kind = "anchor" if eff.job.kind is RevisionKind.LITERAL_ANCHOR else "action"
         path = rf"D:\media\published\{eff.bundle_id}\anchor.png"
         return self.send(BundlePublished(eff.effect_id, eff.bundle_id, kind, path, self.staged[eff.job.job_id], 30.0,
                                          self.tick()))  # fmt: skip
 
     def complete_action(self, render_eff: RenderAction):
-        """render -> package -> idle -> publish, as a healthy driver would report them."""
+        """render -> package -> publish, as a healthy driver would report them."""
         step = self.render(render_eff)
         (pkg,) = [e for e in step.effects if isinstance(e, PackageAction)]
         step = self.package(pkg)
-        (idle,) = [e for e in step.effects if isinstance(e, BuildIdle)]
-        step = self.idle(idle)
         (pub,) = [e for e in step.effects if isinstance(e, PublishBundle)]
         return self.publish(pub)
 
     def complete_literal(self):
-        idle = self.last(BuildIdle)
-        assert idle.initial
-        step = self.idle(idle)
+        step = self.stage_anchor(self.last(StageAnchor))
         (pub,) = [e for e in step.effects if isinstance(e, PublishBundle)]
         return self.publish(pub)
 
@@ -152,30 +149,30 @@ def literal_ready(sim: Sim, upload: str = UPLOAD_B) -> int:
     return revision
 
 
-def test_literal_upload_commits_a0_then_its_idle_as_the_first_gpu_job() -> None:
+def test_literal_upload_commits_a0_and_publishes_it_as_an_anchor_only_bundle() -> None:
     sim = Sim()
     step = sim.seed(UPLOAD_B)
     r0 = step.revision
     snap = sim.c.snapshot()
     assert snap.mode is SeedMode.LITERAL_ANCHOR and snap.epoch == 1 and snap.epoch_status is EpochStatus.INITIALIZING
-    # The normalized upload IS A0, committed at once; the A0 idle is the only effect.
+    # The normalized upload IS A0, committed at once; staging its anchor is the only effect.
     assert snap.head_anchor.sha256 == UPLOAD_B and snap.head_anchor.source == "upload"
     assert snap.head_bundle_id is None
-    (idle,) = step.effects
-    assert isinstance(idle, BuildIdle) and idle.initial and idle.anchor.sha256 == UPLOAD_B and idle.lane is Lane.GPU
+    (staged,) = step.effects
+    assert isinstance(staged, StageAnchor) and staged.anchor.sha256 == UPLOAD_B and staged.lane is Lane.GPU
     assert not any(isinstance(e, (StartOpeningDirection, RenderAction)) for e in step.effects)
 
     step = sim.complete_literal()
     snap = sim.c.snapshot()
-    assert snap.epoch_status is EpochStatus.READY and snap.head_bundle_id == idle.job.job_id
-    assert snap.head_anchor.sha256 == UPLOAD_B and snap.head_anchor.path.endswith(rf"{idle.job.job_id}\anchor.png")
+    assert snap.epoch_status is EpochStatus.READY and snap.head_bundle_id == staged.job.job_id
+    assert snap.head_anchor.sha256 == UPLOAD_B and snap.head_anchor.path.endswith(rf"{staged.job.job_id}\anchor.png")
     assert sim.phases(r0) == ["received", "queued", "rendering", "validated", "published"]
     published = [e for e in sim.events if e.kind == "bundle.published"]
-    assert [e.data["kind"] for e in published] == ["initial-idle"]
+    assert [e.data["kind"] for e in published] == ["anchor"]
     record = snap.record(r0)
-    assert record.result.action_id is None and record.result.idle_id == f"{idle.job.job_id}/idle.mp4"
+    assert record.result.action_id is None and record.result.idle_id is None
     assert record.result.next_anchor_sha256 == UPLOAD_B and record.instruction is None
-    assert step.commit is not None and step.commit[1] == idle.job.job_id
+    assert step.commit is not None and step.commit[1] == staged.job.job_id
 
 
 def test_blank_seed_prompt_means_literal_anchor() -> None:
@@ -204,11 +201,8 @@ def test_seeded_opening_resolves_renders_and_commits_the_last_frame_as_a0() -> N
     step = sim.render(render)
     (pkg,) = step.effects
     step = sim.package(pkg, a0_sha)
-    (idle,) = step.effects
-    assert isinstance(idle, BuildIdle) and not idle.initial and idle.anchor.sha256 == a0_sha
-    step = sim.idle(idle)
     (pub,) = step.effects
-    assert pub.lane is Lane.COMMIT
+    assert isinstance(pub, PublishBundle) and pub.lane is Lane.COMMIT
     sim.publish(pub)
 
     snap = sim.c.snapshot()
@@ -236,7 +230,7 @@ def test_seeded_opening_never_commits_the_upload_as_a0() -> None:
     snap = sim.c.snapshot()
     assert snap.epoch_status is EpochStatus.FAILED and snap.head_anchor is None and snap.head_bundle_id is None
     assert any(isinstance(e, DiscardStaging) for e in step.effects)
-    assert not any(isinstance(e, (BuildIdle, PublishBundle)) for e in sim.effects)
+    assert not any(isinstance(e, PublishBundle) for e in sim.effects)
     assert "must not commit the uploaded image as A0" in snap.record(1).error
     # The queued continuation fails with the opening; further instructions need a new upload.
     assert snap.record(r_next).status is Phase.FAILED
@@ -244,7 +238,7 @@ def test_seeded_opening_never_commits_the_upload_as_a0() -> None:
         sim.instruct("again")
 
 
-def test_continuation_waits_for_seeded_a0_and_its_idle() -> None:
+def test_continuation_waits_for_the_seeded_a0() -> None:
     sim = Sim()
     sim.seed(UPLOAD_A, SEED)
     r1 = sim.instruct("set the table").revision
@@ -255,7 +249,6 @@ def test_continuation_waits_for_seeded_a0_and_its_idle() -> None:
     a0 = sha("seeded A0")
     step = sim.render(sim.last(RenderAction))
     step = sim.package(sim.last(PackageAction), a0)
-    step = sim.idle(sim.last(BuildIdle))
     assert not any(isinstance(e, StartContinuationDirection) for e in step.effects)
     step = sim.publish(sim.last(PublishBundle))
     (cont,) = [e for e in step.effects if isinstance(e, StartContinuationDirection)]
@@ -266,19 +259,19 @@ def test_continuation_waits_for_seeded_a0_and_its_idle() -> None:
     assert render.job.render_mode == "continuation" and render.job.conditioning_sha256 == a0
 
 
-def test_literal_continuation_is_directed_during_a0_idle_but_renders_only_after_it_publishes() -> None:
+def test_literal_continuation_is_directed_while_a0_stages_but_renders_only_after_it_publishes() -> None:
     sim = Sim()
     sim.seed(UPLOAD_B)
-    a0_idle = sim.last(BuildIdle)
+    a0_stage = sim.last(StageAnchor)
     step = sim.instruct("set the table")
     r1 = step.revision
-    # A0 is committed (literal), so the director may resolve against it while the GPU builds the idle.
+    # A0 is committed (literal), so the director may resolve against it while its bundle is staged.
     (cont,) = step.effects
     assert isinstance(cont, StartContinuationDirection) and cont.anchor.sha256 == UPLOAD_B
     step = sim.direct(cont)
-    assert step.effects == () and sim.c.snapshot().record(r1).status is Phase.DIRECTED  # queued behind A0 idle
-    step = sim.idle(a0_idle)
-    assert not any(isinstance(e, RenderAction) for e in step.effects)  # not before the idle is published
+    assert step.effects == () and sim.c.snapshot().record(r1).status is Phase.DIRECTED  # queued behind A0
+    step = sim.stage_anchor(a0_stage)
+    assert not any(isinstance(e, RenderAction) for e in step.effects)  # not before A0 is published
     step = sim.publish(sim.last(PublishBundle))
     (render,) = [e for e in step.effects if isinstance(e, RenderAction)]
     head = sim.c.snapshot().head_anchor
@@ -330,11 +323,11 @@ def test_instruction_superseded_while_being_directed_is_dropped_before_dispatch(
 def test_proposal_on_an_obsolete_prompt_is_discarded_and_re_resolved() -> None:
     sim = Sim()
     sim.seed(UPLOAD_B)
-    a0_idle = sim.last(BuildIdle)
+    a0_stage = sim.last(StageAnchor)
     r1 = sim.instruct("set the table").revision
     sim.direct(sim.last(StartContinuationDirection))  # computed with PROMPT_1
     sim.send(DirectorPromptObserved(PROMPT_2))  # the user edited the system prompt
-    sim.idle(a0_idle)
+    sim.stage_anchor(a0_stage)
     step = sim.publish(sim.last(PublishBundle))
     assert not any(isinstance(e, RenderAction) for e in step.effects)
     (discarded,) = [e for e in step.events if e.kind == "revision.proposal_discarded"]
@@ -419,8 +412,8 @@ def test_late_director_result_from_a_previous_epoch_is_dropped() -> None:
     literal_ready(sim)
     sim.instruct("set the table")
     stale_call = sim.last(StartContinuationDirection)
-    step = sim.seed(UPLOAD_A)  # literal epoch 2: its A0 idle goes to the (free) GPU at once
-    assert any(isinstance(e, BuildIdle) for e in step.effects)
+    step = sim.seed(UPLOAD_A)  # literal epoch 2: its A0 goes to the (free) GPU lane at once
+    assert any(isinstance(e, StageAnchor) for e in step.effects)
     step = sim.direct(stale_call)
     assert [e.kind for e in step.events] == ["revision.proposal_discarded"]
     assert step.effects == ()
@@ -431,7 +424,7 @@ def test_render_result_with_wrong_bundle_or_anchor_never_publishes() -> None:
     literal_ready(sim)
     head_before = sim.c.snapshot().head_anchor
     for override in ({"model_bundle_id": "ltx25-other@000000000000"}, {"conditioning_sha256": sha("swapped")},
-                     {"profile": RenderProfile(768, 448, 24, 241)}, {"revision": 99}):  # fmt: skip
+                     {"profile": RenderProfile(768, 448, 24, 288)}, {"revision": 99}):  # fmt: skip
         r = sim.instruct("set the table").revision
         sim.direct(sim.last(StartContinuationDirection))
         step = sim.render(sim.last(RenderAction), **override)
@@ -442,8 +435,8 @@ def test_render_result_with_wrong_bundle_or_anchor_never_publishes() -> None:
         assert snap.head_anchor == head_before and snap.epoch_status is EpochStatus.READY
 
 
-@pytest.mark.parametrize("stage", ["render", "package", "idle", "publish"])
-def test_failure_preserves_the_previously_published_idle(stage) -> None:
+@pytest.mark.parametrize("stage", ["render", "package", "publish"])
+def test_failure_preserves_the_previously_published_scene(stage) -> None:
     sim = Sim()
     literal_ready(sim)
     ra = sim.instruct("set the table").revision
@@ -458,11 +451,8 @@ def test_failure_preserves_the_previously_published_idle(stage) -> None:
     if stage != "render":
         sim.render(render)
         effect = sim.last(PackageAction)
-    if stage in ("idle", "publish"):
-        sim.package(effect)
-        effect = sim.last(BuildIdle)
     if stage == "publish":
-        sim.idle(effect)
+        sim.package(effect)
         effect = sim.last(PublishBundle)
     step = sim.send(JobFailed(effect.effect_id, stage, "boom"))
     snap = sim.c.snapshot()
@@ -543,7 +533,7 @@ def test_unknown_or_duplicate_outcomes_are_ignored() -> None:
     before = sim.c.snapshot()
     step = sim.direct(direct)  # duplicate
     assert [e.kind for e in step.events] == ["event.ignored"] and step.effects == ()
-    step = sim.send(IdleBuilt(9999, sha("x"), "ltx"))
+    step = sim.send(AnchorStaged(9999, sha("x")))
     assert [e.kind for e in step.events] == ["event.ignored"]
     after = sim.c.snapshot()
     assert (after.active, after.head_anchor, after.records) == (before.active, before.head_anchor, before.records)
@@ -569,9 +559,9 @@ def test_session_record_has_the_architecture_fields_and_context_advances() -> No
         GPU, DIRECTOR, PROMPT_1)  # fmt: skip
     assert record["context_revision"] == ctx0.context_revision
     assert record["boundary_anchor_id"] == f"anchor_{r0:06d}"
-    assert record["render_profile"] == {"width": 576, "height": 320, "fps": 24, "frames": 241}
+    assert record["render_profile"] == {"width": 576, "height": 320, "fps": 24, "frames": 288}
     assert record["result"]["next_anchor_id"] == f"anchor_{r1:06d}" == snap.head_anchor.anchor_id
-    assert set(record["timings_ms"]) >= {"director_ms", "render_ms", "package_ms", "idle_ms", "publish_ms", "total_ms"}
+    assert set(record["timings_ms"]) >= {"director_ms", "render_ms", "package_ms", "publish_ms", "total_ms"}
     assert snap.context.context_revision > ctx0.context_revision and snap.context.anchor_revision == r1
     assert snap.context.recent_beats[-1].requested == "set the table" and snap.context.recent_beats[-1].observed is None
 
@@ -627,12 +617,11 @@ def test_the_appearance_anchor_is_committed_once_and_changes_only_as_requested()
 
 
 SIZES = ((576, 320), (768, 448), (1024, 576))
-IDLE_1, IDLE_2 = ("The idle prompt.", sha("The idle prompt.")), ("An edited idle prompt.", sha("An edited idle prompt."))
 
 
 def sized_sim(**config) -> Sim:
     sim = Sim()
-    sim.c = Coordinator(CoordinatorConfig(GPU, DIRECTOR, PROMPT_1, PROFILE, sizes=SIZES, idle_prompt=IDLE_1, **config))
+    sim.c = Coordinator(CoordinatorConfig(GPU, DIRECTOR, PROMPT_1, PROFILE, sizes=SIZES, **config))
     return sim
 
 
@@ -652,7 +641,7 @@ def test_a_direct_continuation_skips_the_director_and_renders_the_text_as_typed(
     record = sim.c.snapshot().record(rev)
     assert record.direction_mode is DirectionMode.DIRECT and record.resolved_prompt == typed
     assert record.appearance is None and record.appearance_origin is None  # no director-observed change
-    assert record.director_prompt_sha256 is None and record.prompts == {"idle": IDLE_1[1]}
+    assert record.director_prompt_sha256 is None and record.prompts is None
     context = sim.c.snapshot().context
     assert context.recent_beats[-1].requested == typed.strip() and context.appearance == ""  # requested, never observed
 
@@ -680,7 +669,7 @@ def test_a_direct_seeded_opening_renders_the_seed_prompt_and_keeps_the_opening_p
     (render,) = [e for e in step.effects if isinstance(e, RenderAction)]
     assert render.job.render_mode == "seeded_opening" and render.job.prompt == SEED
     assert render.job.conditioning_sha256 == UPLOAD_A and render.job.conditioning_anchor_id is None
-    assert render.job.profile == RenderProfile(768, 448, 24, 241)
+    assert render.job.profile == RenderProfile(768, 448, 24, 288)
     sim.complete_action(render)
     snap = sim.c.snapshot()
     assert snap.epoch_status is EpochStatus.READY and snap.head_anchor.sha256 != UPLOAD_A  # A0: the last frame
@@ -692,16 +681,16 @@ def test_the_scene_size_is_fixed_per_epoch_and_checked_on_every_render() -> None
     with pytest.raises(SubmissionRejected):
         sim.send(SeedSubmitted(r"D:\media\uploads\a.png", UPLOAD_A, None, sim.tick(), (800, 448)))
     step = sim.send(SeedSubmitted(r"D:\media\uploads\a.png", UPLOAD_A, None, sim.tick(), (1024, 576)))
-    assert sim.c.snapshot().profile == RenderProfile(1024, 576, 24, 241)
-    assert sim.last(BuildIdle).job.profile == RenderProfile(1024, 576, 24, 241)
-    assert step.epoch_start.profile == RenderProfile(1024, 576, 24, 241)
+    assert sim.c.snapshot().profile == RenderProfile(1024, 576, 24, 288)
+    assert sim.last(StageAnchor).job.profile == RenderProfile(1024, 576, 24, 288)
+    assert step.epoch_start.profile == RenderProfile(1024, 576, 24, 288)
     sim.complete_literal()
     sim.instruct("she waves")
     sim.direct(sim.last(StartContinuationDirection))
     render = sim.last(RenderAction)
     assert render.job.profile.width == 1024
     # A result at another size than the scene's is rejected (it would break the bundle contract).
-    sim.render(render, profile=RenderProfile(576, 320, 24, 241))
+    sim.render(render, profile=RenderProfile(576, 320, 24, 288))
     assert sim.c.snapshot().record(render.job.revision).status is Phase.FAILED
     # A new scene without a size uses the default profile.
     sim.seed(UPLOAD_B)
@@ -727,28 +716,3 @@ def test_render_progress_is_kept_for_the_active_job_only() -> None:
     step = sim.render(render)
     assert [e.kind for e in step.events] == ["job.stage"] and step.events[0].data["stage"] == "package"
     assert sim.c.snapshot().active.progress is None
-
-
-def test_the_idle_prompt_is_fixed_into_each_job_when_it_is_created() -> None:
-    from i_am_the_director_now.domain.types import IdlePromptObserved
-
-    sim = sized_sim()
-    sim.seed()
-    assert sim.last(BuildIdle).job.idle_prompt == IDLE_1[0]
-    sim.complete_literal()
-    sim.instruct("she waves")
-    sim.direct(sim.last(StartContinuationDirection))
-    running = sim.last(RenderAction)
-    step = sim.send(IdlePromptObserved(IDLE_2[1], IDLE_2[0], sim.tick()))
-    assert [e.kind for e in step.events] == ["idle.prompt"]
-    assert running.job.idle_prompt_sha256 == IDLE_1[1]  # the running transaction keeps its idle prompt
-    sim.complete_action(running)
-    assert sim.last(BuildIdle).job.idle_prompt == IDLE_1[0]
-    sim.instruct("she sits down")
-    sim.direct(sim.last(StartContinuationDirection))
-    nxt = sim.last(RenderAction)
-    assert (nxt.job.idle_prompt, nxt.job.idle_prompt_sha256) == IDLE_2
-    sim.complete_action(nxt)
-    records = sim.c.snapshot()
-    assert records.record(running.job.revision).prompts == {"director_system": PROMPT_1, "idle": IDLE_1[1]}
-    assert records.record(nxt.job.revision).prompts == {"director_system": PROMPT_1, "idle": IDLE_2[1]}

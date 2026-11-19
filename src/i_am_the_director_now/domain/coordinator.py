@@ -11,22 +11,22 @@ What it owns:
   previous one: the queued opening, the pending instruction, an in-flight director call and
   the active GPU job (it cannot be interrupted; its result is discarded when it arrives).
 * **Seed mode.** Image only -> literal anchor: the normalized upload is committed as A0 at
-  once and its idle is the first GPU job. Image + seed prompt -> seeded opening: the director
-  resolves the seed prompt against the upload, the opening renders from it (frame-0 replace),
-  and A0 is the canonical last frame of that render - never the upload.
+  once, published as an anchor-only bundle (no video). Image + seed prompt -> seeded opening: the
+  director resolves the seed prompt against the upload, the opening renders from it (frame-0
+  replace), and A0 is the canonical last frame of that render - never the upload.
 * **Revisions.** Monotonic across epochs; each submission gets one, with its session record.
-* **Concurrency.** One GPU render transaction at a time (render -> package -> idle -> publish)
-  and at most one pending instruction: the newest replaces the pending one (also while the
+* **Concurrency.** One GPU render transaction at a time (render -> package -> publish) and at
+  most one pending instruction: the newest replaces the pending one (also while the
   director resolves it) but never touches the active transaction, so current playback is
   never interrupted. One director call at a time.
-* **Commit rules.** No continuation renders before A0 and its idle are published (it is
-  queued; in literal mode it may already be directed against the committed A0). A director
+* **Commit rules.** No continuation renders before A0 is published (it is queued; in literal
+  mode it may already be directed against the committed A0). A director
   proposal is discarded before GPU dispatch when it was computed on an obsolete epoch,
   anchor, scene context, system prompt or director (and re-resolved), or superseded. A render
   result publishes only when its job, revision, mode, model bundle, profile and conditioning
   anchor still match; the published bundle becomes the head atomically (the driver runs the
   publish inside the coordinator's critical section). Any failure keeps the previously
-  published head (its idle keeps playing).
+  published head (the scene keeps playing).
 * **Scene reference frame** (post-S13 D5c). Every continuation is also guided by the scene's
   reference frame (an out-of-clip guide, ``recipe.REFERENCE_GUIDE_*``): the committed anchor that
   opened the epoch (A0), replaced by the committed anchor of a revision that carried out a
@@ -39,11 +39,10 @@ What it owns:
   (one GPU transaction at a time, the newest pending replaces the older, the motion prefix and the
   scene reference conditioning, the commit rules) is unchanged.
 * **Scene size** (post-S13 D-ui). Each epoch has one render profile, chosen when its starting image
-  is submitted (``SeedSubmitted.size``); every opening, action and idle of the epoch renders at it.
+  is submitted (``SeedSubmitted.size``); every segment of the epoch renders at it.
 * **Render progress and prompt revisions** (post-S13 D-ui). The worker's progress of the active
-  job's render is kept on the active job and emitted as ``job.progress`` (no record changes). The
-  idle prompt in effect is fixed into each job when the job is created; each record lists the
-  fingerprint of every built-in prompt it used (``prompts``).
+  job's render is kept on the active job and emitted as ``job.progress`` (no record changes). Each
+  record lists the fingerprint of every built-in prompt it used (``prompts``).
 """
 
 from __future__ import annotations
@@ -59,7 +58,7 @@ from i_am_the_director_now.domain.types import (
     ActionRendered,
     ActiveJobView,
     AnchorInfo,
-    BuildIdle,
+    AnchorStaged,
     BundlePublished,
     DirectionFailed,
     DirectionMode,
@@ -69,8 +68,6 @@ from i_am_the_director_now.domain.types import (
     Effect,
     EpochStart,
     EpochStatus,
-    IdleBuilt,
-    IdlePromptObserved,
     InstructionSubmitted,
     JobFailed,
     JobSpec,
@@ -89,6 +86,7 @@ from i_am_the_director_now.domain.types import (
     SeedMode,
     SeedSubmitted,
     SessionRecord,
+    StageAnchor,
     StartContinuationDirection,
     StartOpeningDirection,
     StateEvent,
@@ -127,8 +125,6 @@ class CoordinatorConfig:
     first_revision: int = 1
     first_context_revision: int = 1
     max_records: int = 64
-    # The idle prompt in effect at start, (text, sha256); None: the shipped recipe idle prompt.
-    idle_prompt: tuple[str, str] | None = None
     # The render sizes a new scene may choose (the runtime passes recipe.SIZES); empty: the
     # default profile's size only.
     sizes: tuple[tuple[int, int], ...] = ()
@@ -139,7 +135,7 @@ def anchor_id_for(revision: int) -> str:
 
 
 def job_id_for(epoch: int, revision: int, kind: RevisionKind) -> str:
-    suffix = {RevisionKind.LITERAL_ANCHOR: "a0idle", RevisionKind.SEEDED_OPENING: "opening"}.get(kind, "action")
+    suffix = {RevisionKind.LITERAL_ANCHOR: "anchor", RevisionKind.SEEDED_OPENING: "opening"}.get(kind, "action")
     return f"e{epoch:04d}-r{revision:06d}-{suffix}"
 
 
@@ -152,15 +148,13 @@ def parse_job_id(name: str) -> tuple[int, int] | None:
     return None if match is None else (int(match.group(1)), int(match.group(2)))
 
 
-def published_result(bundle_id: str, has_action: bool, anchor: AnchorInfo, idle_source: str | None) -> RevisionResult:
+def published_result(bundle_id: str, has_action: bool, anchor: AnchorInfo) -> RevisionResult:
     """The result of a revision whose bundle ``bundle_id`` was published with ``anchor``."""
     return RevisionResult(
         bundle_id=bundle_id,
         action_id=f"{bundle_id}/action.mp4" if has_action else None,
-        idle_id=f"{bundle_id}/idle.mp4",
         next_anchor_id=anchor.anchor_id,
         next_anchor_sha256=anchor.sha256,
-        idle_source=idle_source,
     )
 
 
@@ -253,7 +247,7 @@ class _DirectorCall:
 class _Active:
     effect_id: int  # the effect whose outcome is awaited
     job: JobSpec
-    stage: str  # render | package | idle | publish
+    stage: str  # render | package | anchor | publish
     stale: bool = False
     staged_anchor: AnchorInfo | None = None  # the anchor the bundle will commit
     progress: dict[str, Any] | None = None  # the worker's latest progress of the current render
@@ -283,7 +277,6 @@ class Coordinator:
         self._active: _Active | None = None
         self._revisions: dict[int, _Revision] = {}
         self._prompt_sha = config.prompt_sha256
-        self._idle_prompt = config.idle_prompt  # (text, sha256) fixed into each new job
         self._profile = config.profile  # the current scene's render profile
         self._director_id = config.director_id
         self._gpu_bundle = config.gpu_bundle_id
@@ -334,13 +327,12 @@ class Coordinator:
             SeedSubmitted: self._on_seed,
             InstructionSubmitted: self._on_instruction,
             DirectorPromptObserved: self._on_prompt,
-            IdlePromptObserved: self._on_idle_prompt,
             RenderProgress: self._on_progress,
             DirectionResolved: self._on_direction_resolved,
             DirectionFailed: self._on_direction_failed,
             ActionRendered: self._on_rendered,
             ActionPackaged: self._on_packaged,
-            IdleBuilt: self._on_idle,
+            AnchorStaged: self._on_anchor_staged,
             BundlePublished: self._on_published,
             JobFailed: self._on_job_failed,
         }
@@ -488,7 +480,7 @@ class Coordinator:
         self._revisions[revision] = rec
         self._set_phase(rec, Phase.RECEIVED)
         if mode is SeedMode.LITERAL_ANCHOR:
-            # Image only: the normalized upload IS A0, committed now; its idle follows.
+            # Image only: the normalized upload IS A0, committed now and published as anchor.png.
             a0 = AnchorInfo(anchor_id_for(revision), ev.image_sha256, ev.image_path, revision, "upload")
             self._head_anchor = a0
             self._context = SceneContext(
@@ -564,13 +556,6 @@ class Coordinator:
         if ev.sha256 and ev.sha256 != self._prompt_sha:
             self._prompt_sha = ev.sha256
             self._emit("director.prompt", None, sha256=ev.sha256)
-
-    def _on_idle_prompt(self, ev: IdlePromptObserved) -> None:
-        if not ev.sha256 or not isinstance(ev.text, str) or not ev.text.strip():
-            return
-        if self._idle_prompt is None or self._idle_prompt[1] != ev.sha256:
-            self._idle_prompt = (ev.text, ev.sha256)
-            self._emit("idle.prompt", None, sha256=ev.sha256)
 
     def _on_progress(self, ev: RenderProgress) -> None:
         """The active job's render progressed; anything else (a finished or other job) is dropped quietly."""
@@ -704,12 +689,9 @@ class Coordinator:
         rec.job_id = job_id
         rec.gpu_bundle_id = self._gpu_bundle
         rec.boundary_anchor_id, rec.boundary_anchor_sha256 = cond_anchor, cond_sha
-        idle_text, idle_sha = self._idle_prompt if self._idle_prompt is not None else (None, None)
-        if idle_sha is not None:
-            rec.prompts["idle"] = idle_sha
         return JobSpec(
             job_id, rec.epoch, rec.revision, rec.kind, render_mode, prompt, cond_path, cond_sha, cond_anchor,
-            job_seed(job_id, prompt), self._gpu_bundle, rec.profile, reference, reference_note, idle_text, idle_sha,
+            job_seed(job_id, prompt), self._gpu_bundle, rec.profile, reference, reference_note,
         )  # fmt: skip
 
     def _continuation_reference(self, proposal: Proposal) -> tuple[AnchorInfo | None, str]:
@@ -728,9 +710,9 @@ class Coordinator:
                 assert a0 is not None
                 job = self._job(opening, None, None, a0.path, a0.sha256, a0.anchor_id)
                 eid = self._effect_id()
-                self._active = _Active(eid, job, "idle", staged_anchor=a0)
-                self._set_phase(opening, Phase.RENDERING, job_id=job.job_id, stage="idle")
-                self._effects.append(BuildIdle(eid, job, a0, initial=True))
+                self._active = _Active(eid, job, "anchor", staged_anchor=a0)
+                self._set_phase(opening, Phase.RENDERING, job_id=job.job_id, stage="anchor")
+                self._effects.append(StageAnchor(eid, job, a0))
                 return True
             if opening.kind is RevisionKind.SEEDED_OPENING and opening.phase is Phase.DIRECTED:
                 assert self._preview is not None
@@ -870,21 +852,23 @@ class Coordinator:
                             "render_last_frame")  # fmt: skip
         active.staged_anchor = anchor
         self._set_phase(rec, Phase.PACKAGED, anchor_id=anchor.anchor_id, anchor_sha256=anchor.sha256)
-        self._next_stage(active, "idle")
-        self._effects.append(BuildIdle(active.effect_id, active.job, anchor, initial=False))
+        self._validate_and_publish(active, rec)
 
-    def _on_idle(self, ev: IdleBuilt) -> None:
-        found = self._gpu_outcome(ev, "idle")
+    def _on_anchor_staged(self, ev: AnchorStaged) -> None:
+        found = self._gpu_outcome(ev, "anchor")
         if found is None:
             return
         active, rec = found
-        rec.timings["idle_ms"] = ev.elapsed_ms
+        rec.timings["anchor_ms"] = ev.elapsed_ms
         assert active.staged_anchor is not None
         if ev.anchor_sha256 != active.staged_anchor.sha256:
-            self._reject(active, rec, "idle", "the idle loop does not loop on the bundle's anchor")
+            self._reject(active, rec, "anchor", "the staged anchor is not the normalized upload")
             return
-        rec.result = RevisionResult(idle_source=ev.idle_source)
-        self._set_phase(rec, Phase.VALIDATED, idle_source=ev.idle_source)
+        self._validate_and_publish(active, rec)
+
+    def _validate_and_publish(self, active: _Active, rec: _Revision) -> None:
+        """The transaction's media is staged: check the commit rules, then publish it."""
+        self._set_phase(rec, Phase.VALIDATED)
         problems = self._commit_problems(active)
         if problems:
             self._reject(active, rec, "publish", "; ".join(problems))
@@ -934,7 +918,7 @@ class Coordinator:
                 appearance=rec.appearance, appearance_origin=rec.appearance_origin,
             )  # fmt: skip
         has_action = job.kind is not RevisionKind.LITERAL_ANCHOR
-        rec.result = published_result(ev.bundle_id, has_action, anchor, rec.result.idle_source)
+        rec.result = published_result(ev.bundle_id, has_action, anchor)
         if ev.at is not None and rec.received_at is not None:
             rec.timings["total_ms"] = round((ev.at - rec.received_at) * 1000.0, 1)
         self._active = None

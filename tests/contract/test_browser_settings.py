@@ -23,12 +23,10 @@ from pathlib import Path
 
 import pytest
 
-from i_am_the_director_now.domain.runtime import SceneRuntime, StagedIdle
-from i_am_the_director_now.inference import recipe
+from i_am_the_director_now.domain.runtime import SceneRuntime
 from i_am_the_director_now.inference.client import GpuWorkerClient, WorkerConfig
 from i_am_the_director_now.inference.fake_pipeline import FAKE_ENV, FAKE_OUTPUT_NAME
 from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_MP4, RenderRequest
-from i_am_the_director_now.media.bundle import stage_file_record, write_part_manifest
 from i_am_the_director_now.server.api import create_app
 from i_am_the_director_now.settings import Settings
 from i_am_the_director_now.steering.prompts import PromptCatalog
@@ -44,7 +42,7 @@ expect = player.expect
 REPO = Path(__file__).resolve().parents[2]
 TIMEOUT, UI_MS = player.TIMEOUT, player.UI_MS
 TYPED = "A woman lifts a red cup; the camera holds a static frame."
-EDITED_IDLE = "The people breathe calmly and blink. The camera holds a static frame."
+EDITED_APPEARANCE = "Describe only the people in the frame."
 
 
 class GatedDirector(player.FakeDirector):
@@ -72,8 +70,8 @@ class FakeWorkerRenderer:
     the app after it was delivered, until the test releases it.
     """
 
-    def __init__(self, root: Path, media_root: Path, action_clip: Path, idle_clip: Path) -> None:
-        self.action_clip, self.idle_clip = action_clip, idle_clip
+    def __init__(self, root: Path, media_root: Path, clip: Path) -> None:
+        self.clip = clip
         self.client = GpuWorkerClient(
             WorkerConfig(allow_roots=(media_root,), cwd=root, ready_timeout_s=60.0, log_file=root / "gpu-worker.log",
                          extra_env=((FAKE_ENV, "1"),)),
@@ -99,7 +97,7 @@ class FakeWorkerRenderer:
         assert Path(done.media_path).name == FAKE_OUTPUT_NAME and note["fake"] is True
         self.worker_requests.append(note["request"])
         clip = Path(request.output_dir) / f"{request.job_id}.mp4"
-        shutil.copyfile(self.idle_clip if request.mode == "idle" else self.action_clip, clip)
+        shutil.copyfile(self.clip, clip)
         Path(done.media_path).unlink()
         return dataclasses.replace(done, media_path=os.path.realpath(clip), media_format=MEDIA_FORMAT_MP4)
 
@@ -109,48 +107,12 @@ class FakeWorkerRenderer:
         return gate
 
 
-class WorkerIdleMedia(player.ClipMedia):
-    """The browser fake media, except that every idle is rendered by the GPU worker first (its
-    progress and its idle prompt), as the product's idle builder does."""
-
-    def _render_idle(self, staging: Path, anchor: Path, renderer) -> None:
-        out = Path(renderer.output_dir)
-        out.mkdir(parents=True, exist_ok=True)
-        request = RenderRequest.idle(
-            anchor_path=os.path.realpath(anchor), job_id=f"{staging.name}-idle", revision=renderer.revision,
-            model_bundle_id=renderer.model_bundle_id, prompt=renderer.prompt, seed=1, output_dir=os.path.realpath(out),
-            width=renderer.width, height=renderer.height,
-        )  # fmt: skip
-        done = renderer.render(request)
-        Path(done.media_path).unlink()
-        shutil.rmtree(out, ignore_errors=True)
-
-    def build_initial_idle(self, anchor, staging_dir, renderer):
-        staging_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(anchor, staging_dir / "anchor.png")
-        self._render_idle(staging_dir, staging_dir / "anchor.png", renderer)
-        record = stage_file_record(staging_dir / "anchor.png", "canonical_anchor")
-        return self._idle(staging_dir, record.sha256, [record])
-
-    def build_idle(self, staging_dir, anchor, renderer):
-        self._render_idle(staging_dir, Path(anchor), renderer)
-        return self._idle(staging_dir, player._sha(anchor), [])
-
-    def _idle(self, staging: Path, anchor_sha: str, extra: list) -> StagedIdle:
-        idle = staging / "idle.mp4"
-        shutil.copyfile(self.idle, idle)
-        files = [stage_file_record(idle, "idle_video"), *extra]
-        ref = {"file": "anchor.png", "sha256": anchor_sha}
-        write_part_manifest(staging, "idle", files=files, anchor=ref, body={"job_id": staging.name})
-        return StagedIdle(anchor_sha, "ltx")
-
-
 class App(player.App):
-    def __init__(self, root: Path, clips_: dict[str, Path]) -> None:
+    def __init__(self, root: Path, clips_: list[Path]) -> None:
         super().__init__(root, clips_)
         self.root = root
-        self.media = WorkerIdleMedia(root / "work" / "media", clips_["idle"])
-        self.renderer = FakeWorkerRenderer(root / "work", root / "work" / "media", clips_["action"], clips_["idle"])
+        self.media = player.ClipMedia(root / "work" / "media")
+        self.renderer = FakeWorkerRenderer(root / "work", root / "work" / "media", clips_[0])
         self.director = GatedDirector()
         self.settings = Settings(repo_root=root, port=int(self.base.rsplit(":", 1)[1]))
 
@@ -195,25 +157,19 @@ def test_progress_bar_director_switch_settings_and_size(edge, clips, tmp_path) -
         assert 0 <= b["x"] - (s["x"] + s["width"]) <= 12  # immediately left of it
         _shot(page, "d-ui-01-empty-switch-beside-submit")
 
-        # Literal opening at the default size: the A0 idle renders through the worker (idle progress).
-        idle_hold = app.renderer.hold("idle", "diffusion", 11)
+        # Literal opening at the default size: nothing renders, the image is committed as A0.
         player._upload(page)
-        _wait(idle_hold[0])
-        expect(page.get_by_test_id("progress")).to_have_attribute("data-step", "idle")
-        expect(page.get_by_test_id("progress-label")).to_have_text("Idle · diffusion 11/11")
-        _shot(page, "d-ui-02-a0-idle-progress")
-        idle_hold[1].set()
-        app.published(1)
+        app.published(app.record(lambda r: r.kind == "literal_anchor").revision)
         expect(status).to_contain_text("Ready")
         expect(page.get_by_test_id("progress")).to_have_count(0)
-        expect(page.get_by_test_id("resolution")).to_have_text("576×320 · 24 FPS")
-        app.renderer.holds.clear()
+        expect(page.get_by_test_id("resolution")).to_have_text("768×448 · 24 FPS")
+        _shot(page, "d-ui-02-a0-committed")
 
-        # 1. Progress through director, action phases with diffusion steps, idle and publish.
+        # 1. Progress through director, action phases with diffusion steps, finishing and publish.
         app.director.gate = director_gate = threading.Event()
         cond = app.renderer.hold("continuation", "conditioning")
         step5 = app.renderer.hold("continuation", "diffusion", 5)
-        idle_cond = app.renderer.hold("idle", "conditioning")
+        encode = app.renderer.hold("continuation", "encode")
         player._direct(page, "she walks to the window")
         expect(page.get_by_test_id("progress-label")).to_have_text("Director · writing the prompt")
         expect(page.locator("[data-testid=progress] [data-key=director]")).to_have_attribute("data-state", "active")
@@ -233,13 +189,13 @@ def test_progress_bar_director_switch_settings_and_size(edge, clips, tmp_path) -
         expect(page.get_by_test_id("progress-queue")).to_have_text("+1 waiting")
         _shot(page, "d-ui-05-progress-diffusion-5-of-11-queue")
         step5[1].set()
-        _wait(idle_cond[0])
-        expect(page.get_by_test_id("progress-label")).to_have_text("Idle · conditioning")
+        _wait(encode[0])
+        expect(page.get_by_test_id("progress-label")).to_have_text("Action · encoding")
         states = page.locator("[data-testid=progress] .progress-seg").evaluate_all("els => els.map(e => e.dataset.state)")
-        assert states == ["done", "done", "done", "active", "pending"]
-        _shot(page, "d-ui-06-progress-idle")
+        assert states == ["done", "active", "pending", "pending"]  # director, action, finishing, publish
+        _shot(page, "d-ui-06-progress-encoding")
         app.renderer.holds.clear()
-        idle_cond[1].set()
+        encode[1].set()
         app.published(2)
         app.published(3)
         expect(page.get_by_test_id("progress")).to_have_count(0)
@@ -270,47 +226,42 @@ def test_progress_bar_director_switch_settings_and_size(edge, clips, tmp_path) -
         waved = app.runtime.wait_for_revision(waved.revision, TIMEOUT)
         assert app.director.calls[-1] == "he waves" and str(waved.direction_mode) == "image_grounded_enhancement"
 
-        # 3. Settings: edit the idle prompt, save, it reaches the next idle; restore; persists on reopen.
+        # 3. Settings: no idle prompt any more; edit a prompt, save, persists on reopen; restore.
         page.get_by_test_id("settings-open").click()
         dialog = page.get_by_test_id("settings")
         expect(dialog).to_be_visible()
-        idle_box = page.get_by_test_id("prompt-idle-text")
-        expect(idle_box).to_have_value(recipe.IDLE_PROMPT)
-        expect(page.get_by_test_id("prompt-idle-state")).to_have_text("original")
-        idle_box.fill(EDITED_IDLE)
-        page.get_by_test_id("prompt-idle-save").click()
-        expect(page.get_by_test_id("prompt-idle-state")).to_have_text("edited")
-        assert (app.settings.config_dir / "idle.prompt.md").read_text(encoding="utf-8") == EDITED_IDLE + "\n"
-        _shot(page, "d-ui-08-settings-idle-edited")
+        expect(page.get_by_test_id("prompt-idle-text")).to_have_count(0)
+        box = page.get_by_test_id("prompt-appearance_request-text")
+        original = box.input_value()
+        expect(page.get_by_test_id("prompt-appearance_request-state")).to_have_text("original")
+        box.fill(EDITED_APPEARANCE)
+        page.get_by_test_id("prompt-appearance_request-save").click()
+        expect(page.get_by_test_id("prompt-appearance_request-state")).to_have_text("edited")
+        assert (app.settings.config_dir / "appearance.request.md").read_text(encoding="utf-8") == EDITED_APPEARANCE + "\n"
+        _shot(page, "d-ui-08-settings-prompt-edited")
         page.get_by_test_id("settings-close").click()
         page.get_by_test_id("settings-open").click()  # reopened: the edit persisted
-        expect(page.get_by_test_id("prompt-idle-text")).to_have_value(EDITED_IDLE)
-        page.get_by_test_id("settings-close").click()
-        player._direct(page, "she nods")
-        nodded = app.record(lambda r: r.instruction == "she nods")
-        app.published(nodded.revision)
-        assert [r for r in app.renderer.worker_requests if r["mode"] == "idle"][-1]["prompt"] == EDITED_IDLE
-        page.get_by_test_id("settings-open").click()
-        page.get_by_test_id("prompt-idle-restore").click()
-        expect(page.get_by_test_id("prompt-idle-state")).to_have_text("original")
-        expect(page.get_by_test_id("prompt-idle-text")).to_have_value(recipe.IDLE_PROMPT)
-        assert not (app.settings.config_dir / "idle.prompt.md").exists()
+        expect(page.get_by_test_id("prompt-appearance_request-text")).to_have_value(EDITED_APPEARANCE)
+        page.get_by_test_id("prompt-appearance_request-restore").click()
+        expect(page.get_by_test_id("prompt-appearance_request-state")).to_have_text("original")
+        expect(page.get_by_test_id("prompt-appearance_request-text")).to_have_value(original)
+        assert not (app.settings.config_dir / "appearance.request.md").exists()
         _shot(page, "d-ui-09-settings-restored")
 
-        # 4. Size: 768x448 for the NEXT scene; this scene keeps 576x320.
-        page.get_by_test_id("size-768x448").check()
-        expect(page.get_by_test_id("size-768x448")).to_be_checked()
-        expect(page.get_by_test_id("scene-size")).to_have_text("576×320")
-        expect(page.get_by_test_id("settings-size")).to_contain_text("action ~21 s")
-        _shot(page, "d-ui-10-settings-size-768")
+        # 4. Size: 1024x576 for the NEXT scene; this scene keeps 768x448 (the default).
+        page.get_by_test_id("size-1024x576").check()
+        expect(page.get_by_test_id("size-1024x576")).to_be_checked()
+        expect(page.get_by_test_id("scene-size")).to_have_text("768×448")
+        expect(page.get_by_test_id("settings-size")).to_contain_text("default")
+        _shot(page, "d-ui-10-settings-size-1024")
         page.get_by_test_id("settings-close").click()
         player._direct(page, "she smiles")
         smiled = app.record(lambda r: r.instruction == "she smiles")
         app.published(smiled.revision)
-        last = app.renderer.requests[-2]  # the action (the idle follows it)
-        assert (last.mode, last.width, last.height) == ("continuation", 576, 320)
-        expect(page.get_by_test_id("resolution")).to_have_text("576×320 · 24 FPS")
-        # A new scene (a seeded opening, director off from the seed panel) renders at 768x448.
+        last = app.renderer.requests[-1]
+        assert (last.mode, last.width, last.height) == ("continuation", 768, 448)
+        expect(page.get_by_test_id("resolution")).to_have_text("768×448 · 24 FPS")
+        # A new scene (a seeded opening, director off from the seed panel) renders at 1024x576.
         page.get_by_role("button", name="Add image").last.click()
         seed_switch = page.get_by_test_id("seed-director-switch")
         seed_switch.click()
@@ -319,12 +270,10 @@ def test_progress_bar_director_switch_settings_and_size(edge, clips, tmp_path) -
         opening = app.record(lambda r: r.kind == "seeded_opening")
         app.published(opening.revision)
         sent = [r for r in app.renderer.worker_requests if r["mode"] == "seeded_opening"][-1]
-        assert (sent["width"], sent["height"], sent["frames"]) == (768, 448, 241)
+        assert (sent["width"], sent["height"], sent["frames"]) == (1024, 576, 289)
         assert sent["prompt"] == "He smiles and slowly turns his head toward the window."  # director off: as typed
-        idle = [r for r in app.renderer.worker_requests if r["mode"] == "idle"][-1]
-        assert (idle["width"], idle["height"]) == (768, 448)
-        expect(page.get_by_test_id("resolution")).to_have_text("768×448 · 24 FPS")
-        _shot(page, "d-ui-11-new-scene-768")
+        expect(page.get_by_test_id("resolution")).to_have_text("1024×576 · 24 FPS")
+        _shot(page, "d-ui-11-new-scene-1024")
 
         # The Settings window keeps the layout at a small window (no horizontal overflow, scrollable).
         for width, height in ((800, 600), (640, 480)):

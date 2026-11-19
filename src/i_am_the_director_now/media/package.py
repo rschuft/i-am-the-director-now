@@ -14,9 +14,11 @@ Output, in ``.local/media/staging/<job_id>/`` (same volume as ``published``):
   ``crf 19``/``veryfast`` like upstream, AAC). Never an intermediate re-encode.
 * ``anchor.png`` - the exact last presentation frame of ``action.mp4`` (see anchors.py).
 * ``action.part.json`` - sealed part manifest, written last: files with bytes/SHA-256,
-  ffprobe metrics, ``encode_ms``/``output_bytes`` and the job's provenance. It is NOT
-  publishable alone; :func:`~i_am_the_director_now.media.bundle.publish_bundle` (S06)
-  publishes it only together with the idle part (S05).
+  ffprobe metrics, ``encode_ms``/``output_bytes`` and the job's provenance;
+  :func:`~i_am_the_director_now.media.bundle.publish_bundle` (S06) publishes it atomically.
+
+:func:`stage_opening_anchor` stages the anchor of an image-only scene: the normalized upload
+itself, copied byte for byte, as the anchor part of a bundle with no video.
 
 Validation is ffprobe-based and strict: H.264/AAC codecs, pixel format, exact output
 dimensions, exact decoded frame count and frame rate, video duration within one frame of
@@ -30,6 +32,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import os
+import shutil
 import time
 from dataclasses import dataclass
 from fractions import Fraction
@@ -260,7 +263,8 @@ def action_provenance(request: RenderRequest, result: Complete, direction: Direc
 def _prefix_provenance(request: RenderRequest) -> dict[str, Any] | None:
     if request.prefix is None:
         return None
-    entry: dict[str, Any] = {**request.prefix.to_json(), "dropped_frames": request.prefix.frames}
+    # The prefix frames and the anchor after them are all dropped from the produced media.
+    entry: dict[str, Any] = {**request.prefix.to_json(), "dropped_frames": request.frames - request.output_frames}
     try:
         entry["sha256"] = anchors.sha256_file(Path(request.prefix.path))
     except OSError:
@@ -287,6 +291,30 @@ def _check_result_matches(request: RenderRequest, result: Complete) -> None:
 
 
 # --- packaging -----------------------------------------------------------------------------
+
+
+def stage_opening_anchor(staging_root: Path, job_id: str, anchor_path: Path, *, width: int, height: int) -> anchors.AnchorImage:
+    """Stage the opening of an image-only scene: the normalized upload as ``anchor.png``, alone."""
+    staging_dir = Path(staging_root) / job_id
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    target = staging_dir / ANCHOR_FILE
+    if target.exists() or (staging_dir / part_manifest_name("anchor")).exists():
+        raise BundleError(f"{staging_dir} already holds an opening anchor; staging is write-once")
+    sha256 = anchors.sha256_file(anchor_path)
+    anchors.verify_anchor(anchor_path, sha256, width, height)
+    shutil.copyfile(anchor_path, target)
+    if anchors.sha256_file(target) != sha256:
+        target.unlink(missing_ok=True)
+        raise BundleError(f"copying {anchor_path} changed its bytes")
+    image = anchors.AnchorImage(target, sha256, width, height, target.stat().st_size, "upload", None, 0.0)
+    write_part_manifest(
+        staging_dir,
+        "anchor",
+        files=(stage_file_record(target, "next_anchor"),),
+        anchor={**image.to_json(), "file": ANCHOR_FILE},
+        body={"job_id": job_id},
+    )
+    return image
 
 
 @dataclass(frozen=True)

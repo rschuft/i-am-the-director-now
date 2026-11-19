@@ -57,12 +57,13 @@
     "native_extension": "not required",
     "offload": "upstream CPU offload for 32 GiB",
     "resolution": [
-      576,
-      320
+      768,
+      448
     ],
-    "action_frames": 241,
-    "idle_frames": 49,
-    "frames_note": "Owner requirement R1, 2026-11-17, supersedes the original 49-frame action; docs/build-provenance.md 'R1 measurement (10 s segments)'",
+    "action_frames": 288,
+    "continuation_render_frames": 313,
+    "opening_render_frames": 289,
+    "frames_note": "Owner decision post-S13 E: published segments of 12 s (288 frames); a continuation renders 313 frames (24 prefix + anchor + 288 new) and the idle loop is gone; docs/build-provenance.md 'Seamless segments (post-S13 E)'",
     "fps": 24,
     "video_vae": "conv",
     "nvfp4_windows_status": "source-level scoped port proposed from pinned Linux upstream; native cp312-win_amd64 wheel not yet built or validated; retain FP8 as reliable default",

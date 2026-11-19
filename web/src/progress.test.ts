@@ -14,7 +14,6 @@ function revision(n: number, kind: string, status: string, patch: Partial<Revisi
     direction_mode: null,
     director_failure: null,
     error: null,
-    idle_source: null,
     media: null,
     ...patch,
   };
@@ -28,6 +27,7 @@ function snapshot(patch: Partial<StateSnapshot> = {}): StateSnapshot {
     mode: "literal_anchor",
     epoch_status: "ready",
     preview: null,
+    segments: [],
     current: null,
     rendering: { active: null, pending_revision: null, director_busy: false },
     revisions: [],
@@ -48,13 +48,12 @@ describe("progress bar", () => {
     expect(progressFor(snapshot({ revisions: [revision(1, "literal_anchor", "published")] }))).toBeNull();
   });
 
-  it("walks a direction through director, action phases with diffusion steps, finishing, idle and publish", () => {
+  it("walks a direction through director, action phases with diffusion steps, finishing and publish", () => {
     const directing = progressFor(snapshot({ revisions: [revision(2, "continuation", "directing")] }));
     expect(directing?.steps.map((s) => [s.key, s.state])).toEqual([
       ["director", "active"],
       ["action", "pending"],
       ["package", "pending"],
-      ["idle", "pending"],
       ["publish", "pending"],
     ]);
     expect(directing?.steps[0].fraction).toBeNull(); // the CPU director has no real count: indeterminate
@@ -73,31 +72,25 @@ describe("progress bar", () => {
     expect(diffusion?.title).toBe("Action · diffusion 5/11");
     expect(diffusion?.steps[1].fraction).toBeCloseTo(5 / 11);
 
-    const idle = progressFor(
-      snapshot({ revisions: [rec], rendering: { active: active("idle", { render: "idle", phase: "diffusion", step: 11, steps: 11 }), pending_revision: null, director_busy: false } }),
-    );
-    expect(idle?.steps.map((s) => s.state)).toEqual(["done", "done", "done", "active", "pending"]);
-    expect(idle?.steps[3].fraction).toBe(1);
-
     const publish = progressFor(snapshot({ revisions: [rec], rendering: { active: active("publish"), pending_revision: null, director_busy: false } }));
-    expect(publish?.steps.map((s) => s.state)).toEqual(["done", "done", "done", "done", "active"]);
+    expect(publish?.steps.map((s) => s.state)).toEqual(["done", "done", "done", "active"]);
   });
 
-  it("a direct prompt has no director step and a literal opening only idles", () => {
+  it("a direct prompt has no director step and a literal opening only publishes its anchor", () => {
     const direct = progressFor(
       snapshot({
         revisions: [revision(2, "continuation", "rendering", { direction_mode: "direct", direct: true })],
         rendering: { active: active("render"), pending_revision: null, director_busy: false },
       }),
     );
-    expect(direct?.steps.map((s) => s.key)).toEqual(["action", "package", "idle", "publish"]);
+    expect(direct?.steps.map((s) => s.key)).toEqual(["action", "package", "publish"]);
     const literal = progressFor(
       snapshot({
         revisions: [revision(1, "literal_anchor", "rendering")],
-        rendering: { active: { revision: 1, stage: "idle", kind: "literal_anchor", progress: null }, pending_revision: null, director_busy: false },
+        rendering: { active: { revision: 1, stage: "anchor", kind: "literal_anchor", progress: null }, pending_revision: null, director_busy: false },
       }),
     );
-    expect(literal?.steps.map((s) => s.key)).toEqual(["idle", "publish"]);
+    expect(literal?.steps.map((s) => s.key)).toEqual(["publish"]);
   });
 
   it("shows how many further directions wait", () => {

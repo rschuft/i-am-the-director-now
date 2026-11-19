@@ -15,10 +15,10 @@ that runtime; this process never imports torch and never renders. Routes (archit
 ``POST /api/scene``      JSON ``{"instruction": "...", "direct": false}``: a continuation (kept
                          verbatim; ``direct``: sent to LTX as typed, no director); 202 with its
                          revision. Queued, not started, before A0 is ready.
-``GET /api/state``       Snapshot: head bundle media URLs (action/idle/anchor), preview,
-                         phase, pending work, recent directions, preferences and the
-                         startup recovery report (S10: after a restart ``current`` is the
-                         restored head, so the player resumes its idle loop).
+``GET /api/state``       Snapshot: the scene's segments (every published action in order, with
+                         its fragmented-MP4 stream), the head bundle's URLs, preview, phase,
+                         pending work, recent directions, preferences and the startup recovery
+                         report (S10: after a restart the scene is playable again as it was).
 ``GET /api/events``      SSE of the ordered state log (:mod:`.events`); no media bytes.
 ``PATCH /api/preferences`` Render size (``recipe.SIZES``) for the NEXT new scene (a running
                          scene keeps its size); persisted in SQLite, restored at the next launch.
@@ -30,7 +30,8 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          in SQLite by the runtime; the S12 reclaimer never retires leased media.
 ``GET /media/{id}/{file}`` Published bundle files (manifest-listed names only) and the
                          normalized upload (``upload_<hex>/image.png``); HTTP ranges,
-                         SHA-256 ETag, ``Cache-Control: private``.
+                         SHA-256 ETag, ``Cache-Control: private``. ``action.fmp4`` is the bundle's
+                         action remuxed for the player's gapless buffer (:mod:`..media.stream`).
 ``GET /api/scene-context``, ``GET /api/director/context``, ``GET /api/director/status``
                          Bounded diagnostics; requested and observed stay separate.
 =======================  ================================================================
@@ -43,6 +44,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -52,6 +54,7 @@ from collections import OrderedDict
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Literal
 
@@ -73,7 +76,9 @@ from i_am_the_director_now.domain.types import TERMINAL_PHASES, SceneSnapshot, S
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.media.anchors import MAX_UPLOAD_BYTES, AnchorError, sha256_file
 from i_am_the_director_now.media.bundle import BundleError, read_published_bundle
+from i_am_the_director_now.media.ffmpeg import FFmpegError
 from i_am_the_director_now.media.leases import DEFAULT_TTL_S, MAX_MEDIA_PER_HOLDER
+from i_am_the_director_now.media.stream import STREAM_FILE, fragmented_mp4
 from i_am_the_director_now.server.events import HEARTBEAT_S, StaleResumePoint, event_stream, parse_resume_point
 from i_am_the_director_now.server.security import LoopbackGuard, new_launch_token, token_cookie_header
 from i_am_the_director_now.settings import Settings
@@ -100,6 +105,7 @@ _BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")  # media.bundle publish rul
 _FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 UPLOAD_FILE = "image.png"
 MEDIA_CACHE_CONTROL = "private, max-age=31536000, immutable"  # content ids are immutable
+ACTION_FILE = "action.mp4"
 CONTENT_TYPES = {".mp4": "video/mp4", ".png": "image/png"}
 NO_STORE = {"Cache-Control": "no-store"}
 
@@ -111,8 +117,7 @@ PROFILES: tuple[dict[str, Any], ...] = tuple(
         "width": w,
         "height": h,
         "fps": recipe.FPS,
-        "action_frames": recipe.ACTION_FRAMES,
-        "idle_frames": recipe.IDLE_FRAMES,
+        "action_frames": recipe.SEGMENT_FRAMES,
         "action_s": recipe.MEASURED_ACTION_S[(w, h)],
         "default": (w, h) == recipe.DEFAULT_SIZE,
     }
@@ -164,6 +169,7 @@ class MediaLibrary:
         self._lock = threading.Lock()
         self._manifests: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._upload_sha: OrderedDict[str, str] = OrderedDict()
+        self._timing: OrderedDict[str, tuple[int, int]] = OrderedDict()
 
     def manifest(self, bundle_id: str) -> dict[str, Any] | None:
         if not _BUNDLE_ID_RE.match(bundle_id) or UPLOAD_ID_RE.match(bundle_id):
@@ -234,23 +240,55 @@ class MediaLibrary:
     # -- views ---------------------------------------------------------------------------
 
     def bundle_view(self, bundle_id: str | None) -> dict[str, Any] | None:
-        """URLs of a published bundle's action (if any), idle loop and canonical anchor."""
+        """URLs of a published bundle's action (if any) and canonical anchor."""
         if bundle_id is None or self.hidden(bundle_id):
             return None
         manifest = self.manifest(bundle_id)
         if manifest is None:
             return None
         by_role = {record.get("role"): name for name, record in manifest["files"].items()}
-        action, idle = by_role.get("action_video"), by_role.get("idle_video")
+        action = by_role.get("action_video")
         anchor = manifest["anchor"]
         return {
             "bundle_id": bundle_id,
             "kind": manifest["kind"],
             "action_url": media_url(bundle_id, action) if action else None,
-            "idle_url": media_url(bundle_id, idle) if idle else None,
             "anchor_url": media_url(bundle_id, anchor["file"]),
             "anchor_sha256": anchor["sha256"],
         }
+
+    def segment_view(self, bundle_id: str, revision: int | None = None) -> dict[str, Any] | None:
+        """One playable segment of the scene (its action; a bundle without one is none), or ``None``."""
+        view = self.bundle_view(bundle_id)
+        if view is None or view["action_url"] is None:
+            return None
+        timing = self._action_timing(bundle_id)
+        if timing is None:
+            return None
+        frames, fps = timing
+        return {"bundle_id": bundle_id, "revision": revision, "action_url": view["action_url"],
+                "stream_url": media_url(bundle_id, STREAM_FILE), "frames": frames, "fps": fps,
+                "duration_s": frames / fps}  # fmt: skip
+
+    def _action_timing(self, bundle_id: str) -> tuple[int, int] | None:
+        """The action's decoded frame count and rate, as its (verified) part manifest recorded them."""
+        with self._lock:
+            cached = self._timing.get(bundle_id)
+        if cached is not None:
+            return cached
+        try:
+            part = json.loads((self.published_root / bundle_id / "action.part.json").read_text(encoding="utf-8"))
+            video = part["media"]["action"]["video"]
+            timing = (int(video["frames"]), int(Fraction(str(video["frame_rate"]))))
+        except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError):
+            return None
+        if timing[0] <= 0 or timing[1] <= 0:
+            return None
+        with self._lock:
+            self._timing[bundle_id] = timing
+            while len(self._timing) > MANIFEST_CACHE:
+                self._timing.popitem(last=False)
+        return timing
 
     def upload_view(self, preview: UploadRef | None) -> dict[str, Any] | None:
         if preview is None:
@@ -462,7 +500,6 @@ def _revision_view(record: SessionRecord, library: MediaLibrary) -> dict[str, An
         "direct": record.direction_mode == "direct",  # the director was off: rendered as typed
         "director_failure": record.director_failure,
         "error": record.error,
-        "idle_source": record.result.idle_source,
         "media": bundle,
         "timings_ms": record.timings_ms,
         "size": {"width": record.render_profile.width, "height": record.render_profile.height},
@@ -548,6 +585,14 @@ def director_context_view(snap: SceneSnapshot) -> dict[str, Any]:
     }
 
 
+def _segments(rt: Any, lib: MediaLibrary, snap: SceneSnapshot) -> list[dict[str, Any]]:
+    """Every playable segment of the current scene, oldest first (the player's whole timeline)."""
+    bundle_ids = getattr(rt, "scene_bundle_ids", lambda: [])()
+    records = {r.result.bundle_id: r.revision for r in snap.records if r.result.bundle_id}
+    views = (lib.segment_view(bundle_id, records.get(bundle_id)) for bundle_id in bundle_ids)
+    return [view for view in views if view is not None]
+
+
 def _media_status(rt: Any) -> dict[str, Any] | None:
     status = getattr(rt, "media_status", None)
     return None if status is None else status()
@@ -602,7 +647,8 @@ def create_app(
     index_file = dist / "index.html"
     idempotency = Idempotency()
     preferences_lock = threading.Lock()
-    preferences: dict[str, int] = {k: PROFILES[0][k] for k in ("width", "height", "fps")}
+    default_profile = next(p for p in PROFILES if p["default"])
+    preferences: dict[str, int] = {k: default_profile[k] for k in ("width", "height", "fps")}
     holder: dict[str, Any] = {}
 
     supported = [{k: p[k] for k in ("width", "height", "fps")} for p in PROFILES]
@@ -752,6 +798,8 @@ def create_app(
                 "mode": None if snap.mode is None else str(snap.mode),
                 "epoch_status": str(snap.epoch_status),
                 "preview": lib.upload_view(snap.preview),
+                "segments": _segments(rt, lib, snap),
+                "scene_media": (_media_status(rt) or {}).get("scene"),
                 "current": None
                 if snap.head_bundle_id is None
                 else {**(lib.bundle_view(snap.head_bundle_id) or {"bundle_id": snap.head_bundle_id}),
@@ -782,7 +830,8 @@ def create_app(
     def enrich(event: StateEvent) -> dict[str, Any]:
         lib: MediaLibrary = holder["library"]
         if event.kind == "bundle.published":
-            return {"media": lib.bundle_view(event.data.get("bundle_id"))}
+            bundle_id = event.data.get("bundle_id")
+            return {"media": lib.bundle_view(bundle_id), "segment": lib.segment_view(bundle_id, event.revision)}
         if event.kind == "scene.epoch":
             preview = holder["runtime"].snapshot().preview
             if preview is not None and preview.sha256 == event.data.get("upload_sha256"):
@@ -902,16 +951,26 @@ def create_app(
 
     @app.api_route("/media/{media_id}/{file_name}", methods=["GET", "HEAD"])
     def media(media_id: str, file_name: str, request: Request) -> Response:
-        resolved = library().resolve(media_id, file_name)
+        stream = file_name == STREAM_FILE
+        resolved = library().resolve(media_id, ACTION_FILE if stream else file_name)
         if resolved is None:
             raise HTTPException(404, "no such media")
-        etag = f'"{resolved.sha256}"'
+        etag = f'"{resolved.sha256}-fmp4"' if stream else f'"{resolved.sha256}"'
         headers = {"ETag": etag, "Cache-Control": MEDIA_CACHE_CONTROL, "X-Content-Type-Options": "nosniff"}
         if_none_match = request.headers.get("if-none-match")
         if if_none_match is not None:
             tags = {t.strip().removeprefix("W/") for t in if_none_match.split(",")}
             if etag in tags or "*" in tags:
                 return Response(status_code=304, headers=headers)
+        if stream:
+            tools = getattr(runtime().media, "tools", None)
+            if tools is None:
+                raise HTTPException(503, "the media tools are not available")
+            try:
+                body = fragmented_mp4(tools, resolved.path, Path(runtime().media.published_root).parent)
+            except (FFmpegError, OSError) as exc:
+                raise HTTPException(503, f"the segment could not be prepared: {exc}"[:200]) from None
+            return Response(body, media_type="video/mp4", headers=headers)
         return FileResponse(resolved.path, media_type=resolved.content_type, headers=headers)
 
     # -- diagnostics -------------------------------------------------------------------------
@@ -972,8 +1031,7 @@ class AppServer(uvicorn.Server):
 def uvicorn_config(settings: Settings, *, warm_up: bool = True) -> uvicorn.Config:
     """Server configuration; the bind host is always the IPv4 loopback address.
 
-    ``warm_up`` (the default for a launch) starts the GPU worker with the app and pre-encodes
-    the idle prompt (S13). Run it with :class:`AppServer`, which ends the open event streams
+    ``warm_up`` (the default for a launch) starts the GPU worker with the app (S13). Run it with :class:`AppServer`, which ends the open event streams
     when shutdown begins; ``timeout_graceful_shutdown`` only bounds a request that still hangs.
     """
     return uvicorn.Config(

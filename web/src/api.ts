@@ -4,9 +4,19 @@ export interface MediaView {
   bundle_id: string;
   kind: string;
   action_url: string | null;
-  idle_url: string | null;
   anchor_url?: string;
   anchor_sha256?: string;
+}
+
+/** One playable segment of the scene: its action, as the gapless player loads it. */
+export interface SegmentView {
+  bundle_id: string;
+  revision: number | null;
+  action_url: string;
+  stream_url: string; // fragmented MP4 of the action
+  frames: number;
+  fps: number;
+  duration_s: number;
 }
 
 export interface PreviewView {
@@ -26,7 +36,6 @@ export interface RevisionView {
   direct?: boolean; // the director was off: rendered as typed
   director_failure: string | null;
   error: string | null;
-  idle_source: string | null;
   media: MediaView | null;
   size?: Size;
   prompts?: Record<string, string> | null; // prompt id -> SHA-256 of what this revision used
@@ -47,7 +56,7 @@ export interface Profile {
 
 /** The GPU worker's latest progress of the active job's render. */
 export interface RenderProgressView {
-  render: "action" | "idle" | string;
+  render: string;
   phase: string; // accepted | conditioning | diffusion | decode | encode
   step: number | null;
   steps: number | null;
@@ -55,7 +64,7 @@ export interface RenderProgressView {
 
 export interface ActiveJob {
   revision: number;
-  stage: string; // render | package | idle | publish
+  stage: string; // render | package | anchor | publish
   kind: string;
   job_id?: string;
   progress?: RenderProgressView | null;
@@ -68,6 +77,8 @@ export interface StateSnapshot {
   mode: string | null;
   epoch_status: "none" | "initializing" | "ready" | "failed";
   preview: PreviewView | null;
+  segments: SegmentView[]; // every playable segment of the scene, oldest first
+  scene_media?: { bundles: number; bytes: number; ceiling_bytes: number; over_ceiling: boolean } | null;
   current: (MediaView & { revision: number | null }) | null;
   rendering: {
     active: ActiveJob | null;
@@ -89,6 +100,7 @@ export interface ServerEvent {
   revision: number | null;
   data: Record<string, unknown>;
   media?: MediaView | null;
+  segment?: SegmentView | null;
   preview?: PreviewView | null;
 }
 

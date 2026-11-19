@@ -1,7 +1,7 @@
 // Page model: the latest ``GET /api/state`` snapshot kept current by SSE events (pure).
 
-import type { MediaView, RevisionView, ServerEvent, StateSnapshot } from "./api";
-import type { PlaybackBundle, PlaybackInput, Showing } from "./playback/machine";
+import type { RevisionView, SegmentView, ServerEvent, StateSnapshot } from "./api";
+import type { PlaybackInput, PlaybackSegment } from "./playback/machine";
 
 export type Connection = "connecting" | "live" | "reconnecting" | "stopped";
 
@@ -80,7 +80,7 @@ function applyEvent(snapshot: StateSnapshot, event: ServerEvent): StateSnapshot 
       return { ...snapshot, rendering: { ...snapshot.rendering, active } };
     }
     case "job.stage": {
-      // The active transaction moved on (package, idle, publish): no render progress yet.
+      // The active transaction moved on (package, publish): no render progress yet.
       const current = snapshot.rendering.active;
       if (event.revision === null || typeof event.data.stage !== "string") return snapshot;
       const active =
@@ -139,7 +139,6 @@ export function reduceModel(model: Model, action: ModelAction): Model {
         direct: action.direct ?? false,
         director_failure: null,
         error: null,
-        idle_source: null,
         media: null,
       };
       return { ...model, snapshot: { ...s, revisions: [...s.revisions, record] } };
@@ -149,9 +148,9 @@ export function reduceModel(model: Model, action: ModelAction): Model {
 
 // --- playback feed --------------------------------------------------------------------------
 
-export function playbackBundle(media: MediaView | null | undefined, epoch: number, revision: number | null): PlaybackBundle | null {
-  if (!media || !media.idle_url) return null;
-  return { bundleId: media.bundle_id, epoch, revision, actionUrl: media.action_url, idleUrl: media.idle_url };
+export function playbackSegment(view: SegmentView | null | undefined, epoch: number): PlaybackSegment | null {
+  if (!view || !view.stream_url || !(view.duration_s > 0)) return null;
+  return { bundleId: view.bundle_id, epoch, revision: view.revision, url: view.stream_url, duration: view.duration_s };
 }
 
 /** Playback inputs an SSE event implies (``bundle.published``, ``scene.epoch``). */
@@ -160,16 +159,18 @@ export function playbackInputsForEvent(event: ServerEvent): PlaybackInput[] {
     return [{ type: "epoch", epoch: event.epoch, previewUrl: event.preview?.url ?? null }];
   }
   if (event.kind === "bundle.published") {
-    const bundle = playbackBundle(event.media, event.epoch, event.revision);
-    return bundle ? [{ type: "published", bundle }] : [];
+    const segment = playbackSegment(event.segment, event.epoch);
+    return segment ? [{ type: "published", segment }] : [];
   }
   return [];
 }
 
 /** The playback input of a full snapshot (load, reconnect, resync). */
 export function playbackSyncFor(snapshot: StateSnapshot): PlaybackInput {
-  const head = snapshot.current ? playbackBundle(snapshot.current, snapshot.epoch, snapshot.current.revision) : null;
-  return { type: "sync", epoch: snapshot.epoch, previewUrl: snapshot.preview?.url ?? null, head };
+  const segments = (snapshot.segments ?? [])
+    .map((view) => playbackSegment(view, snapshot.epoch))
+    .filter((segment): segment is PlaybackSegment => segment !== null);
+  return { type: "sync", epoch: snapshot.epoch, previewUrl: snapshot.preview?.url ?? null, segments };
 }
 
 // --- status line ----------------------------------------------------------------------------
@@ -180,7 +181,6 @@ export interface Status {
   label: string; // the status line: Initializing / Rendering next scene / Ready / errors
   tone: Tone;
   detail: string | null;
-  overlay: string | null; // shown on the picture while an idle loop covers a render
 }
 
 export const OPEN_STATUSES = new Set(["received", "queued", "directing", "directed", "rendering", "packaged", "validated"]);
@@ -201,11 +201,11 @@ export function errorSummary(error: string | null | undefined): string | null {
   return first.length > ERROR_SUMMARY_CHARS ? `${first.slice(0, ERROR_SUMMARY_CHARS - 1)}…` : first;
 }
 
-function status(label: string, tone: Tone, detail: string | null = null, overlay: string | null = null): Status {
-  return { label, tone, detail, overlay };
+function status(label: string, tone: Tone, detail: string | null = null): Status {
+  return { label, tone, detail };
 }
 
-export function statusFor(model: Model, playing: Showing): Status {
+export function statusFor(model: Model): Status {
   const s = model.snapshot;
   if (model.connection === "stopped") return status("The app stopped", "error", "Restart it, then reload this page.");
   if (!s) return status("Connecting", "neutral");
@@ -219,10 +219,13 @@ export function statusFor(model: Model, playing: Showing): Status {
   if (s.epoch_status === "initializing") return status("Initializing", "busy", waiting);
   const r = s.rendering;
   if (r.active !== null || r.pending_revision !== null || r.director_busy || queued > 0) {
-    const overlay = playing === "idle" ? "Idling while the next scene renders" : null;
-    return status("Rendering next scene", "busy", queued > 1 ? waiting : null, overlay);
+    return status("Rendering next segment", "busy", queued > 1 ? waiting : null);
   }
   const last = [...s.revisions].reverse().find((rec) => rec.epoch === s.epoch && rec.kind === "continuation");
   if (last?.status === "failed") return status("Ready", "error", `The last direction failed: ${errorSummary(last.error) ?? "unknown error"}`);
+  if (s.scene_media?.over_ceiling) {
+    const gib = (s.scene_media.bytes / 1024 ** 3).toFixed(1);
+    return status("Ready", "ok", `This scene holds ${gib} GiB, above the media cap; every segment is kept.`);
+  }
   return status("Ready", "ok");
 }

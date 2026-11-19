@@ -7,6 +7,7 @@ ports; waits use the runtime's own state-change signal.
 
 import _winapi
 import hashlib
+import logging
 import os
 import shutil
 import sqlite3
@@ -15,9 +16,8 @@ from pathlib import Path
 
 import pytest
 
-from i_am_the_director_now.domain.runtime import NormalizedUpload, Published, SceneRuntime, StagedAnchor, StagedIdle
+from i_am_the_director_now.domain.runtime import NormalizedUpload, Published, SceneRuntime, StagedAnchor
 from i_am_the_director_now.domain.types import Phase
-from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_MP4, Complete, RenderRequest
 from i_am_the_director_now.media.gc import CEILING_BYTES, Holds, MediaReclaimer, UnsafePath, tree_bytes
 from i_am_the_director_now.media.leases import LeaseBook, asset_for_media, iso_utc
@@ -154,11 +154,11 @@ def test_an_open_windows_handle_defers_removal_and_a_later_run_completes_it(tree
     tree.bundle(head, 300)
     trash_dir = tree.media / "trash" / "leftover"
     trash_dir.mkdir(parents=True)
-    _sized(trash_dir / "idle.mp4", 10)
+    _sized(trash_dir / "action.mp4", 10)
     gc = MediaReclaimer(tree.media, tree.store, ceiling_bytes=400)
     holds = Holds({f"bundle:{head}": ["server:head"]})
     video = open(tree.media / "published" / old / "action.mp4", "rb")  # e.g. a range response in flight
-    trash_file = open(trash_dir / "idle.mp4", "rb")
+    trash_file = open(trash_dir / "action.mp4", "rb")
     try:
         report = gc.run(holds, trigger="publish")
         deferred = {d["entry"]: d["reason"] for d in report["deferred"]}
@@ -184,7 +184,7 @@ def test_browser_leases_protect_until_their_deadline(tree) -> None:
     tree.bundle(head, 300)
     now = [1000.0]
     book = LeaseBook(lambda: now[0])
-    book.heartbeat("page-1", [f"{old}/idle.mp4", f"{old}/action.mp4"], ttl_s=30)
+    book.heartbeat("page-1", [f"{old}/anchor.png", f"{old}/action.mp4"], ttl_s=30)
     gc = MediaReclaimer(tree.media, tree.store, ceiling_bytes=400)
 
     def holds() -> Holds:
@@ -192,7 +192,7 @@ def test_browser_leases_protect_until_their_deadline(tree) -> None:
 
     assert gc.run(holds(), trigger="t")["reclaimed"]["count"] == 0
     now[0] += 29.0
-    book.heartbeat("page-1", [f"{old}/idle.mp4"], ttl_s=30)  # renewed: extends to 1059
+    book.heartbeat("page-1", [f"{old}/anchor.png"], ttl_s=30)  # renewed: extends to 1059
     now[0] += 29.0
     assert gc.run(holds(), trigger="t")["protected"][f"bundle:{old}"] == ["page-1"]
     now[0] += 1.0  # 1059: expired (deadline reached), no release needed
@@ -201,7 +201,7 @@ def test_browser_leases_protect_until_their_deadline(tree) -> None:
 
 
 def test_asset_for_media() -> None:
-    assert asset_for_media("e0001-r000002-action/idle.mp4") == "bundle:e0001-r000002-action"
+    assert asset_for_media("e0001-r000002-action/action.mp4") == "bundle:e0001-r000002-action"
     assert asset_for_media("upload_0123456789abcdef/image.png") == "upload:upload_0123456789abcdef"
     assert asset_for_media("no-file") is None and asset_for_media("../x/y") is None
 
@@ -269,7 +269,7 @@ def test_migration_3_keeps_asset_rows_and_adds_lifecycle_states_and_the_lease_jo
     conn = sqlite3.connect(db, isolation_level=None)
     migrate(conn, db, MIGRATIONS[:2])  # an S11 database
     conn.execute("INSERT INTO assets (id, kind, path, state, epoch, revision, updated_at) VALUES"
-                 " ('bundle:e0001-r000001-a0idle', 'bundle', 'published/e0001-r000001-a0idle', 'published', 1, 1, 'x')")
+                 " ('bundle:e0001-r000001-anchor', 'bundle', 'published/e0001-r000001-anchor', 'published', 1, 1, 'x')")
     conn.close()
     roots = MediaRoots(tmp_path / "u", tmp_path / "s", tmp_path / "p")
     store = SqliteSceneStore.open(db, roots)
@@ -280,7 +280,7 @@ def test_migration_3_keeps_asset_rows_and_adds_lifecycle_states_and_the_lease_jo
         store.update_assets([{**row, "state": "retiring"}])
         store.update_assets([{**row, "state": "deleted"}])
         assert store.assets("deleted")[0]["revision"] == 1  # history survives the file
-        store.save_browser_leases("page-1", [("e0001-r000001-a0idle/idle.mp4", row["id"], "2026-11-18T12:00:30.000+00:00")],
+        store.save_browser_leases("page-1", [("e0001-r000001-anchor/anchor.png", row["id"], "2026-11-18T12:00:30.000+00:00")],
                                   "2026-11-18T12:00:00.000+00:00")  # fmt: skip
         store.save_server_holds([("server:head", row["id"])])
         assert len(store.browser_leases("2026-11-18T12:00:29.000+00:00")) == 1
@@ -328,15 +328,15 @@ class Renderer:
         return Complete(
             request.job_id, request.revision, request.mode, request.model_bundle_id, os.path.realpath(media),
             MEDIA_FORMAT_MP4, request.width, request.height, request.width // 2, request.height // 2, request.fps,
-            request.frames, True, 48000, request.frames / request.fps, {"total_ms": 1.0},
+            request.output_frames, True, 48000, request.output_frames / request.fps, {"total_ms": 1.0},
             1, 1, 1, 1, 1, 0, 4242, 1, 1, 1,
         )  # fmt: skip
 
 
 class SizedMedia:
-    """FakeMedia whose action/idle files have a scripted size (``sizes(revision)`` in bytes)."""
+    """FakeMedia whose action files have a scripted size (``sizes(revision)`` in bytes)."""
 
-    def __init__(self, root: Path, sizes=lambda revision: (2000, 500)) -> None:
+    def __init__(self, root: Path, sizes=lambda revision: 2000) -> None:
         self.uploads_root, self.staging_root, self.published_root = root / "uploads", root / "staging", root / "published"
         for d in (self.uploads_root, self.staging_root, self.published_root):
             d.mkdir(parents=True, exist_ok=True)
@@ -351,49 +351,35 @@ class SizedMedia:
         staging = self.staging_root / request.job_id
         action = staging / "action.mp4"
         Path(result.media_path).rename(action)
-        _sized(action, self.sizes(request.revision)[0], request.job_id.encode())
+        _sized(action, self.sizes(request.revision), request.job_id.encode())
         anchor = staging / "anchor.png"
         anchor.write_bytes(PNG + f"last frame of {request.job_id}".encode())
         (staging / "conditioning.sha256").write_text(_sha(request.conditioning[0].path))
+        self.staged_peaks.append(tree_bytes(staging.parent.parent))
         return StagedAnchor(anchor, _sha(anchor))
 
-    def _idle(self, staging: Path, anchor: Path, renderer) -> StagedIdle:
-        request = RenderRequest.idle(
-            anchor_path=os.path.realpath(anchor), job_id=f"{staging.name}-idle", revision=renderer.revision,
-            model_bundle_id=renderer.model_bundle_id, prompt=renderer.prompt, seed=1,
-            output_dir=os.path.realpath(renderer.output_dir), width=renderer.width, height=renderer.height,
-        )  # fmt: skip
-        done = renderer.render(request)
-        os.replace(done.media_path, staging / "idle.mp4")
-        _sized(staging / "idle.mp4", self.sizes(renderer.revision)[1], staging.name.encode())
-        shutil.rmtree(renderer.output_dir)
-        self.staged_peaks.append(tree_bytes(staging.parent.parent))
-        return StagedIdle(_sha(anchor), "ltx")
-
-    def build_initial_idle(self, anchor, staging_dir, renderer):
-        staging_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(anchor, staging_dir / "anchor.png")
-        return self._idle(staging_dir, staging_dir / "anchor.png", renderer)
-
-    def build_idle(self, staging_dir, anchor, renderer):
-        return self._idle(staging_dir, anchor, renderer)
+    def stage_anchor(self, job_id, anchor, *, width, height):
+        staging = self.staging_root / job_id
+        staging.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(anchor, staging / "anchor.png")
+        return StagedAnchor(staging / "anchor.png", _sha(staging / "anchor.png"))
 
     def motion_prefix(self, anchor, anchor_sha256):
-        return first_frame("anchor", "fake media: no idle part")
+        return first_frame("anchor", "fake media: no action tail")
 
     def publish(self, staging_dir, bundle_id):
         target = self.published_root / bundle_id
-        kind = "action+idle" if (staging_dir / "action.mp4").exists() else "initial-idle"
+        kind = "action" if (staging_dir / "action.mp4").exists() else "anchor"
         os.rename(staging_dir, target)
         return Published(target, kind, target / "anchor.png", _sha(target / "anchor.png"))
 
     def inspect_published(self, bundle_id):
         target = self.published_root / bundle_id
-        if not (target / "anchor.png").is_file() or not (target / "idle.mp4").is_file():
+        if not (target / "anchor.png").is_file():
             return None
         action = (target / "action.mp4").exists()
         conditioning = (target / "conditioning.sha256").read_text() if action else None
-        return Published(target, "action+idle" if action else "initial-idle", target / "anchor.png",
+        return Published(target, "action" if action else "anchor", target / "anchor.png",
                          _sha(target / "anchor.png"), conditioning)  # fmt: skip
 
     def discard(self, staging_dir):
@@ -401,7 +387,7 @@ class SizedMedia:
 
 
 class Site:
-    def __init__(self, root: Path, sizes=lambda revision: (2000, 500), ceiling: int = CEILING_BYTES) -> None:
+    def __init__(self, root: Path, sizes=lambda revision: 2000, ceiling: int = CEILING_BYTES) -> None:
         self.root = root
         self.media_root = root / ".local" / "media"
         self.media = SizedMedia(self.media_root, sizes)
@@ -425,83 +411,84 @@ def _published(rt: SceneRuntime, revision: int):
     return record
 
 
-class Player:
-    """The browser player's lease behaviour: it holds the pair it plays (previous idle while the
-    new action starts, the new action and idle), heartbeats it and releases what it dropped."""
+def test_every_segment_of_the_current_scene_survives_above_the_cap_and_is_reported(tmp_path, caplog) -> None:
+    # Post-S13 E: 7 segments of 10 MiB under a 30 MiB cap: the current scene stays whole, whatever it weighs.
+    site = Site(tmp_path, lambda revision: 10 * MIB, ceiling=30 * MIB)
+    rt = site.start()
+    try:
+        with caplog.at_level(logging.WARNING, logger="i_am_the_director_now.media"):
+            a0 = _published(rt, rt.submit_seed(site.image)).result.bundle_id
+            bundles = [_published(rt, rt.submit_instruction(f"beat {i}")).result.bundle_id for i in range(7)]
+        published = site.media.published_root
+        for bundle in bundles:
+            assert (published / bundle / "action.mp4").is_file(), bundle
+        assert (published / a0 / "anchor.png").is_file()
+        status = rt.media_status()
+        assert status["scene"]["over_ceiling"] is True and status["scene"]["bundles"] == 8
+        assert status["scene"]["bytes"] >= 70 * MIB and status["last"]["over_ceiling"] is True
+        over = [r.getMessage() for r in caplog.records if "above the" in r.getMessage()]
+        assert len(over) == 1 and "every segment is kept" in over[0]  # reported once, not at every run
+        assert rt.scene_bundle_ids() == [a0, *bundles]
 
-    def __init__(self, rt: SceneRuntime, holder: str = "page-0123456789abcdef") -> None:
-        self.rt, self.holder, self.held = rt, holder, []
+        # A new scene releases the old one: its segments are reclaimed oldest first, down to the cap.
+        b0 = _published(rt, rt.submit_seed(site.image)).result.bundle_id
+        fresh = _published(rt, rt.submit_instruction("the new scene begins")).result.bundle_id
+        kept = {p.name for p in published.iterdir()}
+        assert {b0, fresh} <= kept and rt.scene_bundle_ids() == [b0, fresh]
+        assert not ({a0, *bundles[:5]} & kept)  # the previous scene went first
+        assert rt.media_status()["scene"]["over_ceiling"] is False
+    finally:
+        rt.close()
+    assert rt.faults == []
 
-    def show(self, bundle_id: str, previous: str | None) -> None:
-        held = [f"{bundle_id}/idle.mp4"] + ([f"{bundle_id}/action.mp4", f"{previous}/idle.mp4"] if previous else [])
-        dropped = [m for m in self.held if m not in held]
-        if dropped:
-            self.rt.playback_release(self.holder, dropped)
-        self.rt.playback_heartbeat(self.holder, held, 60.0)
-        self.held = held
+
+def test_a_restart_keeps_the_whole_current_scene_above_the_cap(tmp_path) -> None:
+    site = Site(tmp_path, lambda revision: 10 * MIB, ceiling=30 * MIB)
+    rt = site.start()
+    try:
+        a0 = _published(rt, rt.submit_seed(site.image)).result.bundle_id
+        bundles = [_published(rt, rt.submit_instruction(f"beat {i}")).result.bundle_id for i in range(5)]
+    finally:
+        rt.close()
+    site.ceiling = 0  # maximal pressure at startup: only the held scene may remain
+    rt = site.start()
+    try:
+        left = {p.name for p in site.media.published_root.iterdir()}
+        assert left == {a0, *bundles} and rt.scene_bundle_ids() == [a0, *bundles]
+        assert rt.gc_startup["scene"]["over_ceiling"] is True and rt.gc_startup["over_ceiling"] is True
+    finally:
+        rt.close()
+    assert rt.faults == []
 
 
-def test_long_loop_series_plateaus_under_2_gib_and_keeps_current_and_leased_media(tmp_path) -> None:
-    # 200 publishes of 20-40 MB bundles (action 16-34 MiB + idle ~4-6 MiB, deterministic schedule).
-    def sizes(revision: int) -> tuple[int, int]:
-        return (16 + (revision * 7) % 19) * MIB, (4 * MIB + (revision * 131_071) % (2 * MIB))
-
-    site = Site(tmp_path, sizes)
+def test_earlier_scenes_plateau_under_2_gib_while_the_current_scene_is_kept(tmp_path) -> None:
+    # 12 scenes of 15 publishes of 16-34 MiB each (deterministic schedule): about 4.5 GiB in total.
+    site = Site(tmp_path, lambda revision: (16 + (revision * 7) % 19) * MIB)
     rt = site.start()
     target = rt.reclaimer.target_bytes
     assert target == CEILING_BYTES - 64 * MIB
     totals: list[int] = []
     try:
-        a0 = _published(rt, rt.submit_seed(site.image)).result.bundle_id
-        player = Player(rt)
-        player.show(a0, None)
-        previous = a0
-        for i in range(200):
-            record = _published(rt, rt.submit_instruction(f"beat {i}: the person moves calmly"))
-            bundle = record.result.bundle_id
-            published = site.media.published_root
-            # The publish's reclaim ran before the waiter woke: the head, A0 and the leased
-            # previous idle all exist; then the player moves its leases to the new pair.
-            assert (published / bundle / "idle.mp4").is_file() and (published / a0 / "anchor.png").is_file()
-            assert (published / previous / "idle.mp4").is_file()
-            player.show(bundle, previous)
-            previous = bundle
-            totals.append(tree_bytes(site.media_root))
-            assert totals[-1] <= target, (i, totals[-1])
-        snap = rt.snapshot()
-        assert rt.faults == [] and snap.head_bundle_id == previous
+        for scene in range(12):
+            bundles = [_published(rt, rt.submit_seed(site.image)).result.bundle_id]
+            for i in range(15):
+                record = _published(rt, rt.submit_instruction(f"scene {scene} beat {i}"))
+                bundles.append(record.result.bundle_id)
+                # The publish's reclaim ran before the waiter woke: the whole current scene exists.
+                assert all((site.media.published_root / b / "anchor.png").is_file() for b in bundles)
+                totals.append(tree_bytes(site.media_root))
+                assert totals[-1] <= target, (scene, i, totals[-1])
         last = rt.media_status()
+        assert rt.faults == []
     finally:
         rt.close()
-    # After each publish the tree is at most ceiling - headroom (64 MiB); while the next job stages
-    # its <= 40 MiB bundle, the whole tree (committed + in flight) stays under the 2 GiB ceiling.
     peaks = site.media.staged_peaks
     assert max(totals) <= target and max(peaks) <= CEILING_BYTES and last["last"]["over_ceiling"] is False
-    # The plateau: once full, usage stays within one bundle (<= 40 MiB) below the target.
     filled = next(i for i, t in enumerate(totals) if t > target - 40 * MIB)
-    assert filled < 120 and all(target - 41 * MIB <= t <= target for t in totals[filled:])
-    kept = sorted(p.name for p in site.media.published_root.iterdir())
-    assert a0 in kept and previous in kept and 45 <= len(kept) <= 130
-    print(f"\nplateau: first full at publish {filled}; after-publish max={max(totals)} last5={totals[-5:]};"
-          f" staged peak max={max(peaks)}; ceiling={CEILING_BYTES} target={target}; kept={len(kept)} bundles;"
-          f" reclaimed={last['reclaimed_total']}")
-
-    # Restart: the player still holds its pair (journaled leases); nothing current or leased goes.
-    site.wall[0] += 30.0
-    site.ceiling = 0  # maximal pressure at startup: only held media may remain
-    rt = site.start()
-    try:
-        assert rt.lease_reconciliation["restored_browser"] == 3
-        assert rt.leases.leased() == set(player.held)
-        left = sorted(p.name for p in site.media.published_root.iterdir())
-        assert left == sorted({a0, previous, player.held[2].split("/")[0]})  # A0, head (= leased pair), leased idle
-        assert rt.snapshot().head_bundle_id == previous and rt.gc_startup["over_ceiling"] is True
-        states = {a["id"]: a["state"] for a in rt.store.assets()}
-        assert sum(1 for s in states.values() if s == "deleted") == 201 - 3 + 0  # every other bundle
-        assert [s for i, s in states.items() if i.startswith("upload:")] == ["active"]
-    finally:
-        rt.close()
-    assert rt.faults == []
+    assert all(target - 41 * MIB <= t <= target for t in totals[filled:])
+    assert last["reclaimed_total"]["count"] >= 60
+    print(f"\nplateau: first full at publish {filled}; after-publish max={max(totals)}; "
+          f"staged peak max={max(peaks)}; ceiling={CEILING_BYTES} target={target}; reclaimed={last['reclaimed_total']}")
 
 
 def test_restart_reconciles_interrupted_work_orphans_trash_journal_and_leases(tmp_path) -> None:
@@ -515,8 +502,8 @@ def test_restart_reconciles_interrupted_work_orphans_trash_journal_and_leases(tm
         site.renderer.gates["continuation"] = gate
         r3 = rt.submit_instruction("pour the wine")
         job = rt.wait_until(lambda s: s.active is not None and s.active.revision == r3, TIMEOUT).active.job_id
-        rt.playback_heartbeat("page-a", [f"{b2}/idle.mp4"], 60.0)  # valid after the restart
-        rt.playback_heartbeat("page-b", [f"{a0}/idle.mp4"], 5.0)  # expires before the restart
+        rt.playback_heartbeat("page-a", [f"{b2}/action.mp4"], 60.0)  # valid after the restart
+        rt.playback_heartbeat("page-b", [f"{a0}/anchor.png"], 5.0)  # expires before the restart
         rt.collect_media("test")  # server holds are journaled at each reclaimer run
         server_rows = {(r["holder"], r["asset_id"]) for r in rt.store.lease_rows() if r["kind"] == "server"}
         assert ("server:job", f"staging:{job}") in server_rows and ("server:head", f"bundle:{b2}") in server_rows
@@ -530,7 +517,7 @@ def test_restart_reconciles_interrupted_work_orphans_trash_journal_and_leases(tm
     # still "retiring", and a row whose bundle vanished (journal says on disk, disk disagrees).
     orphan = media / "published" / "e0009-r000099-action"
     orphan.mkdir()
-    _sized(orphan / "idle.mp4", 1000)
+    _sized(orphan / "action.mp4", 1000)
     _sized(media / "uploads" / "incoming_feedface.bin", 100)
     _sized(media / "uploads" / "upload_00000000000000ff.png.partial", 100)
     (media / "trash" / "published-x-1234").mkdir(parents=True, exist_ok=True)
@@ -553,7 +540,7 @@ def test_restart_reconciles_interrupted_work_orphans_trash_journal_and_leases(tm
         assert rt.recovery.interrupted == (r3,)
         assert rt.lease_reconciliation == {"expired_browser": 1, "previous_server_holds": len(server_rows),
                                            "restored_browser": 1}  # fmt: skip
-        assert rt.leases.leased() == {f"{b2}/idle.mp4"}
+        assert rt.leases.leased() == {f"{b2}/action.mp4"}
         assert not (media / "staging" / job).exists() and not orphan.exists() and not retiring.exists()
         assert sorted(p.name for p in (media / "uploads").iterdir()) == [Path(rt.snapshot().preview.path).name]
         assert not any((media / "trash").iterdir())
@@ -565,7 +552,7 @@ def test_restart_reconciles_interrupted_work_orphans_trash_journal_and_leases(tm
         assert states["bundle:e0000-r000051-action"] == states["bundle:e0000-r000050-action"] == "deleted"
         assert states[f"staging:{job}"] == states["bundle:e0009-r000099-action"] == "deleted"
         holders = {(r["holder"], r["asset_id"]) for r in rt.store.lease_rows() if r["kind"] == "server"}
-        assert ("server:head", f"bundle:{b2}") in holders and ("server:a0", f"bundle:{a0}") in holders
+        assert ("server:head", f"bundle:{b2}") in holders and ("server:scene", f"bundle:{a0}") in holders
         assert not any(asset.startswith("staging:") for _, asset in holders)  # the previous launch's job is gone
         # The head still serves and work continues with fresh ids (never a reclaimed one).
         r4 = _published(rt, rt.submit_instruction("light the candles"))

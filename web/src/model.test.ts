@@ -10,11 +10,12 @@ import {
   type Model,
   type ModelAction,
 } from "./model";
-import { initialPlayback, reducePlayback, showing, type PlaybackInput } from "./playback/machine";
+import { initialPlayback, nextSegment, reducePlayback, showing, type PlaybackInput } from "./playback/machine";
 
 const PREVIEW = { id: "upload_0123456789abcdef", url: "/media/upload_0123456789abcdef/image.png", sha256: "a".repeat(64) };
-const A0 = { bundle_id: "rev1", kind: "initial-idle", action_url: null, idle_url: "/media/rev1/idle.mp4" };
-const B2 = { bundle_id: "rev2", kind: "action+idle", action_url: "/media/rev2/action.mp4", idle_url: "/media/rev2/idle.mp4" };
+const A0 = { bundle_id: "rev1", kind: "anchor", action_url: null };
+const B2 = { bundle_id: "rev2", kind: "action", action_url: "/media/rev2/action.mp4" };
+const SEG2 = { bundle_id: "rev2", revision: 2, action_url: "/media/rev2/action.mp4", stream_url: "/media/rev2/action.fmp4", frames: 288, fps: 24, duration_s: 12 };
 
 function revision(n: number, kind: string, status: string, instruction: string | null): RevisionView {
   return {
@@ -27,7 +28,6 @@ function revision(n: number, kind: string, status: string, instruction: string |
     direction_mode: null,
     director_failure: null,
     error: null,
-    idle_source: null,
     media: null,
   };
 }
@@ -40,6 +40,7 @@ function snapshot(patch: Partial<StateSnapshot> = {}): StateSnapshot {
     mode: null,
     epoch_status: "none",
     preview: null,
+    segments: [],
     current: null,
     rendering: { active: null, pending_revision: null, director_busy: false },
     revisions: [],
@@ -69,7 +70,7 @@ describe("model reducer", () => {
     );
     expect(m.snapshot?.epoch_status).toBe("initializing");
     expect(m.snapshot?.preview?.url).toBe(PREVIEW.url);
-    expect(statusFor(m, "preview").label).toBe("Initializing");
+    expect(statusFor(m).label).toBe("Initializing");
 
     // A direction sent before ready is accepted and shown as queued.
     m = apply(m, { type: "submitted", revision: 2, epoch: 1, kind: "continuation", status: "queued", instruction: "set the table" });
@@ -77,18 +78,15 @@ describe("model reducer", () => {
       [1, "received"],
       [2, "queued"],
     ]);
-    const initializing = statusFor(m, "preview");
+    const initializing = statusFor(m);
     expect(initializing.label).toBe("Initializing");
     expect(initializing.detail).toBe("1 direction queued");
 
     m = apply(m, event(6, "bundle.published", { revision: 1, media: A0 }), event(7, "revision.phase", { revision: 2, data: { phase: "directing" } }));
     expect(m.snapshot?.epoch_status).toBe("ready");
-    expect(m.snapshot?.current?.idle_url).toBe(A0.idle_url);
+    expect(m.snapshot?.current?.kind).toBe("anchor");
     expect(m.snapshot?.revisions.find((r) => r.revision === 2)?.status).toBe("directing");
-    const rendering = statusFor(m, "idle");
-    expect(rendering.label).toBe("Rendering next scene");
-    expect(rendering.overlay).toBe("Idling while the next scene renders");
-    expect(statusFor(m, "action").overlay).toBeNull();
+    expect(statusFor(m).label).toBe("Rendering next segment");
   });
 
   it("ignores duplicate events and asks for a snapshot after every new one", () => {
@@ -120,20 +118,20 @@ describe("model reducer", () => {
 
   it("ready with nothing pending; failures are reported", () => {
     const ready = snapshot({ seq: 9, epoch: 1, epoch_status: "ready", revisions: [revision(1, "literal_anchor", "published", null)] });
-    expect(statusFor(apply(initialModel, { type: "snapshot", snapshot: ready }), "idle")).toMatchObject({ label: "Ready", tone: "ok" });
+    expect(statusFor(apply(initialModel, { type: "snapshot", snapshot: ready }))).toMatchObject({ label: "Ready", tone: "ok" });
     const failedDirection = { ...ready, revisions: [...ready.revisions, { ...revision(2, "continuation", "failed", "x"), error: "render failed" }] };
-    expect(statusFor(apply(initialModel, { type: "snapshot", snapshot: failedDirection }), "idle")).toMatchObject({ label: "Ready", tone: "error" });
+    expect(statusFor(apply(initialModel, { type: "snapshot", snapshot: failedDirection }))).toMatchObject({ label: "Ready", tone: "error" });
     const failedOpening = snapshot({ epoch: 1, epoch_status: "failed", revisions: [{ ...revision(1, "seeded_opening", "failed", "go"), error: "boom" }] });
-    expect(statusFor(apply(initialModel, { type: "snapshot", snapshot: failedOpening }), "preview")).toMatchObject({ label: "The opening failed", detail: "boom" });
-    expect(statusFor(initialModel, "empty").label).toBe("Connecting");
-    expect(statusFor({ ...initialModel, connection: "stopped" }, "idle").tone).toBe("error");
+    expect(statusFor(apply(initialModel, { type: "snapshot", snapshot: failedOpening }))).toMatchObject({ label: "The opening failed", detail: "boom" });
+    expect(statusFor(initialModel).label).toBe("Connecting");
+    expect(statusFor({ ...initialModel, connection: "stopped" }).tone).toBe("error");
   });
 
   it("a failure shows the first line of its error, not a worker log tail", () => {
     const crash = "WorkerCrashed: GPU worker failed during e7-r18 (worker exited, exit 1)\n2026 INFO mem ready: ws=0.81\n2026 INFO text encoder";
     const ready = snapshot({ seq: 9, epoch: 1, epoch_status: "ready", revisions: [revision(1, "literal_anchor", "published", null)] });
     const failed = { ...ready, revisions: [...ready.revisions, { ...revision(2, "continuation", "failed", "x"), error: crash }] };
-    expect(statusFor(apply(initialModel, { type: "snapshot", snapshot: failed }), "idle").detail).toBe(
+    expect(statusFor(apply(initialModel, { type: "snapshot", snapshot: failed })).detail).toBe(
       "The last direction failed: WorkerCrashed: GPU worker failed during e7-r18 (worker exited, exit 1)",
     );
     expect(errorSummary("\n  boom  \r\nmore")).toBe("boom");
@@ -148,40 +146,44 @@ describe("events drive playback", () => {
     return events.flatMap(playbackInputsForEvent);
   }
 
-  it("image only: still -> A0 loop -> direction action -> next idle", () => {
+  it("image only: the still stays until the first direction's segment plays", () => {
     const inputs = feed(
       { seq: 1, kind: "scene.epoch", epoch: 1, revision: 1, data: {}, preview: PREVIEW },
       { seq: 2, kind: "revision.phase", epoch: 1, revision: 1, data: { phase: "rendering" } },
-      { seq: 3, kind: "bundle.published", epoch: 1, revision: 1, data: {}, media: A0 },
-      { seq: 4, kind: "bundle.published", epoch: 1, revision: 2, data: {}, media: B2 },
+      { seq: 3, kind: "bundle.published", epoch: 1, revision: 1, data: {}, media: A0, segment: null },
+      { seq: 4, kind: "bundle.published", epoch: 1, revision: 2, data: {}, media: B2, segment: SEG2 },
     );
-    expect(inputs.map((i) => i.type)).toEqual(["epoch", "published", "published"]);
+    expect(inputs.map((i) => i.type)).toEqual(["epoch", "published"]); // the anchor-only bundle plays nothing
     let s = reducePlayback(initialPlayback, inputs[0]);
     expect(showing(s)).toBe("preview");
     s = reducePlayback(s, inputs[1]);
-    s = reducePlayback(s, { type: "ready", url: A0.idle_url });
-    expect(s.current?.url).toBe(A0.idle_url);
-    s = reducePlayback(s, inputs[2]);
-    s = reducePlayback(s, { type: "ready", url: B2.action_url }); // preloaded on the standby element
-    s = reducePlayback(s, { type: "ended", url: A0.idle_url });
-    expect(s.current?.url).toBe(B2.action_url);
-    s = reducePlayback(s, { type: "ready", url: B2.idle_url });
-    s = reducePlayback(s, { type: "ended", url: B2.action_url });
-    expect(s.current?.url).toBe(B2.idle_url);
+    expect(nextSegment(s)?.url).toBe("/media/rev2/action.fmp4");
+    s = reducePlayback(s, { type: "started", bundleId: "rev2" });
+    expect(showing(s)).toBe("playing");
   });
 
-  it("a snapshot becomes a sync input with the head bundle", () => {
-    const input = playbackSyncFor(snapshot({ epoch: 2, epoch_status: "ready", current: { ...B2, revision: 2 }, preview: PREVIEW }));
+  it("a snapshot becomes a sync input with the scene's segments", () => {
+    const input = playbackSyncFor(snapshot({ epoch: 2, epoch_status: "ready", segments: [SEG2], preview: PREVIEW }));
     expect(input).toEqual({
       type: "sync",
       epoch: 2,
       previewUrl: PREVIEW.url,
-      head: { bundleId: "rev2", epoch: 2, revision: 2, actionUrl: B2.action_url, idleUrl: B2.idle_url },
+      segments: [{ bundleId: "rev2", epoch: 2, revision: 2, url: "/media/rev2/action.fmp4", duration: 12 }],
     });
-    expect(playbackSyncFor(snapshot({ epoch: 2, epoch_status: "initializing", preview: PREVIEW }))).toMatchObject({ head: null });
+    expect(playbackSyncFor(snapshot({ epoch: 2, epoch_status: "initializing", preview: PREVIEW }))).toMatchObject({ segments: [] });
   });
 
-  it("a publication without an idle URL is not playable", () => {
+  it("a publication without a segment view is not playable", () => {
     expect(feed({ seq: 1, kind: "bundle.published", epoch: 1, revision: 1, data: {}, media: null })).toEqual([]);
+  });
+});
+
+describe("the media cap", () => {
+  it("a current scene above the cap is reported, never hidden", () => {
+    const over = snapshot({ epoch: 1, epoch_status: "ready", scene_media: { bundles: 9, bytes: 3 * 1024 ** 3, ceiling_bytes: 2 * 1024 ** 3, over_ceiling: true } });
+    expect(statusFor(apply(initialModel, { type: "snapshot", snapshot: over }))).toMatchObject({
+      label: "Ready",
+      detail: "This scene holds 3.0 GiB, above the media cap; every segment is kept.",
+    });
   });
 });

@@ -7,7 +7,7 @@ run off the caller's thread on two lanes, each one worker thread:
 
 * ``director`` - :class:`DirectorPort` (the resident CPU llama.cpp director);
 * ``gpu`` - one render transaction step at a time: :class:`RendererPort` (the resident LTX
-  worker client) and :class:`MediaPort` (FFmpeg packaging, idle build).
+  worker client) and :class:`MediaPort` (FFmpeg packaging).
 
 ``commit`` effects (the atomic bundle publish) run synchronously inside the critical section,
 so no event (a new upload, say) can interleave between the coordinator's last stale check and
@@ -19,10 +19,8 @@ Nothing here imports torch. The FastAPI app (S07) calls :meth:`SceneRuntime.subm
 :meth:`SceneRuntime.events_after` from its worker threads, never from the event loop.
 
 Post-S13 D-ui: the GPU worker's progress (phases and diffusion steps) is delivered to the
-coordinator as :class:`~.types.RenderProgress` events (``job.progress`` on the SSE stream); the
-editable prompts (:class:`~..steering.prompts.PromptCatalog`) are observed before every event like
-the director prompt, so an edited idle prompt is fixed into the next job; a submission carries the
-scene size (a new scene) and whether the director is off (a direct prompt).
+coordinator as :class:`~.types.RenderProgress` events (``job.progress`` on the SSE stream); a
+submission carries the scene size (a new scene) and whether the director is off (a direct prompt).
 
 Scene memory (S10) is SQLite (:class:`~..persistence.store.SqliteSceneStore`): every step's
 changes are saved in one transaction inside the same critical section, so a publish (the
@@ -34,7 +32,6 @@ and marks interrupted work non-publishable before the lanes start.
 from __future__ import annotations
 
 import dataclasses
-import functools
 import hashlib
 import logging
 import os
@@ -55,15 +52,13 @@ from i_am_the_director_now.domain.types import (
     TERMINAL_PHASES,
     ActionPackaged,
     ActionRendered,
-    BuildIdle,
+    AnchorStaged,
     BundlePublished,
     DirectionFailed,
     DirectionResolved,
     DirectorPromptObserved,
     DiscardStaging,
     Effect,
-    IdleBuilt,
-    IdlePromptObserved,
     InstructionSubmitted,
     JobFailed,
     Lane,
@@ -77,6 +72,7 @@ from i_am_the_director_now.domain.types import (
     SceneSnapshot,
     SeedSubmitted,
     SessionRecord,
+    StageAnchor,
     StartContinuationDirection,
     StartOpeningDirection,
     StateEvent,
@@ -84,8 +80,7 @@ from i_am_the_director_now.domain.types import (
 )
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.protocol import Complete, Progress, RenderRequest
-from i_am_the_director_now.media.gc import CEILING_BYTES, Holds, MediaReclaimer
-from i_am_the_director_now.media.idle import IdleRenderer
+from i_am_the_director_now.media.gc import CEILING_BYTES, Holds, MediaReclaimer, tree_bytes
 from i_am_the_director_now.media.leases import Lease, LeaseBook, asset_for_media, from_iso_utc, iso_utc
 from i_am_the_director_now.media.prefix import PrefixChoice, first_frame
 from i_am_the_director_now.media.reference import choose_reference
@@ -153,18 +148,12 @@ class StagedAnchor:
 
 
 @dataclass(frozen=True)
-class StagedIdle:
-    anchor_sha256: str
-    source: str
-
-
-@dataclass(frozen=True)
 class Published:
     path: Path
     kind: str
     anchor_path: Path
     anchor_sha256: str
-    conditioning_sha256: str | None = None  # the action's frame-0 image (None for an initial idle)
+    conditioning_sha256: str | None = None  # the action's frame-0 image (None without an action)
 
 
 class MediaPort(Protocol):
@@ -176,14 +165,12 @@ class MediaPort(Protocol):
 
     def package(self, request: RenderRequest, result: Complete, direction: DirectorResult | None) -> StagedAnchor: ...
 
-    def build_initial_idle(self, anchor: Path, staging_dir: Path, renderer: IdleRenderer) -> StagedIdle:
-        """``renderer`` carries the scene's size and the job's idle prompt."""
+    def stage_anchor(self, job_id: str, anchor: Path, *, width: int, height: int) -> StagedAnchor:
+        """Stage an image-only scene's opening anchor (the normalized upload) as its bundle."""
         ...
 
-    def build_idle(self, staging_dir: Path, anchor: Path, renderer: IdleRenderer) -> StagedIdle: ...
-
     def motion_prefix(self, anchor: Path, anchor_sha256: str) -> PrefixChoice:
-        """The frames that played before a continuation's seam, or why the anchor alone is used."""
+        """The previous action's tail before this anchor, or why the anchor alone is used."""
         ...
 
     def publish(self, staging_dir: Path, bundle_id: str) -> Published: ...
@@ -222,7 +209,7 @@ class ServiceDirector:
 
 
 class FFmpegMedia:
-    """:class:`MediaPort` over the S04/S05 media modules, rooted at one media directory."""
+    """:class:`MediaPort` over the S04 media modules, rooted at one media directory."""
 
     def __init__(self, tools: Any, media_root: Path, *, timeout_s: float | None = None) -> None:
         from i_am_the_director_now.media.ffmpeg import DEFAULT_TIMEOUT_S
@@ -248,18 +235,11 @@ class FFmpegMedia:
                                 direction=direction, timeout_s=self.timeout_s)  # fmt: skip
         return StagedAnchor(packed.anchor.path, packed.anchor.sha256)
 
-    def build_initial_idle(self, anchor: Path, staging_dir: Path, renderer: IdleRenderer) -> StagedIdle:
-        from i_am_the_director_now.media.idle import build_initial_idle_from_anchor
+    def stage_anchor(self, job_id: str, anchor: Path, *, width: int, height: int) -> StagedAnchor:
+        from i_am_the_director_now.media.package import stage_opening_anchor
 
-        built = build_initial_idle_from_anchor(self.tools, anchor, staging_dir=staging_dir, renderer=renderer,
-                                               timeout_s=self.timeout_s)  # fmt: skip
-        return StagedIdle(built.anchor["sha256"], built.source)
-
-    def build_idle(self, staging_dir: Path, anchor: Path, renderer: IdleRenderer) -> StagedIdle:
-        from i_am_the_director_now.media.idle import build_idle
-
-        built = build_idle(self.tools, staging_dir, anchor, renderer=renderer, timeout_s=self.timeout_s)
-        return StagedIdle(built.anchor["sha256"], built.source)
+        image = stage_opening_anchor(self.staging_root, job_id, anchor, width=width, height=height)
+        return StagedAnchor(image.path, image.sha256)
 
     def motion_prefix(self, anchor: Path, anchor_sha256: str) -> PrefixChoice:
         from i_am_the_director_now.media.prefix import choose_motion_prefix
@@ -395,8 +375,7 @@ class SceneRuntime:
         self.director = director
         self.renderer = renderer
         self.media = media
-        # The editable prompts (steering.prompts.PromptCatalog); None: the shipped idle prompt only.
-        self.prompts = prompts
+        self.prompts = prompts  # the editable prompts (steering.prompts.PromptCatalog), for Settings
         # The runtime owns its store (closed with it); without one, a private in-memory database.
         self.store = store if store is not None else SqliteSceneStore.in_memory(MediaRoots.of(media))
         self.render_timeout_s = render_timeout_s
@@ -406,16 +385,14 @@ class SceneRuntime:
         self._changed = threading.Condition(self._lock)
         self._log: deque[StateEvent] = deque(maxlen=EVENT_LOG_LIMIT)
         self._prompt_sha = director.current_prompt_sha()
-        self._idle_prompt = self._current_idle_prompt()
-        profile = profile or RenderProfile(*recipe.ACTION_PROFILE)  # the default scene size; idles use 49 frames
+        profile = profile or RenderProfile(*recipe.ACTION_PROFILE)  # the default scene size
         recovery = recover(self.store, media)  # before any lane runs: the only writer
         self.recovery: RecoveryReport = recovery.report
         self._coordinator = Coordinator(
             CoordinatorConfig(gpu_bundle_id=gpu_bundle_id, director_id=director.bundle_id,
                               prompt_sha256=self._prompt_sha, profile=profile, first_epoch=recovery.first_epoch,
                               first_revision=recovery.first_revision,
-                              first_context_revision=recovery.first_context_revision,
-                              idle_prompt=self._idle_prompt, sizes=recipe.SIZES),
+                              first_context_revision=recovery.first_context_revision, sizes=recipe.SIZES),
             recovery.restored,
         )  # fmt: skip
         self._directions: dict[int, DirectorResult] = {}
@@ -434,6 +411,7 @@ class SceneRuntime:
         self._server_holds: tuple[tuple[str, str], ...] | None = None  # last journaled server holds
         self._gc_due: str | None = None
         self.gc_last: dict[str, Any] | None = None
+        self._scene_over_ceiling = False  # the last run's verdict, so the log line is written once
         now = iso_utc(wall_clock())
         pruned = self.store.prune_leases(now)
         live = self.leases.restore(
@@ -600,7 +578,13 @@ class SceneRuntime:
             "leases": {"browser_assets": len(self.leases.leased_assets()), "startup": self.lease_reconciliation},
             "startup": self.gc_startup,
             "last": self.gc_last,
+            "scene": None if self.gc_last is None else self.gc_last.get("scene"),
         }
+
+    def scene_bundle_ids(self) -> list[str]:
+        """Every bundle of the current scene, oldest first: all of them stay playable."""
+        epoch = self._coordinator.snapshot().epoch
+        return self.store.epoch_bundles(epoch) if epoch else []
 
     def _holds(self) -> tuple[dict[str, list[str]], set[str], list[tuple[str, str]]]:
         """Browser leases + server holds: (asset -> holders, in-flight staging, server rows)."""
@@ -620,6 +604,11 @@ class SceneRuntime:
 
         if snap.head_bundle_id:
             hold("head", f"bundle:{snap.head_bundle_id}", asset=True)
+        if snap.epoch:
+            # Post-S13 E: every segment of the current scene stays, whatever it adds up to, so that
+            # the scene can be replayed from its first segment (Repeat scene).
+            for bundle_id in self.store.epoch_bundles(snap.epoch):
+                hold("scene", f"bundle:{bundle_id}", asset=True)
         if snap.head_anchor is not None:
             hold("head-anchor", snap.head_anchor.path)
         if snap.reference_anchor is not None:
@@ -651,11 +640,27 @@ class SceneRuntime:
                 self.store.save_server_holds(server)
                 self._server_holds = tuple(server)
             report = self.reclaimer.run(Holds(holders, frozenset(staging)), trigger=trigger, startup=startup)
+            report["scene"] = self._scene_media()
         except Exception as exc:  # noqa: BLE001 - a reclaimer defect never stops the scene; surfaced
             self.faults.append(f"media reclaimer ({trigger}): {type(exc).__name__}: {exc}"[:1000])
             return None
         self.gc_last = report
         return report
+
+    def _scene_media(self) -> dict[str, Any]:
+        """How much the current scene holds; one above the cap stays complete and is reported."""
+        bundles = self.scene_bundle_ids()
+        scene_bytes = sum(tree_bytes(self.media.published_root / bundle_id) for bundle_id in bundles)
+        over = scene_bytes > self.reclaimer.ceiling_bytes
+        if over and not self._scene_over_ceiling:
+            logging.getLogger("i_am_the_director_now.media").warning(
+                "the current scene holds %d bytes in %d segments, above the %d byte media cap; "
+                "every segment is kept so that the whole scene stays playable",
+                scene_bytes, len(bundles), self.reclaimer.ceiling_bytes,
+            )  # fmt: skip
+        self._scene_over_ceiling = over
+        return {"bundles": len(bundles), "bytes": scene_bytes, "ceiling_bytes": self.reclaimer.ceiling_bytes,
+                "over_ceiling": over}  # fmt: skip
 
     def _gc_loop(self, interval_s: float) -> None:
         while not self._gc_stop.wait(interval_s):
@@ -673,7 +678,7 @@ class SceneRuntime:
         elif isinstance(effect, RenderAction):
             reference = () if effect.job.reference is None else (effect.job.reference.path,)
             entry = ("gpu", (effect.job.conditioning_path, *reference, str(self._staging_dir(effect.job.job_id))))
-        elif isinstance(effect, BuildIdle):
+        elif isinstance(effect, StageAnchor):
             entry = ("gpu", (effect.anchor.path, str(self._staging_dir(effect.job.job_id))))
         elif isinstance(effect, PackageAction):
             entry = ("gpu", (str(self._staging_dir(effect.job.job_id)),))
@@ -751,22 +756,6 @@ class SceneRuntime:
         if sha != self._prompt_sha:
             self._prompt_sha = sha
             self._apply(DirectorPromptObserved(sha, self._clock()))
-        idle = self._current_idle_prompt()
-        if idle is not None and idle != self._idle_prompt:
-            self._idle_prompt = idle
-            self._apply(IdlePromptObserved(idle[1], idle[0], self._clock()))
-
-    def _current_idle_prompt(self) -> tuple[str, str] | None:
-        """(text, sha256) of the idle prompt in effect; None without a prompt catalog (the recipe's)."""
-        if self.prompts is None:
-            return None
-        try:
-            from i_am_the_director_now.steering.prompts import IDLE
-
-            revision = self.prompts.current(IDLE)
-        except Exception:  # noqa: BLE001 - keep the last observed revision
-            return getattr(self, "_idle_prompt", None)
-        return revision.text, revision.sha256
 
     def _apply(self, event: object) -> Step:
         step = self._coordinator.handle(event)  # SubmissionRejected propagates, nothing changed
@@ -833,15 +822,6 @@ class SceneRuntime:
     def _staging_dir(self, job_id: str) -> Path:
         return self.media.staging_root / job_id
 
-    def _idle_renderer(self, effect: BuildIdle) -> IdleRenderer:
-        job = effect.job
-        out = self._staging_dir(job.job_id) / "idle-raw"
-        render = functools.partial(self.renderer.render, timeout_s=self.render_timeout_s,
-                                   on_progress=self._progress_reporter(effect.effect_id, job.job_id, "idle"))  # fmt: skip
-        return IdleRenderer(render, job.gpu_bundle_id, out, revision=job.revision,
-                            prompt=job.idle_prompt or recipe.IDLE_PROMPT, width=job.profile.width,
-                            height=job.profile.height)  # fmt: skip
-
     def _progress_reporter(self, effect_id: int, job_id: str, render: str) -> Callable[[Progress], None]:
         """Hands the worker's progress of one render to the coordinator (``job.progress``)."""
 
@@ -856,7 +836,7 @@ class SceneRuntime:
 
     def _run_gpu(self, effect: Effect) -> None:
         started = self._clock()
-        stage = {RenderAction: "render", PackageAction: "package", BuildIdle: "idle"}[type(effect)]
+        stage = {RenderAction: "render", PackageAction: "package", StageAnchor: "anchor"}[type(effect)]
         try:
             event = self._gpu_step(effect, started)
         except Exception as exc:  # noqa: BLE001 - any failure of a step fails its revision
@@ -874,14 +854,14 @@ class SceneRuntime:
             image = os.path.realpath(job.conditioning_path)
             common = dict(job_id=job.job_id, revision=job.revision, model_bundle_id=job.gpu_bundle_id,
                           prompt=job.prompt, seed=job.seed, output_dir=os.path.realpath(out_dir),
-                          width=job.profile.width, height=job.profile.height, fps=job.profile.fps,
-                          frames=job.profile.frames)  # fmt: skip
+                          width=job.profile.width, height=job.profile.height, fps=job.profile.fps)  # fmt: skip
             if job.render_mode == "seeded_opening":
                 request = RenderRequest.seeded_opening(image_path=image, **common)
                 choice = first_frame("upload", "seeded opening: the upload is the literal first frame")
                 record = choice.record
             else:
-                # Post-S13 D5: the frames that played before the seam, when they are real scene motion.
+                # Post-S13 D5: the previous action's tail, the frames that played just before this
+                # segment (post-S13 E); without one (an image-only scene's first segment) the anchor alone.
                 choice = self.media.motion_prefix(Path(image), job.conditioning_sha256)
                 # Post-S13 D5c: the scene's reference frame as an out-of-clip guide, when it verifies.
                 ref = job.reference
@@ -897,11 +877,11 @@ class SceneRuntime:
                                             on_progress=self._progress_reporter(effect.effect_id, job.job_id, "action"))  # fmt: skip
             with self._lock:
                 self._jobs[job.job_id] = _JobState(request, complete)
-            # The render profile includes a motion prefix's frames, which the produced media drops.
-            rendered = complete.frames + (request.prefix.frames if request.prefix is not None else 0)
+            # The job's profile holds the published length (recipe.SEGMENT_FRAMES); the render itself
+            # is longer by the motion prefix (or by the frame an opening drops).
             outcome = RenderOutcome(
                 complete.job_id, complete.revision, complete.mode, complete.model_bundle_id,
-                RenderProfile(complete.width, complete.height, complete.fps, rendered),
+                RenderProfile(complete.width, complete.height, complete.fps, complete.frames),
                 conditioning_sha, complete.media_path, float(complete.timings.get("total_ms", 0.0)), record,
             )  # fmt: skip
             return ActionRendered(effect.effect_id, outcome, self._elapsed(started), self._clock())
@@ -914,15 +894,11 @@ class SceneRuntime:
             staged = self.media.package(state.request, state.complete, direction)
             elapsed = self._elapsed(started)
             return ActionPackaged(effect.effect_id, str(staged.path), staged.sha256, elapsed, self._clock())
-        assert isinstance(effect, BuildIdle)
+        assert isinstance(effect, StageAnchor)
         job = effect.job
-        staging = self._staging_dir(job.job_id)
-        renderer = self._idle_renderer(effect)
-        if effect.initial:
-            built = self.media.build_initial_idle(Path(effect.anchor.path), staging, renderer)
-        else:
-            built = self.media.build_idle(staging, Path(effect.anchor.path), renderer)
-        return IdleBuilt(effect.effect_id, built.anchor_sha256, built.source, self._elapsed(started), self._clock())
+        staged = self.media.stage_anchor(job.job_id, Path(effect.anchor.path), width=job.profile.width,
+                                         height=job.profile.height)  # fmt: skip
+        return AnchorStaged(effect.effect_id, staged.sha256, self._elapsed(started), self._clock())
 
     def _publish(self, effect: PublishBundle) -> object:
         started = self._clock()
@@ -947,15 +923,14 @@ _startup_log = logging.getLogger("i_am_the_director_now.startup")
 def warm_gpu_worker(client: Any, *, log: logging.Logger = _startup_log) -> threading.Thread:
     """Start the GPU worker now, in the background (S13 startup warm-up).
 
-    The worker loads the pipeline and, with ``warm_idle_prompt``, encodes the fixed idle prompt
-    into its prompt cache before ``ready``; nothing is rendered. A job submitted meanwhile waits
-    for that start (the client starts one worker at a time). A failure is logged; the first job
-    then starts the worker as before. Closing the runtime stops a worker that is still starting.
+    The worker loads the pipeline before ``ready``; nothing is rendered. A job submitted meanwhile
+    waits for that start (the client starts one worker at a time). A failure is logged; the first
+    job then starts the worker as before. Closing the runtime stops a worker that is still starting.
     """
 
     def run() -> None:
         started = time.perf_counter()
-        log.info("GPU worker warm-up: loading the pipeline and pre-encoding the idle prompt")
+        log.info("GPU worker warm-up: loading the pipeline")
         try:
             ready = client.start()
         except Exception as exc:  # noqa: BLE001 - reported; the first job retries the start
@@ -983,8 +958,7 @@ def start_scene_runtime(
     """Start the resident CPU director and wire it with the GPU worker.
 
     Without ``warm_up`` the GPU worker starts lazily on the first job; with it (the app's
-    launch) the worker starts at once in the background and pre-encodes the idle prompt
-    (:func:`warm_gpu_worker`). Scene memory is ``settings.state_db_file``
+    launch) the worker starts at once in the background (:func:`warm_gpu_worker`). Scene memory is ``settings.state_db_file``
     (``.local\\data\\state.sqlite3``) unless ``store`` is given; the runtime restores its last
     committed scene from it.
     """
@@ -999,7 +973,7 @@ def start_scene_runtime(
     from i_am_the_director_now.models.overrides import DISABLE_ENV, disabled_setting, disabled_slots
     from i_am_the_director_now.models.resolver import BundleUnavailableError, launch_report, select_bundle
     from i_am_the_director_now.steering.director import start_director_service
-    from i_am_the_director_now.steering.prompts import IDLE, PromptCatalog
+    from i_am_the_director_now.steering.prompts import PromptCatalog
 
     # Model overrides are read here, once per launch (S11): every worker generation of this launch
     # gets the same pinned bundle id, and the director is selected (with its fallback) at its start.
@@ -1019,9 +993,6 @@ def start_scene_runtime(
         # its default (the pre-D-ui first-use copy of the director prompt) as unedited.
         prompts = PromptCatalog.for_settings(settings)
         worker_config = worker_config or default_worker_config(settings)
-        if warm_up:
-            worker_config = dataclasses.replace(worker_config, warm_idle_prompt=True,
-                                                idle_prompt=lambda: prompts.current(IDLE).text)  # fmt: skip
         worker_env = tuple((k, v) for k, v in worker_config.extra_env if k != DISABLE_ENV)
         worker_config = dataclasses.replace(worker_config, extra_env=(*worker_env, (DISABLE_ENV, disabled_setting(disabled))))
         client = GpuWorkerClient(worker_config, bundle_probe=pinned_bundle_probe(gpu.bundle_id))

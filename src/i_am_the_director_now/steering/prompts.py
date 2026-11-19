@@ -9,7 +9,6 @@ director system        CPU director, system turn of every request               
                        (``config/director.system.default.md``)
 appearance request     CPU director, the scene's appearance description request            yes
                        (:data:`~.director.APPEARANCE_TASK`)
-idle prompt            LTX, every idle render (:data:`~..inference.recipe.IDLE_PROMPT`)    yes
 opening / continuation CPU director, the mode switch after the system prompt               no
 task text              (:func:`~.director.opening_task_text`, ``continuation_task_text``)
 fixed-appearance note  CPU director: "the application places this description verbatim"    no
@@ -27,8 +26,8 @@ words as typed.
 
 Each editable prompt is a :class:`~.prompt_loader.PromptLoader`: the shipped default in the
 repository and an optional edit file under ``.local/config/``; without the file it follows the
-default. Edits are read at the next request (a director call, or an idle render's job), never
-mid-render.
+default. Edits are read at the next director call, never mid-render. (An ``idle.prompt.md`` edit file
+left by an earlier build is simply no longer read.)
 """
 
 from __future__ import annotations
@@ -37,13 +36,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.steering.director import APPEARANCE_TASK
 from i_am_the_director_now.steering.prompt_loader import MAX_PROMPT_CHARS, PromptLoader, PromptRevision
 
 DIRECTOR_SYSTEM = "director_system"
 APPEARANCE_REQUEST = "appearance_request"
-IDLE = "idle"
 APPEARANCE_MAX_CHARS = 4000
 
 
@@ -71,13 +68,6 @@ SPECS: tuple[PromptSpec, ...] = (
         "appearance.request.md",
         APPEARANCE_MAX_CHARS,
     ),
-    PromptSpec(
-        IDLE,
-        "Idle prompt",
-        "The LTX prompt of every idle loop (the short movement between directions).",
-        "idle.prompt.md",
-        recipe.MAX_LTX_PROMPT_CHARS,
-    ),
 )
 
 
@@ -100,7 +90,6 @@ class PromptCatalog:
         defaults: dict[str, Path | str] = {
             DIRECTOR_SYSTEM: director_default,
             APPEARANCE_REQUEST: APPEARANCE_TASK,
-            IDLE: recipe.IDLE_PROMPT,
         }
         return cls({
             s.id: PromptLoader(defaults[s.id], None if config_dir is None else Path(config_dir) / s.file_name,

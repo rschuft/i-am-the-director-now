@@ -14,7 +14,6 @@ reports ``bundle_missing`` with an actionable message instead of failing the app
 
 from __future__ import annotations
 
-import base64
 import logging
 import os
 import queue
@@ -89,10 +88,6 @@ class WorkerConfig:
     extra_env: tuple[tuple[str, str], ...] = ()  # test harness only (e.g. the fake pipeline)
     max_restarts: int = 3
     restart_window_s: float = 600.0
-    warm_idle_prompt: bool = False  # S13 startup warm-up: the worker pre-encodes the idle prompt
-    # The idle prompt in effect (post-S13 D-ui: it is editable); read at every worker start, so a
-    # restarted worker warms the current text. None: the shipped recipe.IDLE_PROMPT.
-    idle_prompt: Callable[[], str] | None = None
 
 
 @dataclass(frozen=True)
@@ -145,11 +140,6 @@ def build_worker_args(cfg: WorkerConfig, generation: int, bundle_id: str) -> lis
     args = [str(cfg.python_exe), "-I", "-m", WORKER_MODULE, "--generation", str(generation), "--bundle-id", bundle_id]
     for root in cfg.allow_roots:
         args += ["--allow-root", os.path.realpath(root)]
-    if cfg.warm_idle_prompt:
-        args.append("--warm-idle-prompt")
-        if cfg.idle_prompt is not None:
-            text = protocol.checked_prompt(cfg.idle_prompt())
-            args += ["--idle-prompt-b64", base64.b64encode(text.encode("utf-8")).decode("ascii")]
     return args
 
 

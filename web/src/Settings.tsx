@@ -151,8 +151,8 @@ function SizeSection({
         })}
       </div>
       <p className="field-note">
-        Applies to the next new scene; a running scene keeps its size. Times are measured warm 10 s action renders on
-        this PC.
+        Applies to the next new scene; a running scene keeps its size. Times are measured warm renders of one 12 s
+        segment on this PC.
         {scene && (
           <>
             {" "}

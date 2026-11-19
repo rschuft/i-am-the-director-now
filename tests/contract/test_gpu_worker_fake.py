@@ -108,8 +108,6 @@ class Harness:
             return RenderRequest.seeded_opening(
                 image_path=os.path.realpath(self.media / "opening.jpg"), **common
             )
-        if mode == "idle":
-            return RenderRequest.idle(anchor_path=os.path.realpath(self.media / "anchor_0001.jpg"), **common)
         return RenderRequest.continuation(anchor_path=os.path.realpath(self.media / "anchor_0001.jpg"), **common)
 
     def render(self, request: RenderRequest, timeout_s: float = 30.0, **kw):
@@ -130,31 +128,29 @@ def harness(tmp_path):
         assert _gone(h.pids), f"leftover worker processes: {[p for p in h.pids if _alive(p)]}"
 
 
-def test_round_trip_same_resident_worker_for_opening_continuation_idle(harness) -> None:
+def test_round_trip_same_resident_worker_for_opening_and_continuation(harness) -> None:
     progress: list[tuple] = []
     opening = harness.render(harness.request("seeded_opening"),
                              on_progress=lambda p: progress.append((p.phase, p.step, p.steps)))  # fmt: skip
     status = harness.client.status()
     assert status.ready and status.generation == 1 and status.fake
     cont = harness.render(harness.request("continuation"))
-    idle = harness.render(harness.request("idle"))
     # Each phase once, and inside diffusion every denoising step of the distilled schedule (post-S13 D-ui).
     steps = [("diffusion", n, 11) for n in range(1, 12)]
     assert progress == [("accepted", None, None), ("conditioning", None, None), ("diffusion", None, None), *steps,
                         ("decode", None, None), ("encode", None, None)]  # fmt: skip
-    assert opening.worker_pid == cont.worker_pid == idle.worker_pid == status.worker_pid
-    assert [r.jobs_completed for r in (opening, cont, idle)] == [1, 2, 3]
-    assert {r.load_count for r in (opening, cont, idle)} == {1}
-    assert (opening.mode, cont.mode, idle.mode) == ("seeded_opening", "continuation", "idle")
-    for done in (opening, cont, idle):
+    assert opening.worker_pid == cont.worker_pid == status.worker_pid
+    assert [r.jobs_completed for r in (opening, cont)] == [1, 2]
+    assert {r.load_count for r in (opening, cont)} == {1}
+    assert (opening.mode, cont.mode) == ("seeded_opening", "continuation")
+    for done in (opening, cont):
         assert done.media_format == protocol.MEDIA_FORMAT_FAKE and Path(done.media_path).name == FAKE_OUTPUT_NAME
         assert Path(done.media_path).is_file()
-        assert (done.width, done.height, done.stage1_width, done.stage1_height) == (576, 320, 288, 160)
-        frames = 49 if done.mode == "idle" else 241  # R1: actions about 10 s, idle about 2 s
-        assert (done.fps, done.frames) == (24, frames) and set(done.timings) == set(protocol.TIMING_KEYS)
+        assert (done.width, done.height, done.stage1_width, done.stage1_height) == (768, 448, 384, 224)
+        assert (done.fps, done.frames) == (24, 288) and set(done.timings) == set(protocol.TIMING_KEYS)  # 12 s published
     final = harness.client.status()
-    assert final.generation == 1 and final.restarts == 0 and final.jobs_completed == 3
-    assert final.last_timings is not None and final.last_job_id == "job_0003"
+    assert final.generation == 1 and final.restarts == 0 and final.jobs_completed == 2
+    assert final.last_timings is not None and final.last_job_id == "job_0002"
     # Stray library output went to the stderr log, never into the protocol stream.
     tail = "\n".join(harness.client.log_tail())
     assert "stray print() to stdout" in tail and "stray write to fd 1" in tail
@@ -194,35 +190,36 @@ def test_bad_request_is_rejected_and_worker_survives(harness, tmp_path) -> None:
 
 
 def test_a_motion_prefix_crosses_the_pipe_and_its_frames_are_dropped(harness, tmp_path) -> None:
-    idle = harness.media / "published" / "e0001-r000001-a0idle" / "idle.mp4"
-    idle.parent.mkdir(parents=True)
-    idle.write_bytes(b"an idle loop")
+    tail = harness.media / "published" / "e0001-r000001-opening" / "action.mp4"
+    tail.parent.mkdir(parents=True)
+    tail.write_bytes(b"the previous action")
     base = harness.request()
-    prefix = protocol.MotionPrefix(os.path.realpath(idle), 24, 24, 1.0)
-    with_prefix = dataclasses.replace(base, prefix=prefix)
+    prefix = protocol.MotionPrefix(os.path.realpath(tail), 263, 24, 1.0)
+    with_prefix = dataclasses.replace(base, frames=recipe.CONTINUATION_RENDER_FRAMES, prefix=prefix)
     done = harness.render(with_prefix)
-    assert done.frames == 241 - 24 and abs(done.duration_s - (241 - 24) / 24) < 1e-5
+    assert done.frames == recipe.SEGMENT_FRAMES and abs(done.duration_s - 12.0) < 1e-5
     sent = json.loads(Path(done.media_path).read_text(encoding="utf-8"))["request"]
     assert sent["prefix"] == prefix.to_json() and sent["conditioning"] == [base.conditioning[0].to_json()]
     outside = tmp_path / "outside.mp4"
     outside.write_bytes(b"not managed media")
-    for path in (os.path.realpath(outside), os.path.realpath(idle.with_name("gone.mp4"))):
-        bad = dataclasses.replace(harness.request(), prefix=protocol.MotionPrefix(path, 24, 24, 1.0))
+    for path in (os.path.realpath(outside), os.path.realpath(tail.with_name("gone.mp4"))):
+        bad = dataclasses.replace(harness.request(), frames=recipe.CONTINUATION_RENDER_FRAMES,
+                                  prefix=protocol.MotionPrefix(path, 263, 24, 1.0))  # fmt: skip
         with pytest.raises(WorkerJobError) as err:
             harness.render(bad)
         assert err.value.code == "BAD_REQUEST" and "motion prefix" in str(err.value)
-    assert harness.render(harness.request()).frames == 241
+    assert harness.render(harness.request()).frames == recipe.SEGMENT_FRAMES
 
 
 def test_a_reference_guide_crosses_the_pipe_and_its_image_is_checked(harness, tmp_path) -> None:
-    reference = harness.media / "published" / "e0001-r000001-a0idle" / "anchor.png"
+    reference = harness.media / "published" / "e0001-r000001-anchor" / "anchor.png"
     reference.parent.mkdir(parents=True, exist_ok=True)
     reference.write_bytes(b"\x89PNG\r\n\x1a\nthe scene's reference frame")
     base = harness.request()
     guide = protocol.Conditioning(os.path.realpath(reference), recipe.REFERENCE_GUIDE_FRAME_IDX, "guide",
                                   recipe.REFERENCE_GUIDE_STRENGTH)  # fmt: skip
     done = harness.render(dataclasses.replace(base, conditioning=(base.conditioning[0], guide)))
-    assert done.frames == 241  # the guide is never an output frame
+    assert done.frames == recipe.SEGMENT_FRAMES  # the guide is never an output frame
     sent = json.loads(Path(done.media_path).read_text(encoding="utf-8"))["request"]
     assert sent["conditioning"] == [base.conditioning[0].to_json(), guide.to_json()]
     missing = dataclasses.replace(guide, path=os.path.realpath(reference.with_name("gone.png")))
@@ -336,25 +333,6 @@ def test_worker_rejects_malformed_lines_and_shuts_down_cleanly(tmp_path) -> None
     finally:
         child.terminate_tree()
     assert _gone([child.pid, ready.worker_pid])
-
-
-def test_warm_up_pre_encodes_the_idle_prompt_before_ready(tmp_path) -> None:
-    h = Harness(tmp_path, warm_idle_prompt=True)
-    try:
-        ready = h.client.start()
-        h.track()
-        assert ready.fake and h.client.status().state == "ready"
-        # The log (stderr) is drained by its own thread, independently of the protocol (stdout).
-        deadline = time.monotonic() + 15.0
-        idle = threading.Event()
-        while not any("prompt encoding cache warmed with the idle prompt" in line for line in h.client.log_tail()):
-            assert time.monotonic() < deadline, h.client.log_tail()
-            idle.wait(0.05)  # until the drained log shows the line
-        done = h.render(h.request(mode="idle"))  # the warm worker serves jobs as before
-        assert done.jobs_completed == 1 and done.worker_pid == ready.worker_pid
-    finally:
-        h.client.stop()
-    assert _gone(h.pids)
 
 
 def test_stop_during_a_slow_start_kills_the_worker_at_once(tmp_path) -> None:

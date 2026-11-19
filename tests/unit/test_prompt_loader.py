@@ -213,12 +213,15 @@ def test_catalog_lists_the_editable_prompts_and_adopts_the_old_director_copy(tmp
     catalog = PromptCatalog.open(config, default)
     assert catalog.adopted == ("director_system",) and not (config / "director.system.md").exists()
     views = {v["id"]: v for v in catalog.views()}
-    assert [s.id for s in SPECS] == list(views) == ["director_system", "appearance_request", "idle"]
-    assert views["idle"]["text"] == recipe.IDLE_PROMPT and views["appearance_request"]["text"] == APPEARANCE_TASK
+    assert [s.id for s in SPECS] == list(views) == ["director_system", "appearance_request"]
+    assert views["appearance_request"]["text"] == APPEARANCE_TASK
     assert all(not v["edited"] and v["editable"] and v["text"] == v["default_text"] for v in views.values())
-    assert views["idle"]["max_chars"] == recipe.MAX_LTX_PROMPT_CHARS
     assert "path" not in str(views)  # no file paths in what the page sees
     catalog.loader("appearance_request").save("Describe only the people's faces and clothing.")
     assert (config / "appearance.request.md").is_file() and catalog.view("appearance_request")["edited"]
     built_in = PromptCatalog.built_in(default)
-    assert not built_in.view("idle")["editable"] and built_in.current("idle").text == recipe.IDLE_PROMPT
+    assert not built_in.view("director_system")["editable"]
+    # An idle prompt edit left behind by an earlier build is simply not read any more.
+    (config / "idle.prompt.md").write_text("an old idle edit", encoding="utf-8")
+    reopened = PromptCatalog.open(config, default)
+    assert "idle" not in {v["id"] for v in reopened.views()} and (config / "idle.prompt.md").read_text(encoding="utf-8") == "an old idle edit"

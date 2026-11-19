@@ -418,6 +418,15 @@ class SqliteSceneStore:
         )
         return rows[0]["bundle_id"] if rows else None
 
+    def epoch_bundles(self, epoch: int) -> list[str]:
+        """The epoch's published bundles in revision order (its segments, oldest first)."""
+        rows = self._query(
+            "SELECT bundle_id FROM scenes WHERE epoch = ? AND status = 'published' AND bundle_id IS NOT NULL"
+            " ORDER BY revision",
+            (epoch,),
+        )
+        return [row["bundle_id"] for row in rows]
+
     def save_browser_leases(self, holder: str, leases: Sequence[tuple[str, str, str]], now: str) -> None:
         """Replace ``holder``'s browser leases with ``(media, asset_id, deadline)`` rows; prune expired ones."""
         with self._transaction() as db:

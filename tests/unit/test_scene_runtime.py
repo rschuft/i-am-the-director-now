@@ -17,7 +17,6 @@ from i_am_the_director_now.domain.runtime import (
     Published,
     SceneRuntime,
     StagedAnchor,
-    StagedIdle,
     SubmissionRejected,
 )
 from i_am_the_director_now.domain.types import TERMINAL_PHASES, EpochStatus, Phase, RenderProfile, SeedMode
@@ -118,8 +117,9 @@ class FakeMedia:
         for d in (self.uploads_root, self.staging_root, self.published_root):
             d.mkdir(parents=True)
         self.packaged: dict[str, DirectorResult | None] = {}
-        self.prefix_frames = recipe.MOTION_PREFIX_FRAMES  # 0: the head idle is not scene motion
+        self.prefix_frames = recipe.MOTION_PREFIX_FRAMES  # 0: the head action's tail is unusable
         self.prefix_calls: list[tuple[Path, str]] = []
+        self.anchor_gate: threading.Event | None = None  # holds an image-only opening while it stages
 
     def normalize_upload(self, source, dest, *, width=576, height=320):
         shutil.copyfile(source, dest)
@@ -134,48 +134,38 @@ class FakeMedia:
         self.packaged[request.job_id] = direction
         return StagedAnchor(anchor, _sha(anchor))
 
-    def _idle(self, staging: Path, anchor: Path, renderer) -> StagedIdle:
-        request = RenderRequest.idle(
-            anchor_path=os.path.realpath(anchor), job_id=f"{staging.name}-idle", revision=renderer.revision,
-            model_bundle_id=renderer.model_bundle_id, prompt=renderer.prompt, seed=1,
-            output_dir=os.path.realpath(renderer.output_dir), width=renderer.width, height=renderer.height,
-        )  # fmt: skip
-        done = renderer.render(request)
-        os.replace(done.media_path, staging / "idle.mp4")
-        shutil.rmtree(renderer.output_dir)
-        return StagedIdle(_sha(anchor), "ltx")
-
-    def build_initial_idle(self, anchor, staging_dir, renderer):
-        staging_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(anchor, staging_dir / "anchor.png")
-        return self._idle(staging_dir, staging_dir / "anchor.png", renderer)
-
-    def build_idle(self, staging_dir, anchor, renderer):
-        return self._idle(staging_dir, anchor, renderer)
+    def stage_anchor(self, job_id, anchor, *, width, height):
+        if self.anchor_gate is not None:
+            assert self.anchor_gate.wait(TIMEOUT)
+        staging = self.staging_root / job_id
+        staging.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(anchor, staging / "anchor.png")
+        return StagedAnchor(staging / "anchor.png", _sha(staging / "anchor.png"))
 
     def motion_prefix(self, anchor, anchor_sha256):
         self.prefix_calls.append((Path(anchor), anchor_sha256))
-        idle = Path(anchor).parent / "idle.mp4"
-        if not self.prefix_frames or not idle.is_file():
-            return first_frame("anchor", "fake: the head idle is not scene motion")
-        prefix = MotionPrefix(os.path.realpath(idle), recipe.IDLE_LOOP_FRAMES - self.prefix_frames,
+        action = Path(anchor).parent / "action.mp4"
+        if not self.prefix_frames or not action.is_file():
+            return first_frame("anchor", "fake: no usable action tail")
+        prefix = MotionPrefix(os.path.realpath(action), recipe.SEGMENT_FRAMES - self.prefix_frames - 1,
                               self.prefix_frames, recipe.MOTION_PREFIX_STRENGTH)  # fmt: skip
         return PrefixChoice(prefix, {"mode": "motion_prefix", "frames": self.prefix_frames,
                                      "bundle_id": Path(anchor).parent.name})  # fmt: skip
 
     def publish(self, staging_dir, bundle_id):
         target = self.published_root / bundle_id
-        kind = "action+idle" if (staging_dir / "action.mp4").exists() else "initial-idle"
+        kind = "action" if (staging_dir / "action.mp4").exists() else "anchor"
         os.rename(staging_dir, target)
         return Published(target, kind, target / "anchor.png", _sha(target / "anchor.png"))
 
     def inspect_published(self, bundle_id):
         target = self.published_root / bundle_id
-        if not (target / "anchor.png").is_file() or not (target / "idle.mp4").is_file():
+        marker = target / "conditioning.sha256"  # present in every action bundle this fake packages
+        if not (target / "anchor.png").is_file() or (marker.exists() and not (target / "action.mp4").is_file()):
             return None
         action = (target / "action.mp4").exists()
-        conditioning = (target / "conditioning.sha256").read_text() if action else None
-        kind = "action+idle" if action else "initial-idle"
+        conditioning = marker.read_text() if action else None
+        kind = "action" if action else "anchor"
         return Published(target, kind, target / "anchor.png", _sha(target / "anchor.png"), conditioning)
 
     def discard(self, staging_dir):
@@ -216,21 +206,21 @@ def test_seeded_then_literal_then_continuation_with_ordered_events(rig) -> None:
     upload_sha = hashlib.sha256(b"pixels of portrait").hexdigest()
     assert rec0.result.next_anchor_sha256 != upload_sha and rec0.boundary_anchor_sha256 == upload_sha
 
-    # Literal epoch; the continuation arrives before its A0 idle exists.
-    renderer.gates["idle"] = gate = threading.Event()
+    # Literal epoch; the continuation arrives while its A0 is still being staged.
+    media.anchor_gate = gate = threading.Event()
     r1 = runtime.submit_seed(images / "table.png")
     r2 = runtime.submit_instruction("set the table")
-    snap = runtime.wait_until(_status(r2, Phase.DIRECTED), TIMEOUT)  # directed against A0 while the idle renders
-    assert snap.record(r1).status is Phase.RENDERING and snap.active.stage == "idle"
-    assert [r.mode for r in renderer.requests][-1] == "idle"  # no continuation dispatched yet
+    snap = runtime.wait_until(_status(r2, Phase.DIRECTED), TIMEOUT)  # directed against A0 while it is staged
+    assert snap.record(r1).status is Phase.RENDERING and snap.active.stage == "anchor"
+    assert [r.mode for r in renderer.requests] == ["seeded_opening"]  # no continuation dispatched yet
     gate.set()
     rec2 = runtime.wait_for_revision(r2, TIMEOUT)
     rec1 = runtime.snapshot().record(r1)
     assert rec1.status is Phase.PUBLISHED and rec2.status is Phase.PUBLISHED
 
-    assert [r.mode for r in renderer.requests] == ["seeded_opening", "idle", "idle", "continuation", "idle"]
+    assert [r.mode for r in renderer.requests] == ["seeded_opening", "continuation"]  # a literal A0 renders nothing
     assert renderer.overlaps == 0
-    cont = renderer.requests[3]
+    cont = renderer.requests[1]
     a0_published = media.published_root / rec1.result.bundle_id / "anchor.png"
     assert cont.conditioning[0].path == os.path.realpath(a0_published)
     assert _sha(a0_published) == rec1.result.next_anchor_sha256 == rec2.boundary_anchor_sha256
@@ -307,9 +297,9 @@ def test_render_failure_keeps_the_published_head(rig) -> None:
     assert runtime.wait_for_revision(rb, TIMEOUT).boundary_anchor_sha256 == head.sha256
 
 
-def test_a_continuation_continues_from_the_frames_that_played_before_its_seam(rig) -> None:
+def test_a_continuation_continues_from_the_tail_of_the_previous_action(rig) -> None:
     runtime, _, renderer, media, images = rig
-    r0 = runtime.wait_for_revision(runtime.submit_seed(images / "table.png"), TIMEOUT)
+    r0 = runtime.wait_for_revision(runtime.submit_seed(images / "table.png", SEED), TIMEOUT)
     head = runtime.snapshot().head_anchor
     ra = runtime.submit_instruction("set the table")
     record = runtime.wait_for_revision(ra, TIMEOUT)
@@ -317,33 +307,33 @@ def test_a_continuation_continues_from_the_frames_that_played_before_its_seam(ri
     a0_bundle = media.published_root / r0.result.bundle_id
     assert media.prefix_calls == [(Path(os.path.realpath(a0_bundle / "anchor.png")), head.sha256)]
     cont = next(r for r in renderer.requests if r.mode == "continuation")
-    # The head idle's last frames, then the anchor (still the frame-0 conditioning): the seam frame.
-    assert cont.prefix == MotionPrefix(os.path.realpath(a0_bundle / "idle.mp4"), 24, 24, 1.0)
+    # The 24 frames before the previous action's last frame, then that last frame (the anchor).
+    assert cont.prefix == MotionPrefix(os.path.realpath(a0_bundle / "action.mp4"), 263, 24, 1.0)
     assert cont.conditioning[0].path == os.path.realpath(a0_bundle / "anchor.png")
-    assert cont.output_frames == recipe.ACTION_FRAMES - 24
+    assert (cont.frames, cont.output_frames) == (recipe.CONTINUATION_RENDER_FRAMES, recipe.SEGMENT_FRAMES)
     assert all(r.prefix is None for r in renderer.requests if r.mode != "continuation")
     expected = {"mode": "motion_prefix", "frames": 24, "bundle_id": r0.result.bundle_id}
-    assert _without_reference(record.conditioning) == expected and record.render_profile.frames == recipe.ACTION_FRAMES
+    assert _without_reference(record.conditioning) == expected and record.render_profile.frames == recipe.SEGMENT_FRAMES
     assert runtime.store.load_record(ra).conditioning == record.conditioning  # recorded per revision
-    assert r0.conditioning is None  # a literal A0 renders no action
-    # The next continuation continues from the frames of ITS head idle (this action's bundle).
+    assert r0.conditioning["mode"] == "first_frame"  # the opening had nothing before it
+    # The next continuation continues from the tail of the action just published.
     rb = runtime.submit_instruction("pour the wine")
     assert runtime.wait_for_revision(rb, TIMEOUT).conditioning["bundle_id"] == record.result.bundle_id
 
 
-def test_without_scene_motion_before_the_seam_the_anchor_alone_conditions(rig) -> None:
+def test_without_a_usable_action_tail_the_anchor_alone_conditions(rig) -> None:
     runtime, _, renderer, media, images = rig
     opening = runtime.wait_for_revision(runtime.submit_seed(images / "portrait.png", SEED), TIMEOUT)
     assert opening.conditioning["mode"] == "first_frame" and opening.conditioning["image"] == "upload"
-    media.prefix_frames = 0  # e.g. the head idle is the fallback zoom loop
+    media.prefix_frames = 0  # e.g. the previous action no longer verifies
     ra = runtime.submit_instruction("he smiles")
     record = runtime.wait_for_revision(ra, TIMEOUT)
     assert record.status is Phase.PUBLISHED
     assert _without_reference(record.conditioning) == {"mode": "first_frame", "image": "anchor",
-                                                       "reason": "fake: the head idle is not scene motion"}  # fmt: skip
+                                                       "reason": "fake: no usable action tail"}  # fmt: skip
     assert record.conditioning["reference"]["mode"] == "guide"  # the reference guide does not need the prefix
     cont = next(r for r in renderer.requests if r.mode == "continuation")
-    assert cont.prefix is None and cont.output_frames == recipe.ACTION_FRAMES
+    assert cont.prefix is None and (cont.frames, cont.output_frames) == (recipe.OPENING_RENDER_FRAMES, recipe.SEGMENT_FRAMES)
     assert RenderRequest.from_json(cont.to_json()) == cont and "prefix" not in cont.to_json()  # protocol 1 as before
 
 
@@ -359,8 +349,8 @@ def test_a_render_that_keeps_the_prefix_frames_is_not_published(rig) -> None:
 
 
 def test_prompt_edit_before_dispatch_re_resolves_the_instruction(rig) -> None:
-    runtime, director, renderer, _, images = rig
-    renderer.gates["idle"] = gate = threading.Event()
+    runtime, director, renderer, media, images = rig
+    media.anchor_gate = gate = threading.Event()
     runtime.submit_seed(images / "table.png")
     r1 = runtime.submit_instruction("set the table")
     runtime.wait_until(_status(r1, Phase.DIRECTED), TIMEOUT)
@@ -394,7 +384,7 @@ def test_a_new_launch_never_reuses_ids_already_in_the_media_tree(tmp_path) -> No
         revision = runtime.submit_seed(image)
         record = runtime.wait_for_revision(revision, TIMEOUT)
         assert (record.epoch, record.revision) == (4, 8)
-        assert record.status is Phase.PUBLISHED and record.result.bundle_id == "e0004-r000008-a0idle"
+        assert record.status is Phase.PUBLISHED and record.result.bundle_id == "e0004-r000008-anchor"
         # S12: the startup reclaimer removed the orphans; their ids stay reserved (asset journal).
         assert not (media.published_root / "e0002-r000005-action").exists()
         assert not (media.staging_root / "e0003-r000007-a0idle").exists()
@@ -553,7 +543,7 @@ def test_restart_restores_the_head_and_the_next_director_input_is_unchanged(tmp_
         r3_ref = rt.submit_instruction(SITS)
         _published(rt, r3_ref)
         reference = ref.director.payloads[-1]
-        ref_render = ref.renderer.requests[-2]  # the continuation (the last request is its idle)
+        ref_render = ref.renderer.requests[-1]  # the continuation
     finally:
         rt.close()
 
@@ -586,7 +576,7 @@ def test_restart_restores_the_head_and_the_next_director_input_is_unchanged(tmp_
         assert payload == reference  # byte-identical: system prompt + rebuilt context + head anchor image
         system = payload["messages"][0]["content"]
         assert 'revision 2: requested "set the table"; outcome committed; observed: not visually checked' in system
-        render = site.renderer.requests[-2]
+        render = site.renderer.requests[-1]
         head = site.media.published_root / A1 / "anchor.png"
         assert render.conditioning[0].path == os.path.realpath(head)
         assert _sha(head) == before.head_anchor.sha256 == rec3.boundary_anchor_sha256
@@ -678,7 +668,7 @@ def test_a_published_bundle_that_does_not_verify_is_reported_not_adopted(tmp_pat
         rt.faults.clear()
     finally:
         rt.close()
-    (site.media.published_root / A1 / "idle.mp4").unlink()  # a damaged bundle
+    (site.media.published_root / A1 / "action.mp4").unlink()  # a damaged bundle
 
     rt = site.start()
     try:
@@ -727,7 +717,7 @@ def test_literal_and_seeded_epochs_are_persisted_distinctly(tmp_path) -> None:
 def test_an_interrupted_opening_fails_its_epoch_and_a_new_upload_starts_over(tmp_path) -> None:
     site = Site(tmp_path)
     rt = site.start()
-    site.renderer.gates["idle"] = gate = threading.Event()
+    site.media.anchor_gate = gate = threading.Event()
     try:
         r1 = rt.submit_seed(site.image)
         rt.wait_until(_status(r1, Phase.RENDERING), TIMEOUT)
@@ -862,7 +852,6 @@ def test_a_seeded_scene_is_guided_by_its_canonical_a0_not_the_upload(rig) -> Non
     assert record.conditioning["reference"]["revision"] == opening.revision
     seeded = next(r for r in renderer.requests if r.mode == "seeded_opening")
     assert len(seeded.conditioning) == 1 and seeded.reference is None  # the opening protocol is unchanged
-    assert all(len(r.conditioning) == 2 and r.reference is None for r in renderer.requests if r.mode == "idle")
 
 
 def test_a_reference_that_no_longer_verifies_falls_back_to_the_d5_conditioning(rig) -> None:
@@ -956,7 +945,7 @@ def test_a_restarted_scene_keeps_its_size(tmp_path) -> None:
         rt.close()
     rt = site.start()
     try:
-        assert rt.snapshot().profile == RenderProfile(768, 448, 24, 241)
+        assert rt.snapshot().profile == RenderProfile(768, 448, 24, 288)
         _published(rt, rt.submit_instruction("she sits down"))
         assert (site.renderer.requests[-1].width, site.renderer.requests[-1].height) == (768, 448)
         with pytest.raises(SubmissionRejected):

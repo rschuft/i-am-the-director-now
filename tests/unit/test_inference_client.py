@@ -109,37 +109,3 @@ def test_worker_spawn_policy(tmp_path, monkeypatch) -> None:
     assert status.pid == 4242 and status.worker_pid == 777
     client.stop()
     assert client.status().state == "stopped"
-
-
-def test_warm_idle_prompt_is_an_explicit_worker_flag(tmp_path) -> None:
-    from i_am_the_director_now.inference.client import build_worker_args
-
-    cfg = WorkerConfig(allow_roots=(tmp_path,), cwd=tmp_path)
-    assert "--warm-idle-prompt" not in build_worker_args(cfg, 1, FAKE_BUNDLE)  # tests and the lazy path
-    warm = WorkerConfig(allow_roots=(tmp_path,), cwd=tmp_path, warm_idle_prompt=True)
-    assert build_worker_args(warm, 2, FAKE_BUNDLE)[-1] == "--warm-idle-prompt"
-
-
-def test_the_warm_up_passes_the_idle_prompt_in_effect_at_each_start(tmp_path) -> None:
-    import base64
-
-    from i_am_the_director_now.inference import worker as worker_module
-    from i_am_the_director_now.inference.client import build_worker_args
-
-    current = {"text": "The people breathe calmly.\nNobody speaks."}
-    cfg = WorkerConfig(allow_roots=(tmp_path,), cwd=tmp_path, warm_idle_prompt=True, idle_prompt=lambda: current["text"])
-    args = build_worker_args(cfg, 1, FAKE_BUNDLE)
-    encoded = args[args.index("--idle-prompt-b64") + 1]
-    assert base64.b64decode(encoded).decode("utf-8") == current["text"]
-    assert worker_module.decode_idle_prompt(encoded) == current["text"]
-    assert worker_module.decode_idle_prompt(None) == worker_module.recipe.IDLE_PROMPT
-    current["text"] = "An edit made after the first start."  # a restarted worker warms the newer text
-    args = build_worker_args(cfg, 2, FAKE_BUNDLE)
-    assert worker_module.decode_idle_prompt(args[args.index("--idle-prompt-b64") + 1]) == current["text"]
-    # Without warm-up nothing is passed; a bad value never reaches the worker.
-    assert "--idle-prompt-b64" not in build_worker_args(WorkerConfig(allow_roots=(tmp_path,), cwd=tmp_path), 1, FAKE_BUNDLE)
-    current["text"] = "bad \x01 control"
-    with pytest.raises(protocol.ProtocolError):
-        build_worker_args(cfg, 3, FAKE_BUNDLE)
-    with pytest.raises(protocol.ProtocolError):
-        worker_module.decode_idle_prompt("%%%")

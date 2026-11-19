@@ -7,8 +7,8 @@ Runs once, before the scene runtime starts its lanes (so it is the only writer):
    bundle whose revision is still ``validated`` in the database. Such a bundle is ADOPTED only
    when it verifies completely (ready manifest, parts, every file's SHA-256), belongs to the
    latest epoch, is that revision's job, and satisfies the same commit rules the coordinator
-   applies (a literal A0 idle loops on the upload; a seeded opening starts from the upload and
-   ends elsewhere; a continuation starts from the committed head anchor). Adoption commits
+   applies (a literal A0 is the upload; a seeded opening starts from the upload and ends
+   elsewhere; a continuation starts from the committed head anchor). Adoption commits
    exactly what the live path would have committed (session record, head, next context).
 2. **Interrupted work.** Every other revision not in a terminal phase was received, directed
    or rendering when the app stopped: it is marked failed with an "interrupted" error -
@@ -20,8 +20,8 @@ Runs once, before the scene runtime starts its lanes (so it is the only writer):
    unless a journaled browser lease still holds them.
 4. **Head.** The latest epoch's committed head bundle is verified on disk and restored with
    the context rebuilt from SQLite (:meth:`~.store.SqliteSceneStore.scene_context`), so the
-   player resumes the head's idle loop and the next director input is the one an
-   uninterrupted run would have sent. A head that no longer verifies fails the epoch. The
+   scene plays again from its first segment and the next direction continues from the head
+   action's tail, with the director input an uninterrupted run would have sent. A head that no longer verifies fails the epoch. The
    scene's reference frame (post-S13 D5c: the opening anchor, or the result of the latest
    requested appearance change) is re-derived from the records and verified the same way; one
    that no longer verifies is not restored (continuations then render without it, recorded).
@@ -50,17 +50,23 @@ from i_am_the_director_now.domain.types import (
     Step,
 )
 from i_am_the_director_now.inference import recipe
+from i_am_the_director_now.media.bundle import KIND_ACTION, KIND_ANCHOR, LEGACY_KINDS
 from i_am_the_director_now.persistence.store import OrphanAsset, SessionRow, SqliteSceneStore, StoredState
 from i_am_the_director_now.steering.scene_context import APPEARANCE_REQUESTED, SceneContext
 
-def _scene_profile(session: SessionRow) -> RenderProfile | None:
-    """The restored scene's action profile (post-S13 D-ui); None: the default size (pre-D-ui scenes, NULL)."""
-    if session.size is None:
-        return None
-    width, height, fps, frames = recipe.profile_for(recipe.ACTION_MODES[0], *session.size)
-    return RenderProfile(width, height, fps, frames)
+# A scene committed before render sizes existed (its size is NULL) was rendered at this size.
+_PRE_SIZES_SCENE: tuple[int, int] = (576, 320)
 
 
+def _scene_profile(session: SessionRow) -> RenderProfile:
+    """The restored scene's profile: its own size and the current published segment length."""
+    width, height = session.size if session.size is not None else _PRE_SIZES_SCENE
+    return RenderProfile(width, height, recipe.FPS, recipe.SEGMENT_FRAMES)
+
+
+# Published bundle kinds: this build's and those an earlier build may have left in the media tree.
+_ACTION_KINDS = (KIND_ACTION, LEGACY_KINDS[0])
+_ANCHOR_KINDS = (KIND_ANCHOR, LEGACY_KINDS[1])
 INTERRUPTED_ERROR = "interrupted: the application stopped before this revision was published; not publishable"
 RESTORED_RECORDS = 64  # history shown after a restart (the coordinator's own record bound)
 REPORT_NAMES = 16  # orphan names listed in the report (the count is always complete)
@@ -157,10 +163,10 @@ def adoption_problems(record: SessionRecord, info: PublishedInfo | None, session
         problems.append(f"revision {record.revision} is {record.status}, not validated (ready to publish)")
     upload = session.upload.sha256
     if record.kind is RevisionKind.LITERAL_ANCHOR:
-        if info.kind != "initial-idle" or info.anchor_sha256 != upload or record.boundary_anchor_sha256 != upload:
-            problems.append("a literal A0 idle must loop on the normalized upload")
+        if info.kind not in _ANCHOR_KINDS or info.anchor_sha256 != upload or record.boundary_anchor_sha256 != upload:
+            problems.append("a literal A0 must be the normalized upload")
     elif record.kind is RevisionKind.SEEDED_OPENING:
-        if info.kind != "action+idle" or info.conditioning_sha256 != upload or info.anchor_sha256 == upload:
+        if info.kind not in _ACTION_KINDS or info.conditioning_sha256 != upload or info.anchor_sha256 == upload:
             problems.append("a seeded opening must start from the upload and commit its last frame as A0")
         if session.status is not EpochStatus.INITIALIZING:
             problems.append("the epoch's opening is already decided")
@@ -168,7 +174,7 @@ def adoption_problems(record: SessionRecord, info: PublishedInfo | None, session
         head = session.head_anchor
         if session.status is not EpochStatus.READY or head is None:
             problems.append("a continuation needs a committed head")
-        elif info.kind != "action+idle" or not (
+        elif info.kind not in _ACTION_KINDS or not (
             info.conditioning_sha256 == record.boundary_anchor_sha256 == head.sha256
         ):
             problems.append("its conditioning anchor is not the committed head")
@@ -194,7 +200,7 @@ def _adopt(store: SqliteSceneStore, record: SessionRecord, info: PublishedInfo, 
         next_context_revision += 1
     adopted = dataclasses.replace(
         record, status=Phase.PUBLISHED, error=None,
-        result=published_result(record.job_id, not literal, anchor, record.result.idle_source),
+        result=published_result(record.job_id, not literal, anchor),
     )  # fmt: skip
     opening = record.revision == session.opening_revision
     status = (session.epoch, EpochStatus.READY) if opening else None

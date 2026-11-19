@@ -357,9 +357,9 @@ def test_how_each_render_was_conditioned_is_recorded_and_older_databases_migrate
         start = _epoch(roots, 1, 1, None, 1)
         store.save_step(Step((), (), (_record(1, 1, RevisionKind.LITERAL_ANCHOR, Phase.PUBLISHED, None),),
                              epoch_start=start))  # fmt: skip
-        prefix = {"mode": "motion_prefix", "image": "anchor", "source": "idle_tail", "frames": 24, "start_frame": 24,
-                  "bundle_id": "e0001-r000001-a0idle"}  # fmt: skip
-        anchor_only = {"mode": "first_frame", "image": "anchor", "reason": "the head idle is fallback_micromotion"}
+        prefix = {"mode": "motion_prefix", "image": "anchor", "source": "action_tail", "frames": 24, "start_frame": 263,
+                  "action_frames": 288, "bundle_id": "e0001-r000001-opening"}  # fmt: skip
+        anchor_only = {"mode": "first_frame", "image": "anchor", "reason": "the head bundle has no action"}
         store.save_step(Step((), (), (
             _record(2, 1, RevisionKind.CONTINUATION, Phase.PUBLISHED, "she smiles", conditioning=prefix),
             _record(3, 1, RevisionKind.CONTINUATION, Phase.PUBLISHED, "she nods", conditioning=anchor_only),

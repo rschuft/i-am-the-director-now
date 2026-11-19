@@ -9,8 +9,6 @@ import pytest
 
 import i_am_the_director_now.__main__ as entry
 from i_am_the_director_now.domain import runtime as runtime_module
-from i_am_the_director_now.inference import recipe
-from i_am_the_director_now.inference import worker as worker_module
 from i_am_the_director_now.inference.client import WorkerUnavailable
 from i_am_the_director_now.server import api
 
@@ -59,25 +57,6 @@ def test_a_warm_up_cut_short_by_shutdown_is_not_a_failure(caplog) -> None:
     messages = _warm(client, caplog)
     assert messages[-1] == "GPU worker warm-up cancelled: the app is stopping"
     assert not any(r.levelno >= logging.WARNING for r in caplog.records)
-
-
-def test_worker_warm_up_encodes_the_idle_prompt_and_survives_a_failure(caplog) -> None:
-    class Engine:
-        def __init__(self, fail: bool) -> None:
-            self.fail, self.prompts = fail, None
-
-        def warm_prompt_cache(self, prompts) -> None:
-            self.prompts = tuple(prompts)
-            if self.fail:
-                raise RuntimeError("CUDA hiccup")
-
-    good, bad = Engine(False), Engine(True)
-    with caplog.at_level(logging.INFO, logger=worker_module.log.name):
-        worker_module.warm_idle_prompt(good)
-        worker_module.warm_idle_prompt(bad)  # logged, not raised: the worker still becomes ready
-    assert good.prompts == bad.prompts == (recipe.IDLE_PROMPT,)
-    text = caplog.text
-    assert "prompt encoding cache warmed with the idle prompt" in text and "warm-up failed" in text
 
 
 def test_the_app_factory_passes_warm_up_through(monkeypatch) -> None:
@@ -154,15 +133,3 @@ def test_main_refuses_an_unknown_disable_overrides_value(monkeypatch, recorder, 
     with caplog.at_level(logging.ERROR, logger="i_am_the_director_now"):
         assert entry.main([]) == 2
     assert "IATDN_DISABLE_OVERRIDES='directr'" in caplog.text and recorder.warm_up == []
-
-
-def test_worker_warm_up_encodes_an_edited_idle_prompt() -> None:
-    class Engine:
-        prompts = None
-
-        def warm_prompt_cache(self, prompts) -> None:
-            self.prompts = tuple(prompts)
-
-    engine = Engine()
-    worker_module.warm_idle_prompt(engine, "An edited idle prompt.")
-    assert engine.prompts == ("An edited idle prompt.",)

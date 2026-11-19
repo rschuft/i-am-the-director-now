@@ -46,13 +46,15 @@ pipeline = "ltx_pipelines.distilled.DistilledPipeline"
 quantization = "fp8-cast-from-bf16"
 native_extension = "none"
 video_vae = "conv"
-width = 576
-height = 320
-stage1_width = 288
-stage1_height = 160
-# Owner requirement R1 (2026-11-17): actions about 10 s, idle about 2 s (build-provenance R1).
-action_frames = 241
-idle_frames = 49
+width = 768
+height = 448
+stage1_width = 384
+stage1_height = 224
+# Owner decision (post-S13 E): a published segment is 12 s; a continuation renders 313 frames
+# (24 prefix frames + the anchor + 288 new), a segment without a prefix 289 (build-provenance E).
+action_frames = 288
+continuation_render_frames = 313
+opening_render_frames = 289
 fps = 24
 
 [gpu]

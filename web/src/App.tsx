@@ -6,7 +6,7 @@ import { useCallback, useRef, useState, type FormEvent, type KeyboardEvent } fro
 import { ApiError, postScene, postSeed, type RevisionView, type StateSnapshot } from "./api";
 import { useSceneFeed } from "./feed";
 import { errorSummary, OPEN_STATUSES, statusFor, type Model, type Status } from "./model";
-import { heldMedia, Player, showing, usePlayback, usePlaybackLeases } from "./playback";
+import { heldMedia, Player, usePlayback, usePlaybackLeases } from "./playback";
 import { progressFor, type ProgressView } from "./progress";
 import { SettingsDialog } from "./Settings";
 
@@ -75,8 +75,7 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [directorOn, setDirectorOn] = useDirectorSwitch();
   const snapshot = model.snapshot;
-  const what = showing(playback.state);
-  const status = statusFor(model, what);
+  const status = statusFor(model);
   const hasScene = snapshot !== null && (snapshot.epoch_status === "initializing" || snapshot.epoch_status === "ready");
   const showSeed = seedOpen || (snapshot !== null && !hasScene);
 
@@ -85,7 +84,7 @@ export function App() {
     ? "The opening could not be rendered. Add an image again."
     : snapshot?.mode === "seeded_opening"
       ? "Initializing: the opening action renders from this exact frame."
-      : "Initializing: the first idle loop is animated from this image.";
+      : "Describe what happens first: the scene starts from this image.";
 
   return (
     <div className="app">
@@ -100,9 +99,9 @@ export function App() {
         <Player
           state={playback.state}
           send={playback.send}
+          onMode={playback.setMode}
           previewLabel="Starting image"
           previewNote={previewNote}
-          overlay={status.overlay}
           empty={
             <div className="empty">
               <p>Add a starting image to open the scene.</p>
@@ -266,7 +265,7 @@ function DirectionBar({ model, enabled, seedOpen, onToggleSeed, directorOn, onDi
       setNote({
         text: initializing
           ? "Queued: it starts as soon as the opening is ready."
-          : "Directing: it plays after the current scene reaches its loop.",
+          : "Directing: it plays when the current segment reaches its end.",
         error: false,
         revision: accepted.revision,
       });

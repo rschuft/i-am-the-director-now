@@ -45,8 +45,10 @@ Bound upstream API (LTX-2 f0f2f860 / ltx-pipelines 1.6.2, see ``recipe.py`` for 
   distilled schedule's total (:data:`DIFFUSION_STEPS`: stage 1 plus the stage-2 refinement,
   8 + 3). A stage call without that keyword reports phases only.
 * Motion prefix (post-S13 D5, video extend): a continuation with ``request.prefix`` is pinned
-  at latent 0 on the played frames + the anchor (:class:`MotionPrefixConditioning`, the
-  upstream chunk-carry mechanism) and its first ``prefix.frames`` decoded frames are dropped.
+  at latent 0 on the previous action's tail + the anchor (:class:`MotionPrefixConditioning`, the
+  upstream chunk-carry mechanism) and its first ``prefix.frames + 1`` decoded frames (the prefix
+  and the anchor, which already played) are dropped: the published segment starts on the frame
+  right after the anchor.
 * Scene reference guide (post-S13 D5c): a continuation's optional second conditioning item is
   an upstream ``ImageConditioningInput.guide`` at a negative pixel frame; ``DistilledPipeline``
   passes it through unchanged (``assert_image_frames_in_clip`` skips guides, ``images_for_chunk``
@@ -55,7 +57,7 @@ Bound upstream API (LTX-2 f0f2f860 / ltx-pipelines 1.6.2, see ``recipe.py`` for 
   ``DistilledPipeline.__call__``; ``_prepare_run`` calls its ``prompt_encoder`` block
   (``distilled.py:284-290``) and uses only the returned ``EmbeddingsProcessorOutput``. The
   block is wrapped by :class:`PromptEncodingCache`, which memoizes that call for an identical
-  prompt (LRU, CPU copies), so a repeated prompt (every idle) skips the Gemma disk stream.
+  prompt (LRU, CPU copies), so a repeated prompt skips the Gemma disk stream.
 """
 
 from __future__ import annotations
@@ -459,7 +461,8 @@ def to_image_input(item: Conditioning) -> ImageConditioningInput:
 # conditionings ``DistilledPipeline._video_conditionings`` builds (distilled.py:346-365; the
 # pipelines compose their per-chunk builders this way, chunks/conditionings.py). The prefix's
 # last frame is the request's frame-0 anchor, loaded through the same upstream still path (CRF
-# and crop) a frame-0 replace uses, so the anchor still lands at the first output frame.
+# and crop) a frame-0 replace uses. After decoding, the prefix and the anchor are dropped
+# (post-S13 E): the published segment starts on the frame after the anchor, the true next frame.
 
 
 class MotionPrefixConditioning:
@@ -533,15 +536,69 @@ def drop_leading_frames(batches: list[torch.Tensor], count: int) -> list[torch.T
     return out
 
 
-def drop_leading_audio(audio: Audio, seconds: float) -> Audio:
-    """The track without its first ``seconds`` (stereo ``(2, N)`` or ``(N, 2)``, as upstream accepts)."""
+def drop_trailing_frames(batches: list[torch.Tensor], count: int) -> list[torch.Tensor]:
+    """Decoded video batches without their last ``count`` frames."""
+    out = list(batches)
+    while count > 0:
+        if not out:
+            raise WorkerFailure("decoded video is shorter than the frames it must drop")
+        last = out.pop()
+        frames = int(last.shape[0])
+        if frames > count:
+            out.append(last[: frames - count])
+        count -= frames
+    return out
+
+
+def _audio_axis(waveform: torch.Tensor) -> int:
+    """The sample axis of a stereo ``(2, N)`` or ``(N, 2)`` waveform, as upstream accepts both."""
+    return 0 if waveform.ndim == 2 and waveform.shape[1] == 2 and waveform.shape[0] != 2 else waveform.ndim - 1
+
+
+# The audio head of a render can come out a few tens of milliseconds shorter than its video (the
+# audio model's latent grid). A segment's audio must fill the whole segment, or the next segment's
+# audio starts late, so a short tail is extended by mirroring its own last samples (continuous at
+# the turn, and far shorter than anything audible as an echo). More than this is a defect.
+MAX_AUDIO_TAIL_PAD_S = 0.2
+
+
+def trim_audio(audio: Audio, start_s: float, duration_s: float) -> Audio:
+    """Exactly ``duration_s`` of the track from ``start_s``; a short tail is mirrored (see above)."""
     waveform = audio.waveform
-    axis = 0 if waveform.ndim == 2 and waveform.shape[1] == 2 and waveform.shape[0] != 2 else waveform.ndim - 1
-    samples = round(seconds * audio.sampling_rate)
-    if samples >= int(waveform.shape[axis]):
-        raise WorkerFailure("decoded audio is shorter than the motion prefix it must drop")
-    return Audio(waveform=waveform.narrow(axis, samples, int(waveform.shape[axis]) - samples),
-                 sampling_rate=audio.sampling_rate)  # fmt: skip
+    axis = _audio_axis(waveform)
+    total = int(waveform.shape[axis])
+    start = round(start_s * audio.sampling_rate)
+    want = round(duration_s * audio.sampling_rate)
+    have = total - start
+    if have <= 0 or want - have > round(MAX_AUDIO_TAIL_PAD_S * audio.sampling_rate):
+        raise WorkerFailure(f"decoded audio holds {have} samples after the prefix, the segment needs {want}")
+    if have >= want:
+        return Audio(waveform=waveform.narrow(axis, start, want), sampling_rate=audio.sampling_rate)
+    log.info("segment audio is %d samples short; mirroring the tail", want - have)
+    kept = waveform.narrow(axis, start, have)
+    mirrored = kept.narrow(axis, have - (want - have), want - have).flip(axis)
+    return Audio(waveform=torch.cat((kept, mirrored), dim=axis), sampling_rate=audio.sampling_rate)
+
+
+def fade_audio_edges(audio: Audio, seconds: float) -> Audio:
+    """A raised-cosine fade in and out over ``seconds`` at each end of the track.
+
+    Two segments' audio tracks are generated independently, so a join between them would otherwise
+    step from one waveform to an unrelated one; the fade makes every join start and end at silence.
+    """
+    waveform = audio.waveform
+    axis = _audio_axis(waveform)
+    total = int(waveform.shape[axis])
+    samples = min(round(seconds * audio.sampling_rate), total // 2)
+    if samples <= 0:
+        return audio
+    ramp = 0.5 - 0.5 * torch.cos(torch.linspace(0.0, torch.pi, samples, device=waveform.device, dtype=waveform.dtype))
+    envelope = torch.ones(total, device=waveform.device, dtype=waveform.dtype)
+    envelope[:samples] = ramp
+    envelope[-samples:] = ramp.flip(0)
+    shape = [1] * waveform.ndim
+    shape[axis] = total
+    return Audio(waveform=waveform * envelope.view(shape), sampling_rate=audio.sampling_rate)
 
 
 class _Phases:
@@ -933,22 +990,6 @@ class LtxAdapter:
             vram_reserved_after_bytes=int(torch.cuda.memory_reserved(device)),
         )
 
-    def warm_prompt_cache(self, prompts: Sequence[str]) -> None:
-        """Startup warm-up: encode each prompt into :attr:`prompt_cache` (no render).
-
-        The call has exactly the key the pipeline's own ``prompt_encoder([prompt], ...)`` call
-        has for a non-enhanced render (``distilled.py:284-289``), so the first render with that
-        prompt is a cache hit. Like a render, it runs under ``torch.inference_mode`` and returns
-        the cached blocks afterwards.
-        """
-        with torch.inference_mode():
-            for prompt in prompts:
-                self.prompt_cache([prompt])
-        gc.collect()
-        if self._torch_device.type == "cuda":
-            torch.cuda.empty_cache()
-            log.info("mem warmed: %s", memory_line(self._torch_device, self.registry))
-
     def _write(self, output: Any, request: RenderRequest, output_dir: Path, phases: _Phases) -> RenderResult:
         batches = list(output.video)  # each (frames, height, width, 3), float RGB in [0, 1]
         frames = sum(int(b.shape[0]) for b in batches)
@@ -960,14 +1001,18 @@ class LtxAdapter:
             )
         audio = output.audio
         has_audio = audio is not None and audio.waveform.numel() > 0
-        if request.prefix is not None:
-            # The prefix frames reproduce frames that already played: the output starts on the anchor.
-            batches = drop_leading_frames(batches, request.prefix.frames)
-            frames = sum(int(b.shape[0]) for b in batches)
-            if has_audio:
-                audio = drop_leading_audio(audio, request.prefix.frames / request.fps)
-            if frames != request.output_frames:
-                raise WorkerFailure(f"kept {frames} frames after the motion prefix, expected {request.output_frames}")
+        # Post-S13 E: the prefix and the anchor reproduce frames that already played; the output
+        # starts on the frame after the anchor. Without a prefix the render's last frame is dropped:
+        # every new segment publishes exactly recipe.SEGMENT_FRAMES.
+        dropped = request.frames - request.output_frames
+        lead = dropped if request.prefix is not None else 0
+        batches = drop_leading_frames(batches, lead) if lead else drop_trailing_frames(batches, dropped)
+        frames = sum(int(b.shape[0]) for b in batches)
+        if frames != request.output_frames:
+            raise WorkerFailure(f"kept {frames} frames of the render, expected {request.output_frames}")
+        if has_audio:
+            audio = fade_audio_edges(trim_audio(audio, lead / request.fps, frames / request.fps),
+                                     recipe.AUDIO_EDGE_FADE_S)  # fmt: skip
         partial, media = output_dir / _PARTIAL_NAME, output_dir / MEDIA_NAME
         with phases.timed("encode"):
             encode_video(

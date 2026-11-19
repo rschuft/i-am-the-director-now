@@ -3,20 +3,18 @@
 Layout (one same-volume directory per job; the media root holds both trees)::
 
     .local/media/staging/<job_id>/       never served; may be partial at any moment
-        action.mp4  anchor.png  action.part.json     (S04: packaged action part)
-        idle.mp4    idle.part.json                   (S05: idle part)
+        action.mp4  anchor.png  action.part.json     (a rendered segment: action + its last frame)
+        anchor.png  anchor.part.json                 (an image-only scene's opening anchor)
         manifest.json                                (publish: ready manifest, written last)
     .local/media/published/<bundle_id>/  immutable, complete bundles only
 
 A *part manifest* records one producer's files (bytes + SHA-256), its anchor reference,
 ffprobe metrics, timings and provenance. Each part manifest is written only after its
 files are complete and fsynced, so a part either has a manifest that verifies or does not
-exist. A part manifest is never publishable on its own: an action is published only with
-its idle loop, and only by :func:`publish_bundle` (owned by the coordinator, S06):
+exist. A part is published only by :func:`publish_bundle` (owned by the coordinator, S06):
 
-1. both parts verify (self-checksum, every listed file's size and SHA-256), the idle part
-   exists (otherwise :class:`BundleIncomplete`), the idle returns to the action's anchor,
-   and the directory holds nothing that is not listed (no partials, no stray worker files);
+1. the part verifies (self-checksum, every listed file's size and SHA-256) and the directory
+   holds nothing that is not listed (no partials, no stray worker files);
 2. the ready ``manifest.json`` is written last (temp file, fsync, replace);
 3. the staging directory is renamed into ``published/<bundle_id>`` - one same-volume
    directory rename, atomic on NTFS - retrying briefly while another process (a virus
@@ -24,6 +22,9 @@ its idle loop, and only by :func:`publish_bundle` (owned by the coordinator, S06
 
 A crash before step 3 leaves nothing under ``published``; a crash during it leaves either
 the old or the new name. A published bundle is never overwritten.
+
+Bundles written by earlier builds (kinds :data:`LEGACY_KINDS`, with an idle loop beside the action)
+stay readable: verification goes by the parts their manifest lists, and playback uses their action.
 """
 
 from __future__ import annotations
@@ -43,7 +44,10 @@ from i_am_the_director_now.media.anchors import sha256_file
 PART_SCHEMA = "iatdn.media.part/1"
 BUNDLE_SCHEMA = "iatdn.media.bundle/1"
 READY_MANIFEST = "manifest.json"
-PARTS = ("action", "idle")
+PARTS = ("action", "anchor")
+KIND_ACTION = "action"  # action.mp4 + anchor.png: a rendered segment
+KIND_ANCHOR = "anchor"  # anchor.png alone: the opening of an image-only scene
+LEGACY_KINDS = ("action+idle", "initial-idle")  # earlier builds; read and played, never written
 SEMANTIC_NOTICE = (
     "FFmpeg packaging validates codecs, timing, synchronization and the exact boundary frame; "
     "it does not establish semantic or visual continuity between scenes."
@@ -60,7 +64,7 @@ class BundleError(RuntimeError):
 
 
 class BundleIncomplete(BundleError):
-    """A required part (the idle loop) is not staged yet; nothing was published."""
+    """No part is staged yet; nothing was published."""
 
 
 def part_manifest_name(part: str) -> str:
@@ -151,8 +155,7 @@ def write_part_manifest(
             "schema": PART_SCHEMA,
             "part": part,
             "status": "packaged",
-            "publishable": False,  # only a verified action+idle(+anchor) bundle is publishable
-            "requires": [p for p in PARTS if p != part] if part == "action" else [],
+            "publishable": False,  # a part is published only through publish_bundle
             "files": records,
             "anchor": dict(anchor),
             "notice": SEMANTIC_NOTICE,
@@ -250,9 +253,9 @@ def publish_bundle(
     *,
     retry: RetryPolicy | None = None,
 ) -> PublishedBundle:
-    """Atomically publish a complete action+idle (or initial idle-only) bundle.
+    """Atomically publish a staged segment (action + anchor) or an opening anchor.
 
-    Raises :class:`BundleIncomplete` without an idle part and :class:`BundleError` for
+    Raises :class:`BundleIncomplete` without a staged part and :class:`BundleError` for
     anything that does not verify; in every failure case ``published_root`` is unchanged.
     """
     started = time.perf_counter()
@@ -267,17 +270,14 @@ def publish_bundle(
         raise BundleError(f"bundle {bundle_id} is already published; published bundles are immutable")
 
     parts = {part: read_part_manifest(staging_dir, part) for part in PARTS}
-    idle, action = parts["idle"], parts["action"]
-    if idle is None:
-        raise BundleIncomplete(
-            f"{staging_dir.name}: no idle part; an action is published only together with its idle loop"
-        )
+    action = parts["action"]
     present = {name: data for name, data in parts.items() if data is not None}
+    if not present:
+        raise BundleIncomplete(f"{staging_dir.name}: nothing is staged; a bundle needs an action or an opening anchor")
+    if len(present) > 1:
+        raise BundleError(f"{staging_dir.name}: an action part and an opening anchor part cannot share a bundle")
 
-    anchor = idle["anchor"]
-    for name, data in present.items():
-        if data["anchor"].get("file") != anchor.get("file") or data["anchor"].get("sha256") != anchor.get("sha256"):
-            raise BundleError(f"{name} part anchor {data['anchor']} does not match the idle anchor {anchor}")
+    anchor = next(iter(present.values()))["anchor"]
     files: dict[str, dict[str, Any]] = {}
     for name, data in present.items():
         for file_name, record in data["files"].items():
@@ -301,7 +301,7 @@ def publish_bundle(
             "schema": BUNDLE_SCHEMA,
             "bundle_id": bundle_id,
             "ready": True,
-            "kind": "action+idle" if action is not None else "initial-idle",
+            "kind": KIND_ACTION if action is not None else KIND_ANCHOR,
             "parts": {
                 name: {"manifest": part_manifest_name(name), "manifest_sha256": data["manifest_sha256"]}
                 for name, data in present.items()
@@ -342,10 +342,10 @@ class PublishedSummary:
 
     bundle_id: str
     path: Path
-    kind: str  # "initial-idle" | "action+idle"
+    kind: str  # KIND_ACTION | KIND_ANCHOR (LEGACY_KINDS for a bundle of an earlier build)
     anchor_file: str
     anchor_sha256: str
-    conditioning_sha256: str | None  # the action's frame-0 image as dispatched; None for an initial idle
+    conditioning_sha256: str | None  # the action's frame-0 image as dispatched; None without an action
 
 
 def inspect_published_bundle(published_root: Path, bundle_id: str) -> PublishedSummary | None:

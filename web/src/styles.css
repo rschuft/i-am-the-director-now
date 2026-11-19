@@ -429,26 +429,17 @@ button.secondary.small {
   background: #000;
 }
 
-/* Two stacked elements (S09): the active one on top, the standby one preloading underneath.
-   The container is its own stacking context, so badges and controls stay above both. */
+/* The container is its own stacking context, so badges and controls stay above the picture. */
 .stage-media {
   position: absolute;
   inset: 0;
   z-index: 0;
 }
 
-/* Nothing plays yet: keep the elements loading (the standby preloads the first segment) but unseen. */
+/* Nothing plays yet: keep the element loading (its first segment is on the way) but unseen. */
 .stage-media[hidden] {
   display: block;
   visibility: hidden;
-}
-
-.stage-video[data-active="true"] {
-  z-index: 2;
-}
-
-.stage-video[data-active="false"] {
-  z-index: 1;
 }
 
 .stage-still {
@@ -482,11 +473,6 @@ button.secondary.small {
   letter-spacing: 0.1em;
   font-size: 12px;
   color: var(--accent);
-}
-
-.badge-overlay {
-  left: 16px;
-  top: 16px;
 }
 
 .badge-error {
@@ -750,4 +736,55 @@ button:disabled {
   .direction-input {
     flex-basis: 100%;
   }
+}
+
+/* The player bar under the picture: where the scene is, and what happens at its end (post-S13 E). */
+.player {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.player-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.segment-position {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.repeat-toggle {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.repeat-option {
+  background: var(--panel);
+  border: 0;
+  color: var(--muted);
+  padding: 5px 12px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.repeat-option + .repeat-option {
+  border-left: 1px solid var(--line);
+}
+
+.repeat-option.on {
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.repeat-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }

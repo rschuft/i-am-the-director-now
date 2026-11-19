@@ -1,7 +1,7 @@
 """S04 FFmpeg contract: package one action, extract its exact last-frame anchor, normalize uploads.
 
 Synthetic A/V is generated at test time with the bootstrap-resolved FFmpeg (lavfi), never
-committed: 576x320, 241 frames (the R1 action length), 24 FPS, stereo 48 kHz sine. Frame ``n``
+committed: 576x320, 288 frames (a published segment), 24 FPS, stereo 48 kHz sine. Frame ``n``
 is a flat grey of luma ``16 + 4 * ((20 * n) mod 49)`` - distinct levels within any 49 frames
 and neighbours far apart - so a decoded frame identifies its index near the end and the start. The "upstream-like" source mirrors
 ``media_io.encode_video``: libx264 High yuv420p, crf 19 veryfast, BT.709 tags, AAC,
@@ -22,14 +22,7 @@ from i_am_the_director_now.inference import protocol
 from i_am_the_director_now.inference.protocol import Complete, RenderRequest
 from i_am_the_director_now.media import anchors, package
 from i_am_the_director_now.media.anchors import AnchorError, extract_last_frame, normalize_upload
-from i_am_the_director_now.media.bundle import (
-    BundleIncomplete,
-    publish_bundle,
-    read_part_manifest,
-    read_published_bundle,
-    stage_file_record,
-    write_part_manifest,
-)
+from i_am_the_director_now.media.bundle import BundleIncomplete, publish_bundle, read_part_manifest, read_published_bundle
 from i_am_the_director_now.media.ffmpeg import FFmpegError, FFmpegTools, ffmpeg_args, is_faststart, probe, run_tool
 from i_am_the_director_now.media.package import MediaValidationError, package_action
 from i_am_the_director_now.settings import load_settings
@@ -37,7 +30,7 @@ from i_am_the_director_now.settings import load_settings
 REPO = Path(__file__).resolve().parents[2]
 IMAGES = REPO / "tests" / "fixtures" / "images"
 BUNDLE = "ltx-2.5@0123456789ab"
-W, H, FPS, FRAMES = 576, 320, 24, 241  # recipe.ACTION_PROFILE
+W, H, FPS, FRAMES = 576, 320, 24, 288  # a published segment at a supported size
 LAST = FRAMES - 1
 FRAME_BYTES = W * H * 3
 
@@ -132,6 +125,7 @@ def _job(
     request = RenderRequest.continuation(
         anchor_path=str(anchor), job_id=job_id, revision=7, model_bundle_id=BUNDLE,
         prompt="The person sets two plates on the table.", seed=42, output_dir=str(job_dir), prefix=prefix,
+        width=W, height=H,
     )  # fmt: skip
     result = Complete(
         job_id=job_id, revision=7, mode="continuation", model_bundle_id=BUNDLE, media_path=str(worker_file),
@@ -204,19 +198,19 @@ def test_upstream_like_output_is_remuxed_not_reencoded(tmp_path, sources) -> Non
 
 
 def test_a_motion_prefix_action_is_packaged_at_its_output_length(tmp_path, sources) -> None:
-    # Post-S13 D5: the worker dropped the 24 prefix frames, so the media holds 241 - 24 frames.
-    idle = shutil.copyfile(sources["upstream"], tmp_path / "idle.mp4")
-    prefix = protocol.MotionPrefix(str(idle), 24, 24, 1.0)
-    kept = make_av(tmp_path / "kept.mp4", frames=FRAMES - 24)
-    request, result, staging_root = _job(tmp_path, kept, prefix=prefix, frames=FRAMES - 24)
+    # Post-S13 E: the worker dropped the 24 prefix frames and the anchor, so the media holds 313 - 25 frames.
+    tail = shutil.copyfile(sources["upstream"], tmp_path / "previous_action.mp4")
+    prefix = protocol.MotionPrefix(str(tail), 263, 24, 1.0)
+    request, result, staging_root = _job(tmp_path, sources["upstream"], prefix=prefix)
     packed = package_action(TOOLS, staging_root=staging_root, request=request, result=result)
-    assert probe(TOOLS, packed.action_path).video.frames == FRAMES - 24
+    assert probe(TOOLS, packed.action_path).video.frames == FRAMES
     prov = packed.manifest["provenance"]
-    assert prov["profile"]["frames"] == FRAMES and prov["output_frames"] == FRAMES - 24
-    assert prov["prefix"] == {**prefix.to_json(), "dropped_frames": 24, "sha256": anchors.sha256_file(idle)}
+    assert prov["profile"]["frames"] == 313 and prov["output_frames"] == FRAMES
+    assert prov["prefix"] == {**prefix.to_json(), "dropped_frames": 25, "sha256": anchors.sha256_file(tail)}
     assert prov["conditioning"][0]["frame_idx"] == 0  # the anchor: recovery's conditioning identity, unchanged
     # A worker that did not drop the prefix frames is rejected, not repaired.
-    request, result, staging_root = _job(tmp_path, sources["upstream"], job_id="job_0002", prefix=prefix)
+    long_render = make_av(tmp_path / "long.mp4", frames=313)
+    request, result, staging_root = _job(tmp_path, long_render, job_id="job_0002", prefix=prefix, frames=313)
     with pytest.raises(MediaValidationError, match="does not belong to this request"):
         package_action(TOOLS, staging_root=staging_root, request=request, result=result)
 
@@ -241,7 +235,7 @@ def test_non_browser_source_is_encoded_exactly_once(tmp_path, sources) -> None:
     [
         ("no_audio", "no audio stream"),
         ("wrong_dims", "expected 576x320"),
-        ("wrong_frames", "expected 241"),
+        ("wrong_frames", "expected 288"),
         ("truncated", "not readable media"),
     ],
 )
@@ -305,7 +299,7 @@ def test_anchor_is_the_exact_last_presentation_frame(tmp_path, sources) -> None:
     measured = mean(pixels)
     # The last frame's grey, not its predecessor's (off by one) nor frame 0's (wrap/seek to start).
     assert abs(measured - full_range_grey(LAST)) < 4, (measured, full_range_grey(LAST))
-    assert min(abs(measured - full_range_grey(47)), abs(measured - full_range_grey(0))) > 40
+    assert abs(measured - full_range_grey(LAST - 1)) > 40 and abs(measured - full_range_grey(0)) > 20
     print(
         f"\nEVIDENCE last frame: anchor == decoded frame {LAST} of {FRAMES} byte-for-byte; mean {measured:.1f} "
         f"(frame {LAST} expects {full_range_grey(LAST):.1f}, frame {LAST - 1} {full_range_grey(LAST - 1):.1f})"
@@ -344,7 +338,7 @@ def test_manifest_checksums_metrics_and_provenance(tmp_path, sources) -> None:
         data = (packed.staging_dir / name).read_bytes()
         record = on_disk["files"][name]
         assert (record["bytes"], record["sha256"]) == (len(data), hashlib.sha256(data).hexdigest())
-    assert on_disk["publishable"] is False and on_disk["requires"] == ["idle"]
+    assert on_disk["publishable"] is False
     assert on_disk["anchor"]["sha256"] == packed.anchor.sha256 and on_disk["anchor"]["frame_index"] == LAST
     media = on_disk["media"]["action"]
     assert media["video"]["frames"] == FRAMES and media["video"]["frame_rate"] == "24/1" and media["faststart"] is True
@@ -370,32 +364,34 @@ def test_manifest_checksums_metrics_and_provenance(tmp_path, sources) -> None:
     print(f"\nEVIDENCE manifest: {json.dumps(on_disk['metrics'])}")
 
 
-def test_packaged_action_publishes_only_with_its_idle_part(tmp_path, sources) -> None:
+def test_packaged_action_publishes_as_action_plus_anchor(tmp_path, sources) -> None:
     request, result, staging_root = _job(tmp_path, sources["upstream"])
     packed = package_action(TOOLS, staging_root=staging_root, request=request, result=result)
     published_root = tmp_path / "media" / "published"
-    with pytest.raises(BundleIncomplete):
-        publish_bundle(packed.staging_dir, published_root, "scene_0007")
-    assert list(published_root.iterdir()) == [] if published_root.exists() else True
-
-    # Stand-in for S05: an idle part that returns to the same anchor.
-    idle = packed.staging_dir / "idle.mp4"
-    shutil.copyfile(sources["upstream"], idle)
-    write_part_manifest(
-        packed.staging_dir, "idle", files=(stage_file_record(idle, "idle_video"),),
-        anchor={"file": "anchor.png", "sha256": packed.anchor.sha256}, body={"job_id": request.job_id},
-    )  # fmt: skip
     published = publish_bundle(packed.staging_dir, published_root, "scene_0007")
     data = read_published_bundle(published.path)
-    assert data["kind"] == "action+idle" and data["anchor"]["sha256"] == packed.anchor.sha256
+    assert data["kind"] == "action" and data["anchor"]["sha256"] == packed.anchor.sha256
+    assert set(data["files"]) == {"action.mp4", "anchor.png"}
     assert not packed.staging_dir.exists()
+
+
+def test_an_opening_anchor_is_staged_alone(tmp_path) -> None:
+    upload = tmp_path / "upload.png"
+    Image.new("RGB", (W, H), (10, 20, 30)).save(upload)
+    image = package.stage_opening_anchor(tmp_path / "staging", "job_a0", upload, width=W, height=H)
+    assert image.sha256 == anchors.sha256_file(upload)
+    data = read_published_bundle(publish_bundle(tmp_path / "staging" / "job_a0", tmp_path / "published", "job_a0").path)
+    assert data["kind"] == "anchor" and set(data["files"]) == {"anchor.png"}
+    Image.new("RGB", (64, 64), (0, 0, 0)).save(upload)
+    with pytest.raises(AnchorError):
+        package.stage_opening_anchor(tmp_path / "staging", "job_a1", upload, width=W, height=H)
 
 
 # --- uploads ----------------------------------------------------------------------------------
 
 
 def test_upload_is_normalized_like_upstream_conditioning(tmp_path) -> None:
-    out = normalize_upload(IMAGES / "portrait.jpg", tmp_path / "a0.png")
+    out = normalize_upload(IMAGES / "portrait.jpg", tmp_path / "a0.png", width=W, height=H)
     with Image.open(out.path) as img:
         assert (img.format, img.mode, img.size) == ("PNG", "RGB", (W, H))
         assert not ({"exif", "icc_profile", "dpi"} & set(img.info))
@@ -410,7 +406,7 @@ def test_upload_cover_crop_keeps_the_center_and_never_pads(tmp_path) -> None:
     src.paste((0, 0, 200), (400, 0, 600, 600))
     path = tmp_path / "square.png"
     src.save(path)
-    out = normalize_upload(path, tmp_path / "a0.png")
+    out = normalize_upload(path, tmp_path / "a0.png", width=W, height=H)
     with Image.open(out.path) as img:
         assert img.getpixel((5, 160))[0] > 150 and img.getpixel((288, 160))[1] > 150
         assert img.getpixel((570, 160))[2] > 150
@@ -424,7 +420,7 @@ def test_upload_exif_orientation_is_applied_and_stripped(tmp_path) -> None:
     exif[0x0112] = 6  # rotate 90 CW to display
     path = tmp_path / "rotated.jpg"
     src.save(path, exif=exif.tobytes(), quality=95)
-    out = normalize_upload(path, tmp_path / "a0.png")
+    out = normalize_upload(path, tmp_path / "a0.png", width=W, height=H)
     with Image.open(out.path) as img:
         assert "exif" not in img.info
         # Displayed upright the stored top half is on the RIGHT.
@@ -440,9 +436,9 @@ def test_upload_guards(tmp_path) -> None:
     junk.write_bytes(b"not an image")
     with pytest.raises(AnchorError, match="cannot decode"):
         normalize_upload(junk, tmp_path / "y.png")
-    good = normalize_upload(IMAGES / "portrait.jpg", tmp_path / "z.png")
+    good = normalize_upload(IMAGES / "portrait.jpg", tmp_path / "z.png", width=W, height=H)
     with pytest.raises(AnchorError, match="written once"):
-        normalize_upload(IMAGES / "portrait.jpg", good.path)
+        normalize_upload(IMAGES / "portrait.jpg", good.path, width=W, height=H)
 
 
 def test_no_ffmpeg_children_survive(sources) -> None:

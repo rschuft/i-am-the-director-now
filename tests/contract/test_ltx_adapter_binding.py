@@ -38,7 +38,7 @@ def test_distilled_pipeline_signature_matches_the_binding() -> None:
 def test_upstream_derives_stage_one_from_the_final_size() -> None:
     source = inspect.getsource(DistilledPipeline._prepare_run)
     assert "stage_1_width=width // 2" in source and "stage_1_height=height // 2" in source
-    assert recipe.stage1_size(recipe.WIDTH, recipe.HEIGHT) == (288, 160)
+    assert recipe.stage1_size(recipe.WIDTH, recipe.HEIGHT) == (384, 224)
 
 
 def test_conditioning_maps_to_upstream_bindings() -> None:
@@ -48,13 +48,12 @@ def test_conditioning_maps_to_upstream_bindings() -> None:
                   output_dir=out)  # fmt: skip
     opening = [ltx_adapter.to_image_input(c) for c in RenderRequest.seeded_opening(image_path=upload, **common).conditioning]
     cont = [ltx_adapter.to_image_input(c) for c in RenderRequest.continuation(anchor_path=anchor, **common).conditioning]
-    idle = [ltx_adapter.to_image_input(c) for c in RenderRequest.idle(anchor_path=anchor, **common).conditioning]
     assert opening[0].binding == ImageReplace(0) and opening[0].strength == recipe.ANCHOR_REPLACE_STRENGTH
     assert opening[0].path == upload
     assert cont[0].binding == ImageReplace(0) and cont[0].strength == recipe.ANCHOR_REPLACE_STRENGTH
-    assert [i.binding for i in idle] == [ImageReplace(0), ImageGuide(48)] and idle[0].path == idle[1].path == anchor
+    assert ltx_adapter.to_image_input(Conditioning(anchor, 48, "guide", 1.0)).binding == ImageGuide(48)
     with pytest.raises(ValueError):
-        ImageReplace(48)  # upstream agrees the last frame can only be guided
+        ImageReplace(48)  # upstream agrees a non-latent-start frame can only be guided
     assert ltx_adapter.to_image_input(Conditioning(anchor, 9, "replace", 1.0)).binding == ImageReplace(9)
 
 
@@ -98,7 +97,7 @@ def test_seeded_opening_pins_output_frame_zero_in_both_stages() -> None:
     upsampler = lambda v: v.repeat_interleave(2, -1).repeat_interleave(2, -2)  # noqa: E731
     stage2 = list(spatially_upsample_chunks(iter(stage1), upsampler))
     s = recipe.ANCHOR_REPLACE_STRENGTH
-    for (chunk,), sigmas, grid in ((stage1, DISTILLED_SIGMAS, (5, 9)), (stage2, STAGE_2_DISTILLED_SIGMAS, (10, 18))):
+    for (chunk,), sigmas, grid in ((stage1, DISTILLED_SIGMAS, (7, 12)), (stage2, STAGE_2_DISTILLED_SIGMAS, (14, 24))):
         assert tuple(chunk.video.shape[-2:]) == grid
         (item,) = chunk.make_video_conditionings(chunk)  # stage 2 re-encodes the upload at its own size
         assert (type(item).__name__, item.strength, item.latent_idx) == ("VideoConditionByLatentIndex", s, 0)
@@ -158,7 +157,7 @@ def test_motion_prefix_pins_the_played_frames_and_the_anchor_in_both_stages() ->
 
     conditioner = lambda fn: fn(Encoder())  # noqa: E731 - ImageConditioner.__call__(fn) -> fn(encoder)
     still = SimpleNamespace(tensor=lambda h, w, dtype, device: torch.ones(1, 3, 1, h, w, dtype=dtype))
-    prefix = MotionPrefix("C:\\m\\published\\b\\idle.mp4", 24, 24, recipe.MOTION_PREFIX_STRENGTH)
+    prefix = MotionPrefix("C:\\m\\published\\b\\action.mp4", 263, 24, recipe.MOTION_PREFIX_STRENGTH)
     played = [torch.full((1, 320, 576, 3), 64, dtype=torch.uint8) for _ in range(24)]
     motion = ltx_adapter.MotionPrefixConditioning(prefix, played, LoadedImageConditioning(still, 1.0, ImageReplace(0)))
     fake_pipeline = SimpleNamespace(image_conditioner=conditioner)
@@ -175,7 +174,7 @@ def test_motion_prefix_pins_the_played_frames_and_the_anchor_in_both_stages() ->
     )  # fmt: skip
     upsampler = lambda v: v.repeat_interleave(2, -1).repeat_interleave(2, -2)  # noqa: E731
     stage2 = list(spatially_upsample_chunks(iter(stage1), upsampler))
-    for (chunk,), sigmas, grid in ((stage1, DISTILLED_SIGMAS, (5, 9)), (stage2, STAGE_2_DISTILLED_SIGMAS, (10, 18))):
+    for (chunk,), sigmas, grid in ((stage1, DISTILLED_SIGMAS, (7, 12)), (stage2, STAGE_2_DISTILLED_SIGMAS, (14, 24))):
         assert tuple(chunk.video.shape[-3:]) == (31, *grid)
         (item,) = chunk.make_video_conditionings(chunk)
         assert (type(item).__name__, item.strength, item.latent_idx, item.latent.shape[2]) == (
@@ -193,7 +192,7 @@ def test_motion_prefix_pins_the_played_frames_and_the_anchor_in_both_stages() ->
         assert mask.shape[1] == tools.target_shape.token_count()  # in place: no appended tokens
         assert torch.unique(mask[:, : 4 * per_frame]).tolist() == [0.0]  # played frames + anchor are frozen
         assert torch.unique(mask[:, 4 * per_frame :]).tolist() == [1.0]  # every later frame is generated
-    assert seen == [(1, 3, 25, 160, 288), (1, 3, 25, 320, 576)]  # encoded once per stage, at its size
+    assert seen == [(1, 3, 25, 224, 384), (1, 3, 25, 448, 768)]  # encoded once per stage, at its size
 
 
 def test_reference_guide_is_an_upstream_out_of_clip_guide() -> None:
@@ -254,7 +253,7 @@ def test_reference_guide_appends_one_keyframe_before_the_clip_in_both_stages(wit
     fake_pipeline = SimpleNamespace(image_conditioner=conditioner)
     upstream = lambda images, n: DistilledPipeline._video_conditionings(fake_pipeline, images, n)  # noqa: E731
     if with_prefix:  # as the adapter does: the anchor is the prefix's last frame, the guide stays an image
-        prefix = MotionPrefix("C:\\m\\published\\b\\idle.mp4", 24, 24, recipe.MOTION_PREFIX_STRENGTH)
+        prefix = MotionPrefix("C:\\m\\published\\b\\action.mp4", 263, 24, recipe.MOTION_PREFIX_STRENGTH)
         played = [torch.full((1, 320, 576, 3), 64, dtype=torch.uint8) for _ in range(24)]
         motion = ltx_adapter.MotionPrefixConditioning(prefix, played, loaded[0])
         make = motion.wrap(upstream, conditioner)(loaded[1:], 241)
@@ -273,7 +272,7 @@ def test_reference_guide_appends_one_keyframe_before_the_clip_in_both_stages(wit
     )  # fmt: skip
     upsampler = lambda v: v.repeat_interleave(2, -1).repeat_interleave(2, -2)  # noqa: E731
     stage2 = list(spatially_upsample_chunks(iter(stage1), upsampler))
-    for (chunk,), sigmas, grid in ((stage1, DISTILLED_SIGMAS, (5, 9)), (stage2, STAGE_2_DISTILLED_SIGMAS, (10, 18))):
+    for (chunk,), sigmas, grid in ((stage1, DISTILLED_SIGMAS, (7, 12)), (stage2, STAGE_2_DISTILLED_SIGMAS, (14, 24))):
         items = chunk.make_video_conditionings(chunk)
         assert [type(i).__name__ for i in items] == ["VideoConditionByLatentIndex", "VideoConditionByKeyframeIndex"]
         guide = items[1]
@@ -297,19 +296,43 @@ def test_reference_guide_appends_one_keyframe_before_the_clip_in_both_stages(wit
         assert float(state.positions[:, 0, :n, 0].min()) >= 0.0  # every clip token stays at or after frame 0
 
 
-def test_the_output_drops_the_prefix_frames_and_audio() -> None:
+def test_the_output_drops_the_regenerated_prefix_and_trims_the_audio_to_the_segment() -> None:
     from ltx_core.types import Audio
 
-    batches = [torch.arange(80).view(80, 1, 1, 1).float(), torch.arange(80, 241).view(161, 1, 1, 1).float()]
-    kept = ltx_adapter.drop_leading_frames(batches, 24)
-    assert sum(b.shape[0] for b in kept) == 217 and float(kept[0][0]) == 24.0 and float(kept[-1][-1]) == 240.0
+    # Post-S13 E: a 313-frame render drops its 25 regenerated head frames (24 prefix frames + the anchor).
+    batches = [torch.arange(80).view(80, 1, 1, 1).float(), torch.arange(80, 313).view(233, 1, 1, 1).float()]
+    kept = ltx_adapter.drop_leading_frames(batches, 25)
+    assert sum(b.shape[0] for b in kept) == 288 and float(kept[0][0]) == 25.0 and float(kept[-1][-1]) == 312.0
     assert float(ltx_adapter.drop_leading_frames(batches, 80)[0][0]) == 80.0
     with pytest.raises(Exception, match="shorter"):
-        ltx_adapter.drop_leading_frames(batches, 242)
+        ltx_adapter.drop_leading_frames(batches, 314)
+    # A 289-frame render without a prefix drops its last frame.
+    tail = ltx_adapter.drop_trailing_frames([torch.arange(289).view(289, 1, 1, 1).float()], 1)
+    assert sum(b.shape[0] for b in tail) == 288 and float(tail[-1][-1]) == 287.0
     rate = 48000
-    for waveform, axis in ((torch.zeros(2, rate * 10), 1), (torch.zeros(rate * 10, 2), 0)):
-        out = ltx_adapter.drop_leading_audio(Audio(waveform, rate), 1.0)
-        assert out.waveform.shape[axis] == rate * 9 and out.sampling_rate == rate
+    for waveform, axis in ((torch.zeros(2, rate * 14), 1), (torch.zeros(rate * 14, 2), 0)):
+        out = ltx_adapter.trim_audio(Audio(waveform, rate), 25 / 24, 12.0)
+        assert out.waveform.shape[axis] == rate * 12 and out.sampling_rate == rate
+
+
+def test_a_short_audio_tail_is_mirrored_and_the_edges_are_faded() -> None:
+    from ltx_core.types import Audio
+
+    rate = 48000
+    # 32 ms short of 12 s after the head: the tail is extended by its own samples, continuous at the turn.
+    ramp = torch.linspace(-0.5, 0.5, rate * 12 - 1536).unsqueeze(0).repeat(2, 1)
+    out = ltx_adapter.trim_audio(Audio(ramp, rate), 0.0, 12.0)
+    assert out.waveform.shape == (2, rate * 12)
+    assert float(out.waveform[0, -1537]) == pytest.approx(float(ramp[0, -1]))
+    assert float(out.waveform[0, -1]) == pytest.approx(float(ramp[0, -1536]))
+    with pytest.raises(Exception, match="segment needs"):
+        ltx_adapter.trim_audio(Audio(torch.zeros(2, rate), rate), 0.0, 12.0)  # far too short: a defect, never padded
+    loud = torch.ones(2, rate)
+    faded = ltx_adapter.fade_audio_edges(Audio(loud, rate), recipe.AUDIO_EDGE_FADE_S).waveform
+    samples = round(recipe.AUDIO_EDGE_FADE_S * rate)
+    assert float(faded[0, 0]) == 0.0 and float(faded[0, -1]) == pytest.approx(0.0, abs=1e-6)
+    assert float(faded[0, samples]) == 1.0 and float(faded[0, rate // 2]) == 1.0
+    assert (faded[:, :samples].diff(dim=1) >= 0).all()  # a monotonic ramp, no step
 
 
 def test_weight_policy_is_upstream_cpu_offload_with_pinned_retention() -> None:

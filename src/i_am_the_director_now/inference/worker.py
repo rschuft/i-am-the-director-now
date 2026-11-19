@@ -2,9 +2,8 @@
 
 Lifecycle: claim stdout for the protocol (any stray library output is redirected to
 stderr), verify the model bundle, initialize CUDA and build the pinned DistilledPipeline
-once, with ``--warm-idle-prompt`` encode the idle prompt (the shipped default, or the user's
-edit passed as ``--idle-prompt-b64``) into the prompt cache (no render), emit ``ready``, then serve ``render`` requests from stdin strictly one at a time
-until ``shutdown`` or end of input. Logs go to stderr only.
+once, emit ``ready``, then serve ``render`` requests from stdin strictly one at a time until
+``shutdown`` or end of input. Logs go to stderr only.
 
 Exit codes: 0 clean shutdown, 2 startup failure (bundle/device), 4 fatal CUDA failure; a native
 crash exits with its NTSTATUS (the client reports it in hex) after faulthandler's stack dump.
@@ -13,7 +12,6 @@ crash exits with its NTSTATUS (the client reports it in hex) after faulthandler'
 from __future__ import annotations
 
 import argparse
-import base64
 import faulthandler
 import logging
 import os
@@ -45,7 +43,7 @@ from i_am_the_director_now.inference.protocol import (
 
 LTX_BUNDLE = "ltx"
 MAX_CONDITIONING_IMAGE_BYTES = 64 << 20
-MAX_CONDITIONING_VIDEO_BYTES = 256 << 20  # a motion prefix source (a published idle loop is well under 1 MB)
+MAX_CONDITIONING_VIDEO_BYTES = 256 << 20  # a motion prefix source (a published 12 s action is a few MB)
 
 EXIT_OK = 0
 EXIT_STARTUP = 2
@@ -273,42 +271,12 @@ class Worker:
         self.out.send(ErrorMessage(job_id, code, message, fatal))
 
 
-def warm_idle_prompt(engine: Engine, prompt: str = recipe.IDLE_PROMPT) -> None:
-    """Startup warm-up (S13): encode the idle prompt into the prompt cache before ``ready``.
-
-    ``prompt`` is the idle prompt in effect when the server started this worker (the shipped
-    default unless the user edited it, post-S13 D-ui). No render. A failure is logged and ignored:
-    the first idle then encodes its prompt itself, exactly as without the warm-up.
-    """
-    started = time.perf_counter()
-    try:
-        engine.warm_prompt_cache((prompt,))
-    except Exception:  # noqa: BLE001 - an optimization only; the render path reports real faults
-        log.exception("prompt cache warm-up failed; continuing without it")
-        return
-    log.info("prompt encoding cache warmed with the idle prompt in %.0f ms", (time.perf_counter() - started) * 1000.0)
-
-
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="i_am_the_director_now.inference.worker")
     parser.add_argument("--generation", type=int, required=True)
     parser.add_argument("--bundle-id", required=True)
     parser.add_argument("--allow-root", action="append", required=True, help="managed media root (repeatable)")
-    parser.add_argument("--warm-idle-prompt", action="store_true", help="pre-encode the idle prompt before ready")
-    parser.add_argument("--idle-prompt-b64", default=None,
-                        help="the idle prompt to pre-encode (UTF-8, base64); default: the shipped idle prompt")
     return parser.parse_args(argv)
-
-
-def decode_idle_prompt(value: str | None) -> str:
-    """The ``--idle-prompt-b64`` text (validated like every LTX prompt), or the shipped default."""
-    if value is None:
-        return recipe.IDLE_PROMPT
-    try:
-        text = base64.b64decode(value.encode("ascii"), validate=True).decode("utf-8")
-    except (ValueError, UnicodeError) as exc:
-        raise ProtocolError(f"--idle-prompt-b64 is not base64 UTF-8: {exc}") from None
-    return protocol.checked_prompt(text)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -318,7 +286,6 @@ def main(argv: list[str] | None = None) -> int:
     faulthandler.enable(file=sys.stderr, all_threads=True)
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     args = parse_args(argv)
-    idle_prompt = decode_idle_prompt(args.idle_prompt_b64)
     roots = tuple(protocol.checked_local_path(os.path.realpath(r), "allow-root") for r in args.allow_root)
     log.info("GPU worker pid %d generation %d starting", os.getpid(), args.generation)
     try:
@@ -331,8 +298,6 @@ def main(argv: list[str] | None = None) -> int:
         log.exception("startup failed")
         out.send(ErrorMessage(None, "INTERNAL", f"{type(exc).__name__}: {exc}", True))
         return EXIT_STARTUP
-    if args.warm_idle_prompt:
-        warm_idle_prompt(engine, idle_prompt)
     worker = Worker(engine, out, args.generation, roots)
     worker.ready()
     try:

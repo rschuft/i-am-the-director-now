@@ -1,229 +1,177 @@
-// Pure playback state for the two-element widescreen player (S08, S09).
+// Pure playback state for the gapless scene player (post-S13 E).
 //
-// This module decides; Player.tsx only executes. The screen shows the CURRENT segment on the
-// active <video> element while the standby element preloads the UPCOMING one (``standby()``):
-// the current action's idle while the action plays, the next queued bundle's action while an
-// idle loops. Switching happens only at a segment's natural end, and only into an upcoming
-// segment the standby element has reported ready (HAVE_ENOUGH_DATA, ``ready``):
+// A scene is the ordered list of its published segments. One media element plays them back to back
+// on a single continuous timeline (Player.tsx, Media Source Extensions); this module only decides
+// WHICH segment plays next. The element never waits on the GPU: while the next segment renders, the
+// scene simply keeps repeating.
 //
-// - An action always plays to its end. If its idle is not ready yet, its last frame (the exact
-//   anchor the idle starts from) stays on screen (``held``) until the idle is ready; the screen
-//   never shows an empty element.
-// - An idle loops on its element (native ``loop``) while nothing is queued or the queued
-//   successor is still loading; once the successor is ready the element stops looping, so the
-//   idle's next natural end, its canonical seam, is the cut. An idle never pauses mid-loop.
-// - Playback never waits on the GPU: while the idle repeats the producer renders, or does
-//   nothing at all.
+// - **Repeat scene** (the default): at the end of the last segment, playback returns to the first
+//   segment and plays through them all. A segment published meanwhile plays when the pass reaches it.
+// - **Repeat segment**: the segment that is playing loops. A segment published meanwhile plays once the
+//   current pass reaches its end, and then becomes the looping one.
 //
-// Nothing is shown before it can play: the first bundle of a scene (or the head idle adopted at
-// page load) is preloaded on the standby element too, and starts when it is ready. Until then the
-// normalized upload is shown as a labelled still ("Starting image"), never as a playing scene.
+// Nothing is shown before it can play: until the first segment is playing, the normalized upload is
+// shown as a labelled still ("Starting image"), never as a playing scene.
 
-export type SegmentRole = "action" | "idle";
+export type RepeatMode = "scene" | "segment";
 
-/** One published bundle as the player needs it: its action (if any) and its idle loop. */
-export interface PlaybackBundle {
+/** One published segment as the player needs it. */
+export interface PlaybackSegment {
   bundleId: string;
   epoch: number;
   revision: number | null;
-  actionUrl: string | null;
-  idleUrl: string;
-}
-
-export interface Segment {
-  bundle: PlaybackBundle;
-  role: SegmentRole;
-  url: string;
+  url: string; // the segment's fragmented MP4 (the element's gapless buffer takes this form)
+  duration: number; // seconds of video, from the segment's frame count
 }
 
 export interface PlaybackState {
   epoch: number; // -1 before any scene
   preview: string | null; // the starting image, shown only while nothing plays yet
-  current: Segment | null;
-  queue: PlaybackBundle[]; // published bundles not started yet, in publication order
-  seen: string[]; // bundle ids accepted in this epoch (bounded)
-  cycle: number; // bumped when the current segment must restart from its first frame
-  ready: string | null; // the upcoming segment's url once the standby element reported it ready
-  held: boolean; // the current segment ended; its last frame stays until the upcoming one is ready
-  failed: string[]; // media urls the browser could not play (bounded); skipped where possible
+  segments: PlaybackSegment[]; // every playable segment of the scene, in order
+  current: string | null; // the bundle id of the segment on screen
+  mode: RepeatMode;
+  unplayed: string[]; // published during Repeat segment and not played yet, oldest first
+  failed: string[]; // segments the browser could not load (bounded); skipped
+  generation: number; // bumped when the media timeline must start over (a new scene, a new launch)
 }
 
 export type PlaybackInput =
   /** A new scene epoch began (a new starting image); its normalized upload is the preview. */
   | { type: "epoch"; epoch: number; previewUrl: string | null }
-  /** A bundle was published (SSE ``bundle.published``). */
-  | { type: "published"; bundle: PlaybackBundle }
-  /** A full state snapshot (page load, reconnect, ``resync``): adopt it without replaying. */
-  | { type: "sync"; epoch: number; previewUrl: string | null; head: PlaybackBundle | null }
-  /** The standby element can play ``url`` through (readyState HAVE_ENOUGH_DATA). */
-  | { type: "ready"; url: string }
-  /** The active element played ``url`` to its end. */
-  | { type: "ended"; url: string }
-  /** An element could not play ``url`` (the active one or the standby one). */
-  | { type: "failed"; url: string }
+  /** A segment was published (SSE ``bundle.published``). */
+  | { type: "published"; segment: PlaybackSegment }
+  /** A full state snapshot (page load, reconnect, ``resync``): adopt its segments without replaying. */
+  | { type: "sync"; epoch: number; previewUrl: string | null; segments: PlaybackSegment[] }
+  /** The element presented the first frame of this segment. */
+  | { type: "started"; bundleId: string }
+  /** The segment could not be loaded or appended. */
+  | { type: "failed"; bundleId: string }
+  /** The Repeat scene / Repeat segment switch. */
+  | { type: "mode"; mode: RepeatMode }
   /** The server restarted (a new launch): forget everything, a ``sync`` follows. */
   | { type: "reset" };
 
-export const MAX_SEEN = 64;
 export const MAX_FAILED = 64;
 
 export const initialPlayback: PlaybackState = {
   epoch: -1,
   preview: null,
+  segments: [],
   current: null,
-  queue: [],
-  seen: [],
-  cycle: 0,
-  ready: null,
-  held: false,
+  mode: "scene",
+  unplayed: [],
   failed: [],
+  generation: 0,
 };
-
-function idleSegment(bundle: PlaybackBundle): Segment {
-  return { bundle, role: "idle", url: bundle.idleUrl };
-}
 
 function bounded(list: string[], item: string, limit: number): string[] {
   const next = [...list, item];
   return next.length > limit ? next.slice(next.length - limit) : next;
 }
 
-function freshEpoch(epoch: number, preview: string | null, cycle: number): PlaybackState {
-  return { ...initialPlayback, epoch, preview, cycle };
+function freshEpoch(state: PlaybackState, epoch: number, preview: string | null): PlaybackState {
+  return { ...initialPlayback, epoch, preview, mode: state.mode, generation: state.generation + 1 };
 }
 
-/** The segment that follows the current one, with the queue that remains once it starts. */
-interface Upcoming {
-  segment: Segment;
-  rest: PlaybackBundle[];
+function playable(state: PlaybackState, bundleId: string): boolean {
+  return !state.failed.includes(bundleId);
 }
 
-/** Segments in play order after the current one: its idle (after an action), then the queue. */
-function candidates(state: PlaybackState): Upcoming[] {
-  const out: Upcoming[] = [];
-  if (state.current?.role === "action") out.push({ segment: idleSegment(state.current.bundle), rest: state.queue });
-  state.queue.forEach((bundle, i) => {
-    const rest = state.queue.slice(i + 1);
-    if (bundle.actionUrl) out.push({ segment: { bundle, role: "action", url: bundle.actionUrl }, rest });
-    out.push({ segment: idleSegment(bundle), rest });
-  });
-  return out;
+function indexOf(state: PlaybackState, bundleId: string | null): number {
+  return bundleId === null ? -1 : state.segments.findIndex((s) => s.bundleId === bundleId);
 }
 
-/** The next playable segment: unplayable media is skipped (an action to its idle). */
-function upcoming(state: PlaybackState): Upcoming | null {
-  return candidates(state).find((c) => !state.failed.includes(c.segment.url)) ?? null;
-}
-
-function start(state: PlaybackState, segment: Segment, rest: PlaybackBundle[]): PlaybackState {
-  return { ...state, preview: null, current: segment, queue: rest, ready: null, held: false };
-}
-
-function accept(state: PlaybackState, bundle: PlaybackBundle): PlaybackState {
-  let base = state;
-  if (bundle.epoch < base.epoch || base.seen.includes(bundle.bundleId)) return state;
-  if (bundle.epoch > base.epoch) base = freshEpoch(bundle.epoch, null, base.cycle);
-  const seen = bounded(base.seen, bundle.bundleId, MAX_SEEN);
-  // Queued; with nothing playing yet it starts as soon as the standby element has it ready.
-  return { ...base, seen, queue: [...base.queue, bundle] };
-}
-
-/** The current segment reached its end (or failed): switch if the next one is ready. */
-function finish(state: PlaybackState): PlaybackState {
-  const current = state.current;
-  if (current === null) return state;
-  const next = upcoming(state);
-  if (next !== null && state.ready === next.segment.url) return start(state, next.segment, next.rest);
-  if (current.role === "idle" && !state.failed.includes(current.url)) {
-    // The seam arrived before the successor was ready (or nothing is queued): repeat the idle.
-    return { ...state, cycle: state.cycle + 1, held: false };
+/** The segment that plays after the one on screen (the first one when nothing plays yet). */
+export function nextSegment(state: PlaybackState): PlaybackSegment | null {
+  const { segments } = state;
+  const usable = segments.filter((s) => playable(state, s.bundleId));
+  if (usable.length === 0) return null;
+  const at = indexOf(state, state.current);
+  if (at < 0) return usable[0];
+  if (state.mode === "segment") {
+    const waiting = state.unplayed.find((id) => playable(state, id) && indexOf(state, id) >= 0);
+    if (waiting !== undefined) return segments[indexOf(state, waiting)];
+    return playable(state, state.current as string) ? segments[at] : usable[usable.length - 1];
   }
-  // An action (or an unplayable idle) ended: keep its last frame until the next segment is ready.
-  return state.held ? state : { ...state, held: true };
+  // Repeat scene: the next playable segment in order, wrapping to the first after the last.
+  for (let step = 1; step <= segments.length; step += 1) {
+    const candidate = segments[(at + step) % segments.length];
+    if (playable(state, candidate.bundleId)) return candidate;
+  }
+  return null;
+}
+
+function accept(state: PlaybackState, segment: PlaybackSegment): PlaybackState {
+  if (segment.epoch < state.epoch || state.segments.some((s) => s.bundleId === segment.bundleId)) return state;
+  const base = segment.epoch > state.epoch ? freshEpoch(state, segment.epoch, null) : state;
+  // Only what arrives while a segment is on screen waits for that pass to end.
+  const unplayed = base.mode === "segment" && base.current !== null ? [...base.unplayed, segment.bundleId] : base.unplayed;
+  return { ...base, segments: [...base.segments, segment], unplayed };
 }
 
 export function reducePlayback(state: PlaybackState, input: PlaybackInput): PlaybackState {
   switch (input.type) {
     case "epoch": {
-      if (input.epoch > state.epoch) return freshEpoch(input.epoch, input.previewUrl, state.cycle);
+      if (input.epoch > state.epoch) return freshEpoch(state, input.epoch, input.previewUrl);
       if (input.epoch === state.epoch && state.current === null && input.previewUrl && !state.preview) {
         return { ...state, preview: input.previewUrl };
       }
       return state;
     }
     case "published":
-      return accept(state, input.bundle);
+      return accept(state, input.segment);
     case "sync": {
       if (input.epoch < state.epoch) return state;
-      if (input.epoch > state.epoch) {
-        // A scene this page has not played yet: start in its steady state, the head idle loop
-        // (its action is not replayed), as soon as it is ready.
-        const base = freshEpoch(input.epoch, input.head ? null : input.previewUrl, state.cycle);
-        if (input.head === null) return base;
-        return { ...base, queue: [{ ...input.head, actionUrl: null }], seen: [input.head.bundleId] };
-      }
-      if (input.head !== null && !state.seen.includes(input.head.bundleId)) {
-        return accept(state, input.head); // missed while disconnected: play it like a publication
-      }
-      if (input.head === null && state.current === null && input.previewUrl && !state.preview) {
-        return { ...state, preview: input.previewUrl };
-      }
-      return state;
+      const base = input.epoch > state.epoch ? freshEpoch(state, input.epoch, input.previewUrl) : state;
+      const known = new Set(base.segments.map((s) => s.bundleId));
+      const missed = input.segments.filter((s) => !known.has(s.bundleId));
+      // A snapshot brings the whole scene in order; segments missed while disconnected join the list.
+      const segments = missed.length > 0 ? input.segments : base.segments;
+      const unplayed = base.mode === "segment" && base.current !== null ? [...base.unplayed, ...missed.map((s) => s.bundleId)] : base.unplayed;
+      const preview = base.current === null && base.preview === null ? input.previewUrl : base.preview;
+      return { ...base, segments, unplayed, preview };
     }
-    case "ready": {
-      const next = upcoming(state);
-      if (next === null || next.segment.url !== input.url) return state; // stale or superseded
-      if (state.held || state.current === null) return start(state, next.segment, next.rest);
-      return state.ready === input.url ? state : { ...state, ready: input.url };
+    case "started": {
+      const unplayed = state.unplayed.filter((id) => id !== input.bundleId);
+      if (state.current === input.bundleId && unplayed.length === state.unplayed.length) return state;
+      return { ...state, current: input.bundleId, preview: null, unplayed };
     }
-    case "ended":
-      if (state.current?.url !== input.url) return state; // a stale element event
-      return finish(state);
     case "failed": {
-      if (state.failed.includes(input.url)) return state;
-      const isCurrent = state.current?.url === input.url;
-      const isUpcoming = upcoming(state)?.segment.url === input.url;
-      if (!isCurrent && !isUpcoming) return state;
-      const marked = { ...state, failed: bounded(state.failed, input.url, MAX_FAILED) };
-      // A failed upcoming segment is skipped (an action to its idle); the standby reloads.
-      if (!isCurrent) return { ...marked, ready: null };
-      return finish(marked);
+      if (state.failed.includes(input.bundleId)) return state;
+      return {
+        ...state,
+        failed: bounded(state.failed, input.bundleId, MAX_FAILED),
+        unplayed: state.unplayed.filter((id) => id !== input.bundleId),
+      };
     }
+    case "mode":
+      if (input.mode === state.mode) return state;
+      // Switching to Repeat segment loops what is on screen; nothing published earlier is pending.
+      return { ...state, mode: input.mode, unplayed: [] };
     case "reset":
-      return { ...initialPlayback, cycle: state.cycle + 1 };
+      return { ...initialPlayback, mode: state.mode, generation: state.generation + 1 };
   }
 }
 
 // --- derived views ------------------------------------------------------------------------
 
-/** ``loading``: a first segment is preloading with no starting image to show (a page load). */
-export type Showing = "empty" | "preview" | "loading" | "action" | "idle";
+/** ``loading``: a first segment is on its way with no starting image to show (a page load). */
+export type Showing = "empty" | "preview" | "loading" | "playing";
 
 export function showing(state: PlaybackState): Showing {
-  if (state.current) return state.current.role;
+  if (state.current !== null) return "playing";
   if (state.preview) return "preview";
-  return state.queue.length > 0 ? "loading" : "empty";
+  return state.segments.length > 0 ? "loading" : "empty";
 }
 
-/** What the standby element preloads now: the segment that follows the current one (or the first). */
-export function standby(state: PlaybackState): Segment | null {
-  return upcoming(state)?.segment ?? null;
+export function currentSegment(state: PlaybackState): PlaybackSegment | null {
+  return state.segments.find((s) => s.bundleId === state.current) ?? null;
 }
 
-/** Whether the switch to the upcoming segment can happen at the current segment's end. */
-export function switchReady(state: PlaybackState): boolean {
-  const next = standby(state);
-  return next !== null && state.ready === next.url;
-}
-
-/**
- * The idle loops on its element (native ``loop``, gapless) until a successor is ready; then
- * the element stops looping so the idle's next natural end is the seam where it is left.
- */
-export function looping(state: PlaybackState): boolean {
-  if (state.current?.role !== "idle" || state.failed.includes(state.current.url)) return false;
-  const next = standby(state);
-  return next === null || state.ready !== next.url;
+/** 1-based position of the segment on screen, for the player bar. */
+export function position(state: PlaybackState): { index: number; total: number } | null {
+  const at = indexOf(state, state.current);
+  return at < 0 ? null : { index: at + 1, total: state.segments.length };
 }
 
 /** ``/media/<id>/<file>`` -> ``<id>/<file>`` (the playback lease key), else null. */
@@ -233,11 +181,12 @@ export function mediaKey(url: string | null): string | null {
   return match ? `${match[1]}/${match[2]}` : null;
 }
 
-/** Media the page holds now: the preview, the current bundle and queued bundles (both elements). */
+/** Media the page holds now: the preview, the segment on screen and the one after it. */
 export function heldMedia(state: PlaybackState): string[] {
-  const urls: (string | null)[] = [state.current ? null : state.preview];
-  const bundles = state.current ? [state.current.bundle, ...state.queue] : state.queue;
-  for (const b of bundles) urls.push(b.actionUrl, b.idleUrl);
-  const keys = urls.map(mediaKey).filter((k): k is string => k !== null);
+  const held: (string | null)[] = [state.current === null ? state.preview : null];
+  for (const segment of [currentSegment(state), nextSegment(state)]) {
+    if (segment) held.push(`/media/${segment.bundleId}/action.mp4`);
+  }
+  const keys = held.map(mediaKey).filter((k): k is string => k !== null);
   return [...new Set(keys)];
 }

@@ -10,8 +10,9 @@ renamed or deleted (:meth:`MediaReclaimer.checked`).
 
 One run (:meth:`MediaReclaimer.run`) is executed by the scene runtime inside its single-writer
 critical section - after each publish or epoch change, at startup and on a modest timer - with
-the current *holds*: browser leases and server holds (head bundle, the current epoch's A0
-bundle and upload, the anchors the director and GPU are using, in-flight jobs' staging).
+the current *holds*: browser leases and server holds (every segment of the current scene, its
+upload, the anchors the director and GPU are using, in-flight jobs' staging). A current scene
+larger than the ceiling is kept whole; the runtime reports it instead of reclaiming from it.
 
 Eligibility comes from references, never from age (architecture "Storage" contract):
 
@@ -49,7 +50,7 @@ from i_am_the_director_now.media.bundle import is_transient_lock
 CEILING_BYTES = 2 * 1024**3
 # Committed media is reclaimed down to ``ceiling - headroom`` so that the job rendering next
 # (its staging grows between runs) still fits under the ceiling: 1/32 of it, 64 MiB at 2 GiB,
-# where a real action+idle bundle is ~3 MB and the synthetic stress bundles are <= 40 MiB.
+# where a real 12 s segment is a few MB and the synthetic stress bundles are <= 40 MiB.
 HEADROOM_DIVISOR = 32
 AREAS = ("published", "staging", "uploads")
 TRASH = "trash"

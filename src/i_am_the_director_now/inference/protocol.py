@@ -10,10 +10,10 @@ strictly: unknown or missing fields, wrong types (``bool`` is not an ``int``), u
 paths and recipe violations are rejected with :class:`ProtocolError`.
 
 Request ``width``/``height`` are FINAL decoded pixels; upstream derives the half-size stage
-1 itself. Each mode has one locked profile per size (``recipe.profile_for``): actions (seeded
-opening, continuation) 241 frames (about 10 s), idle 49 frames (about 2 s), all at 24 FPS and one
-of ``recipe.SIZES`` (576x320 by default; a scene's renders all share its size). Conditioning
-images are upstream ``ImageConditioningInput`` values: ``binding``
+1 itself. Each mode has one locked profile per size (``recipe.profile_for``): a segment renders
+289 frames, or 313 frames with a motion prefix, at 24 FPS and one of ``recipe.SIZES`` (768x448 by
+default; a scene's renders all share its size), and always publishes ``recipe.SEGMENT_FRAMES`` (288
+frames, 12 s). Conditioning images are upstream ``ImageConditioningInput`` values: ``binding``
 ``replace`` (``ImageReplace``, a latent-start pixel frame) or ``guide`` (``ImageGuide``,
 any pixel frame), each at a recipe-locked strength:
 
@@ -23,14 +23,12 @@ any pixel frame), each at a recipe-locked strength:
   reference frame follows as an out-of-clip guide (``guide`` at the negative
   ``recipe.REFERENCE_GUIDE_FRAME_IDX``: RoPE time before the clip, never an output frame). A
   continuation without that second item is exactly the request it always was.
-* ``idle``: the committed anchor replaces frame 0 and the same anchor guides the last
-  frame (frame 48 is not a latent start, so the end can only be a guide).
 
 A continuation may also carry an optional ``prefix`` (:class:`MotionPrefix`, post-S13 D5): the
-frames that played just before the seam, which, with the anchor as their last frame, are
-pinned at the start of the render and dropped from its output. Without ``prefix`` a request is
-byte for byte the protocol-1 request it always was; ``complete.frames`` is the produced
-media's frame count (``RenderRequest.output_frames``).
+last frames of the previous action, which, with the anchor as their last frame, are pinned at the
+start of the render and dropped from its output, so the published segment starts on the frame
+right after the anchor. ``complete.frames`` is the produced media's frame count
+(``RenderRequest.output_frames``, always ``recipe.SEGMENT_FRAMES`` for a new segment).
 
 ``progress`` names the phase a job entered; inside ``diffusion`` it may also carry ``step`` and
 ``steps`` (post-S13 D-ui): the denoising steps finished so far out of the distilled schedule's total
@@ -59,7 +57,7 @@ MAX_PROMPT_CHARS = recipe.MAX_LTX_PROMPT_CHARS
 MAX_MESSAGE_CHARS = 2000
 MAX_PATH_CHARS = 1024
 
-MODES = ("seeded_opening", "continuation", "idle")
+MODES = recipe.ACTION_MODES
 BINDINGS = ("replace", "guide")
 PHASES = ("accepted", "conditioning", "diffusion", "decode", "encode")
 ERROR_CODES = (
@@ -225,14 +223,15 @@ class Conditioning:
 
 @dataclass(frozen=True)
 class MotionPrefix:
-    """Frames that played just before a continuation's seam (video extend, ``recipe.MOTION_PREFIX_*``).
+    """The previous action's last frames before its anchor (video extend, ``recipe.MOTION_PREFIX_*``).
 
-    Decoded frames ``start_frame .. start_frame + frames - 1`` of the local MP4 ``path`` (the head
-    bundle's idle loop), followed by the request's frame-0 anchor still, form one pixel clip of
-    ``frames + 1`` frames on the causal grid. The worker encodes it and pins it at latent 0
-    (upstream ``VideoConditionByLatentIndex``, the chunk-carry mechanism), then drops the first
-    ``frames`` decoded frames: they reproduce frames that already played. The output therefore
-    starts on the anchor, as every continuation does, and holds ``request.frames - frames`` frames.
+    Decoded frames ``start_frame .. start_frame + frames - 1`` of the local MP4 ``path`` (the
+    previous segment's published action), followed by the request's frame-0 anchor still (that
+    action's exact last frame), form one pixel clip of ``frames + 1`` frames on the causal grid. The
+    worker encodes it and pins it at latent 0 (upstream ``VideoConditionByLatentIndex``, the chunk-carry
+    mechanism), then drops the first ``frames + 1`` decoded frames: they reproduce frames that
+    already played. The output therefore starts on the frame that follows the anchor and holds
+    ``request.frames - frames - 1`` frames.
     """
 
     path: str
@@ -275,8 +274,6 @@ def expected_conditioning_shape(mode: str, frames: int, *, reference: bool = Fal
         if reference:
             shape += (("guide", recipe.REFERENCE_GUIDE_FRAME_IDX, recipe.REFERENCE_GUIDE_STRENGTH),)
         return shape
-    if mode == "idle":
-        return (("replace", 0, recipe.ANCHOR_REPLACE_STRENGTH), ("guide", frames - 1, recipe.IDLE_END_GUIDE_STRENGTH))
     raise ProtocolError(f"mode must be one of {MODES}")
 
 
@@ -325,7 +322,8 @@ class RenderRequest:
         for key in ("width", "height", "fps", "frames"):
             _int({key: getattr(self, key)}, key, low=1)
         try:
-            recipe.assert_profile(self.mode, self.width, self.height, self.fps, self.frames)
+            recipe.assert_profile(self.mode, self.width, self.height, self.fps, self.frames,
+                                  prefix=self.prefix is not None)  # fmt: skip
         except ValueError as exc:
             raise ProtocolError(str(exc)) from None
         _int({"seed": self.seed}, "seed", low=0, high=_MAX_SEED)
@@ -339,8 +337,6 @@ class RenderRequest:
         if actual not in shapes:
             wanted = " or ".join(map(str, shapes))
             raise ProtocolError(f"{self.mode} conditioning must be {wanted} (binding, frame_idx, strength), got {actual}")
-        if self.mode == "idle" and items[0].path != items[1].path:
-            raise ProtocolError("idle conditioning must use the same anchor at the first and last frame")
         if self.prefix is not None:
             if not isinstance(self.prefix, MotionPrefix):
                 raise ProtocolError("prefix must be a MotionPrefix")
@@ -355,8 +351,9 @@ class RenderRequest:
 
     @property
     def output_frames(self) -> int:
-        """Frames of the produced media: the render length minus a motion prefix's dropped frames."""
-        return self.frames - (self.prefix.frames if self.prefix is not None else 0)
+        """Frames of the produced media: a prefix's frames and the anchor after it are dropped (the
+        output starts on the frame after the anchor); without a prefix, the render's last frame is."""
+        return self.frames - (self.prefix.frames + 1 if self.prefix is not None else 1)
 
     @property
     def reference(self) -> Conditioning | None:
@@ -378,16 +375,8 @@ class RenderRequest:
         if reference_path is not None:
             cond += (Conditioning(reference_path, recipe.REFERENCE_GUIDE_FRAME_IDX, "guide",
                                   recipe.REFERENCE_GUIDE_STRENGTH),)  # fmt: skip
-        return cls(mode="continuation", conditioning=cond, prefix=prefix, **_profile_defaults("continuation", kw))
-
-    @classmethod
-    def idle(cls, *, anchor_path: str, **kw: Any) -> RenderRequest:
-        kw = _profile_defaults("idle", kw)
-        cond = (
-            Conditioning(anchor_path, 0, "replace", recipe.ANCHOR_REPLACE_STRENGTH),
-            Conditioning(anchor_path, kw["frames"] - 1, "guide", recipe.IDLE_END_GUIDE_STRENGTH),
-        )
-        return cls(mode="idle", conditioning=cond, **kw)
+        return cls(mode="continuation", conditioning=cond, prefix=prefix,
+                   **_profile_defaults("continuation", kw, prefix=prefix is not None))  # fmt: skip
 
     def to_json(self) -> dict[str, Any]:
         data = {
@@ -435,11 +424,11 @@ class RenderRequest:
         )
 
 
-def _profile_defaults(mode: str, kw: dict[str, Any]) -> dict[str, Any]:
+def _profile_defaults(mode: str, kw: dict[str, Any], *, prefix: bool = False) -> dict[str, Any]:
     """The mode's locked profile at the requested size (default size when none is given)."""
     size = (kw.get("width", recipe.WIDTH), kw.get("height", recipe.HEIGHT))
     try:
-        width, height, fps, frames = recipe.profile_for(mode, *size)
+        width, height, fps, frames = recipe.profile_for(mode, *size, prefix=prefix)
     except ValueError as exc:
         raise ProtocolError(str(exc)) from None
     out = {"width": width, "height": height, "fps": fps, "frames": frames}

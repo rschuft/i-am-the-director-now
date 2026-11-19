@@ -54,23 +54,24 @@ def _complete(**kw) -> Complete:
 def test_recipe_matches_components_lock() -> None:
     lock = tomllib.loads((REPO / "components.lock.toml").read_text(encoding="utf-8"))["recipe"]
     assert lock["id"] == recipe.RECIPE_ID and lock["pipeline"] == recipe.PIPELINE
-    assert (lock["width"], lock["height"], lock["fps"], lock["action_frames"], lock["idle_frames"]) == (
-        576, 320, 24, 241, 49
-    )
-    assert recipe.ACTION_PROFILE == (576, 320, 24, 241) == (lock["width"], lock["height"], lock["fps"], lock["action_frames"])
-    assert recipe.IDLE_PROFILE == (576, 320, 24, 49) == (lock["width"], lock["height"], lock["fps"], lock["idle_frames"])
+    assert (lock["width"], lock["height"], lock["fps"], lock["action_frames"]) == (768, 448, 24, 288)
+    assert recipe.ACTION_PROFILE == (768, 448, 24, 288) == (lock["width"], lock["height"], lock["fps"], lock["action_frames"])
+    assert (lock["continuation_render_frames"], lock["opening_render_frames"]) == (
+        recipe.CONTINUATION_RENDER_FRAMES, recipe.OPENING_RENDER_FRAMES)  # fmt: skip
     # Upstream halves the FINAL size for stage 1; the request is never doubled.
-    assert recipe.stage1_size(576, 320) == (288, 160) == (lock["stage1_width"], lock["stage1_height"])
-    for frames in (recipe.ACTION_FRAMES, recipe.IDLE_FRAMES):
-        assert (frames - 1) % 8 == 0
+    assert recipe.stage1_size(768, 448) == (384, 224) == (lock["stage1_width"], lock["stage1_height"])
+    for frames in (recipe.CONTINUATION_RENDER_FRAMES, recipe.OPENING_RENDER_FRAMES):
+        assert (frames - 1) % 8 == 0  # upstream's causal grid
     assert recipe.WIDTH % 64 == 0 and recipe.HEIGHT % 64 == 0
-    assert abs(recipe.ACTION_FRAMES / recipe.FPS - 10.0) < 0.1 and abs(recipe.IDLE_FRAMES / recipe.FPS - 2.0) < 0.1
+    # Every new segment publishes exactly 12 s: a prefix's 25 regenerated frames or the opening's last are dropped.
+    assert recipe.SEGMENT_FRAMES / recipe.FPS == 12.0
+    assert recipe.CONTINUATION_RENDER_FRAMES - recipe.MOTION_PREFIX_FRAMES - 1 == recipe.SEGMENT_FRAMES
+    assert recipe.OPENING_RENDER_FRAMES - 1 == recipe.SEGMENT_FRAMES
 
 
 def test_mode_constructors_lock_the_upstream_bindings() -> None:
     opening = RenderRequest.seeded_opening(image_path=UPLOAD, **_common())
     cont = RenderRequest.continuation(anchor_path=ANCHOR, **_common())
-    idle = RenderRequest.idle(anchor_path=ANCHOR, **_common())
     # The seeded opening's upload is the literal first frame, bound exactly like an anchor.
     assert [(c.path, c.binding, c.frame_idx, c.strength) for c in opening.conditioning] == [
         (UPLOAD, "replace", 0, recipe.ANCHOR_REPLACE_STRENGTH)
@@ -78,22 +79,20 @@ def test_mode_constructors_lock_the_upstream_bindings() -> None:
     assert [(c.binding, c.frame_idx, c.strength) for c in cont.conditioning] == [
         ("replace", 0, recipe.ANCHOR_REPLACE_STRENGTH)
     ]
-    assert [(c.path, c.binding, c.frame_idx) for c in idle.conditioning] == [
-        (ANCHOR, "replace", 0),
-        (ANCHOR, "guide", 48),
-    ]
-    for request, frames in ((opening, 241), (cont, 241), (idle, 49)):
-        assert (request.width, request.height, request.fps, request.frames) == (576, 320, 24, frames)
+    for request in (opening, cont):  # without a motion prefix: the opening length, 288 frames published
+        assert (request.width, request.height, request.fps, request.frames) == (768, 448, 24, 289)
+        assert request.output_frames == recipe.SEGMENT_FRAMES
         assert decode_server_message(encode(request)) == request
 
 
 def test_each_mode_accepts_only_its_own_frame_count() -> None:
-    with pytest.raises(ProtocolError, match="241 frames"):
+    with pytest.raises(ProtocolError, match="289 frames"):
         RenderRequest.continuation(anchor_path=ANCHOR, frames=49, **_common())
-    with pytest.raises(ProtocolError, match="241 frames"):
-        RenderRequest.seeded_opening(image_path=UPLOAD, frames=49, **_common())
-    with pytest.raises(ProtocolError, match="49 frames"):
-        RenderRequest.idle(anchor_path=ANCHOR, frames=241, **_common())
+    with pytest.raises(ProtocolError, match="289 frames"):
+        RenderRequest.seeded_opening(image_path=UPLOAD, frames=313, **_common())
+    prefix = MotionPrefix(ACTION, 263, 24, recipe.MOTION_PREFIX_STRENGTH)
+    with pytest.raises(ProtocolError, match="313 frames"):
+        RenderRequest.continuation(anchor_path=ANCHOR, prefix=prefix, frames=289, **_common())
 
 
 @pytest.mark.parametrize(
@@ -104,15 +103,13 @@ def test_each_mode_accepts_only_its_own_frame_count() -> None:
         ("reference_bootstrap", [(UPLOAD, 0, "guide", 0.5)], "the soft-guide mode is gone"),
         ("continuation", [(ANCHOR, 0, "guide", 1.0)], "continuation replaces frame 0"),
         ("continuation", [(ANCHOR, 9, "replace", 1.0)], "continuation anchors frame 0"),
-        ("idle", [(ANCHOR, 0, "replace", 1.0)], "idle needs the end guide"),
-        ("idle", [(ANCHOR, 0, "replace", 1.0), (UPLOAD, 48, "guide", 1.0)], "same anchor at both ends"),
+        ("idle", [(ANCHOR, 0, "replace", 1.0)], "the idle mode is gone"),
     ],
 )
 def test_mode_conditioning_shapes_are_enforced(mode, items, why) -> None:
     conditioning = tuple(Conditioning(p, f, b, s) for p, f, b, s in items)
-    frames = 49 if mode in ("idle", "reference_bootstrap") else 241  # the mode's own profile
     with pytest.raises(ProtocolError, match="conditioning must|mode must be"):
-        RenderRequest(mode=mode, conditioning=conditioning, width=576, height=320, fps=24, frames=frames, **_common())
+        RenderRequest(mode=mode, conditioning=conditioning, width=768, height=448, fps=24, frames=289, **_common())
 
 
 def test_replace_must_start_a_causal_latent() -> None:
@@ -184,44 +181,43 @@ def test_strict_decoding() -> None:
     assert isinstance(decode_server_message(encode(ShutdownRequest())), ShutdownRequest)
 
 
-IDLE = "C:\\media\\published\\e0001-r000002-action\\idle.mp4"
+ACTION = "C:\\media\\published\\e0001-r000002-action\\action.mp4"
 
 
 def test_a_continuation_may_carry_a_motion_prefix_that_its_output_drops() -> None:
-    prefix = MotionPrefix(IDLE, 24, 24, recipe.MOTION_PREFIX_STRENGTH)
+    prefix = MotionPrefix(ACTION, 263, 24, recipe.MOTION_PREFIX_STRENGTH)
     cont = RenderRequest.continuation(anchor_path=ANCHOR, prefix=prefix, **_common())
     # The anchor stays the frame-0 conditioning; the prefix only adds the frames that preceded it.
-    assert protocol.expected_conditioning_shape("continuation", 241) == (("replace", 0, 1.0),)
-    assert cont.conditioning[0].path == ANCHOR and cont.frames == 241 and cont.output_frames == 217
+    assert protocol.expected_conditioning_shape("continuation", 313) == (("replace", 0, 1.0),)
+    # 313 rendered = 24 prefix frames + the anchor + 288 published frames: the output starts on the frame after the anchor.
+    assert cont.conditioning[0].path == ANCHOR and cont.frames == 313 and cont.output_frames == 288
     line = encode(cont)
     assert decode_server_message(line) == cont
-    assert json.loads(line)["prefix"] == {"path": IDLE, "start_frame": 24, "frames": 24, "strength": 1.0}
+    assert json.loads(line)["prefix"] == {"path": ACTION, "start_frame": 263, "frames": 24, "strength": 1.0}
     plain = RenderRequest.continuation(anchor_path=ANCHOR, **_common())
-    assert "prefix" not in plain.to_json() and plain.output_frames == 241  # protocol 1, unchanged
+    assert "prefix" not in plain.to_json() and (plain.frames, plain.output_frames) == (289, 288)
     assert recipe.MOTION_PREFIX_FRAMES % 8 == 0 and 8 <= recipe.MOTION_PREFIX_FRAMES <= recipe.MOTION_PREFIX_MAX_FRAMES
-    assert recipe.MOTION_PREFIX_MAX_FRAMES == recipe.IDLE_LOOP_FRAMES  # a prefix never wraps the idle loop
 
 
 def test_motion_prefix_shape_is_recipe_locked() -> None:
     def cont(**kw):
-        fields = {"path": IDLE, "start_frame": 24, "frames": 24, "strength": 1.0, **kw}
+        fields = {"path": ACTION, "start_frame": 263, "frames": 24, "strength": 1.0, **kw}
         return RenderRequest.continuation(anchor_path=ANCHOR, prefix=MotionPrefix(**fields), **_common())
 
-    for kw in ({"frames": 20}, {"frames": 0}, {"frames": 56}, {"strength": 0.5}, {"path": IDLE[:-4] + ".png"},
-               {"path": "relative\\idle.mp4"}, {"start_frame": -1}, {"frames": True}):  # fmt: skip
+    for kw in ({"frames": 20}, {"frames": 0}, {"frames": 56}, {"strength": 0.5}, {"path": ACTION[:-4] + ".png"},
+               {"path": "relative\\action.mp4"}, {"start_frame": -1}, {"frames": True}):  # fmt: skip
         with pytest.raises(ProtocolError):
             cont(**kw)
     for frames in (8, 32, 48):
-        assert cont(frames=frames).output_frames == 241 - frames
-    prefix = MotionPrefix(IDLE, 24, 24, 1.0)
-    for request in (RenderRequest.seeded_opening(image_path=UPLOAD, **_common()),
-                    RenderRequest.idle(anchor_path=ANCHOR, **_common())):  # fmt: skip
-        with pytest.raises(ProtocolError, match="only a continuation"):
-            dataclasses.replace(request, prefix=prefix)
+        assert cont(frames=frames).output_frames == 313 - frames - 1
+    prefix = MotionPrefix(ACTION, 263, 24, 1.0)
+    opening = RenderRequest.seeded_opening(image_path=UPLOAD, **_common())
+    with pytest.raises(ProtocolError, match="only a continuation"):
+        dataclasses.replace(opening, frames=313, prefix=prefix)
     good = cont().to_json()
     for data in (
         {**good, "prefix": None},
-        {**good, "prefix": [IDLE]},
+        {**good, "prefix": [ACTION]},
         {**good, "prefix": {**good["prefix"], "extra": 1}},
         {**good, "prefix": {k: v for k, v in good["prefix"].items() if k != "frames"}},
         {**good, "prefix": {**good["prefix"], "frames": 24.0}},
@@ -278,14 +274,14 @@ REFERENCE = "C:\\media\\published\\e0001-r000001-literal\\anchor.png"
 
 
 def test_a_continuation_may_carry_the_scene_reference_as_an_out_of_clip_guide() -> None:
-    prefix = MotionPrefix(IDLE, 24, 24, recipe.MOTION_PREFIX_STRENGTH)
+    prefix = MotionPrefix(ACTION, 263, 24, recipe.MOTION_PREFIX_STRENGTH)
     cont = RenderRequest.continuation(anchor_path=ANCHOR, prefix=prefix, reference_path=REFERENCE, **_common())
     assert cont.conditioning[0] == Conditioning(ANCHOR, 0, "replace", recipe.ANCHOR_REPLACE_STRENGTH)
     assert cont.reference == Conditioning(REFERENCE, recipe.REFERENCE_GUIDE_FRAME_IDX, "guide",
                                           recipe.REFERENCE_GUIDE_STRENGTH)  # fmt: skip
-    assert recipe.REFERENCE_GUIDE_FRAME_IDX < 0 and cont.output_frames == 217  # never an output frame
+    assert recipe.REFERENCE_GUIDE_FRAME_IDX < 0 and cont.output_frames == 288  # never an output frame
     assert decode_server_message(encode(cont)) == cont
-    assert protocol.expected_conditioning_shape("continuation", 241, reference=True) == (
+    assert protocol.expected_conditioning_shape("continuation", 313, reference=True) == (
         ("replace", 0, 1.0), ("guide", recipe.REFERENCE_GUIDE_FRAME_IDX, recipe.REFERENCE_GUIDE_STRENGTH))
     plain = RenderRequest.continuation(anchor_path=ANCHOR, **_common())
     assert plain.reference is None and len(plain.to_json()["conditioning"]) == 1  # without it: as before
@@ -294,9 +290,8 @@ def test_a_continuation_may_carry_the_scene_reference_as_an_out_of_clip_guide() 
 
 def test_the_reference_guide_is_recipe_locked_and_continuation_only() -> None:
     def data(mode: str, items: list[dict]) -> dict:
-        frames = 49 if mode == "idle" else 241
         return {"protocol": protocol.PROTOCOL_VERSION, "type": "render", "mode": mode, "conditioning": items,
-                "width": 576, "height": 320, "fps": 24, "frames": frames, **_common()}  # fmt: skip
+                "width": 768, "height": 448, "fps": 24, "frames": 289, **_common()}  # fmt: skip
 
     first = {"path": ANCHOR, "frame_idx": 0, "binding": "replace", "strength": 1.0}
     guide = {"path": REFERENCE, "frame_idx": recipe.REFERENCE_GUIDE_FRAME_IDX, "binding": "guide",
@@ -309,7 +304,6 @@ def test_the_reference_guide_is_recipe_locked_and_continuation_only() -> None:
         ("continuation", [guide, first]),
         ("continuation", [first, guide, guide]),
         ("seeded_opening", [first, guide]),
-        ("idle", [first, {**first, "frame_idx": 48, "binding": "guide"}, guide]),
     ]
     for mode, items in bad:
         with pytest.raises(ProtocolError):
@@ -317,7 +311,7 @@ def test_the_reference_guide_is_recipe_locked_and_continuation_only() -> None:
     with pytest.raises(ProtocolError, match="only a guide"):
         Conditioning(REFERENCE, -1, "replace", 1.0)
     with pytest.raises(ProtocolError):
-        protocol.expected_conditioning_shape("idle", 49, reference=True)
+        protocol.expected_conditioning_shape("idle", 289)  # the idle mode is gone
 
 
 # --- post-S13 D-ui: selectable sizes and per-step diffusion progress ---------------------------
@@ -328,10 +322,8 @@ def test_every_selectable_size_is_a_two_stage_size_for_every_mode(size) -> None:
     width, height = size
     assert width % 64 == 0 and height % 64 == 0 and recipe.stage1_size(width, height) == (width // 2, height // 2)
     kw = _common(width=width, height=height)
-    for request in (RenderRequest.seeded_opening(image_path=UPLOAD, **kw), RenderRequest.continuation(anchor_path=ANCHOR, **kw),
-                    RenderRequest.idle(anchor_path=ANCHOR, **kw)):  # fmt: skip
-        assert (request.width, request.height, request.fps) == (width, height, 24)
-        assert request.frames == (49 if request.mode == "idle" else 241)
+    for request in (RenderRequest.seeded_opening(image_path=UPLOAD, **kw), RenderRequest.continuation(anchor_path=ANCHOR, **kw)):
+        assert (request.width, request.height, request.fps, request.frames) == (width, height, 24, 289)
         assert decode_server_message(encode(request)) == request
     assert recipe.MEASURED_ACTION_S[size] > 0
 
@@ -342,7 +334,7 @@ def test_unsupported_sizes_are_rejected() -> None:
             RenderRequest.continuation(anchor_path=ANCHOR, **_common(width=width, height=height))
         with pytest.raises(ValueError):
             recipe.check_size(width, height)
-    assert recipe.DEFAULT_SIZE == (recipe.WIDTH, recipe.HEIGHT) == recipe.SIZES[0]
+    assert recipe.DEFAULT_SIZE == (recipe.WIDTH, recipe.HEIGHT) == (768, 448) and recipe.DEFAULT_SIZE in recipe.SIZES
 
 
 def test_diffusion_progress_may_count_steps() -> None:

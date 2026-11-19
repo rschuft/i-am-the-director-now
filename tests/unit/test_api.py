@@ -27,7 +27,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from i_am_the_director_now import __version__
-from i_am_the_director_now.domain.runtime import NormalizedUpload, Published, SceneRuntime, StagedAnchor, StagedIdle
+from i_am_the_director_now.domain.runtime import NormalizedUpload, Published, SceneRuntime, StagedAnchor
 from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_MP4, Complete
 from i_am_the_director_now.media import anchors
 from i_am_the_director_now.media.bundle import (
@@ -58,7 +58,6 @@ PORT = 8765
 BASE = f"http://127.0.0.1:{PORT}"
 TIMEOUT = 30.0
 ACTION_BYTES = bytes(range(256)) * 800  # 204800 bytes of "video"
-IDLE_BYTES = b"idle-loop-bytes" * 1000
 IMAGES = Path(__file__).resolve().parents[1] / "fixtures" / "images"
 REPO = Path(__file__).resolve().parents[2]
 
@@ -122,7 +121,7 @@ class FakeRenderer:
         return Complete(
             request.job_id, request.revision, request.mode, request.model_bundle_id, os.path.realpath(media),
             MEDIA_FORMAT_MP4, request.width, request.height, request.width // 2, request.height // 2, request.fps,
-            request.frames, True, 48000, request.frames / request.fps,
+            request.output_frames, True, 48000, request.output_frames / request.fps,
             {"conditioning_ms": 1.0, "diffusion_ms": 2.0, "decode_ms": 1.0, "encode_ms": 1.0, "total_ms": 5.0},
             1, 1, 1, 1, 1, 0, 4242, 1, 1, len(self.requests),
         )  # fmt: skip
@@ -136,8 +135,7 @@ class BundleMedia:
         self.published_root = root / "published"
         for d in (self.uploads_root, self.staging_root, self.published_root):
             d.mkdir(parents=True)
-        self.idle_gate: threading.Event | None = None
-        self.idle_renderers: list = []  # the IdleRenderer of every idle built (its prompt and size)
+        self.anchor_gate: threading.Event | None = None  # holds an image-only opening while it stages
 
     def normalize_upload(self, source, dest, *, width=576, height=320):
         image = anchors.normalize_upload(Path(source), Path(dest), width=width, height=height)
@@ -152,33 +150,24 @@ class BundleMedia:
         files = (stage_file_record(action, "action_video"), stage_file_record(anchor, "next_anchor"))
         ref = {"file": "anchor.png", "sha256": _sha(anchor)}
         frame0 = {"frame_idx": 0, "sha256": _sha(request.conditioning[0].path)}
-        body = {"job_id": request.job_id, "provenance": {"conditioning": [frame0]}}
+        body = {"job_id": request.job_id, "provenance": {"conditioning": [frame0]},
+                "media": {"action": {"video": {"frames": request.output_frames, "frame_rate": "24/1"}}}}  # fmt: skip
         write_part_manifest(staging, "action", files=files, anchor=ref, body=body)
         return StagedAnchor(anchor, ref["sha256"])
 
-    def _idle(self, staging: Path, anchor_sha: str, extra: list) -> StagedIdle:
-        if self.idle_gate is not None:
-            assert self.idle_gate.wait(TIMEOUT)
-        idle = staging / "idle.mp4"
-        idle.write_bytes(IDLE_BYTES)
-        files = [stage_file_record(idle, "idle_video"), *extra]
-        ref = {"file": "anchor.png", "sha256": anchor_sha}
-        write_part_manifest(staging, "idle", files=files, anchor=ref, body={"job_id": staging.name})
-        return StagedIdle(anchor_sha, "ltx")
-
-    def build_initial_idle(self, anchor, staging_dir, renderer):
-        self.idle_renderers.append(renderer)
-        staging_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(anchor, staging_dir / "anchor.png")
-        record = stage_file_record(staging_dir / "anchor.png", "canonical_anchor")
-        return self._idle(staging_dir, record.sha256, [record])
-
-    def build_idle(self, staging_dir, anchor, renderer):
-        self.idle_renderers.append(renderer)
-        return self._idle(staging_dir, _sha(anchor), [])
+    def stage_anchor(self, job_id, anchor, *, width, height):
+        if self.anchor_gate is not None:
+            assert self.anchor_gate.wait(TIMEOUT)
+        staging = self.staging_root / job_id
+        staging.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(anchor, staging / "anchor.png")
+        record = stage_file_record(staging / "anchor.png", "next_anchor")
+        ref = {"file": "anchor.png", "sha256": record.sha256}
+        write_part_manifest(staging, "anchor", files=(record,), anchor=ref, body={"job_id": job_id})
+        return StagedAnchor(staging / "anchor.png", record.sha256)
 
     def motion_prefix(self, anchor, anchor_sha256):
-        return first_frame("anchor", "fake media: no idle part")
+        return first_frame("anchor", "fake media: no action tail")
 
     def publish(self, staging_dir, bundle_id):
         done = publish_bundle(staging_dir, self.published_root, bundle_id)
@@ -315,7 +304,7 @@ def test_api_process_never_imports_torch() -> None:
 # --- seed uploads -------------------------------------------------------------------------
 
 
-def test_literal_anchor_upload_publishes_the_a0_idle_and_strips_metadata(client, rig) -> None:
+def test_literal_anchor_upload_publishes_its_anchor_and_strips_metadata(client, rig) -> None:
     response = _seed(client, _jpeg(exif=True))
     assert response.status_code == 202
     body = response.json()
@@ -323,24 +312,23 @@ def test_literal_anchor_upload_publishes_the_a0_idle_and_strips_metadata(client,
     preview = body["preview"]
     assert preview["url"] == f"/media/{preview['id']}/image.png"
 
-    still = client.get(preview["url"])  # immediately previewable, before A0's idle exists
+    still = client.get(preview["url"])  # immediately previewable
     assert still.status_code == 200 and still.headers["content-type"] == "image/png"
     assert still.headers["etag"] == f'"{preview["sha256"]}"' == f'"{hashlib.sha256(still.content).hexdigest()}"'
     image = Image.open(io.BytesIO(still.content))
-    assert image.size == (576, 320) and "exif" not in image.info and not image.getexif()
+    assert image.size == (768, 448) and "exif" not in image.info and not image.getexif()
 
     rig.wait_published(body["revision"])
     state = client.get("/api/state").json()
     assert state["epoch_status"] == "ready" and state["mode"] == "literal_anchor"
     current = state["current"]
-    assert current["kind"] == "initial-idle" and current["revision"] == body["revision"]
-    assert current["action_url"] is None
-    assert current["idle_url"] == f"/media/{current['bundle_id']}/idle.mp4"
-    assert client.get(current["idle_url"]).content == IDLE_BYTES
+    assert current["kind"] == "anchor" and current["revision"] == body["revision"]
+    assert current["action_url"] is None and "idle_url" not in current
+    assert client.get(current["anchor_url"]).status_code == 200
     assert state["head_anchor"]["sha256"] == preview["sha256"] == current["anchor_sha256"]  # A0 = the upload
     assert "path" not in state["head_anchor"]
-    assert [r.mode for r in rig.renderer.requests] == []  # the fake media builds the idle itself
-    assert rig.director.calls == []
+    assert [r.mode for r in rig.renderer.requests] == []  # nothing renders for an image-only opening
+    assert rig.director.calls == [] and state["segments"] == []  # nothing to play yet: the still stays up
 
 
 def test_seeded_opening_upload_renders_the_opening_first(client, rig) -> None:
@@ -353,7 +341,7 @@ def test_seeded_opening_upload_renders_the_opening_first(client, rig) -> None:
     assert [r.mode for r in rig.renderer.requests] == ["seeded_opening"]
     state = client.get("/api/state").json()
     current = state["current"]
-    assert current["kind"] == "action+idle"
+    assert current["kind"] == "action"
     assert client.get(current["action_url"]).content == ACTION_BYTES
     assert state["head_anchor"]["sha256"] != body["preview"]["sha256"]  # A0 = the opening's last frame
     opening = state["revisions"][-1]
@@ -367,13 +355,13 @@ def test_blank_seed_prompt_means_literal_anchor(client, rig) -> None:
     rig.wait_published(body["revision"])
 
 
-def test_continuation_before_a0_queues_and_the_initial_idle_stays_visible(client, rig) -> None:
-    rig.media.idle_gate = idle_gate = threading.Event()
+def test_continuation_before_a0_queues_and_the_starting_image_stays_visible(client, rig) -> None:
+    rig.media.anchor_gate = anchor_gate = threading.Event()
     seed = _seed(client).json()
     scene = client.post("/api/scene", json={"instruction": "set the table"})
     assert scene.status_code == 202
     queued = scene.json()
-    # Literal mode: directed against A0 while the A0 idle renders, but never rendered before it.
+    # Literal mode: directed against A0 while it is staged, but never rendered before it.
     assert queued["status"] in ("queued", "directing", "directed") and queued["instruction"] == "set the table"
 
     state = client.get("/api/state").json()
@@ -382,24 +370,25 @@ def test_continuation_before_a0_queues_and_the_initial_idle_stays_visible(client
     assert all(r.mode != "continuation" for r in rig.renderer.requests)  # nothing renders before A0
 
     rig.renderer.gates["continuation"] = render_gate = threading.Event()
-    idle_gate.set()
+    anchor_gate.set()
     rig.wait_published(seed["revision"])
     rig.runtime.wait_until(lambda s: s.active is not None and s.active.revision == queued["revision"], TIMEOUT)
     state = client.get("/api/state").json()
-    # The committed A0 idle is what plays while the continuation renders.
-    assert state["epoch_status"] == "ready" and state["current"]["kind"] == "initial-idle"
+    # The committed A0 is shown (as the still) while the continuation renders.
+    assert state["epoch_status"] == "ready" and state["current"]["kind"] == "anchor"
     assert state["rendering"]["active"]["revision"] == queued["revision"]
-    assert client.get(state["current"]["idle_url"]).status_code == 200
+    assert client.get(state["current"]["anchor_url"]).status_code == 200
 
     render_gate.set()
     rig.wait_published(queued["revision"])
     state = client.get("/api/state").json()
-    assert state["current"]["kind"] == "action+idle" and state["current"]["revision"] == queued["revision"]
+    assert state["current"]["kind"] == "action" and state["current"]["revision"] == queued["revision"]
     directions = [(r["revision"], r["kind"], r["status"]) for r in state["revisions"]]
     assert directions == [(seed["revision"], "literal_anchor", "published"),
                           (queued["revision"], "continuation", "published")]  # fmt: skip
-    a0_idle = state["revisions"][0]["media"]
-    assert a0_idle["kind"] == "initial-idle" and client.get(a0_idle["idle_url"]).content == IDLE_BYTES
+    a0 = state["revisions"][0]["media"]
+    assert a0["kind"] == "anchor" and a0["action_url"] is None
+    assert [v["revision"] for v in state["segments"]] == [queued["revision"]]  # the only playable segment
 
 
 def test_scene_is_refused_without_a_scene_and_validates_text(client) -> None:
@@ -466,11 +455,13 @@ def test_seed_rejects_oversize_invalid_and_malformed_uploads(client, rig, monkey
 
 def test_preferences_accept_only_the_validated_profiles(client) -> None:
     state = client.get("/api/state").json()
-    assert state["preferences"] == {"width": 576, "height": 320, "fps": 24}
+    assert state["preferences"] == {"width": 768, "height": 448, "fps": 24}  # a new scene's default, no stored choice
     assert state["profiles"] == [
-        {"width": 576, "height": 320, "fps": 24, "action_frames": 241, "idle_frames": 49, "action_s": 15.0, "default": True},
-        {"width": 768, "height": 448, "fps": 24, "action_frames": 241, "idle_frames": 49, "action_s": 21.0, "default": False},
-        {"width": 1024, "height": 576, "fps": 24, "action_frames": 241, "idle_frames": 49, "action_s": 32.0,
+        {"width": 576, "height": 320, "fps": 24, "action_frames": 288, "action_s": recipe.MEASURED_ACTION_S[(576, 320)],
+         "default": False},
+        {"width": 768, "height": 448, "fps": 24, "action_frames": 288, "action_s": recipe.MEASURED_ACTION_S[(768, 448)],
+         "default": True},
+        {"width": 1024, "height": 576, "fps": 24, "action_frames": 288, "action_s": recipe.MEASURED_ACTION_S[(1024, 576)],
          "default": False},
     ]  # fmt: skip
     ok = client.patch("/api/preferences", json={"width": 768, "height": 448, "fps": 24})
@@ -485,32 +476,30 @@ def test_preferences_accept_only_the_validated_profiles(client) -> None:
 
 def test_a_size_change_applies_to_the_next_new_scene_only(client, rig) -> None:
     first = _seed(client).json()
-    assert first["size"] == {"width": 576, "height": 320}
+    assert first["size"] == {"width": 768, "height": 448}
     rig.wait_published(first["revision"])
     assert client.patch("/api/preferences", json={"width": 1024, "height": 576, "fps": 24}).status_code == 200
-    # The running scene keeps its size: its next action renders at 576x320.
+    # The running scene keeps its size: its next action renders at 768x448.
     cont = client.post("/api/scene", json={"instruction": "she waves"}).json()
     rig.wait_published(cont["revision"])
-    assert (rig.renderer.requests[-1].width, rig.renderer.requests[-1].height) == (576, 320)
+    assert (rig.renderer.requests[-1].width, rig.renderer.requests[-1].height) == (768, 448)
     state = client.get("/api/state").json()
-    assert state["scene_size"] == {"width": 576, "height": 320}
+    assert state["scene_size"] == {"width": 768, "height": 448}
     assert state["preferences"] == {"width": 1024, "height": 576, "fps": 24}
-    # The next new scene renders every part at the new size: the upload, the opening and its idle.
+    # The next new scene renders every part at the new size: the upload and the opening.
     second = _seed(client, prompt=SEED).json()
     assert second["size"] == {"width": 1024, "height": 576}
     assert Image.open(io.BytesIO(client.get(second["preview"]["url"]).content)).size == (1024, 576)
     rig.wait_published(second["revision"])
     opening = rig.renderer.requests[-1]
-    assert (opening.mode, opening.width, opening.height, opening.frames) == ("seeded_opening", 1024, 576, 241)
-    idle = rig.media.idle_renderers[-1]
-    assert (idle.width, idle.height) == (1024, 576)
+    assert (opening.mode, opening.width, opening.height, opening.frames) == ("seeded_opening", 1024, 576, 289)
     cont2 = client.post("/api/scene", json={"instruction": "he sits down"}).json()
     rig.wait_published(cont2["revision"])
     assert (rig.renderer.requests[-1].width, rig.renderer.requests[-1].height) == (1024, 576)
     state = client.get("/api/state").json()
     assert state["scene_size"] == {"width": 1024, "height": 576}
     sizes = {r["revision"]: r["size"] for r in state["revisions"]}
-    assert sizes[first["revision"]] == sizes[cont["revision"]] == {"width": 576, "height": 320}
+    assert sizes[first["revision"]] == sizes[cont["revision"]] == {"width": 768, "height": 448}
     assert sizes[second["revision"]] == sizes[cont2["revision"]] == {"width": 1024, "height": 576}
     settings = client.get("/api/settings").json()["size"]
     assert settings["next"] == {"width": 1024, "height": 576} and settings["scene"] == {"width": 1024, "height": 576}
@@ -529,14 +518,14 @@ def test_director_off_sends_the_typed_text_as_is(client, rig) -> None:
     record = next(r for r in client.get("/api/state").json()["revisions"] if r["revision"] == response.json()["revision"])
     assert record["direct"] is True and record["direction_mode"] == "direct"
     assert record["instruction"] == typed and record["resolved_prompt"] == typed
-    assert set(record["prompts"]) == {"idle"}  # no director prompt was used
+    assert not record["prompts"]  # no director prompt was used
     # Director on (default) for the next submission: the director runs again.
     on = client.post("/api/scene", json={"instruction": "she sits down"}).json()
     rig.wait_published(on["revision"])
     assert rig.director.calls == [("continuation", "she sits down")]
     record = next(r for r in client.get("/api/state").json()["revisions"] if r["revision"] == on["revision"])
     assert record["direct"] is False and record["direction_mode"] == "image_grounded_enhancement"
-    assert set(record["prompts"]) == {"director_system", "idle"}
+    assert set(record["prompts"]) == {"director_system"}
     # The idempotency fingerprint covers the switch: the same key with another switch is another request.
     headers = {"Idempotency-Key": "k-direct"}
     assert client.post("/api/scene", json={"instruction": "x y", "direct": True}, headers=headers).status_code == 202
@@ -581,62 +570,54 @@ def test_render_progress_reaches_the_state_and_the_event_log(client, rig) -> Non
              if e.kind in ("job.progress", "job.stage") and e.revision == cont["revision"]]  # fmt: skip
     assert kinds == [("job.progress", "accepted", None, "render"), ("job.progress", "diffusion", None, "render"),
                      ("job.progress", "diffusion", 3, "render"), ("job.stage", None, None, "package"),
-                     ("job.stage", None, None, "idle"), ("job.stage", None, None, "publish")]  # fmt: skip
+                     ("job.stage", None, None, "publish")]  # fmt: skip
     assert client.get("/api/state").json()["rendering"]["active"] is None  # cleared on publish
 
 
 def test_settings_list_edit_restore_and_record_prompt_fingerprints(client, rig) -> None:
     settings = client.get("/api/settings").json()
     prompts = {p["id"]: p for p in settings["prompts"]}
-    assert list(prompts) == ["director_system", "appearance_request", "idle"]
-    idle = prompts["idle"]
-    assert idle["text"] == idle["default_text"] == recipe.IDLE_PROMPT and not idle["edited"] and idle["editable"]
-    assert idle["sha256"] == prompt_sha256(recipe.IDLE_PROMPT) and idle["max_chars"] == recipe.MAX_LTX_PROMPT_CHARS
-    edit_file = rig.settings.config_dir / "idle.prompt.md"
+    assert list(prompts) == ["director_system", "appearance_request"]
+    appearance = prompts["appearance_request"]
+    assert appearance["text"] == appearance["default_text"] and not appearance["edited"] and appearance["editable"]
+    edit_file = rig.settings.config_dir / "appearance.request.md"
     assert not edit_file.exists()
 
-    seed = _seed(client).json()
-    rig.wait_published(seed["revision"])
-    first = client.post("/api/scene", json={"instruction": "she waves"}).json()
-    rig.wait_published(first["revision"])
-
-    edited_text = "The people breathe calmly. The camera holds a static frame."
-    saved = client.put("/api/settings/prompts/idle", json={"text": edited_text + "\r\n"})
+    edited_text = "Describe only the people in the frame."
+    saved = client.put("/api/settings/prompts/appearance_request", json={"text": edited_text + "\r\n"})
     assert saved.status_code == 200
     view = saved.json()
     assert view["edited"] and view["text"] == edited_text and view["sha256"] == prompt_sha256(edited_text)
     assert edit_file.read_text(encoding="utf-8") == edited_text + "\n"
-    second = client.post("/api/scene", json={"instruction": "she sits down"}).json()
-    rig.wait_published(second["revision"])
-    assert rig.media.idle_renderers[-1].prompt == edited_text  # the next direction's idle renders with the edit
 
-    restored = client.post("/api/settings/prompts/idle/restore", content=b"{}",
+    restored = client.post("/api/settings/prompts/appearance_request/restore", content=b"{}",
                            headers={"Content-Type": "application/json"})  # fmt: skip
     assert restored.status_code == 200 and not restored.json()["edited"] and not edit_file.exists()
-    third = client.post("/api/scene", json={"instruction": "she stands up"}).json()
-    rig.wait_published(third["revision"])
-    assert rig.media.idle_renderers[-1].prompt == recipe.IDLE_PROMPT
 
-    records = {r["revision"]: r for r in client.get("/api/state").json()["revisions"]}
-    default_sha, edited_sha = prompt_sha256(recipe.IDLE_PROMPT), prompt_sha256(edited_text)
-    assert records[seed["revision"]]["prompts"] == {"idle": default_sha}
-    assert records[first["revision"]]["prompts"]["idle"] == default_sha
-    assert records[second["revision"]]["prompts"]["idle"] == edited_sha  # the fingerprint change is recorded
-    assert records[third["revision"]]["prompts"]["idle"] == default_sha
-    assert rig.runtime.store.load_record(second["revision"]).prompts["idle"] == edited_sha  # persisted too
-    assert any(e.kind == "idle.prompt" and e.data["sha256"] == edited_sha for e in rig.runtime.events_after(0))
+
+def test_a_leftover_idle_prompt_edit_file_is_inert(client, rig) -> None:
+    leftover = rig.settings.config_dir / "idle.prompt.md"
+    leftover.parent.mkdir(parents=True, exist_ok=True)
+    leftover.write_text("An idle prompt edited in an earlier build.\n", encoding="utf-8")
+    assert [p["id"] for p in client.get("/api/settings").json()["prompts"]] == ["director_system", "appearance_request"]
+    assert client.get("/api/settings/prompts/idle").status_code in (404, 405)
+    assert client.put("/api/settings/prompts/idle", json={"text": "x y z"}).status_code == 404
+    seed = _seed(client).json()
+    rig.wait_published(seed["revision"])
+    assert leftover.read_text(encoding="utf-8") == "An idle prompt edited in an earlier build.\n"  # kept, never read
 
 
 def test_settings_reject_invalid_prompts_and_unknown_ids(client, rig) -> None:
-    for bad in ("", "   ", "x" * (recipe.MAX_LTX_PROMPT_CHARS + 1), "<|turn>system", "bad \x00 byte"):
-        response = client.put("/api/settings/prompts/idle", json={"text": bad})
+    for bad in ("", "   ", "x" * 4001, "<|turn>system", "bad \x00 byte"):
+        response = client.put("/api/settings/prompts/appearance_request", json={"text": bad})
         assert response.status_code == 422, bad
-    assert not (rig.settings.config_dir / "idle.prompt.md").exists()
+    assert not (rig.settings.config_dir / "appearance.request.md").exists()
     assert client.put("/api/settings/prompts/nope", json={"text": "x"}).status_code == 404
     assert client.post("/api/settings/prompts/nope/restore", content=b"{}").status_code == 404
-    assert client.put("/api/settings/prompts/idle", json={"text": "ok", "extra": 1}).status_code == 422
+    assert client.put("/api/settings/prompts/appearance_request", json={"text": "ok", "extra": 1}).status_code == 422
     # Saving the shipped text is no edit (no file); a director prompt edit is long but within its limit.
-    assert not client.put("/api/settings/prompts/idle", json={"text": recipe.IDLE_PROMPT}).json()["edited"]
+    shipped = client.get("/api/settings").json()["prompts"][1]["default_text"]
+    assert not client.put("/api/settings/prompts/appearance_request", json={"text": shipped}).json()["edited"]
     long = "# Director\n" + "Keep every sentence short and visual. " * 300
     view = client.put("/api/settings/prompts/director_system", json={"text": long}).json()
     assert view["edited"] and len(view["text"]) <= view["max_chars"] == 12_000
@@ -648,74 +629,91 @@ def test_settings_writes_need_the_launch_token(rig) -> None:
     with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as c:
         # No GET / first: no token cookie.
         assert c.get("/api/settings").status_code == 200  # reads are allowed (same-origin page)
-        assert c.put("/api/settings/prompts/idle", json={"text": "x y z"}).status_code == 403
-        assert c.post("/api/settings/prompts/idle/restore", content=b"{}").status_code == 403
-        assert c.put("/api/settings/prompts/idle", json={"text": "x y z"},
+        assert c.put("/api/settings/prompts/appearance_request", json={"text": "x y z"}).status_code == 403
+        assert c.post("/api/settings/prompts/appearance_request/restore", content=b"{}").status_code == 403
+        assert c.put("/api/settings/prompts/appearance_request", json={"text": "x y z"},
                      headers={"Origin": "http://evil.example"}).status_code == 403  # fmt: skip
-    assert not (rig.settings.config_dir / "idle.prompt.md").exists()
+    assert not (rig.settings.config_dir / "appearance.request.md").exists()
 
 
 def test_playback_leases_are_idempotent_and_media_must_exist(client, rig) -> None:
     body = _seed(client).json()
     rig.wait_published(body["revision"])
-    idle = client.get("/api/state").json()["current"]["idle_url"].removeprefix("/media/")
-    beat = {"holder": "tab-1", "action": "heartbeat", "media": [idle]}
-    assert client.post("/api/playback", json=beat).json() == {"holder": "tab-1", "leases": [idle]}
-    assert client.post("/api/playback", json=beat).json() == {"holder": "tab-1", "leases": [idle]}
-    assert idle in client.app.state.leases.leased()
-    unknown = client.post("/api/playback", json={**beat, "media": ["e9999-r000001-a0idle/idle.mp4"]})
+    anchor = client.get("/api/state").json()["current"]["anchor_url"].removeprefix("/media/")
+    beat = {"holder": "tab-1", "action": "heartbeat", "media": [anchor]}
+    assert client.post("/api/playback", json=beat).json() == {"holder": "tab-1", "leases": [anchor]}
+    assert client.post("/api/playback", json=beat).json() == {"holder": "tab-1", "leases": [anchor]}
+    assert anchor in client.app.state.leases.leased()
+    unknown = client.post("/api/playback", json={**beat, "media": ["e9999-r000001-anchor/anchor.png"]})
     assert unknown.status_code == 404
-    release = {"holder": "tab-1", "action": "release", "media": [idle]}
+    release = {"holder": "tab-1", "action": "release", "media": [anchor]}
     assert client.post("/api/playback", json=release).json() == {"holder": "tab-1", "leases": []}
     assert client.post("/api/playback", json=release).json() == {"holder": "tab-1", "leases": []}
     assert client.app.state.leases.leased() == set()
     assert client.post("/api/playback", json={**beat, "holder": "../x"}).status_code == 422
 
 
-def test_reclaimed_bundles_404_and_leave_state_while_leased_ones_are_kept(rig) -> None:
-    # Ceiling for 3.5 bundles: the seeded A0 bundle (kept: current A0) and the head are
-    # always kept; older history goes first unless a player leases it.
-    rig.ceiling = int(3.5 * (len(ACTION_BYTES) + len(IDLE_BYTES)))
+def test_an_earlier_scene_is_reclaimed_while_the_current_scene_and_leases_are_kept(rig) -> None:
+    # Ceiling for 3.5 action bundles: every bundle of the CURRENT scene is always kept; an earlier
+    # scene's bundles go oldest first unless a player leases them.
+    rig.ceiling = int(3.5 * len(ACTION_BYTES))
     with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as client:
         assert client.get("/").status_code == 200
-        a0 = rig.wait_published(_seed(client, prompt=SEED).json()["revision"]).result.bundle_id
 
         def direct(text: str) -> str:
             revision = client.post("/api/scene", json={"instruction": text}).json()["revision"]
             return rig.wait_published(revision).result.bundle_id
 
+        a0 = rig.wait_published(_seed(client, prompt=SEED).json()["revision"]).result.bundle_id
         b2 = direct("set the table")
-        leased = f"{b2}/idle.mp4"  # a player keeps b2 ...
+        b3 = direct("pour the wine")
+        leased = f"{b2}/action.mp4"  # a page still holds b2 of the first scene ...
         beat = {"holder": "tab-1", "action": "heartbeat", "media": [leased], "ttl_s": 60}
         assert client.post("/api/playback", json=beat).status_code == 200
         rows = rig.runtime.store.lease_rows()
         assert [(r["holder"], r["media"], r["asset_id"], r["kind"]) for r in rows if r["kind"] == "browser"] == [
             ("tab-1", leased, f"bundle:{b2}", "browser")]  # fmt: skip  # journaled in SQLite
-        assert {r["holder"] for r in rows if r["kind"] == "server"} >= {"server:head", "server:a0"}
-        b3 = direct("pour the wine")
-        b4 = direct("light the candles")  # over the ceiling: b3 (oldest unleased history) goes
+
+        # A new scene: the previous one is history now, reclaimed once the tree is over the ceiling.
+        c0 = rig.wait_published(_seed(client, prompt=SEED).json()["revision"]).result.bundle_id
+        c2 = direct("the new scene goes on")
         published = rig.media.published_root
-        assert (published / a0).is_dir() and (published / b2).is_dir() and (published / b4).is_dir()
-        assert not (published / b3).exists()
-        assert client.get(f"/media/{b3}/idle.mp4").status_code == 404
-        assert client.get(f"/media/{b2}/idle.mp4", headers={"Range": "bytes=0-9"}).status_code == 206
+        assert (published / c0).is_dir() and (published / c2).is_dir()  # the current scene is whole
+        assert (published / b2).is_dir()  # leased
+        assert not (published / a0).exists() and not (published / b3).exists()
+        assert client.get(f"/media/{a0}/action.mp4").status_code == 404
+        assert client.get(f"/media/{b2}/action.mp4", headers={"Range": "bytes=0-9"}).status_code == 206
         state = client.get("/api/state").json()
-        views = {v["revision"]: v["media"] for v in state["revisions"]}
+        assert [v["bundle_id"] for v in state["segments"]] == [c0, c2]
+        views = {r["revision"]: r["media"] for r in state["revisions"]}
         by_bundle = {r.result.bundle_id: r.revision for r in rig.runtime.snapshot().records}
         assert views[by_bundle[b3]] is None and views[by_bundle[b2]]["bundle_id"] == b2  # live media only
-        assert state["revisions"][-2]["instruction"] == "pour the wine"  # history keeps the words
-        assert client.post("/api/playback", json={**beat, "media": [f"{b3}/idle.mp4"]}).status_code == 404
+        assert client.post("/api/playback", json={**beat, "media": [f"{b3}/action.mp4"]}).status_code == 404
         media = state["diagnostics"]["media"]
-        assert media["ceiling_bytes"] == rig.ceiling and media["last"]["reclaimed"]["first"] == [f"bundle:{b3}"]
-        assert media["last"]["managed_bytes"] <= rig.ceiling and media["startup"]["trigger"] == "startup"
+        assert media["ceiling_bytes"] == rig.ceiling and media["startup"]["trigger"] == "startup"
+        assert state["scene_media"]["bundles"] == 2 and state["scene_media"]["over_ceiling"] is False
 
         # Release: b2 is unprotected history now; the next publish reclaims it.
         client.post("/api/playback", json={"holder": "tab-1", "action": "release", "media": []})
         assert [r for r in rig.runtime.store.lease_rows() if r["kind"] == "browser"] == []
-        b5 = direct("blow them out")
-        assert not (published / b2).exists() and (published / b5).is_dir() and (published / a0).is_dir()
+        c3 = direct("and on")
+        assert not (published / b2).exists() and (published / c3).is_dir() and (published / c0).is_dir()
         states = {a["id"]: a["state"] for a in rig.runtime.store.assets()}
         assert states[f"bundle:{b2}"] == states[f"bundle:{b3}"] == "deleted"
+
+
+def test_the_segments_list_is_the_whole_scene_in_order(client, rig) -> None:
+    opening = rig.wait_published(_seed(client, prompt=SEED).json()["revision"])
+    second = rig.wait_published(client.post("/api/scene", json={"instruction": "set the table"}).json()["revision"])
+    state = client.get("/api/state").json()
+    segments = state["segments"]
+    assert [s["bundle_id"] for s in segments] == [opening.result.bundle_id, second.result.bundle_id]
+    first = segments[0]
+    assert first["stream_url"] == f"/media/{first['bundle_id']}/action.fmp4" and first["frames"] == 288
+    assert first["fps"] == 24 and first["duration_s"] == 12.0 and first["revision"] == opening.revision
+    assert client.get(first["action_url"]).status_code == 200
+    # This rig's fake media has no FFmpeg tools; the real remux is covered by the browser contract.
+    assert client.get(first["stream_url"]).status_code == 503
 
 
 # --- media ----------------------------------------------------------------------------------
@@ -809,7 +807,7 @@ def test_staging_bundles_and_tampered_bundles_are_not_served(client, rig, publis
     action = rig.media.published_root / bundle / "action.mp4"
     action.write_bytes(bytes(reversed(action.read_bytes())))
     assert client.get(f"/media/{bundle}/action.mp4").status_code == 404
-    assert client.get(f"/media/{bundle}/idle.mp4").status_code == 404
+    assert client.get(f"/media/{bundle}/anchor.png").status_code == 404
 
 
 # --- security ---------------------------------------------------------------------------------
@@ -1006,7 +1004,7 @@ def test_events_are_ordered_published_with_media_and_resume_after_last_event_id(
         first = json.loads(messages[0]["data"])
         assert first["preview"]["url"].endswith("/image.png")
         done = json.loads(messages[-1]["data"])
-        assert done["media"]["idle_url"].endswith("/idle.mp4") and done["media"]["kind"] == "initial-idle"
+        assert done["media"]["anchor_url"].endswith("/anchor.png") and done["media"]["kind"] == "anchor"
         assert all(len(m["data"]) < 4096 for m in messages)  # small state events, never media bytes
 
         # Reconnect with Last-Event-ID from the middle: exactly the rest, in order.
@@ -1071,7 +1069,7 @@ def test_shutdown_ends_open_event_streams_at_once_without_cancelling_them(rig, c
 
 # --- restart (S10) ------------------------------------------------------------------------------
 
-DEFAULT_PREFERENCES = {"width": 576, "height": 320, "fps": 24}
+STORED_PREFERENCES = {"width": 576, "height": 320, "fps": 24}  # a stored choice other than the default
 
 
 def _launch(rig: Rig) -> TestClient:
@@ -1086,28 +1084,29 @@ def test_state_after_a_restart_serves_the_committed_head_and_preferences_persist
         rig.wait_published(_seed(c).json()["revision"])
         scene = c.post("/api/scene", json={"instruction": "set the table"}).json()
         rig.wait_published(scene["revision"])
-        assert c.patch("/api/preferences", json=DEFAULT_PREFERENCES).status_code == 200
+        assert c.patch("/api/preferences", json=STORED_PREFERENCES).status_code == 200
         before = c.get("/api/state").json()
         context_before = c.get("/api/director/context").json()
     assert rig.runtime.closed and rig.runtime.faults == []
     store = SqliteSceneStore.open(rig.settings.state_db_file, MediaRoots.of(rig.media))
     try:
-        assert store.load_preferences() == DEFAULT_PREFERENCES
+        assert store.load_preferences() == STORED_PREFERENCES
     finally:
         store.close()
 
     with _launch(rig) as c:  # a new launch: new token, new runtime, the same database and media
         assert c.get("/").status_code == 200
         state = c.get("/api/state").json()
-        assert state["current"] == before["current"] and state["current"]["kind"] == "action+idle"
+        assert state["current"] == before["current"] and state["current"]["kind"] == "action"
         assert state["head_anchor"] == before["head_anchor"] and state["epoch"] == before["epoch"]
         assert state["epoch_status"] == "ready" and state["stream"] != before["stream"] and state["seq"] == 0
         assert state["rendering"] == {"active": None, "pending_revision": None, "director_busy": False}
-        assert state["preferences"] == DEFAULT_PREFERENCES
+        assert state["preferences"] == STORED_PREFERENCES
         assert [r["revision"] for r in state["revisions"]] == [r["revision"] for r in before["revisions"]]
         assert state["revisions"][-1]["media"] == before["revisions"][-1]["media"]
-        idle = c.get(state["current"]["idle_url"])  # the player resumes the head's idle loop
-        assert idle.status_code == 200 and idle.content == IDLE_BYTES
+        assert state["segments"] == before["segments"]  # every segment of the scene is playable again
+        action = c.get(state["current"]["action_url"])
+        assert action.status_code == 200 and action.content == ACTION_BYTES
         recovery = state["recovery"]
         assert recovery["head_bundle_id"] == before["current"]["bundle_id"] and recovery["interrupted_revisions"] == []
         assert recovery["store"]["file"] == "state.sqlite3" and recovery["store"]["schema_version"] == SCHEMA_VERSION
@@ -1133,7 +1132,7 @@ def test_a_stored_preference_that_is_no_longer_validated_is_ignored(tmp_path) ->
     store.save_preferences({"fps": 30})
     store.close()
     with _launch(rig) as c:
-        assert c.get("/api/state").json()["preferences"] == DEFAULT_PREFERENCES
+        assert c.get("/api/state").json()["preferences"] == {"width": 768, "height": 448, "fps": 24}  # the default
 
 
 def test_scene_context_lists_planned_requests_apart_from_rendered_ones(client, rig) -> None:
@@ -1199,3 +1198,82 @@ def test_model_selection_is_read_only_diagnostics_with_the_last_known_good(tmp_p
         assert store.last_model_launch()["gpu_bundle_id"] == "ltx25-distilled@ffffffffffff"
     finally:
         store.close()
+
+
+# --- data of earlier builds (post-S13 E) ----------------------------------------------------
+
+
+def test_a_scene_of_an_earlier_build_resumes_whole_and_continues_from_its_action_tail(tmp_path) -> None:
+    """A database and action+idle bundles exactly as a build with the idle loop left them."""
+    from i_am_the_director_now.domain.coordinator import anchor_id_for
+    from i_am_the_director_now.domain.types import (
+        AnchorInfo,
+        DirectionMode,
+        EpochStart,
+        EpochStatus,
+        Phase,
+        RenderProfile,
+        RevisionKind,
+        RevisionResult,
+        SeedMode,
+        SessionRecord,
+        Step,
+        UploadRef,
+    )
+    from i_am_the_director_now.media.prefix import choose_motion_prefix
+    from i_am_the_director_now.steering.scene_context import SceneContext
+
+    from .legacy_media import legacy_action_bundle
+
+    rig = Rig(tmp_path)
+    rig.persistent = True
+    rig.media.motion_prefix = choose_motion_prefix  # the real decision over the old bundle's parts
+    upload_path = rig.media.uploads_root / "upload_00112233445566aa.png"
+    Image.new("RGB", (576, 320), (40, 50, 60)).save(upload_path)
+    upload = UploadRef(str(upload_path), _sha(upload_path))
+    old_profile = RenderProfile(576, 320, 24, 241)  # what the earlier build recorded for its scenes
+    store = SqliteSceneStore.open(rig.settings.state_db_file, MediaRoots.of(rig.media))
+    context = SceneContext(epoch=1, context_revision=1)
+    store.save_step(Step((), (), (), epoch_start=EpochStart(1, SeedMode.SEEDED_OPENING, 1, SEED, upload, context, old_profile)))
+    for revision, kind, words in ((1, RevisionKind.SEEDED_OPENING, SEED), (2, RevisionKind.CONTINUATION, "set the table")):
+        job = f"e0001-r{revision:06d}-{'opening' if revision == 1 else 'action'}"
+        png = io.BytesIO()
+        Image.new("RGB", (576, 320), (revision * 20, 90, 120)).save(png, "PNG")
+        directory = legacy_action_bundle(rig.media.published_root, job, anchor_bytes=png.getvalue(), frames=217,
+                                         conditioning_sha256=upload.sha256)  # fmt: skip
+        anchor = AnchorInfo(anchor_id_for(revision), hashlib.sha256(png.getvalue()).hexdigest(),
+                            str(directory / "anchor.png"), revision, "render_last_frame")  # fmt: skip
+        context = context.with_committed_beat(context_revision=revision + 1, revision=revision, requested=words,
+                                              appearance=None, appearance_origin=None)  # fmt: skip
+        result = RevisionResult(job, f"{job}/action.mp4", f"{job}/idle.mp4", anchor.anchor_id, anchor.sha256, "ltx")
+        record = SessionRecord(revision=revision, epoch=1, kind=kind, instruction=words, resolved_prompt=words,
+                               direction_mode=DirectionMode.DIRECT, director_failure=None, gpu_bundle_id=GPU,
+                               cpu_director_id=None, director_prompt_sha256=None, context_revision=context.context_revision,
+                               render_profile=old_profile, boundary_anchor_id=None, boundary_anchor_sha256=upload.sha256,
+                               job_id=job, status=Phase.PUBLISHED, result=result, error=None, timings_ms={})  # fmt: skip
+        store.save_step(Step((), (), (record,), commit=(anchor, job, context),
+                             epoch_status=(1, EpochStatus.READY) if revision == 1 else None))  # fmt: skip
+    store.close()
+
+    with _launch(rig) as c:
+        assert c.get("/").status_code == 200
+        state = c.get("/api/state").json()
+        assert state["epoch_status"] == "ready" and state["recovery"]["interrupted_revisions"] == []
+        assert state["current"]["kind"] == "action+idle" and "idle_url" not in state["current"]
+        assert state["scene_size"] == {"width": 576, "height": 320}  # the old scene keeps its size
+        segments = state["segments"]
+        assert [s["bundle_id"] for s in segments] == ["e0001-r000001-opening", "e0001-r000002-action"]
+        assert segments[1]["frames"] == 217 and segments[1]["duration_s"] == 217 / 24  # plays its own length
+        assert c.get(segments[0]["action_url"]).content == b"old action frames"
+
+        nxt = c.post("/api/scene", json={"instruction": "she sits down", "direct": True}).json()
+        record = rig.wait_published(nxt["revision"])
+        request = rig.renderer.requests[-1]
+        assert request.prefix is not None and request.prefix.path.endswith(r"e0001-r000002-action\action.mp4")
+        assert (request.prefix.start_frame, request.prefix.frames) == (217 - 25, 24)  # the old action's tail
+        assert (request.frames, request.output_frames, request.width, request.height) == (313, 288, 576, 320)
+        assert record.conditioning["mode"] == "motion_prefix" and record.conditioning["source"] == "action_tail"
+        after = c.get("/api/state").json()
+        assert len(after["segments"]) == 3 and after["segments"][-1]["frames"] == 288
+        assert after["current"]["kind"] == "action"
+    assert rig.runtime.faults == []

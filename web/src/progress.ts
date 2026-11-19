@@ -1,7 +1,7 @@
 // The header's progress bar for the current direction (pure; post-S13 D-ui).
 //
 // A direction moves through steps: the director writes (CPU), the action renders (GPU: conditioning,
-// diffusion, decode, encode), the action is packaged, the idle renders, the bundle publishes. A step
+// diffusion, decode, encode), the segment is packaged, the bundle publishes. A step
 // is determinate only where a real count exists: inside the diffusion phase the GPU worker reports
 // finished denoising steps (step of steps). Every other step is shown as running without a fraction;
 // nothing here is ever derived from elapsed time.
@@ -11,7 +11,7 @@ import type { ActiveJob, RevisionView, StateSnapshot } from "./api";
 export type StepState = "done" | "active" | "pending";
 
 export interface ProgressStep {
-  key: "director" | "action" | "package" | "idle" | "publish";
+  key: "director" | "action" | "package" | "publish";
   label: string;
   state: StepState;
   fraction: number | null; // 0..1 only when a real count exists (diffusion steps), else null
@@ -34,17 +34,16 @@ const PHASE_TEXT: Record<string, string> = {
 };
 
 function plan(record: RevisionView | undefined, kind: string): ProgressStep["key"][] {
-  if (kind === "literal_anchor") return ["idle", "publish"];
+  if (kind === "literal_anchor") return ["publish"];
   const direct = record?.direct || record?.direction_mode === "direct";
   const steps: ProgressStep["key"][] = direct ? [] : ["director"];
-  return [...steps, "action", "package", "idle", "publish"];
+  return [...steps, "action", "package", "publish"];
 }
 
 const LABELS: Record<ProgressStep["key"], string> = {
   director: "Director",
   action: "Action",
   package: "Finishing",
-  idle: "Idle",
   publish: "Publishing",
 };
 
@@ -73,9 +72,6 @@ export function progressFor(snapshot: StateSnapshot | null): ProgressView | null
     if (active.stage === "render") {
       current = "action";
       detail = renderDetail(active);
-    } else if (active.stage === "idle") {
-      current = "idle";
-      detail = active.progress ? renderDetail(active) : { text: "starting", fraction: null };
     } else if (active.stage === "package") {
       current = "package";
     } else {
