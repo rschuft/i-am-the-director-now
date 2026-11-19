@@ -126,6 +126,27 @@ def test_the_canned_director_composes_the_protocol_prompts_through_the_product_d
         assert "scarf" in appearance
 
 
+def test_protocol_revision_widens_only_the_portrait_opening_and_freezes_the_falsifiers() -> None:
+    table, portrait = P.steps("table"), P.steps("portrait")
+    assert P.PROTOCOL_ID == "i1-chain-2"
+    assert "pulls back" in portrait[0].action and "pulls back" not in table[0].action
+    assert [(s.segment, s.kind) for s in table] == [(s.segment, s.kind) for s in portrait]
+    assert [s.action for s in portrait[1:]] == [a.format(p="man", she="he", her="his") for _, _, _, a in P._STEPS[1:]]
+    assert [s.action for s in table] == [a.format(p="woman", she="she", her="her") for _, _, _, a in P._STEPS]
+    assert P.FALSIFIERS == {"scarf_neck_red_min": 0.15, "camera_face_ratio_max": 0.85}
+
+
+def test_the_scarf_falsifier_reads_the_neck_band() -> None:
+    from identity_eval.score_run import red_fraction
+
+    frame = np.full((448, 768, 3), 128, np.uint8)
+    frame[300:400, 300:400] = (120, 10, 30)  # a dark red scarf right under the face box
+    frame[0:448, 0:150] = (150, 20, 20)  # red furniture at the side, outside the band
+    assert red_fraction(frame, (300.0, 200.0, 100.0, 100.0)) == pytest.approx(1.0)
+    assert red_fraction(frame, (450.0, 100.0, 100.0, 100.0)) == 0.0
+    assert red_fraction(frame, None) is None
+
+
 def test_face_models_separate_the_two_fixtures() -> None:
     from identity_eval.d5d import REFERENCE_IMAGES
     from identity_eval.eval_models import ModelUnavailable
