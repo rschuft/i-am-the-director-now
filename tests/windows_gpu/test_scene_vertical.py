@@ -8,8 +8,8 @@
     context) -> action render from A0 -> package -> publish -> next anchor.
 
 Everything runs through ``SceneRuntime`` and the pure coordinator; nothing here chooses a
-prompt. Media go to a scratch media root under the test's temp directory. Opt-in and gated on
-the verified LTX bundle. A segment publishes 288 frames (12 s, the Owner's post-S13 E decision):
+prompt. The database, media, logs and prompt edits are scratch roots under the test's temp directory
+(``scratch_roots.py``). Opt-in and gated on the verified LTX bundle. A segment publishes 288 frames (12 s, the Owner's post-S13 E decision):
     .venv\\Scripts\\python.exe -I -m pytest -m windows_gpu tests/windows_gpu/test_scene_vertical.py -s
 """
 
@@ -31,6 +31,8 @@ from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.media.ffmpeg import FFmpegTools, ffmpeg_args, probe, run_tool
 from i_am_the_director_now.models.resolver import BundleUnavailableError, resolve_bundle, select_bundle
 from i_am_the_director_now.settings import load_settings
+
+from .scratch_roots import scratch_settings
 
 pytestmark = [pytest.mark.windows_gpu, pytest.mark.skipif(sys.platform != "win32", reason="Windows GPU worker")]
 
@@ -80,7 +82,7 @@ def test_seeded_opening_then_literal_continuation_through_the_runtime(tmp_path) 
     media.mkdir()
     worker_cfg = WorkerConfig(allow_roots=(media,), cwd=SETTINGS.local_dir, log_file=tmp_path / "gpu-worker.log")
     started = time.perf_counter()
-    runtime = start_scene_runtime(SETTINGS, media_root=media, worker_config=worker_cfg)
+    runtime = start_scene_runtime(scratch_settings(tmp_path / "roots"), media_root=media, worker_config=worker_cfg)
     director_start_s = time.perf_counter() - started
     client, service = runtime.renderer, runtime.director.service
     pids: list[int] = []

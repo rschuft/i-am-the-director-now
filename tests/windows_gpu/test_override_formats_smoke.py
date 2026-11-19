@@ -195,7 +195,7 @@ def test_default_bundle_still_renders(tmp_path) -> None:
         assert not any(n.startswith("iatdn-weight-decode") for n in names), names
         _, action = _requests(media, anchor, bundle.bundle_id)
         t0 = time.perf_counter()
-        result = adapter.render(action, Path(action.output_dir), lambda phase: None)
+        result = adapter.render(action, Path(action.output_dir), lambda *progress: None)  # (phase, step, steps)
         timings = {k: getattr(result, k) for k in ("conditioning_ms", "diffusion_ms", "decode_ms", "encode_ms")}
         evidence["action"] = {"wall_s": time.perf_counter() - t0, "timings": timings,
                               "peak_vram_gib": result.peak_vram_bytes / GiB, "media_path": str(result.media_path)}  # fmt: skip

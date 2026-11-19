@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 
+from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.client import GpuWorkerClient, WorkerConfig, ltx_bundle_probe
 from i_am_the_director_now.inference.protocol import RenderRequest
 from i_am_the_director_now.media.anchors import normalize_upload, sha256_file, verify_anchor
@@ -32,6 +33,8 @@ from i_am_the_director_now.media.ffmpeg import FFmpegTools
 from i_am_the_director_now.media.package import package_action
 from i_am_the_director_now.models.resolver import BundleUnavailableError, select_bundle
 from i_am_the_director_now.settings import load_settings
+
+from .scratch_roots import scratch_settings
 
 pytestmark = [pytest.mark.windows_gpu, pytest.mark.skipif(sys.platform != "win32", reason="Windows GPU worker")]
 
@@ -51,7 +54,7 @@ except BundleUnavailableError as exc:
 
 
 def _ffprobe(path: Path) -> dict:
-    tools = json.loads((SETTINGS.config_dir / "ffmpeg.json").read_text(encoding="utf-8"))
+    tools = json.loads(SETTINGS.ffmpeg_config_file.read_text(encoding="utf-8"))
     out = subprocess.run(
         [tools["ffprobe"], "-v", "error", "-count_frames", "-show_streams", "-show_format", "-of", "json", str(path)],
         capture_output=True, text=True, check=True, creationflags=NO_WINDOW,
@@ -59,11 +62,11 @@ def _ffprobe(path: Path) -> dict:
     return json.loads(out)
 
 
-def _director_prompts(media: Path):
+def _director_prompts(media: Path, scratch: Path):
     from i_am_the_director_now.steering.director import AnchorRef, start_director_service
     from i_am_the_director_now.steering.scene_context import SceneContext
 
-    service = start_director_service(SETTINGS)
+    service = start_director_service(scratch_settings(scratch))  # the shipped prompts, a scratch log
     try:
         sha = service.prompts.current().sha256
         opening = service.director.resolve_opening(media / "opening.png", SEED_PROMPT, sha)
@@ -94,7 +97,7 @@ def test_seeded_opening_then_continuation_on_one_resident_worker(tmp_path) -> No
     media.mkdir()
     normalize_upload(IMAGES / "portrait.jpg", media / "opening.png")  # the product's literal first frame
     shutil.copy(IMAGES / "person_beside_table.jpg", media / "anchor_0000.jpg")
-    opening_dir, cont_dir, director_pid = _director_prompts(media)
+    opening_dir, cont_dir, director_pid = _director_prompts(media, tmp_path / "roots")
     for direction in (opening_dir, cont_dir):
         print(f"\ndirector {direction.mode} ({direction.original_text!r}): {direction.prompt}")
 
@@ -179,7 +182,7 @@ def _package_real_actions(media: Path, jobs) -> None:
         manifest = read_part_manifest(packed.staging_dir, "action")  # seal + file checksums verify
         assert manifest == packed.manifest and manifest["publishable"] is False
         verify_anchor(packed.anchor.path, packed.anchor.sha256, 768, 448)
-        assert packed.anchor.frame_index == 240
+        assert packed.anchor.frame_index == recipe.SEGMENT_FRAMES - 1 == 287  # the last of the 288 published frames
         prov = manifest["provenance"]
         assert (prov["mode"], prov["revision"]) == (request.mode, request.revision)
         assert prov["model_bundle_id"] == LTX.bundle_id

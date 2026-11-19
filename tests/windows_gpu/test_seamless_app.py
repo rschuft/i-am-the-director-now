@@ -12,7 +12,6 @@ Nothing under ``.local\\data``, ``.local\\media`` or ``.local\\logs`` is touched
 
 from __future__ import annotations
 
-import dataclasses
 import importlib.util
 import json
 import os
@@ -26,8 +25,10 @@ import pytest
 import uvicorn
 
 from i_am_the_director_now.models.resolver import BundleUnavailableError, resolve_bundle, select_bundle
-from i_am_the_director_now.server.api import create_app, default_runtime_factory
-from i_am_the_director_now.settings import Settings, load_settings
+from i_am_the_director_now.server.api import AppServer, create_app, default_runtime_factory
+from i_am_the_director_now.settings import load_settings
+
+from .scratch_roots import scratch_settings
 
 pytestmark = [pytest.mark.windows_gpu, pytest.mark.skipif(sys.platform != "win32", reason="Windows GPU worker")]
 
@@ -54,33 +55,6 @@ player = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(player)
 
 
-@dataclasses.dataclass(frozen=True)
-class ScratchSettings(Settings):
-    """The app's settings with every path it writes redirected under ``scratch``."""
-
-    scratch: Path = Path(".")
-
-    @property
-    def config_dir(self) -> Path:
-        return self.scratch / "config"
-
-    @property
-    def ffmpeg_config_file(self) -> Path:
-        return self.repo_root / ".local" / "config" / "ffmpeg.json"
-
-    @property
-    def data_dir(self) -> Path:
-        return self.scratch / "data"
-
-    @property
-    def media_dir(self) -> Path:
-        return self.scratch / "media"
-
-    @property
-    def logs_dir(self) -> Path:
-        return self.scratch / "logs"
-
-
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -89,14 +63,11 @@ def _free_port() -> int:
 
 class Launch:
     def __init__(self, scratch: Path, port: int) -> None:
-        self.settings = ScratchSettings(repo_root=REPO, port=port, scratch=scratch)
-        for path in (self.settings.state_db_file, self.settings.gpu_worker_log, self.settings.director_log,
-                     self.settings.config_dir, self.settings.media_dir):  # fmt: skip
-            assert Path(path).is_relative_to(scratch), path
+        self.settings = scratch_settings(scratch, port)
         self.app = create_app(self.settings, runtime_factory=lambda s: default_runtime_factory(s, warm_up=True),
                               web_dist=REPO / "web" / "dist")  # fmt: skip
-        self.server = uvicorn.Server(uvicorn.Config(self.app, host="127.0.0.1", port=port, log_level="warning",
-                                                    timeout_graceful_shutdown=3))  # fmt: skip
+        self.server = AppServer(uvicorn.Config(self.app, host="127.0.0.1", port=port, log_level="warning",
+                                               timeout_graceful_shutdown=3))  # fmt: skip
         self.thread = threading.Thread(target=self.server.run, daemon=True)
         self.base = f"http://127.0.0.1:{port}"
 
@@ -136,8 +107,7 @@ def _wait_segments(page, count: int) -> None:
 def test_a_real_scene_plays_gaplessly_repeats_and_survives_a_restart(tmp_path) -> None:
     from playwright.sync_api import sync_playwright
 
-    for sub in ("config", "data", "media", "logs", "edge-temp"):
-        (tmp_path / sub).mkdir()
+    (tmp_path / "edge-temp").mkdir()
     os.environ["TEMP"] = os.environ["TMP"] = str(tmp_path / "edge-temp")
     port = _free_port()
     launch = Launch(tmp_path, port)

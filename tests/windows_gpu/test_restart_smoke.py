@@ -9,8 +9,9 @@ The app runs IN this process (the real :func:`create_app` with the real runtime 
 uvicorn on a loopback port in a thread), because a clean stop needs the app's own shutdown path
 (``should_exit`` -> lifespan -> runtime.close(): director and GPU worker stopped, SQLite closed);
 a windowless child app can only be killed. Each launch starts its own CPU director and GPU worker
-(child processes in kill-on-close jobs) and opens ``.local\\data\\state.sqlite3`` afresh; media
-land in the real ``.local\\media`` tree, as for a user. Timings go to ``<tmp_path>/s10-restart.json``.
+(child processes in kill-on-close jobs) and opens the database afresh. The database, media, logs and prompt
+edits are scratch roots under the test's temp directory (``scratch_roots.py``). Timings go to
+``<tmp_path>/s10-restart.json``.
 Opt-in, gated on the verified model bundles; run in the foreground under memwatch:
     .venv\\Scripts\\python.exe -I tests\\windows_gpu\\memwatch.py --out <dir> -- <abs python.exe> -I -m pytest
         -m windows_gpu tests/windows_gpu/test_restart_smoke.py -s --basetemp <dir>
@@ -30,8 +31,10 @@ import pytest
 import uvicorn
 
 from i_am_the_director_now.models.resolver import BundleUnavailableError, resolve_bundle
-from i_am_the_director_now.server.api import create_app
+from i_am_the_director_now.server.api import AppServer, create_app
 from i_am_the_director_now.settings import load_settings
+
+from .scratch_roots import ScratchSettings, scratch_settings
 
 pytestmark = [pytest.mark.windows_gpu, pytest.mark.skipif(sys.platform != "win32", reason="Windows app")]
 
@@ -108,11 +111,11 @@ def _wait_published(stream, revision: int, started: float) -> dict:
 class Launch:
     """One application lifetime in this process: start, serve, clean stop."""
 
-    def __init__(self, port: int) -> None:
-        settings = load_settings(port=port)
-        self.app = create_app(settings)
+    def __init__(self, port: int, scratch: Path) -> None:
+        self.settings = scratch_settings(scratch, port)
+        self.app = create_app(self.settings)
         config = uvicorn.Config(self.app, host="127.0.0.1", port=port, log_level="warning", timeout_graceful_shutdown=3)
-        self.server = uvicorn.Server(config)
+        self.server = AppServer(config)  # the product's server: open event streams end when shutdown begins
         self.thread = threading.Thread(target=self.server.run, name=f"app-{port}", daemon=True)
         self.base = f"http://127.0.0.1:{port}"
 
@@ -134,16 +137,17 @@ class Launch:
         return round(time.perf_counter() - t0, 2)
 
 
-def _part(bundle_id: str) -> dict:
-    return json.loads((SETTINGS.media_published_dir / bundle_id / "action.part.json").read_text(encoding="ascii"))
+def _part(settings: ScratchSettings, bundle_id: str) -> dict:
+    return json.loads((settings.media_published_dir / bundle_id / "action.part.json").read_text(encoding="ascii"))
 
 
 @pytest.mark.skipif(SKIP is not None, reason=SKIP or "")
 def test_restart_restores_the_head_and_the_director_context(tmp_path) -> None:
     port = _free_port()
-    evidence: dict = {"port": port, "db": str(SETTINGS.state_db_file.relative_to(REPO))}
+    roots = tmp_path / "roots"
     pids: dict[str, int | None] = {}
-    launch = Launch(port)
+    launch = Launch(port, roots)
+    evidence: dict = {"port": port, "db": str(launch.settings.state_db_file)}
     try:
         # --- launch 1 ---------------------------------------------------------------------
         _mark("launch1_start")
@@ -171,7 +175,7 @@ def test_restart_restores_the_head_and_the_director_context(tmp_path) -> None:
         before = http.get("/api/state").json()
         context_before = http.get("/api/director/context").json()
         assert before["current"]["bundle_id"] == published["data"]["bundle_id"]
-        pids["gpu_worker_1"] = _part(before["current"]["bundle_id"])["provenance"]["worker"]["worker_pid"]
+        pids["gpu_worker_1"] = _part(launch.settings, before["current"]["bundle_id"])["provenance"]["worker"]["worker_pid"]
         http.close()
         evidence["launch1_stop_s"] = launch.stop()
         _mark("launch1_stopped")
@@ -180,7 +184,7 @@ def test_restart_restores_the_head_and_the_director_context(tmp_path) -> None:
 
         # --- launch 2 (a fresh port: no dependence on the old listener's socket state) ------
         evidence["port_2"] = port = _free_port()
-        launch = Launch(port)
+        launch = Launch(port, roots)
         _mark("launch2_start")
         evidence["launch2_ready_s"] = launch.start()
         http = httpx.Client(base_url=launch.base, timeout=httpx.Timeout(30.0, read=60.0))
@@ -211,7 +215,7 @@ def test_restart_restores_the_head_and_the_director_context(tmp_path) -> None:
             done = _wait_published(stream, second["revision"], t3)
             evidence["second_action_published_s"] = round(time.perf_counter() - t3, 2)
         _mark("second_published")
-        part = _part(done["data"]["bundle_id"])["provenance"]
+        part = _part(launch.settings, done["data"]["bundle_id"])["provenance"]
         source = part["director"]["source"]
         evidence["second"] = {
             "bundle_id": done["data"]["bundle_id"],

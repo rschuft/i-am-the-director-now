@@ -1,13 +1,13 @@
 """Real S07 smoke through HTTP only: the app started by its real start path, one literal upload,
 the A0 anchor over SSE, "set the table", its bundle, and a ranged fetch of the action MP4.
 
-The app runs exactly as ``scripts\\start.ps1`` starts it (``.venv\\Scripts\\python.exe -I -m
-i_am_the_director_now --port N`` without VIRTUAL_ENV/CONDA_PREFIX/PYTHONHOME/PYTHONPATH), hidden in
+The app runs through its own entry point as ``scripts\\start.ps1`` starts it (``.venv\\Scripts\\python.exe -I``,
+without VIRTUAL_ENV/CONDA_PREFIX/PYTHONHOME/PYTHONPATH), on scratch roots (``scratch_roots.py``: the same ``main``
+with its database, media, logs and prompt edits under the test's temp directory), hidden in
 its own job object (:class:`ManagedChild`); its CPU director and GPU worker are its own children.
 pwsh itself is not the launcher here: the Microsoft Store build of pwsh started the app outside
 the caller's job object (observed in S07), so a tree kill through it left the app running. At
-the end the whole tree is terminated and every process is checked gone. Media land in the app's
-managed ``.local\\media`` tree, as for a user. Opt-in, gated on the verified model bundles:
+the end the whole tree is terminated and every process is checked gone. Opt-in, gated on the verified model bundles:
     .venv\\Scripts\\python.exe -I -m pytest -m windows_gpu tests/windows_gpu/test_api_smoke.py -s
 """
 
@@ -24,6 +24,8 @@ import pytest
 from i_am_the_director_now.childproc import ManagedChild, child_environment
 from i_am_the_director_now.models.resolver import BundleUnavailableError, resolve_bundle
 from i_am_the_director_now.settings import load_settings
+
+from .scratch_roots import scratch_settings
 
 pytestmark = [pytest.mark.windows_gpu, pytest.mark.skipif(sys.platform != "win32", reason="Windows app")]
 
@@ -98,8 +100,10 @@ def test_http_seed_direction_action_and_range(tmp_path) -> None:
     env = child_environment(drop_names=("VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONHOME", "PYTHONPATH"))
     evidence: dict = {"port": port}
     started = time.perf_counter()
+    roots = scratch_settings(tmp_path / "roots", port)
+    launcher = Path(__file__).with_name("scratch_roots.py")
     app = ManagedChild(
-        [str(REPO / ".venv" / "Scripts" / "python.exe"), "-I", "-m", "i_am_the_director_now", "--port", str(port)],
+        [str(REPO / ".venv" / "Scripts" / "python.exe"), "-I", str(launcher), str(roots.scratch), "--port", str(port)],
         env=env, cwd=REPO, log_file=tmp_path / "app.log",
     )  # fmt: skip
     pids: dict[str, int] = {"app_launcher": app.pid}
@@ -167,7 +171,7 @@ def test_http_seed_direction_action_and_range(tmp_path) -> None:
         record = final["revisions"][-1]
         keys = ("instruction", "direction_mode", "timings_ms")
         evidence["continuation"] = {k: record[k] for k in keys}
-        bundle = SETTINGS.media_published_dir / action["data"]["bundle_id"]
+        bundle = roots.media_published_dir / action["data"]["bundle_id"]
         part = json.loads((bundle / "action.part.json").read_text(encoding="ascii"))
         pids["gpu_worker"] = part["provenance"]["worker"]["worker_pid"]
         http.close()
