@@ -408,23 +408,18 @@ def test_unknown_slot_folders_and_loose_files_are_reported_never_adopted(site) -
 # --- LoRA -------------------------------------------------------------------------------------------
 
 
-def test_a_lora_is_validated_but_never_applied(site) -> None:
+def test_the_s11_single_file_lora_layout_is_refused_and_loads_nothing(site) -> None:
+    """Since I3 a LoRA is a folder (tests/unit/test_lora_slot.py); a loose file is reported, never loaded."""
     default_id = select_bundle(site.settings, "ltx").bundle_id
     lora = site.slot("lora")
     write_safetensors(lora / "edit.safetensors", {"diffusion_model.block.0.lora_A.weight": ("BF16", [2, 4]),
                                                    "diffusion_model.block.0.lora_B.weight": ("BF16", [4, 2])})  # fmt: skip
-    (lora / "manifest.toml").write_text(
-        'base_model = "Lightricks/LTX-2.5"\nrecipe_id = "distilled-2.5-two-stage"\nstrength = 0.8\n', encoding="utf-8"
-    )
+    (lora / "manifest.toml").write_text('base_model = "x"\nstrength = 0.8\nkind = "identity"\n', encoding="utf-8")
     gpu = select_bundle(site.settings, "ltx")
-    report = _report(gpu, "lora")
-    assert report.status == "rejected" and report.reason == ov.LORA_NOT_APPLIED and report.problems == ()
-    assert report.manifest["strength"] == 0.8
-    assert gpu.bundle_id == default_id and all(f.source == "default" for f in gpu.identity)
-    (lora / "manifest.toml").unlink()
-    write_safetensors(lora / "edit.safetensors", STRUCTURES["video_vae"])
-    problems = _report(select_bundle(site.settings, "ltx"), "lora").problems
-    assert any("no LoRA tensors" in p for p in problems) and any("manifest.toml is required" in p for p in problems)
+    reports = {r.slot: r for r in gpu.slots}
+    assert reports["lora/edit.safetensors"].status == "rejected"
+    assert "outside a LoRA folder" in reports["lora/edit.safetensors"].reason
+    assert gpu.loras == () and gpu.bundle_id == default_id and all(f.source == "default" for f in gpu.identity)
 
 
 # --- director slot -------------------------------------------------------------------------------

@@ -465,7 +465,7 @@ changed.
 | `video_vae\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 video VAE |
 | `audio_vae\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 audio VAE |
 | `spatial_upscaler\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 x2 latent spatial upscaler |
-| `lora\` | checked for format only, **never applied** | The locked recipe uses no LoRA |
+| `lora\<name>\` | one `.safetensors` + `manifest.toml` per LoRA folder (up to 3 folders) | A LoRA for the LTX-2.5 transformer (see *LoRAs* below) |
 
 At startup each non-empty slot is checked without loading any weights:
 
@@ -526,6 +526,57 @@ files, every slot with `selected`/`rejected`/`disabled` and the reason, the
 director fallback, and the previous launch as `last_known_good`) and
 `GET /api/director/status` → `models`. The same report is stored per launch in
 `state.sqlite3` (`model_launches`).
+
+### LoRAs
+
+A LoRA changes the video transformer a little (for example to keep one person's
+face). LoRAs are loaded at startup, like every replacement, and there is no
+LoRA menu. Put each LoRA in **its own folder** under `.local\models\overrides\lora\`:
+
+```text
+.local\models\overrides\lora\
+    me\
+        my-face.safetensors
+        manifest.toml
+```
+
+`manifest.toml` is required:
+
+```toml
+base_model = "LTX-2.5 distilled"   # what the LoRA was trained for (reported, not checked)
+strength = 0.8                       # -2 .. 2; the total multiplier (0 = loaded, but changes nothing)
+kind = "identity"                    # "identity" or "reference-adapter"
+trigger = "ohwx man"                 # optional: the word it was trained with (put it in your prompts)
+source = "https://..."               # optional
+notes = "..."                        # optional
+```
+
+- **How many:** at most 3 load: two `identity` LoRAs and one `reference-adapter`.
+  Folders are taken in name order; one more than that is refused with the reason
+  and the app starts without it.
+- **Formats:** the usual LTX LoRA files: `<module>.lora_A.weight` /
+  `lora_B.weight` or `lora_down.weight` / `lora_up.weight` pairs, with or without
+  the `diffusion_model.` prefix, with or without `alpha` (folded in as alpha / rank).
+  Refused by name: LoKr, LoHa, DoRA, full-weight or difference patches, kohya
+  `lora_unet_...` names, and any text-encoder or VAE tensors (only the transformer
+  takes LoRAs). A `reference-adapter` may carry extra tensors (they are loaded but
+  not used yet); an `identity` LoRA may not.
+- **Checks at startup (from the file header, no weights read):** every pair is
+  complete, **every** target is a weight of the LTX-2.5 transformer (nothing is
+  silently dropped), and the factor shapes fit those weights. `base_model` is
+  shown as you wrote it: LTX-2.3 and LTX-2.5 LoRAs have the same shapes, so the
+  app cannot tell them apart; a LoRA trained on another base can load and look wrong.
+- **What happens:** when the video model is first loaded into RAM, each LoRA is
+  added into the weights once (with dithered rounding, so small changes are not lost
+  in the 8-bit weights); after that it costs nothing: the same RAM, the same render
+  time. It works with the downloaded transformer and with a replaced one (for example
+  the INT8 files). Your LoRA files are only read, never changed.
+- **Where to see it:** `diagnostics.models` lists each LoRA (`gpu.loras`: path,
+  size, SHA-256, strength, format, fuse rule) and each folder under `slots` as
+  `lora/<name>` with `selected` or `rejected` and the reason. Adding, removing or
+  changing a LoRA (or its strength) gives the GPU bundle a new id; an empty `lora\`
+  folder keeps the id of a launch without LoRAs.
+- **Turning them off** without moving files: `IATDN_DISABLE_OVERRIDES=lora`.
 
 **Running without your replacements (files stay in place):** set
 `IATDN_DISABLE_OVERRIDES` before starting. `1`, `true` or `all` ignores every

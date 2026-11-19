@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.inference import recipe
+from i_am_the_director_now.models.formats import read_safetensors_header
 from i_am_the_director_now.models.manifest import BUNDLE_SPECS, read_bundle_manifest
 from i_am_the_director_now.models.overrides import (
     DEFAULT,
@@ -26,6 +27,7 @@ from i_am_the_director_now.models.overrides import (
     SelectedBundle,
     compute_bundle_id,
     select_director_override,
+    select_lora_slot,
     select_ltx_overrides,
     unknown_entries,
 )
@@ -106,12 +108,19 @@ def select_bundle(
         disabled = disabled_slots()
     base = resolve_bundle(settings, name)
     files = _default_identities(settings, name, base)
-    reports = ()
+    reports: tuple = ()
+    loras: tuple = ()
     if use_overrides:
         hashes = HashCache(hash_cache_file(settings))
         defaults = {role: f.path for role, f in files.items()}
         select = select_ltx_overrides if name == "ltx" else select_director_override
         adopted, reports = select(settings.models_overrides_dir, defaults, hashes, disabled)
+        if name == "ltx":
+            transformer = BUNDLE_SPECS[name].files[0]
+            loras, lora_reports = select_lora_slot(
+                settings.models_overrides_dir, lambda: read_safetensors_header(defaults[transformer]), hashes, disabled
+            )
+            reports = (*reports, *lora_reports)
         files.update(adopted)
         hashes.save()
     label = BUNDLE_SPECS[name].label
@@ -120,13 +129,14 @@ def select_bundle(
     return SelectedBundle(
         name=name,
         label=label,
-        bundle_id=compute_bundle_id(label, base.revision, identity, extra),
+        bundle_id=compute_bundle_id(label, base.revision, identity, extra, loras),
         base_bundle_id=base.bundle_id,
         revision=base.revision,
         files={f.role: f.path for f in identity},
         identity=identity,
         slots=reports,
         identity_extra=extra,
+        loras=loras,
     )
 
 

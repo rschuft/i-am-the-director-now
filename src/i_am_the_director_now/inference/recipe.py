@@ -14,8 +14,10 @@ Upstream facts this recipe relies on (pinned LTX-2 f0f2f860, ltx-pipelines 1.6.2
   (a segment without a motion prefix) and 313 = 8*39 + 1 (a continuation with one).
 * With no chunk configuration the pipeline renders the whole clip as one chunk
   (``distilled.py:302-303``); long clips decode in 80-frame temporal VAE tiles (24 overlap).
-* The distilled sigma schedules are fixed inside the pipeline (8 stage-1 steps, then the
-  stage-2 refinement schedule); there is no step parameter to tune.
+* ``DistilledPipeline.__call__`` takes the denoising schedules as ``stage_1_sigmas`` /
+  ``stage_2_sigmas`` (defaults ``DISTILLED_SIGMAS``: 8 stage-1 steps, ``STAGE_2_DISTILLED_SIGMAS``:
+  the 3-step stage-2 refinement). The recipe locks those defaults: the adapter never passes other
+  schedules (``ltx_adapter.DIFFUSION_STEPS`` counts them).
 * ``ImageConditioningInput.replace`` must target pixel frame 0 or ``1 + 8k``;
   ``ImageConditioningInput.guide`` accepts any pixel frame.
 """
@@ -124,6 +126,21 @@ TEXT_ENCODER_OFFLOAD_MODE = "disk"
 RETENTION = "active-units-in-pinned-host-ram-except-text-encoder"
 # Alternative (not selected): OFFLOAD_MODE = "none" with RETENTION = "clean-units-in-host-ram"
 # builds whole blocks on the GPU per call from pageable RAM; ltx_adapter maps both.
+
+# --- Launch-time LoRAs (I3) -----------------------------------------------------------------
+# LoRAs from the LoRA slot (models/lora.py) are fused ONCE, when the transformer is RAM-filled,
+# into the retained (page-locked) weights, through upstream's own LoRA path (DistilledPipeline
+# loras= -> LoRAFuser, product (B * strength) @ A). The fuse rule is ours: the delta is
+# aggregated in float32 and the sum weight + delta is rounded to the stored dtype (FP8 e4m3 for
+# the fp8-cast block linears, BF16 elsewhere) by DITHERED (stochastic) rounding, with a fixed
+# seed per weight key so every fill is reproducible. Plain round-to-nearest (upstream's FP8 path
+# without Triton) loses most of a small delta: FP8 e4m3 keeps 3 mantissa bits.
+# Basis: docs/build-provenance.md "Launch-time LoRAs (I3)".
+LORA_FUSE_RULE = "iatdn-dither-v1"
+LORA_DITHER_SEED = 20261119
+LORA_MAX = 3  # one reference adapter + two identity LoRAs
+LORA_MAX_PER_KIND = {"reference-adapter": 1, "identity": 2}
+LORA_STRENGTH_RANGE = (-2.0, 2.0)
 
 # Default-size profile (a scene at another size uses profile_for(mode, width, height)).
 ACTION_PROFILE: tuple[int, int, int, int] = (WIDTH, HEIGHT, FPS, SEGMENT_FRAMES)

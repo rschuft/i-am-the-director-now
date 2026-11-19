@@ -12,8 +12,9 @@ Slot                    Holds
 ``video_vae\\``          one LTX-2.5 video VAE ``.safetensors`` (+ optional manifest)
 ``audio_vae\\``          one LTX-2.5 audio VAE ``.safetensors`` (+ optional manifest)
 ``spatial_upscaler\\``   one LTX-2.5 x2 latent spatial upscaler ``.safetensors`` (+ optional manifest)
-``lora\\``               validated for format only and never applied: the locked recipe enables
-                        no LoRA
+``lora\\``               launch-time LoRAs (I3): one folder per LoRA, ``lora\\<id>\\`` with one
+                        ``.safetensors`` + ``manifest.toml``; validated here (:mod:`.lora`) and
+                        fused into the transformer at its RAM fill (``inference.lora_fuse``)
 ======================  =====================================================================
 
 Rules. Overrides are read once, at launch (:func:`select_bundle`); nothing reloads them while the
@@ -51,7 +52,10 @@ Identity. Each effective bundle id is ``<label>@<12 hex>``: the SHA-256 of a can
 identity - every selected file's role, source (default/override), relative path, byte size and
 SHA-256 (and, for a file decoded at load, its format descriptor and the decoder version), plus
 the LTX upstream commit, recipe id and quantization policy (GPU) or the llama.cpp build
-(director). A file read as it is stored adds nothing, so default bundle ids do not change. Default files use the SHA-256 verified at download; override files
+(director). A file read as it is stored adds nothing, so default bundle ids do not change. Each
+loaded LoRA (I3) adds its folder id, relative path, byte size, SHA-256, strength, kind, format and
+fuse-rule id; with no LoRA loaded nothing is added, so the ids stay those of an empty LoRA slot.
+Default files use the SHA-256 verified at download; override files
 are hashed once and cached by (path, size, mtime) in ``.local\\cache\\model-hashes.json``, so a
 restart does not rehash them.
 """
@@ -76,11 +80,18 @@ from i_am_the_director_now.models.formats import (
     read_safetensors_header,
     sniff,
 )
+from i_am_the_director_now.models.lora import (
+    LORA_DIR_ENV,
+    LORA_SLOT,
+    LoraIdentity,
+    lora_dir,
+    select_loras,
+    transformer_model_keys,
+)
 from i_am_the_director_now.models.manifest import DIRECTOR, LTX
 from i_am_the_director_now.models.weight_formats import DECODER_VERSION, UnsupportedFormat, WeightFormat, detect_file
 
 DIRECTOR_SLOT = "director"
-LORA_SLOT = "lora"
 # LTX slot -> the default component's repository path (manifest.LTX.files order).
 LTX_SLOTS: dict[str, str] = dict(
     zip(("transformer", "text_encoder", "video_vae", "audio_vae", "spatial_upscaler"), LTX.files, strict=True)
@@ -123,12 +134,7 @@ _PROJECTOR_STRUCTURE = (
 _LTX_MANIFEST_KEYS = {"base_model", "recipe_id", "source", "notes"}
 _DIRECTOR_MANIFEST_KEYS = {"family", "base_model", "model_format", "modalities", "projector_source", "quantization",
                            "source", "notes"}  # fmt: skip
-_LORA_MANIFEST_REQUIRED = {"base_model", "recipe_id", "strength"}
 DIRECTOR_FAMILY = "gemma4-e2b"
-LORA_NOT_APPLIED = (
-    f"not applied: the locked recipe {recipe.RECIPE_ID} enables no LoRA, so no LoRA is loaded "
-    "and the GPU bundle is unchanged"
-)
 
 
 class SlotRejected(ValueError):
@@ -205,7 +211,7 @@ class SlotReport:
     files: tuple[str, ...]
     reason: str | None = None
     manifest: dict[str, Any] | None = None
-    problems: tuple[str, ...] = ()  # format findings (LoRA)
+    problems: tuple[str, ...] = ()  # extra findings (none since I3; kept for the report shape)
     format: str | None = None  # the weight format of a selected LTX override
 
     def to_json(self) -> dict[str, Any]:
@@ -232,6 +238,7 @@ class SelectedBundle:
     identity: tuple[FileIdentity, ...]
     slots: tuple[SlotReport, ...] = ()
     identity_extra: dict[str, str] = field(default_factory=dict)
+    loras: tuple[LoraIdentity, ...] = ()  # launch-time LoRAs (I3), in load order
 
     @property
     def overridden(self) -> bool:
@@ -248,21 +255,20 @@ class SelectedBundle:
             "source": self.source,
             "identity": dict(self.identity_extra),
             "files": [f.to_json() for f in self.identity],
+            "loras": [lora.to_json() for lora in self.loras],
             "slots": [s.to_json() for s in self.slots],
         }
 
 
-def compute_bundle_id(label: str, revision: str, files: Iterable[FileIdentity], extra: dict[str, str]) -> str:
-    canonical = json.dumps(
-        {
-            "label": label,
-            "base_revision": revision,
-            **extra,
-            "files": sorted(f.identity_entry() for f in files),
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-    )
+def compute_bundle_id(
+    label: str, revision: str, files: Iterable[FileIdentity], extra: dict[str, str], loras: Iterable[LoraIdentity] = ()
+) -> str:
+    identity: dict[str, Any] = {"label": label, "base_revision": revision, **extra,
+                                "files": sorted(f.identity_entry() for f in files)}  # fmt: skip
+    lora_entries = [lora.identity_entry() for lora in loras]  # load order matters (fuse order)
+    if lora_entries:
+        identity["loras"] = lora_entries
+    canonical = json.dumps(identity, sort_keys=True, separators=(",", ":"))
     return f"{label}@{hashlib.sha256(canonical.encode('utf-8')).hexdigest()[:12]}"
 
 
@@ -447,37 +453,31 @@ def validate_ltx_file(
     return data, fmt
 
 
-def validate_lora(contents: SlotContents) -> SlotReport:
-    """Format/manifest findings for the LoRA slot; it is never applied (no recipe LoRA)."""
-    problems: list[str] = []
-    manifest = None
-    if len(contents.files) != 1:
-        problems.append(f"expected exactly one LoRA file, found {len(contents.files)}")
-    for path in contents.files[:1]:
-        try:
-            header = read_safetensors_header(path) if sniff(path) == "safetensors" else None
-            if header is None:
-                problems.append(f"{path.name} is not a safetensors file")
-            elif not any("lora" in name.lower() for name in header.tensors):
-                problems.append(f"{path.name} has no LoRA tensors (no 'lora' tensor names)")
-        except FormatError as exc:
-            problems.append(f"{path.name}: {exc}")
-    if contents.manifest is None:
-        problems.append("manifest.toml is required (base_model, recipe_id, strength)")
-    else:
-        try:
-            manifest = read_manifest(contents.manifest, _LORA_MANIFEST_REQUIRED | {"source", "notes"})
-            missing = sorted(_LORA_MANIFEST_REQUIRED - set(manifest))
-            if missing:
-                problems.append(f"manifest.toml lacks {', '.join(missing)}")
-            strength = manifest.get("strength")
-            if strength is not None and (not isinstance(strength, int | float) or isinstance(strength, bool)):
-                problems.append("manifest.toml strength must be a number")
-            if manifest.get("recipe_id") not in (None, recipe.RECIPE_ID):
-                problems.append(f"manifest.toml recipe_id {manifest['recipe_id']!r} is not {recipe.RECIPE_ID}")
-        except SlotRejected as exc:
-            problems.append(str(exc))
-    return SlotReport(LORA_SLOT, REJECTED, contents.names, LORA_NOT_APPLIED, manifest, tuple(problems))
+def select_lora_slot(
+    root: Path, transformer: Callable[[], SafetensorsHeader], hashes: HashCache, disabled: frozenset[str] = frozenset(),
+    environ: Any = None,
+) -> tuple[tuple[LoraIdentity, ...], tuple[SlotReport, ...]]:
+    """The launch-time LoRAs (I3) and one report per entry of the LoRA slot (``lora_dir``).
+
+    ``transformer()`` is the default transformer's header: every transformer override decodes to
+    its exact names and shapes, so LoRA targets bind the same way on either.
+    """
+    directory = lora_dir(root, environ)
+    if LORA_SLOT in disabled:
+        names = _names(directory)
+        return (), ((SlotReport(LORA_SLOT, DISABLED, names, DISABLED_REASON),) if names else ())
+    custom = directory != root / LORA_SLOT
+    ref_root = LORA_DIR_ENV if custom else f"overrides/{LORA_SLOT}"
+    try:
+        loras, entries = select_loras(directory, lambda: transformer_model_keys(transformer()), hashes.sha256, ref_root)
+    except OSError as exc:
+        return (), (SlotReport(LORA_SLOT, REJECTED, _names(directory), f"unreadable: {exc}"),)
+    reports = tuple(
+        SlotReport(f"{LORA_SLOT}/{e.name}", SELECTED if e.status == "selected" else REJECTED, e.files, e.reason, e.manifest,
+                   format=e.format)
+        for e in entries
+    )  # fmt: skip
+    return loras, reports
 
 
 # --- director slot --------------------------------------------------------------------------------
@@ -580,7 +580,7 @@ def _disabled_report(root: Path, slot: str) -> SlotReport | None:
 def select_ltx_overrides(
     root: Path, defaults: dict[str, Path], hashes: HashCache, disabled: frozenset[str] = frozenset()
 ) -> tuple[dict[str, FileIdentity], tuple[SlotReport, ...]]:
-    """Adopted LTX overrides by role, and a report for every non-empty LTX/LoRA slot."""
+    """Adopted LTX overrides by role, and a report for every non-empty LTX slot (LoRAs: :func:`select_lora_slot`)."""
     headers = {slot: _lazy(read_safetensors_header, defaults[role]) for slot, role in LTX_SLOTS.items()}
     adopted: dict[str, FileIdentity] = {}
     reports: list[SlotReport] = []
@@ -603,16 +603,6 @@ def select_ltx_overrides(
             reports.append(SlotReport(slot, REJECTED, _names(root / slot), str(exc)))
         except OSError as exc:
             reports.append(SlotReport(slot, REJECTED, _names(root / slot), f"unreadable: {exc}"))
-    if LORA_SLOT in disabled:
-        if (report := _disabled_report(root, LORA_SLOT)) is not None:
-            reports.append(report)
-        return adopted, tuple(reports)
-    try:
-        lora = scan_slot(root, LORA_SLOT)
-        if lora is not None:
-            reports.append(validate_lora(lora))
-    except (SlotRejected, OSError) as exc:
-        reports.append(SlotReport(LORA_SLOT, REJECTED, _names(root / LORA_SLOT), LORA_NOT_APPLIED, None, (str(exc),)))
     return adopted, tuple(reports)
 
 

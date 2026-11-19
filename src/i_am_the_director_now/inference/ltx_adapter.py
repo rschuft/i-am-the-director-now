@@ -8,6 +8,10 @@ Bound upstream API (LTX-2 f0f2f860 / ltx-pipelines 1.6.2, see ``recipe.py`` for 
   tokenizer, conv video VAE, audio VAE) plus the x2 spatial upscaler.
 * ``quantization``: upstream ``fp8_cast.build_policy`` (BF16 checkpoint downcast to FP8 at
   load for the transformer-block linears, upcast at use).
+* ``loras``: the bundle's launch-time LoRAs (I3, ``inference/lora_fuse.py``), fused by upstream
+  once, at the transformer's RAM fill, into the retained weights; the policy's ``fuse_rule`` is
+  then the dithered rule (``lora_fuse.DITHER_RULE``). No LoRA (or only strength 0): ``loras=[]``
+  and the unchanged recipe policy, exactly as before.
 * ``offload_mode``: upstream ``OffloadMode.CPU`` (the prescribed 32 GiB mode): the
   transformer blocks are RAM-streamed through small reusable GPU slots
   (``DiffusionStage.from_checkpoint`` builds a ``StreamingBuilder``). The pipeline's
@@ -103,7 +107,7 @@ from ltx_pipelines.utils.model_paths import ModelPaths
 from ltx_pipelines.utils.types import ImageConditioningInput, LoadedImageConditioning, OffloadMode
 from PIL import Image
 
-from i_am_the_director_now.inference import recipe, weight_decode
+from i_am_the_director_now.inference import lora_fuse, recipe, weight_decode
 from i_am_the_director_now.inference.engine import (
     FatalDevice,
     ProgressFn,
@@ -877,6 +881,9 @@ class LtxAdapter:
         self.load_count = 1
         self.cuda_init_count = 1
         self.load_ms = 0.0
+        # Launch-time LoRAs (I3): a reference adapter's extra non-LoRA tensors, by LoRA id, on the
+        # CPU. Loaded and exposed for a later slice; nothing uses them yet.
+        self.lora_extras: dict[str, dict[str, torch.Tensor]] = {}
         self._phases: _Phases | None = None
         current = lambda: self._phases  # noqa: E731
         p = pipeline
@@ -920,12 +927,19 @@ class LtxAdapter:
             recipe.QUANTIZATION, recipe.OFFLOAD_MODE, recipe.TEXT_ENCODER_OFFLOAD_MODE, recipe.RETENTION,
         )  # fmt: skip
         registry = _retention_registry(files[TEXT_ENCODER])
+        # Launch-time LoRAs (I3, inference/lora_fuse.py): upstream binds them to the transformer and
+        # fuses them once, at its RAM fill, into the retained weights, with the dithered fuse rule.
+        loras = tuple(getattr(bundle, "loras", ()))
+        for lora in loras:
+            log.info("LoRA %s (%s): %s, %d bytes, sha256 %s, strength %g, %s; fuse rule %s%s", lora.id, lora.kind,
+                     lora.ref, lora.bytes, lora.sha256, lora.strength, lora.format.descriptor, lora_fuse.RULE_NAME,
+                     "" if lora.strength else " (strength 0: loaded, nothing fused)")  # fmt: skip
         pipeline = DistilledPipeline(
             model_paths=model_paths,
             spatial_upsampler_path=files[SPATIAL_UPSCALER],
-            loras=[],
+            loras=lora_fuse.requests(loras),
             device=device,
-            quantization=build_fp8_cast_policy(files[TRANSFORMER]),
+            quantization=lora_fuse.policy(build_fp8_cast_policy(files[TRANSFORMER]), loras),
             registry=registry,
             compilation_config=None,
             offload_mode=_offload_mode(),
@@ -946,6 +960,11 @@ class LtxAdapter:
         for builder, stage in changed.items():
             log.info("decode stage %s prepended to %s", stage, builder)
         adapter = cls(pipeline, device, info, bundle.bundle_id, registry)
+        for lora in loras:
+            if lora.format.extras:
+                adapter.lora_extras[lora.id] = lora_fuse.load_extras(Path(lora.path), lora.format.extras)
+                log.info("LoRA %s: %d extra tensors loaded (unused): %s", lora.id, len(lora.format.extras),
+                         ", ".join(f"{n} {list(t.shape)}" for n, t in adapter.lora_extras[lora.id].items()))  # fmt: skip
         adapter.load_ms = (time.perf_counter() - started) * 1000.0
         log.info("pipeline ready in %.0f ms (weights load on first use, then stay in RAM)", adapter.load_ms)
         log.info("mem ready: %s", memory_line(device, registry))
