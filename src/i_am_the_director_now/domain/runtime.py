@@ -45,6 +45,13 @@ render, I3); :meth:`SceneRuntime.bind_reference_lora` binds one to a subject ref
 coordinator inserts the bound triggers into director prompts (``domain/lora_bindings.py``); the worker request has no
 new key, and without a binding it is exactly what it was.
 
+Hold opening look (post-S13 T1): a server-side preference (``preferences`` key ``tone_hold``, default
+``tone_hold.DEFAULT``, :meth:`SceneRuntime.set_tone_hold`). Every render's tone plan (``domain/tone_hold.py``:
+the scene's anchor look, from the upload or the latest requested lighting change, tracked whether the switch is
+on or off) is recorded under ``recipe_json["tone_hold"]``; with the switch on, the request carries the anchor
+look in its optional ``tone_hold`` key and the worker's report is recorded as ``applied``. A direction the director
+marks ``lighting_requested`` is not held and re-anchors the look. Off: the request is exactly what it was.
+
 Scene memory (S10) is SQLite (:class:`~..persistence.store.SqliteSceneStore`): every step's
 changes are saved in one transaction inside the same critical section, so a publish (the
 rename) is followed by its commit before any other event is handled. On construction,
@@ -71,6 +78,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import i_am_the_director_now.domain.references as refs
+import i_am_the_director_now.domain.tone_hold as tones
 from i_am_the_director_now.domain.coordinator import Coordinator, CoordinatorConfig, SubmissionRejected
 from i_am_the_director_now.domain.types import (
     TERMINAL_PHASES,
@@ -113,7 +121,9 @@ from i_am_the_director_now.inference.protocol import (
     ReferenceAdapterRef,
     ReferenceInput,
     RenderRequest,
+    ToneHold,
 )
+from i_am_the_director_now.media import tone
 from i_am_the_director_now.media.anchors import AnchorError
 from i_am_the_director_now.media.gc import CEILING_BYTES, Holds, MediaReclaimer, tree_bytes
 from i_am_the_director_now.media.leases import Lease, LeaseBook, asset_for_media, from_iso_utc, iso_utc
@@ -480,8 +490,11 @@ class SceneRuntime:
             f"Reference adapter {reference_adapter.id} (Licon MSR) is loaded." if reference_adapter is not None
             else UNAVAILABLE_NO_ADAPTER
         )  # fmt: skip
-        stored = self.store.load_preferences().get(refs.IDENTITY_HOLD_KEY)
+        stored_preferences = self.store.load_preferences()
+        stored = stored_preferences.get(refs.IDENTITY_HOLD_KEY)
         self._identity_hold = stored if isinstance(stored, bool) else refs.IDENTITY_HOLD_DEFAULT
+        stored = stored_preferences.get(tones.PREFERENCE_KEY)  # post-S13 T1: hold opening look
+        self._tone_hold = stored if isinstance(stored, bool) else tones.DEFAULT
         self.hold_bundles = None if hold_bundles is None else {bool(k): v for k, v in hold_bundles.items()}
         # Post-S13 I6: the identity LoRAs this launch loaded (fused into every render), what subjects can be bound to.
         self.identity_loras = tuple(identity_loras)
@@ -777,6 +790,53 @@ class SceneRuntime:
             self._deliver(GpuBundleRequested(self.hold_bundles[enabled], "identity hold " + ("on" if enabled else "off"),
                                              self._clock()))  # fmt: skip
         return self.identity_hold_view()
+
+    # -- hold opening look (post-S13 T1) -------------------------------------------------------------
+
+    def tone_hold_view(self) -> dict[str, Any]:
+        with self._lock:
+            return tones.view(self._tone_hold)
+
+    def set_tone_hold(self, enabled: bool) -> dict[str, Any]:
+        """Switch the tone hold (persisted; applies from the next dispatched render, no reload)."""
+        if not isinstance(enabled, bool):
+            raise SubmissionRejected("hold opening look is on or off")
+        with self._lock:
+            self._check_open()
+            self.store.save_preferences({tones.PREFERENCE_KEY: enabled})
+            self._tone_hold = enabled
+        return self.tone_hold_view()
+
+    def _tone_plan(self, job: Any, image: str) -> tones.Plan:
+        """The render's tone hold (``domain/tone_hold.py``): the anchor look in force and its recipe record."""
+        with self._lock:
+            enabled = self._tone_hold
+            direction = self._directions.get(job.revision)
+        opening = job.render_mode == "seeded_opening"
+        previous, previous_revision = None, None
+        if not opening and job.conditioning_anchor_id is not None:
+            for rec in reversed(self.store.records(epoch=job.epoch)):
+                if rec.revision < job.revision and rec.result.next_anchor_id == job.conditioning_anchor_id:
+                    previous_revision = rec.revision
+                    previous = (rec.recipe or {}).get(tones.RECORD_KEY)
+                    break
+        starting = job.starting_image
+
+        def measure_upload() -> tone.ToneStats | None:
+            if starting is None:
+                return None
+            try:
+                if _sha256_file(Path(starting.path)) != starting.sha256:
+                    return None
+                return tone.measure_image(Path(starting.path))
+            except (OSError, ValueError):
+                return None
+
+        return tones.plan(
+            enabled=enabled, opening=opening, lighting_requested=bool(getattr(direction, "lighting_requested", False)),
+            previous=previous, previous_revision=previous_revision,
+            measure_start=lambda: tone.measure_image(Path(image)), measure_upload=measure_upload,
+        )  # fmt: skip
 
     def record_model_launch(self, director_bundle_id: str, gpu_bundle_id: str, report: Mapping[str, Any]) -> dict:
         """Persist this launch's model selection (S11) and keep it, with the last-known-good, for diagnostics.
@@ -1139,6 +1199,11 @@ class SceneRuntime:
             hold, recipe_rec = self._identity_hold_plan(job, sent, dropped)
             if hold is not None:
                 common.update(hold)
+            # Post-S13 T1: hold opening look (the key only with the switch on; the plan is recorded either way).
+            looks = self._tone_plan(job, image)
+            if looks.anchor is not None:
+                common["tone_hold"] = ToneHold(looks.anchor)
+            recipe_rec = {**recipe_rec, tones.RECORD_KEY: dict(looks.record)}
             if job.render_mode == "seeded_opening":
                 request = RenderRequest.seeded_opening(image_path=image, **common)
                 choice = first_frame("upload", "seeded opening: the upload is the literal first frame")
@@ -1177,6 +1242,8 @@ class SceneRuntime:
                                             on_progress=self._progress_reporter(effect.effect_id, job.job_id, "action"))  # fmt: skip
             with self._lock:
                 self._jobs[job.job_id] = _JobState(request, complete)
+            if complete.tone is not None:
+                recipe_rec[tones.RECORD_KEY]["applied"] = complete.tone
             # The job's profile holds the published length (recipe.SEGMENT_FRAMES); the render itself
             # is longer by the motion prefix (or by the frame an opening drops).
             outcome = RenderOutcome(

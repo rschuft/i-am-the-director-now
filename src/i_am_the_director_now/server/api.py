@@ -37,6 +37,8 @@ that runtime; this process never imports torch and never renders. Routes (archit
 ``PUT /api/settings/identity-hold`` ``{"enabled": bool}``: identity hold (post-S13 I5), persisted,
                          applied from the next segment; 409 with the plain reason when no usable
                          reference adapter is loaded.
+``PUT /api/settings/tone-hold`` ``{"enabled": bool}``: hold opening look (post-S13 T1), persisted, applied
+                         from the next segment (no reload).
 ``POST /api/playback``   Browser lease heartbeat/release (:mod:`..media.leases`), journaled
                          in SQLite by the runtime; the S12 reclaimer never retires leased media.
 ``GET /media/{id}/{file}`` Published bundle files (manifest-listed names only) and the
@@ -582,6 +584,11 @@ class IdentityHoldBody(BaseModel):
     enabled: StrictBool
 
 
+class ToneHoldBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: StrictBool
+
+
 class ReferenceEdit(BaseModel):
     model_config = ConfigDict(extra="forbid")
     label: str | None = Field(default=None, max_length=200)
@@ -647,6 +654,12 @@ def identity_hold_view(rt: Any) -> dict[str, Any]:
     """The runtime's identity-hold view (post-S13 I5); a runtime without one has no adapter."""
     view = getattr(rt, "identity_hold_view", None)
     return dict(_NO_HOLD) if view is None else view()
+
+
+def tone_hold_view(rt: Any) -> dict[str, Any] | None:
+    """The runtime's hold-opening-look switch (post-S13 T1); None for a runtime without one."""
+    view = getattr(rt, "tone_hold_view", None)
+    return None if view is None else view()
 
 
 def identity_loras(rt: Any) -> tuple[IdentityLora, ...]:
@@ -988,6 +1001,7 @@ def create_app(
                 "epoch_status": str(snap.epoch_status),
                 "preview": lib.upload_view(snap.preview),
                 "references": references_view(snap, lib, identity_hold_view(rt), identity_loras(rt)),
+                "tone_hold": tone_hold_view(rt),  # post-S13 T1: the direction hint (director off) reads it
                 "segments": _segments(rt, lib, snap),
                 "scene_media": (_media_status(rt) or {}).get("scene"),
                 "current": None
@@ -1166,6 +1180,7 @@ def create_app(
             },
             "prompts_apply_to": "the next direction",
             "identity_hold": identity_hold_view(rt),
+            "tone_hold": tone_hold_view(rt),
         })  # fmt: skip
 
     @app.put("/api/settings/identity-hold")
@@ -1181,6 +1196,20 @@ def create_app(
         except RuntimeError:
             raise HTTPException(503, "the scene runtime is not running") from None
         return _json({"identity_hold": view})
+
+    @app.put("/api/settings/tone-hold")
+    def put_tone_hold(body: ToneHoldBody) -> JSONResponse:
+        rt = runtime()
+        setter = getattr(rt, "set_tone_hold", None)
+        if setter is None:
+            return _json({"detail": "hold opening look is not available in this runtime"}, 409)
+        try:
+            view = setter(body.enabled)
+        except SubmissionRejected as exc:
+            return _json({"detail": str(exc), "tone_hold": tone_hold_view(rt)}, 409)
+        except RuntimeError:
+            raise HTTPException(503, "the scene runtime is not running") from None
+        return _json({"tone_hold": view})
 
     def _changed_prompt(prompt_id: str, change: Callable[[Any], Any]) -> JSONResponse:
         rt = runtime()

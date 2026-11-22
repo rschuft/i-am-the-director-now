@@ -1,7 +1,7 @@
 // The Settings window (post-S13 D-ui): the render size for the next new scene, identity hold (post-S13
-// I5) and the editable built-in prompts, each with "Restore original". Everything is read and written
-// through the local API; a prompt edit applies at the next direction, identity hold at the next segment,
-// a size at the next new scene.
+// I5), hold opening look (post-S13 T1) and the editable built-in prompts, each with "Restore original".
+// Everything is read and written through the local API; a prompt edit applies at the next direction,
+// identity hold and hold opening look at the next segment, a size at the next new scene.
 
 import { useEffect, useRef, useState } from "react";
 import {
@@ -10,14 +10,17 @@ import {
   patchPreferences,
   putIdentityHold,
   putPrompt,
+  putToneHold,
   restorePrompt,
   type IdentityHold,
   type Profile,
   type PromptSetting,
   type SettingsView,
   type StateSnapshot,
+  type ToneHold,
 } from "./api";
 import { IDENTITY_HOLD_CAVEAT, identityHoldNote } from "./referenceRules";
+import { toneHoldNote } from "./toneRules";
 
 function message(err: unknown): string {
   if (err instanceof ApiError) return err.message;
@@ -32,9 +35,10 @@ function sizeLabel(p: { width: number; height: number }): string {
 interface SettingsDialogProps {
   snapshot: StateSnapshot | null;
   onClose: () => void;
+  onToneHold?: () => void; // the switch changed (the page refreshes its direction hint)
 }
 
-export function SettingsDialog({ snapshot, onClose }: SettingsDialogProps) {
+export function SettingsDialog({ snapshot, onClose, onToneHold }: SettingsDialogProps) {
   const [settings, setSettings] = useState<SettingsView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const dialog = useRef<HTMLDivElement>(null);
@@ -84,6 +88,15 @@ export function SettingsDialog({ snapshot, onClose }: SettingsDialogProps) {
           <>
             <SizeSection settings={settings} snapshot={snapshot} onChanged={(next) => setSettings({ ...settings, size: { ...settings.size, next } })} />
             <IdentityHoldSection hold={settings.identity_hold ?? null} onChanged={(hold) => setSettings({ ...settings, identity_hold: hold })} />
+            {settings.tone_hold && (
+              <ToneHoldSection
+                hold={settings.tone_hold}
+                onChanged={(hold) => {
+                  setSettings({ ...settings, tone_hold: hold });
+                  onToneHold?.();
+                }}
+              />
+            )}
             <section className="settings-section">
               <h3>Prompts</h3>
               <p className="field-note">
@@ -221,6 +234,49 @@ function IdentityHoldSection({ hold, onChanged }: { hold: IdentityHold | null; o
           {IDENTITY_HOLD_CAVEAT}
         </p>
       )}
+      {error && <p className="field-error">{error}</p>}
+    </section>
+  );
+}
+
+function ToneHoldSection({ hold, onChanged }: { hold: ToneHold; onChanged: (h: ToneHold) => void }) {
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const on = hold.enabled;
+
+  const toggle = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      const result = await putToneHold(!on);
+      onChanged(result.tone_hold);
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section className="settings-section" data-testid="settings-tone-hold">
+      <h3>Hold opening look</h3>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        disabled={saving}
+        className={`director-switch ${on ? "on" : "off"}`}
+        data-testid="tone-hold-switch"
+        onClick={() => void toggle()}
+      >
+        <span className="switch-track" aria-hidden="true">
+          <span className="switch-thumb" />
+        </span>
+        <span className="switch-label">Hold opening look {on ? "on" : "off"}</span>
+      </button>
+      <p className="field-note" data-testid="tone-hold-note">
+        {toneHoldNote(hold)}
+      </p>
       {error && <p className="field-error">{error}</p>}
     </section>
   );

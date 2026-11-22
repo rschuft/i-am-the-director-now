@@ -143,6 +143,7 @@ export interface StateSnapshot {
   epoch_status: "none" | "initializing" | "ready" | "failed";
   preview: PreviewView | null;
   references?: ReferencesView;
+  tone_hold?: ToneHold | null; // post-S13 T1: hold opening look (the direction hint reads it)
   segments: SegmentView[]; // every playable segment of the scene, oldest first
   scene_media?: { bundles: number; bytes: number; ceiling_bytes: number; over_ceiling: boolean } | null;
   current: (MediaView & { revision: number | null }) | null;
@@ -345,11 +346,29 @@ export interface IdentityHold {
   reload_note?: string; // switching reloads the video model before the next segment
 }
 
+/** Hold opening look (post-S13 T1): each segment's overall brightness and colour held to the scene's look. */
+export interface ToneHold {
+  enabled: boolean; // the preference
+  default?: boolean;
+  applies_to?: string;
+  note?: string; // what the switch does in its current state
+  direct_note?: string | null; // the direction hint with the director off (only while on)
+}
+
 export interface SettingsView {
   prompts: PromptSetting[];
   size: { next: Size; scene: Size | null; choices: Profile[]; applies_to: string };
   prompts_apply_to: string;
   identity_hold?: IdentityHold;
+  tone_hold?: ToneHold | null;
+}
+
+export function putToneHold(enabled: boolean): Promise<{ tone_hold: ToneHold }> {
+  return call<{ tone_hold: ToneHold }>("/api/settings/tone-hold", {
+    method: "PUT",
+    body: JSON.stringify({ enabled }),
+    headers: { "Content-Type": "application/json" },
+  });
 }
 
 export function putIdentityHold(enabled: boolean): Promise<{ identity_hold: IdentityHold }> {

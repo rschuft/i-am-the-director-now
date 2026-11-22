@@ -239,7 +239,10 @@ def test_identity_hold_is_off_by_default_and_changes_nothing(arig: AdapterRig) -
         second = _direct(arig, c, "pour the wine")
     first, cont = arig.renderer.requests[-2:]
     assert first.reference_adapter is None and cont.reference_adapter is None and cont.reference is not None
-    assert record.recipe == {"reference_mode": "none", "identity_hold": False, "adapter_available": True}
+    # Post-S13 T1: every recipe also records the tone hold (its own record; tests/unit/test_tone_hold.py).
+    assert {k: v for k, v in record.recipe.items() if k != "tone_hold"} == {
+        "reference_mode": "none", "identity_hold": False, "adapter_available": True}  # fmt: skip
+    assert set(record.recipe["tone_hold"]) >= {"enabled", "action"}
     assert second.recipe["reference_mode"] == "guide" and second.conditioning["reference"]["mode"] == "guide"
 
 

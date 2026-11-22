@@ -288,3 +288,56 @@ def test_progress_bar_director_switch_settings_and_size(edge, clips, tmp_path) -
             page.keyboard.press("Escape")
             expect(page.get_by_test_id("settings")).to_have_count(0)
         page.close()
+
+
+def test_hold_opening_look_switch_and_direct_mode_hint(edge, clips, tmp_path) -> None:
+    """Post-S13 T1: the Settings switch (saved on the server, applied to the next render's request) and the hint
+    under the direction bar while the director is off and the hold is on."""
+    from i_am_the_director_now.domain import tone_hold as tones
+
+    with App(tmp_path, clips) as app:
+        page = edge.new_page()
+        page.set_viewport_size({"width": 1280, "height": 800})
+        page.goto(app.base + "/")
+        player._upload(page)
+        app.published(app.record(lambda r: r.kind == "literal_anchor").revision)
+        page.get_by_test_id("settings-open").click()
+        section, switch = page.get_by_test_id("settings-tone-hold"), page.get_by_test_id("tone-hold-switch")
+        expect(section).to_contain_text("Hold opening look")
+        expect(switch).to_have_attribute("aria-checked", "true" if tones.DEFAULT else "false")
+        if tones.DEFAULT:  # start from off, so the switch is seen turning on
+            switch.click()
+            expect(switch).to_have_attribute("aria-checked", "false")
+        expect(page.get_by_test_id("tone-hold-note")).to_have_text(tones.NOTE_OFF)
+        switch.click()
+        expect(switch).to_have_attribute("aria-checked", "true")
+        expect(page.get_by_test_id("tone-hold-note")).to_have_text(tones.NOTE_ON)
+        assert app.runtime.tone_hold_view()["enabled"] is True
+        assert app.runtime.store.load_preferences()[tones.PREFERENCE_KEY] is True
+        # Identity hold stays where it was, next to it.
+        expect(page.get_by_test_id("settings-identity-hold")).to_be_visible()
+        _shot(page, "t1-01-settings-hold-opening-look-on")
+        page.get_by_test_id("settings-close").click()
+
+        # Director on: no hint; the next render carries the anchor look (the upload's statistics).
+        expect(page.get_by_test_id("tone-hold-hint")).to_have_count(0)
+        player._direct(page, "she smiles")
+        smiled = app.record(lambda r: r.instruction == "she smiles")
+        app.published(smiled.revision)
+        sent = [r for r in app.renderer.worker_requests if r["mode"] == "continuation"][-1]
+        assert set(sent["tone_hold"]["anchor"]) == {"L", "a", "b", "sL", "sa", "sb", "L05", "L50", "L95"}
+        done = app.runtime.wait_for_revision(smiled.revision, TIMEOUT)
+        assert done.recipe["tone_hold"]["action"] == "hold" and done.recipe["tone_hold"]["applied"]["fake"] is True
+
+        # Director off: the hint says a typed lighting change is held back.
+        page.get_by_test_id("director-switch").click()
+        expect(page.get_by_test_id("tone-hold-hint")).to_have_text(tones.DIRECT_NOTE)
+        _shot(page, "t1-03-direct-mode-tone-hint")
+        # Switched off in Settings: the hint goes (the page refreshes its state).
+        page.get_by_test_id("settings-open").click()
+        page.get_by_test_id("tone-hold-switch").click()
+        expect(page.get_by_test_id("tone-hold-switch")).to_have_attribute("aria-checked", "false")
+        page.get_by_test_id("settings-close").click()
+        expect(page.get_by_test_id("tone-hold-hint")).to_have_count(0)
+        page.get_by_test_id("director-switch").click()
+        page.close()

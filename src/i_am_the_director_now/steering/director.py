@@ -196,6 +196,9 @@ class DirectorResult:
     # way, from the scene's opening image) and each described image's description SHA-256 by image SHA-256.
     appearance_references: str | None = None
     reference_descriptions: dict[str, str] | None = None
+    # Post-S13 T1: the user's direction requests a lighting or colour change (``changes_lighting``): a requested
+    # change of the scene's look, so the tone hold takes the look it produces as the scene's new anchor look.
+    lighting_requested: bool = False
 
 
 # -- input preparation ----------------------------------------------------------------
@@ -310,6 +313,36 @@ _LOOK_CHANGE_RE = re.compile(
 )
 
 
+# A direction that changes the scene's light or colour (post-S13 T1): "the lights dim to a warm evening glow",
+# "sunset", "turn on a red lamp", "the room goes dark". A requested change of the setting: the appearance
+# description's light is updated, and the tone hold re-anchors on the look it produces.
+_LIGHTING_RE = re.compile(
+    r"\b(?:"
+    r"(?:lights?|lighting|lamps?|lanterns?|candles?|sun|sunlight|daylight|moonlight|neon|spotlights?)\s+"
+    r"(?:\w+\s+){0,2}?(?:dims?|dimm(?:ed|ing)|brighten(?:s|ed|ing)?|fades?|faded|fading|flicker(?:s|ed|ing)?"
+    r"|goes|go|went|turns?|turned|turning|switch(?:es|ed|ing)?|changes?|changed|changing|glows?|glowed|glowing"
+    r"|comes? on|came on|sets?|setting|rises?|rose|rising)\b"
+    r"|(?:turns?|turned|turning|switch(?:es|ed|ing)?|flicks?|flicked|flicking)\s+(?:on|off)\s+(?:\w+\s+){0,3}?"
+    r"(?:lights?|lamps?|lanterns?|torch|flashlight|neon|spotlights?|candles?)\b"
+    r"|(?:turns?|turned|switch(?:es|ed)?|flicks?|flicked)\s+(?:\w+\s+){0,3}?(?:lights?|lamps?|lanterns?)\s+(?:on|off)\b"
+    r"|lights?\s+(?:a|the|some)\s+candles?\b"
+    r"|sunset|sunrise|sundown|dusk|dawn|twilight|nightfall|nighttime|night\s+falls|darkness\s+falls"
+    r"|(?:golden|blue)\s+hour"
+    r"|(?:room|scene|place|sky|world|it)\s+(?:\w+\s+)?(?:goes|gets|grows|becomes|turns|went|got|grew|became)\s+"
+    r"(?:\w+\s+)?(?:dark|darker|dim|dimmer|bright|brighter|lighter|red|blue|green|orange|golden|warm|warmer|cold"
+    r"|colder|cool|cooler)\b"
+    r"|bathed\s+in"
+    r"|(?:warm|cold|cool|red|blue|green|orange|golden|pink|purple|amber|neon)\s+(?:\w+\s+)?"
+    r"(?:glow|light|lighting|hue|tint|cast)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def changes_lighting(user_text: str) -> bool:
+    return bool(_LIGHTING_RE.search(user_text))
+
+
 def brings_new_person(user_text: str) -> bool:
     return bool(_NEWCOMER_RE.search(user_text))
 
@@ -334,6 +367,13 @@ def direction_notes(user_text: str) -> str:
             "The user's direction changes what a person wears or looks like. This is an appearance change: begin "
             "your reply with the \"Updated appearance:\" line holding the complete fixed description with only that "
             "change applied, then an empty line, then the action."
+        )
+    if changes_lighting(user_text):
+        notes.append(
+            "The user's direction changes the light or the colour of the scene. This is a requested change of the "
+            "setting: begin your reply with the \"Updated appearance:\" line holding the complete fixed description "
+            "with only its light changed as the user asks (and any other change the direction makes), then an empty "
+            "line, then the action, which shows the light changing."
         )
     if asks_for_camera_move(user_text):
         notes.append(
@@ -866,7 +906,8 @@ class Director:
             "Direction (the user's exact words)",
             instruction,
         )
-        return self._resolve(MODE_CONTINUATION, instruction, messages, source, timeout_s, described, started)
+        return self._resolve(MODE_CONTINUATION, instruction, messages, source, timeout_s, described, started,
+                             lighting_requested=changes_lighting(instruction))
 
     def _request(self) -> tuple[str, str]:
         """The appearance-description request (task text, SHA-256) as it is now."""
@@ -983,6 +1024,8 @@ class Director:
         timeout_s: float | None,
         described: _Described,
         started: float,
+        *,
+        lighting_requested: bool = False,
     ) -> DirectorResult:
         payload = build_payload(self.bundle_id, messages, self.max_output_tokens)
         reply: ChatReply | None = None
@@ -1041,6 +1084,7 @@ class Director:
             appearance_prompt_sha256=described.prompt_sha256,
             appearance_references=described.references if appearance else None,
             reference_descriptions=described.descriptions,
+            lighting_requested=lighting_requested,
         )
 
 

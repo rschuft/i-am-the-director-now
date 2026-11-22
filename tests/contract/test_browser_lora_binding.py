@@ -111,7 +111,14 @@ def test_binding_a_subject_and_the_direct_mode_hint(edge, clips, tmp_path) -> No
         expect(ben.locator("option[value='anna-v1']")).to_have_text("anna-v1 · “ohwx woman” (bound to Anna)")
         expect(ben.locator("option[value='plain']")).to_have_text("plain · no trigger")
         assert references._row_box(page) == collapsed  # the prompt bar keeps its one row
+        # Post-S13 T1 (cosmetic fix): each subject's LoRA select sits inline on its row, the unbound "None"
+        # one too (its widest option no longer pushes it onto a line of its own).
+        for i in (0, 1):
+            label_box = rows.nth(i).get_by_test_id("ref-label").bounding_box()
+            lora_box = rows.nth(i).get_by_test_id("ref-lora").bounding_box()
+            assert abs((label_box["y"] + label_box["height"] / 2) - (lora_box["y"] + lora_box["height"] / 2)) < 2
         references._shot(page, "i6-01-binding-control")
+        references._shot(page, "t1-02-lora-select-inline")
 
         # Director on: the trigger joins Anna's description and the action that names her.
         player._direct(page, "Anna waves to Ben")

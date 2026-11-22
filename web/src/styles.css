@@ -784,8 +784,13 @@ button:disabled {
   max-width: 100%;
 }
 
+/* A fixed width, so the select's widest option (a LoRA bound to another subject) cannot push it onto its
+   own line: the open list still shows the whole text. */
 .ref-lora {
+  width: 13em;
+  min-width: 0;
   max-width: 100%;
+  text-overflow: ellipsis;
 }
 
 .ref-lora-caption {

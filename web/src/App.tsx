@@ -10,6 +10,7 @@ import { heldMedia, Player, usePlayback, usePlaybackLeases } from "./playback";
 import { progressFor, type ProgressView } from "./progress";
 import { DraftReferences, ReferencePanel } from "./References";
 import { setProblem, triggerHint } from "./referenceRules";
+import { toneDirectHint } from "./toneRules";
 import { SettingsDialog } from "./Settings";
 
 const MAX_TEXT = 2000;
@@ -96,7 +97,13 @@ export function App() {
         snapshot={snapshot}
         onSettings={() => setSettingsOpen(true)}
       />
-      {settingsOpen && <SettingsDialog snapshot={snapshot} onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && (
+        <SettingsDialog
+          snapshot={snapshot}
+          onClose={() => setSettingsOpen(false)}
+          onToneHold={() => dispatch({ type: "resync" })}
+        />
+      )}
       <main className="main">
         <Player
           state={playback.state}
@@ -257,6 +264,8 @@ function DirectionBar({ model, enabled, seedOpen, onToggleSeed, directorOn, onDi
   const showNote = note !== null && (note.error || noteRecord === undefined || OPEN_STATUSES.has(noteRecord.status));
   // Post-S13 I6: with the director off nothing is added to the typed text; the bound triggers are shown instead.
   const hint = enabled && !directorOn ? triggerHint(model.snapshot?.references?.slots ?? []) : null;
+  // Post-S13 T1: with the director off, the tone hold holds a typed lighting change back (no re-anchor).
+  const toneHint = enabled && !directorOn ? toneDirectHint(model.snapshot?.tone_hold) : null;
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
@@ -327,6 +336,11 @@ function DirectionBar({ model, enabled, seedOpen, onToggleSeed, directorOn, onDi
       {hint && (
         <p className="field-note direction-hint" data-testid="trigger-hint">
           {hint}
+        </p>
+      )}
+      {toneHint && (
+        <p className="field-note direction-hint" data-testid="tone-hold-hint">
+          {toneHint}
         </p>
       )}
     </form>

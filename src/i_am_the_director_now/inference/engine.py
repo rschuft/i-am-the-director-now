@@ -77,6 +77,7 @@ class RenderResult:
     peak_vram_reserved_bytes: int
     vram_allocated_after_bytes: int
     vram_reserved_after_bytes: int
+    tone: dict | None = None  # post-S13 T1: the tone hold's report (only for a request with ``tone_hold``)
 
 
 class Engine(Protocol):

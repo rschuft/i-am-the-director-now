@@ -62,6 +62,9 @@ Bound upstream API (LTX-2 f0f2f860 / ltx-pipelines 1.6.2, see ``recipe.py`` for 
   slot embedding and appended after the clip as clean keyframe tokens at the plugin's negative positions
   (``inference/msr.py``, wrapping ``_video_conditionings`` like the motion prefix, after it). Such a
   continuation carries no scene reference guide (the protocol forbids both).
+* Hold opening look (post-S13 T1): a request with ``tone_hold`` has its kept frames held to the scene's anchor
+  look before the encode (``inference/tone_hold.py``: one global tone/colour map per frame, smoothly weighted
+  from the first frame to the last, bounded); without it the frames are encoded as decoded.
 * Prompt-encoding cache (S05.1): upstream has no precomputed-embeddings input on
   ``DistilledPipeline.__call__``; ``_prepare_run`` calls its ``prompt_encoder`` block
   (``distilled.py:284-290``) and uses only the returned ``EmbeddingsProcessorOutput``. The
@@ -112,7 +115,7 @@ from ltx_pipelines.utils.model_paths import ModelPaths
 from ltx_pipelines.utils.types import ImageConditioningInput, LoadedImageConditioning, OffloadMode
 from PIL import Image
 
-from i_am_the_director_now.inference import lora_fuse, msr, recipe, weight_decode
+from i_am_the_director_now.inference import lora_fuse, msr, recipe, tone_hold, weight_decode
 from i_am_the_director_now.inference.engine import (
     FatalDevice,
     ProgressFn,
@@ -1114,6 +1117,13 @@ class LtxAdapter:
         frames = sum(int(b.shape[0]) for b in batches)
         if frames != request.output_frames:
             raise WorkerFailure(f"kept {frames} frames of the render, expected {request.output_frames}")
+        tone_report = None
+        if request.tone_hold is not None:
+            # Post-S13 T1: after the seam residual (the first frame keeps the previous segment's held tail).
+            with phases.timed("decode"):
+                tone_report = tone_hold.hold(batches, request.tone_hold.anchor, self._torch_device)
+            log.info("job %s: tone hold %s in %.0f ms", request.job_id, json.dumps(tone_report["params"]),
+                     tone_report["ms"])
         if has_audio:
             audio = fade_audio_edges(trim_audio(audio, lead / request.fps, frames / request.fps),
                                      recipe.AUDIO_EDGE_FADE_S)  # fmt: skip
@@ -1149,6 +1159,7 @@ class LtxAdapter:
             peak_vram_reserved_bytes=int(torch.cuda.max_memory_reserved(device)),
             vram_allocated_after_bytes=0,
             vram_reserved_after_bytes=0,
+            tone=tone_report,
         )
 
     def _device_usable(self) -> bool:
