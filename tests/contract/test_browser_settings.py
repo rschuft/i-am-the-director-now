@@ -133,6 +133,33 @@ def _shot(page, name: str) -> None:
     player._shot(page, name)
 
 
+def _switch_settled(page, test_id: str, on: bool) -> None:
+    """Wait until the switch's knob and track transitions have finished, then check what they show.
+
+    A screenshot taken right after the click catches the 0.15 s transition at its start (the knob still left
+    on the off-colour track while the label already says "on"); this waits for the switch's own animations to
+    end and asserts the settled state: knob moved right on the accent track when on, left on the line track when off.
+    """
+    switch = page.get_by_test_id(test_id)
+    page.wait_for_function("el => el.getAnimations({ subtree: true }).length === 0", arg=switch.element_handle(),
+                           timeout=TIMEOUT * 1000)  # fmt: skip
+    look = switch.evaluate(
+        """el => {
+            const css = (sel, prop) => getComputedStyle(el.querySelector(sel)).getPropertyValue(prop);
+            const root = getComputedStyle(document.documentElement);
+            return {thumb: css('.switch-thumb', 'transform'), track: css('.switch-track', 'background-color'),
+                    accent: root.getPropertyValue('--accent').trim(), line: root.getPropertyValue('--line').trim()};
+        }"""
+    )
+    hex_to_rgb = lambda h: "rgb({}, {}, {})".format(*(int(h[i : i + 2], 16) for i in (1, 3, 5)))  # noqa: E731
+    if on:
+        assert look["thumb"] == "matrix(1, 0, 0, 1, 14, 0)", look
+        assert look["track"] == hex_to_rgb(look["accent"]), look
+    else:
+        assert look["thumb"] in ("none", "matrix(1, 0, 0, 1, 0, 0)"), look
+        assert look["track"] == hex_to_rgb(look["line"]), look
+
+
 def _label(page) -> str:
     return page.get_by_test_id("progress-label").inner_text()
 
@@ -317,6 +344,7 @@ def test_hold_opening_look_switch_and_direct_mode_hint(edge, clips, tmp_path) ->
         assert app.runtime.store.load_preferences()[tones.PREFERENCE_KEY] is True
         # Identity hold stays where it was, next to it.
         expect(page.get_by_test_id("settings-identity-hold")).to_be_visible()
+        _switch_settled(page, "tone-hold-switch", on=True)  # post-S13 R1: the knob and track show "on" once settled
         _shot(page, "t1-01-settings-hold-opening-look-on")
         page.get_by_test_id("settings-close").click()
 

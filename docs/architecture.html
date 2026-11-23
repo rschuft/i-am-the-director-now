@@ -224,7 +224,7 @@ quantization = "&lt;GGUF quantization, e.g. UD-Q4_K_XL&gt;"</code></pre>
 </div>
 <h3>Native workflow constraints</h3>
 <div class="tablewrap"><table><thead><tr><th>Choice</th><th>Selected behavior</th><th>Why</th></tr></thead><tbody>
-<tr><td>Fast default</td><td><strong>768 × 448 final output pixels</strong> (576 × 320 and 1024 × 576 are the other choices), 24 FPS; every segment publishes 288 frames (12 seconds): a continuation renders 313 frames with its motion prefix, a segment without one 289. The internal stage-1 canvas is 384 × 224. The 12-second segment is the Owner's decision (post-S13 E) and supersedes the 10-second action of R1 and the idle loop; basis: <code>docs/build-provenance.md</code> “Seamless segments (post-S13 E)”.</td><td>The official two-stage DistilledPipeline takes final target dimensions as <code>height</code>/<code>width</code> and internally halves them for stage 1. Do not double the requested output dimensions a second time.</td></tr>
+<tr><td>Fast default</td><td><strong>768 × 448 final output pixels</strong> (576 × 320, 1024 × 576, 1280 × 704 and 1536 × 896 are the other choices; the two largest since post-S13 R1, offered on measured VRAM and RAM headroom, the default unchanged by that slice's predeclared quality rule: <code>docs/build-provenance.md</code> “Higher-resolution renders (post-S13 R1)”), 24 FPS; every segment publishes 288 frames (12 seconds): a continuation renders 313 frames with its motion prefix, a segment without one 289. The internal stage-1 canvas is 384 × 224. The 12-second segment is the Owner's decision (post-S13 E) and supersedes the 10-second action of R1 and the idle loop; basis: <code>docs/build-provenance.md</code> “Seamless segments (post-S13 E)”.</td><td>The official two-stage DistilledPipeline takes final target dimensions as <code>height</code>/<code>width</code> and internally halves them for stage 1. Do not double the requested output dimensions a second time.</td></tr>
 <tr><td>Higher tier</td><td><strong>896 × 512 final output pixels</strong>, same durations; internal stage 1 is 448 × 256.</td><td>Still model-grid friendly; show predefined final-output tiers, not arbitrary canvas sizes.</td></tr>
 <tr><td>FPS preference</td><td>24 default; only show additional frame rates with an explicit model-recipe compatibility entry</td><td>Changing metadata after render is not faster generation; FPS affects clip duration and A/V conditioning.</td></tr>
 <tr><td>Inference steps</td><td>Fixed inside the selected validated recipe</td><td>Distilled sigma schedules should not be user-tuned; no duplicate acceleration LoRA.</td></tr>
@@ -350,7 +350,7 @@ $env:UV_PROJECT_ENVIRONMENT = Join-Path $Repo '.venv'
 <tr><td><code>/api/references</code> (I4)</td><td>The current scene's reference images: <code>GET</code>; <code>POST</code> multipart <code>image</code>+<code>label</code>+<code>role</code> adds one; <code>PATCH /{id}</code> label/role; <code>PUT /{id}/image</code> replaces the image; <code>DELETE /{id}</code>; <code>PUT /order</code> reorders</td><td>Same upload guard and loopback guard; a change applies from the next revision; 409 for a rule (five slots, four subjects, one background, unique labels, no scene), 404 for an unknown id. <code>POST /api/seed</code> also takes up to five <code>reference</code> images with a <code>references</code> JSON part <code>[{"label","role"}]</code>.</td></tr>
 <tr><td><code>GET /api/state</code></td><td>The scene's segments in order, current action, boundary anchor, rendering status, recent direction and preferences</td><td>Reconnect / restart recovery</td></tr>
 <tr><td><code>GET /api/events</code></td><td>Ordered SSE events</td><td>Progress (<code>job.progress</code>: the worker's phase and diffusion step of steps; <code>job.stage</code>), state changes, publish/errors; no video bytes</td></tr>
-<tr><td><code>PATCH /api/preferences</code></td><td>Save the render size (one of 576×320, 768×448, 1024×576; 24 FPS)</td><td>Applies to the next new scene only; a running scene keeps its size</td></tr>
+<tr><td><code>PATCH /api/preferences</code></td><td>Save the render size (one of 576×320, 768×448, 1024×576, 1280×704, 1536×896; 24 FPS)</td><td>Applies to the next new scene only; a running scene keeps its size</td></tr>
 <tr><td><code>GET /api/settings</code>, <code>PUT /api/settings/prompts/{id}</code>, <code>POST /api/settings/prompts/{id}/restore</code></td><td>Read, edit and restore the editable built-in prompts; size choices with measured action time</td><td>Same loopback guard and launch token as every state-changing route; an edit applies from the next direction</td></tr>
 <tr><td><code>POST /api/playback</code></td><td>Heartbeat / release active media lease</td><td>Idempotent; stale leases expire</td></tr>
 <tr><td><code>GET /media/{id}/{file}</code></td><td>Range-enabled read of immutable approved media</td><td>Path is resolved by ID; prevent traversal</td></tr>
@@ -497,7 +497,8 @@ ARCHITECTURE
 - UI generation resolution means final output. Default 768x448 final,
   24 FPS; every segment publishes 288 frames (12 s, the Owner's post-S13 E
   decision); official stage 1 is 384x224 internally. Settings
-  offers 576x320 and 1024x576 too (post-S13 D-ui), for the next new scene;
+  offers 576x320 and 1024x576 too (post-S13 D-ui), and 1280x704 and
+  1536x896 (post-S13 R1), for the next new scene;
   every render of a scene uses that scene's size.
 
 CANONICAL IMPLEMENTATION ORDER (read JSON details in section 11)

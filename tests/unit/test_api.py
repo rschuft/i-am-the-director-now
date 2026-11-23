@@ -467,6 +467,10 @@ def test_preferences_accept_only_the_validated_profiles(client) -> None:
          "default": True},
         {"width": 1024, "height": 576, "fps": 24, "action_frames": 288, "action_s": recipe.MEASURED_ACTION_S[(1024, 576)],
          "default": False},
+        {"width": 1280, "height": 704, "fps": 24, "action_frames": 288, "action_s": recipe.MEASURED_ACTION_S[(1280, 704)],
+         "default": False},
+        {"width": 1536, "height": 896, "fps": 24, "action_frames": 288, "action_s": recipe.MEASURED_ACTION_S[(1536, 896)],
+         "default": False},
     ]  # fmt: skip
     ok = client.patch("/api/preferences", json={"width": 768, "height": 448, "fps": 24})
     assert ok.status_code == 200 and ok.json()["applies_to"] == "the next new scene"
@@ -476,6 +480,22 @@ def test_preferences_accept_only_the_validated_profiles(client) -> None:
         assert response.status_code == 422, bad
     assert client.get("/api/state").json()["preferences"] == {"width": 768, "height": 448, "fps": 24}
     assert all(w % 64 == 0 and h % 64 == 0 for w, h in recipe.SIZES)  # two-stage sizes (stage 1 = half)
+
+
+def test_the_largest_size_renders_a_whole_new_scene_at_that_size(client, rig) -> None:
+    """Post-S13 R1: 1536x896 is a preference like any other; upload, opening and continuation all use it."""
+    assert client.patch("/api/preferences", json={"width": 1536, "height": 896, "fps": 24}).status_code == 200
+    seeded = _seed(client, prompt=SEED).json()
+    assert seeded["size"] == {"width": 1536, "height": 896}
+    assert Image.open(io.BytesIO(client.get(seeded["preview"]["url"]).content)).size == (1536, 896)
+    rig.wait_published(seeded["revision"])
+    opening = rig.renderer.requests[-1]
+    assert (opening.mode, opening.width, opening.height, opening.frames) == ("seeded_opening", 1536, 896, 289)
+    cont = client.post("/api/scene", json={"instruction": "he sits down"}).json()
+    rig.wait_published(cont["revision"])
+    last = rig.renderer.requests[-1]
+    assert (last.mode, last.width, last.height) == ("continuation", 1536, 896)
+    assert client.get("/api/state").json()["scene_size"] == {"width": 1536, "height": 896}
 
 
 def test_a_size_change_applies_to_the_next_new_scene_only(client, rig) -> None:

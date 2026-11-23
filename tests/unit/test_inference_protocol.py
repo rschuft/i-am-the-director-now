@@ -335,6 +335,9 @@ def test_unsupported_sizes_are_rejected() -> None:
         with pytest.raises(ValueError):
             recipe.check_size(width, height)
     assert recipe.DEFAULT_SIZE == (recipe.WIDTH, recipe.HEIGHT) == (768, 448) and recipe.DEFAULT_SIZE in recipe.SIZES
+    # Post-S13 R1: the two larger sizes measured on the target PC, in ascending order, each with its time.
+    assert recipe.SIZES == ((576, 320), (768, 448), (1024, 576), (1280, 704), (1536, 896))
+    assert list(recipe.MEASURED_ACTION_S) == list(recipe.SIZES)
 
 
 def test_diffusion_progress_may_count_steps() -> None:

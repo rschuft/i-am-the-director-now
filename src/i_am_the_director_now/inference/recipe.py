@@ -35,10 +35,19 @@ FPS = 24
 # Owner-selectable render sizes (post-S13 D-ui), each a two-stage size (multiples of 64, stage 1
 # half of it). MEASURED_ACTION_S: the measured warm render time of one 12 s segment (a 313-frame
 # continuation) on the target PC (docs/build-provenance.md "Seamless segments (post-S13 E)").
-# Every segment of one scene renders at that scene's size.
-SIZES: tuple[tuple[int, int], ...] = ((576, 320), (768, 448), (1024, 576))
+# Every segment of one scene renders at that scene's size. Post-S13 R1 adds 1280x704 and 1536x896:
+# offered because the whole I1 chain rendered at each with at least 16 GiB of VRAM headroom and at
+# least 16 GiB of RAM available (the times: the chain's median warm continuation, docs/build-provenance.md
+# "Higher-resolution renders (post-S13 R1)").
+SIZES: tuple[tuple[int, int], ...] = ((576, 320), (768, 448), (1024, 576), (1280, 704), (1536, 896))
 DEFAULT_SIZE: tuple[int, int] = (WIDTH, HEIGHT)
-MEASURED_ACTION_S: dict[tuple[int, int], float] = {(576, 320): 18.0, (768, 448): 27.0, (1024, 576): 42.0}
+MEASURED_ACTION_S: dict[tuple[int, int], float] = {
+    (576, 320): 18.0,
+    (768, 448): 27.0,
+    (1024, 576): 42.0,
+    (1280, 704): 64.0,
+    (1536, 896): 110.0,
+}
 # Owner decision (post-S13 E, supersedes R1's 241-frame action and the idle loop): a published
 # segment is exactly 12 s at 24 FPS. A continuation renders 313 frames = 24 prefix frames + the
 # anchor + 288 new frames; the worker drops the 25 regenerated prefix frames, so the published

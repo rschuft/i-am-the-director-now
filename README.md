@@ -211,10 +211,13 @@ affect every render; binding only adds the trigger.
 **Settings.** *Settings* (top right) opens a window with:
 
 - **Render size** for the **next new scene**: 576×320 (a 12 s segment renders in about
-  18 s), 768×448 (the default, about 27 s) or 1024×576 (about 42 s), measured on this PC with
-  the GPU worker warm; memory use is about the same at every size. A running scene keeps its
-  size (every segment of one scene has the same size); the new size starts with the next
-  image you add. Larger is sharper, not more stable (see *Known limitations*).
+  18 s), 768×448 (the default, about 27 s), 1024×576 (about 42 s), 1280×704 (about 64 s) or
+  1536×896 (about 110 s), measured on this PC with the GPU worker warm. Video memory stays far
+  below the card's 32 GB at every size (at most about 12.5 GB reserved at 1536×896) and the
+  computer's RAM use does not grow with the size. A running scene keeps its size (every segment
+  of one scene has the same size); the new size starts with the next image you add. Larger is
+  sharper (skin, hair and fabric detail), not more stable: faces drift at the large sizes as
+  much as at 768×448, so the default stays 768×448 (see *Known limitations*).
 - **Identity hold** (on/off, **off by default**): with the Licon MSR reference adapter installed
   (a `reference-adapter` LoRA, see *Your own LoRAs*), every new segment is also conditioned on the
   scene's reference images through the adapter: exactly your usable set (subjects first, the
@@ -291,7 +294,7 @@ The page uses the loopback HTTP API (S07):
 | `POST /api/scene` | JSON `{"instruction": "...", "direct": false}`: the next direction (kept verbatim, at most 2000 characters; `"direct": true` = director off, sent as typed). Returns its `revision`. Sent before the scene's opening is committed, it waits. |
 | `GET /api/state` | The scene's segments in order, the current action and anchor media URLs, preview, rendering status, recent directions, preferences, the startup recovery report, the read-only model selection (`diagnostics.models`) and media storage (`diagnostics.media`). |
 | `GET /api/events` | Server-sent events of every state change, resumable with `Last-Event-ID` (or `?after=<seq>` from the state). |
-| `PATCH /api/preferences` | The render size for the next new scene: `{"width": 768, "height": 448, "fps": 24}` (576x320, 768x448 or 1024x576 at 24 FPS). Saved and restored at the next launch; a running scene keeps its size. |
+| `PATCH /api/preferences` | The render size for the next new scene: `{"width": 768, "height": 448, "fps": 24}` (576x320, 768x448, 1024x576, 1280x704 or 1536x896 at 24 FPS). Saved and restored at the next launch; a running scene keeps its size. |
 | `GET /api/settings` | The editable prompts (text, shipped default, edited or not) and the size choices with their measured action time. |
 | `PUT /api/settings/prompts/{id}` | JSON `{"text": "..."}`: save an edit of `director_system` or `appearance_request` (applies from the next direction). |
 | `POST /api/settings/prompts/{id}/restore` | Back to the shipped text. |
@@ -785,7 +788,9 @@ Measured on the target PC; none of them blocks the release. Details and numbers 
   Every direction now also sees the picture that opened the scene (or the result of the last
   requested change of look) as an extra reference: it keeps the framing and the setting a
   little steadier in the first directions, but it does not stop the faces drifting
-  (`docs\build-provenance.md`, D5c).
+  (`docs\build-provenance.md`, D5c). A larger render size does not stop it either: at
+  1280×704 and 1536×896 the face matched the uploaded person better in the first one or two
+  segments and then drifted as far as at 768×448 (`docs\build-provenance.md`, R1).
 - **Reference images do not hold identity.** By default they only feed the scene's
   description (one short description per reference, by the small director, which can
   misdescribe a person or the room just like the scene description above, and sometimes
