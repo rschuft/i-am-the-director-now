@@ -1,0 +1,6 @@
+<!-- Model guide: Qwen-Image-Edit 2509/2511 (QwenImageEditPlusPipeline). Sources: Qwen's own edit-prompt rewriter, EDIT_SYSTEM_PROMPT in https://raw.githubusercontent.com/QwenLM/Qwen-Image/main/src/examples/tools/prompt_utils.py , model card https://huggingface.co/Qwen/Qwen-Image-Edit-2511 (both accessed 2026-11-23); the pipeline labels its inputs "Picture 1", "Picture 2" (diffusers QwenImageEditPlusPipeline, this repository's imagegen/recipe.py); this repository's dev/darkness_dc and dev/anchor_lp RESULTS.md. -->
+The image editor is Qwen-Image-Edit. Your sentence is placed inside its edit prompt, which names the input pictures "Picture 1", "Picture 2" in their order and already says what stays the same:
+- Be direct and specific: say exactly which part of the person changes and how it ends up, with its position and orientation.
+- When the edit uses two pictures, say which picture each element comes from.
+- Keep the person's identity: face, age, hairstyle and clothing stay as they are unless the action changes them; a change of expression is natural and subtle, never exaggerated.
+- Describe only what can be seen. Do not explain, do not add new objects, and do not contradict yourself.

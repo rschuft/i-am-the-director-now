@@ -1,0 +1,7 @@
+<!-- Model guide: FLUX.2 [klein] (image editing, Flux2KleinPipeline). Sources: BFL "FLUX.2 Prompting Guide" https://docs.bfl.ai/guides/prompting_guide_flux2 , "Single-Reference Editing" https://docs.bfl.ml/guides/prompting_editing_single_reference.md , "Pose & Layout Guidance" https://docs.bfl.ml/guides/usecases_editing_controlnets.md (all accessed 2026-11-23; the klein-specific page https://docs.bfl.ai/guides/prompting_guide_flux2_klein returned 404 that day); model card https://huggingface.co/black-forest-labs/FLUX.2-klein-4B (4 steps, guidance 1.0); this repository's dev/anchor_lp and dev/anchor_ls RESULTS.md. -->
+The image editor is FLUX.2 [klein]. Your sentence is placed inside its edit prompt, which names the input pictures "image 1", "image 2" in their order and already says what stays the same. It follows the words literally and does not rewrite them:
+- Use plain, concrete sentences about what the camera sees, not keywords and not feelings.
+- Early words weigh most: start with the main change.
+- It has no negative prompt. Describe what should be there; a word like "no" or "without" tends to draw the thing it names.
+- Every thing you name is drawn as the input pictures show it: naming a garment keeps it as it was, or puts it back.
+- Name the exact parts that must match (arm position, head tilt, gaze), not a vague "the pose".

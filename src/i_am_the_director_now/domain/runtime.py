@@ -299,9 +299,10 @@ class ServiceDirector:
     ) -> DirectorResult:
         return self.service.director.resolve_direction(anchor, instruction, context, prompt_sha, **references)
 
-    def end_state(self, image: Path, action: str) -> Any:
-        """The end state of ``action`` from ``image`` (post-S13 H1: the end-frame hold), by the resident director."""
-        return self.service.director.end_state(image, action)
+    def end_state(self, image: Path, action: str, family: str | None = None) -> Any:
+        """The end state of ``action`` from ``image`` (post-S13 H1: the end-frame hold), by the resident director;
+        ``family``: the image-edit model family that edits the still (its prompting guide, post-S13 PE)."""
+        return self.service.director.end_state(image, action, family=family)
 
     def caption_image(self, image: Path, previous: str | None = None) -> Any:
         """A cast crop's training caption (post-S13 L1a), drafted by the resident director."""
@@ -1146,9 +1147,12 @@ class SceneRuntime:
         if writer is None:
             return release(end_hold.NO_END_STATE, "the director cannot write end states")
         ref_json = reference.to_json()
-        written = writer(Path(reference.path), direction.action)
+        written = writer(Path(reference.path), direction.action, family=getattr(model, "family", None))
         timings = {"end_state_ms": written.ms}
         said = {"end_state": written.text, "end_state_request_sha256": written.request_sha256, "reference": ref_json}
+        guides = tuple(getattr(written, "guides", ()) or ())
+        if guides:  # post-S13 PE: recorded only when guides were composed (records without them are unchanged)
+            said["end_state_guides"] = list(guides)
         if written.text is None:
             return release(end_hold.NO_END_STATE, written.failure, timings=timings, **said)
         garment = end_hold.garment_conflict(written.text, f"{direction.original_text} {direction.action}")
@@ -1178,7 +1182,8 @@ class SceneRuntime:
                 "job_id": job.job_id, "revision": job.revision, "end_state": written.text, "clause": clause,
                 "director_id": written.director_id, "end_state_request_sha256": written.request_sha256,
                 "reference": {"sha256": reference.sha256, "source": reference.source, "revision": reference.revision},
-                "still": still, "timings": timings})  # fmt: skip
+                "still": still, "timings": timings,
+                **({"end_state_guides": list(guides)} if guides else {})})  # fmt: skip
         except Exception as exc:  # noqa: BLE001
             self._hold_stills.discard_work(job.job_id)
             return release(end_hold.STILL_FAILED, f"the still could not be stored: {type(exc).__name__}: {exc}"[:500],

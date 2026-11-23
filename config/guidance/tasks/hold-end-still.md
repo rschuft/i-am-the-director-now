@@ -1,0 +1,7 @@
+<!-- Task guide: hold end still (one picture: the hold reference, edited to the end state). Sources: BFL "Single-Reference Editing" https://docs.bfl.ml/guides/prompting_editing_single_reference.md and "Pose & Layout Guidance" https://docs.bfl.ml/guides/usecases_editing_controlnets.md (both accessed 2026-11-23); this repository's measurements dev/anchor_am, dev/anchor_lp and dev/anchor_ls RESULTS.md (the director restated the motion; naming an unchanged garment, or the changed one, brought image 1's version back). -->
+Writing a good end state for the image editor:
+- Write the finished moment as a photograph shows it, never the movement: "her hands rest flat on the table", not "she lowers her hands to the table". Avoid verbs of motion such as turns, raises, lowers, reaches, moves, glances.
+- Name each body part and where it ends up: head and gaze, facial expression, each arm and hand, posture. Be concrete: "her right hand rests on the yak's neck", not "she touches the yak".
+- If the action ends facing or looking at the camera, say so plainly: "she looks straight into the camera".
+- If the action changes what the person wears or carries, describe the visible result and where the item is now, for example "her long dark hair is uncovered" or "her backpack stands on the ground beside her". Do not use "no", "without", "off" or "no longer".
+- Put the most important change first.

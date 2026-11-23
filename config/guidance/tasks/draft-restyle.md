@@ -1,0 +1,7 @@
+<!-- Task guide: draft restyle (dev only): two pictures, a rough draft frame of the moment after the direction (pose, framing, scene state) and the sharp starting photograph (face, look, lighting). Sources: BFL "Pose & Layout Guidance" https://docs.bfl.ml/guides/usecases_editing_controlnets.md and "Multi-Reference Editing" https://docs.bfl.ml/guides/prompting_editing_multi_reference.md (accessed 2026-11-23); this repository's dev/anchor_lp and dev/anchor_ls RESULTS.md (clauses that dropped the camera lost the push-in; clauses that restated the motion gave mid-motion stills; a named garment came back). -->
+Writing a good re-pose sentence for the two-picture editor:
+- Write the finished moment as a photograph shows it, never the movement: "she leans back with her arms folded across her chest", not "she leans back and folds her arms".
+- Name each body part and where it ends up: head and gaze, facial expression, each arm and hand, posture, and where the person stands or sits.
+- If the direction moves the camera, start with the new framing, for example "a close shot of her head and shoulders".
+- If the direction changes what the person wears or carries, describe the visible result and where the item is now, for example "her long dark hair is uncovered" or "her backpack stands on the ground beside her". Do not use "no", "without", "off" or "no longer".
+- Leave out everything the direction does not change: the draft picture already shows it.

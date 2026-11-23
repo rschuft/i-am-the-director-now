@@ -43,7 +43,7 @@ class HoldDirector(settings_mod.GatedDirector):
     def _result(self, mode, text, image, anchor, epoch, ctx_rev, sha):  # noqa: ANN001, ANN202
         return dataclasses.replace(super()._result(mode, text, image, anchor, epoch, ctx_rev, sha), action=f"She {text}.")
 
-    def end_state(self, image, action):  # noqa: ANN001, ANN201
+    def end_state(self, image, action, family=None):  # noqa: ANN001, ANN201
         return EndStateResult(END_STATE, None, 2.0, self.bundle_id, "f" * 64)
 
 

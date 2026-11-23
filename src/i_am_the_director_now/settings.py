@@ -200,8 +200,19 @@ class Settings:
 
     @property
     def default_end_state_prompt(self) -> Path:
-        """The end-frame hold's end-state request (post-S13 H1; shipped default, not edited under .local)."""
-        return self.repo_root / "config" / "end_state.default.md"
+        """The end-frame hold's end-state request (post-S13 H1; shipped default, not edited under .local; since PE it
+        lives with the director guidance as ``config/guidance/requests/hold-end-still.md``, the same bytes)."""
+        return self.default_guidance_dir / "requests" / "hold-end-still.md"
+
+    @property
+    def default_guidance_dir(self) -> Path:
+        """The shipped director guidance by task and by model (post-S13 PE, ``steering/guidance.py``)."""
+        return self.repo_root / "config" / "guidance"
+
+    @property
+    def guidance_override_dir(self) -> Path:
+        """The Owner's guide overrides (same relative paths as the shipped guides; read only by the app)."""
+        return self.config_dir / "guidance"
 
     @property
     def director_prompt_file(self) -> Path:

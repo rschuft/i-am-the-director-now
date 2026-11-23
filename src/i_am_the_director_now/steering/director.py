@@ -30,8 +30,10 @@ change). Without references nothing differs from before.
 
 End states (post-S13 H1: the end-frame hold). :meth:`Director.end_state` is a third, separate task: the scene's hold
 reference image and the direction's action become one sentence describing the visible end pose (the image edit's
-target, ``imagegen/still.py``). Its system text is its own shipped default, ``config/end_state.default.md`` (not
-editable yet; the director system prompt and its edits are not involved), one request, no retry.
+target, ``imagegen/still.py``). Its system text is its own shipped default, ``config/guidance/requests/hold-end-still.md``
+(not editable; the director system prompt and its edits are not involved), one request, no retry. Since PE the request
+is composed with prompting guidance for the task and for the image model the app detected (``steering/guidance.py``):
+the guides the evaluation adopted, and any guide the Owner overrides; with none, the request is unchanged byte for byte.
 
 Every result keeps the user's original text verbatim and separate from the prompt,
 records its source attribution (image, anchor, prompt revision, director bundle) and
@@ -61,6 +63,7 @@ from i_am_the_director_now.steering.llama_server import (
     image_data_url,
     resolve_llama_server,
 )
+from i_am_the_director_now.steering.guidance import HOLD_END_STILL, GuideLibrary
 from i_am_the_director_now.steering.prompt_loader import SPECIAL_TOKEN_RE, PromptLoader
 from i_am_the_director_now.steering.scene_context import (
     APPEARANCE_OBSERVED,
@@ -824,10 +827,13 @@ class Director:
         appearance: PromptLoader | None = None,
         descriptions: DescriptionCache | None = None,
         end_state: PromptLoader | None = None,
+        guidance: GuideLibrary | None = None,
     ) -> None:
         self._transport = transport
         # The end-state request (post-S13 H1; None: this director writes no end states).
         self._end_state = end_state
+        # Prompting guidance by task and model (post-S13 PE; None: requests without guides).
+        self._guidance = guidance
         # Reference descriptions (post-S13 I4); a call may pass the runtime's persistent cache instead.
         self._descriptions = descriptions if descriptions is not None else MemoryDescriptionCache()
         self._prompts = prompts
@@ -924,12 +930,23 @@ class Director:
         return caption_with(self._transport, self.bundle_id, image, previous,
                             timeout_s=CAPTION_TIMEOUT_S if timeout_s is None else timeout_s, clock=self._clock)
 
-    def end_state(self, image: Path, action: str, *, timeout_s: float | None = None) -> EndStateResult:
-        """The visible end state of ``action`` performed from ``image`` (post-S13 H1): one sentence, or why none."""
+    def end_state(self, image: Path, action: str, *, family: str | None = None,
+                  timeout_s: float | None = None) -> EndStateResult:  # fmt: skip
+        """The visible end state of ``action`` performed from ``image`` (post-S13 H1): one sentence, or why none.
+
+        ``family``: the image-edit model family that will edit the still (its guide is composed, post-S13 PE)."""
         if self._end_state is None:
             return EndStateResult(None, "this director has no end-state request", 0.0, self.bundle_id, None)
-        return end_state_with(self._transport, self.bundle_id, self._end_state.current(), image, action,
+        return end_state_with(self._transport, self.bundle_id, self.end_state_request(family), image, action,
                               timeout_s=END_STATE_TIMEOUT_S if timeout_s is None else timeout_s, clock=self._clock)
+
+    def end_state_request(self, family: str | None = None) -> Any:
+        """The end-state request's system text as it is now: the shipped request, then its guides (post-S13 PE)."""
+        assert self._end_state is not None
+        request = self._end_state.current()
+        if self._guidance is None:
+            return request
+        return self._guidance.compose(request.text, HOLD_END_STILL, family)
 
     def _request(self) -> tuple[str, str]:
         """The appearance-description request (task text, SHA-256) as it is now."""
@@ -1208,6 +1225,7 @@ class EndStateResult:
     ms: float
     director_id: str
     request_sha256: str | None  # SHA-256 of the end-state system text sent
+    guides: tuple[str, ...] = ()  # the guides composed into it (post-S13 PE; empty: the request alone)
 
 
 def end_state_messages(system_text: str, image_url: str, action: str) -> list[dict]:
@@ -1216,9 +1234,11 @@ def end_state_messages(system_text: str, image_url: str, action: str) -> list[di
 
 def end_state_with(transport: ChatTransport, director_id: str, request: Any, image: Path, action: str, *,
                    timeout_s: float = END_STATE_TIMEOUT_S, clock: Any = time.perf_counter) -> EndStateResult:  # fmt: skip
-    """One end-state request through the director's chat ``transport`` (``request``: the prompt revision)."""
+    """One end-state request through the director's chat ``transport`` (``request``: the prompt revision, or a
+    :class:`~.guidance.ComposedRequest`)."""
     started = clock()
     failure = None
+    guides = tuple(getattr(request, "guides", ()) or ())
     try:
         text = _user_text(action, "action")
         data, mime = read_image(image)
@@ -1226,7 +1246,8 @@ def end_state_with(transport: ChatTransport, director_id: str, request: Any, ima
                                 END_STATE_MAX_TOKENS)  # fmt: skip
         reply = transport.chat(payload, timeout_s)
         sentence = guard_output(reply.content, reply.finish_reason, max_chars=END_STATE_MAX_CHARS)
-        return EndStateResult(sentence, None, round((clock() - started) * 1000.0, 1), director_id, request.sha256)
+        return EndStateResult(sentence, None, round((clock() - started) * 1000.0, 1), director_id, request.sha256,
+                              guides)  # fmt: skip
     except DirectorInputError as exc:
         failure = f"input: {exc}"[:300]
     except LlamaRequestTimeout:
@@ -1235,7 +1256,7 @@ def end_state_with(transport: ChatTransport, director_id: str, request: Any, ima
         failure = f"server_error: {exc}"[:300]
     except GuardRejected as exc:
         failure = f"guard: {exc.reason}"
-    return EndStateResult(None, failure, round((clock() - started) * 1000.0, 1), director_id, request.sha256)
+    return EndStateResult(None, failure, round((clock() - started) * 1000.0, 1), director_id, request.sha256, guides)
 
 
 # -- resident service -----------------------------------------------------------------
@@ -1341,6 +1362,9 @@ def start_director_service(
     end_state_default = getattr(settings, "default_end_state_prompt", None)
     if end_state_default is not None and Path(end_state_default).is_file():
         director_options.setdefault("end_state", PromptLoader(Path(end_state_default), None))
+        # Post-S13 PE: its guides (shipped where adopted; the Owner's overrides under <config>\guidance).
+        if getattr(settings, "default_guidance_dir", None) is not None:
+            director_options.setdefault("guidance", GuideLibrary.for_settings(settings))
     exe = server_exe or resolve_llama_server(settings)
     fallback_reason = None
     try:

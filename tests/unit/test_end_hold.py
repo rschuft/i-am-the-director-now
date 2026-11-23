@@ -64,6 +64,7 @@ class HoldDirector(FakeDirector):
     def __init__(self) -> None:
         super().__init__()
         self.end_states: list[tuple[Path, str]] = []
+        self.families: list[str | None] = []
         self.sentence: str | None = END_STATE
         self.failure = "guard: markup"
         self.fallback = False
@@ -74,8 +75,9 @@ class HoldDirector(FakeDirector):
             return dataclasses.replace(result, enhanced=False, failure_reason="timeout", action=text)
         return dataclasses.replace(result, action=f"She {text}.")
 
-    def end_state(self, image: Path, action: str) -> EndStateResult:
+    def end_state(self, image: Path, action: str, family: str | None = None) -> EndStateResult:
         self.end_states.append((Path(image), action))
+        self.families.append(family)
         if self.sentence is None:
             return EndStateResult(None, self.failure, 3.0, self.bundle_id, "f" * 64)
         return EndStateResult(self.sentence, None, 3.0, self.bundle_id, "f" * 64)
@@ -221,6 +223,8 @@ def test_a_held_scene_guides_each_render_and_an_unheld_direction_re_bases_the_re
     assert job.reference == os.path.realpath(upload.path) and keep is True and job.seed == first.seed
     assert job.clause == END_STATE  # lower-case start, no period: the edit prompt's clause
     assert hrig.director.end_states[0] == (Path(os.path.realpath(upload.path)), f"She {SEED}.")
+    assert hrig.director.families == [stills.FAMILY]  # the detected image model's family picks its guide (PE)
+    assert "end_state_guides" not in rec  # no guides composed: the record is the pre-PE one
     # The canonical anchor is untouched: the bundle's anchor is the packaged last frame, never the still.
     assert opening.result.next_anchor_sha256 != rec["still"]["sha256"]
 
@@ -466,7 +470,7 @@ class Capture:
 def test_the_end_state_prompt_is_its_own_default_and_the_owner_override_path_is_unaffected(tmp_path) -> None:
     settings = Settings(repo_root=REPO, port=8765)
     default = Path(settings.default_end_state_prompt)
-    assert default == REPO / "config" / "end_state.default.md" and default.is_file()
+    assert default == REPO / "config" / "guidance" / "requests" / "hold-end-still.md" and default.is_file()
     text = default.read_text(encoding="utf-8").strip()
     assert "Never name a garment" in text and "end state" in text
     # The editable prompts are unchanged: the director system prompt and the appearance request only.

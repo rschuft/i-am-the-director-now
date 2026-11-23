@@ -1,0 +1,6 @@
+<!-- Task guide: reference sheet views. Reference text only: the sheet prompts are fixed templates (imagegen/recipe.py prompt_for), not written by the director, so no request composes this guide (post-S13 PE). Sources: BFL "Pose & Layout Guidance" https://docs.bfl.ml/guides/usecases_editing_controlnets.md and "Multi-Reference Editing" https://docs.bfl.ml/guides/prompting_editing_multi_reference.md (accessed 2026-11-23); Qwen EDIT_SYSTEM_PROMPT https://raw.githubusercontent.com/QwenLM/Qwen-Image/main/src/examples/tools/prompt_utils.py (accessed 2026-11-23); this repository's dev/cast_l1c and dev/cast_l2 RESULTS.md. -->
+A reference sheet view shows one actor alone, on a plain light-grey studio background, as one of five views: a face close-up, or the whole body from the front, at three-quarter, in profile or from behind. A good view prompt:
+- gives every input picture its role by number: the actor's photos are the identity (face, hair, clothing), the last picture, when sent, is only the pose;
+- names the exact pose parts to match: body angle, arm position, head direction, gaze;
+- asks to keep the same face, hair, clothing and colours as the identity pictures, and describes the background positively ("a plain light-grey studio background");
+- adds nothing the actor does not have.
