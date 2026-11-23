@@ -249,10 +249,10 @@ def test_lightning_loras_are_detected_as_fast_sampling_with_their_steps(tmp_path
     chosen = found.choose(recipe.PREFERRED_FAMILIES, (8, 4))
     assert (chosen.angle.id, chosen.fast.steps) == ("qwen-angles", 8)
     assert found.choose(recipe.PREFERRED_FAMILIES, (16, 4)).fast.steps == 4
-    assert found.choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS).fast.steps == 4  # the L2 rule: Lightning-4
-    only8 = fakes.image_slot(tmp_path / "only8", flux=False)
-    fakes.lightning_loras(only8, files=(fakes.LIGHTNING_FILES[1],))
-    assert detect.scan(only8).choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS).fast.steps == 8
+    assert found.choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS).fast.steps == 8  # L2 (supervisor): Lightning-8
+    only4 = fakes.image_slot(tmp_path / "only4", flux=False)
+    fakes.lightning_loras(only4, files=(fakes.LIGHTNING_FILES[0],))
+    assert detect.scan(only4).choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS).fast.steps == 4
     assert "fast-sampling, 8 steps" in detect.summary(found)
 
 

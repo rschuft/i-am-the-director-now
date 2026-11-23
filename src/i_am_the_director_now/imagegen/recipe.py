@@ -56,11 +56,12 @@ BACKGROUND = (214, 214, 214)  # the studio grey the prompts ask for and the pose
 # of 5 views, FLUX.2 [klein] in none (both: every pose right, clean backgrounds, S >= T on 2 of 3 face-visible views).
 # Render time is not a criterion (Owner rule). FLUX.2 [klein] is used when it is the only one installed.
 PREFERRED_FAMILIES = ("qwen-image-edit", "flux2-klein")
-# Fast-sampling LoRA step counts the app uses, in order of preference, when installed (post-S13 L2 rule,
-# dev/cast_l2/RESULTS.md): both Lightning variants qualified against the full-step card (consistency >= 4/5, every
-# pose and background right, no face-visible view falling below T); the fastest, 4 steps, first. Neither installed:
-# the family's full-step recipe.
-FAST_STEPS: tuple[int, ...] = (4, 8)
+# Fast-sampling LoRA step counts the app uses, in order of preference, when installed (post-S13 L2,
+# dev/cast_l2/RESULTS.md). The predeclared rule picked Lightning-4 at the deciding seed; the supervisor chose
+# Lightning-8: at the second seed Lightning-4's face close-up was unmeasurable and it lost the hood at both, while
+# Lightning-8 kept 5/5 consistency and a face close-up >= T at both, for ~28 s more a sheet. Lightning-4 when only it
+# is installed; neither: the family's full-step recipe.
+FAST_STEPS: tuple[int, ...] = (8, 4)
 FAST_LORA_STRENGTH = 1.0
 LIGHTNING_SCHEDULER = {
     "base_image_seq_len": 256, "base_shift": 1.0986122886681098, "invert_sigmas": False, "max_image_seq_len": 8192,

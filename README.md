@@ -324,10 +324,10 @@ or fictional characters. The app detects and proposes; you only correct.
    `Qwen-Image-Edit-2511-Multiple-Angles-LoRA` in a folder of its own, the default when installed: it keeps the
    actor's clothes the same across the views; or `black-forest-labs/FLUX.2-klein-4B`, much faster but less
    consistent). With lightx2v's `Qwen-Image-Edit-2511-Lightning` LoRAs installed too (their folder may hold both
-   files), Qwen sheets use the 4-step one automatically (the 8-step one if only it is there): about 6 s a view
+   files), Qwen sheets use the 8-step one automatically (the 4-step one if only it is there): about 12 s a view
    instead of about 2 min. Its family is detected from the folder, and
    the panel and the doctor (`models.image`) say what was found. Without one the panel says where to put it. The
-   views appear as they finish (about 1.5 min for the five with Qwen-Image-Edit and Lightning-4, about 10 min
+   views appear as they finish (about 2 min for the five with Qwen-Image-Edit and Lightning-8, about 10 min
    without it, about 25 s with FLUX.2 [klein] 4B on an RTX 5090); **rendering is paused** meanwhile, as for training, and *Cancel* stops it. Each view has **Redo**
    (a new seed) and **Use**; **Use all** uses every view at once. When every view is used the sheet is accepted, and
    *References → Add actor* sends it as
