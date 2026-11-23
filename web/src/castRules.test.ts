@@ -11,6 +11,10 @@ import {
   orientationOf,
   rebucket,
   resizeBox,
+  sheetFraction,
+  sheetProgressText,
+  sheetState,
+  sheetStatusText,
   syncedCaption,
   trainingCaption,
   trainingFraction,
@@ -132,5 +136,51 @@ describe("caption field (post-S13 L1b fix)", () => {
     expect(syncedCaption("my own words", "a drafted caption", true)).toBe("my own words");
     expect(syncedCaption("", "a drafted caption", false)).toBe("a drafted caption");
     expect(syncedCaption("old", null, false)).toBe("");
+  });
+});
+
+// --- reference sheets (post-S13 L1c) ---
+
+describe("reference sheet rules", () => {
+  const job = {
+    state: "rendering",
+    label: "Rendering the views",
+    kinds: ["face", "front", "three_quarter", "side", "back"],
+    view_index: 1,
+    view_label: "Front",
+    step: 10,
+    steps: 40,
+    running: true,
+    fraction: 0.25,
+  };
+
+  it("shows the view and step while rendering, the phase otherwise", () => {
+    expect(sheetProgressText(job)).toBe("Rendering the views · Front (2 of 5) · step 10 of 40");
+    expect(sheetProgressText({ ...job, state: "loading", label: "Loading the image model" })).toBe("Loading the image model");
+    expect(sheetFraction(job)).toBe(0.25);
+    expect(sheetFraction({ ...job, state: "loading" })).toBeNull();
+  });
+
+  it("enables Make only with a model, a crop and a free GPU", () => {
+    const sheets = { available: true, note: null, running: null };
+    expect(sheetState(sheets, false, "a", 2)).toEqual({ enabled: true, reason: null });
+    expect(sheetState({ ...sheets, available: false, note: "No image model is installed." }, false, "a", 2)).toEqual({
+      enabled: false,
+      reason: "No image model is installed.",
+    });
+    expect(sheetState({ ...sheets, running: { actor_id: "a" } }, false, "a", 2)).toEqual({ enabled: false, reason: null });
+    expect(sheetState({ ...sheets, running: { actor_id: "b" } }, false, "a", 2).reason).toMatch(/Another actor/);
+    expect(sheetState(sheets, true, "a", 2).reason).toMatch(/LoRA is training/);
+    expect(sheetState(sheets, false, "a", 0).reason).toMatch(/Add a photo/);
+    expect(sheetState(null, false, "a", 2).enabled).toBe(false);
+  });
+
+  it("says whether the sheet is used", () => {
+    const views = [{ made: true }, { made: true }];
+    expect(sheetStatusText(undefined)).toBe("");
+    expect(sheetStatusText({ used: 0, total: 5, accepted: false, card: null, views: [{ made: false }] })).toBe("");
+    expect(sheetStatusText({ used: 0, total: 5, accepted: false, card: null, views })).toMatch(/missing/);
+    expect(sheetStatusText({ used: 3, total: 5, accepted: false, card: {}, views })).toBe("3 of 5 views used · use every view to use the sheet.");
+    expect(sheetStatusText({ used: 5, total: 5, accepted: true, card: {}, views })).toMatch(/Add actor/);
   });
 });

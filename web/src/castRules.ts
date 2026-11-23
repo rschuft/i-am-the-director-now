@@ -179,3 +179,60 @@ export function trainState(
 export function displayScale(photoWidth: number, shownWidth: number): number {
   return photoWidth > 0 ? shownWidth / photoWidth : 1;
 }
+
+// --- reference sheets (post-S13 L1c) -----------------------------------------------------------------
+
+interface SheetJobLike {
+  state: string;
+  label: string;
+  kinds: string[];
+  view_index: number | null;
+  view_label: string | null;
+  step: number | null;
+  steps: number | null;
+  running: boolean;
+  fraction: number | null;
+}
+
+/** The running sheet job's one-line progress: the phase, then the view and step while rendering. */
+export function sheetProgressText(job: SheetJobLike): string {
+  const parts = [job.label];
+  if (job.state === "rendering" && job.view_index !== null) {
+    parts.push(`${job.view_label ?? "view"} (${job.view_index + 1} of ${job.kinds.length})`);
+    if (job.step !== null && job.steps) parts.push(`step ${job.step} of ${job.steps}`);
+  }
+  return parts.join(" · ");
+}
+
+/** The fraction the sheet job's bar shows (views and steps while rendering; other phases show no bar). */
+export function sheetFraction(job: SheetJobLike): number | null {
+  if (!job.running || job.state !== "rendering" || job.fraction === null) return null;
+  return Math.max(0, Math.min(1, job.fraction));
+}
+
+/** Whether "Make reference sheet" (and Redo) can be pressed for an actor, and why not. */
+export function sheetState(
+  sheets: { available: boolean; note: string | null; running: { actor_id: string } | null } | null | undefined,
+  trainingRunning: boolean,
+  actorId: string,
+  cropped: number,
+): { enabled: boolean; reason: string | null } {
+  if (!sheets) return { enabled: false, reason: "Reference sheets are not available in this runtime." };
+  if (!sheets.available) return { enabled: false, reason: sheets.note };
+  if (sheets.running) {
+    return { enabled: false, reason: sheets.running.actor_id === actorId ? null : "Another actor's reference sheet is being made; one runs at a time." };
+  }
+  if (trainingRunning) return { enabled: false, reason: "A LoRA is training; make the reference sheet after it." };
+  if (cropped === 0) return { enabled: false, reason: "Add a photo and choose its box first: the views are made from the actor's crops." };
+  return { enabled: true, reason: null };
+}
+
+/** The sheet's status line under its card. */
+export function sheetStatusText(
+  sheet: { used: number; total: number; accepted: boolean; card: unknown; views: { made: boolean }[] } | undefined,
+): string {
+  if (!sheet || !sheet.views.some((v) => v.made)) return "";
+  if (sheet.accepted) return "Sheet used: References → Add actor sends it with this actor (Ingredients).";
+  if (!sheet.card) return "Some views are missing: make the sheet again.";
+  return `${sheet.used} of ${sheet.total} views used · use every view to use the sheet.`;
+}

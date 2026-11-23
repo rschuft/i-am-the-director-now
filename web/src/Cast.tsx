@@ -7,16 +7,20 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPoi
 import {
   addCastPhoto,
   ApiError,
+  cancelSheet,
   cancelTraining,
   createActor,
   deleteActor,
   editActor,
   editCastPhoto,
   fetchCast,
+  makeSheet,
+  redoSheetView,
   redraftCaption,
   removeCastPhoto,
   setCastBox,
   trainActor,
+  useSheetView,
   type CastActor,
   type CastPhoto,
   type CastView,
@@ -31,6 +35,10 @@ import {
   moveBox,
   orientationOf,
   resizeBox,
+  sheetFraction,
+  sheetProgressText,
+  sheetState,
+  sheetStatusText,
   syncedCaption,
   trainingFraction,
   trainingProgressText,
@@ -54,6 +62,7 @@ function pending(view: CastView | null): boolean {
   if (!view?.available) return false;
   if ((view.captions?.pending ?? 0) > 0) return true;
   if (view.training?.running) return true; // post-S13 L1b: follow the training job
+  if (view.sheets?.running) return true; // post-S13 L1c: follow the reference sheet job
   return (view.actors ?? []).some((a) => a.photos.some((p) => p.caption_status === "queued" || p.caption_status === "drafting"));
 }
 
@@ -375,6 +384,7 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted }: ActorEditorP
       </div>
       {problem && <p className="ref-warning">{problem}</p>}
       <TrainingPanel actor={actor} view={view} busy={busy} run={run} />
+      <SheetPanel actor={actor} view={view} busy={busy} run={run} />
       <p className="field-note">
         Training captions start with the trigger (<code>{actor.trigger}</code>). {actor.ready} of {actor.photos.length} photos
         cropped{actor.views.length > 0 ? ` · views: ${actor.views.map((v) => VIEW_TEXT[v] ?? v).join(", ")}` : ""}.
@@ -479,6 +489,127 @@ function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
         <p className={last.state === "failed" ? "field-error" : "field-note"} data-testid="actor-train-result" data-state={last.state}>
           {last.state === "done" ? "" : `${last.label}: `}
           {last.message}
+        </p>
+      )}
+    </div>
+  );
+}
+
+// --- the reference sheet (post-S13 L1c) ------------------------------------------------------------
+
+function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
+  const sheets = view.sheets;
+  const running = sheets?.running ?? null;
+  const mine = running && running.actor_id === actor.actor_id ? running : null;
+  const last = !mine ? sheets?.last?.[actor.actor_id] ?? null : null;
+  const gate = sheetState(sheets, Boolean(view.training?.running), actor.actor_id, actor.ready);
+  const sheet = actor.sheet;
+  const made = sheet?.views.some((v) => v.made) ?? false;
+  const fraction = mine ? sheetFraction(mine) : null;
+  const model = sheets?.model ?? null;
+  return (
+    <div
+      className="cast-sheet"
+      data-testid="actor-sheet"
+      data-state={mine?.state ?? last?.state ?? ""}
+      data-accepted={sheet?.accepted ? "1" : "0"}
+    >
+      <div className="cast-training-head">
+        <button
+          type="button"
+          className="primary small"
+          data-testid="actor-make-sheet"
+          disabled={busy || !gate.enabled}
+          title="Render a reference sheet of this actor from their photos, here on this PC: a face close-up and front, three-quarter, side and back views"
+          onClick={() => void run(() => makeSheet(actor.actor_id))}
+        >
+          {made ? "Make the sheet again" : "Make reference sheet"}
+        </button>
+        {model && (
+          <span className="field-note" data-testid="actor-sheet-model">
+            {model.label} · {model.id}
+            {model.lora ? ` + ${model.lora}` : ""}
+          </span>
+        )}
+        {mine && (
+          <button type="button" className="secondary small" data-testid="actor-sheet-cancel" disabled={busy} onClick={() => void run(() => cancelSheet())}>
+            Cancel
+          </button>
+        )}
+      </div>
+      {sheets && !sheets.available && sheets.note && (
+        <p className="field-note" data-testid="actor-sheet-no-model">
+          {sheets.note}
+        </p>
+      )}
+      {sheets?.available && gate.reason && !mine && (
+        <p className="field-note" data-testid="actor-sheet-note">
+          {gate.reason}
+        </p>
+      )}
+      {mine && (
+        <div className="cast-training-progress" role="status" data-testid="actor-sheet-progress">
+          <span data-testid="actor-sheet-status">{sheetProgressText(mine)}</span>
+          {fraction !== null && (
+            <span className="cast-training-bar" aria-hidden="true">
+              <span style={{ width: `${Math.round(fraction * 100)}%` }} />
+            </span>
+          )}
+          <span className="field-note" data-testid="actor-sheet-paused">
+            {sheets?.paused_note ?? "Rendering is paused while the reference sheet is made."}
+          </span>
+        </div>
+      )}
+      {last && (
+        <p className={last.state === "failed" ? "field-error" : "field-note"} data-testid="actor-sheet-result" data-state={last.state}>
+          {last.state === "done" ? "" : `${last.label}: `}
+          {last.message}
+        </p>
+      )}
+      {made && sheet && (
+        <div className="cast-sheet-views">
+          {sheet.views.map((v) => (
+            <figure key={v.kind} className="cast-sheet-view" data-testid="sheet-view" data-kind={v.kind} data-status={v.status ?? "missing"}>
+              {v.url ? <img src={v.url} alt={v.label} /> : <div className="cast-sheet-missing">Not made</div>}
+              <figcaption>
+                {v.label}
+                {v.status === "accepted" ? " · used" : v.made ? " · proposed" : ""}
+              </figcaption>
+              <span className="cast-sheet-buttons">
+                <button
+                  type="button"
+                  className="secondary small"
+                  data-testid="sheet-redo"
+                  disabled={busy || !gate.enabled}
+                  title="Render this view again with a new seed"
+                  onClick={() => void run(() => redoSheetView(actor.actor_id, v.kind))}
+                >
+                  {v.made ? "Redo" : "Make"}
+                </button>
+                <button
+                  type="button"
+                  className={`secondary small ${v.status === "accepted" ? "active" : ""}`}
+                  data-testid="sheet-use"
+                  disabled={busy || !v.made || v.status === "accepted" || mine !== null}
+                  title="Use this view in the actor's reference sheet"
+                  onClick={() => void run(() => useSheetView(actor.actor_id, v.kind))}
+                >
+                  {v.status === "accepted" ? "Used" : "Use"}
+                </button>
+              </span>
+            </figure>
+          ))}
+        </div>
+      )}
+      {sheet?.card && (
+        <figure className="cast-sheet-card" data-testid="sheet-card" data-status={sheet.card.status}>
+          <img src={sheet.card.url} alt={`${actor.name}'s reference sheet`} />
+          <figcaption data-testid="sheet-status">{sheetStatusText(sheet)}</figcaption>
+        </figure>
+      )}
+      {made && sheet && !sheet.card && !mine && (
+        <p className="field-note" data-testid="sheet-status">
+          {sheetStatusText(sheet)}
         </p>
       )}
     </div>

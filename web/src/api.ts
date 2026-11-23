@@ -488,6 +488,63 @@ export interface CastActor {
   ready: number; // photos with a crop
   views: string[];
   training_set?: TrainingSet; // post-S13 L1b: photos ready to train / needed
+  sheet?: ActorSheet; // post-S13 L1c: the reference sheet's views and card
+}
+
+/** Post-S13 L1c: one view of an actor's reference sheet. */
+export interface SheetViewItem {
+  kind: string; // face | front | three_quarter | side | back
+  label: string;
+  made: boolean;
+  url?: string;
+  sha256?: string;
+  status?: "proposed" | "accepted";
+  seed?: number;
+  attempt?: number;
+  width?: number;
+  height?: number;
+  model?: string | null;
+  seconds?: number | null;
+}
+
+/** Post-S13 L1c: an actor's reference sheet: its views, the composed card, whether every view is used. */
+export interface ActorSheet {
+  views: SheetViewItem[];
+  card: { url: string; sha256: string; status: "draft" | "accepted"; width: number; height: number } | null;
+  accepted: boolean;
+  used: number;
+  total: number;
+}
+
+/** Post-S13 L1c: one reference-sheet job (the running one, or an actor's last one this launch). */
+export interface SheetJob {
+  job_id: string;
+  actor_id: string;
+  state: string;
+  label: string;
+  kinds: string[];
+  view_index: number | null;
+  view_kind: string | null;
+  view_label: string | null;
+  step: number | null;
+  steps: number | null;
+  done: string[];
+  fraction: number | null;
+  message: string | null;
+  model: { id: string; family: string; revision: string | null } | null;
+  elapsed_s: number | null;
+  running: boolean;
+  rendering_paused: boolean;
+}
+
+export interface SheetsView {
+  running: SheetJob | null;
+  last: Record<string, SheetJob>;
+  model: { id: string; family: string; label: string; revision: string | null; lora: string | null } | null;
+  available: boolean;
+  note: string | null;
+  rejected: { id: string; reason: string }[];
+  paused_note: string | null;
 }
 
 /** Post-S13 L1b: whether an actor's photos can train a LoRA. */
@@ -537,6 +594,7 @@ export interface CastView {
   loras?: { id: string; trigger: string | null; strength: number | null }[];
   limits?: { actors: number; photos: number; name_chars: number; image_bytes: number; upscale_side: number };
   training?: TrainingView | null; // post-S13 L1b
+  sheets?: SheetsView | null; // post-S13 L1c
   renders_paused?: string | null;
 }
 
@@ -605,6 +663,33 @@ export function trainActor(actorId: string): Promise<CastView> {
 
 export function cancelTraining(): Promise<CastView> {
   return call<CastView>("/api/cast/training/cancel", { method: "POST", body: "{}", headers: JSON_HEADERS });
+}
+
+/** Post-S13 L1c: make the actor's reference sheet (every view; the job runs in the background). */
+export function makeSheet(actorId: string): Promise<CastView> {
+  return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/sheet`, { method: "POST", body: "{}", headers: JSON_HEADERS });
+}
+
+/** Post-S13 L1c: render one view of the actor's sheet again (a new seed). */
+export function redoSheetView(actorId: string, kind: string): Promise<CastView> {
+  return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/sheet/views/${encodeURIComponent(kind)}/redo`, {
+    method: "POST",
+    body: "{}",
+    headers: JSON_HEADERS,
+  });
+}
+
+/** Post-S13 L1c: use (accept) the actor's current view; with every view used the sheet is accepted. */
+export function useSheetView(actorId: string, kind: string): Promise<CastView> {
+  return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/sheet/views/${encodeURIComponent(kind)}/use`, {
+    method: "POST",
+    body: "{}",
+    headers: JSON_HEADERS,
+  });
+}
+
+export function cancelSheet(): Promise<CastView> {
+  return call<CastView>("/api/cast/sheets/cancel", { method: "POST", body: "{}", headers: JSON_HEADERS });
 }
 
 /** Fill a subject of the current scene from a cast actor (from the next segment). */

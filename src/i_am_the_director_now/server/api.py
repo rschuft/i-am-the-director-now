@@ -56,6 +56,12 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          time; 409 with the reason when it cannot start), ``POST /api/cast/training/cancel``
                          cancels it; ``GET /api/cast`` carries ``training`` (the running job, each actor's
                          last job) and each actor's ``training_set`` (photos ready / needed).
+                         Post-S13 L1c: ``POST /api/cast/actors/{id}/sheet`` makes the actor's reference sheet
+                         with the local image model (every view; one job at a time, never beside a training; 409
+                         with the reason), ``POST .../sheet/views/{kind}/redo`` renders one view again,
+                         ``POST .../sheet/views/{kind}/use`` uses it (all five used: the sheet is accepted),
+                         ``POST /api/cast/sheets/cancel`` cancels; ``GET /api/cast`` carries ``sheets`` (the job,
+                         the image model or where to put one) and each actor's ``sheet`` (views, card).
                          ``POST /api/references/actor`` ``{"actor"}`` fills a subject of the current scene from
                          an actor; ``POST /api/seed`` takes a ``cast`` part (a JSON list of actor ids).
 ``GET /api/scene-context``, ``GET /api/director/context``, ``GET /api/director/status``
@@ -1274,10 +1280,13 @@ def create_app(
         from i_am_the_director_now.cast.library import CastRejected
 
         runner = getattr(runtime(), "training", None)
+        sheets = getattr(runtime(), "sheets", None)
 
         def change() -> None:
             if runner is not None and runner.training_actor() == actor_id:
                 raise CastRejected("this actor's LoRA is training; cancel the training first")
+            if sheets is not None and sheets.sheet_actor() == actor_id:
+                raise CastRejected("this actor's reference sheet is being made; cancel it first")
             cast_library().delete_actor(actor_id)
             if runner is not None:
                 runner.actor_deleted(actor_id)
@@ -1302,6 +1311,60 @@ def create_app(
     def cancel_training() -> JSONResponse:
         if training_runner().cancel() is None:
             return _json({"detail": "no LoRA is training", **cast_body()}, 409)
+        return _json(cast_body())
+
+    # -- reference sheets (post-S13 L1c) -------------------------------------------------------
+
+    def sheet_runner() -> Any:
+        runner = getattr(runtime(), "sheets", None)
+        if runner is None:
+            raise HTTPException(409, "reference sheets are not available in this runtime")
+        return runner
+
+    def _start_sheet(actor_id: str, kinds: list[str] | None) -> JSONResponse:
+        from i_am_the_director_now.imagegen.jobs import SheetRejected
+
+        runner = sheet_runner()
+        try:
+            runner.start(actor_id, kinds)
+        except KeyError:
+            return _json({"detail": "no such actor in the cast"}, 404)
+        except SheetRejected as exc:
+            return _json({"detail": str(exc), **cast_body()}, 409)
+        return _json(cast_body(), 202)
+
+    @app.post("/api/cast/actors/{actor_id}/sheet")
+    def make_sheet(actor_id: str) -> JSONResponse:
+        """Make the actor's reference sheet: every view, in the background."""
+        return _start_sheet(actor_id, None)
+
+    @app.post("/api/cast/actors/{actor_id}/sheet/views/{kind}/redo")
+    def redo_sheet_view(actor_id: str, kind: str) -> JSONResponse:
+        return _start_sheet(actor_id, [kind])
+
+    @app.post("/api/cast/actors/{actor_id}/sheet/views/{kind}/use")
+    def use_sheet_view(actor_id: str, kind: str) -> JSONResponse:
+        from i_am_the_director_now.imagegen.sheets import SheetChangeRejected
+
+        runner = sheet_runner()
+        library = getattr(cast_library(), "sheets", None)
+        if library is None:
+            raise HTTPException(409, "reference sheets are not available in this runtime")
+        if runner.sheet_actor() == actor_id:
+            return _json({"detail": "this actor's reference sheet is being made; use its views when it is done",
+                          **cast_body()}, 409)  # fmt: skip
+        try:
+            library.use_view(actor_id, kind)
+        except KeyError:
+            return _json({"detail": "no such actor in the cast"}, 404)
+        except SheetChangeRejected as exc:
+            return _json({"detail": str(exc), **cast_body()}, 409)
+        return _json(cast_body())
+
+    @app.post("/api/cast/sheets/cancel")
+    def cancel_sheet() -> JSONResponse:
+        if sheet_runner().cancel() is None:
+            return _json({"detail": "no reference sheet is being made", **cast_body()}, 409)
         return _json(cast_body())
 
     @app.post("/api/cast/actors/{actor_id}/photos")
