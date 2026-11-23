@@ -438,6 +438,45 @@ _V11 = (
     "CREATE INDEX training_jobs_by_actor ON training_jobs (actor_id, created_at)",
 )
 
+# --- migration 12: actors' reference sheets (post-S13 L1c) ----------------------------------------------
+#
+# ``actor_sheet_views``: per actor and view kind, the view the actor has now (made by the local image-edit model,
+# ``imagegen/jobs.py``; a redo replaces it): its file in the actor's cast folder, SHA-256, size, ``proposed`` until the
+# user uses it, its attempt, seed and prompt (the app's own words) and ``record_json`` (model id, family, revision,
+# LoRA, recipe, timing). ``actor_sheets``: the card composed from the five current views (``imagegen/sheet.py``),
+# ``accepted`` once every view is used; ``views_json`` the views' SHA-256 it was composed from. Both go with the actor.
+
+_V12 = (
+    """CREATE TABLE actor_sheet_views (
+        actor_id TEXT NOT NULL REFERENCES actors (actor_id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('face', 'front', 'three_quarter', 'side', 'back')),
+        file TEXT NOT NULL,               -- relative to the actor's cast folder
+        sha256 TEXT NOT NULL,
+        width INTEGER NOT NULL,
+        height INTEGER NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('proposed', 'accepted')),
+        attempt INTEGER NOT NULL,
+        seed INTEGER NOT NULL,
+        prompt TEXT NOT NULL,
+        record_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (actor_id, kind)
+    )""",
+    """CREATE TABLE actor_sheets (
+        actor_id TEXT PRIMARY KEY REFERENCES actors (actor_id) ON DELETE CASCADE,
+        file TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        width INTEGER NOT NULL,
+        height INTEGER NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('draft', 'accepted')),
+        views_json TEXT NOT NULL,
+        layout_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""",
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
     Migration(2, "model bundle selection per launch", _V2),
@@ -450,6 +489,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(9, "identity LoRA bound to a subject reference", _V9),
     Migration(10, "the cast: actors, photos, crops, captions; LoRA detections; actor references", _V10),
     Migration(11, "actor LoRA training jobs", _V11),
+    Migration(12, "actors' reference sheets: views and the composed card", _V12),
 )
 SCHEMA_VERSION = MIGRATIONS[-1].version
 

@@ -121,7 +121,7 @@ class UploadRef:
 class ReferenceView:
     """One further view of a subject filled from an actor (post-S13 L1a): a cast crop, by kind, path and SHA-256."""
 
-    kind: str  # "face" | "three_quarter" | "profile" | "full" (media/reference_sheet.VIEW_KINDS)
+    kind: str  # "face" | "three_quarter" | "profile" | "full" (media/reference_sheet.VIEW_KINDS), or "sheet" (L1c card)
     path: str
     sha256: str
 

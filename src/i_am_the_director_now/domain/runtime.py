@@ -409,7 +409,10 @@ def _sha256_file(path: Path) -> str:
 
 
 def _with_verified_views(image: ReferenceImage) -> ReferenceImage:
-    """``image`` keeping only the views whose crop still matches its SHA-256 (post-S13 L1a); fewer than two: none."""
+    """``image`` keeping only the views whose crop still matches its SHA-256 (post-S13 L1a); fewer than two: none.
+
+    Post-S13 L1c: an actor's accepted reference card (view kind ``sheet``) is one view on its own: kept when its file
+    still matches."""
     if not image.views:
         return image
     kept: list[ReferenceView] = []
@@ -419,6 +422,10 @@ def _with_verified_views(image: ReferenceImage) -> ReferenceImage:
                 kept.append(view)
         except OSError:
             continue
+    if any(v.kind == sheets.CARD for v in kept):
+        return dataclasses.replace(image, views=tuple(v for v in kept if v.kind == sheets.CARD))
+    if any(v.kind == sheets.CARD for v in image.views):
+        return dataclasses.replace(image, views=())
     return dataclasses.replace(image, views=tuple(kept) if len(kept) >= 2 else ())
 
 
@@ -775,6 +782,14 @@ class SceneRuntime:
                          for lora in self.identity_loras]  # fmt: skip
         # Post-S13 L1b: the actor LoRA training (the running job, each actor's last job) and the render pause.
         view["training"] = None if self.training is None else {"available": True, **self.training.view()}
+        # Post-S13 L1c: reference sheets (the running job, the image model, and each actor's views and card).
+        library = getattr(self.cast, "sheets", None)
+        if self.sheets is not None and library is not None:
+            view["sheets"] = self.sheets.view()
+            for actor in view["actors"]:
+                actor["sheet"] = library.actor_view(actor["actor_id"])
+        else:
+            view["sheets"] = None
         view["renders_paused"] = self.renders_paused
         return view
 
@@ -1903,6 +1918,11 @@ def start_scene_runtime(
         from i_am_the_director_now.training.jobs import TrainingRunner
 
         runtime.training = TrainingRunner(settings, store, cast, runtime)
+        from i_am_the_director_now.imagegen.jobs import SheetRunner
+        from i_am_the_director_now.imagegen.sheets import SheetLibrary
+
+        cast.sheets = SheetLibrary(cast.root, store)  # post-S13 L1c: actors' reference sheets
+        runtime.sheets = SheetRunner(settings, cast.sheets, runtime)
     except BaseException:
         if cast is not None:
             cast.close()

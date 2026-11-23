@@ -51,8 +51,10 @@ MARGIN_FRACTION = 0.02  # of the canvas' short side: the outer margin and the ga
 FACE, FULL = "face", "full"
 THREE_QUARTER, PROFILE = "three_quarter", "profile"
 VIEW_KINDS = (FACE, THREE_QUARTER, PROFILE, FULL)  # a subject's views, in sheet order
+CARD = "sheet"  # post-S13 L1c: an actor's accepted reference card (imagegen/sheet.py), the subject's one panel
 _VIEW_WORDS = {FACE: "a close-up of the face", THREE_QUARTER: "three-quarter view", PROFILE: "profile view",
-               FULL: "full view"}  # fmt: skip
+               FULL: "full view", CARD: ("a reference card: a face close-up and front, three-quarter, side and back "
+                                         "full-body views")}  # fmt: skip
 IMPLICIT_SUBJECT = "the main character"
 
 
@@ -65,8 +67,8 @@ class SheetView:
     sha256: str
 
     def __post_init__(self) -> None:
-        if self.kind not in VIEW_KINDS:
-            raise ValueError(f"a sheet view is one of {', '.join(VIEW_KINDS)}, not {self.kind!r}")
+        if self.kind not in VIEW_KINDS and self.kind != CARD:
+            raise ValueError(f"a sheet view is one of {', '.join(VIEW_KINDS)} or {CARD}, not {self.kind!r}")
 
 
 @dataclass(frozen=True)
@@ -87,10 +89,12 @@ class SheetSource:
         kinds = [v.kind for v in self.views]
         if len(set(kinds)) != len(kinds):
             raise ValueError("a subject has at most one view of each kind")
+        if CARD in kinds and len(kinds) != 1:
+            raise ValueError("a subject with a reference card has no other views")
 
     @property
     def ordered_views(self) -> tuple[SheetView, ...]:
-        return tuple(sorted(self.views, key=lambda v: VIEW_KINDS.index(v.kind)))
+        return tuple(sorted(self.views, key=lambda v: (VIEW_KINDS + (CARD,)).index(v.kind)))
 
     @classmethod
     def from_slot(cls, slot: dict[str, Any]) -> SheetSource:

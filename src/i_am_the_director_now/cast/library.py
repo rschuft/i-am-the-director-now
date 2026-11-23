@@ -56,6 +56,7 @@ FILE_RE = re.compile(r"^photo_[0-9a-f]{16}(?:\.crop-[0-9a-f]{8})?\.png$")
 PRIMARY_ORDER = (geo.FACE, geo.THREE_QUARTER, geo.PROFILE, geo.FULL)  # the image a scene's subject slot shows
 STATUS_QUEUED, STATUS_DRAFTING = "queued", "drafting"
 NO_DIRECTOR = "captions are drafted by the director, which is not running"
+CARD_VIEW = "sheet"  # post-S13 L1c: the view kind of an actor's accepted reference card (media/reference_sheet.CARD)
 _STOP = object()
 
 
@@ -77,7 +78,8 @@ class SceneMaterial:
     trigger: str
     lora_id: str | None
     primary: Path  # the primary crop
-    views: tuple[ReferenceView, ...]  # one crop per view kind (empty with fewer than two kinds)
+    views: tuple[ReferenceView, ...]  # one crop per view kind (empty with fewer than two kinds), or the accepted card
+    sheet: tuple[str, str] | None = None  # post-S13 L1c: the accepted reference card (path, SHA-256), else None
 
 
 def _json(value: Any) -> str:
@@ -104,6 +106,7 @@ class CastLibrary:
         self._detector_note: str | None = None if detector is not None or detector_factory is not None else \
             "no face detector in this runtime"  # fmt: skip
         self.captioner = captioner
+        self.sheets: Any = None  # post-S13 L1c: the actors' reference sheets (imagegen.sheets.SheetLibrary), set at launch
         self._queue: queue.Queue[Any] = queue.Queue()
         self._status: dict[str, str] = {}
         self._batch = {"total": 0, "done": 0, "failed": 0}
@@ -423,7 +426,10 @@ class CastLibrary:
                     (self.root / row["actor_id"] / row[key]).unlink(missing_ok=True)
 
     def file(self, actor_id: str, name: str) -> tuple[Path, str] | None:
-        """A stored photo or crop (``(path, sha256)``) for serving, or None."""
+        """A stored photo or crop (``(path, sha256)``) for serving, or None (post-S13 L1c: or a reference sheet's view
+        or card)."""
+        if self.sheets is not None and name.startswith("sheet-"):
+            return self.sheets.file(actor_id, name)
         if not ACTOR_ID_RE.match(actor_id) or not FILE_RE.match(name):
             return None
         photo_id = name.split(".", 1)[0]
@@ -581,12 +587,15 @@ class CastLibrary:
 
     def view(self, loaded: Sequence[str] = ()) -> dict[str, Any]:
         """The Cast screen: every actor with its photos, the detector, caption progress and the limits."""
+        # Caption progress first: a draft that lands while the rows are read still counts as pending, so the screen
+        # polls once more (read after the rows, it could report nothing pending over a row read before the draft).
+        captions = self.captions_view()
         photos: dict[str, list[dict[str, Any]]] = {}
         for p in self.rows.photos():
             photos.setdefault(p["actor_id"], []).append(p)
         actors = [self._actor_json(a, photos.get(a["actor_id"], []), loaded) for a in self.rows.actors()]
         return {
-            "actors": actors, "note": RIGHTS_NOTE, "detector": self.detector_view(), "captions": self.captions_view(),
+            "actors": actors, "note": RIGHTS_NOTE, "detector": self.detector_view(), "captions": captions,
             "view_kinds": [{"kind": k, "label": geo.VIEW_LABELS[k]} for k in geo.VIEW_KINDS],
             "buckets": {k: {"width": w, "height": h} for k, (w, h) in geo.BUCKETS.items()},
             "limits": {"actors": MAX_ACTORS, "photos": MAX_PHOTOS, "name_chars": refs.MAX_LABEL_CHARS,
@@ -605,6 +614,12 @@ class CastLibrary:
                 raise CastRejected(f"{row['name']!r} has no cropped photo yet: add a photo and choose its box in the Cast")
             rank = {kind: i for i, kind in enumerate(PRIMARY_ORDER)}
             primary = min(crops, key=lambda p: (rank.get(p["view"], len(rank)), p["position"]))
+            card = None if self.sheets is None else self.sheets.accepted_card(actor_id)
+            if card is not None:  # post-S13 L1c: the accepted reference card is the actor's sheet for Ingredients
+                path, sha = card
+                return SceneMaterial(row["actor_id"], row["name"], row["trigger"], row["lora_id"],
+                                     self.path_of(primary, "crop_file"),
+                                     (ReferenceView(CARD_VIEW, os.path.realpath(path), sha),), (str(path), sha))  # fmt: skip
             views: list[ReferenceView] = []
             for kind in geo.VIEW_KINDS:
                 first = next((p for p in crops if p["view"] == kind), None)

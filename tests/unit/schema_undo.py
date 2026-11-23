@@ -1,6 +1,14 @@
 """SQL that turns a current database back into an older build's (tests of the numbered migrations)."""
 
-# Migration 11 (post-S13 L1b: training jobs) undone; run it before undoing older migrations.
+# Migration 12 (post-S13 L1c: reference sheets) undone; run it before undoing older migrations.
+UNDO_V12 = (
+    "DROP TABLE actor_sheet_views",
+    "DROP TABLE actor_sheets",
+    "DELETE FROM schema_version WHERE version >= 12",
+    "PRAGMA user_version = 11",
+)
+
+# Migration 11 (post-S13 L1b: training jobs) undone; run it (after UNDO_V12) before undoing older migrations.
 UNDO_V11 = (
     "DROP TABLE training_jobs",
     "DELETE FROM schema_version WHERE version >= 11",
