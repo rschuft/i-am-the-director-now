@@ -540,7 +540,14 @@ export interface SheetJob {
 export interface SheetsView {
   running: SheetJob | null;
   last: Record<string, SheetJob>;
-  model: { id: string; family: string; label: string; revision: string | null; lora: string | null } | null;
+  model: {
+    id: string;
+    family: string;
+    label: string;
+    revision: string | null;
+    lora: string | null;
+    fast: { id: string; steps: number } | null; // post-S13 L2: a fast-sampling (Lightning) LoRA in use
+  } | null;
   available: boolean;
   note: string | null;
   rejected: { id: string; reason: string }[];

@@ -530,6 +530,7 @@ function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
           <span className="field-note" data-testid="actor-sheet-model">
             {model.label} · {model.id}
             {model.lora ? ` + ${model.lora}` : ""}
+            {model.fast ? ` · fast: ${model.fast.steps} steps` : ""}
           </span>
         )}
         {mine && (

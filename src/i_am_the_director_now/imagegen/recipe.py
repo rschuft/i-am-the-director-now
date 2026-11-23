@@ -57,8 +57,10 @@ BACKGROUND = (214, 214, 214)  # the studio grey the prompts ask for and the pose
 # Render time is not a criterion (Owner rule). FLUX.2 [klein] is used when it is the only one installed.
 PREFERRED_FAMILIES = ("qwen-image-edit", "flux2-klein")
 # Fast-sampling LoRA step counts the app uses, in order of preference, when installed (post-S13 L2 rule,
-# dev/cast_l2/RESULTS.md). Empty: always the family's full-step recipe.
-FAST_STEPS: tuple[int, ...] = ()
+# dev/cast_l2/RESULTS.md): both Lightning variants qualified against the full-step card (consistency >= 4/5, every
+# pose and background right, no face-visible view falling below T); the fastest, 4 steps, first. Neither installed:
+# the family's full-step recipe.
+FAST_STEPS: tuple[int, ...] = (4, 8)
 FAST_LORA_STRENGTH = 1.0
 LIGHTNING_SCHEDULER = {
     "base_image_seq_len": 256, "base_shift": 1.0986122886681098, "invert_sigmas": False, "max_image_seq_len": 8192,

@@ -72,6 +72,10 @@ from each folder's `.cache\huggingface`, licenses from the model cards, read 202
 | Qwen-Image-Edit-2511 (`QwenImageEditPlusPipeline`) | `Qwen/Qwen-Image-Edit-2511` @ 6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9 | 53.76 GiB | Apache-2.0 |
 | FLUX.2 [klein] 4B (`Flux2KleinPipeline`) | `black-forest-labs/FLUX.2-klein-4B` @ e7b7dc27f91deacad38e78976d1f2b499d76a294 | 14.88 GiB | Apache-2.0 |
 | Qwen-Image-Edit-2511 Multiple-Angles LoRA (fal) | `fal/Qwen-Image-Edit-2511-Multiple-Angles-LoRA` @ e3066224ab74263f4a5b6179cd1a3b0a15577e44, `qwen-image-edit-2511-multiple-angles-lora.safetensors` (295,140,688 bytes, SHA-256 `42426ded4e25fd22879d9e198b857556445ef4ca56e8da3246d0345155bb6765`, Hub LFS record) | 0.275 GiB | Apache-2.0 |
+| Qwen-Image-Edit-2511 Lightning LoRAs (lightx2v; post-S13 L2) | `lightx2v/Qwen-Image-Edit-2511-Lightning` @ 107d238d68b8387e32843d0b4a2e24ceb0d3ad86: `Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors` (849,608,296 bytes, SHA-256 `22226e8d05d354bb356627d428809f5afd7819399b077238a2b70a82883a904f`) and `...-8steps-V1.0-bf16.safetensors` (849,608,296 bytes, SHA-256 `a9e81a58a78f260f67b337a6f615e8fa4cd3bc79847c77b7d61a581b789b1ba8`), Hub LFS records | 1.58 GiB | Apache-2.0 |
+
+The sampling settings for them are the authors' (ModelTC/Qwen-Image-Lightning `generate_with_diffusers.py`, Apache-2.0,
+read 2026-11-23): the scheduler config values are restated in `imagegen/recipe.py`; no code is copied.
 
 The reference sheets the app renders with them (`<state>\cast\<actor id>\`) are the user's own files.
 
