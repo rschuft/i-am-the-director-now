@@ -104,13 +104,13 @@ def test_make_use_and_redo_a_reference_sheet(edge, clips, tmp_path) -> None:
         make = page.get_by_test_id("actor-make-sheet")
         expect(make).to_be_enabled()
         expect(make).to_have_text("Make reference sheet")
-        expect(page.get_by_test_id("actor-sheet-model")).to_contain_text("FLUX.2 [klein] · flux2-klein-4b")
+        expect(page.get_by_test_id("actor-sheet-model")).to_contain_text("qwen-image-edit-2511 + qwen-angles")
         _shot(page, "l1c-02-ready")
 
         app.gate.clear()  # hold the render before its second view
         make.click()
         status = page.get_by_test_id("actor-sheet-status")
-        expect(status).to_contain_text("Face close-up (1 of 5) · step 4 of 4")  # held before the front view
+        expect(status).to_contain_text("Face close-up (1 of 5) · step 40 of 40")  # held before the front view
         expect(page.get_by_test_id("actor-sheet-paused")).to_contain_text("Rendering is paused while Ada's reference sheet")
         expect(page.get_by_test_id("actor-sheet-cancel")).to_be_visible()
         expect(page.get_by_test_id("sheet-view")).to_have_count(5)  # the face close-up is already shown
@@ -124,9 +124,14 @@ def test_make_use_and_redo_a_reference_sheet(edge, clips, tmp_path) -> None:
         expect(make).to_have_text("Make the sheet again")
         _shot(page, "l1c-04-views-proposed")
 
+        face = page.locator('[data-testid="sheet-view"][data-kind="face"]')
+        face.get_by_test_id("sheet-use").click()  # one view by hand still works ...
+        expect(face).to_have_attribute("data-status", "accepted")
+        expect(page.get_by_test_id("sheet-status")).to_contain_text("1 of 5 views used")
+        page.get_by_test_id("sheet-use-all").click()  # ... and one action uses the rest
         for kind in ("face", "front", "three_quarter", "side", "back"):
-            page.locator(f'[data-testid="sheet-view"][data-kind="{kind}"]').get_by_test_id("sheet-use").click()
             expect(page.locator(f'[data-testid="sheet-view"][data-kind="{kind}"]')).to_have_attribute("data-status", "accepted")
+        expect(page.get_by_test_id("sheet-use-all")).to_be_disabled()
         expect(page.get_by_test_id("sheet-card")).to_have_attribute("data-status", "accepted")
         expect(page.get_by_test_id("actor-sheet")).to_have_attribute("data-accepted", "1")
         expect(page.get_by_test_id("sheet-status")).to_contain_text("References → Add actor")

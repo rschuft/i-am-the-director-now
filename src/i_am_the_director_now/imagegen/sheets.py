@@ -3,7 +3,7 @@
 * **Views.** A finished view (``imagegen/jobs.py``) is stored in the actor's cast folder as
   ``sheet-<kind>-<8 hex>.png`` (the PNG the model wrote, unchanged) with its row (``persistence/sheets.py``):
   ``proposed``, its seed, attempt, prompt and what made it. A redo replaces the view and its file. **Use** marks a
-  view ``accepted``.
+  view ``accepted``; **Use all** marks every view the actor has (the one action a sheet needs).
 * **The card.** Whenever all five views exist, the card is composed from them (``imagegen/sheet.py``) as
   ``sheet-card-<8 hex>.png``: a ``draft`` until every view is used, then ``accepted``. Redoing a used view makes the
   card a draft again until the new view is used.
@@ -109,6 +109,19 @@ class SheetLibrary:
             if self.rows.view(actor_id, kind) is None:
                 raise SheetChangeRejected("this view has not been made yet: press Make reference sheet")
             self.rows.set_view_status(actor_id, kind, "accepted")
+            self._recompose(actor_id)
+            return self.actor_view(actor_id)
+
+    def use_all(self, actor_id: str) -> dict[str, Any]:
+        """Use every view the actor has (one action instead of five); with all five made, the card is accepted."""
+        with self._lock:
+            self.actor_name(actor_id)
+            views = self.rows.views(actor_id)
+            if not views:
+                raise SheetChangeRejected("no view has been made yet: press Make reference sheet")
+            for view in views:
+                if view["status"] != "accepted":
+                    self.rows.set_view_status(actor_id, view["kind"], "accepted")
             self._recompose(actor_id)
             return self.actor_view(actor_id)
 

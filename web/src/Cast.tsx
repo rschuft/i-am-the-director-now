@@ -20,6 +20,7 @@ import {
   removeCastPhoto,
   setCastBox,
   trainActor,
+  useAllSheetViews,
   useSheetView,
   type CastActor,
   type CastPhoto,
@@ -599,6 +600,20 @@ function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
               </span>
             </figure>
           ))}
+        </div>
+      )}
+      {made && sheet && (
+        <div className="cast-training-head">
+          <button
+            type="button"
+            className="primary small"
+            data-testid="sheet-use-all"
+            disabled={busy || mine !== null || !sheet.views.some((v) => v.made && v.status !== "accepted")}
+            title="Use every view in the actor's reference sheet"
+            onClick={() => void run(() => useAllSheetViews(actor.actor_id))}
+          >
+            Use all
+          </button>
         </div>
       )}
       {sheet?.card && (

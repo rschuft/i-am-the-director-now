@@ -688,6 +688,11 @@ export function useSheetView(actorId: string, kind: string): Promise<CastView> {
   });
 }
 
+/** Post-S13 L1c: use every view of the actor's sheet at once (the sheet is accepted when all five exist). */
+export function useAllSheetViews(actorId: string): Promise<CastView> {
+  return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/sheet/use-all`, { method: "POST", body: "{}", headers: JSON_HEADERS });
+}
+
 export function cancelSheet(): Promise<CastView> {
   return call<CastView>("/api/cast/sheets/cancel", { method: "POST", body: "{}", headers: JSON_HEADERS });
 }

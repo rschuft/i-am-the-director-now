@@ -43,10 +43,11 @@ BASE_SEED = 20261123
 REDO_STRIDE = 7919
 MAX_IDENTITY_IMAGES = 2  # the actor's crops sent per view: a head crop and, when there is one, a full-body crop
 BACKGROUND = (214, 214, 214)  # the studio grey the prompts ask for and the pose guides are drawn on
-# The family a sheet uses when several are installed, by the predeclared L1c rule (dev/cast_l1c/RESULTS.md): FLUX.2
-# [klein] was the only eligible family (S >= T on 2 of 3 face-visible views, every pose right, ~3 s a view);
-# Qwen-Image-Edit's full-body faces were too small to measure. Qwen is used when it is the only one installed.
-PREFERRED_FAMILIES = ("flux2-klein", "qwen-image-edit")
+# The family a sheet uses when several are installed, by L1c's selection rule as amended (addendum A1,
+# dev/cast_l1c/RESULTS.md): Qwen-Image-Edit with the camera-angle LoRA keeps the same garments, hair and colours in 4
+# of 5 views, FLUX.2 [klein] in none (both: every pose right, clean backgrounds, S >= T on 2 of 3 face-visible views).
+# Render time is not a criterion (Owner rule). FLUX.2 [klein] is used when it is the only one installed.
+PREFERRED_FAMILIES = ("qwen-image-edit", "flux2-klein")
 
 _VIEW_TEXT = {
     FACE: ("a close-up portrait of the head and shoulders, facing the camera and looking straight into the lens, "

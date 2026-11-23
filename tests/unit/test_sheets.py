@@ -159,6 +159,19 @@ def test_a_redo_replaces_the_view_and_its_file_and_makes_the_card_a_draft_again(
     assert sheets.attempts(actor)["side"] == 1
 
 
+def test_use_all_accepts_every_view_in_one_action(site) -> None:
+    _, sheets, actor, _, tmp = site
+    with pytest.raises(SheetChangeRejected, match="no view"):
+        sheets.use_all(actor)
+    sheets.save_view(actor, "face", view_png(tmp / "out" / "face.png", "face"), _record("face"))
+    view = sheets.use_all(actor)  # only the views that exist; no card without all five
+    assert view["used"] == 1 and view["card"] is None and not view["accepted"]
+    make_all(sheets, actor, tmp)
+    view = sheets.use_all(actor)
+    assert view["used"] == 5 and view["accepted"] and view["card"]["status"] == "accepted"
+    assert sheets.accepted_card(actor) is not None
+
+
 def test_use_needs_a_made_view_and_deleting_the_actor_removes_everything(site) -> None:
     cast, sheets, actor, store, tmp = site
     with pytest.raises(SheetChangeRejected, match="not been made"):

@@ -60,6 +60,7 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          with the local image model (every view; one job at a time, never beside a training; 409
                          with the reason), ``POST .../sheet/views/{kind}/redo`` renders one view again,
                          ``POST .../sheet/views/{kind}/use`` uses it (all five used: the sheet is accepted),
+                         ``POST .../sheet/use-all`` uses every view at once,
                          ``POST /api/cast/sheets/cancel`` cancels; ``GET /api/cast`` carries ``sheets`` (the job,
                          the image model or where to put one) and each actor's ``sheet`` (views, card).
                          ``POST /api/references/actor`` ``{"actor"}`` fills a subject of the current scene from
@@ -1342,8 +1343,12 @@ def create_app(
     def redo_sheet_view(actor_id: str, kind: str) -> JSONResponse:
         return _start_sheet(actor_id, [kind])
 
+    @app.post("/api/cast/actors/{actor_id}/sheet/use-all")
+    def use_all_sheet_views(actor_id: str) -> JSONResponse:
+        return use_sheet_view(actor_id, None)
+
     @app.post("/api/cast/actors/{actor_id}/sheet/views/{kind}/use")
-    def use_sheet_view(actor_id: str, kind: str) -> JSONResponse:
+    def use_sheet_view(actor_id: str, kind: str | None) -> JSONResponse:
         from i_am_the_director_now.imagegen.sheets import SheetChangeRejected
 
         runner = sheet_runner()
@@ -1354,7 +1359,10 @@ def create_app(
             return _json({"detail": "this actor's reference sheet is being made; use its views when it is done",
                           **cast_body()}, 409)  # fmt: skip
         try:
-            library.use_view(actor_id, kind)
+            if kind is None:
+                library.use_all(actor_id)
+            else:
+                library.use_view(actor_id, kind)
         except KeyError:
             return _json({"detail": "no such actor in the cast"}, 404)
         except SheetChangeRejected as exc:

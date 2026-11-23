@@ -66,8 +66,8 @@ def test_make_use_and_the_accepted_sheet_through_the_api(tmp_path) -> None:
         assert c.get("/").status_code == 200
         aid = _ready_actor(c, photos=2)["actor_id"]
         view = c.get("/api/cast").json()
-        assert view["sheets"]["available"] and view["sheets"]["model"]["id"] == "flux2-klein-4b"
-        assert view["sheets"]["model"]["lora"] is None
+        assert view["sheets"]["available"] and view["sheets"]["model"]["id"] == "qwen-image-edit-2511"
+        assert view["sheets"]["model"]["lora"] == "qwen-angles"
         assert [v["made"] for v in _actor(view, aid)["sheet"]["views"]] == [False] * 5
         r = c.post(f"/api/cast/actors/{aid}/sheet")
         assert r.status_code == 202, r.text
@@ -94,9 +94,11 @@ def test_make_use_and_the_accepted_sheet_through_the_api(tmp_path) -> None:
         assert image.status_code == 200 and image.headers["content-type"] == "image/png"
         assert c.get(sheet["card"]["url"]).status_code == 200
         assert c.get(f"/cast/{aid}/sheet-face-00000000.png").status_code == 404
-        for kind in recipe.VIEWS:
-            r = c.post(f"/api/cast/actors/{aid}/sheet/views/{kind}/use")
-            assert r.status_code == 200, r.text
+        r = c.post(f"/api/cast/actors/{aid}/sheet/views/face/use")  # one view by hand ...
+        assert r.status_code == 200, r.text
+        assert _actor(r.json(), aid)["sheet"]["used"] == 1
+        r = c.post(f"/api/cast/actors/{aid}/sheet/use-all")  # ... then the rest in one action
+        assert r.status_code == 200, r.text
         sheet = _actor(r.json(), aid)["sheet"]
         assert sheet["accepted"] and sheet["card"]["status"] == "accepted" and sheet["used"] == 5
         material = rig.runtime.cast.scene_material(aid)
