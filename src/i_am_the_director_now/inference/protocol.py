@@ -55,6 +55,14 @@ and a*/b* affine map per frame, weighted from 0 at the first frame to 1 at the l
 its ``complete`` carries an optional ``tone`` report (the map and the statistics before and after). Absent: the
 frames are written as decoded, and the request and ``complete`` are the ones they always were, byte for byte.
 
+With an optional last conditioning item (post-S13 H1: the end-frame hold) a held render is also guided toward the
+direction's end still: ``guide`` at the render's last pixel frame (``recipe.hold_guide_frame_idx``), strength
+``recipe.HOLD_GUIDE_STRENGTH``, after every other item (in a seeded opening after the upload, in a continuation after
+the anchor and, if present, the scene reference guide). The worker passes it to the pipeline like any other image
+input; it never becomes an anchor (the canonical next anchor is still the packaged action's exact last frame). It
+excludes ``reference_adapter`` and ``reference_sheet`` (identity hold): the two holds are not combined. Absent: the
+request is the one it always was, byte for byte.
+
 ``progress`` names the phase a job entered; inside ``diffusion`` it may also carry ``step`` and
 ``steps`` (post-S13 D-ui): the denoising steps finished so far out of the distilled schedule's total
 (stage 1 plus the stage-2 refinement). A progress line without them is the protocol-1 line it always
@@ -419,11 +427,13 @@ class MotionPrefix:
         return cls(data["path"], data["start_frame"], data["frames"], data["strength"])
 
 
-def expected_conditioning_shape(mode: str, frames: int, *, reference: bool = False) -> tuple[tuple[str, int, float], ...]:
+def expected_conditioning_shape(mode: str, frames: int, *, reference: bool = False,
+                                hold: bool = False) -> tuple[tuple[str, int, float], ...]:  # fmt: skip
     """(binding, frame_idx, strength) per item, as the locked recipe requires for ``mode``.
 
     ``reference``: a continuation that also carries the scene's reference frame as an
-    out-of-clip guide (post-S13 D5c, ``recipe.REFERENCE_GUIDE_*``).
+    out-of-clip guide (post-S13 D5c, ``recipe.REFERENCE_GUIDE_*``). ``hold``: a held render's end still,
+    the last item (post-S13 H1, ``recipe.HOLD_GUIDE_STRENGTH`` at ``recipe.hold_guide_frame_idx(frames)``).
     """
     if reference and mode != "continuation":
         raise ProtocolError(f"only a continuation carries a reference guide, not {mode}")
@@ -431,16 +441,20 @@ def expected_conditioning_shape(mode: str, frames: int, *, reference: bool = Fal
         shape: tuple[tuple[str, int, float], ...] = (("replace", 0, recipe.ANCHOR_REPLACE_STRENGTH),)
         if reference:
             shape += (("guide", recipe.REFERENCE_GUIDE_FRAME_IDX, recipe.REFERENCE_GUIDE_STRENGTH),)
+        if hold:
+            shape += (("guide", recipe.hold_guide_frame_idx(frames), recipe.HOLD_GUIDE_STRENGTH),)
         return shape
     raise ProtocolError(f"mode must be one of {MODES}")
 
 
 def allowed_conditioning_shapes(mode: str, frames: int) -> tuple[tuple[tuple[str, int, float], ...], ...]:
-    """Every conditioning shape a ``mode`` request may carry (a continuation: with or without a reference)."""
+    """Every conditioning shape a ``mode`` request may carry (a continuation: with or without a reference; either
+    mode: with or without the end-frame hold's guide, post-S13 H1)."""
     shapes = (expected_conditioning_shape(mode, frames),)
     if mode == "continuation":
         shapes += (expected_conditioning_shape(mode, frames, reference=True),)
-    return shapes
+    held = tuple(expected_conditioning_shape(mode, frames, reference=len(s) > 1, hold=True) for s in shapes)
+    return shapes + held
 
 
 # --- server -> worker --------------------------------------------------------------------
@@ -535,6 +549,9 @@ class RenderRequest:
                 raise ProtocolError("with a reference_adapter the background reference is the last slot (MSR order)")
             if self.reference is not None:
                 raise ProtocolError("with a reference_adapter a continuation carries no scene reference guide")
+        if self.end_guide is not None and (self.reference_adapter is not None or self.reference_sheet is not None):
+            raise ProtocolError("the end-frame hold is not combined with identity hold (reference_adapter, "
+                                "reference_sheet)")
         if self.tone_hold is not None and not isinstance(self.tone_hold, ToneHold):
             raise ProtocolError("tone_hold must be a ToneHold")
         if self.reference_sheet is not None:
@@ -552,25 +569,37 @@ class RenderRequest:
     @property
     def reference(self) -> Conditioning | None:
         """A continuation's scene reference guide (post-S13 D5c), or ``None``."""
-        if self.mode == "continuation" and len(self.conditioning) == 2:
-            return self.conditioning[1]
+        if self.mode == "continuation" and len(self.conditioning) >= 2:
+            item = self.conditioning[1]
+            if item.binding == "guide" and item.frame_idx == recipe.REFERENCE_GUIDE_FRAME_IDX:
+                return item
+        return None
+
+    @property
+    def end_guide(self) -> Conditioning | None:
+        """A held render's end still (post-S13 H1: the last item, a guide at the last render frame), or ``None``."""
+        last = self.conditioning[-1] if len(self.conditioning) >= 2 else None
+        if last is not None and last.binding == "guide" and last.frame_idx == recipe.hold_guide_frame_idx(self.frames):
+            return last
         return None
 
     # Recipe-locked constructors used by the coordinator.
     @classmethod
-    def seeded_opening(cls, *, image_path: str, **kw: Any) -> RenderRequest:
+    def seeded_opening(cls, *, image_path: str, end_still_path: str | None = None, **kw: Any) -> RenderRequest:
         cond = (Conditioning(image_path, 0, "replace", recipe.ANCHOR_REPLACE_STRENGTH),)
-        return cls(mode="seeded_opening", conditioning=cond, **_profile_defaults("seeded_opening", kw))
+        profile = _profile_defaults("seeded_opening", kw)
+        return cls(mode="seeded_opening", conditioning=cond + _end_guide(end_still_path, profile["frames"]), **profile)
 
     @classmethod
     def continuation(cls, *, anchor_path: str, prefix: MotionPrefix | None = None, reference_path: str | None = None,
-                     **kw: Any) -> RenderRequest:  # fmt: skip
+                     end_still_path: str | None = None, **kw: Any) -> RenderRequest:  # fmt: skip
         cond: tuple[Conditioning, ...] = (Conditioning(anchor_path, 0, "replace", recipe.ANCHOR_REPLACE_STRENGTH),)
         if reference_path is not None:
             cond += (Conditioning(reference_path, recipe.REFERENCE_GUIDE_FRAME_IDX, "guide",
                                   recipe.REFERENCE_GUIDE_STRENGTH),)  # fmt: skip
-        return cls(mode="continuation", conditioning=cond, prefix=prefix,
-                   **_profile_defaults("continuation", kw, prefix=prefix is not None))  # fmt: skip
+        profile = _profile_defaults("continuation", kw, prefix=prefix is not None)
+        return cls(mode="continuation", conditioning=cond + _end_guide(end_still_path, profile["frames"]),
+                   prefix=prefix, **profile)  # fmt: skip
 
     def to_json(self) -> dict[str, Any]:
         data = {
@@ -639,6 +668,13 @@ class RenderRequest:
             seed=_int(data, "seed", low=0, high=_MAX_SEED),
             output_dir=checked_local_path(data["output_dir"], "output_dir"),
         )
+
+
+def _end_guide(path: str | None, frames: int) -> tuple[Conditioning, ...]:
+    """The end-frame hold's guide item (post-S13 H1), or nothing."""
+    if path is None:
+        return ()
+    return (Conditioning(path, recipe.hold_guide_frame_idx(frames), "guide", recipe.HOLD_GUIDE_STRENGTH),)
 
 
 def _profile_defaults(mode: str, kw: dict[str, Any], *, prefix: bool = False) -> dict[str, Any]:

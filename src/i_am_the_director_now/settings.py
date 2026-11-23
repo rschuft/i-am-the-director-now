@@ -199,6 +199,11 @@ class Settings:
         return self.repo_root / "config" / "director.system.default.md"
 
     @property
+    def default_end_state_prompt(self) -> Path:
+        """The end-frame hold's end-state request (post-S13 H1; shipped default, not edited under .local)."""
+        return self.repo_root / "config" / "end_state.default.md"
+
+    @property
     def director_prompt_file(self) -> Path:
         """Active, user-editable director system prompt (ignored; created from the default)."""
         return self.config_dir / "director.system.md"

@@ -116,6 +116,22 @@ SEAM_RESIDUAL_FRAMES = 8
 REFERENCE_GUIDE_FRAME_IDX = -121  # 5 s before the clip (RoPE time only): "the scene earlier", not the next frame
 REFERENCE_GUIDE_STRENGTH = 1.0  # clean keyframe tokens (denoise mask 1 - strength = 0)
 
+# --- End-frame hold (post-S13 H1) ------------------------------------------------------------------
+# A held direction's render carries one more upstream image input after the others: the direction's END STILL (an
+# image edit of the scene's hold reference into the end state the director wrote, imagegen/still.py) as an
+# ImageConditioningInput.guide at the LAST render frame (frames - 1), strength 1.0. In a continuation with a motion
+# prefix (313 frames) that is the last published frame; in a render without one (289 frames) it is the frame the
+# segment drops. It is a guide target only: the canonical anchor is still the packaged action's exact last frame.
+# Basis: DC arm CK2a (dev/darkness_dc/RESULTS.md: it stops within-segment darkening and identity loss on stay-put
+# scenes) with FLUX.2 [klein] (dev/anchor_am/RESULTS.md); the binding and strength are DK's / DC's
+# (upstream's keyframe example strength). Absent (the default): the request is exactly what it always was.
+HOLD_GUIDE_STRENGTH = 1.0
+
+
+def hold_guide_frame_idx(frames: int) -> int:
+    """The pixel frame a held render's end still guides: the render's last frame."""
+    return frames - 1
+
 # --- Identity hold: MSR reference conditioning (post-S13 I5) ---------------------------------------
 # With identity hold on and the Licon MSR reference adapter loaded (models/reference_adapter.py), the
 # revision's references are VAE-encoded at each stage's size, given their learned slot embedding and

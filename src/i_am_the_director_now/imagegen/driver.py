@@ -2,7 +2,14 @@
 
 ``python -I -m i_am_the_director_now.imagegen.driver probe`` imports diffusers and prints one JSON line of versions.
 ``... render <job.json> <events.jsonl>`` loads the job's image-edit model, renders each of the job's views
-(``recipe.ViewPlan`` JSON) to its PNG and ends; the app kills the process tree to cancel. Progress goes to the events
+(``recipe.ViewPlan`` JSON) to its PNG and ends; the app kills the process tree to cancel.
+``... serve`` (post-S13 H1, the end-frame hold's end stills, ``imagegen/still.py``) reads one job file path per stdin
+line (``EXIT`` ends it), renders its views as ``render`` does, keeps the model loaded between jobs and answers each
+job with one ``RESULT <json>`` stdout line (everything else it prints goes to stderr, the log). Before the first load
+it checks the real device (``torch.cuda.mem_get_info``) against the job's ``fit`` (the model's measured load peak
+plus the headroom that must stay free), answers ``no_fit`` without loading when it does not fit, and caps torch to
+the free memory minus that headroom; after each job it empties the cache and reports the device's free memory with
+the model idle (the app decides from it whether the model may stay resident beside an LTX render). Progress goes to the events
 file, one JSON object per line (``phase``, ``load``, ``view``, ``step``, ``view_done`` with its time and memory,
 ``done``); a view's kind is ``view_kind`` (``kind`` is the event's own name in ``training.driver.Events``).
 
@@ -36,6 +43,7 @@ from typing import Any
 from i_am_the_director_now.training.driver import Events, memory
 
 PROBE_MARK = "IATDN-IMAGEGEN-PROBE "
+RESULT_MARK = "RESULT "  # serve mode: one line per job (imagegen/still.py)
 MODEL_PREFIXES = ("model.diffusion_model.", "diffusion_model.")
 LORA_PREFIXES = ("transformer.", "diffusion_model.", "base_model.model.")
 _LORA_KEY = re.compile(r"^(?P<module>.+)\.lora_(?P<part>A|B|down|up)(?:\.[A-Za-z0-9_]+)?\.weight$")
@@ -300,14 +308,92 @@ def render(job_path: Path, events: Events) -> None:
     events.emit("done", load_s=load_s, total_s=round(time.perf_counter() - started, 1), **memory())
 
 
+def _render_views(runner: Any, job: dict[str, Any], events: Events) -> dict[str, float]:
+    import torch
+
+    seconds: dict[str, float] = {}
+    for index, view in enumerate(job["views"]):
+        torch.cuda.reset_peak_memory_stats()
+        t0 = time.perf_counter()
+        events.emit("view", index=index, total=len(job["views"]), view_kind=view["kind"])
+        image = runner.render(view, lambda _p, _s, _t, kwargs: kwargs)
+        out = Path(view["output"])
+        tmp = out.with_name(out.name + ".tmp")
+        image.save(tmp, format="PNG")
+        tmp.replace(out)
+        seconds[view["kind"]] = round(time.perf_counter() - t0, 2)
+        events.emit("view_done", index=index, view_kind=view["kind"], seconds=seconds[view["kind"]],
+                    width=image.width, height=image.height, **memory())  # fmt: skip
+    return seconds
+
+
+def serve(lines: Any, protocol: Any) -> int:
+    """The resident loop (see the module): ``lines`` are the job paths, ``protocol`` gets the RESULT lines."""
+    import torch
+
+    gib = float(2**30)
+    runner = None
+    for line in lines:
+        cmd = line.strip()
+        if not cmd:
+            continue
+        if cmd == "EXIT":
+            break
+        out: dict[str, Any] = {"ok": False}
+        failed = False
+        try:
+            job_path = Path(cmd)
+            job = json.loads(job_path.read_text(encoding="utf-8"))
+            events = Events(job_path.with_name("events.jsonl"))
+            started = time.perf_counter()
+            load_s = 0.0
+            if runner is None:
+                free, total = torch.cuda.mem_get_info()
+                fit = job["fit"]
+                out.update(free_gib_before=round(free / gib, 2), total_gib=round(total / gib, 2))
+                if free / gib - float(fit["load_peak_gib"]) < float(fit["headroom_gib"]):
+                    out["no_fit"] = True
+                    events.emit("phase", phase="no_fit", **out, **memory())
+                    protocol.write(RESULT_MARK + json.dumps(out) + "\n")
+                    protocol.flush()
+                    continue
+                fraction = max(0.1, (free - float(fit["headroom_gib"]) * gib) / total)
+                torch.cuda.set_per_process_memory_fraction(fraction, 0)
+                out["cap_gib"] = round(total * fraction / gib, 2)
+                events.emit("phase", phase="loading", **out, **memory())
+                runner = RUNNERS[job["family"]](job, events)
+                load_s = round(time.perf_counter() - started, 1)
+            events.emit("phase", phase="rendering", load_s=load_s, **memory())
+            seconds = _render_views(runner, job, events)
+            torch.cuda.empty_cache()
+            free_after, _ = torch.cuda.mem_get_info()
+            idle = {"allocated_gib": round(torch.cuda.memory_allocated() / gib, 2),
+                    "reserved_gib": round(torch.cuda.memory_reserved() / gib, 2), "free_gib": round(free_after / gib, 2)}
+            out.update(ok=True, load_s=load_s, seconds=next(iter(seconds.values()), None), view_s=seconds, idle=idle,
+                       total_s=round(time.perf_counter() - started, 2), peak=memory())  # fmt: skip
+            events.emit("done", **{k: v for k, v in out.items() if k != "ok"})
+        except Exception as exc:  # noqa: BLE001 - reported; the loop ends (a half-loaded model is not reused)
+            out = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:800]}
+            failed = True
+        protocol.write(RESULT_MARK + json.dumps(out) + "\n")
+        protocol.flush()
+        if failed:
+            return 1
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) == 2 and argv[1] == "serve":
+        protocol = sys.stdout
+        sys.stdout = sys.stderr  # library prints never reach the protocol pipe
+        return serve(sys.stdin, protocol)
     if len(argv) >= 2 and argv[1] == "probe":
         print(PROBE_MARK + json.dumps(probe(), sort_keys=True), flush=True)
         return 0
     if len(argv) == 4 and argv[1] == "render":
         render(Path(argv[2]), Events(Path(argv[3])))
         return 0
-    print("usage: python -I -m i_am_the_director_now.imagegen.driver probe | render <job.json> <events.jsonl>",
+    print("usage: python -I -m i_am_the_director_now.imagegen.driver probe | render <job.json> <events.jsonl> | serve",
           file=sys.stderr)  # fmt: skip
     return 2
 

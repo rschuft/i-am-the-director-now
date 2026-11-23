@@ -221,6 +221,7 @@ class _Revision:
     ref_images: tuple[ReferenceImage, ...] = ()  # its usable user-supplied images (slot order)
     appearance_references: str | None = None  # the set the director composed the appearance from
     recipe: dict[str, Any] | None = None  # the render recipe record (post-S13 I5)
+    hold_requested: bool | None = None  # the direction's hold toggle as submitted (post-S13 H1)
 
     def record(self) -> SessionRecord:
         return SessionRecord(
@@ -249,6 +250,7 @@ class _Revision:
             prompts=dict(self.prompts) or None,
             references=self.references,
             recipe=self.recipe,
+            hold_requested=self.hold_requested,
         )
 
     @classmethod
@@ -263,7 +265,7 @@ class _Revision:
             job_id=r.job_id, result=r.result, error=r.error, timings=dict(r.timings_ms),
             appearance=r.appearance, appearance_origin=r.appearance_origin, conditioning=r.conditioning,
             direct=r.direction_mode is DirectionMode.DIRECT, prompts=dict(r.prompts or {}), references=r.references,
-            recipe=r.recipe,
+            recipe=r.recipe, hold_requested=r.hold_requested,
         )  # fmt: skip
 
 
@@ -535,6 +537,8 @@ class Coordinator:
             context_revision=self._context.context_revision, width=profile.width, height=profile.height,
         )  # fmt: skip
         rec = _Revision(revision, self._epoch, kind, seed, Phase.RECEIVED, profile, ev.at)
+        if seed is not None:  # post-S13 H1: the opening's hold toggle is the new scene's switch
+            rec.hold_requested = bool(ev.hold)
         self._revisions[revision] = rec
         self._take_references(rec)
         self._set_phase(rec, Phase.RECEIVED)
@@ -551,7 +555,7 @@ class Coordinator:
             # Seeded opening: the upload is only the literal first frame (and the preview).
             rec.boundary_anchor_sha256 = ev.image_sha256
         self._epoch_start = EpochStart(self._epoch, mode, revision, seed, self._preview, self._context, profile,
-                                       references)  # fmt: skip
+                                       references, bool(ev.hold))  # fmt: skip
         self._opening = revision
         self._set_phase(rec, Phase.QUEUED)
         if seed is not None and ev.direct:
@@ -602,6 +606,7 @@ class Coordinator:
         rec = _Revision(
             revision, self._epoch, RevisionKind.CONTINUATION, text, Phase.RECEIVED, self._profile, ev.at
         )
+        rec.hold_requested = None if ev.hold is None else bool(ev.hold)  # post-S13 H1
         self._revisions[revision] = rec
         self._take_references(rec)
         self._set_phase(rec, Phase.RECEIVED)
@@ -823,7 +828,7 @@ class Coordinator:
         return JobSpec(
             job_id, rec.epoch, rec.revision, rec.kind, render_mode, prompt, cond_path, cond_sha, cond_anchor,
             job_seed(job_id, prompt), self._gpu_bundle, rec.profile, reference, reference_note, rec.ref_images,
-            self._preview,
+            self._preview, rec.hold_requested,
         )  # fmt: skip
 
     def _continuation_reference(self, proposal: Proposal) -> tuple[AnchorInfo | None, str]:

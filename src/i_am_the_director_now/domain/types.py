@@ -229,6 +229,8 @@ class JobSpec:
     # Post-S13 I5: the scene's starting image (the normalized upload), the implicit reference 1 that
     # identity hold sends when the revision has no usable user-supplied reference.
     starting_image: UploadRef | None = None
+    # Post-S13 H1: the direction's hold toggle as submitted (None: the scene's "Hold" switch decides).
+    hold_requested: bool | None = None
 
     @property
     def bundle_id(self) -> str:
@@ -274,6 +276,7 @@ class SeedSubmitted:
     size: tuple[int, int] | None = None
     direct: bool = False
     references: tuple[ReferenceImage, ...] = ()  # post-S13 I4: supplied with the starting image (normalized)
+    hold: bool = False  # post-S13 H1: the new scene's "Hold" switch (the opening's toggle follows it)
 
 
 @dataclass(frozen=True)
@@ -281,6 +284,7 @@ class InstructionSubmitted:
     text: str
     at: float | None = None
     direct: bool = False  # post-S13 D-ui: the text is the LTX prompt as typed (no director)
+    hold: bool | None = None  # post-S13 H1: the direction's hold toggle (None: the scene's switch decides)
 
 
 @dataclass(frozen=True)
@@ -559,6 +563,9 @@ class SessionRecord:
     # Post-S13 I5: the render recipe record of its action render (RenderOutcome.recipe); None: no render, or
     # an earlier build's.
     recipe: dict[str, Any] | None = None
+    # Post-S13 H1: the direction's hold toggle as the user submitted it (None: the scene's switch decided, or an
+    # earlier build's revision). What the render did is ``recipe["hold"]``.
+    hold_requested: bool | None = None
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)
@@ -644,6 +651,7 @@ class EpochStart:
     context: SceneContext  # the epoch's first context revision
     profile: RenderProfile | None = None  # the scene's render profile (its size); None: the default
     references: tuple[ReferenceImage, ...] = ()  # supplied with the starting image (post-S13 I4)
+    hold: bool = False  # the scene's "Hold" switch as it opened (post-S13 H1)
 
 
 @dataclass(frozen=True)

@@ -16,6 +16,7 @@ import {
   type SceneSummary,
   type StateSnapshot,
 } from "./api";
+import { holdNote, holdPill } from "./holdRules";
 import { errorSummary } from "./model";
 import {
   exportActive,
@@ -279,6 +280,15 @@ function HistoryItem({
           </span>
         )}
         <span className="pill">{pillText(r, snapshot)}</span>
+        {holdPill(r.hold) && (
+          <span
+            className={`pill ${holdPill(r.hold)?.held ? "pill-held" : "pill-unheld"}`}
+            data-testid="history-hold"
+            title={holdNote(r.hold) ?? undefined}
+          >
+            {holdPill(r.hold)?.text}
+          </span>
+        )}
         {r.segment && onPlayFrom && (
           <button
             type="button"
@@ -310,6 +320,11 @@ function HistoryItem({
         </p>
       )}
       {isDirect(r) && <p className="field-note">Director off: sent to LTX exactly as typed.</p>}
+      {holdNote(r.hold) && (
+        <p className="field-note" data-testid="history-hold-note">
+          {holdNote(r.hold)}
+        </p>
+      )}
       {r.size && r.kind !== "continuation" && (
         <p className="field-note" data-testid="history-size">
           Scene size {r.size.width}×{r.size.height}

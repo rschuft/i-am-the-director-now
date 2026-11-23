@@ -1,6 +1,14 @@
 """SQL that turns a current database back into an older build's (tests of the numbered migrations)."""
 
-# Migration 12 (post-S13 L1c: reference sheets) undone; run it before undoing older migrations.
+# Migration 13 (post-S13 H1: the end-frame hold switches) undone; run it before undoing older migrations.
+UNDO_V13 = (
+    "ALTER TABLE sessions DROP COLUMN hold",
+    "ALTER TABLE scenes DROP COLUMN hold_requested",
+    "DELETE FROM schema_version WHERE version >= 13",
+    "PRAGMA user_version = 12",
+)
+
+# Migration 12 (post-S13 L1c: reference sheets) undone; run it (after UNDO_V13) before undoing older migrations.
 UNDO_V12 = (
     "DROP TABLE actor_sheet_views",
     "DROP TABLE actor_sheets",

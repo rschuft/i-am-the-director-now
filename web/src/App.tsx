@@ -6,8 +6,18 @@
 // playback state; the live scene keeps receiving its segments meanwhile), the history shows this scene or
 // every scene, and the player bar exports the scene on screen.
 
-import { useCallback, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { ApiError, fetchScene, postScene, postSeed, type DraftReference, type SceneDetail, type StateSnapshot } from "./api";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import {
+  ApiError,
+  fetchScene,
+  postScene,
+  postSeed,
+  putSceneHold,
+  type DraftReference,
+  type SceneDetail,
+  type StateSnapshot,
+} from "./api";
+import { directionHoldDefault, holdUnavailableHint } from "./holdRules";
 import { useSceneFeed } from "./feed";
 import { OPEN_STATUSES, playbackSegment, statusFor, type Model, type Status } from "./model";
 import { heldMedia, Player, usePlayback, usePlaybackLeases, type PlaybackSegment, type RepeatMode } from "./playback";
@@ -71,6 +81,45 @@ function DirectorSwitch({ on, onChange, testId }: { on: boolean; onChange: (on: 
         <span className="switch-thumb" />
       </span>
       <span className="switch-label">Director {on ? "on" : "off"}</span>
+    </button>
+  );
+}
+
+// --- the end-frame hold (post-S13 H1): the scene's switch and each direction's toggle ---------------------
+
+function HoldSwitch({
+  on,
+  onChange,
+  testId,
+  label,
+  title,
+  disabled = false,
+}: {
+  on: boolean;
+  onChange: (on: boolean) => void;
+  testId: string;
+  label: string;
+  title: string;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
+      className={`director-switch hold-switch ${on ? "on" : "off"}`}
+      data-testid={testId}
+      title={title}
+      disabled={disabled}
+      onClick={() => onChange(!on)}
+    >
+      <span className="switch-track" aria-hidden="true">
+        <span className="switch-thumb" />
+      </span>
+      <span className="switch-label">
+        {label} {on ? "on" : "off"}
+      </span>
     </button>
   );
 }
@@ -202,6 +251,7 @@ export function App() {
           onSubmitted={(revision, epoch, recordStatus, instruction, direct) =>
             dispatch({ type: "submitted", revision, epoch, kind: "continuation", status: recordStatus, instruction, direct })
           }
+          onHoldChanged={() => dispatch({ type: "resync" })}
         />
         {hasScene && !viewing && snapshot?.references && (
           <ReferencePanel view={snapshot.references} onChanged={() => dispatch({ type: "resync" })} />
@@ -336,10 +386,38 @@ interface DirectionBarProps {
   directorOn: boolean;
   onDirector: (on: boolean) => void;
   onSubmitted: (revision: number, epoch: number | null, status: string | null, instruction: string, direct: boolean) => void;
+  onHoldChanged: () => void;
 }
 
-function DirectionBar({ model, enabled, viewOnly, seedOpen, onToggleSeed, directorOn, onDirector, onSubmitted }: DirectionBarProps) {
+function DirectionBar({
+  model,
+  enabled,
+  viewOnly,
+  seedOpen,
+  onToggleSeed,
+  directorOn,
+  onDirector,
+  onSubmitted,
+  onHoldChanged,
+}: DirectionBarProps) {
   const [text, setText] = useState("");
+  // Post-S13 H1: the scene's "Hold" switch (persisted with the scene) and this direction's toggle (its default).
+  const sceneHold = model.snapshot?.hold ?? null;
+  const sceneHoldOn = directionHoldDefault(sceneHold);
+  const [holdOn, setHoldOn] = useState<boolean>(sceneHoldOn);
+  const [holdError, setHoldError] = useState<string | null>(null);
+  useEffect(() => setHoldOn(sceneHoldOn), [sceneHoldOn, model.snapshot?.epoch]);
+  const holdHint = enabled ? holdUnavailableHint(sceneHold, holdOn) : null;
+  const switchScene = async (on: boolean) => {
+    setHoldError(null);
+    try {
+      await putSceneHold(on);
+      setHoldOn(on);
+      onHoldChanged();
+    } catch (err) {
+      setHoldError(message(err));
+    }
+  };
   const [sending, setSending] = useState(false);
   const [note, setNote] = useState<{ text: string; error: boolean; revision: number | null } | null>(null);
   const initializing = model.snapshot?.epoch_status === "initializing";
@@ -359,8 +437,9 @@ function DirectionBar({ model, enabled, viewOnly, seedOpen, onToggleSeed, direct
     setNote(null);
     const direct = !directorOn; // as set at the moment of submitting
     try {
-      const accepted = await postScene(instruction, direct);
+      const accepted = await postScene(instruction, direct, sceneHold ? holdOn : null);
       setText("");
+      setHoldOn(sceneHoldOn); // the next direction starts from the scene's switch again
       onSubmitted(accepted.revision, accepted.epoch, accepted.status, accepted.instruction, direct);
       setNote({
         text: initializing
@@ -415,11 +494,49 @@ function DirectionBar({ model, enabled, viewOnly, seedOpen, onToggleSeed, direct
         >
           Add image
         </button>
+        {sceneHold && (
+          <HoldSwitch
+            on={holdOn}
+            onChange={setHoldOn}
+            testId="direction-hold"
+            label="Hold"
+            disabled={!enabled}
+            title="This direction: guide the render toward an end picture of the scene so light, face and framing stay put (experimental). Defaults to the scene's Hold."
+          />
+        )}
         <DirectorSwitch on={directorOn} onChange={onDirector} testId="director-switch" />
         <button type="submit" className="primary" data-testid="direct-submit" disabled={!enabled || sending || !text.trim()}>
           Direct →
         </button>
       </div>
+      {sceneHold && (
+        <div className="hold-row" data-testid="scene-hold-row">
+          <HoldSwitch
+            on={sceneHoldOn}
+            onChange={(on) => void switchScene(on)}
+            testId="scene-hold"
+            label="Scene hold"
+            disabled={!enabled}
+            title={sceneHold.note}
+          />
+          <span className="pill pill-experimental" title={sceneHold.note}>
+            experimental
+          </span>
+          <span className="field-note hold-note" data-testid="scene-hold-note">
+            {sceneHold.model_note}
+          </span>
+        </div>
+      )}
+      {holdError && (
+        <p className="field-error" data-testid="hold-error">
+          {holdError}
+        </p>
+      )}
+      {holdHint && (
+        <p className="field-note direction-hint" data-testid="hold-hint">
+          {holdHint}
+        </p>
+      )}
       {note && showNote && (
         <p className={note.error ? "field-error" : "field-note"} data-testid="direction-note">
           {note.text}
@@ -470,6 +587,7 @@ function SeedPanel({ replacing, directorOn, onDirector, onCancel, onStarted }: S
   const [prompt, setPrompt] = useState("");
   const [drafts, setDrafts] = useState<DraftReference[]>([]);
   const [cast, setCast] = useState<string[]>([]);
+  const [hold, setHold] = useState(false); // post-S13 H1: the new scene's "Hold" switch (off by default)
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const draftProblem = drafts.length > 0 ? setProblem(drafts) : null;
@@ -486,8 +604,9 @@ function SeedPanel({ replacing, directorOn, onDirector, onCancel, onStarted }: S
     try {
       const seedPrompt = prompt.trim() ? prompt : null;
       const direct = seedPrompt !== null && !directorOn; // as set at the moment of submitting
-      const accepted = await postSeed(file, prompt, direct, drafts, cast);
+      const accepted = await postSeed(file, prompt, direct, drafts, cast, hold);
       setFile(null);
+      setHold(false);
       setPrompt("");
       setDrafts([]);
       setCast([]);
@@ -541,6 +660,13 @@ function SeedPanel({ replacing, directorOn, onDirector, onCancel, onStarted }: S
           </button>
         )}
         <DirectorSwitch on={directorOn} onChange={onDirector} testId="seed-director-switch" />
+        <HoldSwitch
+          on={hold}
+          onChange={setHold}
+          testId="seed-hold"
+          label="Hold"
+          title="Experimental: hold this scene's light, face and framing with an end picture before each direction (the scene's Hold switch)."
+        />
         <button type="submit" className="primary" disabled={!file || sending || draftProblem !== null} data-testid="seed-start">
           {sending ? "Uploading…" : "Start scene"}
         </button>

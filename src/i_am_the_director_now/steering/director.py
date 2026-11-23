@@ -28,6 +28,11 @@ user's labels ("Anna: ...; Ben: ...", the background reference as the setting). 
 composed again at the next direction; an unchanged one keeps the scene's anchor (including a requested
 change). Without references nothing differs from before.
 
+End states (post-S13 H1: the end-frame hold). :meth:`Director.end_state` is a third, separate task: the scene's hold
+reference image and the direction's action become one sentence describing the visible end pose (the image edit's
+target, ``imagegen/still.py``). Its system text is its own shipped default, ``config/end_state.default.md`` (not
+editable yet; the director system prompt and its edits are not involved), one request, no retry.
+
 Every result keeps the user's original text verbatim and separate from the prompt,
 records its source attribution (image, anchor, prompt revision, director bundle) and
 timings. On timeout, server error or an output that fails the guard, the prompt is the
@@ -818,8 +823,11 @@ class Director:
         clock: Any = time.perf_counter,
         appearance: PromptLoader | None = None,
         descriptions: DescriptionCache | None = None,
+        end_state: PromptLoader | None = None,
     ) -> None:
         self._transport = transport
+        # The end-state request (post-S13 H1; None: this director writes no end states).
+        self._end_state = end_state
         # Reference descriptions (post-S13 I4); a call may pass the runtime's persistent cache instead.
         self._descriptions = descriptions if descriptions is not None else MemoryDescriptionCache()
         self._prompts = prompts
@@ -915,6 +923,13 @@ class Director:
         the same actor's lasting features consistent. One request; nothing is cached here."""
         return caption_with(self._transport, self.bundle_id, image, previous,
                             timeout_s=CAPTION_TIMEOUT_S if timeout_s is None else timeout_s, clock=self._clock)
+
+    def end_state(self, image: Path, action: str, *, timeout_s: float | None = None) -> EndStateResult:
+        """The visible end state of ``action`` performed from ``image`` (post-S13 H1): one sentence, or why none."""
+        if self._end_state is None:
+            return EndStateResult(None, "this director has no end-state request", 0.0, self.bundle_id, None)
+        return end_state_with(self._transport, self.bundle_id, self._end_state.current(), image, action,
+                              timeout_s=END_STATE_TIMEOUT_S if timeout_s is None else timeout_s, clock=self._clock)
 
     def _request(self) -> tuple[str, str]:
         """The appearance-description request (task text, SHA-256) as it is now."""
@@ -1175,6 +1190,54 @@ def caption_with(transport: ChatTransport, director_id: str, image: Path, previo
     return CaptionResult(None, failure, round((clock() - started) * 1000.0, 1), director_id, request)
 
 
+# -- end states (post-S13 H1) ---------------------------------------------------------
+
+END_STATE_TASK = "Write the end state of the action below."
+END_STATE_USER_LABEL = "Action"
+END_STATE_MAX_TOKENS = 160  # AM M3's
+END_STATE_MAX_CHARS = 400
+END_STATE_TIMEOUT_S = 60.0
+
+
+@dataclass(frozen=True)
+class EndStateResult:
+    """One end-state sentence (``text``) or why none (``failure``), with the request revision it came from."""
+
+    text: str | None
+    failure: str | None
+    ms: float
+    director_id: str
+    request_sha256: str | None  # SHA-256 of the end-state system text sent
+
+
+def end_state_messages(system_text: str, image_url: str, action: str) -> list[dict]:
+    return build_messages(system_text, END_STATE_TASK, image_url, END_STATE_USER_LABEL, action)
+
+
+def end_state_with(transport: ChatTransport, director_id: str, request: Any, image: Path, action: str, *,
+                   timeout_s: float = END_STATE_TIMEOUT_S, clock: Any = time.perf_counter) -> EndStateResult:  # fmt: skip
+    """One end-state request through the director's chat ``transport`` (``request``: the prompt revision)."""
+    started = clock()
+    failure = None
+    try:
+        text = _user_text(action, "action")
+        data, mime = read_image(image)
+        payload = build_payload(director_id, end_state_messages(request.text, image_data_url(data, mime), text),
+                                END_STATE_MAX_TOKENS)  # fmt: skip
+        reply = transport.chat(payload, timeout_s)
+        sentence = guard_output(reply.content, reply.finish_reason, max_chars=END_STATE_MAX_CHARS)
+        return EndStateResult(sentence, None, round((clock() - started) * 1000.0, 1), director_id, request.sha256)
+    except DirectorInputError as exc:
+        failure = f"input: {exc}"[:300]
+    except LlamaRequestTimeout:
+        failure = "timeout"
+    except LlamaServerError as exc:
+        failure = f"server_error: {exc}"[:300]
+    except GuardRejected as exc:
+        failure = f"guard: {exc.reason}"
+    return EndStateResult(None, failure, round((clock() - started) * 1000.0, 1), director_id, request.sha256)
+
+
 # -- resident service -----------------------------------------------------------------
 
 
@@ -1274,6 +1337,10 @@ def start_director_service(
     catalog = catalog if catalog is not None else PromptCatalog.for_settings(settings)
     prompts = catalog.loader(DIRECTOR_SYSTEM)
     director_options.setdefault("appearance", catalog.loader(APPEARANCE_REQUEST))
+    # Post-S13 H1: the end-state request is its own shipped default (never an edit file under .local\config).
+    end_state_default = getattr(settings, "default_end_state_prompt", None)
+    if end_state_default is not None and Path(end_state_default).is_file():
+        director_options.setdefault("end_state", PromptLoader(Path(end_state_default), None))
     exe = server_exe or resolve_llama_server(settings)
     fallback_reason = None
     try:

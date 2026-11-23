@@ -477,6 +477,18 @@ _V12 = (
     )""",
 )
 
+# --- migration 13: the end-frame hold switches (post-S13 H1) -------------------------------------------------------
+#
+# ``sessions.hold``: the scene's "Hold" switch (1 on, 0 off; NULL: a scene of an earlier build, off). ``scenes
+# .hold_requested``: the direction's own hold toggle as the user submitted it (1 / 0; NULL: the scene's switch decides,
+# or a revision of an earlier build). What a render actually did (held, or released and why) is recorded in its
+# ``recipe_json["hold"]``, never here: these columns are the user's request only.
+
+_V13 = (
+    "ALTER TABLE sessions ADD COLUMN hold INTEGER",
+    "ALTER TABLE scenes ADD COLUMN hold_requested INTEGER",
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
     Migration(2, "model bundle selection per launch", _V2),
@@ -490,6 +502,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(10, "the cast: actors, photos, crops, captions; LoRA detections; actor references", _V10),
     Migration(11, "actor LoRA training jobs", _V11),
     Migration(12, "actors' reference sheets: views and the composed card", _V12),
+    Migration(13, "the end-frame hold: the scene's switch and each direction's toggle", _V13),
 )
 SCHEMA_VERSION = MIGRATIONS[-1].version
 

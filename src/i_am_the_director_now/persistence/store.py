@@ -141,6 +141,7 @@ class SessionRow:
     head_bundle_id: str | None
     head_anchor: AnchorInfo | None
     size: tuple[int, int] | None = None  # the scene's render size; None: the 576x320 of pre-D-ui scenes
+    hold: bool = False  # the scene's "Hold" switch (post-S13 H1; an earlier build's scene: off)
 
 
 @dataclass(frozen=True)
@@ -174,7 +175,7 @@ _RECORD_COLUMNS = (
     "gpu_bundle_id", "cpu_director_id", "director_prompt_sha256", "context_revision", "settings_json",
     "boundary_anchor_id", "boundary_anchor_sha256", "job_id", "bundle_id", "action_id", "idle_id", "anchor_id",
     "anchor_sha256", "idle_source", "error", "timings_json", "appearance", "appearance_origin", "conditioning_json",
-    "prompts_json", "references_json", "recipe_json",
+    "prompts_json", "references_json", "recipe_json", "hold_requested",
 )  # fmt: skip
 
 
@@ -188,7 +189,7 @@ def _record_values(r: SessionRecord) -> tuple[Any, ...]:
         res.next_anchor_id, res.next_anchor_sha256, res.idle_source, r.error, _json(r.timings_ms), r.appearance,
         r.appearance_origin, None if r.conditioning is None else _json(r.conditioning),
         None if not r.prompts else _json(r.prompts), None if r.references is None else _json(r.references),
-        None if r.recipe is None else _json(r.recipe),
+        None if r.recipe is None else _json(r.recipe), None if r.hold_requested is None else int(r.hold_requested),
     )  # fmt: skip
 
 
@@ -220,6 +221,7 @@ def _record_from_row(row: sqlite3.Row) -> SessionRecord:
         prompts=None if row["prompts_json"] is None else json.loads(row["prompts_json"]),
         references=None if row["references_json"] is None else json.loads(row["references_json"]),
         recipe=None if row["recipe_json"] is None else json.loads(row["recipe_json"]),
+        hold_requested=None if row["hold_requested"] is None else bool(row["hold_requested"]),
     )
 
 
@@ -332,10 +334,10 @@ class SqliteSceneStore:
         width, height = (None, None) if start.profile is None else (start.profile.width, start.profile.height)
         db.execute(
             "INSERT INTO sessions (epoch, seed_mode, seed_prompt, seed_prompt_provenance, opening_revision,"
-            " upload_ref, upload_sha256, status, render_width, render_height, started_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " upload_ref, upload_sha256, status, render_width, render_height, started_at, updated_at, hold)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (start.epoch, str(start.mode), start.seed_prompt, provenance, start.revision, upload_ref,
-             start.upload.sha256, str(EpochStatus.INITIALIZING), width, height, now, now),
+             start.upload.sha256, str(EpochStatus.INITIALIZING), width, height, now, now, int(bool(start.hold))),
         )  # fmt: skip
         self._insert_context(db, start.context, now)
         name = PurePosixPath(upload_ref).stem
@@ -511,6 +513,13 @@ class SqliteSceneStore:
     def lease_rows(self) -> list[dict[str, Any]]:
         return [dict(row) for row in self._query("SELECT * FROM leases ORDER BY kind, holder, media")]
 
+    def set_scene_hold(self, epoch: int, enabled: bool) -> bool:
+        """The scene's "Hold" switch (post-S13 H1); False when there is no such epoch (nothing changed)."""
+        with self._transaction() as db:
+            changed = db.execute("UPDATE sessions SET hold = ?, updated_at = ? WHERE epoch = ?",
+                                 (int(bool(enabled)), self._now(), int(epoch))).rowcount  # fmt: skip
+        return changed == 1
+
     def save_preferences(self, preferences: Mapping[str, Any]) -> None:
         with self._transaction() as db:
             db.executemany(
@@ -629,6 +638,7 @@ class SqliteSceneStore:
             head_bundle_id=row["head_bundle_id"],
             head_anchor=anchor,
             size=None if row["render_width"] is None else (row["render_width"], row["render_height"]),
+            hold=bool(row["hold"]),
         )
 
     def load_state(self) -> StoredState:

@@ -66,6 +66,16 @@ the actor's name as the label, its crops as the slot's views (the reference shee
 each render; a view whose crop changed or is gone is left out) and its LoRA bound through the I6 binding when this
 launch loaded it. Without actors nothing differs from before.
 
+End-frame hold (post-S13 H1, ``domain/end_hold.py``): a per-scene "Hold" switch (``sessions.hold``, off by default,
+experimental; :meth:`SceneRuntime.set_scene_hold`) and a per-direction toggle (``submit_instruction(hold=...)``,
+defaulting to the switch). Inside a held direction's GPU turn, before its render, the runtime finds the scene's hold
+reference (the starting image, re-based to the committed anchor of any segment that rendered unheld), asks the CPU
+director for the end state (``end_state``), has :attr:`SceneRuntime.stills` (``imagegen/still.py``: FLUX.2 [klein]
+beside the idle LTX worker, memory-checked) edit the reference into it, stores the still under ``<media>\\holds``
+(``media/hold_stills.py``) and names it in the request's last conditioning item. Any missing piece releases the hold:
+the render is exactly an unheld one and the reason is recorded under ``recipe_json["hold"]``. klein is released when
+the scene ends, the switch goes off, rendering is paused for a sheet or a training, and at close.
+
 Scene memory (S10) is SQLite (:class:`~..persistence.store.SqliteSceneStore`): every step's
 changes are saved in one transaction inside the same critical section, so a publish (the
 rename) is followed by its commit before any other event is handled. On construction,
@@ -91,6 +101,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+import i_am_the_director_now.domain.end_hold as end_hold
 import i_am_the_director_now.domain.references as refs
 import i_am_the_director_now.domain.tone_hold as tones
 from i_am_the_director_now.domain.coordinator import Coordinator, CoordinatorConfig, SubmissionRejected
@@ -143,6 +154,7 @@ from i_am_the_director_now.inference.protocol import (
 from i_am_the_director_now.media import tone
 from i_am_the_director_now.media.anchors import AnchorError
 from i_am_the_director_now.media.gc import CEILING_BYTES, Holds, MediaReclaimer, tree_bytes
+from i_am_the_director_now.media.hold_stills import HoldStills
 from i_am_the_director_now.media.leases import Lease, LeaseBook, asset_for_media, from_iso_utc, iso_utc
 from i_am_the_director_now.media.prefix import PrefixChoice, first_frame
 from i_am_the_director_now.media.stream import REMUX_DIR
@@ -286,6 +298,10 @@ class ServiceDirector:
         self, anchor: AnchorRef, instruction: str, context: SceneContext, prompt_sha: str, **references: Any
     ) -> DirectorResult:
         return self.service.director.resolve_direction(anchor, instruction, context, prompt_sha, **references)
+
+    def end_state(self, image: Path, action: str) -> Any:
+        """The end state of ``action`` from ``image`` (post-S13 H1: the end-frame hold), by the resident director."""
+        return self.service.director.end_state(image, action)
 
     def caption_image(self, image: Path, previous: str | None = None) -> Any:
         """A cast crop's training caption (post-S13 L1a), drafted by the resident director."""
@@ -521,8 +537,11 @@ class SceneRuntime:
         reference_sheet_note: str | None = None,
         cast: Any = None,
         reselect: Callable[[], GpuSelection] | None = None,
+        stills: Any = None,
     ) -> None:
         self.director = director
+        # Post-S13 H1: the end-still maker (imagegen.still.KleinStills, or a test fake); None: holds always release.
+        self.stills = stills
         self.renderer = renderer
         self.media = media
         self.prompts = prompts  # the editable prompts (steering.prompts.PromptCatalog), for Settings
@@ -597,6 +616,11 @@ class SceneRuntime:
         )  # fmt: skip
         self._directions: dict[int, DirectorResult] = {}
         self._descriptions = StoreDescriptionCache(self)
+        # Post-S13 H1: the current scene's "Hold" switch (persisted per scene) and where the stills are kept.
+        self._hold_stills = HoldStills.for_media(media)
+        restored_epoch = self._coordinator.snapshot().epoch
+        row = self.store.session(restored_epoch) if restored_epoch else None
+        self._scene_hold = bool(row.hold) if row is not None else end_hold.SCENE_DEFAULT
         self._jobs: dict[str, _JobState] = {}
         self._closed = False
         self.faults: list[str] = []  # driver defects caught on a lane (should stay empty)
@@ -641,6 +665,7 @@ class SceneRuntime:
         direct: bool = False,
         references: Sequence[ReferenceUpload] = (),
         actors: Sequence[str] = (),
+        hold: bool = end_hold.SCENE_DEFAULT,
     ) -> int:
         """Normalize a starting image and open a new scene epoch; return its revision.
 
@@ -649,7 +674,7 @@ class SceneRuntime:
         normalized to it and every render of the scene uses it. ``direct``: the seed prompt is sent
         to LTX as typed (no director). ``references``: the scene's reference images in slot order (post-S13
         I4), each normalized into the managed uploads. ``actors``: cast actors filling subject slots after
-        those (post-S13 L1a). Raises ``AnchorError`` for an unusable image, ``KeyError`` for an unknown actor and
+        those (post-S13 L1a). ``hold``: the new scene's "Hold" switch (post-S13 H1; the opening follows it). Raises ``AnchorError`` for an unusable image, ``KeyError`` for an unknown actor and
         ``SubmissionRejected`` for an unsupported size or reference set (nothing changes).
         """
         self._check_open()
@@ -679,14 +704,19 @@ class SceneRuntime:
                 refs.check_set(images)
             except refs.ReferenceRejected as exc:
                 raise SubmissionRejected(str(exc)) from None
-            step = self._deliver(SeedSubmitted(os.path.realpath(upload.path), upload.sha256, seed_prompt, self._clock(),
-                                               (width, height), direct, tuple(images)))  # fmt: skip
+            if not isinstance(hold, bool):
+                raise SubmissionRejected("the scene's hold switch is on or off")
+            with self._lock:
+                step = self._deliver(SeedSubmitted(os.path.realpath(upload.path), upload.sha256, seed_prompt,
+                                                   self._clock(), (width, height), direct, tuple(images), hold))  # fmt: skip
+                self._scene_hold = hold
         except (AnchorError, SubmissionRejected, KeyError):
             # Nothing was accepted: the images normalized for this submission are not kept.
             self._drop_files([upload.path, *(r.path for r in images)] if references or actors else
                              [r.path for r in images])  # fmt: skip
             raise
         assert step.revision is not None
+        self._release_stills("the scene ended (a new starting image)")
         return step.revision
 
     # -- scene references (post-S13 I4) ------------------------------------------------
@@ -831,14 +861,17 @@ class SceneRuntime:
             loras.append({"id": lora.id, "trigger": trigger, "strength": lora.strength, "note": note})
         return {"loras": loras, "note": refs.LORA_EFFECT_NOTE}
 
-    def submit_instruction(self, text: str, *, direct: bool = False) -> int:
+    def submit_instruction(self, text: str, *, direct: bool = False, hold: bool | None = None) -> int:
         """Queue a continuation instruction; return its revision (raises SubmissionRejected).
 
-        ``direct``: the text is sent to LTX as typed (no director, no appearance description).
+        ``direct``: the text is sent to LTX as typed (no director, no appearance description). ``hold``: the
+        direction's hold toggle (post-S13 H1; None: the scene's "Hold" switch decides when it renders).
         """
         self._check_open()
         self._check_renders()
-        step = self._deliver(InstructionSubmitted(text, self._clock(), direct))
+        if hold is not None and not isinstance(hold, bool):
+            raise SubmissionRejected("a direction's hold is on or off")
+        step = self._deliver(InstructionSubmitted(text, self._clock(), direct, hold))
         assert step.revision is not None
         return step.revision
 
@@ -1007,6 +1040,151 @@ class SceneRuntime:
                     reason += f" ({mechanism})"
                 self._deliver(GpuBundleRequested(target, reason, self._clock()))
         return self.identity_hold_view()
+
+    # -- end-frame hold (post-S13 H1) ----------------------------------------------------------------
+
+    def hold_view(self) -> dict[str, Any]:
+        """The scene's "Hold" switch and the image model's state, as the direction bar shows them."""
+        with self._lock:
+            enabled = self._scene_hold
+            epoch = self._coordinator.snapshot().epoch
+        stills = None
+        if self.stills is not None:
+            try:
+                stills = self.stills.view()
+            except Exception as exc:  # noqa: BLE001 - display only
+                stills = {"available": False, "note": f"the image slot could not be read: {type(exc).__name__}"}
+        available = bool(stills and stills.get("available"))
+        return {
+            "label": end_hold.LABEL, "experimental": end_hold.EXPERIMENTAL, "enabled": enabled,
+            "epoch": epoch or None, "default": end_hold.SCENE_DEFAULT, "available": available,
+            "note": end_hold.NOTE,
+            "model_note": (stills or {}).get("note") or "This launch has no image-edit backend: holds release.",
+            "model": (stills or {}).get("model"), "resident": bool((stills or {}).get("resident")),
+            "last": (stills or {}).get("last"),
+        }  # fmt: skip
+
+    def set_scene_hold(self, enabled: bool) -> dict[str, Any]:
+        """Switch the current scene's "Hold" (persisted with the scene; directions submitted without their own toggle
+        follow it when they render). Off releases the image model."""
+        if not isinstance(enabled, bool):
+            raise SubmissionRejected("the scene's hold switch is on or off")
+        with self._lock:
+            self._check_open()
+            epoch = self._coordinator.snapshot().epoch
+            if not epoch or not self.store.set_scene_hold(epoch, enabled):
+                raise SubmissionRejected("no scene yet: add a starting image first")
+            self._scene_hold = enabled
+        if not enabled:
+            self._release_stills("holds were switched off")
+        return self.hold_view()
+
+    def _release_stills(self, reason: str) -> None:
+        if self.stills is not None:
+            try:
+                self.stills.release(reason)
+            except Exception as exc:  # noqa: BLE001 - a defect is surfaced, never fatal
+                self._fault(f"end-still release: {type(exc).__name__}: {exc}"[:1000])
+
+    def _hold_reference(self, job: Any) -> end_hold.HoldReference | None:
+        """The render's hold reference (``end_hold.reference_for``), verified by SHA-256; None: none that verifies."""
+        starting = None
+        if job.starting_image is not None:
+            starting = (os.path.realpath(job.starting_image.path), job.starting_image.sha256)
+        opening = job.render_mode == "seeded_opening"
+        previous = None
+        if not opening and job.conditioning_anchor_id is not None:
+            for rec in reversed(self.store.records(epoch=job.epoch)):
+                if rec.revision < job.revision and rec.result.next_anchor_id == job.conditioning_anchor_id:
+                    previous = rec
+                    break
+        ref = end_hold.reference_for(
+            opening=opening, starting=starting,
+            anchor=None if opening else (os.path.realpath(job.conditioning_path), job.conditioning_sha256),
+            previous_kind=None if previous is None else str(previous.kind),
+            previous_revision=None if previous is None else previous.revision,
+            previous_hold=None if previous is None else (previous.recipe or {}).get(end_hold.RECORD_KEY),
+        )  # fmt: skip
+        if ref is None:
+            return None
+        try:
+            return ref if _sha256_file(Path(ref.path)) == ref.sha256 else None
+        except OSError:
+            return None
+
+    def _end_hold_plan(self, job: Any, identity_active: bool) -> tuple[str | None, dict[str, Any]]:
+        """The end-frame hold of one render: the still to guide its last frame (None: released) and its record."""
+        from i_am_the_director_now.imagegen.still import StillFailed, StillJob, StillUnavailable
+
+        with self._lock:
+            switch = self._scene_hold
+            direction = self._directions.get(job.revision)
+        toggle = job.hold_requested
+        wanted = end_hold.requested(toggle, switch)
+        base = {"requested_hold": wanted, "scene_switch": switch, "toggle": toggle}
+
+        def release(code: str, detail: str | None = None, **extra: Any) -> tuple[None, dict[str, Any]]:
+            return None, end_hold.record(held=False, reason=code, detail=detail, **base, **extra)
+
+        if not wanted:
+            return release(end_hold.NOT_HELD)
+        if direction is None:
+            return release(end_hold.DIRECT_PROMPT)
+        if not direction.enhanced or not (direction.action or "").strip():
+            return release(end_hold.DIRECTOR_FALLBACK, direction.failure_reason)
+        if identity_active:
+            return release(end_hold.IDENTITY_HOLD)
+        reference = self._hold_reference(job)
+        if reference is None:
+            return release(end_hold.REFERENCE_UNVERIFIED)
+        if self.stills is None:
+            return release(end_hold.NO_IMAGE_MODEL, "this launch has no image-edit backend")
+        model, note = self.stills.model()
+        if model is None:
+            return release(end_hold.NO_IMAGE_MODEL, note)
+        writer = getattr(self.director, "end_state", None)
+        if writer is None:
+            return release(end_hold.NO_END_STATE, "the director cannot write end states")
+        ref_json = reference.to_json()
+        written = writer(Path(reference.path), direction.action)
+        timings = {"end_state_ms": written.ms}
+        said = {"end_state": written.text, "end_state_request_sha256": written.request_sha256, "reference": ref_json}
+        if written.text is None:
+            return release(end_hold.NO_END_STATE, written.failure, timings=timings, **said)
+        garment = end_hold.garment_conflict(written.text, f"{direction.original_text} {direction.action}")
+        if garment is not None:
+            return release(end_hold.NO_END_STATE, f"the end state names '{garment}', which the direction does not change",
+                           timings=timings, **said)  # fmt: skip
+        clause = end_hold.end_state_clause(written.text)
+        width, height = job.profile.width, job.profile.height
+        started = self._clock()
+        try:
+            work = self._hold_stills.work_dir(job.job_id)
+            made = self.stills.make(StillJob(job.job_id, reference.path, clause, job.seed, width, height, work),
+                                    keep_resident=switch)  # fmt: skip
+        except StillUnavailable as exc:
+            self._hold_stills.discard_work(job.job_id)
+            return release(exc.code, str(exc), timings=timings, figures=exc.figures, **said)
+        except Exception as exc:  # noqa: BLE001 - a failed still releases the hold, never the render
+            self._hold_stills.discard_work(job.job_id)
+            text = str(exc) if isinstance(exc, StillFailed) else f"{type(exc).__name__}: {exc}"
+            return release(end_hold.STILL_FAILED, text[:500], timings=timings, **said)
+        timings["still_ms"] = round((self._clock() - started) * 1000.0, 1)
+        still = {"residency": made.residency, "seconds": made.seconds, "load_s": made.load_s, "wall_s": made.wall_s,
+                 "model": made.model, "figures": made.figures, "seed": job.seed % 2**63,
+                 "clause": clause}  # fmt: skip
+        try:
+            path, sha = self._hold_stills.store(job.job_id, made.output, width, height, {
+                "job_id": job.job_id, "revision": job.revision, "end_state": written.text, "clause": clause,
+                "director_id": written.director_id, "end_state_request_sha256": written.request_sha256,
+                "reference": {"sha256": reference.sha256, "source": reference.source, "revision": reference.revision},
+                "still": still, "timings": timings})  # fmt: skip
+        except Exception as exc:  # noqa: BLE001
+            self._hold_stills.discard_work(job.job_id)
+            return release(end_hold.STILL_FAILED, f"the still could not be stored: {type(exc).__name__}: {exc}"[:500],
+                           timings=timings, **said)  # fmt: skip
+        still.update(path=str(path), sha256=sha, width=width, height=height)
+        return str(path), end_hold.record(held=True, **base, still=still, timings=timings, **said)
 
     # -- hold opening look (post-S13 T1) -------------------------------------------------------------
 
@@ -1197,6 +1375,10 @@ class SceneRuntime:
                 self._server_holds = tuple(server)
             report = self.reclaimer.run(Holds(holders, frozenset(staging)), trigger=trigger, startup=startup)
             report["scene"] = self._scene_media()
+            # Post-S13 H1: a segment's end still lives as long as its media (bundle or staging), or its job runs.
+            active = self._coordinator.snapshot().active
+            report["hold_stills_removed"] = len(self._hold_stills.prune(
+                {*staging, *([] if active is None else [active.job_id])}))  # fmt: skip
         except Exception as exc:  # noqa: BLE001 - a reclaimer defect never stops the scene; surfaced
             self.faults.append(f"media reclaimer ({trigger}): {type(exc).__name__}: {exc}"[:1000])
             return None
@@ -1300,6 +1482,7 @@ class SceneRuntime:
 
     def stop_renderer(self) -> None:
         """Stop the GPU worker (its VRAM and host RAM go to the trainer); the next start loads it again."""
+        self._release_stills("rendering is paused for a reference sheet or a training")
         stop = getattr(self.renderer, "stop", None)
         if stop is not None:
             stop()
@@ -1373,6 +1556,7 @@ class SceneRuntime:
         self._gpu_lane.stop()
         for lane in (self._director_lane, self._gpu_lane):
             lane.thread.join(timeout_s)
+        self._release_stills("the app is stopping")
         if self.cast is not None:
             self.cast.close()  # its caption thread ends before the director it drafts with
         for close in reversed(self._owned):
@@ -1546,6 +1730,11 @@ class SceneRuntime:
             if looks.anchor is not None:
                 common["tone_hold"] = ToneHold(looks.anchor)
             recipe_rec = {**recipe_rec, tones.RECORD_KEY: dict(looks.record)}
+            # Post-S13 H1: the end-frame hold (its still made now, inside this GPU turn; the record either way).
+            end_still, hold_rec = self._end_hold_plan(job, identity_active=hold is not None)
+            recipe_rec[end_hold.RECORD_KEY] = hold_rec
+            if end_still is not None:
+                common["end_still_path"] = end_still
             if job.render_mode == "seeded_opening":
                 request = RenderRequest.seeded_opening(image_path=image, **common)
                 choice = first_frame("upload", "seeded opening: the upload is the literal first frame")
@@ -1936,6 +2125,9 @@ def start_scene_runtime(
 
         cast.sheets = SheetLibrary(cast.root, store)  # post-S13 L1c: actors' reference sheets
         runtime.sheets = SheetRunner(settings, cast.sheets, runtime)
+        from i_am_the_director_now.imagegen.still import KleinStills
+
+        runtime.stills = KleinStills(settings)  # post-S13 H1: the end-frame hold's end stills
     except BaseException:
         if cast is not None:
             cast.close()

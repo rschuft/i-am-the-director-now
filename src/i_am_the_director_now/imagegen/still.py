@@ -1,0 +1,337 @@
+"""The end-frame hold's end still (post-S13 H1): one image edit per held direction, made beside the idle LTX worker.
+
+The image-edit backend is the one the reference sheets use (``imagegen/detect.py`` finds what the user installed,
+``imagegen/driver.py`` runs it in a windowless child of the app's ``.venv``), here with one hold-capable family,
+**FLUX.2 [klein]** (:data:`FAMILY`): AM measured it resident beside the loaded, idle LTX worker
+(``dev/anchor_am/RESULTS.md`` M2) while Qwen-Image-Edit beside it tripped the 6 GiB host-RAM guard. With only Qwen
+installed, holds release (the Qwen swap path is a later slice).
+
+**The edit** (:func:`plan`): the scene's hold reference (``domain/end_hold.py``) as image 1, DC's edit prompt with the
+director's end-state clause (:data:`EDIT_PROMPT`, AM's klein wording), the klein recipe (4 steps, guidance 1.0,
+``imagegen/recipe.py``), at about one megapixel with the scene's aspect (:func:`edit_size`: 1344x784 for 768x448),
+seeded with the render's own seed. The output is then normalized like an upload to the scene's size
+(``media/hold_stills.py``) and guides the render's last frame.
+
+**Memory custody** (the Owner's 2026-11-23 approval: the image model may share the RTX 5090 during a held scene when it
+fits safely). Before the model is loaded: host RAM available must exceed the app's 6 GiB floor plus klein's load
+need (:data:`KLEIN_HOST_LOAD_GIB`), checked here; and the child checks the real device (``torch.cuda.mem_get_info``)
+for klein's measured load peak (:data:`KLEIN_LOAD_PEAK_GIB`) plus :data:`HEADROOM_GIB` free, refusing to load
+otherwise, and caps its own allocator to the free memory minus that headroom. After a still the child reports the
+device's free memory with klein loaded and idle; klein **stays resident** (``resident``) only while the scene's hold
+switch is on and that free memory, minus an LTX render's measured need at the scene's size (:func:`ltx_render_gib`),
+still leaves the headroom; otherwise the child exits after each still (``unload``). It is released when the scene
+ends, the hold switch goes off, rendering is paused for a reference sheet or a training, and when the app stops.
+Every still's choice and figures are returned for the render's recipe record.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import queue
+import shutil
+import sys
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from i_am_the_director_now.childproc import ManagedChild, child_environment, describe_exit_code
+from i_am_the_director_now.imagegen import detect, recipe
+
+_log = logging.getLogger("i_am_the_director_now.imagegen.still")
+
+FAMILY = "flux2-klein"
+RECIPE_ID = "iatdn-end-still-v1"
+# DC's edit prompt (dev/darkness_dc/dc.py EDIT_PROMPT) with the input named as klein's pipeline names it (AM).
+EDIT_PROMPT = ("Show the same scene as in image 1 a few seconds later: {end}. Keep the same lighting, the same "
+               "exposure and colours, the same framing and camera position, the same person, the same clothing and "
+               "the same background. Photorealistic.")  # fmt: skip
+EDIT_AREA = 1344 * 784  # DK/DC/AM's edit size for 768x448 (about one megapixel, the family's native area)
+SIZE_MULTIPLE = 16
+# Memory (GiB). HEADROOM / HOST_FLOOR: the Owner's rule. The rest measured in AM M2 beside the idle LTX worker at
+# 768x448 (dev/anchor_am/RESULTS.md): available RAM fell from ~22 to 11.4 GiB while klein loaded; the device peaked at
+# 22.45 GiB with LTX idle at ~1.8 GiB; a warm LTX render peaked at 10.5 GiB of which ~0.9 GiB is the desktop.
+HEADROOM_GIB = 1.5
+HOST_FLOOR_GIB = 6.0
+KLEIN_HOST_LOAD_GIB = 11.0
+KLEIN_LOAD_PEAK_GIB = 20.7
+LTX_RENDER_GIB_768 = 9.4  # AM M2: 10.26 GiB device peak - ~0.9 GiB desktop (the LTX worker's whole need)
+LTX_RENDER_GIB_LARGE = 13.5  # R1: torch reserved ~12.4 GiB at 1536x896 + ~0.9 GiB context (sizes above 768x448)
+RESIDENT, UNLOAD = "resident", "unload"
+RESULT_MARK = "RESULT "
+LOG_NAME = "imagegen.log"
+JOB_TIMEOUT_S = 600.0  # a ceiling on one still (load included), not an estimate
+NO_KLEIN = "No hold-capable image model is installed: put FLUX.2 [klein] 4B in .local\\models\\overrides\\image\\<name>\\."
+ONLY_QWEN = ("Only Qwen-Image-Edit is installed: it does not fit beside the LTX worker, and swapping it in is a later "
+             "slice. Install FLUX.2 [klein] 4B for holds.")  # fmt: skip
+
+
+class StillUnavailable(Exception):
+    """No still now (nothing loaded or a model refused to load); ``code`` is an ``end_hold`` release reason."""
+
+    def __init__(self, code: str, message: str, figures: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.figures = figures or {}
+
+
+class StillFailed(RuntimeError):
+    """The still job ran and failed."""
+
+
+def edit_size(width: int, height: int) -> tuple[int, int]:
+    """The edit's size: about :data:`EDIT_AREA` pixels with the scene's aspect, multiples of 16."""
+    scale = math.sqrt(EDIT_AREA / (width * height))
+    return (max(SIZE_MULTIPLE, round(width * scale / SIZE_MULTIPLE) * SIZE_MULTIPLE),
+            max(SIZE_MULTIPLE, round(height * scale / SIZE_MULTIPLE) * SIZE_MULTIPLE))  # fmt: skip
+
+
+def edit_prompt(clause: str) -> str:
+    return EDIT_PROMPT.format(end=clause)
+
+
+def ltx_render_gib(width: int, height: int) -> float:
+    """What an LTX render needs on the device at this size (measured; see the module)."""
+    return LTX_RENDER_GIB_768 if width * height <= 768 * 448 else LTX_RENDER_GIB_LARGE
+
+
+def plan(reference: str, clause: str, seed: int, width: int, height: int, output: str) -> dict[str, Any]:
+    """The driver's view of one end still (the klein family recipe, no pose guide, no LoRA)."""
+    fam = recipe.FAMILY_RECIPES[FAMILY]
+    w, h = edit_size(width, height)
+    return {"kind": "end_still", "seed": int(seed) % 2**63, "prompt": edit_prompt(clause), "width": w, "height": h,
+            "steps": fam.steps, "true_cfg": fam.true_cfg, "guidance": fam.guidance, "negative": fam.negative,
+            "images": [reference], "output": output}  # fmt: skip
+
+
+def recipe_summary() -> dict[str, Any]:
+    fam = recipe.FAMILY_RECIPES[FAMILY]
+    return {"id": RECIPE_ID, "family": FAMILY, "steps": fam.steps, "guidance": fam.guidance, "edit_area": EDIT_AREA,
+            "prompt": EDIT_PROMPT}  # fmt: skip
+
+
+def host_available_gib() -> float | None:
+    """Available physical memory now (Windows), else None."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+
+    class _Status(ctypes.Structure):
+        _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong)] + [
+            (n, ctypes.c_ulonglong) for n in ("total", "avail", "pt", "pa", "vt", "va", "ext")]  # fmt: skip
+
+    status = _Status()
+    status.dwLength = ctypes.sizeof(_Status)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        return None
+    return status.avail / 2**30
+
+
+@dataclass(frozen=True)
+class StillJob:
+    job_id: str
+    reference: str  # the hold reference image (verified by the caller)
+    clause: str  # the end-state clause
+    seed: int
+    width: int  # the scene's render size
+    height: int
+    work_dir: Path  # where the job file, events and the raw output go (emptied by the caller)
+
+
+@dataclass
+class StillOutcome:
+    output: Path  # the raw edit (klein's size)
+    residency: str  # RESIDENT | UNLOAD
+    seconds: float | None  # the edit itself
+    load_s: float  # 0 when klein was already resident
+    wall_s: float
+    model: dict[str, Any]
+    figures: dict[str, Any] = field(default_factory=dict)  # memory and fit figures
+
+
+def default_python(settings: Any) -> Path:
+    return Path(settings.venv_dir) / "Scripts" / "python.exe"
+
+
+class KleinStills:
+    """The end-still maker: a ``serve`` driver child, resident or one per still (see the module)."""
+
+    def __init__(self, settings: Any, *, spawn: Callable[..., Any] = ManagedChild,
+                 scan: Callable[[Any], detect.ImageModels] | None = None, python: Path | None = None,
+                 host_available: Callable[[], float | None] = host_available_gib,
+                 timeout_s: float = JOB_TIMEOUT_S) -> None:  # fmt: skip
+        self.settings = settings
+        self._spawn = spawn
+        self._scan = scan or (lambda s: detect.scan(Path(s.models_overrides_dir) / detect.IMAGE_SLOT))
+        self._python = python
+        self._host_available = host_available
+        self.timeout_s = timeout_s
+        self._lock = threading.RLock()
+        self._child: Any = None
+        self._lines: queue.Queue[str | None] | None = None
+        self.last: dict[str, Any] | None = None  # the last still's mode and figures (diagnostics)
+        self.released: str | None = None  # why klein was last released
+
+    # -- what is installed --------------------------------------------------------------------------
+
+    def model(self) -> tuple[detect.ImageModel | None, str]:
+        found = self._scan(self.settings)
+        model = next((m for m in found.models if m.family == FAMILY), None)
+        if model is not None:
+            return model, f"{detect.FAMILIES[FAMILY].label} ({model.id}) makes the end pictures."
+        return None, ONLY_QWEN if any(m.family == "qwen-image-edit" for m in found.models) else NO_KLEIN
+
+    def view(self) -> dict[str, Any]:
+        model, note = self.model()
+        with self._lock:
+            resident = self._alive()
+        return {"available": model is not None, "note": note,
+                "model": None if model is None else {"id": model.id, "family": model.family, "revision": model.revision},
+                "resident": resident, "last": self.last, "released": self.released}  # fmt: skip
+
+    # -- the child --------------------------------------------------------------------------------
+
+    def _alive(self) -> bool:
+        return self._child is not None and self._child.poll() is None
+
+    def _start(self) -> None:
+        python = self._python or default_python(self.settings)
+        env = child_environment(drop_names=("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX"),
+                                extra={"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"})  # fmt: skip
+        logs = Path(self.settings.logs_dir)
+        logs.mkdir(parents=True, exist_ok=True)
+        child = self._spawn([str(python), "-I", "-m", "i_am_the_director_now.imagegen.driver", "serve"], env=env,
+                            cwd=logs, log_file=logs / LOG_NAME, protocol_pipes=True)  # fmt: skip
+        lines: queue.Queue[str | None] = queue.Queue()
+
+        def read() -> None:
+            try:
+                for raw in child.stdout:
+                    lines.put(raw.decode("utf-8", "replace").rstrip("\r\n"))
+            except (OSError, ValueError):
+                pass
+            finally:
+                lines.put(None)
+
+        threading.Thread(target=read, name="end-still-reader", daemon=True).start()
+        self._child, self._lines = child, lines
+
+    def _stop(self, reason: str) -> None:
+        child, self._child, self._lines = self._child, None, None
+        if child is None:
+            return
+        try:
+            if child.poll() is None:
+                child.stdin.write(b"EXIT\n")
+                child.stdin.flush()
+                child.wait(30.0)  # its own exit (a ceiling, not an estimate)
+        except Exception:  # noqa: BLE001 - killed below either way
+            pass
+        try:
+            child.terminate_tree()
+        except Exception:  # noqa: BLE001
+            pass
+        self.released = reason
+        _log.info("end-still model released: %s", reason)
+
+    def release(self, reason: str) -> None:
+        """Unload klein (scene ended, holds off, the GPU is needed elsewhere, the app stops)."""
+        with self._lock:
+            if self._child is not None:
+                self._stop(reason)
+
+    def _result(self) -> dict[str, Any]:
+        assert self._lines is not None
+        deadline = time.monotonic() + self.timeout_s
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise StillFailed(f"the image model gave no result within {self.timeout_s:.0f} s")
+            try:
+                line = self._lines.get(timeout=left)
+            except queue.Empty:
+                continue
+            if line is None:
+                code = self._child.wait(10.0) if self._child is not None else None
+                raise StillFailed(f"the image model stopped (exit {describe_exit_code(code)}); see logs\\{LOG_NAME}")
+            if line.startswith(RESULT_MARK):
+                return json.loads(line[len(RESULT_MARK):])
+
+    # -- one still --------------------------------------------------------------------------------
+
+    def make(self, job: StillJob, *, keep_resident: bool) -> StillOutcome:
+        """Make ``job``'s end still (raises :class:`StillUnavailable` / :class:`StillFailed`)."""
+        from i_am_the_director_now.domain import end_hold
+
+        model, note = self.model()
+        if model is None:
+            raise StillUnavailable(end_hold.NO_IMAGE_MODEL, note)
+        with self._lock:
+            started = time.perf_counter()
+            loaded = self._alive()
+            if self._child is not None and not loaded:
+                self._stop("the image model had exited")
+            avail = self._host_available()
+            need = HOST_FLOOR_GIB + (0.0 if loaded else KLEIN_HOST_LOAD_GIB)
+            figures: dict[str, Any] = {"host_avail_gib": None if avail is None else round(avail, 2),
+                                       "host_need_gib": need, "was_resident": loaded}  # fmt: skip
+            if avail is not None and avail < need:
+                raise StillUnavailable(end_hold.MEMORY, f"host RAM: {avail:.1f} GiB available, {need:.1f} GiB needed",
+                                       figures)  # fmt: skip
+            job.work_dir.mkdir(parents=True, exist_ok=True)
+            output = job.work_dir / "edit.png"
+            body = {"family": FAMILY, "model": model.to_json(), "loras": [], "scheduler": None,
+                    "views": [plan(job.reference, job.clause, job.seed, job.width, job.height, str(output))],
+                    "fit": {"headroom_gib": HEADROOM_GIB, "load_peak_gib": KLEIN_LOAD_PEAK_GIB},
+                    "recipe": recipe_summary()}  # fmt: skip
+            path = job.work_dir / "job.json"
+            path.write_text(json.dumps(body, indent=1) + "\n", encoding="utf-8")
+            if not loaded:
+                self._start()
+            try:
+                self._child.stdin.write((str(path) + "\n").encode("utf-8"))
+                self._child.stdin.flush()
+                result = self._result()
+            except Exception as exc:
+                self._stop("the still job failed")
+                if isinstance(exc, StillFailed):
+                    raise
+                raise StillFailed(f"{type(exc).__name__}: {exc}"[:500]) from None
+            figures.update({k: result.get(k) for k in ("free_gib_before", "total_gib", "cap_gib", "idle")
+                            if result.get(k) is not None})  # fmt: skip
+            if result.get("no_fit"):
+                self._stop("it does not fit on the device")
+                raise StillUnavailable(end_hold.MEMORY, f"VRAM: {result.get('free_gib_before')} GiB free, klein needs "
+                                       f"{KLEIN_LOAD_PEAK_GIB} + {HEADROOM_GIB} GiB headroom", figures)  # fmt: skip
+            if not result.get("ok"):
+                self._stop("the still job failed")
+                raise StillFailed(str(result.get("error") or "the image model reported no image")[:500])
+            idle_free = (result.get("idle") or {}).get("free_gib")
+            need_render = ltx_render_gib(job.width, job.height)
+            fits = idle_free is not None and float(idle_free) - need_render >= HEADROOM_GIB
+            figures["ltx_render_gib"] = need_render
+            figures["resident_headroom_gib"] = None if idle_free is None else round(float(idle_free) - need_render, 2)
+            residency = RESIDENT if keep_resident and fits else UNLOAD
+            if residency == UNLOAD:
+                self._stop("unload after each still" if not keep_resident or fits else
+                           "klein and an LTX render do not both fit: unloaded after the still")  # fmt: skip
+            outcome = StillOutcome(output, residency, result.get("seconds"), float(result.get("load_s") or 0.0),
+                                   round(time.perf_counter() - started, 2),
+                                   {k: model.to_json().get(k) for k in ("id", "family", "revision", "layout")},
+                                   figures)  # fmt: skip
+            self.last = {"residency": residency, "wall_s": outcome.wall_s, "load_s": outcome.load_s,
+                         "seconds": outcome.seconds, **figures}  # fmt: skip
+            if not output.is_file():
+                raise StillFailed("the image model reported a still but wrote none")
+            return outcome
+
+    def close(self) -> None:
+        self.release("the app is stopping")
+
+
+def clear(work_dir: Path) -> None:
+    shutil.rmtree(work_dir, ignore_errors=True)

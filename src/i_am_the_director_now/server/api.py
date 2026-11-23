@@ -39,6 +39,11 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          reference adapter is loaded.
 ``PUT /api/settings/tone-hold`` ``{"enabled": bool}``: hold opening look (post-S13 T1), persisted, applied
                          from the next segment (no reload).
+``PUT /api/scene/hold``  ``{"enabled": bool}``: the current scene's "Hold" switch (post-S13 H1, experimental,
+                         off by default; persisted with the scene). ``POST /api/scene`` may carry ``"hold"``
+                         (the direction's toggle; absent: the switch decides) and ``POST /api/seed`` a ``hold``
+                         field (the new scene's switch). ``GET /api/state`` ``hold``: the switch and the image
+                         model; each revision's ``hold``: what its render did (held, or released and why).
 ``POST /api/playback``   Browser lease heartbeat/release (:mod:`..media.leases`), journaled
                          in SQLite by the runtime; the S12 reclaimer never retires leased media.
 ``GET /media/{id}/{file}`` Published bundle files (manifest-listed names only) and the
@@ -111,6 +116,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.staticfiles import StaticFiles
 
 from i_am_the_director_now import __version__
+import i_am_the_director_now.domain.end_hold as end_hold
 import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.coordinator import MAX_TEXT_CHARS, SubmissionRejected
 from i_am_the_director_now.domain.runtime import UPLOAD_ID_RE, ReferenceUpload
@@ -576,12 +582,21 @@ def _cast_part(raw: bytes | None) -> list[str]:
     return ids
 
 
+def _flag(fields: dict[str, bytes], name: str) -> bool | None:
+    if name not in fields:
+        return None
+    flag = fields[name].strip().lower()
+    if flag not in (b"true", b"false", b"1", b"0"):
+        raise HTTPException(422, f"'{name}' must be true or false")
+    return flag in (b"true", b"1")
+
+
 async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool, list[FormReference], list[str]]:
     """Fields ``image`` (required), ``seed_prompt``, ``direct`` (``true``/``false``: the director switch,
     default on = not direct) and, post-S13 I4, up to five ``reference`` images with one ``references``
     part (a JSON list of ``{"label", "role"}`` in the same order); post-S13 L1a a ``cast`` part (actor ids)."""
     parts = await read_multipart(request, files={"image": 1, "reference": MAX_REFERENCES},
-                                 fields=("seed_prompt", "direct", "references", "cast"), route="POST /api/seed",
+                                 fields=("seed_prompt", "direct", "references", "cast", "hold"), route="POST /api/seed",
                                  limit=SEED_BODY_LIMIT)  # fmt: skip
     fields = {name: data for name, data in parts if name != "reference"}
     images = [data for name, data in parts if name == "reference"]
@@ -603,6 +618,7 @@ async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool, lis
     if any(not data for data in images):
         raise HTTPException(422, "a reference image is empty")
     references = [FormReference(data, m["label"], m.get("role", "subject")) for data, m in zip(images, meta)]
+    request.state.seed_hold = _flag(fields, "hold")  # post-S13 H1: the new scene's "Hold" switch (absent: off)
     return image, prompt, direct, references, _cast_part(fields.get("cast"))
 
 
@@ -628,6 +644,12 @@ class SceneBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     instruction: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
     direct: bool = False  # the director switch is off: the instruction is the LTX prompt as typed
+    hold: StrictBool | None = None  # post-S13 H1: the direction's hold toggle (None: the scene's "Hold" switch decides)
+
+
+class HoldBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: StrictBool
 
 
 class PromptBody(BaseModel):
@@ -739,6 +761,9 @@ def _revision_view(record: SessionRecord, library: MediaLibrary, *, light: bool 
         "size": {"width": record.render_profile.width, "height": record.render_profile.height},
         "prompts": record.prompts,  # the fingerprint of every built-in prompt it used
         "references": record.references,  # its effective reference set (post-S13 I4); None: an earlier build's
+        # Post-S13 H1: the direction's hold toggle as submitted, and what its render did (no paths).
+        "hold_requested": record.hold_requested,
+        "hold": end_hold.view_of((record.recipe or {}).get(end_hold.RECORD_KEY)),
     }
 
 
@@ -767,6 +792,12 @@ def identity_hold_view(rt: Any) -> dict[str, Any]:
     """The runtime's identity-hold view (post-S13 I5); a runtime without one has no adapter."""
     view = getattr(rt, "identity_hold_view", None)
     return dict(_NO_HOLD) if view is None else view()
+
+
+def scene_hold_view(rt: Any) -> dict[str, Any] | None:
+    """The runtime's end-frame hold switch (post-S13 H1); None for a runtime without one."""
+    view = getattr(rt, "hold_view", None)
+    return None if view is None else view()
 
 
 def tone_hold_view(rt: Any) -> dict[str, Any] | None:
@@ -1122,7 +1153,7 @@ def create_app(
         return rt.media.uploads_root / f"incoming_{uuid.uuid4().hex}.bin"
 
     def submit_seed(image: bytes, prompt: str | None, direct: bool, references: list[FormReference],
-                    actors: list[str] | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
+                    actors: list[str] | None = None, hold: bool | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
         rt = runtime()
         incoming = _incoming(rt)
         received = [(_incoming(rt), ref) for ref in references]
@@ -1137,6 +1168,8 @@ def create_app(
             extra: dict[str, Any] = {"references": uploads} if uploads else {}
             if actors:
                 extra["actors"] = actors
+            if hold is not None:
+                extra["hold"] = hold
             revision = rt.submit_seed(incoming, prompt, size=size, direct=direct, **extra)
         except AnchorError as exc:
             return 422, {"detail": f"unusable image: {exc}"}
@@ -1166,19 +1199,22 @@ def create_app(
         key = _idempotency_key(request)
         runtime()
         image, prompt, direct, references, actors = await read_seed_form(request)
+        hold = request.state.seed_hold
         fingerprint = _fingerprint(image, b"-" if prompt is None else b"+" + prompt.encode("utf-8"),
                                    b"direct" if direct else b"director",
                                    *(part for r in references for part in (r.image, r.label.encode(), r.role.encode())),
-                                   *(a.encode() for a in actors))  # fmt: skip
+                                   *(a.encode() for a in actors), *([] if hold is None else [b"hold=%d" % hold]))  # fmt: skip
         status, body, replayed = await run_in_threadpool(
-            idempotency.run, "seed", key, fingerprint, lambda: submit_seed(image, prompt, direct, references, actors)
+            idempotency.run, "seed", key, fingerprint,
+            lambda: submit_seed(image, prompt, direct, references, actors, hold),
         )
         return _json(body, status, {"Idempotent-Replayed": "true"} if replayed else None)
 
-    def submit_scene(text: str, direct: bool) -> tuple[int, dict[str, Any]]:
+    def submit_scene(text: str, direct: bool, hold: bool | None = None) -> tuple[int, dict[str, Any]]:
         rt = runtime()
         try:
-            revision = rt.submit_instruction(text, direct=direct)
+            extra = {} if hold is None else {"hold": hold}
+            revision = rt.submit_instruction(text, direct=direct, **extra)
         except SubmissionRejected as exc:
             return 409, {"detail": str(exc)}
         record = rt.snapshot().record(revision)
@@ -1188,6 +1224,7 @@ def create_app(
             "status": None if record is None else str(record.status),
             "instruction": text,
             "direct": direct,
+            "hold": hold,
         }
 
     @app.post("/api/scene")
@@ -1195,9 +1232,10 @@ def create_app(
         key = _idempotency_key(request)
         if not body.instruction.strip():
             raise HTTPException(422, "the instruction is empty")
-        fingerprint = _fingerprint(body.instruction.encode("utf-8"), b"direct" if body.direct else b"director")
+        fingerprint = _fingerprint(body.instruction.encode("utf-8"), b"direct" if body.direct else b"director",
+                                   *([] if body.hold is None else [b"hold=%d" % body.hold]))  # fmt: skip
         status, payload, replayed = idempotency.run("scene", key, fingerprint,
-                                                    lambda: submit_scene(body.instruction, body.direct))  # fmt: skip
+                                                    lambda: submit_scene(body.instruction, body.direct, body.hold))  # fmt: skip
         return _json(payload, status, {"Idempotent-Replayed": "true"} if replayed else None)
 
     # -- state and events ----------------------------------------------------------------
@@ -1219,6 +1257,7 @@ def create_app(
                 "preview": lib.upload_view(snap.preview),
                 "references": references_view(snap, lib, identity_hold_view(rt), identity_loras(rt)),
                 "tone_hold": tone_hold_view(rt),  # post-S13 T1: the direction hint (director off) reads it
+                "hold": scene_hold_view(rt),  # post-S13 H1: the scene's "Hold" switch and the image model
                 # Post-S13 L1b: why new segments are refused now (an actor's LoRA trains), or None.
                 "renders_paused": getattr(rt, "renders_paused", None),
                 "segments": _segments(rt, lib, snap),
@@ -1624,6 +1663,20 @@ def create_app(
         except RuntimeError:
             raise HTTPException(503, "the scene runtime is not running") from None
         return _json({"identity_hold": view})
+
+    @app.put("/api/scene/hold")
+    def put_scene_hold(body: HoldBody) -> JSONResponse:
+        rt = runtime()
+        setter = getattr(rt, "set_scene_hold", None)
+        if setter is None:
+            return _json({"detail": "the end-frame hold is not available in this runtime"}, 409)
+        try:
+            view = setter(body.enabled)
+        except SubmissionRejected as exc:
+            return _json({"detail": str(exc), "hold": scene_hold_view(rt)}, 409)
+        except RuntimeError:
+            raise HTTPException(503, "the scene runtime is not running") from None
+        return _json({"hold": view})
 
     @app.put("/api/settings/tone-hold")
     def put_tone_hold(body: ToneHoldBody) -> JSONResponse:

@@ -40,6 +40,33 @@ export interface RevisionView {
   size?: Size;
   prompts?: Record<string, string> | null; // prompt id -> SHA-256 of what this revision used
   references?: RevisionReferences | null; // its effective reference set (post-S13 I4); null: an earlier build's
+  hold_requested?: boolean | null; // post-S13 H1: the direction's hold toggle as submitted (null: the scene's switch)
+  hold?: RenderHold | null; // post-S13 H1: what its render did (held, or released and why); null: no render
+}
+
+/** What one render did about the end-frame hold (post-S13 H1). */
+export interface RenderHold {
+  requested: boolean;
+  held: boolean;
+  reason: string | null; // the release reason code; null when held
+  reason_text: string | null;
+  detail?: string | null;
+  end_state?: string | null; // the director's end-state sentence
+  reference?: { source: "start" | "anchor"; revision: number | null; note: string } | null;
+  residency?: "resident" | "unload" | null;
+}
+
+/** The current scene's "Hold" switch and the image model that makes the end pictures (post-S13 H1). */
+export interface SceneHold {
+  label: string;
+  experimental: boolean;
+  enabled: boolean; // the scene's switch (the direction toggle's default)
+  epoch: number | null;
+  default: boolean;
+  available: boolean; // a hold-capable image model is installed
+  note: string;
+  model_note: string;
+  resident: boolean;
 }
 
 /** A revision's effective reference set, as its session record keeps it (post-S13 I4). */
@@ -146,6 +173,7 @@ export interface StateSnapshot {
   preview: PreviewView | null;
   references?: ReferencesView;
   tone_hold?: ToneHold | null; // post-S13 T1: hold opening look (the direction hint reads it)
+  hold?: SceneHold | null; // post-S13 H1: the end-frame hold's scene switch
   renders_paused?: string | null; // post-S13 L1b: new segments wait while an actor's LoRA trains
   segments: SegmentView[]; // every playable segment of the scene, oldest first
   scene_media?: { bundles: number; bytes: number; ceiling_bytes: number; over_ceiling: boolean } | null;
@@ -236,6 +264,7 @@ export function postSeed(
   direct = false,
   references: DraftReference[] = [],
   cast: string[] = [],
+  hold = false,
 ): Promise<SeedAccepted> {
   const form = new FormData();
   form.append("image", image, image.name || "image");
@@ -246,6 +275,7 @@ export function postSeed(
     form.append("references", JSON.stringify(references.map((r) => ({ label: r.label, role: r.role }))));
   }
   if (cast.length > 0) form.append("cast", JSON.stringify(cast)); // post-S13 L1a: actors after the references
+  if (hold) form.append("hold", "true"); // post-S13 H1: the new scene's "Hold" switch
   return call<SeedAccepted>("/api/seed", {
     method: "POST",
     body: form,
@@ -260,10 +290,10 @@ export interface SceneAccepted {
   instruction: string;
 }
 
-export function postScene(instruction: string, direct = false): Promise<SceneAccepted> {
+export function postScene(instruction: string, direct = false, hold: boolean | null = null): Promise<SceneAccepted> {
   return call<SceneAccepted>("/api/scene", {
     method: "POST",
-    body: JSON.stringify({ instruction, direct }),
+    body: JSON.stringify(hold === null ? { instruction, direct } : { instruction, direct, hold }),
     headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey() },
   });
 }
@@ -385,6 +415,15 @@ export interface SettingsView {
   prompts_apply_to: string;
   identity_hold?: IdentityHold;
   tone_hold?: ToneHold | null;
+}
+
+/** The current scene's "Hold" switch (post-S13 H1). */
+export function putSceneHold(enabled: boolean): Promise<{ hold: SceneHold }> {
+  return call<{ hold: SceneHold }>("/api/scene/hold", {
+    method: "PUT",
+    body: JSON.stringify({ enabled }),
+    headers: { "Content-Type": "application/json" },
+  });
 }
 
 export function putToneHold(enabled: boolean): Promise<{ tone_hold: ToneHold }> {
