@@ -45,6 +45,15 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          normalized upload (``upload_<hex>/image.png``); HTTP ranges,
                          SHA-256 ETag, ``Cache-Control: private``. ``action.fmp4`` is the bundle's
                          action remuxed for the player's gapless buffer (:mod:`..media.stream`).
+``/api/cast``             The cast (post-S13 L1a): ``GET`` every actor with its photos, boxes, crops,
+                         captions and caption progress; ``POST /api/cast/actors`` ``{"name"}``; ``PATCH
+                         /api/cast/actors/{id}`` ``{"name", "trigger", "lora", "lora_training"}``; ``DELETE``
+                         it; ``POST /api/cast/actors/{id}/photos`` multipart ``image``; ``PUT
+                         /api/cast/photos/{id}/box`` ``{"face" | "box", "framing", "orientation"}``; ``PATCH
+                         /api/cast/photos/{id}`` ``{"caption", "view"}``; ``POST .../caption`` redrafts;
+                         ``DELETE`` a photo. ``GET /cast/{actor}/{file}`` serves a photo or crop.
+                         ``POST /api/references/actor`` ``{"actor"}`` fills a subject of the current scene from
+                         an actor; ``POST /api/seed`` takes a ``cast`` part (a JSON list of actor ids).
 ``GET /api/scene-context``, ``GET /api/director/context``, ``GET /api/director/status``
                          Bounded diagnostics; requested and observed stay separate.
 =======================  ================================================================
@@ -155,12 +164,13 @@ PROFILES: tuple[dict[str, Any], ...] = tuple(
 )
 _SETTINGS_PROMPT_RE = re.compile(r"^/api/settings/prompts/[a-z_]{1,64}$")
 _REFERENCE_IMAGE_RE = re.compile(r"^/api/references(?:/upload_[0-9a-f]{16}/image)?$")
+_CAST_PHOTO_RE = re.compile(r"^/api/cast/actors/actor_[0-9a-f]{16}/photos$")
 
 
 def body_limit(path: str) -> int:
     if path == "/api/seed":
         return SEED_BODY_LIMIT
-    if _REFERENCE_IMAGE_RE.match(path):
+    if _REFERENCE_IMAGE_RE.match(path) or _CAST_PHOTO_RE.match(path):
         return REFERENCE_BODY_LIMIT
     return PROMPT_BODY_LIMIT if _SETTINGS_PROMPT_RE.match(path) else JSON_BODY_LIMIT
 
@@ -513,12 +523,26 @@ def _reference_meta(raw: bytes | None, count: int) -> list[dict[str, str]]:
     return meta
 
 
-async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool, list[FormReference]]:
+def _cast_part(raw: bytes | None) -> list[str]:
+    """The ``cast`` part of a seed form (post-S13 L1a): a JSON list of actor ids."""
+    if raw is None:
+        return []
+    try:
+        ids = json.loads(_text_field(raw, "cast part"))
+    except json.JSONDecodeError:
+        ids = None
+    if not isinstance(ids, list) or len(ids) > MAX_REFERENCES or not all(
+            isinstance(i, str) and re.match(r"^actor_[0-9a-f]{16}$", i) for i in ids) or len(set(ids)) != len(ids):  # fmt: skip
+        raise HTTPException(422, "'cast' must be a JSON list of distinct actor ids")
+    return ids
+
+
+async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool, list[FormReference], list[str]]:
     """Fields ``image`` (required), ``seed_prompt``, ``direct`` (``true``/``false``: the director switch,
     default on = not direct) and, post-S13 I4, up to five ``reference`` images with one ``references``
-    part (a JSON list of ``{"label", "role"}`` in the same order)."""
+    part (a JSON list of ``{"label", "role"}`` in the same order); post-S13 L1a a ``cast`` part (actor ids)."""
     parts = await read_multipart(request, files={"image": 1, "reference": MAX_REFERENCES},
-                                 fields=("seed_prompt", "direct", "references"), route="POST /api/seed",
+                                 fields=("seed_prompt", "direct", "references", "cast"), route="POST /api/seed",
                                  limit=SEED_BODY_LIMIT)  # fmt: skip
     fields = {name: data for name, data in parts if name != "reference"}
     images = [data for name, data in parts if name == "reference"]
@@ -540,7 +564,7 @@ async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool, lis
     if any(not data for data in images):
         raise HTTPException(422, "a reference image is empty")
     references = [FormReference(data, m["label"], m.get("role", "subject")) for data, m in zip(images, meta)]
-    return image, prompt, direct, references
+    return image, prompt, direct, references, _cast_part(fields.get("cast"))
 
 
 async def read_reference_form(request: Request, *, with_meta: bool) -> tuple[bytes, str | None, str | None]:
@@ -606,6 +630,38 @@ class ReferenceLora(BaseModel):
     lora: str | None = Field(max_length=64)  # a loaded identity LoRA's id (its folder name); null: unbind
 
 
+class ActorBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: StrictStr = Field(max_length=200)
+
+
+class ActorEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: StrictStr | None = Field(default=None, max_length=200)
+    trigger: StrictStr | None = Field(default=None, max_length=64)
+    lora: StrictStr | None = Field(default=None, max_length=64)  # a loaded identity LoRA id; null: unbind
+    lora_training: StrictBool | None = None
+
+
+class BoxBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    face: int | None = Field(default=None, ge=0, le=999)
+    box: dict[str, float] | None = None
+    framing: Literal["head", "body"] | None = None
+    orientation: Literal["landscape", "portrait"] | None = None
+
+
+class PhotoEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    caption: StrictStr | None = Field(default=None, max_length=4000)
+    view: Literal["face", "three_quarter", "profile", "full"] | None = None
+
+
+class ActorReferenceBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    actor: StrictStr = Field(pattern=r"^actor_[0-9a-f]{16}$")
+
+
 class PlaybackBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     holder: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
@@ -639,6 +695,14 @@ def _revision_view(record: SessionRecord, library: MediaLibrary) -> dict[str, An
 
 
 def _reference_view(slot: int, ref: ReferenceImage, loras: dict[str, IdentityLora] | None = None) -> dict[str, Any]:
+    view = _reference_fields(slot, ref, loras)
+    if ref.actor_id is not None:  # post-S13 L1a: filled from a cast actor (and its view kinds)
+        view["actor_id"] = ref.actor_id
+        view["views"] = [v.kind for v in ref.views]
+    return view
+
+
+def _reference_fields(slot: int, ref: ReferenceImage, loras: dict[str, IdentityLora] | None) -> dict[str, Any]:
     return {
         "ref_id": ref.ref_id, "slot": slot, "role": ref.role, "label": ref.label, "sha256": ref.sha256,
         "width": ref.width, "height": ref.height, "status": ref.status,
@@ -910,8 +974,8 @@ def create_app(
     def _incoming(rt: Any) -> Path:
         return rt.media.uploads_root / f"incoming_{uuid.uuid4().hex}.bin"
 
-    def submit_seed(image: bytes, prompt: str | None, direct: bool,
-                    references: list[FormReference]) -> tuple[int, dict[str, Any]]:  # fmt: skip
+    def submit_seed(image: bytes, prompt: str | None, direct: bool, references: list[FormReference],
+                    actors: list[str] | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
         rt = runtime()
         incoming = _incoming(rt)
         received = [(_incoming(rt), ref) for ref in references]
@@ -923,12 +987,16 @@ def create_app(
             for path, ref in received:
                 path.write_bytes(ref.image)
                 uploads.append(ReferenceUpload(path, ref.label, ref.role))
-            extra = {"references": uploads} if uploads else {}
+            extra: dict[str, Any] = {"references": uploads} if uploads else {}
+            if actors:
+                extra["actors"] = actors
             revision = rt.submit_seed(incoming, prompt, size=size, direct=direct, **extra)
         except AnchorError as exc:
             return 422, {"detail": f"unusable image: {exc}"}
         except SubmissionRejected as exc:
             return 422, {"detail": str(exc)}
+        except KeyError:
+            return 422, {"detail": "no such actor in the cast"}
         finally:
             incoming.unlink(missing_ok=True)
             for path, _ in received:
@@ -950,12 +1018,13 @@ def create_app(
     async def seed(request: Request) -> JSONResponse:
         key = _idempotency_key(request)
         runtime()
-        image, prompt, direct, references = await read_seed_form(request)
+        image, prompt, direct, references, actors = await read_seed_form(request)
         fingerprint = _fingerprint(image, b"-" if prompt is None else b"+" + prompt.encode("utf-8"),
                                    b"direct" if direct else b"director",
-                                   *(part for r in references for part in (r.image, r.label.encode(), r.role.encode())))  # fmt: skip
+                                   *(part for r in references for part in (r.image, r.label.encode(), r.role.encode())),
+                                   *(a.encode() for a in actors))  # fmt: skip
         status, body, replayed = await run_in_threadpool(
-            idempotency.run, "seed", key, fingerprint, lambda: submit_seed(image, prompt, direct, references)
+            idempotency.run, "seed", key, fingerprint, lambda: submit_seed(image, prompt, direct, references, actors)
         )
         return _json(body, status, {"Idempotent-Replayed": "true"} if replayed else None)
 
@@ -1131,6 +1200,114 @@ def create_app(
     @app.put("/api/references/{ref_id}/lora")
     def bind_reference_lora(ref_id: str, body: ReferenceLora) -> JSONResponse:
         return _reference_change(lambda: runtime().bind_reference_lora(ref_id, body.lora))
+
+    @app.post("/api/references/actor")
+    def add_actor_reference(body: ActorReferenceBody) -> JSONResponse:
+        rt = runtime()
+        if getattr(rt, "add_actor_reference", None) is None:
+            return _json({"detail": "the cast is not available in this runtime"}, 409)
+        return _reference_change(lambda: rt.add_actor_reference(body.actor))
+
+    # -- the cast (post-S13 L1a) -------------------------------------------------------------
+
+    def cast_library() -> Any:
+        cast = getattr(runtime(), "cast", None)
+        if cast is None:
+            raise HTTPException(409, "the cast is not available in this runtime")
+        return cast
+
+    def loaded_loras() -> list[str]:
+        return [lora.id for lora in identity_loras(runtime())]
+
+    def cast_body() -> dict[str, Any]:
+        rt = runtime()
+        view = rt.cast_view() if getattr(rt, "cast_view", None) is not None else None
+        return {"available": False} if view is None else {"available": True, **view}
+
+    def _cast_change(change: Callable[[], Any]) -> JSONResponse:
+        from i_am_the_director_now.cast.library import CastRejected
+
+        cast_library()
+        try:
+            change()
+        except KeyError:
+            return _json({"detail": "no such actor or photo in the cast"}, 404)
+        except AnchorError as exc:
+            return _json({"detail": f"unusable image: {exc}"}, 422)
+        except CastRejected as exc:
+            return _json({"detail": str(exc)}, 409)
+        except RuntimeError:
+            raise HTTPException(503, "the scene runtime is not running") from None
+        return _json(cast_body())
+
+    @app.get("/api/cast")
+    def get_cast() -> JSONResponse:
+        return _json(cast_body())
+
+    @app.post("/api/cast/actors")
+    def create_actor(body: ActorBody) -> JSONResponse:
+        return _cast_change(lambda: cast_library().create_actor(body.name))
+
+    @app.patch("/api/cast/actors/{actor_id}")
+    def edit_actor(actor_id: str, body: ActorEdit) -> JSONResponse:
+        changes: dict[str, Any] = {k: v for k, v in body.model_dump(exclude_unset=True).items()}
+        if not changes:
+            raise HTTPException(422, "nothing to change")
+        if "lora" not in changes:
+            changes["lora"] = ...
+        return _cast_change(lambda: cast_library().update_actor(actor_id, loaded=loaded_loras(), **changes))
+
+    @app.delete("/api/cast/actors/{actor_id}")
+    def delete_actor(actor_id: str) -> JSONResponse:
+        return _cast_change(lambda: cast_library().delete_actor(actor_id))
+
+    @app.post("/api/cast/actors/{actor_id}/photos")
+    async def add_cast_photo(actor_id: str, request: Request) -> JSONResponse:
+        cast_library()
+        image, _, _ = await read_reference_form(request, with_meta=False)
+
+        def change() -> Any:
+            incoming = runtime().media.uploads_root / f"incoming_{uuid.uuid4().hex}.bin"
+            try:
+                incoming.write_bytes(image)
+                return cast_library().add_photo(actor_id, incoming)
+            finally:
+                incoming.unlink(missing_ok=True)
+
+        return await run_in_threadpool(_cast_change, change)
+
+    @app.put("/api/cast/photos/{photo_id}/box")
+    def set_cast_box(photo_id: str, body: BoxBody) -> JSONResponse:
+        if body.face is not None and body.box is not None:
+            raise HTTPException(422, "give a face or a box, not both")
+        return _cast_change(lambda: cast_library().set_box(photo_id, face=body.face, framing=body.framing,
+                                                           orientation=body.orientation, box=body.box))  # fmt: skip
+
+    @app.patch("/api/cast/photos/{photo_id}")
+    def edit_cast_photo(photo_id: str, body: PhotoEdit) -> JSONResponse:
+        if body.caption is None and body.view is None:
+            raise HTTPException(422, "nothing to change: give a caption or a view")
+        return _cast_change(lambda: cast_library().update_photo(photo_id, caption=body.caption, view=body.view))
+
+    @app.post("/api/cast/photos/{photo_id}/caption")
+    def redraft_cast_caption(photo_id: str) -> JSONResponse:
+        return _cast_change(lambda: cast_library().redraft(photo_id))
+
+    @app.delete("/api/cast/photos/{photo_id}")
+    def remove_cast_photo(photo_id: str) -> JSONResponse:
+        return _cast_change(lambda: cast_library().remove_photo(photo_id))
+
+    @app.get("/cast/{actor_id}/{file_name}")
+    def cast_file(actor_id: str, file_name: str, request: Request) -> Response:
+        found = cast_library().file(actor_id, file_name)
+        if found is None:
+            raise HTTPException(404, "no such cast image")
+        path, sha = found
+        headers = {"ETag": f'"{sha}"', "Cache-Control": MEDIA_CACHE_CONTROL, "X-Content-Type-Options": "nosniff"}
+        tags = {t.strip().removeprefix("W/") for t in (request.headers.get("if-none-match") or "").split(",")}
+        if f'"{sha}"' in tags:
+            return Response(status_code=304, headers=headers)
+        return FileResponse(path, media_type="image/png", headers=headers)
 
     # -- preferences and playback ---------------------------------------------------------
 

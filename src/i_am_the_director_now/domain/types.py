@@ -118,12 +118,26 @@ class UploadRef:
 
 
 @dataclass(frozen=True)
+class ReferenceView:
+    """One further view of a subject filled from an actor (post-S13 L1a): a cast crop, by kind, path and SHA-256."""
+
+    kind: str  # "face" | "three_quarter" | "profile" | "full" (media/reference_sheet.VIEW_KINDS)
+    path: str
+    sha256: str
+
+    def to_json(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class ReferenceImage:
     """One reference slot of a scene (post-S13 I4): a user-supplied image, never a frame of the scene.
 
     Its slot is its 1-based position in the scene's ordered set. ``status`` is ``ok``, or why the image
     cannot be used: ``missing`` / ``altered`` (startup re-verification of its SHA-256). ``lora_id``
     (post-S13 I6): the identity LoRA bound to this subject (its LoRA slot folder name), or ``None``.
+    ``actor_id`` / ``views`` (post-S13 L1a): the cast actor the subject was filled from and the actor's views
+    (cast crops) the reference sheet uses; without an actor both are empty and nothing differs from before.
     """
 
     ref_id: str  # the managed upload id (``upload_<16 hex>``); also its media id
@@ -135,9 +149,16 @@ class ReferenceImage:
     height: int
     status: str = "ok"
     lora_id: str | None = None  # the bound identity LoRA (post-S13 I6); a background is never bound
+    actor_id: str | None = None  # post-S13 L1a: the cast actor this subject was filled from
+    views: tuple[ReferenceView, ...] = ()  # post-S13 L1a: the actor's views, in VIEW_KINDS order
 
     def to_json(self) -> dict[str, Any]:
-        return asdict(self)
+        out = asdict(self)
+        if self.actor_id is None:
+            del out["actor_id"]
+        if not self.views:
+            del out["views"]
+        return out
 
 
 @dataclass(frozen=True)

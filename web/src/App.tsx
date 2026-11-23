@@ -8,7 +8,8 @@ import { useSceneFeed } from "./feed";
 import { errorSummary, OPEN_STATUSES, statusFor, type Model, type Status } from "./model";
 import { heldMedia, Player, usePlayback, usePlaybackLeases } from "./playback";
 import { progressFor, type ProgressView } from "./progress";
-import { DraftReferences, ReferencePanel } from "./References";
+import { CastScreen } from "./Cast";
+import { DraftActors, DraftReferences, ReferencePanel } from "./References";
 import { setProblem, triggerHint } from "./referenceRules";
 import { toneDirectHint } from "./toneRules";
 import { SettingsDialog } from "./Settings";
@@ -76,6 +77,7 @@ export function App() {
   usePlaybackLeases(heldMedia(playback.state));
   const [seedOpen, setSeedOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [castOpen, setCastOpen] = useState(false);
   const [directorOn, setDirectorOn] = useDirectorSwitch();
   const snapshot = model.snapshot;
   const status = statusFor(model);
@@ -96,7 +98,16 @@ export function App() {
         progress={progressFor(snapshot)}
         snapshot={snapshot}
         onSettings={() => setSettingsOpen(true)}
+        onCast={() => setCastOpen(true)}
       />
+      {castOpen && (
+        <CastScreen
+          onClose={() => {
+            setCastOpen(false);
+            dispatch({ type: "resync" });
+          }}
+        />
+      )}
       {settingsOpen && (
         <SettingsDialog
           snapshot={snapshot}
@@ -168,9 +179,10 @@ interface StatusBarProps {
   progress: ProgressView | null;
   snapshot: StateSnapshot | null;
   onSettings: () => void;
+  onCast: () => void;
 }
 
-function StatusBar({ status, progress, snapshot, onSettings }: StatusBarProps) {
+function StatusBar({ status, progress, snapshot, onSettings, onCast }: StatusBarProps) {
   return (
     <header className="statusbar">
       <span className="brand">I Am the Director Now</span>
@@ -181,6 +193,9 @@ function StatusBar({ status, progress, snapshot, onSettings }: StatusBarProps) {
       </span>
       {progress && <RenderProgress view={progress} />}
       <Resolution snapshot={snapshot} />
+      <button type="button" className="settings-button" data-testid="cast-open" onClick={onCast}>
+        Cast
+      </button>
       <button type="button" className="settings-button" data-testid="settings-open" onClick={onSettings}>
         Settings
       </button>
@@ -372,6 +387,7 @@ function SeedPanel({ replacing, directorOn, onDirector, onCancel, onStarted }: S
   const [file, setFile] = useState<File | null>(null);
   const [prompt, setPrompt] = useState("");
   const [drafts, setDrafts] = useState<DraftReference[]>([]);
+  const [cast, setCast] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const draftProblem = drafts.length > 0 ? setProblem(drafts) : null;
@@ -388,10 +404,11 @@ function SeedPanel({ replacing, directorOn, onDirector, onCancel, onStarted }: S
     try {
       const seedPrompt = prompt.trim() ? prompt : null;
       const direct = seedPrompt !== null && !directorOn; // as set at the moment of submitting
-      const accepted = await postSeed(file, prompt, direct, drafts);
+      const accepted = await postSeed(file, prompt, direct, drafts, cast);
       setFile(null);
       setPrompt("");
       setDrafts([]);
+      setCast([]);
       if (fileInput.current) fileInput.current.value = "";
       onStarted({ ...accepted, seedPrompt, direct });
     } catch (err) {
@@ -433,6 +450,7 @@ function SeedPanel({ replacing, directorOn, onDirector, onCancel, onStarted }: S
         {!directorOn && " With the director off, the prompt goes to LTX exactly as typed."}
       </p>
       <DraftReferences drafts={drafts} onChange={setDrafts} />
+      <DraftActors chosen={cast} drafts={drafts} onChange={setCast} />
       <div className="seed-actions">
         {replacing && <span className="field-note">Starting a new scene replaces the current one.</span>}
         {onCancel && (

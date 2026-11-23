@@ -90,6 +90,8 @@ export interface ReferenceSlotView {
   status: "ok" | "missing" | "altered";
   url: string | null;
   lora?: LoraBinding | null; // post-S13 I6
+  actor_id?: string | null; // post-S13 L1a: filled from this cast actor
+  views?: string[]; // post-S13 L1a: the actor's view kinds the reference sheet uses
 }
 
 export interface ReferencesView {
@@ -227,7 +229,13 @@ export interface DraftReference {
   role: "subject" | "background";
 }
 
-export function postSeed(image: File, seedPrompt: string, direct = false, references: DraftReference[] = []): Promise<SeedAccepted> {
+export function postSeed(
+  image: File,
+  seedPrompt: string,
+  direct = false,
+  references: DraftReference[] = [],
+  cast: string[] = [],
+): Promise<SeedAccepted> {
   const form = new FormData();
   form.append("image", image, image.name || "image");
   if (seedPrompt.trim()) form.append("seed_prompt", seedPrompt);
@@ -236,6 +244,7 @@ export function postSeed(image: File, seedPrompt: string, direct = false, refere
     for (const ref of references) form.append("reference", ref.file, ref.file.name || "reference");
     form.append("references", JSON.stringify(references.map((r) => ({ label: r.label, role: r.role }))));
   }
+  if (cast.length > 0) form.append("cast", JSON.stringify(cast)); // post-S13 L1a: actors after the references
   return call<SeedAccepted>("/api/seed", {
     method: "POST",
     body: form,
@@ -424,5 +433,135 @@ export function postPlayback(
     body: JSON.stringify({ holder, action, media, ttl_s: ttlS }),
     headers: { "Content-Type": "application/json" },
     keepalive: action === "release",
+  });
+}
+
+// --- the cast (post-S13 L1a) --------------------------------------------------------------------
+
+export interface CastFace {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  score: number;
+  landmarks: number[][];
+}
+
+export interface CastPhoto {
+  photo_id: string;
+  actor_id: string;
+  position: number;
+  url: string;
+  sha256: string;
+  width: number;
+  height: number;
+  faces: CastFace[];
+  detector: string | null;
+  detector_note: string | null;
+  box: { x: number; y: number; w: number; h: number } | null;
+  box_origin: "proposed" | "user" | null;
+  framing: "head" | "body" | null;
+  orientation: "landscape" | "portrait" | null;
+  crop: { url: string; sha256: string; width: number; height: number } | null;
+  upscaled: boolean;
+  upscale_note: string | null;
+  view: string | null;
+  view_origin: "detected" | "user" | null;
+  caption: string | null;
+  caption_origin: "drafted" | "edited" | null;
+  caption_status: "queued" | "drafting" | "failed" | "done" | null;
+  caption_error: string | null;
+  training_caption: string | null;
+}
+
+export interface CastActor {
+  actor_id: string;
+  name: string;
+  trigger: string;
+  trigger_origin: "generated" | "edited";
+  lora_id: string | null;
+  lora_loaded: boolean | null;
+  lora_training: boolean;
+  lora_status: string; // "none" | "training later" | "bound <id>"
+  photos: CastPhoto[];
+  ready: number; // photos with a crop
+  views: string[];
+}
+
+export interface CastView {
+  available: boolean;
+  actors?: CastActor[];
+  note?: string;
+  detector?: { available: boolean; model: string | null; note: string | null };
+  captions?: { pending: number; batch: number; done: number; available: boolean; note: string | null };
+  view_kinds?: { kind: string; label: string }[];
+  loras?: { id: string; trigger: string | null; strength: number | null }[];
+  limits?: { actors: number; photos: number; name_chars: number; image_bytes: number; upscale_side: number };
+}
+
+const JSON_HEADERS = { "Content-Type": "application/json" };
+
+export function fetchCast(): Promise<CastView> {
+  return call<CastView>("/api/cast");
+}
+
+export function createActor(name: string): Promise<CastView> {
+  return call<CastView>("/api/cast/actors", { method: "POST", body: JSON.stringify({ name }), headers: JSON_HEADERS });
+}
+
+export function editActor(
+  actorId: string,
+  change: { name?: string; trigger?: string; lora?: string | null; lora_training?: boolean },
+): Promise<CastView> {
+  return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(change),
+    headers: JSON_HEADERS,
+  });
+}
+
+export function deleteActor(actorId: string): Promise<CastView> {
+  return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}`, { method: "DELETE", body: "{}", headers: JSON_HEADERS });
+}
+
+export function addCastPhoto(actorId: string, file: File): Promise<CastView> {
+  const form = new FormData();
+  form.append("image", file, file.name || "photo");
+  return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/photos`, { method: "POST", body: form });
+}
+
+export function setCastBox(
+  photoId: string,
+  change: { face?: number; box?: { x: number; y: number; w: number; h: number }; framing?: "head" | "body"; orientation?: "landscape" | "portrait" },
+): Promise<CastView> {
+  return call<CastView>(`/api/cast/photos/${encodeURIComponent(photoId)}/box`, {
+    method: "PUT",
+    body: JSON.stringify(change),
+    headers: JSON_HEADERS,
+  });
+}
+
+export function editCastPhoto(photoId: string, change: { caption?: string; view?: string }): Promise<CastView> {
+  return call<CastView>(`/api/cast/photos/${encodeURIComponent(photoId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(change),
+    headers: JSON_HEADERS,
+  });
+}
+
+export function redraftCaption(photoId: string): Promise<CastView> {
+  return call<CastView>(`/api/cast/photos/${encodeURIComponent(photoId)}/caption`, { method: "POST", body: "{}", headers: JSON_HEADERS });
+}
+
+export function removeCastPhoto(photoId: string): Promise<CastView> {
+  return call<CastView>(`/api/cast/photos/${encodeURIComponent(photoId)}`, { method: "DELETE", body: "{}", headers: JSON_HEADERS });
+}
+
+/** Fill a subject of the current scene from a cast actor (from the next segment). */
+export function addActorReference(actorId: string): Promise<ReferencesView> {
+  return call<ReferencesView>("/api/references/actor", {
+    method: "POST",
+    body: JSON.stringify({ actor: actorId }),
+    headers: JSON_HEADERS,
   });
 }

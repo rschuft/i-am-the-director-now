@@ -18,7 +18,7 @@ from pathlib import Path
 from i_am_the_director_now.settings import DEFAULT_PORT, STATE_ROOT_ENV, Settings
 
 REPO = Path(__file__).resolve().parents[2]
-OWN_STATE = tuple(REPO / ".local" / name for name in ("config", "data", "media", "logs"))  # by name only
+OWN_STATE = tuple(REPO / ".local" / name for name in ("config", "data", "media", "logs", "cast"))  # by name only
 
 
 class ScratchSettings(Settings):

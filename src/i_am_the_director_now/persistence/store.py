@@ -18,7 +18,10 @@ foreign keys on), migrated on open (:mod:`.migrations`). What it holds is small 
   model selection report; the newest row is the last-known-good bundle set;
 * ``scene_references`` / ``reference_descriptions`` (post-S13 I4) - each scene's current ordered
   reference set (managed uploads with label, role and SHA-256; each also an ``upload`` asset row; since
-  post-S13 I6 a subject's bound identity LoRA id) and the director's cached description of each reference image.
+  post-S13 I6 a subject's bound identity LoRA id; since post-S13 L1a the cast actor a subject was filled from and
+  its views, cast crops by kind) and the director's cached description of each reference image;
+* ``actors`` / ``actor_photos`` / ``crop_captions`` / ``lora_detections`` (post-S13 L1a) - the cast
+  (``persistence/cast.py``, its own writer) and the LoRA slot's header detections.
 
 Paths are stored relative to the managed media roots (``uploads/...``, ``published/...``);
 no image or video bytes, and no model context or KV cache, are ever stored.
@@ -57,6 +60,7 @@ from i_am_the_director_now.domain.types import (
     EpochStatus,
     Phase,
     ReferenceImage,
+    ReferenceView,
     RenderProfile,
     RevisionKind,
     RevisionResult,
@@ -91,13 +95,18 @@ class MediaRoots:
     uploads: Path
     staging: Path
     published: Path
+    cast: Path | None = None  # post-S13 L1a: the cast folder (an actor's views are its crops), when known
 
     @classmethod
-    def of(cls, media: Any) -> MediaRoots:
-        return cls(Path(media.uploads_root), Path(media.staging_root), Path(media.published_root))
+    def of(cls, media: Any, cast: Path | None = None) -> MediaRoots:
+        return cls(Path(media.uploads_root), Path(media.staging_root), Path(media.published_root),
+                   None if cast is None else Path(cast))  # fmt: skip
 
     def _roots(self) -> dict[str, Path]:
-        return {"uploads": self.uploads, "published": self.published, "staging": self.staging}
+        roots = {"uploads": self.uploads, "published": self.published, "staging": self.staging}
+        if self.cast is not None:
+            roots["cast"] = self.cast
+        return roots
 
     def ref(self, path: str | Path) -> str:
         """``<root>/<relative posix path>`` for a file under a managed root (else ValueError)."""
@@ -347,11 +356,13 @@ class SqliteSceneStore:
         db.execute("DELETE FROM scene_references WHERE epoch = ?", (epoch,))
         for slot, ref in enumerate(references, 1):
             upload_ref = self.roots.ref(ref.path)
+            views = None if not ref.views else _json(
+                [{"kind": v.kind, "ref": self.roots.ref(v.path), "sha256": v.sha256} for v in ref.views])  # fmt: skip
             db.execute(
                 "INSERT INTO scene_references (epoch, slot, ref_id, role, label, upload_ref, sha256, width, height,"
-                " updated_at, lora_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " updated_at, lora_id, actor_id, views_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (epoch, slot, ref.ref_id, ref.role, ref.label, upload_ref, ref.sha256, ref.width, ref.height, now,
-                 ref.lora_id),
+                 ref.lora_id, ref.actor_id, views),
             )  # fmt: skip
             db.execute(
                 "INSERT OR IGNORE INTO assets (id, kind, path, state, epoch, revision, note, updated_at)"
@@ -561,9 +572,20 @@ class SqliteSceneStore:
         rows = self._query("SELECT * FROM scene_references WHERE epoch = ? ORDER BY slot", (epoch,))
         return tuple(
             ReferenceImage(row["ref_id"], row["role"], row["label"], str(self.roots.path(row["upload_ref"])),
-                           row["sha256"], row["width"], row["height"], lora_id=row["lora_id"])  # fmt: skip
+                           row["sha256"], row["width"], row["height"], lora_id=row["lora_id"],
+                           actor_id=row["actor_id"], views=self._views(row["views_json"]))  # fmt: skip
             for row in rows
         )
+
+    def _views(self, raw: str | None) -> tuple[ReferenceView, ...]:
+        """An actor reference's views as stored; a view whose cast folder is unknown here is left out."""
+        views = []
+        for item in json.loads(raw) if raw else ():
+            try:
+                views.append(ReferenceView(item["kind"], str(self.roots.path(item["ref"])), item["sha256"]))
+            except (KeyError, ValueError):
+                continue
+        return tuple(views)
 
     def load_preferences(self) -> dict[str, Any]:
         return {row["key"]: json.loads(row["value"]) for row in self._query("SELECT key, value FROM preferences")}

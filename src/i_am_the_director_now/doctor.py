@@ -413,6 +413,23 @@ def check_models(ctx: Context, states: Sequence[BundleState] | None = None) -> l
     return checks
 
 
+def check_face_detector(ctx: Context) -> Check:
+    """The Cast screen's face detector (post-S13 L1a): WARN when missing (the Cast works; boxes are drawn by hand)."""
+    from i_am_the_director_now.models.face_detector import YUNET, model_path, sha256_file
+
+    path = model_path(ctx.settings.face_detector_dir)
+    name = "models.face-detector"
+    fix = f"run {BOOTSTRAP} -Models"
+    if not path.is_file():
+        return Check(name, WARN, f"{YUNET.name} is not installed: the Cast screen proposes no face boxes "
+                                 "(draw them by hand)", fix)  # fmt: skip
+    size = path.stat().st_size
+    if size != YUNET.size or (ctx.deep and sha256_file(path) != YUNET.sha256):
+        return Check(name, WARN, f"{YUNET.name} does not match its pin (the app will not use it)", fix)
+    how = "SHA-256 re-verified" if ctx.deep else "size matches its pin"
+    return Check(name, OK, f"{YUNET.name} ({YUNET.license}), {how}")
+
+
 def check_huggingface(ctx: Context, ltx_installed: bool) -> Check:
     if ctx.hf_logged_in():
         return Check("huggingface", OK, "logged in")
@@ -591,6 +608,7 @@ def run_checks(ctx: Context, emit: Callable[[Check], None]) -> list[Check]:
     guarded("disk", lambda: check_disk(ctx, sum(s.missing_bytes for s in states)))
     if states:
         guarded("models", lambda: check_models(ctx, states))
+    guarded("models.face-detector", lambda: check_face_detector(ctx))
     ltx = next((s for s in states if s.name == "ltx"), None)
     guarded("huggingface", lambda: check_huggingface(ctx, bool(ltx and ltx.installed)))
     guarded("overrides", lambda: check_overrides(ctx))

@@ -305,6 +305,7 @@ class Coordinator:
         self._references: tuple[ReferenceImage, ...] = ()  # the scene's user-supplied reference set (post-S13 I4)
         self._references_last: str | None = None  # the set fingerprint the epoch's latest revision recorded
         self._bindings_last: str | None = None  # its identity LoRA bindings' fingerprint (post-S13 I6)
+        self._views_last: str | None = None  # its actors' and views' fingerprint (post-S13 L1a)
         self._loras = {lora.id: lora for lora in config.identity_loras}
         self._references_step: tuple[int, tuple[ReferenceImage, ...]] | None = None
         self._context = SceneContext(epoch=self._epoch)
@@ -347,13 +348,14 @@ class Coordinator:
         self._profile = r.profile or self.config.profile
         self._reference = r.reference_anchor
         self._references = tuple(r.references)
-        self._references_last = self._bindings_last = None
+        self._references_last = self._bindings_last = self._views_last = None
         for record in sorted(r.records, key=lambda rec: rec.revision):
             if record.epoch == r.epoch:
                 recorded = (record.references or {}).get("set_sha256")
                 # A revision of an earlier build recorded no set: it used the starting image (implicit).
                 self._references_last = recorded or refs.effective_sha256((), r.preview.sha256)
                 self._bindings_last = (record.references or {}).get("lora_bindings_sha256")
+                self._views_last = (record.references or {}).get("views_sha256")
         self._reference_note = (
             _reference_basis(r.reference_anchor, r.context) if r.reference_anchor is not None
             else "the scene's reference frame could not be restored (its media is missing or does not verify)"
@@ -526,6 +528,7 @@ class Coordinator:
         self._head_anchor = self._head_bundle = self._head_revision = None
         self._reference, self._reference_note = None, "the scene's opening is not committed yet"
         self._references, self._references_last, self._bindings_last = references, None, None
+        self._views_last = None
         self._context = SceneContext(epoch=self._epoch, context_revision=self._take_context_revision())
         self._emit(
             "scene.epoch", revision, epoch=self._epoch, mode=str(mode), upload_sha256=ev.image_sha256,
@@ -620,9 +623,10 @@ class Coordinator:
         rec.ref_images = refs.usable(self._references)
         rec.references = refs.record_for(self._references, self._preview.path, self._preview.sha256,
                                          self._references_last, previous_bindings=self._bindings_last,
-                                         loras=self._loras)  # fmt: skip
+                                         loras=self._loras, previous_views=self._views_last)  # fmt: skip
         self._references_last = rec.references["set_sha256"]
         self._bindings_last = rec.references.get("lora_bindings_sha256")
+        self._views_last = rec.references.get("views_sha256")
 
     def _on_references(self, ev: ReferencesChanged) -> None:
         if self._status is EpochStatus.NONE:

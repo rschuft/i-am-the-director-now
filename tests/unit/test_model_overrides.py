@@ -408,8 +408,9 @@ def test_unknown_slot_folders_and_loose_files_are_reported_never_adopted(site) -
 # --- LoRA -------------------------------------------------------------------------------------------
 
 
-def test_the_s11_single_file_lora_layout_is_refused_and_loads_nothing(site) -> None:
-    """Since I3 a LoRA is a folder (tests/unit/test_lora_slot.py); a loose file is reported, never loaded."""
+def test_a_loose_file_that_is_no_usable_lora_loads_nothing(site) -> None:
+    """Since post-S13 L1a a .safetensors may sit directly in lora\\ (tests/unit/test_lora_detection.py); one that
+    does not bind to the transformer and a loose manifest.toml are reported, never loaded."""
     default_id = select_bundle(site.settings, "ltx").bundle_id
     lora = site.slot("lora")
     write_safetensors(lora / "edit.safetensors", {"diffusion_model.block.0.lora_A.weight": ("BF16", [2, 4]),
@@ -418,7 +419,8 @@ def test_the_s11_single_file_lora_layout_is_refused_and_loads_nothing(site) -> N
     gpu = select_bundle(site.settings, "ltx")
     reports = {r.slot: r for r in gpu.slots}
     assert reports["lora/edit.safetensors"].status == "rejected"
-    assert "outside a LoRA folder" in reports["lora/edit.safetensors"].reason
+    assert "do not bind to a transformer weight" in reports["lora/edit.safetensors"].reason
+    assert "is not a LoRA" in reports["lora/manifest.toml"].reason
     assert gpu.loras == () and gpu.bundle_id == default_id and all(f.source == "default" for f in gpu.identity)
 
 

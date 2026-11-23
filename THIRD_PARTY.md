@@ -29,6 +29,18 @@ model cards' Hub metadata, read on 2026-11-17.
 | CPU director | `unsloth/gemma-4-E2B-it-GGUF` (base `google/gemma-4-E2B-it`) | apache-2.0; license link https://ai.google.dev/gemma/docs/gemma_4_license |
 | GPU LTX | `Lightricks/LTX-2.5` (gated) | LTX-2.x Community License Agreement, https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x |
 
+### Cast face detector (fetched by `bootstrap.ps1 -Models`, never committed; post-S13 L1a)
+
+The Cast screen proposes subject boxes with YuNet, fetched by the app's own model path (`python -m
+i_am_the_director_now.models fetch`, bundle `face-detector`) from the official OpenCV Zoo into
+`.local\models\downloaded\face-detector\`, verified by size and SHA-256 (the Git LFS pointer at the zoo commit)
+before every use. Licence read 2026-11-22 from the zoo repository at that commit (copy:
+`docs/licenses/YuNet.LICENSE.txt`).
+
+| Model | Zoo commit / path | License | Bytes | SHA-256 |
+|---|---|---|---|---|
+| YuNet face detector | `opencv/opencv_zoo` @ f12e12798e8314f7c074a6656816c048dcc95b7a, `models/face_detection_yunet/face_detection_yunet_2023mar.onnx` | MIT, Copyright (c) 2020 Shiqi Yu | 232,589 | `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4` |
+
 ### Optional identity-hold LoRAs (downloaded by the owner into the LoRA slot, never committed)
 
 | Model | Repository / file | License | SHA-256 |
@@ -69,6 +81,7 @@ pixel off the target aspect) shift the crop by one pixel (evidence in `docs/buil
 | ltx-core | 1.6.2 | Apache-2.0 |
 | ltx-pipelines | 1.6.2 | Apache-2.0 |
 | huggingface-hub | 1.33.0 | Apache-2.0 |
+| opencv-python-headless | 4.14.0.94 | Apache-2.0 (package metadata). The wheel bundles third-party libraries under their own licenses (its `LICENSE-3RD-PARTY.txt`), among them FFmpeg libraries under the LGPL. Runtime since post-S13 L1a (the Cast's YuNet face detector, `cast/faces.py`); before that development only. |
 
 Notable packages pulled in by LTX: accelerate (Apache-2.0), safetensors (Apache-2.0),
 einops (MIT), numpy (BSD-3-Clause and others), scipy (BSD-3-Clause), av / PyAV (BSD-3-Clause;
@@ -77,12 +90,12 @@ cloudpickle (BSD-3-Clause), tqdm (MPL-2.0 AND MIT), colour-science (BSD-3-Clause
 
 Development only: pytest (MIT), httpx (BSD-3-Clause), playwright 1.65.2 (Apache-2.0; the
 wheel bundles its Node.js driver; no browser is downloaded, the browser contracts drive the
-system-installed Microsoft Edge) with greenlet 3.5.6 (MIT AND PSF-2.0), and opencv-python-headless
-4.14.0.94 (Apache-2.0; the wheel bundles third-party libraries under their own licenses) for the
-identity/ageing yardstick in `dev/identity_eval/` (evaluation tooling; the app never imports it).
+system-installed Microsoft Edge) with greenlet 3.5.6 (MIT AND PSF-2.0). The identity/ageing yardstick in
+`dev/identity_eval/` (evaluation tooling; the app never imports it) uses opencv-python-headless, a runtime
+dependency since post-S13 L1a (above).
 
 Evaluation models (fetched into `.local/cache/eval-models/` by `dev/identity_eval/fetch_models.py`,
-never committed, never used by the app), from the official OpenCV Zoo (https://github.com/opencv/opencv_zoo),
+never committed; the app uses only its own pinned copy of the YuNet file, above), from the official OpenCV Zoo (https://github.com/opencv/opencv_zoo),
 read 2026-11-19:
 
 | Model | Zoo commit | License | SHA-256 |

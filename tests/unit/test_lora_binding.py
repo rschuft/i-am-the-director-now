@@ -28,6 +28,7 @@ from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.steering.prompts import PromptCatalog
 
+from .schema_undo import UNDO_V10
 from .test_api import BASE, GPU, REPO, SEED, TIMEOUT, Rig
 from .test_references_api import RefDirector, _add, _direct, _seed_refs
 
@@ -351,7 +352,7 @@ def _as_schema_8(db: Path) -> None:
     conn = sqlite3.connect(db, isolation_level=None)
     try:
         assert conn.execute("SELECT COUNT(*) FROM scene_references WHERE lora_id IS NOT NULL").fetchone()[0] == 0
-        for statement in ("ALTER TABLE scene_references DROP COLUMN lora_id",
+        for statement in (*UNDO_V10, "ALTER TABLE scene_references DROP COLUMN lora_id",
                           "DELETE FROM schema_version WHERE version >= 9", "PRAGMA user_version = 8"):  # fmt: skip
             conn.execute(statement)
     finally:
@@ -371,7 +372,7 @@ def test_a_schema_8_database_migrates_with_a_backup_and_can_bind(tmp_path) -> No
         assert c.get("/").status_code == 200
         state = c.get("/api/state").json()
         migration = state["recovery"]["store"]["migration"]
-        assert migration["from_version"] == 8 and migration["applied"] == [9] == list(range(9, SCHEMA_VERSION + 1))
+        assert migration["from_version"] == 8 and migration["applied"] == list(range(9, SCHEMA_VERSION + 1))
         assert migration["backup"].startswith("state.sqlite3.v8-")
         assert (rig.settings.state_db_file.parent / migration["backup"]).is_file()
         for key in ("epoch", "epoch_status", "segments", "references"):

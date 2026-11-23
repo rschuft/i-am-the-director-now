@@ -281,9 +281,6 @@ def test_a_file_outside_the_supported_lora_formats_is_refused_by_name(site, tens
 @pytest.mark.parametrize(
     ("manifest", "match"),
     [
-        ('strength = 1\nkind = "identity"\n', "lacks base_model"),
-        ('base_model = "x"\nkind = "identity"\n', "lacks strength"),
-        ('base_model = "x"\nstrength = 1\n', "lacks kind"),
         ('base_model = "x"\nstrength = 2.5\nkind = "identity"\n', r"outside -2\.\.2"),
         ('base_model = "x"\nstrength = -2.01\nkind = "identity"\n', r"outside -2\.\.2"),
         ('base_model = "x"\nstrength = "1"\nkind = "identity"\n', "must be a number"),
@@ -310,11 +307,10 @@ def test_the_strength_range_ends_and_zero_are_accepted(site) -> None:
 
 def test_folder_layout_refusals(site) -> None:
     lora = site.slot("lora")
-    tmo.write_safetensors(lora / "loose.safetensors", GOOD)  # the S11 single-file layout
+    (lora / "notes.txt").write_text("hi", encoding="utf-8")
+    (lora / "half.safetensors.part").write_bytes(b"x")
     add_lora(site, "two-files")
     tmo.write_safetensors(lora / "two-files" / "second.safetensors", GOOD)
-    add_lora(site, "no-manifest")
-    (lora / "no-manifest" / "manifest.toml").unlink()
     add_lora(site, "partial")
     (lora / "partial" / "lora.safetensors.part").write_bytes(b"x")
     add_lora(site, "readme")
@@ -327,9 +323,9 @@ def test_folder_layout_refusals(site) -> None:
     path = lora / "cut" / "lora.safetensors"
     path.write_bytes(path.read_bytes()[:-8])
     reports = lora_reports(select_bundle(site.settings, "ltx"))
-    assert "outside a LoRA folder" in reports["lora/loose.safetensors"].reason
+    assert "is not a LoRA" in reports["lora/notes.txt"].reason
+    assert "unfinished download" in reports["lora/half.safetensors.part"].reason
     assert "exactly one .safetensors file, found 2" in reports["lora/two-files"].reason
-    assert "manifest.toml is missing" in reports["lora/no-manifest"].reason
     assert "unfinished download" in reports["lora/partial"].reason
     assert "unexpected file(s) README.txt" in reports["lora/readme"].reason
     assert "contains folder(s) sub" in reports["lora/nested"].reason

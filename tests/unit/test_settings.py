@@ -63,7 +63,7 @@ def test_without_a_state_root_the_state_stays_under_local(tmp_path: Path) -> Non
     settings = load_settings(repo_root=tmp_path, environ={})
     local = tmp_path.resolve() / ".local"
     assert settings.state_root is None
-    assert (settings.config_dir, settings.data_dir, settings.media_dir, settings.logs_dir) == tuple(
+    assert (settings.config_dir, settings.data_dir, settings.media_dir, settings.logs_dir, settings.cast_dir) == tuple(
         local / n for n in STATE_DIRS)
     assert settings.state_db_file == local / "data" / "state.sqlite3"
     assert settings.director_prompt_file == local / "config" / "director.system.md"
@@ -78,8 +78,10 @@ def test_a_state_root_moves_every_state_path_and_nothing_else(tmp_path: Path) ->
     for name, path in settings.state_paths().items():
         assert path.is_relative_to(scratch.resolve()) and not path.is_relative_to(plain.local_dir), name
     assert settings.config_dir == scratch.resolve() / "config" and settings.logs_dir == scratch.resolve() / "logs"
+    assert settings.cast_dir == scratch.resolve() / "cast"  # post-S13 L1a: the cast moves with the state
     for unchanged in ("ffmpeg_config_file", "models_downloaded_dir", "models_overrides_dir", "bundle_manifest_file",
-                      "cache_dir", "tools_dir", "upstream_dir", "local_dir", "default_director_prompt"):
+                      "cache_dir", "tools_dir", "upstream_dir", "local_dir", "default_director_prompt",
+                      "face_detector_dir"):
         assert getattr(settings, unchanged) == getattr(plain, unchanged), unchanged
 
 
@@ -90,7 +92,7 @@ def test_an_empty_or_relative_state_root_is_refused(tmp_path: Path, value: str) 
 
 
 @pytest.mark.parametrize("rel", ["", ".local", ".local/data", ".local/media/x", ".local/logs", ".local/config",
-                                 ".local/config/sub"])
+                                 ".local/config/sub", ".local/cast"])
 def test_a_state_root_overlapping_the_clones_own_state_is_refused(tmp_path: Path, rel: str, monkeypatch) -> None:
     clone = tmp_path / "clone"
     resolved: list[Path] = []

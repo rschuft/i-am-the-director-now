@@ -5,8 +5,8 @@ runtime state lives under the ignored ``.local/`` directory. The web server
 binds to the IPv4 loopback address only; the host is not configurable.
 
 Test seam: ``IATDN_STATE_ROOT=<absolute dir>`` moves the user's state - the scene
-database, the media tree, the run logs and the prompt edit files - to
-``<dir>\\data``, ``\\media``, ``\\logs`` and ``\\config``, for ``start.ps1``, the
+database, the media tree, the run logs, the prompt edit files and the cast (post-S13 L1a) - to
+``<dir>\\data``, ``\\media``, ``\\logs``, ``\\config`` and ``\\cast``, for ``start.ps1``, the
 doctor and the app alike (models, tools, the recorded FFmpeg and caches stay the
 clone's). Unset, nothing changes. Set, it fails closed: a value that is empty,
 relative, or overlaps the clone's own ``.local`` state folders stops the launch
@@ -23,7 +23,7 @@ from pathlib import Path
 LOOPBACK_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 STATE_ROOT_ENV = "IATDN_STATE_ROOT"
-STATE_DIRS = ("config", "data", "media", "logs")  # the user's state under .local (or under a state root)
+STATE_DIRS = ("config", "data", "media", "logs", "cast")  # the user's state under .local (or under a state root)
 
 _PACKAGE_DIR = Path(__file__).resolve().parent
 
@@ -136,6 +136,16 @@ class Settings:
         return self.media_dir / "uploads"
 
     @property
+    def cast_dir(self) -> Path:
+        """The Cast (post-S13 L1a): one folder per actor with its photos and crops; outside the media tree and its GC."""
+        return self._state_dir("cast")
+
+    @property
+    def face_detector_dir(self) -> Path:
+        """The app-owned face-detector model (post-S13 L1a): ``.local\\models\\downloaded\\face-detector``."""
+        return self.models_downloaded_dir / "face-detector"
+
+    @property
     def ffmpeg_config_file(self) -> Path:
         """FFmpeg/ffprobe resolution recorded by bootstrap; never a hardcoded tool path."""
         return self.local_dir / "config" / "ffmpeg.json"
@@ -186,6 +196,7 @@ class Settings:
             "logs": self.logs_dir,
             "gpu_worker_log": self.gpu_worker_log,
             "director_log": self.director_log,
+            "cast": self.cast_dir,
         }
 
     def managed_paths(self) -> dict[str, Path]:
@@ -204,6 +215,7 @@ class Settings:
             "media_published": self.media_published_dir,
             "media_uploads": self.media_uploads_dir,
             "logs": self.logs_dir,
+            "cast": self.cast_dir,
         }
 
 

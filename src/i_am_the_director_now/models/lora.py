@@ -1,14 +1,27 @@
 """Launch-time LoRAs (I3): the LoRA slot, header-only validation and identity (stdlib only).
 
 Layout: one folder per LoRA, ``.local\\models\\overrides\\lora\\<id>\\`` holding exactly one
-``.safetensors`` file and a ``manifest.toml``::
+``.safetensors`` file and optionally a ``manifest.toml``, or (post-S13 L1a) a ``.safetensors`` file put directly
+in ``lora\\`` (its id is the file name without the extension)::
 
-    base_model = "LTX-2.5 distilled"   # required: reported as declared, never verified
-    strength = 0.8                       # required: the total multiplier, -2..2 (0 = loaded, no effect)
-    kind = "identity"                    # required: "identity" | "reference-adapter" | "reference-sheet"
-    trigger = "ohwx man"                 # optional: the word the LoRA was trained on
-    source = "https://..."               # optional provenance
-    notes = "..."                        # optional
+    base_model = "LTX-2.5 distilled"   # reported as declared, never verified
+    strength = 0.8                       # the total multiplier, -2..2 (0 = loaded, no effect)
+    kind = "identity"                    # "identity" | "reference-adapter" | "reference-sheet"
+    trigger = "ohwx man"                 # the word the LoRA was trained on
+    source = "https://..."               # provenance
+    notes = "..."                        # free text
+
+**Detection** (post-S13 L1a; the manifest became optional, :func:`detect`). Every value the manifest does not give
+is read from the file's safetensors header: the ``kind`` (``reference-adapter`` when it carries the MSR
+``reference_slot_embedding`` tensors; ``reference-sheet`` when its metadata has ``reference_downscale_factor``, as
+Lightricks' IC-LoRAs do; otherwise ``identity`` when it holds LoRA factor pairs only), the ``base_model`` (metadata
+``iatdn.base_model``, ``modelspec.architecture``, ``ss_base_model_version``, ``model_version``,
+``ss_sd_model_name``; else "not declared") and the ``trigger`` (``iatdn.trigger``, ``modelspec.trigger_phrase``,
+the most frequent tag of kohya's ``ss_tag_frequency``, or kohya's ``<repeats>_<trigger>`` dataset folder in
+``ss_dataset_dirs``); ``strength`` defaults to 1.0. A manifest value always wins. A file whose kind cannot be told
+(non-LoRA tensors that are not an MSR slot embedding, or no LoRA factor pairs) is refused with a message naming
+the file and what is missing. The app never writes into the override folders: what was detected is reported with
+its evidence (:attr:`LoraIdentity.detected`) and recorded in the app's own database (``lora_detections``).
 
 At most :data:`~..inference.recipe.LORA_MAX` LoRAs load: one reference adapter, one reference-sheet IC-LoRA
 (post-S13 I7, ``models/reference_sheet.py``) and two identity LoRAs (``recipe.LORA_MAX_PER_KIND``). Folders
@@ -58,8 +71,13 @@ LORA_DIR_ENV = "IATDN_LORA_DIR"  # test seam: a LoRA slot folder elsewhere than 
 MANIFEST_NAME = "manifest.toml"
 IDENTITY, REFERENCE_ADAPTER, REFERENCE_SHEET = "identity", "reference-adapter", "reference-sheet"
 KINDS = (IDENTITY, REFERENCE_ADAPTER, REFERENCE_SHEET)
-_REQUIRED = ("base_model", "strength", "kind")
+_REQUIRED = ("base_model", "strength", "kind")  # required before post-S13 L1a; now detected when absent
 _ALLOWED = {*_REQUIRED, "trigger", "source", "notes"}
+DEFAULT_STRENGTH = 1.0
+NOT_DECLARED = "not declared (its factors fit the LTX-2.5 transformer)"
+MSR_SLOT_MARK = "reference_slot_embedding."
+SHEET_METADATA = "reference_downscale_factor"
+LORA_SUFFIX = ".safetensors"
 _PARTIAL = (".part", ".partial", ".tmp", ".crdownload", ".download", ".incomplete", ".aria2")
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$")
 
@@ -249,6 +267,7 @@ def inspect_file(header: SafetensorsHeader, model: dict[str, tuple[str, tuple[in
 
 
 def read_lora_manifest(path: Path) -> dict[str, Any]:
+    """The manifest's values, checked; a key it leaves out is detected from the header (post-S13 L1a)."""
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
@@ -256,23 +275,148 @@ def read_lora_manifest(path: Path) -> dict[str, Any]:
     unknown = sorted(set(data) - _ALLOWED)
     if unknown:
         raise LoraRejected(f"manifest.toml has unknown key(s) {', '.join(unknown)}; allowed: {', '.join(sorted(_ALLOWED))}")
-    missing = [k for k in _REQUIRED if k not in data]
-    if missing:
-        raise LoraRejected(f"manifest.toml lacks {', '.join(missing)} (required: {', '.join(_REQUIRED)})")
-    if not isinstance(data["base_model"], str) or not data["base_model"].strip():
+    if "base_model" in data and (not isinstance(data["base_model"], str) or not data["base_model"].strip()):
         raise LoraRejected("manifest.toml base_model must be a non-empty string")
-    strength = data["strength"]
     low, high = recipe.LORA_STRENGTH_RANGE
-    if isinstance(strength, bool) or not isinstance(strength, int | float) or not math.isfinite(strength):
-        raise LoraRejected(f"manifest.toml strength must be a number in {low:g}..{high:g}, not {strength!r}")
-    if not low <= strength <= high:
-        raise LoraRejected(f"manifest.toml strength {strength:g} is outside {low:g}..{high:g}")
-    if data["kind"] not in KINDS:
+    if "strength" in data:
+        strength = data["strength"]
+        if isinstance(strength, bool) or not isinstance(strength, int | float) or not math.isfinite(strength):
+            raise LoraRejected(f"manifest.toml strength must be a number in {low:g}..{high:g}, not {strength!r}")
+        if not low <= strength <= high:
+            raise LoraRejected(f"manifest.toml strength {strength:g} is outside {low:g}..{high:g}")
+    if "kind" in data and data["kind"] not in KINDS:
         raise LoraRejected(f"manifest.toml kind {data['kind']!r} is not one of {', '.join(KINDS)}")
     for key in ("trigger", "source", "notes"):
         if key in data and not isinstance(data[key], str):
             raise LoraRejected(f"manifest.toml {key} must be a string")
     return data
+
+
+
+
+# --- detection (post-S13 L1a) ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Detected:
+    """A LoRA's effective kind, base model, trigger and strength, and where each value came from."""
+
+    kind: str
+    base_model: str
+    trigger: str | None
+    strength: float
+    evidence: dict[str, str]  # field -> "manifest.toml" | the header evidence | "default"
+
+
+def _metadata_text(metadata: dict[str, Any], key: str) -> str | None:
+    value = metadata.get(key)
+    if value is None:
+        return None
+    text = " ".join(str(value).split())
+    return text or None
+
+
+def _kohya_tags(metadata: dict[str, Any]) -> tuple[str, str] | None:
+    """The most frequent caption tag of kohya's ``ss_tag_frequency`` (``(tag, evidence)``), or None."""
+    raw = metadata.get("ss_tag_frequency")
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return None
+    counts: dict[str, int] = {}
+    order: list[str] = []
+    for tags in data.values() if isinstance(data, dict) else ():
+        for tag, count in tags.items() if isinstance(tags, dict) else ():
+            name = " ".join(str(tag).split())
+            if not name or not isinstance(count, int | float):
+                continue
+            if name not in counts:
+                order.append(name)
+            counts[name] = counts.get(name, 0) + int(count)
+    if not counts:
+        return None
+    best = max(order, key=lambda t: (counts[t], -order.index(t)))  # the first-written on a tie (kohya: the trigger)
+    total = sum(counts.values())
+    return best, f"header ss_tag_frequency (the most frequent tag: {counts[best]} of {total} tag uses)"
+
+
+def _kohya_folder(metadata: dict[str, Any]) -> tuple[str, str] | None:
+    """kohya's ``<repeats>_<trigger>`` dataset folder name in ``ss_dataset_dirs``, or None."""
+    raw = metadata.get("ss_dataset_dirs")
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return None
+    for name in data if isinstance(data, dict) else ():
+        match = re.match(r"^\d+_(.+)$", str(name).strip())
+        if match and match.group(1).strip():
+            return " ".join(match.group(1).split()), "header ss_dataset_dirs (kohya's <repeats>_<trigger> folder)"
+    return None
+
+
+def detect(header: SafetensorsHeader, manifest: dict[str, Any] | None = None) -> Detected:
+    """The effective values of a LoRA file: the manifest's where given, else detected from ``header``.
+
+    Raises :class:`LoraRejected` naming what is missing when the kind cannot be told.
+    """
+    manifest = manifest or {}
+    metadata = header.metadata
+    evidence: dict[str, str] = {}
+    names = list(header.tensors)
+    slot = [n for n in names if MSR_SLOT_MARK in n]
+    extras = [n for n in names if not n.endswith(FACTOR_SUFFIXES)]
+    if "kind" in manifest:
+        kind, evidence["kind"] = manifest["kind"], "manifest.toml"
+    elif not any(n.endswith(FACTOR_SUFFIXES) for n in names):
+        raise LoraRejected("is not recognised as a LoRA: it has no LoRA factor pairs (<module>.lora_A/lora_B or "
+                           "lora_down/lora_up)")  # fmt: skip
+    elif slot:
+        kind, evidence["kind"] = REFERENCE_ADAPTER, f"{len(slot)} reference_slot_embedding tensors (an MSR reference adapter)"
+    elif SHEET_METADATA in metadata:
+        kind, evidence["kind"] = REFERENCE_SHEET, f"header metadata {SHEET_METADATA} (an IC-LoRA reference sheet)"
+    elif extras:
+        raise LoraRejected(
+            f"has {len(extras)} non-LoRA tensor(s) (e.g. {extras[0]}) but no reference_slot_embedding tensors, so its "
+            "kind cannot be told; add a manifest.toml with kind = \"identity\" | \"reference-adapter\" | "
+            "\"reference-sheet\""
+        )
+    else:
+        kind, evidence["kind"] = IDENTITY, "LoRA factor pairs only, no reference metadata (an identity LoRA)"
+    if "base_model" in manifest:
+        base_model, evidence["base_model"] = manifest["base_model"], "manifest.toml"
+    else:
+        base_model = None
+        for key in ("iatdn.base_model", "modelspec.architecture", "ss_base_model_version", "model_version",
+                    "ss_sd_model_name"):  # fmt: skip
+            value = _metadata_text(metadata, key)
+            if value:
+                base_model = f"LTX-{value}" if key == "model_version" and re.match(r"^\d+(\.\d+)*$", value) else value
+                evidence["base_model"] = f"header metadata {key}"
+                break
+        if base_model is None:
+            base_model, evidence["base_model"] = NOT_DECLARED, "default"
+    if "trigger" in manifest:
+        trigger, evidence["trigger"] = manifest["trigger"], "manifest.toml"
+    else:
+        trigger = None
+        for key in ("iatdn.trigger", "modelspec.trigger_phrase"):
+            value = _metadata_text(metadata, key)
+            if value:
+                trigger, evidence["trigger"] = value, f"header metadata {key}"
+                break
+        if trigger is None:
+            found = _kohya_tags(metadata) or _kohya_folder(metadata)
+            if found is not None:
+                trigger, evidence["trigger"] = found
+        if trigger is None:
+            evidence["trigger"] = "none found (no manifest trigger, iatdn.trigger, modelspec.trigger_phrase or kohya tags)"
+    if "strength" in manifest:
+        strength, evidence["strength"] = float(manifest["strength"]), "manifest.toml"
+    else:
+        strength, evidence["strength"] = DEFAULT_STRENGTH, "default"
+    return Detected(kind, base_model, trigger, strength, evidence)
 
 
 # --- identity -----------------------------------------------------------------------------------
@@ -282,28 +426,37 @@ def read_lora_manifest(path: Path) -> dict[str, Any]:
 class LoraIdentity:
     """One loaded LoRA: its file identity, manifest values and format, as the GPU worker applies it."""
 
-    id: str  # the folder name
-    ref: str  # relative display path: overrides/lora/<id>/<file>
+    id: str  # the folder name (or, for a file put directly in the slot, its name without .safetensors)
+    ref: str  # relative display path: overrides/lora/<id>/<file> (or overrides/lora/<file>)
     path: Path
     bytes: int
     sha256: str
     strength: float
     kind: str
-    base_model: str  # as declared (not verifiable from the header)
+    base_model: str  # as declared or detected (not verifiable from the header)
     trigger: str | None
     format: LoraFormat = field(compare=False)
     fuse_rule: str = recipe.LORA_FUSE_RULE
+    detected: tuple[tuple[str, str], ...] = field(default=(), compare=False)  # post-S13 L1a: field -> evidence
 
     def identity_entry(self) -> list[Any]:
         return [self.id, self.ref, self.bytes, self.sha256, float(self.strength), self.kind, self.format.descriptor,
                 self.fuse_rule]  # fmt: skip
 
     def to_json(self) -> dict[str, Any]:
-        return {"id": self.id, "ref": self.ref, "bytes": self.bytes, "sha256": self.sha256,
+        data = {"id": self.id, "ref": self.ref, "bytes": self.bytes, "sha256": self.sha256,
                 "strength": float(self.strength), "kind": self.kind, "base_model": self.base_model,
                 "base_model_verified": False, "trigger": self.trigger, "format": self.format.descriptor,
                 "fuse_rule": self.fuse_rule, "dither_seed": recipe.LORA_DITHER_SEED,
                 "extras": list(self.format.extras)}  # fmt: skip
+        if any(source != "manifest.toml" for _, source in self.detected):
+            data["detected"] = dict(self.detected)
+        return data
+
+    def detection_row(self) -> dict[str, Any]:
+        """What the app records about this file in its own state (``lora_detections``)."""
+        return {"sha256": self.sha256, "id": self.id, "ref": self.ref, "kind": self.kind, "base_model": self.base_model,
+                "trigger": self.trigger, "evidence": dict(self.detected)}  # fmt: skip
 
 
 # --- the slot -----------------------------------------------------------------------------------
@@ -325,6 +478,28 @@ def _entries(directory: Path) -> list[Path]:
     return sorted(directory.iterdir(), key=lambda p: p.name.lower())
 
 
+def _identity(lora_id: str, path: Path, manifest: dict[str, Any] | None,
+              model: Callable[[], dict[str, tuple[str, tuple[int, ...]]]], sha256: Callable[[Path], str],
+              ref: str) -> LoraIdentity:  # fmt: skip
+    """Header checks and detection of one LoRA file (``manifest``: its folder's manifest.toml values, if any)."""
+    if sniff(path) != "safetensors":
+        raise LoraRejected(f"{path.name} is not a safetensors file")
+    try:
+        header = read_safetensors_header(path)
+    except FormatError as exc:
+        raise LoraRejected(f"{path.name}: {exc}") from None
+    try:
+        found = detect(header, manifest)
+        fmt = inspect_file(header, model(), found.kind)
+    except LoraRejected as exc:
+        raise LoraRejected(f"{path.name} {exc}") from None
+    return LoraIdentity(
+        id=lora_id, ref=ref, path=path, bytes=os.stat(path).st_size, sha256=sha256(path), strength=found.strength,
+        kind=found.kind, base_model=found.base_model, trigger=found.trigger, format=fmt,
+        detected=tuple(sorted(found.evidence.items())),
+    )  # fmt: skip
+
+
 def _validate_folder(
     folder: Path, model: Callable[[], dict[str, tuple[str, tuple[int, ...]]]], sha256: Callable[[Path], str], ref_root: str
 ) -> LoraIdentity:
@@ -338,38 +513,36 @@ def _validate_folder(
         if e.name.lower().endswith(_PARTIAL):
             raise LoraRejected(f"{e.name} looks like an unfinished download")
     manifest = [e for e in entries if e.name.lower() == MANIFEST_NAME]
-    models = [e for e in entries if e.name.lower().endswith(".safetensors")]
+    models = [e for e in entries if e.name.lower().endswith(LORA_SUFFIX)]
     other = [e.name for e in entries if e not in manifest and e not in models]
     if other:
-        raise LoraRejected(f"unexpected file(s) {', '.join(other)}; a LoRA folder holds one .safetensors + manifest.toml")
+        raise LoraRejected(f"unexpected file(s) {', '.join(other)}; a LoRA folder holds one .safetensors "
+                           "(+ an optional manifest.toml)")  # fmt: skip
     if len(models) != 1:
         raise LoraRejected(f"expected exactly one .safetensors file, found {len(models)}")
-    if not manifest:
-        raise LoraRejected("manifest.toml is missing (required: base_model, strength, kind)")
-    data = read_lora_manifest(manifest[0])
+    data = read_lora_manifest(manifest[0]) if manifest else None
     path = models[0]
-    if sniff(path) != "safetensors":
-        raise LoraRejected(f"{path.name} is not a safetensors file")
-    try:
-        header = read_safetensors_header(path)
-    except FormatError as exc:
-        raise LoraRejected(f"{path.name}: {exc}") from None
-    try:
-        fmt = inspect_file(header, model(), data["kind"])
-    except LoraRejected as exc:
-        raise LoraRejected(f"{path.name} {exc}") from None
-    return LoraIdentity(
-        id=folder.name, ref=f"{ref_root}/{folder.name}/{path.name}", path=path, bytes=os.stat(path).st_size,
-        sha256=sha256(path), strength=float(data["strength"]), kind=data["kind"], base_model=data["base_model"],
-        trigger=data.get("trigger"), format=fmt,
-    )  # fmt: skip
+    return _identity(folder.name, path, data, model, sha256, f"{ref_root}/{folder.name}/{path.name}")
+
+
+def _validate_file(
+    path: Path, model: Callable[[], dict[str, tuple[str, tuple[int, ...]]]], sha256: Callable[[Path], str], ref_root: str,
+    folders: set[str],
+) -> LoraIdentity:
+    """A ``.safetensors`` put directly in the slot (post-S13 L1a): its name is its id; everything is detected."""
+    lora_id = path.name[: -len(LORA_SUFFIX)]
+    if not _ID_RE.match(lora_id):
+        raise LoraRejected("the file name (without .safetensors) must be 1-64 letters, digits, spaces, '.', '_' or '-'")
+    if lora_id.lower() in folders:
+        raise LoraRejected(f"a LoRA folder {lora_id!r} exists too; keep one of them")
+    return _identity(lora_id, path, None, model, sha256, f"{ref_root}/{path.name}")
 
 
 def select_loras(
     directory: Path, model: Callable[[], dict[str, tuple[str, tuple[int, ...]]]], sha256: Callable[[Path], str],
     ref_root: str = "overrides/lora",
 ) -> tuple[tuple[LoraIdentity, ...], tuple[LoraReport, ...]]:
-    """The LoRAs this launch loads (folder-name order, within the limits) and a report per slot entry.
+    """The LoRAs this launch loads (name order, within the limits) and a report per slot entry.
 
     ``model()`` returns the transformer model keys (:func:`transformer_model_keys`); ``sha256``
     hashes a file (cached by the caller). An absent or empty folder loads nothing.
@@ -378,24 +551,29 @@ def select_loras(
         return (), ()
     selected: list[LoraIdentity] = []
     reports: list[LoraReport] = []
-    for entry in _entries(directory):
-        if not entry.is_dir():
+    entries = _entries(directory)
+    folders = {e.name.lower() for e in entries if e.is_dir()}
+    for entry in entries:
+        loose = not entry.is_dir()
+        if loose and not entry.name.lower().endswith(LORA_SUFFIX):
+            what = "looks like an unfinished download" if entry.name.lower().endswith(_PARTIAL) else "is not a LoRA"
             reports.append(LoraReport(entry.name, "rejected", (entry.name,),
-                                      f"file {entry.name!r} outside a LoRA folder; put each LoRA in its own folder: "
-                                      "lora\\<name>\\<file>.safetensors + manifest.toml"))  # fmt: skip
+                                      f"file {entry.name!r} {what}; put a .safetensors LoRA directly here or in its own "
+                                      "folder (lora\\<name>\\<file>.safetensors, optionally with a manifest.toml)"))  # fmt: skip
             continue
         try:
-            names = tuple(e.name for e in _entries(entry))
+            names = (entry.name,) if loose else tuple(e.name for e in _entries(entry))
         except OSError:
             names = ()
         try:
-            lora = _validate_folder(entry, model, sha256, ref_root)
+            lora = _validate_file(entry, model, sha256, ref_root, folders) if loose else \
+                _validate_folder(entry, model, sha256, ref_root)  # fmt: skip
             same_kind = sum(1 for s in selected if s.kind == lora.kind)
             if len(selected) >= recipe.LORA_MAX or same_kind >= recipe.LORA_MAX_PER_KIND[lora.kind]:
                 raise LoraRejected(
                     f"over the limit: at most {recipe.LORA_MAX} LoRAs load ("
                     + ", ".join(f"{n} {k}" for k, n in recipe.LORA_MAX_PER_KIND.items())
-                    + f"), taken in folder-name order; {len(selected)} already loaded, {same_kind} of kind {lora.kind}"
+                    + f"), taken in name order; {len(selected)} already loaded, {same_kind} of kind {lora.kind}"
                 )
         except LoraRejected as exc:
             reports.append(LoraReport(entry.name, "rejected", names, str(exc)))
@@ -406,5 +584,8 @@ def select_loras(
         selected.append(lora)
         manifest = {k: v for k, v in (("base_model", lora.base_model), ("strength", lora.strength), ("kind", lora.kind),
                                       ("trigger", lora.trigger)) if v is not None}  # fmt: skip
+        detected = {k: v for k, v in lora.detected if v != "manifest.toml"}
+        if detected:
+            manifest["detected"] = detected
         reports.append(LoraReport(entry.name, "selected", names, None, manifest, lora.format.descriptor))
     return tuple(selected), tuple(reports)

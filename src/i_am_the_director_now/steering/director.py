@@ -909,6 +909,13 @@ class Director:
         return self._resolve(MODE_CONTINUATION, instruction, messages, source, timeout_s, described, started,
                              lighting_requested=changes_lighting(instruction))
 
+    def caption_image(self, image: Path, previous: str | None = None, *,
+                      timeout_s: float | None = None) -> CaptionResult:  # fmt: skip
+        """A training caption of a cast crop (post-S13 L1a): what is visible only; ``previous`` keeps the wording of
+        the same actor's lasting features consistent. One request; nothing is cached here."""
+        return caption_with(self._transport, self.bundle_id, image, previous,
+                            timeout_s=CAPTION_TIMEOUT_S if timeout_s is None else timeout_s, clock=self._clock)
+
     def _request(self) -> tuple[str, str]:
         """The appearance-description request (task text, SHA-256) as it is now."""
         if self._appearance is not None:
@@ -1086,6 +1093,86 @@ class Director:
             reference_descriptions=described.descriptions,
             lighting_requested=lighting_requested,
         )
+
+
+# -- cast captions (post-S13 L1a) -------------------------------------------------------
+
+# A caption is training data for an identity LoRA (L1b prepends the actor's trigger), not a video prompt: its own
+# short system text (the editable director prompt is about LTX prompts) and one image-first user turn per crop.
+CAPTION_SYSTEM = (
+    "You write literal, accurate captions of photos for training an image model. You describe only what is "
+    "visible and never name or identify anyone."
+)
+CAPTION_TASK = (
+    "Write the training caption of this photo crop. The subject is the main person in the crop.\n"
+    "- One to three plain sentences, starting directly with the subject (for example \"A woman with ...\").\n"
+    "- First the subject's lasting features that are visible: apparent age range, hair colour and style, facial "
+    "hair, glasses, build. Then clothing, expression, pose and framing (close-up, head and shoulders, half body or "
+    "full body), then the lighting and the background.\n"
+    "- Mention another person only if part of one is actually visible in the crop, and then only by where they are "
+    "(for example \"part of another person at the right edge\"). Most crops show nobody else: then say nothing about "
+    "other people.\n"
+    "- No names, no guesses about who anyone is, nothing that is not visible, no preamble, no lists, no quotes."
+)
+CAPTION_CONTEXT = (
+    "Another caption of the same person reads: \"{previous}\". Reuse its words only for the lasting features "
+    "(age range, hair, facial hair, glasses) that are visible here. Describe the clothing, pose, framing, lighting, "
+    "background and any other person from this crop alone; do not copy them from that caption."
+)
+CAPTION_USER_TEXT = "Caption this crop."
+MAX_CAPTION_CHARS = 600
+CAPTION_MAX_TOKENS = 200
+CAPTION_TIMEOUT_S = 120.0
+
+
+@dataclass(frozen=True)
+class CaptionResult:
+    """One drafted caption (``text``) or why none (``failure``), with its cache key parts."""
+
+    text: str | None
+    failure: str | None
+    ms: float
+    director_id: str
+    request_sha256: str
+
+
+def caption_request_sha256() -> str:
+    """The caption request revision (its system text and task), part of a draft's cache key."""
+    return hashlib.sha256(f"{CAPTION_SYSTEM}\n\n{CAPTION_TASK}".encode("utf-8")).hexdigest()
+
+
+def caption_messages(image_url: str, previous: str | None) -> list[dict]:
+    task = CAPTION_TASK if not previous else f"{CAPTION_TASK}\n\n{CAPTION_CONTEXT.format(previous=previous)}"
+    return build_messages(CAPTION_SYSTEM, task, image_url, "Task", CAPTION_USER_TEXT)
+
+
+def guard_caption(content: str, finish_reason: str | None = None) -> str:
+    """The cleaned caption (one paragraph, bounded), or :class:`GuardRejected` (the director's output guard)."""
+    return guard_output(content, finish_reason, max_chars=MAX_CAPTION_CHARS)
+
+
+def caption_with(transport: ChatTransport, director_id: str, image: Path, previous: str | None = None, *,
+                 timeout_s: float = CAPTION_TIMEOUT_S, clock: Any = time.perf_counter) -> CaptionResult:  # fmt: skip
+    """Draft one caption of ``image`` through the director's chat ``transport`` (one request)."""
+    request = caption_request_sha256()
+    started = clock()
+    failure = None
+    try:
+        data, mime = read_image(image)
+        previous = neutralize_markup(previous)[:MAX_CAPTION_CHARS] if previous else None
+        payload = build_payload(director_id, caption_messages(image_data_url(data, mime), previous), CAPTION_MAX_TOKENS)
+        reply = transport.chat(payload, timeout_s)
+        text = guard_caption(reply.content, reply.finish_reason)
+        return CaptionResult(text, None, round((clock() - started) * 1000.0, 1), director_id, request)
+    except DirectorInputError:
+        failure = "the crop cannot be read"
+    except LlamaRequestTimeout:
+        failure = "timeout"
+    except LlamaServerError as exc:
+        failure = f"server_error: {exc}"[:300]
+    except GuardRejected as exc:
+        failure = f"guard: {exc.reason}"
+    return CaptionResult(None, failure, round((clock() - started) * 1000.0, 1), director_id, request)
 
 
 # -- resident service -----------------------------------------------------------------

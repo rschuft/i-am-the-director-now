@@ -25,9 +25,12 @@ CFG = {"max_drop": 0.15, "min_measurable_segments": 4}
 AGE = {"max_abs_lightness_shift": 4.0, "max_abs_chroma_shift": 6.0, "texture_gain": [0.8, 1.25]}
 
 
-def test_the_app_never_imports_the_yardstick_or_opencv() -> None:
-    sources = [p for p in (REPO / "src").rglob("*.py") if "identity_eval" in p.read_text(encoding="utf-8") or "cv2" in p.read_text(encoding="utf-8")]
-    assert sources == []
+def test_the_app_never_imports_the_yardstick_and_opencv_only_for_the_cast() -> None:
+    """Post-S13 L1a: OpenCV became a runtime dependency for the Cast's face detector (``cast/faces.py`` only, imported
+    when the cast first detects); the app still never imports the yardstick, and starting it imports neither."""
+    texts = {p: p.read_text(encoding="utf-8") for p in (REPO / "src").rglob("*.py")}
+    assert [p for p, t in texts.items() if "import identity_eval" in t or "from identity_eval" in t] == []
+    assert [p.name for p, t in texts.items() if "import cv2" in t] == ["faces.py"]
     code = (
         "import sys, i_am_the_director_now.__main__, i_am_the_director_now.server.api, i_am_the_director_now.domain.runtime;"
         "print('cv2' in sys.modules, any(m.startswith('identity_eval') for m in sys.modules))"

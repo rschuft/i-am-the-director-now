@@ -2,15 +2,19 @@
 // the optional references of a new scene in the starting-image panel. Each reference is one image with a
 // short label and a role; its slot is its position. A change applies from the next segment. Post-S13 I6: a
 // subject can be bound to one identity LoRA the launch loaded (its trigger joins that person's description).
+// Post-S13 L1a: a subject can be filled from a cast actor (its crops, name, views and LoRA).
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  addActorReference,
   addReference,
   bindReferenceLora,
+  fetchCast,
   editReference,
   removeReference,
   reorderReferences,
   replaceReference,
+  type CastActor,
   type DraftReference,
   type LoraOption,
   type ReferenceSlotView,
@@ -103,6 +107,9 @@ export function ReferencePanel({ view, onChanged }: PanelProps) {
           </ol>
         )}
         {view.editable && <AddReference slots={slots} busy={busy} onAdd={(file, label, role) => run(() => addReference(file, label, role))} />}
+        {view.editable && (
+          <AddActor slots={slots} busy={busy} onAdd={(actorId) => run(() => addActorReference(actorId))} />
+        )}
         {error && (
           <p className="field-error" data-testid="references-error">
             {error}
@@ -179,6 +186,11 @@ function ReferenceItem({ slot, others, first, last, busy, loras, onMove, onRun }
         </select>
         {slot.role === "subject" && (loras.length > 0 || slot.lora) && (
           <LoraChoice slot={slot} others={others} loras={loras} busy={busy} onRun={onRun} />
+        )}
+        {slot.actor_id && (
+          <span className="pill" data-testid="ref-cast" title="Filled from the cast: the actor's photos, views and LoRA">
+            cast{slot.views && slot.views.length > 0 ? ` · ${slot.views.length} views` : ""}
+          </span>
         )}
         {warning && <span className="ref-warning">{warning}</span>}
         {problem && <span className="ref-warning">{problem}</span>}
@@ -265,6 +277,91 @@ function LoraChoice({ slot, others, loras, busy, onRun }: LoraChoiceProps) {
         <span className="field-note">No trigger: the binding only labels {slot.label}.</span>
       )}
     </>
+  );
+}
+
+// --- cast actors (post-S13 L1a) ---------------------------------------------------------------------
+
+/** The cast's actors that can fill a subject now (a cropped photo, not in the set yet), read from the server. */
+function useCastActors(): CastActor[] {
+  const [actors, setActors] = useState<CastActor[]>([]);
+  useEffect(() => {
+    let live = true;
+    fetchCast()
+      .then((view) => live && setActors((view.actors ?? []).filter((a) => a.ready > 0)))
+      .catch(() => live && setActors([]));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return actors;
+}
+
+interface AddActorProps {
+  slots: { label: string; role: ReferenceRole; actor_id?: string | null }[];
+  busy: boolean;
+  onAdd: (actorId: string) => Promise<void>;
+}
+
+function AddActor({ slots, busy, onAdd }: AddActorProps) {
+  const actors = useCastActors();
+  const [choice, setChoice] = useState("");
+  const free = actors.filter((a) => !slots.some((s) => s.actor_id === a.actor_id));
+  if (actors.length === 0 || slots.length >= MAX_REFERENCES) return null;
+  return (
+    <div className="ref-add" data-testid="ref-add-actor">
+      <select className="ref-role ref-lora" value={choice} aria-label="Actor from the cast" data-testid="ref-actor" onChange={(e) => setChoice(e.target.value)}>
+        <option value="">Actor from the cast…</option>
+        {free.map((a) => (
+          <option key={a.actor_id} value={a.actor_id} disabled={!canAdd(slots, "subject")}>
+            {a.name}
+            {a.lora_id ? ` · LoRA ${a.lora_id}` : ""}
+          </option>
+        ))}
+      </select>
+      <button
+        type="button"
+        className="primary small"
+        data-testid="ref-actor-submit"
+        disabled={busy || !choice || !canAdd(slots, "subject")}
+        onClick={async () => {
+          await onAdd(choice);
+          setChoice("");
+        }}
+      >
+        Add actor
+      </button>
+      <span className="field-note">Fills a subject from the actor's photos and binds the actor's LoRA.</span>
+    </div>
+  );
+}
+
+/** The cast actors a new scene starts with (sent with the starting image, after the reference images). */
+export function DraftActors({ chosen, drafts, onChange }: { chosen: string[]; drafts: DraftReference[]; onChange: (ids: string[]) => void }) {
+  const actors = useCastActors();
+  if (actors.length === 0) return null;
+  const set = [...drafts, ...chosen.map(() => ({ label: "", role: "subject" as ReferenceRole }))];
+  const full = set.length >= MAX_REFERENCES || !canAdd(set, "subject");
+  return (
+    <div className="ref-add cast-draft" data-testid="seed-actors">
+      <span className="ref-drafts-title">Cast</span>
+      {actors.map((a) => {
+        const on = chosen.includes(a.actor_id);
+        return (
+          <button
+            key={a.actor_id}
+            type="button"
+            className={`secondary small ${on ? "active" : ""}`}
+            aria-pressed={on}
+            data-testid="seed-actor"
+            disabled={!on && full}
+            onClick={() => onChange(on ? chosen.filter((id) => id !== a.actor_id) : [...chosen, a.actor_id])}
+          >
+            {a.name}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 

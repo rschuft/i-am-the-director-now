@@ -38,6 +38,12 @@ fused: every loaded LoRA is fused at launch for every render (I3). A binding app
 submitted revision, like any other reference change, and that revision's record keeps it per slot
 (:func:`record_for`: ``lora`` with ``status`` ``bound``, or ``unavailable`` and why when the LoRA is no
 longer loaded); what it does to the prompt is ``domain/lora_bindings.py``.
+
+**Actors** (post-S13 L1a). A subject may be filled from a cast actor (``ReferenceImage.actor_id``): its image is
+the actor's primary crop (a managed upload like any other), its label the actor's name, and ``views`` the actor's
+crops by view kind, which the reference sheet uses (:func:`msr_slots` carries them as the slot's ``views``). An
+actor appears at most once in a set and is always a subject. A revision's record keeps each such slot's actor and
+view fingerprints (:func:`record_for`); without actors the record is exactly what it was before.
 """
 
 from __future__ import annotations
@@ -146,7 +152,25 @@ def check_set(references: Sequence[ReferenceImage]) -> tuple[ReferenceImage, ...
         ids.add(r.ref_id)
         labels.add(r.label.casefold())
     _check_bindings(items)
+    _check_actors(items)
     return items
+
+
+def _check_actors(items: Sequence[ReferenceImage]) -> None:
+    """An actor fills one subject at most; views belong to a subject (post-S13 L1a)."""
+    actors: set[str] = set()
+    for r in items:
+        if r.actor_id is None and not r.views:
+            continue
+        if r.role != ROLE_SUBJECT:
+            raise ReferenceRejected(f"{r.label!r} comes from the cast and is a subject; it cannot be the background")
+        if r.actor_id is not None:
+            if r.actor_id in actors:
+                raise ReferenceRejected(f"{r.label!r} is already in this scene; an actor appears once")
+            actors.add(r.actor_id)
+        kinds = [v.kind for v in r.views]
+        if len(set(kinds)) != len(kinds) or not all(_SHA_RE.match(v.sha256) and v.path for v in r.views):
+            raise ReferenceRejected("an actor's views are one per kind, each with its file and SHA-256")
 
 
 def _check_bindings(items: Sequence[ReferenceImage]) -> None:
@@ -318,9 +342,18 @@ def bindings_sha256(references: Sequence[ReferenceImage]) -> str | None:
     return hashlib.sha256("\n".join(f"{ref}\t{lora}" for ref, lora in pairs).encode("utf-8")).hexdigest()
 
 
+def views_sha256(references: Sequence[ReferenceImage]) -> str | None:
+    """The fingerprint of the usable references' actors and views (``None``: no usable reference is an actor's)."""
+    rows = [f"{r.ref_id}\t{r.actor_id or ''}\t" + ",".join(f"{v.kind}:{v.sha256}" for v in r.views)
+            for r in usable(references) if r.actor_id is not None or r.views]  # fmt: skip
+    if not rows:
+        return None
+    return hashlib.sha256("\n".join(rows).encode("utf-8")).hexdigest()
+
+
 def record_for(references: Sequence[ReferenceImage], upload_path: str, upload_sha256: str,
                previous_sha256: str | None, *, previous_bindings: str | None = None,
-               loras: Mapping[str, IdentityLora] | None = None) -> dict[str, Any]:  # fmt: skip
+               loras: Mapping[str, IdentityLora] | None = None, previous_views: str | None = None) -> dict[str, Any]:  # fmt: skip
     """A revision's effective reference set, as its session record keeps it (``references_json``).
 
     ``previous_sha256``: the set fingerprint the scene's previous revision recorded (None: this is the
@@ -337,13 +370,19 @@ def record_for(references: Sequence[ReferenceImage], upload_path: str, upload_sh
         for slot, r in zip(slots, use, strict=True):
             if r.lora_id is not None:
                 slot["lora"] = binding_record(r.lora_id, loras)
+            if r.actor_id is not None:
+                slot["actor_id"] = r.actor_id
+            if r.views:
+                slot["views"] = [{"kind": v.kind, "sha256": v.sha256} for v in r.views]
         source = SOURCE_USER
     else:
         slots = [implicit_slot(upload_path, upload_sha256)]
         source = SOURCE_IMPLICIT
     fingerprint = effective_sha256(references, upload_sha256)
     binding_fp = bindings_sha256(references)
-    changed = previous_sha256 is not None and (previous_sha256 != fingerprint or previous_bindings != binding_fp)
+    views_fp = views_sha256(references)
+    changed = previous_sha256 is not None and (previous_sha256 != fingerprint or previous_bindings != binding_fp
+                                               or previous_views != views_fp)  # fmt: skip
     record: dict[str, Any] = {
         "source": source,
         "set_sha256": fingerprint,
@@ -354,6 +393,8 @@ def record_for(references: Sequence[ReferenceImage], upload_path: str, upload_sh
     }
     if binding_fp is not None:
         record["lora_bindings_sha256"] = binding_fp
+    if views_fp is not None:
+        record["views_sha256"] = views_fp
     unavailable = [
         {"ref_id": r.ref_id, "role": r.role, "label": r.label, "sha256": r.sha256, "status": r.status,
          "reason": _REASONS.get(r.status, r.status)}
@@ -409,8 +450,13 @@ def msr_slots(user: Sequence[tuple[Any, ReferenceImage]], starting: tuple[str, s
     """
     if user:
         ordered = [u for u in user if u[1].role == ROLE_SUBJECT] + [u for u in user if u[1].role == ROLE_BACKGROUND]
-        return [{"slot": n, "source": SOURCE_USER, "role": image.role, "label": image.label, "path": str(item.path),
-                 "ref_id": image.ref_id, "sha256": image.sha256} for n, (item, image) in enumerate(ordered, 1)]  # fmt: skip
+        slots = [{"slot": n, "source": SOURCE_USER, "role": image.role, "label": image.label, "path": str(item.path),
+                  "ref_id": image.ref_id, "sha256": image.sha256} for n, (item, image) in enumerate(ordered, 1)]  # fmt: skip
+        for slot, (_, image) in zip(slots, ordered, strict=True):
+            views = getattr(image, "views", ())
+            if views:  # post-S13 L1a: an actor's views (the reference sheet's panels)
+                slot["views"] = [{"kind": v.kind, "path": v.path, "sha256": v.sha256} for v in views]
+        return slots
     if starting is None:
         return []
     path, sha = starting

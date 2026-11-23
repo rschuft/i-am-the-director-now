@@ -59,6 +59,13 @@ on or off) is recorded under ``recipe_json["tone_hold"]``; with the switch on, t
 look in its optional ``tone_hold`` key and the worker's report is recorded as ``applied``. A direction the director
 marks ``lighting_requested`` is not held and re-anchors the look. Off: the request is exactly what it was.
 
+The cast (post-S13 L1a): ``cast`` is the launch's :class:`~..cast.library.CastLibrary` (actors, photos, boxes,
+crops, captions drafted by the director in the background). :meth:`SceneRuntime.add_actor_reference` (and
+``submit_seed(actors=...)``) fills a subject slot from an actor: its primary crop normalized into the managed uploads,
+the actor's name as the label, its crops as the slot's views (the reference sheet's panels, verified by SHA-256 at
+each render; a view whose crop changed or is gone is left out) and its LoRA bound through the I6 binding when this
+launch loaded it. Without actors nothing differs from before.
+
 Scene memory (S10) is SQLite (:class:`~..persistence.store.SqliteSceneStore`): every step's
 changes are saved in one transaction inside the same critical section, so a publish (the
 rename) is followed by its commit before any other event is handled. On construction,
@@ -108,6 +115,7 @@ from i_am_the_director_now.domain.types import (
     PublishBundle,
     ReferenceImage,
     ReferencesChanged,
+    ReferenceView,
     RenderAction,
     RenderOutcome,
     RenderProfile,
@@ -279,6 +287,16 @@ class ServiceDirector:
     ) -> DirectorResult:
         return self.service.director.resolve_direction(anchor, instruction, context, prompt_sha, **references)
 
+    def caption_image(self, image: Path, previous: str | None = None) -> Any:
+        """A cast crop's training caption (post-S13 L1a), drafted by the resident director."""
+        return self.service.director.caption_image(image, previous)
+
+    def caption_key(self) -> tuple[str, str]:
+        """``(director id, caption request SHA-256)``: with the crop's SHA-256, a caption draft's cache key."""
+        from i_am_the_director_now.steering.director import caption_request_sha256
+
+        return self.service.director.bundle_id, caption_request_sha256()
+
 
 class FFmpegMedia:
     """:class:`MediaPort` over the S04 media modules, rooted at one media directory."""
@@ -390,6 +408,20 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _with_verified_views(image: ReferenceImage) -> ReferenceImage:
+    """``image`` keeping only the views whose crop still matches its SHA-256 (post-S13 L1a); fewer than two: none."""
+    if not image.views:
+        return image
+    kept: list[ReferenceView] = []
+    for view in image.views:
+        try:
+            if _sha256_file(Path(view.path)) == view.sha256:
+                kept.append(view)
+        except OSError:
+            continue
+    return dataclasses.replace(image, views=tuple(kept) if len(kept) >= 2 else ())
+
+
 class StoreDescriptionCache:
     """The director's reference descriptions, cached in SQLite (post-S13 I4); writes go through the runtime."""
 
@@ -480,13 +512,17 @@ class SceneRuntime:
         identity_loras: Sequence[IdentityLora] = (),
         reference_sheet: Any = None,
         reference_sheet_note: str | None = None,
+        cast: Any = None,
     ) -> None:
         self.director = director
         self.renderer = renderer
         self.media = media
         self.prompts = prompts  # the editable prompts (steering.prompts.PromptCatalog), for Settings
         # The runtime owns its store (closed with it); without one, a private in-memory database.
-        self.store = store if store is not None else SqliteSceneStore.in_memory(MediaRoots.of(media))
+        self.store = store if store is not None else SqliteSceneStore.in_memory(
+            MediaRoots.of(media, None if cast is None else cast.root))  # fmt: skip
+        # Post-S13 L1a: the cast (cast.library.CastLibrary built on this store, closed with the runtime) or None.
+        self.cast = cast
         self.render_timeout_s = render_timeout_s
         self._clock = clock
         self._owned = list(owned)
@@ -588,6 +624,7 @@ class SceneRuntime:
         size: tuple[int, int] | None = None,
         direct: bool = False,
         references: Sequence[ReferenceUpload] = (),
+        actors: Sequence[str] = (),
     ) -> int:
         """Normalize a starting image and open a new scene epoch; return its revision.
 
@@ -595,11 +632,12 @@ class SceneRuntime:
         new scene's render size (one of ``recipe.SIZES``; default the recipe default): the upload is
         normalized to it and every render of the scene uses it. ``direct``: the seed prompt is sent
         to LTX as typed (no director). ``references``: the scene's reference images in slot order (post-S13
-        I4), each normalized into the managed uploads. Raises ``AnchorError`` for an unusable image and
+        I4), each normalized into the managed uploads. ``actors``: cast actors filling subject slots after
+        those (post-S13 L1a). Raises ``AnchorError`` for an unusable image, ``KeyError`` for an unknown actor and
         ``SubmissionRejected`` for an unsupported size or reference set (nothing changes).
         """
         self._check_open()
-        if len(references) > refs.MAX_REFERENCES:
+        if len(references) + len(actors) > refs.MAX_REFERENCES:
             raise SubmissionRejected(f"a scene has at most {refs.MAX_REFERENCES} references")
         for item in references:
             try:
@@ -618,11 +656,18 @@ class SceneRuntime:
         try:
             for item in references:
                 images.append(self._normalized_reference(item.source, item.label, item.role))
+            for actor_id in actors:
+                images.append(self._actor_reference(actor_id))
+            try:
+                refs.check_set(images)
+            except refs.ReferenceRejected as exc:
+                raise SubmissionRejected(str(exc)) from None
             step = self._deliver(SeedSubmitted(os.path.realpath(upload.path), upload.sha256, seed_prompt, self._clock(),
                                                (width, height), direct, tuple(images)))  # fmt: skip
-        except (AnchorError, SubmissionRejected):
+        except (AnchorError, SubmissionRejected, KeyError):
             # Nothing was accepted: the images normalized for this submission are not kept.
-            self._drop_files([upload.path, *(r.path for r in images)] if references else [r.path for r in images])
+            self._drop_files([upload.path, *(r.path for r in images)] if references or actors else
+                             [r.path for r in images])  # fmt: skip
             raise
         assert step.revision is not None
         return step.revision
@@ -679,6 +724,46 @@ class SceneRuntime:
         new = self._normalized_reference(source, label, role)
         self._change_references("add", lambda current: refs.added(current, new, position), new)
         return new
+
+    def _actor_reference(self, actor_id: str) -> ReferenceImage:
+        """A subject slot filled from a cast actor (post-S13 L1a): primary crop, name, views, loaded LoRA.
+
+        Raises ``KeyError`` (no such actor) or ``SubmissionRejected`` (no cast, or no crop yet).
+        """
+        from i_am_the_director_now.cast.library import CastRejected
+
+        if self.cast is None:
+            raise SubmissionRejected("the cast is not available in this runtime")
+        try:
+            material = self.cast.scene_material(actor_id)
+            refs.checked_label(material.name)
+        except (CastRejected, refs.ReferenceRejected) as exc:
+            raise SubmissionRejected(str(exc)) from None
+        image = self._normalized_reference(material.primary, material.name, refs.ROLE_SUBJECT)
+        loaded = {lora.id for lora in self.identity_loras}
+        lora = material.lora_id if material.lora_id in loaded else None
+        return dataclasses.replace(image, actor_id=material.actor_id, views=material.views, lora_id=lora)
+
+    def add_actor_reference(self, actor_id: str, *, position: int | None = None) -> ReferenceImage:
+        """Fill a subject slot of the current scene from a cast actor (from its next revision on; post-S13 L1a)."""
+        self._check_open()
+        if len(self.references()) >= refs.MAX_REFERENCES:
+            raise SubmissionRejected(f"a scene has at most {refs.MAX_REFERENCES} references")
+        if any(r.actor_id == actor_id for r in self.references()):
+            raise SubmissionRejected("this actor is already in the scene; an actor appears once")
+        new = self._actor_reference(actor_id)
+        self._change_references("add", lambda current: refs.added(current, new, position), new)
+        return new
+
+    def cast_view(self) -> dict[str, Any] | None:
+        """The Cast screen's view (post-S13 L1a), with the identity LoRAs an actor can be bound to; None: no cast."""
+        if self.cast is None:
+            return None
+        loaded = [lora.id for lora in self.identity_loras]
+        view = self.cast.view(loaded)
+        view["loras"] = [{"id": lora.id, "trigger": refs.usable_trigger(lora.trigger)[0], "strength": lora.strength}
+                         for lora in self.identity_loras]  # fmt: skip
+        return view
 
     def replace_reference(self, ref_id: str, source: Path) -> ReferenceImage:
         """Replace a reference's image (it keeps its slot, label and role)."""
@@ -1136,6 +1221,8 @@ class SceneRuntime:
         self._gpu_lane.stop()
         for lane in (self._director_lane, self._gpu_lane):
             lane.thread.join(timeout_s)
+        if self.cast is not None:
+            self.cast.close()  # its caption thread ends before the director it drafts with
         for close in reversed(self._owned):
             try:
                 close()
@@ -1399,7 +1486,8 @@ class SceneRuntime:
             reason = None if not enabled else self._mechanism_note(None)
             return None, refs.recipe_record(mode="none", identity_hold=enabled, available=available, reason=reason)
         dropped_ids = {d["ref_id"] for d in dropped}
-        user = list(zip(sent, [r for r in job.references if r.ref_id not in dropped_ids], strict=True))
+        user = list(zip(sent, [_with_verified_views(r) for r in job.references if r.ref_id not in dropped_ids],
+                        strict=True))  # fmt: skip
         starting = None
         if not user and job.starting_image is not None:
             path = os.path.realpath(job.starting_image.path)
@@ -1575,6 +1663,31 @@ def identity_loras_of(gpu: Any) -> tuple[IdentityLora, ...]:
                  for lora in getattr(gpu, "loras", ()) if lora.kind == "identity")  # fmt: skip
 
 
+def start_cast(settings: Any, store: SqliteSceneStore, *, captioner: Any = None) -> Any:
+    """The launch's cast (post-S13 L1a): the cast folder, the pinned face detector (built on first use; without it
+    boxes are drawn by hand) and the director as captioner."""
+    from i_am_the_director_now.cast.library import CastLibrary
+
+    def detector() -> Any:
+        from i_am_the_director_now.cast.faces import FaceDetector
+
+        return FaceDetector(settings.face_detector_dir)
+
+    settings.cast_dir.mkdir(parents=True, exist_ok=True)
+    return CastLibrary(settings.cast_dir, store, detector_factory=detector, captioner=captioner)
+
+
+def record_lora_detections(store: SqliteSceneStore, gpu: Any) -> None:
+    """Persist what the LoRA slot's header detection found (post-S13 L1a): the app never writes into the override
+    folders, so detected kinds, base models and triggers live in app-owned state."""
+    from i_am_the_director_now.persistence.cast import CastRows
+
+    found = {lora.sha256: lora for lora in (*getattr(gpu, "loras", ()), getattr(gpu, "reference_adapter", None),
+                                            getattr(gpu, "reference_sheet", None)) if lora is not None}  # fmt: skip
+    CastRows(store).save_lora_detections(lora.detection_row() for lora in found.values()
+                                         if hasattr(lora, "detection_row"))  # fmt: skip
+
+
 def start_scene_runtime(
     settings: Any,
     *,
@@ -1617,7 +1730,7 @@ def start_scene_runtime(
     tools = FFmpegTools.from_settings(settings)
     media = FFmpegMedia(tools, media_root or settings.media_dir)
     if store is None:
-        store = SqliteSceneStore.open(settings.state_db_file, MediaRoots.of(media))
+        store = SqliteSceneStore.open(settings.state_db_file, MediaRoots.of(media, settings.cast_dir))
     try:
         # The editable prompts (post-S13 D-ui); opening them adopts an edit file that only repeats
         # its default (the pre-D-ui first-use copy of the director prompt) as unedited.
@@ -1630,13 +1743,18 @@ def start_scene_runtime(
     except BaseException:
         store.close()
         raise
+    director = ServiceDirector(service)
+    cast = None
     try:
+        cast = start_cast(settings, store, captioner=director)
         runtime = SceneRuntime(
-            director=ServiceDirector(service), renderer=client, media=media, gpu_bundle_id=gpu.bundle_id,
+            director=director, renderer=client, media=media, gpu_bundle_id=gpu.bundle_id,
             store=store, owned=(service.close, client.stop), prompts=prompts, identity_loras=identity_loras,
-            **hold.runtime_kwargs(),
+            cast=cast, **hold.runtime_kwargs(),
         )  # fmt: skip
     except BaseException:
+        if cast is not None:
+            cast.close()
         service.close()
         client.stop()
         store.close()
@@ -1644,6 +1762,7 @@ def start_scene_runtime(
     try:
         report = launch_report(service.selection, gpu, settings, director_fallback=service.fallback_reason)
         runtime.record_model_launch(service.director.bundle_id, gpu.bundle_id, report)
+        record_lora_detections(store, gpu)
     except BaseException:
         runtime.close()
         raise

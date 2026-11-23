@@ -991,3 +991,297 @@ button.icon {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
+
+/* --- cast (post-S13 L1a) -------------------------------------------------------------------- */
+
+.modal.cast-modal {
+  width: min(1180px, 100%);
+  min-height: min(720px, calc(100dvh - 32px));
+}
+
+.cast-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.cast-progress .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--busy);
+}
+
+.cast-note {
+  margin-top: 8px;
+}
+
+.cast-layout {
+  display: grid;
+  grid-template-columns: 220px 1fr;
+  gap: 16px;
+  margin-top: 12px;
+}
+
+.cast-actors {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cast-actor-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cast-actor {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.cast-actor.active {
+  border-color: var(--accent);
+}
+
+.cast-actor-name {
+  font-weight: 600;
+}
+
+.cast-actor-meta {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.cast-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cast-add .ref-label {
+  width: 100%;
+}
+
+.cast-actor-editor {
+  min-width: 0;
+}
+
+.cast-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.cast-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.cast-field > input,
+.cast-field > select {
+  color: var(--text);
+  font-size: 15px;
+}
+
+.cast-field .field-note {
+  margin: 0;
+}
+
+.cast-trigger {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  width: 10em;
+}
+
+.cast-actions {
+  margin-left: auto;
+  align-self: center;
+  display: flex;
+  gap: 6px;
+}
+
+button.secondary.small.danger {
+  border-color: var(--error);
+  color: var(--error);
+}
+
+.cast-photo-add {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0;
+}
+
+.cast-photos {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+}
+
+.cast-photo {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cast-frame {
+  position: relative;
+  margin: 0 auto;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg);
+  touch-action: none;
+  cursor: crosshair;
+  user-select: none;
+}
+
+.cast-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  pointer-events: none;
+}
+
+.cast-face {
+  position: absolute;
+  border: 2px dashed rgb(255 255 255 / 0.85);
+  border-radius: 6px;
+  background: rgb(242 179 61 / 0.08);
+  cursor: pointer;
+  padding: 0;
+}
+
+.cast-face:hover,
+.cast-face:focus-visible {
+  border-color: var(--accent);
+  background: rgb(242 179 61 / 0.2);
+  outline: none;
+}
+
+.cast-box {
+  position: absolute;
+  border: 2px solid var(--accent);
+  box-shadow: 0 0 0 9999px rgb(0 0 0 / 0.45);
+  cursor: move;
+}
+
+.cast-box.dragging {
+  border-style: dashed;
+}
+
+.cast-box-handle {
+  position: absolute;
+  right: -7px;
+  bottom: -7px;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  background: var(--accent);
+  cursor: nwse-resize;
+}
+
+.cast-hint {
+  margin: 0;
+}
+
+.cast-tools button.icon {
+  margin-left: auto;
+}
+
+.cast-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.cast-tools button.secondary.small,
+.cast-caption-head button.secondary.small {
+  height: 32px;
+  padding: 0 10px;
+}
+
+.cast-crop-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.cast-crop {
+  height: 64px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+}
+
+.cast-crop.portrait {
+  height: 96px;
+}
+
+.cast-caption {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cast-caption-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cast-caption-head .field-note {
+  margin: 0;
+  flex: 1;
+}
+
+.cast-trigger-chip {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.cast-caption-text {
+  min-height: 72px;
+  font-size: 13px;
+}
+
+.cast-empty {
+  align-self: start;
+}
+
+.cast-draft {
+  margin-top: 6px;
+}
+
+@media (max-width: 760px) {
+  .cast-layout {
+    grid-template-columns: 1fr;
+  }
+}

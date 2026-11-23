@@ -331,6 +331,83 @@ _V8 = ("ALTER TABLE scenes ADD COLUMN recipe_json TEXT",)
 
 _V9 = ("ALTER TABLE scene_references ADD COLUMN lora_id TEXT",)
 
+# --- migration 10: the cast (post-S13 L1a) -------------------------------------------------------
+#
+# ``actors``: each actor defined once - the user's name for them (user words: never logged), a trigger token
+# (generated from the name, unique case-insensitively, then stable; ``trigger_origin`` says whether the user
+# edited it), the identity LoRA bound to the actor (NULL: none) and whether one is to be trained later (L1b).
+# ``actor_photos``: the actor's photos in order. Files live in the cast folder (``<state>\cast\<actor id>\``,
+# outside the media tree and its reclaimer); ``file``/``crop_file`` are relative to it. ``faces_json`` is the face
+# detector's finding (boxes, landmarks, scores, the detector id), ``box_json`` the chosen subject box in photo
+# pixels (NULL: none chosen yet, e.g. several faces and no click) with its origin (``proposed`` / ``user``), framing
+# and bucket, the crop's file, SHA-256 and size, whether it was enlarged, its view kind (detected or the user's)
+# and its caption (drafted by the director or edited by the user; NULL: none yet). ``crop_captions``: the director's
+# caption drafts cached by crop SHA-256, director and caption request. ``lora_detections``: what the LoRA slot's
+# header detection found per file (kind, base model, trigger and the evidence), persisted here because the app
+# never writes into the override folders. ``scene_references.actor_id`` / ``views_json``: a subject filled from an
+# actor and its further views (kind, cast file, SHA-256). Existing rows get NULL: no scene used the cast before.
+
+_V10 = (
+    """CREATE TABLE actors (
+        actor_id TEXT PRIMARY KEY,        -- 'actor_<16 hex>'
+        name TEXT NOT NULL,               -- the user's words: never logged
+        trigger TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        trigger_origin TEXT NOT NULL CHECK (trigger_origin IN ('generated', 'edited')),
+        lora_id TEXT,                     -- the bound identity LoRA (its LoRA slot id); NULL: none
+        lora_training INTEGER NOT NULL DEFAULT 0 CHECK (lora_training IN (0, 1)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE actor_photos (
+        photo_id TEXT PRIMARY KEY,        -- 'photo_<16 hex>'
+        actor_id TEXT NOT NULL REFERENCES actors (actor_id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        file TEXT NOT NULL,               -- relative to the cast folder
+        sha256 TEXT NOT NULL,
+        width INTEGER NOT NULL,
+        height INTEGER NOT NULL,
+        faces_json TEXT NOT NULL,
+        box_json TEXT,
+        box_origin TEXT CHECK (box_origin IS NULL OR box_origin IN ('proposed', 'user')),
+        framing TEXT CHECK (framing IS NULL OR framing IN ('head', 'body')),
+        orientation TEXT CHECK (orientation IS NULL OR orientation IN ('landscape', 'portrait')),
+        crop_file TEXT,
+        crop_sha256 TEXT,
+        crop_width INTEGER,
+        crop_height INTEGER,
+        upscaled INTEGER NOT NULL DEFAULT 0 CHECK (upscaled IN (0, 1)),
+        view TEXT CHECK (view IS NULL OR view IN ('face', 'three_quarter', 'profile', 'full')),
+        view_origin TEXT CHECK (view_origin IS NULL OR view_origin IN ('detected', 'user')),
+        caption TEXT,                     -- without the trigger (the trainer prepends it)
+        caption_origin TEXT CHECK (caption_origin IS NULL OR caption_origin IN ('drafted', 'edited')),
+        caption_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""",
+    "CREATE INDEX actor_photos_by_actor ON actor_photos (actor_id, position)",
+    """CREATE TABLE crop_captions (
+        crop_sha256 TEXT NOT NULL,
+        director_id TEXT NOT NULL,
+        request_sha256 TEXT NOT NULL,
+        caption TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (crop_sha256, director_id, request_sha256)
+    )""",
+    """CREATE TABLE lora_detections (
+        sha256 TEXT NOT NULL,
+        lora_id TEXT NOT NULL,
+        ref TEXT NOT NULL,                -- relative display path (overrides/lora/...)
+        kind TEXT NOT NULL,
+        base_model TEXT NOT NULL,
+        trigger TEXT,
+        evidence_json TEXT NOT NULL,      -- where each value came from (header metadata key, tensors, manifest)
+        detected_at TEXT NOT NULL,
+        PRIMARY KEY (sha256, lora_id)
+    )""",
+    "ALTER TABLE scene_references ADD COLUMN actor_id TEXT",
+    "ALTER TABLE scene_references ADD COLUMN views_json TEXT",
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
     Migration(2, "model bundle selection per launch", _V2),
@@ -341,6 +418,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(7, "scene reference images, their descriptions and per-revision reference sets", _V7),
     Migration(8, "per-revision render recipe record (reference adapter mode)", _V8),
     Migration(9, "identity LoRA bound to a subject reference", _V9),
+    Migration(10, "the cast: actors, photos, crops, captions; LoRA detections; actor references", _V10),
 )
 SCHEMA_VERSION = MIGRATIONS[-1].version
 

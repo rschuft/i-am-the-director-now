@@ -27,7 +27,7 @@ METHOD = "LTX-2.5 IC-LoRA Ingredients (reference sheet)"
 KIND = "reference-sheet"
 UNAVAILABLE_NO_SHEET_LORA = (
     "No reference-sheet IC-LoRA is installed. Put Lightricks' LTX-2.5 IC-LoRA Ingredients in "
-    ".local\\models\\overrides\\lora\\<name>\\ with a manifest.toml (kind = \"reference-sheet\") and restart the app."
+    ".local\\models\\overrides\\lora\\<name>\\ (its own folder or the file itself: its kind is detected from the file) and restart the app."
 )
 
 

@@ -2,8 +2,10 @@
 
 Downloads only the named files of each bundle into ``.local/models/downloaded/<bundle>/``,
 verifies bytes and SHA-256, updates ``models.lock.json`` and writes the read-only
-``.local/models/bundles.json``. Bundles are processed independently. Exit codes: 0 all
-bundles verified, 3 a gated bundle needs license acceptance/login, 1 any other failure.
+``.local/models/bundles.json``. Bundles are processed independently. ``face-detector``
+(post-S13 L1a) is the Cast screen's pinned YuNet model (``models/face_detector.py``), fetched
+from the OpenCV Zoo into ``.local/models/downloaded/face-detector/``. Exit codes: 0 all
+verified, 3 a gated bundle needs license acceptance/login, 1 any other failure.
 """
 
 from __future__ import annotations
@@ -11,8 +13,22 @@ from __future__ import annotations
 import argparse
 import sys
 
+from i_am_the_director_now.models import face_detector
 from i_am_the_director_now.models.manifest import BUNDLE_SPECS
 from i_am_the_director_now.settings import load_settings
+
+
+def fetch_face_detector(directory, log, error) -> int:
+    model = face_detector.YUNET
+    try:
+        path, downloaded = face_detector.fetch(directory)
+    except (face_detector.DetectorUnavailable, OSError) as exc:
+        error(f"{face_detector.BUNDLE}: {exc}")
+        return 1
+    how = "downloaded and verified" if downloaded else "already verified"
+    log(f"{face_detector.BUNDLE}: {model.name} {how} ({model.size} bytes, sha256 {model.sha256}, {model.license}) "
+        f"-> {path}")  # fmt: skip
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -22,26 +38,35 @@ def main(argv: list[str] | None = None) -> int:
     fetch.add_argument(
         "--bundle",
         action="append",
-        choices=list(BUNDLE_SPECS),
+        choices=[*BUNDLE_SPECS, face_detector.BUNDLE],
         help="bundle to fetch (repeatable; default: all)",
     )
     args = parser.parse_args(argv)
 
     settings = load_settings()
-    from i_am_the_director_now.models.downloader import HfHubClient, configure_hub_environment, run_fetch
-
-    configure_hub_environment(settings.cache_dir / "huggingface")
-    names = args.bundle or list(BUNDLE_SPECS)
+    log = lambda line: print(line, flush=True)  # noqa: E731
+    error = lambda line: print(line, file=sys.stderr, flush=True)  # noqa: E731
+    names = args.bundle or [*BUNDLE_SPECS, face_detector.BUNDLE]
+    codes = []
+    if face_detector.BUNDLE in names:  # small and ungated: first
+        codes.append(fetch_face_detector(settings.face_detector_dir, log, error))
     specs = [BUNDLE_SPECS[name] for name in BUNDLE_SPECS if name in names]
-    return run_fetch(
-        specs,
-        lock_path=settings.models_lock_file,
-        downloaded_root=settings.models_downloaded_dir,
-        manifest_path=settings.bundle_manifest_file,
-        hub=HfHubClient(settings.repo_root),
-        log=lambda line: print(line, flush=True),
-        error=lambda line: print(line, file=sys.stderr, flush=True),
-    )
+    if specs:
+        from i_am_the_director_now.models.downloader import HfHubClient, configure_hub_environment, run_fetch
+
+        configure_hub_environment(settings.cache_dir / "huggingface")
+        codes.append(run_fetch(
+            specs,
+            lock_path=settings.models_lock_file,
+            downloaded_root=settings.models_downloaded_dir,
+            manifest_path=settings.bundle_manifest_file,
+            hub=HfHubClient(settings.repo_root),
+            log=log,
+            error=error,
+        ))  # fmt: skip
+    if 1 in codes:
+        return 1
+    return max(codes, default=0)
 
 
 if __name__ == "__main__":

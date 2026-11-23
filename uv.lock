@@ -249,6 +249,7 @@ dependencies = [
     { name = "huggingface-hub" },
     { name = "ltx-core" },
     { name = "ltx-pipelines" },
+    { name = "opencv-python-headless" },
     { name = "python-multipart" },
     { name = "torch" },
     { name = "torchvision" },
@@ -259,7 +260,6 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "httpx" },
-    { name = "opencv-python-headless" },
     { name = "playwright" },
     { name = "pytest" },
 ]
@@ -270,6 +270,7 @@ requires-dist = [
     { name = "huggingface-hub", specifier = "==1.33.0" },
     { name = "ltx-core", git = "https://github.com/Lightricks/LTX-2.git?subdirectory=packages%2Fltx-core&rev=f0f2f8607189c78a72420b2b63cb1975b5eca179" },
     { name = "ltx-pipelines", git = "https://github.com/Lightricks/LTX-2.git?subdirectory=packages%2Fltx-pipelines&rev=f0f2f8607189c78a72420b2b63cb1975b5eca179" },
+    { name = "opencv-python-headless", specifier = "==4.14.0.94" },
     { name = "python-multipart", specifier = ">=0.0.20" },
     { name = "torch", specifier = "==2.13.0+cu132", index = "https://download.pytorch.org/whl/cu132" },
     { name = "torchvision", specifier = "==0.28.0+cu132", index = "https://download.pytorch.org/whl/cu132" },
@@ -280,7 +281,6 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "httpx", specifier = ">=0.27" },
-    { name = "opencv-python-headless", specifier = "==4.14.0.94" },
     { name = "playwright", specifier = ">=1.65" },
     { name = "pytest", specifier = ">=8.3" },
 ]

@@ -48,7 +48,7 @@ SLOT_TIME_OFFSETS = "pic1_based_negative_time"
 SLOT_EMBEDDING_TYPE = "fourier_mlp"
 UNAVAILABLE_NO_ADAPTER = (
     "No reference adapter is installed. Put the Licon MSR V2 LoRA in .local\\models\\overrides\\lora\\<name>\\ "
-    "with a manifest.toml (kind = \"reference-adapter\") and restart the app."
+    "(its own folder or the file itself: its kind is detected from the file) and restart the app."
 )
 
 

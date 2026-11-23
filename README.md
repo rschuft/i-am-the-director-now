@@ -91,7 +91,9 @@ pwsh -NoProfile -File scripts\bootstrap.ps1 -Dev -Models
 This fetches the CPU director bundle (`unsloth/gemma-4-E2B-it-GGUF`, ~4 GB) and
 the LTX-2.5 bundle (`Lightricks/LTX-2.5`, ~71 GB) at the revisions in
 `models.lock.json`, verifies every file's size and SHA-256, and writes
-`.local\models\bundles.json`. The bundles are independent: if the gated LTX
+`.local\models\bundles.json`. It also fetches the Cast's face detector (YuNet from the OpenCV
+Zoo, 232 KB, MIT) into `.local\models\downloaded\face-detector\`, checked against its pinned
+SHA-256. The bundles are independent: if the gated LTX
 download is refused, bootstrap prints one actionable message and exits with code
 3 while the director bundle still completes. Fix access and re-run; finished
 files are not downloaded again.
@@ -99,7 +101,7 @@ files are not downloaded again.
 The same step without bootstrap:
 
 ```powershell
-.venv\Scripts\python.exe -I -m i_am_the_director_now.models fetch [--bundle director|ltx]
+.venv\Scripts\python.exe -I -m i_am_the_director_now.models fetch [--bundle director|ltx|face-detector]
 ```
 
 ## Start
@@ -254,6 +256,39 @@ To start over with another image, press *Add image* next to the direction box; t
 image begins a new scene. Reloading the page, or restarting the app, brings back the
 whole scene: it plays from its first segment, and the next direction continues from the last one.
 
+### The Cast: actors you define once
+
+The **Cast** button (top right, next to *Settings*) opens the cast: the people of your scenes, each defined
+once and reused in any scene. Cast only people you have the right to use: yourself, people who agreed to it,
+or fictional characters. The app detects and proposes; you only correct.
+
+1. **Add an actor**: type a name ("Anna") and press *Add actor*. The app gives the actor a **trigger**, one rare
+   word made from the name (for example `annakzq`): the word an identity LoRA of this actor is trained on and
+   that prompts use. It stays the same when you rename the actor; you can change it (4-24 lowercase letters and
+   digits, unique).
+2. **Add photos** (several at once; a photo may show several people). For each photo the face detector
+   (YuNet) runs at once:
+   - **one person**: the box (head and shoulders) and the crop are chosen for you; nothing to click;
+   - **several people**: each face is marked; click the one who is this actor;
+   - **no face found** (or the detector is not installed): drag a box around the person.
+   Drag a box to move it, drag its corner to resize it; *Full body* switches to the full-body proposal (from the
+   face and adult body proportions), and the size button switches between the trainer's two crop sizes, **768×448**
+   and **448×768**. A box under 448 px on its short side is enlarged, and the photo says so.
+3. **Captions**: each crop gets a caption drafted by the director (in the background, one crop at a time; the
+   window shows "Drafting captions: 2 of 5 done"). It describes only what the crop shows; the trainer puts the
+   trigger in front (`annakzq A woman with ...`, the chip before the text). Edit any caption; an edited caption is
+   never overwritten (*Draft again* asks for a new one). Each photo also has a **view** (face close-up,
+   three-quarter, profile, full body), detected from the box and the face, which you can change.
+4. **LoRA**: *None*, *Training later* (an identity LoRA will be trained for this actor) or *Bound* to one of the
+   identity LoRAs this launch loaded (see *LoRAs* below).
+
+**Using an actor in a scene.** In the scene's *References* panel choose the actor under *Actor from the cast* and
+press *Add actor* (or, for a new scene, pick actors under *Cast* in the starting-image panel). The actor fills a
+subject slot: its best crop (a face close-up first) is the reference image, its name the label, its crops by view
+kind go to the reference sheet when Identity hold runs through it, and its LoRA is bound (trigger and all) when
+this launch loaded it. Like any reference change it applies from the next segment. Photos and crops stay in
+`.local\cast\` (never cleaned up by the media storage limit); deleting an actor deletes its folder.
+
 ### What to expect
 
 Measured on the target PC (RTX 5090, 64 GB RAM) at the default 768×448
@@ -293,6 +328,7 @@ The page uses the loopback HTTP API (S07):
 |---|---|
 | `POST /api/seed` | Multipart `image` plus an optional `seed_prompt` (and `direct=true` to send it to LTX as typed). Image only = the image is the first scene (literal anchor); with a seed prompt, an opening action renders from it first. Starts a new scene at the size chosen in Settings; returns `epoch` and `revision`. |
 | `/api/references` | The current scene's reference images: `GET`; `POST` multipart `image`, `label`, `role` (`subject` or `background`) adds one; `PATCH /api/references/{id}` JSON `{"label", "role"}`; `PUT /api/references/{id}/image` multipart `image` replaces the image; `DELETE /api/references/{id}`; `PUT /api/references/order` JSON `{"order": [ids]}`. `POST /api/seed` also takes up to five `reference` images with a `references` JSON part `[{"label": "Anna", "role": "subject"}]`. A change applies from the next segment. |
+| `/api/cast` | The cast: `GET` (actors, photos, boxes, crops, captions, caption progress); `POST /api/cast/actors` `{"name"}`; `PATCH /api/cast/actors/{id}` `{"name", "trigger", "lora", "lora_training"}`; `DELETE` it; `POST /api/cast/actors/{id}/photos` multipart `image`; `PUT /api/cast/photos/{id}/box` `{"face": n}` or `{"box": {x, y, w, h}}`, plus `framing` (`head`/`body`) and `orientation` (`landscape`/`portrait`); `PATCH /api/cast/photos/{id}` `{"caption", "view"}`; `POST .../caption` drafts again; `DELETE` a photo. `GET /cast/{actor}/{file}` serves a photo or crop. `POST /api/references/actor` `{"actor"}` fills a subject of the current scene; `POST /api/seed` takes a `cast` part (a JSON list of actor ids). |
 | `POST /api/scene` | JSON `{"instruction": "...", "direct": false}`: the next direction (kept verbatim, at most 2000 characters; `"direct": true` = director off, sent as typed). Returns its `revision`. Sent before the scene's opening is committed, it waits. |
 | `GET /api/state` | The scene's segments in order, the current action and anchor media URLs, preview, rendering status, recent directions, preferences, the startup recovery report, the read-only model selection (`diagnostics.models`) and media storage (`diagnostics.media`). |
 | `GET /api/events` | Server-sent events of every state change, resumable with `Last-Event-ID` (or `?after=<seq>` from the state). |
@@ -420,6 +456,9 @@ default:
 # Reference images and identity LoRA binding with the real director (scratch folders, a synthetic LoRA manifest)
 .venv\Scripts\python.exe -I -m pytest -m director_live tests\contract\test_references_live.py tests\contract\test_lora_binding_live.py
 
+# Cast captions drafted by the real director (scratch folders; the pinned YuNet when fetched)
+.venv\Scripts\python.exe -I -m pytest -m director_live tests\contract\test_cast_live.py
+
 # Model replacements across real launches (hard links; runs only while .local\models\overrides is empty)
 .venv\Scripts\python.exe -I -m pytest -m director_live tests\contract\test_model_overrides_live.py
 
@@ -444,14 +483,15 @@ Nothing below is committed; `.venv\` and `.local\` are Git-ignored.
 | `.venv\` | CPython 3.12 environment synced from `uv.lock` |
 | `.local\tools\` | Pinned `uv` and llama.cpp binaries |
 | `.local\upstream\LTX-2\` | Read-only pinned LTX-2 source checkout |
-| `.local\models\downloaded\<bundle>\` | Verified model files |
+| `.local\models\downloaded\<bundle>\` | Verified model files (`face-detector\` holds the Cast's YuNet model) |
 | `.local\models\bundles.json` | Read-only list of the bundles verified on this machine |
 | `.local\models\overrides\<slot>\` | Your replacement models (see *Replacing models*); empty = the downloaded defaults |
 | `.local\config\ffmpeg.json` | FFmpeg location and hashes recorded by bootstrap |
 | `.local\config\director.system.md`, `appearance.request.md` | Your edits of the built-in prompts (Settings); a missing file means the shipped original. An `idle.prompt.md` left by an earlier version is no longer read |
 | `.local\cache\` | uv, Hugging Face and other download caches; `model-hashes.json` caches replacement-model SHA-256; `web-build.json` stamps the `web\dist` build |
 | `.local\media\` | Generated media, capped at 2 GiB (see *Storage*): `staging\`, `published\`, `uploads\`, `trash\` |
-| `.local\data\state.sqlite3` | Scene memory (SQLite): scenes, directions, scene context, preferences, model selection per launch |
+| `.local\data\state.sqlite3` | Scene memory (SQLite): scenes, directions, scene context, preferences, model selection per launch, the cast (actors, photos, captions) and the LoRA detections |
+| `.local\cast\<actor>\` | The cast's photos and crops (PNG, no metadata); outside the media storage limit |
 | `.local\logs\` | Logs: `gpu-worker.log`, `director-llama-server.log` (a new file at each start; the previous runs are kept as `.log.1` ... `.log.4`, at most 4 MiB each), `update.log` |
 
 ## Scene memory and restarts
@@ -586,28 +626,38 @@ director fallback, and the previous launch as `last_known_good`) and
 
 A LoRA changes the video transformer a little (for example to keep one person's
 face). LoRAs are loaded at startup, like every replacement, and there is no
-LoRA menu. Put each LoRA in **its own folder** under `.local\models\overrides\lora\`:
+LoRA menu. Drop the `.safetensors` file **directly** into `.local\models\overrides\lora\` (its name without
+`.safetensors` is its id), or into **its own folder** there:
 
 ```text
 .local\models\overrides\lora\
+    anna-ltx25.safetensors
     me\
         my-face.safetensors
-        manifest.toml
+        manifest.toml          (optional)
 ```
 
-`manifest.toml` is required:
+**No manifest needed.** The app reads what it needs from the file's header: the **kind** (an MSR reference
+adapter by its `reference_slot_embedding` tensors, an IC-LoRA reference sheet such as Ingredients by its
+`reference_downscale_factor` metadata, otherwise an identity LoRA), the **base model** (header metadata such as
+`modelspec.architecture`, kohya's `ss_base_model_version` or `model_version`) and the **trigger** (`modelspec.
+trigger_phrase`, the most frequent tag of kohya's `ss_tag_frequency`, or kohya's `<repeats>_<trigger>` dataset
+folder); the strength is 1.0. What was detected, and from where, is shown in `diagnostics.models` and kept in
+the app's database; the app never writes into your override folders. A file whose kind cannot be told is refused
+with a message naming it and what is missing. A `manifest.toml` in the folder still **overrides** any of these
+values:
 
 ```toml
 base_model = "LTX-2.5 distilled"   # what the LoRA was trained for (reported, not checked)
 strength = 0.8                       # -2 .. 2; the total multiplier (0 = loaded, but changes nothing)
-kind = "identity"                    # "identity" or "reference-adapter"
-trigger = "ohwx man"                 # optional: the word it was trained with (see "Binding" below)
-source = "https://..."               # optional
-notes = "..."                        # optional
+kind = "identity"                    # "identity", "reference-adapter" or "reference-sheet"
+trigger = "ohwx man"                 # the word it was trained with (see "Binding" below)
+source = "https://..."               # provenance
+notes = "..."                        # free text
 ```
 
-- **How many:** at most 3 load: two `identity` LoRAs and one `reference-adapter`.
-  Folders are taken in name order; one more than that is refused with the reason
+- **How many:** at most 4 load: two `identity` LoRAs, one `reference-adapter` and one `reference-sheet`.
+  Folders and files are taken in name order; one more than that is refused with the reason
   and the app starts without it.
 - **Formats:** the usual LTX LoRA files: `<module>.lora_A.weight` /
   `lora_B.weight` or `lora_down.weight` / `lora_up.weight` pairs, with or without
