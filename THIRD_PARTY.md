@@ -61,6 +61,20 @@ files and never leave the machine.
 `src/i_am_the_director_now/inference/ingredients.py` calls upstream's IC-LoRA reference path (`ltx-pipelines`,
 Apache-2.0) unchanged; no code of the model card's ComfyUI workflow is reproduced.
 
+### Image-edit models for actor reference sheets (placed by the owner, never committed; post-S13 L1c)
+
+The app ships no image model. The owner drops one into `.local\models\overrides\image\<name>\`; the app detects it
+(`imagegen/detect.py`) and runs it through diffusers' own pipelines. Installed on the target machine (Hub records read
+from each folder's `.cache\huggingface`, licenses from the model cards, read 2026-11-23):
+
+| Model | Repository @ revision | Size | License |
+|---|---|---|---|
+| Qwen-Image-Edit-2511 (`QwenImageEditPlusPipeline`) | `Qwen/Qwen-Image-Edit-2511` @ 6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9 | 53.76 GiB | Apache-2.0 |
+| FLUX.2 [klein] 4B (`Flux2KleinPipeline`) | `black-forest-labs/FLUX.2-klein-4B` @ e7b7dc27f91deacad38e78976d1f2b499d76a294 | 14.88 GiB | Apache-2.0 |
+| Qwen-Image-Edit-2511 Multiple-Angles LoRA (fal) | `fal/Qwen-Image-Edit-2511-Multiple-Angles-LoRA` @ e3066224ab74263f4a5b6179cd1a3b0a15577e44, `qwen-image-edit-2511-multiple-angles-lora.safetensors` (295,140,688 bytes, SHA-256 `42426ded4e25fd22879d9e198b857556445ef4ca56e8da3246d0345155bb6765`, Hub LFS record) | 0.275 GiB | Apache-2.0 |
+
+The reference sheets the app renders with them (`<state>\cast\<actor id>\`) are the user's own files.
+
 ## Ported source
 
 `src/i_am_the_director_now/inference/msr.py` is a port of the "Multi-Reference Guide" (and the slot
@@ -92,11 +106,19 @@ pixel off the target aspect) shift the crop by one pixel (evidence in `docs/buil
 | ltx-pipelines | 1.6.2 | Apache-2.0 |
 | huggingface-hub | 1.33.0 | Apache-2.0 |
 | opencv-python-headless | 4.14.0.94 | Apache-2.0 (package metadata). The wheel bundles third-party libraries under their own licenses (its `LICENSE-3RD-PARTY.txt`), among them FFmpeg libraries under the LGPL. Runtime since post-S13 L1a (the Cast's YuNet face detector, `cast/faces.py`); before that development only. |
+| diffusers | 0.43.0 | Apache-2.0. Runtime since post-S13 L1c: the Cast's reference sheets run the owner's image-edit model through its pipelines in a child process (`imagegen/driver.py`); the app process never imports it. |
 
 Notable packages pulled in by LTX: accelerate (Apache-2.0), safetensors (Apache-2.0),
 einops (MIT), numpy (BSD-3-Clause and others), scipy (BSD-3-Clause), av / PyAV (BSD-3-Clause;
 its wheels bundle LGPL FFmpeg libraries), openimageio (Apache-2.0), pillow (MIT-CMU),
 cloudpickle (BSD-3-Clause), tqdm (MPL-2.0 AND MIT), colour-science (BSD-3-Clause).
+
+Pulled in by diffusers (post-S13 L1c; added to `uv.lock` without changing any existing pin; licenses from the
+installed packages' metadata, wheel SHA-256 from `uv.lock`): importlib-metadata 10.2.0 (Apache-2.0, `c7a4bf1c…dfba51`),
+lazy-importer 0.1.0 (Apache-2.0, a dependency of importlib-metadata 10.x, `bd93fab7…80c739`), zipp 4.1.2 (MIT,
+`b30cb6cd…b9e144d`), requests 2.34.2 (Apache-2.0, `2a0d60c1…f278e0`), urllib3 2.8.0 (MIT, `0cf3cae5…5ac6e3`),
+charset-normalizer 3.5.2 (MIT, cp312 win_amd64 wheel `780fbe7c…4a96bc`); diffusers 0.43.0 itself
+`8afb8ff1b09d693854de0412d8bdc94fc9e6e6e4efefb2386c616f64a4dc9ac6`.
 
 Development only: pytest (MIT), httpx (BSD-3-Clause), playwright 1.65.2 (Apache-2.0; the
 wheel bundles its Node.js driver; no browser is downloaded, the browser contracts drive the

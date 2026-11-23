@@ -1,0 +1,171 @@
+"""The reference sheet recipe (post-S13 L1c; stdlib only): the views, and one fixed recipe per model family.
+
+A sheet is five views of the actor, each rendered by the installed image-edit model from the actor's best crops
+(:func:`identity_images`) and a prompt, each on a plain light-grey studio background:
+
+======================  ===============================================================================
+``face``                a face close-up (head and shoulders, facing the camera), the sheet's first panel
+``front``               the whole body, facing the camera
+``three_quarter``       the whole body, turned about 45 degrees
+``side``                the whole body in profile
+``back``                the whole body from behind
+======================  ===============================================================================
+
+Per family, one recipe, chosen on the families' own documentation (no tuning runs):
+
+* **qwen-image-edit** (Qwen-Image-Edit 2509/2511, ``QwenImageEditPlusPipeline``): the card's settings (40 steps,
+  ``true_cfg_scale`` 4.0, negative prompt ``" "``). With a camera-angle LoRA installed (fal's
+  Qwen-Image-Edit-2511-Multiple-Angles LoRA), the view's angle is the LoRA's own prompt
+  (``<sks> <azimuth> <elevation> <distance>``, strength 0.9, its card's starting value) and no pose guide is sent:
+  that LoRA was trained on single-image inputs. Without one, the pose guide (``imagegen/poses.py``) is sent as the
+  last picture and the prompt asks for its pose. The pipeline names the inputs "Picture 1", "Picture 2", ...
+* **flux2-klein** (FLUX.2 [klein], ``Flux2KleinPipeline``, distilled): the card's settings (4 steps, guidance 1.0);
+  the pose guide is always sent as the last reference image (multi-reference editing); the prompt names the
+  inputs "image 1", "image 2", ...
+
+Seeds: a view's first render uses ``BASE_SEED + its index``; each redo adds ``REDO_STRIDE`` (recorded with the view).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+RECIPE_ID = "iatdn-sheet-views-v1"
+FACE, FRONT, THREE_QUARTER, SIDE, BACK = "face", "front", "three_quarter", "side", "back"
+VIEWS = (FACE, FRONT, THREE_QUARTER, SIDE, BACK)  # sheet order: the face close-up first
+VIEW_LABELS = {FACE: "Face close-up", FRONT: "Front", THREE_QUARTER: "Three-quarter", SIDE: "Side", BACK: "Back"}
+FACE_VISIBLE = (FACE, FRONT, THREE_QUARTER)  # the views whose face the identity check reads
+BODY_VIEWS = (FRONT, THREE_QUARTER, SIDE, BACK)
+# Render sizes (multiples of 32; about one megapixel, the families' native area). Portrait, as the panels are.
+SIZES = {FACE: (896, 1152), FRONT: (704, 1408), THREE_QUARTER: (704, 1408), SIDE: (704, 1408), BACK: (704, 1408)}
+BASE_SEED = 20261123
+REDO_STRIDE = 7919
+MAX_IDENTITY_IMAGES = 2  # the actor's crops sent per view: a head crop and, when there is one, a full-body crop
+BACKGROUND = (214, 214, 214)  # the studio grey the prompts ask for and the pose guides are drawn on
+PREFERRED_FAMILIES = ("qwen-image-edit", "flux2-klein")  # set by the L1c family rule (dev/cast_l1c/RESULTS.md)
+
+_VIEW_TEXT = {
+    FACE: ("a close-up portrait of the head and shoulders, facing the camera and looking straight into the lens, "
+           "neutral expression"),
+    FRONT: "the whole body from head to feet, standing upright, facing the camera, arms relaxed at the sides",
+    THREE_QUARTER: ("the whole body from head to feet, standing upright, the body turned about 45 degrees away from "
+                    "the camera (a three-quarter view), arms relaxed"),
+    SIDE: "the whole body from head to feet, standing upright, seen exactly from the side (a profile view), arms relaxed",
+    BACK: "the whole body from head to feet, standing upright, seen from directly behind, arms relaxed",
+}  # fmt: skip
+# The camera-angle LoRA's own prompt per view (its card: "<sks> [azimuth] [elevation] [distance]").
+ANGLE_PROMPTS = {
+    FACE: "<sks> front view eye-level shot close-up",
+    FRONT: "<sks> front view eye-level shot wide shot",
+    THREE_QUARTER: "<sks> front-right quarter view eye-level shot wide shot",
+    SIDE: "<sks> right side view eye-level shot wide shot",
+    BACK: "<sks> back view eye-level shot wide shot",
+}
+_STUDIO = ("Plain light-grey seamless studio background, soft even studio lighting, sharp focus, photorealistic. Only "
+           "this one person in the picture, nothing else, no text.")  # fmt: skip
+
+
+@dataclass(frozen=True)
+class FamilyRecipe:
+    family: str
+    steps: int
+    true_cfg: float | None  # Qwen's true CFG scale (with ``negative``), else None
+    guidance: float | None  # FLUX.2 [klein]'s guidance scale, else None
+    negative: str | None
+    lora_strength: float  # a camera-angle LoRA's strength (the manifest's, when it sets one, wins)
+    picture_word: str  # how the pipeline's prompt names the inputs ("Picture" / "image")
+    guide_with_lora: bool  # send the pose guide too when a camera-angle LoRA is fused
+
+
+FAMILY_RECIPES = {
+    "qwen-image-edit": FamilyRecipe("qwen-image-edit", 40, 4.0, None, " ", 0.9, "Picture", False),
+    "flux2-klein": FamilyRecipe("flux2-klein", 4, None, 1.0, None, 0.0, "image", True),
+}
+
+
+@dataclass(frozen=True)
+class ViewPlan:
+    """One view's render: what the driver needs (``imagegen/driver.py``) and what the sheet records."""
+
+    kind: str
+    seed: int
+    prompt: str
+    width: int
+    height: int
+    steps: int
+    true_cfg: float | None
+    guidance: float | None
+    negative: str | None
+    identity: tuple[str, ...]  # the actor's crop files, in prompt order
+    guide: str | None  # the pose guide file (last input) or None
+
+    def to_json(self) -> dict[str, object]:
+        return {"kind": self.kind, "seed": self.seed, "prompt": self.prompt, "width": self.width, "height": self.height,
+                "steps": self.steps, "true_cfg": self.true_cfg, "guidance": self.guidance, "negative": self.negative,
+                "identity": list(self.identity), "guide": self.guide}  # fmt: skip
+
+
+def seed_for(kind: str, attempt: int = 0) -> int:
+    return (BASE_SEED + VIEWS.index(kind) + REDO_STRIDE * attempt) % 2**31
+
+
+def _names(word: str, first: int, count: int) -> str:
+    numbers = [f"{word} {first + i}" for i in range(count)]
+    return numbers[0] if count == 1 else " and ".join([", ".join(numbers[:-1]), numbers[-1]])
+
+
+def prompt_for(kind: str, family: str, identity_count: int, *, with_guide: bool, angle_lora: bool) -> str:
+    """The view's prompt (see the module)."""
+    word = FAMILY_RECIPES[family].picture_word
+    who = _names(word, 1, identity_count)
+    same = "the same person shown in " + who
+    parts = []
+    if angle_lora:
+        parts.append(ANGLE_PROMPTS[kind] + ".")
+    parts.append(f"A character reference photo of {same}: {_VIEW_TEXT[kind]}.")
+    parts.append(f"Keep exactly the same face, hair, skin tone, body shape and clothing as in {who}.")
+    if with_guide:
+        guide = f"{word} {identity_count + 1}"
+        parts.append(f"Match the pose, body direction and framing of the grey mannequin in {guide}; do not draw the "
+                     "mannequin itself.")  # fmt: skip
+    parts.append(_STUDIO)
+    return " ".join(parts)
+
+
+def plan_view(kind: str, family: str, identity: Sequence[str], guide: str, *, angle_lora: bool,
+              attempt: int = 0) -> ViewPlan:  # fmt: skip
+    """The render plan of one view for ``family`` (``identity``: the actor's crop files; ``guide``: its pose guide)."""
+    if kind not in VIEWS:
+        raise ValueError(f"a view is one of {', '.join(VIEWS)}")
+    recipe = FAMILY_RECIPES[family]
+    images = tuple(identity[:MAX_IDENTITY_IMAGES])
+    if not images:
+        raise ValueError("a view needs at least one of the actor's crops")
+    with_guide = recipe.guide_with_lora or not angle_lora
+    width, height = SIZES[kind]
+    prompt = prompt_for(kind, family, len(images), with_guide=with_guide, angle_lora=angle_lora)
+    return ViewPlan(kind, seed_for(kind, attempt), prompt, width, height, recipe.steps, recipe.true_cfg, recipe.guidance,
+                    recipe.negative, images, guide if with_guide else None)  # fmt: skip
+
+
+def identity_images(crops: Sequence[tuple[str, str]]) -> list[str]:
+    """The crops a view is rendered from: the best head crop, then a full-body crop if any (``(view kind, path)``)."""
+    head_order = ("face", "three_quarter", "profile", "full")
+    heads = sorted((c for c in crops if c[0] in head_order), key=lambda c: head_order.index(c[0]))
+    chosen: list[str] = []
+    if heads:
+        chosen.append(heads[0][1])
+    body = next((path for kind, path in crops if kind == "full" and path not in chosen), None)
+    if body is not None:
+        chosen.append(body)
+    return chosen[:MAX_IDENTITY_IMAGES]
+
+
+def recipe_summary(family: str, angle_lora: bool) -> dict[str, object]:
+    recipe = FAMILY_RECIPES[family]
+    return {"id": RECIPE_ID, "family": family, "steps": recipe.steps, "true_cfg": recipe.true_cfg,
+            "guidance": recipe.guidance, "negative": recipe.negative,
+            "lora_strength": recipe.lora_strength if angle_lora else None,
+            "pose_guide": recipe.guide_with_lora or not angle_lora, "sizes": {k: list(v) for k, v in SIZES.items()},
+            "base_seed": BASE_SEED, "redo_stride": REDO_STRIDE}  # fmt: skip

@@ -527,6 +527,9 @@ class SceneRuntime:
         # Post-S13 L1b: actor LoRA training (training.jobs.TrainingRunner, set by start_scene_runtime) and what it
         # needs: the models re-selected after a LoRA was trained, and new renders refused while it trains.
         self.training: Any = None
+        # Post-S13 L1c: the actors' reference sheets (imagegen.jobs.SheetRunner, set by start_scene_runtime); it pauses
+        # rendering like a training does, and the two never run together.
+        self.sheets: Any = None
         self._reselect = reselect
         self._renders_paused: str | None = None
         self.render_timeout_s = render_timeout_s
@@ -1235,19 +1238,30 @@ class SceneRuntime:
             return self._renders_paused
 
     def training_busy_reason(self) -> str | None:
-        """None when rendering can be paused for a training now, else why not (user-facing)."""
+        """None when a GPU job - a LoRA training or (post-S13 L1c) a reference sheet - can start now, else why not
+        (user-facing). The two jobs exclude each other: each needs the GPU the worker gives up."""
+        if self.training is not None and self.training.running:
+            return "an actor's LoRA is training; wait for it to finish"
+        if self.sheets is not None and self.sheets.running:
+            return "a reference sheet is being made; wait for it to finish"
+        return self._renders_busy_reason()
+
+    def _renders_busy_reason(self) -> str | None:
         if self._closed:
             return "the app is stopping"
         snap = self.snapshot()
         if snap.active is not None or snap.pending_revision is not None or snap.director_busy:
-            return "a segment is being made; train when it is published"
+            return "a segment is being made; start this when it is published"
         return None
 
     def pause_renders(self, reason: str) -> None:
-        """Refuse new scenes and directions with ``reason`` until :meth:`resume_renders` (nothing in flight)."""
+        """Refuse new scenes and directions with ``reason`` until :meth:`resume_renders` (nothing in flight; one GPU
+        job at a time holds the pause)."""
         with self._lock:
             self._check_open()
-            busy = self.training_busy_reason()
+            if self._renders_paused:
+                raise SubmissionRejected(f"another GPU job holds the GPU: {self._renders_paused}")
+            busy = self._renders_busy_reason()
             if busy:
                 raise SubmissionRejected(busy)
             self._renders_paused = reason
@@ -1261,6 +1275,21 @@ class SceneRuntime:
         stop = getattr(self.renderer, "stop", None)
         if stop is not None:
             stop()
+
+    def restart_renderer(self) -> str | None:
+        """Start the GPU worker again on the same models (post-S13 L1c, after a reference sheet); None, or why it did
+        not start (logged; the next render starts it lazily)."""
+        self._check_open()
+        start = getattr(self.renderer, "start", None)
+        if start is None:
+            return None
+        try:
+            start(switch=True)
+        except Exception as exc:  # noqa: BLE001 - the next render starts the worker lazily
+            error = str(exc).splitlines()[0][:300] if str(exc) else type(exc).__name__
+            _startup_log.warning("GPU worker restart after a reference sheet failed (the next render retries): %s", error)
+            return error
+        return None
 
     def reload_models(self) -> dict[str, Any]:
         """Re-select the GPU models (a trained LoRA joined the trained-LoRA folder) and start the worker on them.
@@ -1304,6 +1333,8 @@ class SceneRuntime:
         """Stop accepting work, let each lane finish its current effect, close owned services."""
         if self.training is not None:
             self.training.close()  # a running training's process tree is killed first
+        if self.sheets is not None:
+            self.sheets.close()  # likewise a reference sheet's render (post-S13 L1c)
         with self._changed:
             self._closed = True
             self._changed.notify_all()

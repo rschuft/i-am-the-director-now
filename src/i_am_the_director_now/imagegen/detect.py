@@ -1,0 +1,440 @@
+"""The image-edit models the user installed for reference sheets (post-S13 L1c; stdlib only, header reads only).
+
+The app ships no image model. The user drops one into ``.local\\models\\overrides\\image\\<id>\\`` (the ``image``
+override slot) and the app detects what it is; nothing is ever written into those folders.
+
+* **A diffusers folder** (``model_index.json``): its family from ``_class_name`` (:data:`FAMILIES`), its parts from
+  the folder (a ``transformer`` with ``config.json`` and weights, ``vae``, ``text_encoder``, ``scheduler``).
+* **A single ``.safetensors`` file** (alone in its folder, a README and Hugging Face's ``.cache`` aside), read by
+  its header only:
+
+  - a **transformer** (its keys, after a ``model.diffusion_model.`` / ``diffusion_model.`` prefix, match a family's
+    signature): it needs a diffusers folder of the same family for its text encoder, VAE and scheduler, and is
+    paired with the first one whose transformer has the same block count and width (:class:`ImageModel` ``pairs``);
+  - a **LoRA** (every key ends in ``lora_A`` / ``lora_B`` (PEFT, the diffusers format) or ``lora_down`` /
+    ``lora_up`` / ``alpha``): its family from the modules it targets; its *role* from its model card's YAML tags
+    (``camera-angles`` / ``multi-angle``: a camera-angle LoRA, whose ``<sks> <azimuth> <elevation> <distance>``
+    prompts the Qwen recipe uses, ``imagegen/recipe.py``); any other LoRA is reported and not used.
+
+* ``image-model.toml`` (optional) overrides what was detected: ``family``, ``kind`` (``model`` | ``lora``),
+  ``role`` (a LoRA's), ``components`` (the folder a single file pairs with), ``strength`` (a LoRA's). It never makes
+  a file of another structure acceptable.
+
+The revision is read from Hugging Face's own download record when the folder has one
+(``.cache\\huggingface\\download\\<file>.metadata``: the commit, then the ETag, which for a Git LFS file is its
+SHA-256). Nothing is hashed here: the folders are large and read-only, and a render records what it used.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import tomllib
+from collections.abc import Iterable, Mapping
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+from i_am_the_director_now.models.formats import FormatError, read_safetensors_header
+
+IMAGE_SLOT = "image"
+MANIFEST_NAME = "image-model.toml"
+MANIFEST_KEYS = frozenset({"family", "kind", "role", "components", "strength"})
+HF_CACHE = Path(".cache") / "huggingface" / "download"
+IGNORED_NAMES = frozenset({".cache", ".gitattributes", "readme.md", "license.md", "license", "license.txt", MANIFEST_NAME})
+MODEL_PREFIXES = ("model.diffusion_model.", "diffusion_model.")
+LORA_PREFIXES = ("transformer.", "diffusion_model.", "base_model.model.")
+DIFFUSERS, SINGLE_FILE = "diffusers", "single-file"
+CAMERA_ANGLES, OTHER_ROLE = "camera-angles", "other"
+FLOAT_DTYPES = frozenset({"BF16", "F16", "F32"})
+_LORA_SUFFIX = re.compile(r"\.(lora_A|lora_B|lora_down|lora_up)(\.[A-Za-z0-9_]+)?\.weight$|\.alpha$")
+_SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+@dataclass(frozen=True)
+class Family:
+    """An image-edit model family the app can run (``imagegen/driver.py`` has its loader, ``recipe.py`` its recipe)."""
+
+    id: str
+    label: str
+    pipelines: tuple[str, ...]  # diffusers pipeline classes (model_index.json _class_name)
+    transformer: str  # its diffusers transformer class
+    signatures: tuple[tuple[str, ...], ...]  # key sets (any one) that identify a single transformer file
+    block_patterns: tuple[str, ...]  # regexes counting the transformer's blocks in a single file (by layout)
+    width_keys: tuple[str, ...]  # a key whose shape[0] is the transformer's inner width (by layout)
+    lora_markers: tuple[str, ...]  # module-name parts only this family's transformer has
+    min_diffusers: str  # the diffusers release that first runs this family as the app does
+
+
+FAMILIES: dict[str, Family] = {
+    f.id: f
+    for f in (
+        Family(
+            "qwen-image-edit", "Qwen-Image-Edit (2509 / 2511)", ("QwenImageEditPlusPipeline",),
+            "QwenImageTransformer2DModel",
+            (("transformer_blocks.0.img_mod.1.weight", "txt_norm.weight", "img_in.weight"),),
+            (r"^transformer_blocks\.(\d+)\.",), ("transformer_blocks.0.attn.to_q.weight",),
+            ("img_mod", "txt_mod", "img_mlp", "txt_mlp"), "0.37.0",
+        ),
+        Family(
+            "flux2-klein", "FLUX.2 [klein]", ("Flux2KleinPipeline",), "Flux2Transformer2DModel",
+            (("double_stream_modulation_img.linear.weight", "single_transformer_blocks.0.attn.to_qkv_mlp_proj.weight"),
+             ("double_stream_modulation_img.lin.weight", "single_blocks.0.linear1.weight")),
+            (r"^transformer_blocks\.(\d+)\.", r"^double_blocks\.(\d+)\."),
+            ("transformer_blocks.0.attn.to_q.weight", "double_blocks.0.img_attn.qkv.weight"),
+            ("single_transformer_blocks", "to_qkv_mlp_proj", "double_stream_modulation", "single_blocks", "linear1"),
+            "0.37.0",
+        ),
+    )
+}  # fmt: skip
+PIPELINE_FAMILY = {p: f.id for f in FAMILIES.values() for p in f.pipelines}
+
+
+class ImageModelRejected(ValueError):
+    """A folder in the image slot the app cannot use; the message is user-facing."""
+
+
+@dataclass(frozen=True)
+class ImageModel:
+    """A usable image-edit model: a diffusers folder, or a single transformer file paired with one."""
+
+    id: str  # its folder name
+    family: str
+    layout: str  # DIFFUSERS | SINGLE_FILE
+    path: str  # the diffusers folder, or the single file
+    components: str  # the diffusers folder its text encoder / VAE / scheduler come from (itself for DIFFUSERS)
+    pipeline: str  # the diffusers pipeline class
+    revision: str | None  # the Hugging Face commit, when the download recorded one
+    bytes: int
+    evidence: str  # how it was recognized (plain words)
+    pairs: str | None = None  # SINGLE_FILE: the id of the diffusers folder it pairs with
+
+    def to_json(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class ImageLora:
+    """A LoRA in the image slot, for one family."""
+
+    id: str
+    family: str
+    role: str  # CAMERA_ANGLES | OTHER_ROLE
+    path: str
+    sha256: str | None  # recorded by the Hugging Face download (its LFS ETag), not re-hashed
+    revision: str | None
+    bytes: int
+    rank: int
+    alpha: float | None
+    strength: float | None  # the manifest's, else None (the recipe's)
+    evidence: str
+
+    def to_json(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class Rejected:
+    id: str
+    reason: str
+
+    def to_json(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class ImageModels:
+    """What the image slot holds: usable models, LoRAs and what was refused (and why)."""
+
+    root: str
+    models: tuple[ImageModel, ...] = ()
+    loras: tuple[ImageLora, ...] = ()
+    rejected: tuple[Rejected, ...] = ()
+    note: str | None = None  # e.g. the slot is absent or disabled
+
+    def to_json(self) -> dict[str, Any]:
+        return {"root": self.root, "models": [m.to_json() for m in self.models], "loras": [x.to_json() for x in self.loras],
+                "rejected": [r.to_json() for r in self.rejected], "note": self.note}  # fmt: skip
+
+    def choose(self, order: Iterable[str]) -> tuple[ImageModel, ImageLora | None] | None:
+        """The model a sheet uses: the first installed family in ``order`` (then any), and its camera-angle LoRA."""
+        ranked = list(order) + sorted(f for f in FAMILIES if f not in order)
+        for family in ranked:
+            model = next((m for m in self.models if m.family == family), None)
+            if model is not None:
+                lora = next((x for x in self.loras if x.family == family and x.role == CAMERA_ANGLES), None)
+                return model, lora
+        return None
+
+
+def _entries(folder: Path) -> list[Path]:
+    return sorted((p for p in folder.iterdir() if p.name.lower() not in IGNORED_NAMES), key=lambda p: p.name.lower())
+
+
+def _size(folder: Path) -> int:
+    total = 0
+    for path in folder.rglob("*"):
+        if HF_CACHE.parts[0] in path.relative_to(folder).parts:
+            continue
+        if path.is_file():
+            total += path.stat().st_size
+    return total
+
+
+def hf_record(folder: Path, relative: str) -> tuple[str | None, str | None]:
+    """(commit, sha256) from Hugging Face's download record of ``relative`` in ``folder`` (``None`` where absent)."""
+    record = folder / HF_CACHE / f"{relative}.metadata"
+    try:
+        lines = record.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None, None
+    commit = lines[0].strip() if lines and _COMMIT_RE.match(lines[0].strip()) else None
+    etag = lines[1].strip().strip('"') if len(lines) > 1 else ""
+    return commit, etag if _SHA_RE.match(etag) else None
+
+
+def read_manifest(folder: Path) -> dict[str, Any]:
+    path = folder / MANIFEST_NAME
+    if not path.is_file():
+        return {}
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise ImageModelRejected(f"{MANIFEST_NAME} is not valid TOML: {exc}") from None
+    unknown = sorted(set(data) - MANIFEST_KEYS)
+    if unknown:
+        raise ImageModelRejected(f"{MANIFEST_NAME} has unknown key(s) {', '.join(unknown)}; allowed: "
+                                 f"{', '.join(sorted(MANIFEST_KEYS))}")  # fmt: skip
+    if "family" in data and data["family"] not in FAMILIES:
+        raise ImageModelRejected(f"{MANIFEST_NAME} names family {data['family']!r}; known: {', '.join(FAMILIES)}")
+    if data.get("kind", "model") not in ("model", "lora"):
+        raise ImageModelRejected(f"{MANIFEST_NAME} kind is 'model' or 'lora'")
+    if "strength" in data and not isinstance(data["strength"], (int, float)):
+        raise ImageModelRejected(f"{MANIFEST_NAME} strength is a number")
+    return data
+
+
+def _json(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise ImageModelRejected(f"{path.name} cannot be read: {exc}") from None
+    if not isinstance(data, dict):
+        raise ImageModelRejected(f"{path.name} is not a JSON object")
+    return data
+
+
+def _strip(key: str, prefixes: tuple[str, ...]) -> str:
+    for prefix in prefixes:
+        if key.startswith(prefix):
+            return key[len(prefix):]
+    return key
+
+
+# --- diffusers folders -----------------------------------------------------------------------------
+
+
+def transformer_shape(folder: Path) -> tuple[int, int]:
+    """(blocks, inner width) of a diffusers folder's transformer, from its config."""
+    config = _json(folder / "transformer" / "config.json")
+    try:
+        blocks = int(config["num_layers"])
+        width = int(config["num_attention_heads"]) * int(config["attention_head_dim"])
+    except (KeyError, TypeError, ValueError):
+        raise ImageModelRejected("transformer/config.json lacks num_layers / num_attention_heads / attention_head_dim") from None
+    return blocks, width
+
+
+def detect_diffusers(folder: Path, manifest: Mapping[str, Any]) -> ImageModel:
+    index = _json(folder / "model_index.json")
+    pipeline = str(index.get("_class_name", ""))
+    family = manifest.get("family") or PIPELINE_FAMILY.get(pipeline)
+    if family is None:
+        raise ImageModelRejected(f"its pipeline {pipeline or 'unknown'} is not one the app can run for reference sheets "
+                                 f"(supported: {', '.join(PIPELINE_FAMILY)})")  # fmt: skip
+    fam = FAMILIES[family]
+    if pipeline not in fam.pipelines:
+        raise ImageModelRejected(f"its pipeline {pipeline} is not a {fam.label} pipeline")
+    for part in ("transformer", "vae", "text_encoder", "scheduler"):
+        if not isinstance(index.get(part), list) or not (folder / part).is_dir():
+            raise ImageModelRejected(f"the diffusers folder has no {part}")
+    transformer = folder / "transformer"
+    if not any(p.suffix == ".safetensors" for p in transformer.iterdir()):
+        raise ImageModelRejected("transformer/ holds no .safetensors weights")
+    if str(index["transformer"][-1]) != fam.transformer:
+        raise ImageModelRejected(f"its transformer is {index['transformer'][-1]}, not {fam.transformer}")
+    transformer_shape(folder)
+    partial = [p.name for p in folder.rglob("*") if p.suffix in (".part", ".incomplete", ".tmp", ".partial")
+               and HF_CACHE.parts[0] not in p.relative_to(folder).parts]  # fmt: skip
+    if partial:
+        raise ImageModelRejected(f"it holds an unfinished download ({partial[0]})")
+    commit, _ = hf_record(folder, "model_index.json")
+    how = (f"model_index.json _class_name {pipeline}" if "family" not in manifest
+           else f"{MANIFEST_NAME} family {family} (model_index.json: {pipeline})")  # fmt: skip
+    return ImageModel(folder.name, family, DIFFUSERS, str(folder), str(folder), pipeline, commit, _size(folder), how)
+
+
+# --- single files ----------------------------------------------------------------------------------
+
+
+def _family_of_keys(keys: set[str]) -> str | None:
+    for fam in FAMILIES.values():
+        if any(all(k in keys for k in signature) for signature in fam.signatures):
+            return fam.id
+    return None
+
+
+def _shape_of_file(fam: Family, tensors: Mapping[str, Any]) -> tuple[int, int] | None:
+    for pattern, width_key in zip(fam.block_patterns, fam.width_keys, strict=True):
+        if width_key not in tensors:
+            continue
+        indices = {int(m.group(1)) for k in tensors if (m := re.match(pattern, k))}
+        return (max(indices) + 1 if indices else 0), int(tensors[width_key].shape[0])
+    return None
+
+
+def _lora_info(keys: Iterable[str], tensors: Mapping[str, Any], metadata: Mapping[str, str]) -> tuple[int, float | None]:
+    ranks = sorted({int(tensors[k].shape[0]) for k in keys if ".lora_A" in k or ".lora_down" in k})
+    rank = ranks[-1] if ranks else 0
+    alpha = None
+    raw = metadata.get("lora_adapter_metadata")
+    if raw:
+        try:
+            for name, value in json.loads(raw).items():
+                if name.endswith("lora_alpha") and isinstance(value, (int, float)):
+                    alpha = float(value)
+        except ValueError:
+            pass
+    return rank, alpha
+
+
+def card_role(folder: Path) -> str:
+    """A LoRA's role from its model card's YAML front matter tags (``README.md``), else :data:`OTHER_ROLE`."""
+    for name in ("README.md", "readme.md"):
+        path = folder / name
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return OTHER_ROLE
+        if not text.startswith("---"):
+            return OTHER_ROLE
+        front = text.split("---", 2)[1] if text.count("---") >= 2 else ""
+        tags = {line.strip()[2:].strip().lower() for line in front.splitlines() if line.strip().startswith("- ")}
+        return CAMERA_ANGLES if tags & {"camera-angles", "multi-angle", "multiple-angles"} else OTHER_ROLE
+    return OTHER_ROLE
+
+
+def detect_single(folder: Path, file: Path, manifest: Mapping[str, Any]) -> ImageModel | ImageLora:
+    try:
+        header = read_safetensors_header(file)
+    except (FormatError, OSError) as exc:
+        raise ImageModelRejected(f"{file.name} is not a complete safetensors file: {exc}") from None
+    keys = set(header.tensors)
+    commit, sha = hf_record(folder, file.name)
+    lora_keys = [k for k in keys if _LORA_SUFFIX.search(k)]
+    kind = manifest.get("kind") or ("lora" if lora_keys and len(lora_keys) == len(keys) else "model")
+    if kind == "lora":
+        if not lora_keys:
+            raise ImageModelRejected(f"{MANIFEST_NAME} says lora, but {file.name} has no LoRA tensors")
+        modules = {_strip(k, LORA_PREFIXES) for k in lora_keys}
+        family = manifest.get("family") or next(
+            (f.id for f in FAMILIES.values() if any(marker in m for m in modules for marker in f.lora_markers)), None)
+        if family is None:
+            raise ImageModelRejected(f"{file.name} is a LoRA for no family the app runs")
+        if not all(".lora_A" in k or ".lora_B" in k for k in lora_keys):
+            raise ImageModelRejected(f"{file.name} is a {FAMILIES[family].label} LoRA in a format the app does not fuse "
+                                     "(only the diffusers/PEFT lora_A / lora_B format is supported)")  # fmt: skip
+        rank, alpha = _lora_info(lora_keys, header.tensors, header.metadata)
+        role = manifest.get("role") or card_role(folder)
+        how = f"LoRA tensors (rank {rank}) targeting {FAMILIES[family].label} modules; role {role}"
+        strength = float(manifest["strength"]) if "strength" in manifest else None
+        return ImageLora(folder.name, family, role, str(file), sha, commit, header.file_bytes, rank, alpha, strength, how)
+    stripped = {_strip(k, MODEL_PREFIXES): v for k, v in header.tensors.items()}
+    family = manifest.get("family") or _family_of_keys(set(stripped))
+    if family is None:
+        raise ImageModelRejected(f"{file.name} is not a transformer of a family the app runs "
+                                 f"({', '.join(f.label for f in FAMILIES.values())})")  # fmt: skip
+    dtypes = {t.dtype for t in stripped.values()}
+    if not dtypes <= FLOAT_DTYPES:
+        raise ImageModelRejected(f"{file.name} holds {', '.join(sorted(dtypes - FLOAT_DTYPES))} weights; the app reads "
+                                 "BF16/FP16/FP32 transformer files only")  # fmt: skip
+    fam = FAMILIES[family]
+    shape = _shape_of_file(fam, stripped)
+    if shape is None:
+        raise ImageModelRejected(f"{file.name} has no {fam.label} block structure the app can read")
+    how = f"header keys match the {fam.label} transformer ({shape[0]} blocks, width {shape[1]})"
+    return ImageModel(folder.name, family, SINGLE_FILE, str(file), "", "", commit, header.file_bytes, how,
+                      pairs=manifest.get("components"))  # fmt: skip
+
+
+def _pair(model: ImageModel, folders: Mapping[str, ImageModel]) -> ImageModel:
+    """A single transformer file with the diffusers folder of its family it takes its other parts from."""
+    fam = FAMILIES[model.family]
+    header = read_safetensors_header(Path(model.path))
+    stripped = {_strip(k, MODEL_PREFIXES): v for k, v in header.tensors.items()}
+    shape = _shape_of_file(fam, stripped)
+    if model.pairs and (model.pairs not in folders or folders[model.pairs].family != model.family):
+        raise ImageModelRejected(f"{MANIFEST_NAME} components {model.pairs!r} is not a {fam.label} diffusers folder here")
+    candidates = [folders[model.pairs]] if model.pairs else [m for m in folders.values() if m.family == model.family]
+    for folder in candidates:
+        if transformer_shape(Path(folder.path)) == shape:
+            return ImageModel(model.id, model.family, SINGLE_FILE, model.path, folder.path, folder.pipeline, model.revision,
+                              model.bytes, f"{model.evidence}; encoders, VAE and scheduler from {folder.id}", folder.id)  # fmt: skip
+    if not candidates:
+        raise ImageModelRejected(f"a single {fam.label} transformer file needs a {fam.label} diffusers folder in the image "
+                                 "slot for its text encoder and VAE")  # fmt: skip
+    raise ImageModelRejected(f"no {fam.label} diffusers folder here has a transformer of its size "
+                             f"({shape[0]} blocks, width {shape[1]})")  # fmt: skip
+
+
+def scan(root: Path) -> ImageModels:
+    """Detect everything in the image slot ``root`` (``.local\\models\\overrides\\image``)."""
+    root = Path(root)
+    if not root.is_dir():
+        return ImageModels(str(root), note="no image model is installed")
+    folders: dict[str, ImageModel] = {}
+    singles: list[ImageModel] = []
+    loras: list[ImageLora] = []
+    rejected: list[Rejected] = []
+    for entry in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+        if not entry.is_dir():
+            rejected.append(Rejected(entry.name, "put each model in its own folder: image\\<name>\\"))
+            continue
+        try:
+            manifest = read_manifest(entry)
+            if (entry / "model_index.json").is_file():
+                folders[entry.name] = detect_diffusers(entry, manifest)
+                continue
+            files = [p for p in _entries(entry) if p.is_file()]
+            weights = [p for p in files if p.suffix.lower() == ".safetensors"]
+            if len(weights) != 1 or len(files) != 1:
+                raise ImageModelRejected("a model folder holds a diffusers layout (model_index.json) or exactly one "
+                                         ".safetensors file (a README and the manifest aside)")  # fmt: skip
+            found = detect_single(entry, weights[0], manifest)
+            (loras if isinstance(found, ImageLora) else singles).append(found)  # type: ignore[arg-type]
+        except (ImageModelRejected, OSError) as exc:
+            rejected.append(Rejected(entry.name, str(exc)))
+    paired: list[ImageModel] = []
+    for model in singles:
+        try:
+            paired.append(_pair(model, folders))
+        except (ImageModelRejected, FormatError, OSError) as exc:
+            rejected.append(Rejected(model.id, str(exc)))
+    models = tuple(sorted([*folders.values(), *paired], key=lambda m: m.id.lower()))
+    note = None if models else "no usable image model is installed"
+    return ImageModels(str(root), models, tuple(loras), tuple(rejected), note)
+
+
+def summary(found: ImageModels) -> str:
+    """One plain line for the doctor and the Cast screen."""
+    parts = [f"{m.id} ({FAMILIES[m.family].label}, {m.layout}{', rev ' + m.revision[:8] if m.revision else ''})"
+             for m in found.models]  # fmt: skip
+    parts += [f"LoRA {x.id} ({FAMILIES[x.family].label}, {x.role})" for x in found.loras]
+    text = "; ".join(parts) if parts else (found.note or "nothing installed")
+    if found.rejected:
+        text += "; not usable: " + "; ".join(f"{r.id}: {r.reason}" for r in found.rejected[:3])
+    return text
+

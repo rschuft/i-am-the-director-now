@@ -452,6 +452,28 @@ def check_training(ctx: Context) -> Check:
     return Check(name, OK, f"{file_name}: {how}; {env}")
 
 
+def check_image_models(ctx: Context) -> Check:
+    """The image-edit models for the Cast's reference sheets (post-S13 L1c), as LoRAs are reported: what the image
+    slot holds, what a sheet would use and what is refused. WARN when none is usable (only reference sheets need one);
+    reads folder layouts and headers only."""
+    from i_am_the_director_now.imagegen import detect, recipe
+
+    found = detect.scan(ctx.settings.models_overrides_dir / detect.IMAGE_SLOT)
+    name = "models.image"
+    where = ctx.settings.models_overrides_dir / detect.IMAGE_SLOT
+    chosen = found.choose(recipe.PREFERRED_FAMILIES)
+    if chosen is None:
+        detail = "no usable image-edit model: the Cast screen cannot make reference sheets"
+        if found.rejected:
+            detail += "; " + "; ".join(f"{r.id}: {r.reason}" for r in found.rejected[:3])
+        return Check(name, WARN, detail, f"put a supported image-edit model (diffusers folder) in {where}\\<name>")
+    model, lora = chosen
+    used = f"sheets use {model.id}" + (f" with LoRA {lora.id}" if lora is not None else "")
+    status = WARN if found.rejected else OK
+    return Check(name, status, f"{detect.summary(found)}; {used}",
+                 f"fix or remove the refused folder(s) in {where}" if found.rejected else "")  # fmt: skip
+
+
 def check_huggingface(ctx: Context, ltx_installed: bool) -> Check:
     if ctx.hf_logged_in():
         return Check("huggingface", OK, "logged in")
@@ -632,6 +654,7 @@ def run_checks(ctx: Context, emit: Callable[[Check], None]) -> list[Check]:
         guarded("models", lambda: check_models(ctx, states))
     guarded("models.face-detector", lambda: check_face_detector(ctx))
     guarded("models.training", lambda: check_training(ctx))
+    guarded("models.image", lambda: check_image_models(ctx))
     ltx = next((s for s in states if s.name == "ltx"), None)
     guarded("huggingface", lambda: check_huggingface(ctx, bool(ltx and ltx.installed)))
     guarded("overrides", lambda: check_overrides(ctx))

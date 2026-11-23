@@ -1,0 +1,294 @@
+"""The reference-sheet render driver (post-S13 L1c): one windowless child process per job (``imagegen/jobs.py``).
+
+``python -I -m i_am_the_director_now.imagegen.driver probe`` imports diffusers and prints one JSON line of versions.
+``... render <job.json> <events.jsonl>`` loads the job's image-edit model, renders each of the job's views
+(``recipe.ViewPlan`` JSON) to its PNG and ends; the app kills the process tree to cancel. Progress goes to the events
+file, one JSON object per line (``phase``, ``load``, ``view``, ``step``, ``view_done`` with its time and memory,
+``done``).
+
+**Memory.** The RTX 5090's 32 GiB and this machine's ~61 GiB of RAM decide how a family loads (measured in L1c,
+``dev/cast_l1c/RESULTS.md``); torch is capped at the GPU's total minus ``headroom_gib`` so that much VRAM stays free.
+
+* **flux2-klein** (4B transformer 7.2 GiB + Qwen3-4B text encoder 7.0 GiB, BF16): the whole pipeline on the GPU,
+  loaded straight to it (``device_map="cuda"``), as the card runs it.
+* **qwen-image-edit** (20B transformer 38 GiB BF16 + Qwen2.5-VL-7B text encoder 15.4 GiB): neither fits beside the
+  other, and the transformer alone does not fit at BF16. So, in two phases in this process: (1) the text encoder and
+  the VAE on the GPU encode every view's prompt with its input pictures (the pipeline's own ``encode_prompt``), then
+  the text encoder is freed; (2) the transformer is built empty and filled tensor by tensor from its shards
+  (positional reads, nothing mapped, so host RAM holds one tensor at a time), straight onto the GPU in diffusers'
+  standard *layerwise casting* layout (``enable_layerwise_casting``: FP8 E4M3 storage, BF16 compute, the model's own
+  skip patterns kept BF16), about 20 GiB. A camera-angle LoRA (diffusers/PEFT ``lora_A``/``lora_B`` keys) is fused
+  into the BF16 weight before its FP8 cast (``W + strength * alpha / rank * B @ A``).
+"""
+
+from __future__ import annotations
+
+import gc
+import json
+import re
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from i_am_the_director_now.training.driver import Events, memory
+
+PROBE_MARK = "IATDN-IMAGEGEN-PROBE "
+MODEL_PREFIXES = ("model.diffusion_model.", "diffusion_model.")
+LORA_PREFIXES = ("transformer.", "diffusion_model.", "base_model.model.")
+_LORA_KEY = re.compile(r"^(?P<module>.+)\.lora_(?P<part>A|B)(?:\.[A-Za-z0-9_]+)?\.weight$")
+
+
+def probe() -> dict[str, Any]:
+    from importlib import metadata
+
+    import diffusers  # noqa: F401
+    import torch
+
+    return {name: metadata.version(name) for name in ("diffusers", "transformers", "torch", "accelerate")} | {
+        "cuda": torch.version.cuda}  # fmt: skip
+
+
+def _strip(key: str, prefixes: tuple[str, ...]) -> str:
+    for prefix in prefixes:
+        if key.startswith(prefix):
+            return key[len(prefix):]
+    return key
+
+
+def cap_vram(headroom_gib: float) -> dict[str, float]:
+    import torch
+
+    total = torch.cuda.get_device_properties(0).total_memory
+    fraction = max(0.1, (total - headroom_gib * 2**30) / total)
+    torch.cuda.set_per_process_memory_fraction(fraction, 0)
+    return {"vram_total_gib": round(total / 2**30, 2), "vram_cap_gib": round(total * fraction / 2**30, 2)}
+
+
+def lora_deltas(path: str, strength: float, alpha: float | None) -> dict[str, tuple[Any, Any, float]]:
+    """Transformer weight key -> (A, B, scale) of a diffusers/PEFT LoRA file (tensors on the CPU)."""
+    from i_am_the_director_now.inference.ltx_adapter import PositionalSafeOpen
+
+    reader = PositionalSafeOpen(path)
+    parts: dict[str, dict[str, Any]] = {}
+    for key in reader.keys():
+        match = _LORA_KEY.match(_strip(key, LORA_PREFIXES))
+        if match is None:
+            continue
+        parts.setdefault(match.group("module"), {})[match.group("part")] = reader.get_tensor(key)
+    out = {}
+    for module, ab in parts.items():
+        if set(ab) != {"A", "B"}:
+            raise ValueError(f"LoRA {path} has an incomplete pair for {module}")
+        rank = int(ab["A"].shape[0])
+        out[f"{module}.weight"] = (ab["A"], ab["B"], strength * ((alpha or rank) / rank))
+    return out
+
+
+def load_transformer_fp8(transformer_cls: Any, config_dir: Path, files: list[Path], *, lora: dict[str, Any] | None,
+                         events: Events) -> Any:  # fmt: skip
+    """The transformer filled tensor by tensor onto the GPU in diffusers' layerwise-casting layout (see the module)."""
+    import torch
+    from accelerate import init_empty_weights
+    from accelerate.utils import set_module_tensor_to_device
+
+    from i_am_the_director_now.inference.ltx_adapter import PositionalSafeOpen
+
+    config = transformer_cls.load_config(str(config_dir))
+    with init_empty_weights():
+        model = transformer_cls.from_config(config)
+    model.eval()
+    model.enable_layerwise_casting(storage_dtype=torch.float8_e4m3fn, compute_dtype=torch.bfloat16)
+    params = dict(model.named_parameters())
+    target = {name: (torch.float8_e4m3fn if p.dtype == torch.float8_e4m3fn else torch.bfloat16) for name, p in params.items()}
+    deltas = {} if lora is None else lora_deltas(lora["path"], float(lora["strength"]), lora.get("alpha"))
+    loaded: set[str] = set()
+    fused = 0
+    total = sum(len(PositionalSafeOpen(f).keys()) for f in files)
+    done = 0
+    for file in files:
+        reader = PositionalSafeOpen(file)
+        for key in reader.keys():
+            name = _strip(key, MODEL_PREFIXES)
+            done += 1
+            if name not in params:
+                raise ValueError(f"{Path(file).name} has a tensor the {transformer_cls.__name__} does not: {name}")
+            tensor = reader.get_tensor(key).to("cuda")
+            if name in deltas:
+                a, b, scale = deltas.pop(name)
+                tensor = (tensor.float() + scale * (b.to("cuda").float() @ a.to("cuda").float())).to(torch.bfloat16)
+                fused += 1
+            set_module_tensor_to_device(model, name, "cuda", value=tensor.to(target[name]), dtype=target[name])
+            loaded.add(name)
+            del tensor
+            if done % 100 == 0 or done == total:
+                events.emit("load", part="transformer", done=done, total=total, **memory())
+    missing = sorted(set(params) - loaded)
+    if missing:
+        raise ValueError(f"the transformer files lack {len(missing)} tensors (e.g. {missing[0]})")
+    if deltas:
+        raise ValueError(f"the LoRA targets {len(deltas)} weights the transformer does not have (e.g. {next(iter(deltas))})")
+    model.to("cuda")  # buffers built at init
+    stored = {str(d): sum(p.numel() * p.element_size() for p in params2) for d, params2 in _by_dtype(model).items()}
+    events.emit("loaded", part="transformer", fused_lora_weights=fused, bytes_by_dtype=stored, **memory())
+    return model
+
+
+def _by_dtype(model: Any) -> dict[Any, list[Any]]:
+    out: dict[Any, list[Any]] = {}
+    for p in model.parameters():
+        out.setdefault(p.dtype, []).append(p)
+    return out
+
+
+def transformer_files(model: dict[str, Any]) -> list[Path]:
+    if model["layout"] == "single-file":
+        return [Path(model["path"])]
+    folder = Path(model["components"]) / "transformer"
+    return sorted(folder.glob("*.safetensors"))
+
+
+class QwenEdit:
+    """qwen-image-edit: prompts encoded first, then the FP8-stored transformer (see the module)."""
+
+    def __init__(self, job: dict[str, Any], events: Events) -> None:
+        import torch
+        from diffusers import AutoencoderKLQwenImage, FlowMatchEulerDiscreteScheduler, QwenImageEditPlusPipeline
+        from diffusers import QwenImageTransformer2DModel
+        from diffusers.pipelines.qwenimage.pipeline_qwenimage_edit_plus import CONDITION_IMAGE_SIZE, calculate_dimensions
+        from PIL import Image
+        from transformers import Qwen2_5_VLForConditionalGeneration, Qwen2Tokenizer, Qwen2VLProcessor
+
+        self.events = events
+        folder = Path(job["model"]["components"])
+        bf16 = torch.bfloat16
+        events.emit("phase", phase="text_encoder", **memory())
+        text_encoder = Qwen2_5_VLForConditionalGeneration.from_pretrained(str(folder / "text_encoder"), dtype=bf16,
+                                                                         device_map="cuda")  # fmt: skip
+        vae = AutoencoderKLQwenImage.from_pretrained(str(folder / "vae"), torch_dtype=bf16).to("cuda")
+        pipe = QwenImageEditPlusPipeline(
+            scheduler=FlowMatchEulerDiscreteScheduler.from_pretrained(str(folder / "scheduler")), vae=vae,
+            text_encoder=text_encoder, tokenizer=Qwen2Tokenizer.from_pretrained(str(folder / "tokenizer")),
+            processor=Qwen2VLProcessor.from_pretrained(str(folder / "processor")), transformer=None,
+        )  # fmt: skip
+        pipe.set_progress_bar_config(disable=True)
+        events.emit("loaded", part="text_encoder", **memory())
+        self.embeds: dict[str, dict[str, Any]] = {}
+        with torch.inference_mode():
+            for view in job["views"]:
+                images = [Image.open(p).convert("RGB") for p in view["images"]]
+                cond = []
+                for img in images:
+                    w, h = calculate_dimensions(CONDITION_IMAGE_SIZE, img.width / img.height)
+                    cond.append(pipe.image_processor.resize(img, h, w))
+                pe, pm = pipe.encode_prompt(prompt=view["prompt"], image=cond, device="cuda")
+                entry = {"prompt_embeds": pe, "prompt_embeds_mask": pm}
+                if view.get("true_cfg") and view.get("negative") is not None:
+                    ne, nm = pipe.encode_prompt(prompt=view["negative"], image=cond, device="cuda")
+                    entry |= {"negative_prompt_embeds": ne, "negative_prompt_embeds_mask": nm}
+                self.embeds[view["kind"]] = entry
+        events.emit("encoded", views=len(job["views"]), **memory())
+        pipe.register_modules(text_encoder=None)
+        del text_encoder
+        gc.collect()
+        torch.cuda.empty_cache()
+        events.emit("phase", phase="transformer", **memory())
+        transformer = load_transformer_fp8(QwenImageTransformer2DModel, folder / "transformer", transformer_files(job["model"]),
+                                           lora=job.get("lora"), events=events)  # fmt: skip
+        pipe.register_modules(transformer=transformer)
+        self.pipe = pipe
+
+    def render(self, view: dict[str, Any], on_step: Any) -> Any:
+        import torch
+        from PIL import Image
+
+        images = [Image.open(p).convert("RGB") for p in view["images"]]
+        extra = self.embeds[view["kind"]]
+        cfg = view.get("true_cfg") or 1.0
+        with torch.inference_mode():
+            out = self.pipe(image=images, height=view["height"], width=view["width"], num_inference_steps=view["steps"],
+                            true_cfg_scale=cfg, generator=torch.Generator("cuda").manual_seed(int(view["seed"])),
+                            callback_on_step_end=on_step, **extra)  # fmt: skip
+        return out.images[0]
+
+
+class Flux2Klein:
+    """flux2-klein: the whole pipeline on the GPU (see the module)."""
+
+    def __init__(self, job: dict[str, Any], events: Events) -> None:
+        import torch
+        from diffusers import Flux2KleinPipeline, Flux2Transformer2DModel
+
+        model = job["model"]
+        folder = Path(model["components"])
+        bf16 = torch.bfloat16
+        events.emit("phase", phase="pipeline", **memory())
+        extra: dict[str, Any] = {}
+        if model["layout"] == "single-file":
+            extra["transformer"] = Flux2Transformer2DModel.from_single_file(model["path"], config=str(folder),
+                                                                            subfolder="transformer", torch_dtype=bf16)  # fmt: skip
+        if job.get("lora"):
+            raise ValueError("the flux2-klein recipe uses no LoRA")
+        pipe = Flux2KleinPipeline.from_pretrained(str(folder), torch_dtype=bf16, device_map="cuda", **extra)
+        pipe.set_progress_bar_config(disable=True)
+        self.pipe = pipe
+        events.emit("loaded", part="pipeline", **memory())
+
+    def render(self, view: dict[str, Any], on_step: Any) -> Any:
+        import torch
+        from PIL import Image
+
+        images = [Image.open(p).convert("RGB") for p in view["images"]]
+        with torch.inference_mode():
+            out = self.pipe(image=images, prompt=view["prompt"], height=view["height"], width=view["width"],
+                            num_inference_steps=view["steps"], guidance_scale=view.get("guidance") or 1.0,
+                            generator=torch.Generator("cuda").manual_seed(int(view["seed"])), callback_on_step_end=on_step)  # fmt: skip
+        return out.images[0]
+
+
+RUNNERS = {"qwen-image-edit": QwenEdit, "flux2-klein": Flux2Klein}
+
+
+def render(job_path: Path, events: Events) -> None:
+    import torch
+
+    job = json.loads(Path(job_path).read_text(encoding="utf-8"))
+    started = time.perf_counter()
+    events.emit("phase", phase="loading", **cap_vram(float(job.get("headroom_gib", 2.0))), **memory())
+    runner = RUNNERS[job["family"]](job, events)
+    load_s = round(time.perf_counter() - started, 1)
+    events.emit("phase", phase="rendering", load_s=load_s, **memory())
+    views = job["views"]
+    for index, view in enumerate(views):
+        torch.cuda.reset_peak_memory_stats()
+        t0 = time.perf_counter()
+        events.emit("view", index=index, total=len(views), kind=view["kind"])
+
+        def on_step(_pipe: Any, step: int, _t: Any, kwargs: dict[str, Any], kind: str = view["kind"]) -> dict[str, Any]:
+            events.emit("step", kind=kind, step=step + 1, total=int(view["steps"]))
+            return kwargs
+
+        image = runner.render(view, on_step)
+        out = Path(view["output"])
+        tmp = out.with_name(out.name + ".tmp")
+        image.save(tmp, format="PNG")
+        tmp.replace(out)
+        events.emit("view_done", index=index, kind=view["kind"], seconds=round(time.perf_counter() - t0, 2),
+                    width=image.width, height=image.height, **memory())  # fmt: skip
+    events.emit("done", load_s=load_s, total_s=round(time.perf_counter() - started, 1), **memory())
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) >= 2 and argv[1] == "probe":
+        print(PROBE_MARK + json.dumps(probe(), sort_keys=True), flush=True)
+        return 0
+    if len(argv) == 4 and argv[1] == "render":
+        render(Path(argv[2]), Events(Path(argv[3])))
+        return 0
+    print("usage: python -I -m i_am_the_director_now.imagegen.driver probe | render <job.json> <events.jsonl>",
+          file=sys.stderr)  # fmt: skip
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

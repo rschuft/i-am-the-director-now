@@ -15,6 +15,9 @@ Slot                    Holds
 ``lora\\``               launch-time LoRAs (I3): one folder per LoRA, ``lora\\<id>\\`` with one
                         ``.safetensors`` + ``manifest.toml``; validated here (:mod:`.lora`) and
                         fused into the transformer at its RAM fill (``inference.lora_fuse``)
+``image\\``              post-S13 L1c: image-edit models for the Cast's reference sheets, one
+                        folder each, detected by ``imagegen.detect`` (in no bundle; nothing
+                        is adopted here)
 ======================  =====================================================================
 
 Rules. Overrides are read once, at launch (:func:`select_bundle`); nothing reloads them while the
@@ -97,6 +100,10 @@ LTX_SLOTS: dict[str, str] = dict(
     zip(("transformer", "text_encoder", "video_vae", "audio_vae", "spatial_upscaler"), LTX.files, strict=True)
 )
 SLOTS = (DIRECTOR_SLOT, *LTX_SLOTS, LORA_SLOT)
+# Post-S13 L1c: the image-edit models for the Cast's reference sheets (``imagegen/detect.py``). Not part of any
+# bundle and never adopted here: known, so it is not reported as an unknown folder.
+IMAGE_SLOT = "image"
+KNOWN_FOLDERS = (*SLOTS, IMAGE_SLOT)
 DECODED_SLOTS = ("transformer", "text_encoder")  # slots whose override may be decoded at load
 NATIVE_FORMAT = "native"
 DIRECTOR_MODEL_NAME = "model.gguf"
@@ -374,10 +381,10 @@ def unknown_entries(root: Path) -> tuple[SlotReport, ...]:
         return ()
     reports = []
     for entry in sorted(root.iterdir(), key=lambda p: p.name.lower()):
-        if entry.is_dir() and entry.name.lower() in SLOTS:
+        if entry.is_dir() and entry.name.lower() in KNOWN_FOLDERS:
             continue
         what = f"unknown slot folder {entry.name!r}" if entry.is_dir() else f"file {entry.name!r} outside a slot folder"
-        reports.append(SlotReport(entry.name, REJECTED, (entry.name,), f"{what}; known slots: {', '.join(SLOTS)}"))
+        reports.append(SlotReport(entry.name, REJECTED, (entry.name,), f"{what}; known slots: {', '.join(KNOWN_FOLDERS)}"))
     return tuple(reports)
 
 

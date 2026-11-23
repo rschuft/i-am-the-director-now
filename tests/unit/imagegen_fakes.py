@@ -1,0 +1,227 @@
+"""Fakes of the L1c reference-sheet tests (post-S13 L1c): image-model folders the detection reads, a driver process
+that writes the real driver's events and PNG views, and a sheet host. No relative imports: the browser contract loads
+this file by path."""
+
+from __future__ import annotations
+
+import json
+import struct
+import subprocess
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+from PIL import Image
+
+QWEN_INDEX = {"_class_name": "QwenImageEditPlusPipeline", "_diffusers_version": "0.36.0.dev0",
+              "processor": ["transformers", "Qwen2VLProcessor"], "scheduler": ["diffusers", "FlowMatchEulerDiscreteScheduler"],
+              "text_encoder": ["transformers", "Qwen2_5_VLForConditionalGeneration"],
+              "tokenizer": ["transformers", "Qwen2Tokenizer"], "transformer": ["diffusers", "QwenImageTransformer2DModel"],
+              "vae": ["diffusers", "AutoencoderKLQwenImage"]}  # fmt: skip
+FLUX_INDEX = {"_class_name": "Flux2KleinPipeline", "is_distilled": True,
+              "scheduler": ["diffusers", "FlowMatchEulerDiscreteScheduler"],
+              "text_encoder": ["transformers", "Qwen3ForCausalLM"], "tokenizer": ["transformers", "Qwen2TokenizerFast"],
+              "transformer": ["diffusers", "Flux2Transformer2DModel"], "vae": ["diffusers", "AutoencoderKLFlux2"]}  # fmt: skip
+QWEN_CONFIG = {"_class_name": "QwenImageTransformer2DModel", "attention_head_dim": 4, "num_attention_heads": 2,
+               "num_layers": 2, "in_channels": 64}  # fmt: skip
+FLUX_CONFIG = {"_class_name": "Flux2Transformer2DModel", "attention_head_dim": 4, "num_attention_heads": 2,
+               "num_layers": 1, "num_single_layers": 1}  # fmt: skip
+CAMERA_README = "---\nlicense: apache-2.0\nbase_model: Qwen/Qwen-Image-Edit-2511\ntags:\n  - lora\n  - multi-angle\n  - camera-angles\n---\n# x\n"
+COMMIT = "6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9"
+LFS_SHA = "42426ded4e25fd22879d9e198b857556445ef4ca56e8da3246d0345155bb6765"
+
+
+def write_safetensors(path: Path, tensors: dict[str, tuple[str, tuple[int, ...]]], metadata: dict | None = None) -> Path:
+    header: dict = {}
+    offset = 0
+    sizes = {"BF16": 2, "F16": 2, "F32": 4, "F8_E4M3": 1}
+    for name, (dtype, shape) in tensors.items():
+        size = sizes[dtype]
+        for d in shape:
+            size *= d
+        header[name] = {"dtype": dtype, "shape": list(shape), "data_offsets": [offset, offset + size]}
+        offset += size
+    if metadata:
+        header["__metadata__"] = metadata
+    raw = json.dumps(header).encode()
+    raw += b" " * ((8 - len(raw) % 8) % 8)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(struct.pack("<Q", len(raw)) + raw + b"\x00" * offset)
+    return path
+
+
+def qwen_transformer_keys(blocks: int = 2, width: int = 8) -> dict[str, tuple[str, tuple[int, ...]]]:
+    keys = {"img_in.weight": ("BF16", (width, 64)), "txt_norm.weight": ("BF16", (16,))}
+    for b in range(blocks):
+        keys[f"transformer_blocks.{b}.img_mod.1.weight"] = ("BF16", (width * 6, width))
+        keys[f"transformer_blocks.{b}.attn.to_q.weight"] = ("BF16", (width, width))
+    return keys
+
+
+def diffusers_folder(root: Path, name: str, index: dict, config: dict, *, revision: str | None = COMMIT,
+                     keys: dict | None = None) -> Path:  # fmt: skip
+    folder = root / name
+    for part in ("transformer", "vae", "text_encoder", "scheduler", "tokenizer"):
+        (folder / part).mkdir(parents=True, exist_ok=True)
+    (folder / "model_index.json").write_text(json.dumps(index), encoding="utf-8")
+    (folder / "transformer" / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    write_safetensors(folder / "transformer" / "diffusion_pytorch_model.safetensors", keys or qwen_transformer_keys())
+    if revision:
+        record = folder / ".cache" / "huggingface" / "download" / "model_index.json.metadata"
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(f"{revision}\nabcdef0123\n1766000000.0\n", encoding="utf-8")
+    return folder
+
+
+def camera_lora(root: Path, name: str = "angles-lora", *, readme: str | None = CAMERA_README, kohya: bool = False) -> Path:
+    folder = root / name
+    tensors = {}
+    for module in ("transformer_blocks.0.img_mod.1", "transformer_blocks.0.attn.to_q"):
+        if kohya:
+            tensors[f"lora_unet_{module.replace('.', '_')}.lora_down.weight"] = ("BF16", (2, 8))
+            tensors[f"lora_unet_{module.replace('.', '_')}.lora_up.weight"] = ("BF16", (8, 2))
+        else:
+            tensors[f"transformer.{module}.lora_A.weight"] = ("BF16", (2, 8))
+            tensors[f"transformer.{module}.lora_B.weight"] = ("BF16", (8, 2))
+    meta = {"lora_adapter_metadata": json.dumps({"transformer.lora_alpha": 2, "transformer.r": 2})}
+    write_safetensors(folder / f"{name}.safetensors", tensors, meta)
+    if readme is not None:
+        (folder / "README.md").write_text(readme, encoding="utf-8")
+    record = folder / ".cache" / "huggingface" / "download" / f"{name}.safetensors.metadata"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(f"e3066224ab74263f4a5b6179cd1a3b0a15577e44\n{LFS_SHA}\n1766000000.0\n", encoding="utf-8")
+    return folder
+
+
+def image_slot(root: Path, *, qwen: bool = True, flux: bool = True, lora: bool = True) -> Path:
+    """An image slot like the Owner's: Qwen-Image-Edit, FLUX.2 [klein], the camera-angle LoRA."""
+    slot = root / "image"
+    slot.mkdir(parents=True, exist_ok=True)
+    if qwen:
+        diffusers_folder(slot, "qwen-image-edit-2511", QWEN_INDEX, QWEN_CONFIG)
+    if flux:
+        keys = {"double_stream_modulation_img.linear.weight": ("BF16", (48, 8)),
+                "single_transformer_blocks.0.attn.to_qkv_mlp_proj.weight": ("BF16", (24, 8)),
+                "transformer_blocks.0.attn.to_q.weight": ("BF16", (8, 8))}  # fmt: skip
+        diffusers_folder(slot, "flux2-klein-4b", FLUX_INDEX, FLUX_CONFIG, revision="e7b7dc27f91deacad38e78976d1f2b499d76a294",
+                         keys=keys)  # fmt: skip
+    if lora:
+        camera_lora(slot, "qwen-angles")
+    return slot
+
+
+# --- the driver process ------------------------------------------------------------------------------------
+
+
+class FakeDriver:
+    """A driver process: writes the real driver's events and each view's PNG, then exits with ``code``.
+
+    ``script(self)`` decides what happens; :func:`renders_all` is the normal run. ``gate``: an Event the script may wait
+    on (tests hold a job in ``rendering``).
+    """
+
+    def __init__(self, args, *, env, cwd, log_file, script, gate=None):
+        self.args = list(args)
+        self.env = env
+        self.job = json.loads(Path(args[-2]).read_text(encoding="utf-8"))
+        self.events = Path(args[-1])
+        self.code: int | None = None
+        self.killed = False
+        self.gate = gate
+        self._done = threading.Event()
+        self._lines = ["Traceback (most recent call last):", "  File x", "torch.OutOfMemoryError: CUDA out of memory"]
+        self.output = SimpleNamespace(lines=lambda: self._lines)
+        self._thread = threading.Thread(target=script, args=(self,), daemon=True)
+        self._thread.start()
+
+    def emit(self, event, /, **data):
+        with open(self.events, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"event": event, **data}) + "\n")
+
+    def render_view(self, index: int) -> None:
+        view = self.job["views"][index]
+        self.emit("view", index=index, total=len(self.job["views"]), kind=view["kind"])
+        for step in range(1, int(view["steps"]) + 1):
+            self.emit("step", kind=view["kind"], step=step, total=int(view["steps"]))
+        shade = 150 + 10 * index
+        image = Image.new("RGB", (view["width"] // 8, view["height"] // 8), (214, 214, 214))
+        image.paste((shade, 90, 60), (image.width // 3, image.height // 8, 2 * image.width // 3, image.height - 4))
+        image.save(view["output"], format="PNG")
+        self.emit("view_done", index=index, kind=view["kind"], seconds=1.5 + index, width=image.width,
+                  height=image.height, vram_reserved_gib=21.5, host_avail_gib=30.0)  # fmt: skip
+
+    def exit(self, code: int) -> None:
+        self.code = code
+        self._done.set()
+
+    def wait(self, timeout=None):
+        if not self._done.wait(timeout):
+            raise subprocess.TimeoutExpired("driver", timeout)
+        return self.code
+
+    def poll(self):
+        return self.code
+
+    def drain(self, timeout):
+        return True
+
+    def terminate_tree(self):
+        self.killed = True
+        if self.gate is not None:
+            self.gate.set()
+        self.exit(1)
+        return 1
+
+
+def renders_all(proc: FakeDriver) -> None:
+    proc.emit("phase", phase="loading", host_avail_gib=40.0)
+    proc.emit("phase", phase="rendering", load_s=12.5)
+    for index in range(len(proc.job["views"])):
+        if proc.gate is not None and index == 1:
+            proc.gate.wait(10)
+            if proc.killed:
+                return
+        proc.render_view(index)
+    proc.emit("done", load_s=12.5, total_s=30.0)
+    proc.exit(0)
+
+
+def fails_after_first(proc: FakeDriver) -> None:
+    proc.emit("phase", phase="rendering", load_s=3.0)
+    proc.render_view(0)
+    proc.exit(1)
+
+
+def spawner(script=renders_all, gate=None, seen: list | None = None):
+    def spawn(args, *, env, cwd, log_file):
+        proc = FakeDriver(args, env=env, cwd=cwd, log_file=log_file, script=script, gate=gate)
+        if seen is not None:
+            seen.append(proc)
+        return proc
+
+    return spawn
+
+
+class Host:
+    """The runtime as the sheet job sees it; records the calls."""
+
+    def __init__(self, busy: str | None = None, restart_error: str | None = None) -> None:
+        self.calls: list[str] = []
+        self.busy = busy
+        self.restart_error = restart_error
+
+    def training_busy_reason(self):
+        return self.busy
+
+    def pause_renders(self, reason):
+        self.calls.append("pause")
+
+    def stop_renderer(self):
+        self.calls.append("stop")
+
+    def restart_renderer(self):
+        self.calls.append("restart")
+        return self.restart_error
+
+    def resume_renders(self):
+        self.calls.append("resume")
