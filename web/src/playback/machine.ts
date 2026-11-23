@@ -12,6 +12,10 @@
 //
 // Nothing is shown before it can play: until the first segment is playing, the normalized upload is
 // shown as a labelled still ("Starting image"), never as a playing scene.
+//
+// Post-S13 D7 (Timeline): playback can be **paused** and resumed at any time (the element stops; the
+// machine keeps every decision), and **played from** any segment: the timeline starts over at that
+// segment (a new media timeline, like a new launch) and the repeat mode carries on from there.
 
 export type RepeatMode = "scene" | "segment";
 
@@ -32,7 +36,9 @@ export interface PlaybackState {
   mode: RepeatMode;
   unplayed: string[]; // published during Repeat segment and not played yet, oldest first
   failed: string[]; // segments the browser could not load (bounded); skipped
-  generation: number; // bumped when the media timeline must start over (a new scene, a new launch)
+  generation: number; // bumped when the media timeline must start over (a new scene, a new launch, play from)
+  paused: boolean; // post-S13 D7: the viewer paused playback
+  start: string | null; // post-S13 D7: the segment a "play from here" starts at, until it is on screen
 }
 
 export type PlaybackInput =
@@ -48,6 +54,10 @@ export type PlaybackInput =
   | { type: "failed"; bundleId: string }
   /** The Repeat scene / Repeat segment switch. */
   | { type: "mode"; mode: RepeatMode }
+  /** Pause or resume (post-S13 D7). */
+  | { type: "pause"; paused: boolean }
+  /** Play from this segment (``null``: from the first): the timeline starts over there (post-S13 D7). */
+  | { type: "seek"; bundleId: string | null }
   /** The server restarted (a new launch): forget everything, a ``sync`` follows. */
   | { type: "reset" };
 
@@ -62,6 +72,8 @@ export const initialPlayback: PlaybackState = {
   unplayed: [],
   failed: [],
   generation: 0,
+  paused: false,
+  start: null,
 };
 
 function bounded(list: string[], item: string, limit: number): string[] {
@@ -87,7 +99,7 @@ export function nextSegment(state: PlaybackState): PlaybackSegment | null {
   const usable = segments.filter((s) => playable(state, s.bundleId));
   if (usable.length === 0) return null;
   const at = indexOf(state, state.current);
-  if (at < 0) return usable[0];
+  if (at < 0) return usable.find((s) => s.bundleId === state.start) ?? usable[0];
   if (state.mode === "segment") {
     const waiting = state.unplayed.find((id) => playable(state, id) && indexOf(state, id) >= 0);
     if (waiting !== undefined) return segments[indexOf(state, waiting)];
@@ -133,8 +145,10 @@ export function reducePlayback(state: PlaybackState, input: PlaybackInput): Play
     }
     case "started": {
       const unplayed = state.unplayed.filter((id) => id !== input.bundleId);
-      if (state.current === input.bundleId && unplayed.length === state.unplayed.length) return state;
-      return { ...state, current: input.bundleId, preview: null, unplayed };
+      if (state.current === input.bundleId && unplayed.length === state.unplayed.length && state.start === null) {
+        return state;
+      }
+      return { ...state, current: input.bundleId, preview: null, unplayed, start: null };
     }
     case "failed": {
       if (state.failed.includes(input.bundleId)) return state;
@@ -148,6 +162,15 @@ export function reducePlayback(state: PlaybackState, input: PlaybackInput): Play
       if (input.mode === state.mode) return state;
       // Switching to Repeat segment loops what is on screen; nothing published earlier is pending.
       return { ...state, mode: input.mode, unplayed: [] };
+    case "pause":
+      return input.paused === state.paused ? state : { ...state, paused: input.paused };
+    case "seek": {
+      const usable = state.segments.filter((s) => playable(state, s.bundleId));
+      const target = usable.find((s) => s.bundleId === input.bundleId) ?? (input.bundleId === null ? usable[0] : undefined);
+      if (!target) return state;
+      // A fresh media timeline that begins with ``target``; nothing earlier is pending any more.
+      return { ...state, current: null, start: target.bundleId, unplayed: [], paused: false, generation: state.generation + 1 };
+    }
     case "reset":
       return { ...initialPlayback, mode: state.mode, generation: state.generation + 1 };
   }
@@ -159,7 +182,7 @@ export function reducePlayback(state: PlaybackState, input: PlaybackInput): Play
 export type Showing = "empty" | "preview" | "loading" | "playing";
 
 export function showing(state: PlaybackState): Showing {
-  if (state.current !== null) return "playing";
+  if (state.current !== null || state.start !== null) return "playing"; // a play-from keeps the picture up
   if (state.preview) return "preview";
   return state.segments.length > 0 ? "loading" : "empty";
 }
@@ -168,9 +191,9 @@ export function currentSegment(state: PlaybackState): PlaybackSegment | null {
   return state.segments.find((s) => s.bundleId === state.current) ?? null;
 }
 
-/** 1-based position of the segment on screen, for the player bar. */
+/** 1-based position of the segment on screen (or about to start, after a play-from), for the player bar. */
 export function position(state: PlaybackState): { index: number; total: number } | null {
-  const at = indexOf(state, state.current);
+  const at = indexOf(state, state.current ?? state.start);
   return at < 0 ? null : { index: at + 1, total: state.segments.length };
 }
 

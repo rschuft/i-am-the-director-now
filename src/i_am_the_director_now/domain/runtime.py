@@ -150,7 +150,7 @@ from i_am_the_director_now.models.reference_adapter import UNAVAILABLE_NO_ADAPTE
 from i_am_the_director_now.models.reference_sheet import UNAVAILABLE_NO_SHEET_LORA
 from i_am_the_director_now.media.reference import choose_reference, no_reference
 from i_am_the_director_now.persistence.recovery import RecoveryReport, ids_after_existing_media, recover
-from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
+from i_am_the_director_now.persistence.store import MediaRoots, SessionRow, SqliteSceneStore
 from i_am_the_director_now.steering.director import AnchorRef, DescriptionKey, DirectorReference, DirectorResult
 from i_am_the_director_now.steering.scene_context import SceneContext
 
@@ -1125,6 +1125,19 @@ class SceneRuntime:
         with self._lock:
             epoch = self._coordinator.snapshot().epoch
             return self.store.epoch_bundles(epoch) if epoch else []
+
+    # -- the timeline (post-S13 D7): every scene, read-only -------------------------------------
+
+    def scene_list(self) -> list[tuple[SessionRow, str]]:
+        """Every scene epoch, oldest first, with the time it started (earlier scenes are view-only)."""
+        return self.store.scene_list()
+
+    def scene_session(self, epoch: int) -> SessionRow | None:
+        return self.store.session(epoch)
+
+    def scene_records(self, epoch: int | None = None, limit: int | None = None) -> tuple[SessionRecord, ...]:
+        """The session records of one scene (``None``: of every scene; the newest ``limit``), oldest first."""
+        return self.store.records(epoch=epoch, limit=limit)
 
     def _holds(self) -> tuple[dict[str, list[str]], set[str], list[tuple[str, str]]]:
         """Browser leases + server holds: (asset -> holders, in-flight staging, server rows)."""

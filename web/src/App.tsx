@@ -1,12 +1,17 @@
 // The single page: widescreen player, direction input underneath, small status with the render
 // progress, collapsed history, and a Settings window (prompts and the render size; post-S13 D-ui).
 // No model screen, no chat, no inference knobs.
+//
+// Post-S13 D7 (Timeline): the scene list opens an earlier scene view-only in the same player (its own
+// playback state; the live scene keeps receiving its segments meanwhile), the history shows this scene or
+// every scene, and the player bar exports the scene on screen.
 
 import { useCallback, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { ApiError, postScene, postSeed, type DraftReference, type RevisionView, type StateSnapshot } from "./api";
+import { ApiError, fetchScene, postScene, postSeed, type DraftReference, type SceneDetail, type StateSnapshot } from "./api";
 import { useSceneFeed } from "./feed";
-import { errorSummary, OPEN_STATUSES, statusFor, type Model, type Status } from "./model";
-import { heldMedia, Player, usePlayback, usePlaybackLeases } from "./playback";
+import { OPEN_STATUSES, playbackSegment, statusFor, type Model, type Status } from "./model";
+import { heldMedia, Player, usePlayback, usePlaybackLeases, type PlaybackSegment, type RepeatMode } from "./playback";
+import { ExportControl, HistoryPanel, ScenesPanel, ViewingBanner } from "./Scenes";
 import { progressFor, type ProgressView } from "./progress";
 import { CastScreen } from "./Cast";
 import { DraftActors, DraftReferences, ReferencePanel } from "./References";
@@ -15,7 +20,6 @@ import { toneDirectHint } from "./toneRules";
 import { SettingsDialog } from "./Settings";
 
 const MAX_TEXT = 2000;
-const DIRECTING = new Set(["received", "queued", "directing", "directed"]);
 
 export function message(err: unknown): string {
   if (err instanceof ApiError) return err.message;
@@ -72,8 +76,12 @@ function DirectorSwitch({ on, onChange, testId }: { on: boolean; onChange: (on: 
 }
 
 export function App() {
-  const playback = usePlayback();
-  const [model, dispatch] = useSceneFeed(playback.send);
+  const live = usePlayback(); // the current scene
+  const archive = usePlayback(); // an earlier scene, watched view-only (post-S13 D7)
+  const [model, dispatch] = useSceneFeed(live.send);
+  const [viewing, setViewing] = useState<SceneDetail | null>(null);
+  const [viewError, setViewError] = useState<string | null>(null);
+  const playback = viewing ? archive : live;
   usePlaybackLeases(heldMedia(playback.state));
   const [seedOpen, setSeedOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -82,7 +90,56 @@ export function App() {
   const snapshot = model.snapshot;
   const status = statusFor(model);
   const hasScene = snapshot !== null && (snapshot.epoch_status === "initializing" || snapshot.epoch_status === "ready");
-  const showSeed = seedOpen || (snapshot !== null && !hasScene);
+  const showSeed = !viewing && (seedOpen || (snapshot !== null && !hasScene));
+  const shownEpoch = viewing ? viewing.scene.epoch : snapshot && snapshot.epoch > 0 ? snapshot.epoch : null;
+  const liveKey = snapshot ? `${snapshot.epoch}:${snapshot.segments.length}:${snapshot.epoch_status}` : "";
+
+  const setMode = useCallback(
+    (mode: RepeatMode) => {
+      live.setMode(mode);
+      archive.setMode(mode);
+    },
+    [live, archive],
+  );
+
+  const backToCurrent = useCallback(() => {
+    setViewing(null);
+    setViewError(null);
+    live.send({ type: "seek", bundleId: live.state.current }); // a fresh timeline from where it was
+  }, [live]);
+
+  // Watch an earlier scene (view-only), optionally from one of its segments.
+  const openScene = useCallback(
+    async (epoch: number, from: string | null = null) => {
+      if (snapshot && epoch === snapshot.epoch) {
+        backToCurrent();
+        if (from) live.send({ type: "seek", bundleId: from });
+        return;
+      }
+      try {
+        const detail = await fetchScene(epoch);
+        const segments = detail.segments
+          .map((view) => playbackSegment(view, epoch))
+          .filter((segment): segment is PlaybackSegment => segment !== null);
+        archive.send({ type: "reset" });
+        archive.send({ type: "sync", epoch, previewUrl: detail.scene.preview?.url ?? null, segments });
+        if (from) archive.send({ type: "seek", bundleId: from });
+        setViewing(detail);
+        setViewError(null);
+      } catch (err) {
+        setViewError(message(err));
+      }
+    },
+    [snapshot, archive, live, backToCurrent],
+  );
+
+  const playFrom = useCallback(
+    (epoch: number, bundleId: string) => {
+      if (epoch === shownEpoch) playback.send({ type: "seek", bundleId });
+      else void openScene(epoch, bundleId);
+    },
+    [shownEpoch, playback, openScene],
+  );
 
   const failedOpening = snapshot?.epoch_status === "failed";
   const previewNote = failedOpening
@@ -116,12 +173,15 @@ export function App() {
         />
       )}
       <main className="main">
+        {viewing && <ViewingBanner detail={viewing} onBack={backToCurrent} />}
+        {viewError && <p className="field-error">{viewError}</p>}
         <Player
           state={playback.state}
           send={playback.send}
-          onMode={playback.setMode}
-          previewLabel="Starting image"
-          previewNote={previewNote}
+          onMode={setMode}
+          previewLabel={viewing ? `Scene ${viewing.scene.epoch}` : "Starting image"}
+          previewNote={viewing ? "An earlier scene, view only." : previewNote}
+          tools={<ExportControl epoch={shownEpoch} segments={playback.state.segments.length} />}
           empty={
             <div className="empty">
               <p>Add a starting image to open the scene.</p>
@@ -133,7 +193,8 @@ export function App() {
         />
         <DirectionBar
           model={model}
-          enabled={hasScene}
+          enabled={hasScene && !viewing}
+          viewOnly={viewing !== null}
           seedOpen={showSeed}
           onToggleSeed={() => setSeedOpen((open) => !open)}
           directorOn={directorOn}
@@ -142,7 +203,7 @@ export function App() {
             dispatch({ type: "submitted", revision, epoch, kind: "continuation", status: recordStatus, instruction, direct })
           }
         />
-        {hasScene && snapshot?.references && (
+        {hasScene && !viewing && snapshot?.references && (
           <ReferencePanel view={snapshot.references} onChanged={() => dispatch({ type: "resync" })} />
         )}
         {showSeed && (
@@ -166,7 +227,14 @@ export function App() {
             }}
           />
         )}
-        <History snapshot={snapshot} />
+        <ScenesPanel shownEpoch={shownEpoch} refreshKey={liveKey} onOpen={(epoch) => void openScene(epoch)} />
+        <HistoryPanel
+          snapshot={snapshot}
+          shownEpoch={shownEpoch}
+          viewing={viewing}
+          onPlayFrom={playFrom}
+          onOpenScene={(epoch) => void openScene(epoch)}
+        />
       </main>
     </div>
   );
@@ -262,6 +330,7 @@ function RenderProgress({ view }: { view: ProgressView }) {
 interface DirectionBarProps {
   model: Model;
   enabled: boolean;
+  viewOnly: boolean; // post-S13 D7: an earlier scene is on screen
   seedOpen: boolean;
   onToggleSeed: () => void;
   directorOn: boolean;
@@ -269,7 +338,7 @@ interface DirectionBarProps {
   onSubmitted: (revision: number, epoch: number | null, status: string | null, instruction: string, direct: boolean) => void;
 }
 
-function DirectionBar({ model, enabled, seedOpen, onToggleSeed, directorOn, onDirector, onSubmitted }: DirectionBarProps) {
+function DirectionBar({ model, enabled, viewOnly, seedOpen, onToggleSeed, directorOn, onDirector, onSubmitted }: DirectionBarProps) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [note, setNote] = useState<{ text: string; error: boolean; revision: number | null } | null>(null);
@@ -325,17 +394,25 @@ function DirectionBar({ model, enabled, seedOpen, onToggleSeed, directorOn, onDi
           value={text}
           disabled={!enabled}
           placeholder={
-            !enabled
-              ? "Add a starting image first"
-              : directorOn
-                ? "What happens next? Describe the action…"
-                : "Your LTX prompt, sent exactly as typed…"
+            viewOnly
+              ? "Watching an earlier scene (view only): go back to the current scene to direct"
+              : !enabled
+                ? "Add a starting image first"
+                : directorOn
+                  ? "What happens next? Describe the action…"
+                  : "Your LTX prompt, sent exactly as typed…"
           }
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKeyDown}
           aria-label="Direction"
         />
-        <button type="button" className={`secondary ${seedOpen ? "active" : ""}`} onClick={onToggleSeed} aria-expanded={seedOpen}>
+        <button
+          type="button"
+          className={`secondary ${seedOpen ? "active" : ""}`}
+          onClick={onToggleSeed}
+          aria-expanded={seedOpen}
+          disabled={viewOnly}
+        >
           Add image
         </button>
         <DirectorSwitch on={directorOn} onChange={onDirector} testId="director-switch" />
@@ -470,101 +547,5 @@ function SeedPanel({ replacing, directorOn, onDirector, onCancel, onStarted }: S
       </div>
       {error && <p className="field-error">{error}</p>}
     </form>
-  );
-}
-
-// --- history ----------------------------------------------------------------------------------
-
-const STATUS_TEXT: Record<string, string> = {
-  received: "received",
-  queued: "queued",
-  directing: "directing",
-  directed: "directed",
-  rendering: "rendering",
-  packaged: "finishing",
-  validated: "finishing",
-  published: "published",
-  superseded: "superseded",
-  failed: "failed",
-};
-
-function kindText(r: RevisionView): string {
-  if (r.kind === "literal_anchor") return "Starting image";
-  if (r.kind === "seeded_opening") return "Starting image + opening";
-  return "Direction";
-}
-
-function isDirect(r: RevisionView): boolean {
-  return r.direct === true || r.direction_mode === "direct";
-}
-
-function pillText(r: RevisionView, snapshot: StateSnapshot): string {
-  // A direction sent before the opening is ready waits for it, whatever the director does meanwhile.
-  const waiting = snapshot.epoch_status === "initializing" && r.epoch === snapshot.epoch && r.kind === "continuation";
-  if (waiting && DIRECTING.has(r.status)) return "queued";
-  return STATUS_TEXT[r.status] ?? r.status;
-}
-
-function History({ snapshot }: { snapshot: StateSnapshot | null }) {
-  const records = snapshot ? [...snapshot.revisions].reverse() : [];
-  return (
-    <details className="history" data-testid="history">
-      <summary>History{records.length > 0 ? ` (${records.length})` : ""}</summary>
-      {records.length === 0 ? (
-        <p className="field-note">Nothing yet.</p>
-      ) : (
-        <ol className="history-list">
-          {records.map((r) => (
-            <li key={r.revision} className={`history-item status-${r.status}`} data-revision={r.revision} data-status={r.status}>
-              <div className="history-head">
-                <span className="history-kind">{kindText(r)}</span>
-                {isDirect(r) && (
-                  <span className="pill pill-direct" data-testid="history-direct" title="Sent to LTX exactly as typed">
-                    direct
-                  </span>
-                )}
-                <span className="pill">{snapshot ? pillText(r, snapshot) : r.status}</span>
-                <span className="history-rev">#{r.revision}</span>
-              </div>
-              {r.instruction !== null ? (
-                <p className="history-instruction">“{r.instruction}”</p>
-              ) : (
-                r.kind === "literal_anchor" && <p className="history-instruction muted">The image itself opens the scene.</p>
-              )}
-              {r.resolved_prompt && !isDirect(r) && (
-                <p className="history-prompt">
-                  <span className="muted">Rendered as:</span> {r.resolved_prompt}
-                </p>
-              )}
-              {isDirect(r) && <p className="field-note">Director off: sent to LTX exactly as typed.</p>}
-              {r.size && r.kind !== "continuation" && (
-                <p className="field-note" data-testid="history-size">
-                  Scene size {r.size.width}×{r.size.height}
-                </p>
-              )}
-              {r.references?.source === "user" && (r.references.change === "user_supplied" || r.kind !== "continuation") && (
-                <p className="field-note" data-testid="history-references">
-                  {r.references.change === "user_supplied" ? "References changed: " : "References: "}
-                  {r.references.slots.map((s) => s.label).join(" · ")}
-                </p>
-              )}
-              {r.references?.unavailable?.map((u) => (
-                <p className="field-note" key={u.ref_id}>
-                  Left out: {u.label} ({u.status === "missing" ? "image missing" : "image changed"})
-                </p>
-              ))}
-              {r.direction_mode === "literal_fallback" && (
-                <p className="field-note">The director was unavailable; your words were rendered literally.</p>
-              )}
-              {r.error && (
-                <p className="field-error" title={r.error}>
-                  {errorSummary(r.error)}
-                </p>
-              )}
-            </li>
-          ))}
-        </ol>
-      )}
-    </details>
   );
 }

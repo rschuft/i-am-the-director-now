@@ -209,3 +209,66 @@ describe("leases", () => {
     expect(mediaKey("https://elsewhere/x")).toBeNull();
   });
 });
+
+describe("pause and play from here (post-S13 D7)", () => {
+  it("pauses and resumes without changing what plays next", () => {
+    const s = play(scene(["a", "b"]), "a");
+    const paused = reducePlayback(s, { type: "pause", paused: true });
+    expect(paused.paused).toBe(true);
+    expect(nextSegment(paused)?.bundleId).toBe("b");
+    expect(reducePlayback(paused, { type: "pause", paused: true })).toBe(paused); // idempotent
+    const resumed = reducePlayback(paused, { type: "pause", paused: false });
+    expect(resumed.paused).toBe(false);
+    expect(resumed.generation).toBe(s.generation); // the same media timeline
+  });
+
+  it("plays from a chosen segment on a fresh timeline, then carries on in order", () => {
+    let s = play(scene(["a", "b", "c", "d"]), "a");
+    s = reducePlayback(s, { type: "pause", paused: true });
+    const seek = reducePlayback(s, { type: "seek", bundleId: "c" });
+    expect(seek.generation).toBe(s.generation + 1);
+    expect(seek.current).toBeNull();
+    expect(seek.paused).toBe(false); // playing from here plays
+    expect(showing(seek)).toBe("playing"); // the picture stays up while the timeline restarts
+    expect(position(seek)).toEqual({ index: 3, total: 4 });
+    expect(nextSegment(seek)?.bundleId).toBe("c");
+    s = play(seek, "c");
+    expect(s.start).toBeNull();
+    expect(nextSegment(s)?.bundleId).toBe("d");
+    s = play(s, "d");
+    expect(nextSegment(s)?.bundleId).toBe("a"); // Repeat scene wraps as before
+  });
+
+  it("Replay starts from the first playable segment; an unknown or failed segment is refused", () => {
+    let s = play(scene(["a", "b", "c"]), "b");
+    s = reducePlayback(s, { type: "failed", bundleId: "a" });
+    const replay = reducePlayback(s, { type: "seek", bundleId: null });
+    expect(nextSegment(replay)?.bundleId).toBe("b");
+    expect(reducePlayback(s, { type: "seek", bundleId: "zzz" })).toBe(s);
+    expect(reducePlayback(s, { type: "seek", bundleId: "a" })).toBe(s);
+    expect(reducePlayback(initialPlayback, { type: "seek", bundleId: null })).toBe(initialPlayback);
+  });
+
+  it("Repeat segment loops the segment played from", () => {
+    let s = scene(["a", "b", "c"], "segment");
+    s = play(s, "a");
+    s = reducePlayback(s, { type: "seek", bundleId: "b" });
+    s = play(s, "b");
+    expect(nextSegment(s)?.bundleId).toBe("b");
+  });
+
+  it("holds the segment played from and the one after it", () => {
+    const s = reducePlayback(play(scene(["a", "b", "c"]), "a"), { type: "seek", bundleId: "b" });
+    expect(heldMedia(s)).toEqual(["b/action.mp4"]);
+    expect(heldMedia(play(s, "b"))).toEqual(["b/action.mp4", "c/action.mp4"]);
+  });
+
+  it("a new scene clears a pause and a pending play-from", () => {
+    let s = reducePlayback(play(scene(["a", "b"]), "a"), { type: "pause", paused: true });
+    s = reducePlayback(s, { type: "seek", bundleId: "b" });
+    s = reducePlayback(s, { type: "pause", paused: true });
+    const next = reducePlayback(s, { type: "epoch", epoch: 2, previewUrl: null });
+    expect(next.paused).toBe(false);
+    expect(next.start).toBeNull();
+  });
+});

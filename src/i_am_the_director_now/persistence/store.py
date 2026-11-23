@@ -603,11 +603,16 @@ class SqliteSceneStore:
             params.append(int(limit))
         return tuple(_record_from_row(row) for row in reversed(self._query(sql, params)))
 
+    def scene_list(self) -> list[tuple[SessionRow, str]]:
+        """Every scene epoch, oldest first, with the time it started (post-S13 D7: the scene list)."""
+        rows = self._query("SELECT * FROM sessions ORDER BY epoch")
+        return [(self._session_from_row(row), row["started_at"]) for row in rows]
+
     def session(self, epoch: int) -> SessionRow | None:
         rows = self._query("SELECT * FROM sessions WHERE epoch = ?", (epoch,))
-        if not rows:
-            return None
-        row = rows[0]
+        return self._session_from_row(rows[0]) if rows else None
+
+    def _session_from_row(self, row: sqlite3.Row) -> SessionRow:
         anchor = None
         if row["head_bundle_id"] is not None:
             anchor = AnchorInfo(row["anchor_id"], row["anchor_sha256"], str(self.roots.path(row["anchor_ref"])),

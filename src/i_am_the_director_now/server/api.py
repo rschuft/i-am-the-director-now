@@ -65,6 +65,13 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          the image model or where to put one) and each actor's ``sheet`` (views, card).
                          ``POST /api/references/actor`` ``{"actor"}`` fills a subject of the current scene from
                          an actor; ``POST /api/seed`` takes a ``cast`` part (a JSON list of actor ids).
+``GET /api/scenes``      The timeline (post-S13 D7): every scene epoch, newest first (words, starting image,
+                         playable and missing segments, duration); ``GET /api/scenes/{epoch}`` one scene's
+                         segments (as the player loads them), missing segments and history; ``GET /api/history``
+                         every scene's history. Earlier scenes are view-only (watched and exported, never continued).
+``POST /api/scenes/{epoch}/export``  Join a scene into one temporary MP4 exactly as the player joins it
+                         (:mod:`..media.export`); ``GET /api/exports/{id}`` follows it (expected and verified frames,
+                         missing segments); ``GET /api/exports/{id}/file`` downloads it, after which it is removed.
 ``GET /api/scene-context``, ``GET /api/director/context``, ``GET /api/director/status``
                          Bounded diagnostics; requested and observed stay separate.
 =======================  ================================================================
@@ -84,7 +91,7 @@ import secrets
 import threading
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
 from fractions import Fraction
@@ -99,6 +106,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import MultipartParser, parse_options_header
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.staticfiles import StaticFiles
 
@@ -124,6 +132,16 @@ from i_am_the_director_now.media.anchors import (
     sha256_file,
 )
 from i_am_the_director_now.media.bundle import BundleError, read_published_bundle
+from i_am_the_director_now.media.export import (
+    EXPORT_DIR,
+    LEASE_TTL_S as EXPORT_LEASE_TTL_S,
+    ExportBusy,
+    ExportClip,
+    ExportError,
+    ExportJobs,
+    MissingClip,
+    join_clips,
+)
 from i_am_the_director_now.media.ffmpeg import FFmpegError
 from i_am_the_director_now.media.leases import DEFAULT_TTL_S, MAX_MEDIA_PER_HOLDER
 from i_am_the_director_now.media.stream import STREAM_FILE, fragmented_mp4
@@ -147,6 +165,7 @@ SEED_BODY_LIMIT = (1 + MAX_REFERENCES) * MAX_UPLOAD_BYTES + (256 << 10)
 REFERENCE_BODY_LIMIT = MAX_UPLOAD_BYTES + (64 << 10)  # one reference image, its label and role
 SEED_PROMPT_MAX_BYTES = MAX_TEXT_CHARS * 4
 RECENT_REVISIONS = 16
+HISTORY_LIMIT = 500  # post-S13 D7: the newest revisions of every scene (History, all scenes)
 MANIFEST_CACHE = 256
 IDEMPOTENCY_CACHE = 256
 IDEMPOTENCY_HEADER = "Idempotency-Key"
@@ -323,6 +342,15 @@ class MediaLibrary:
         return {"bundle_id": bundle_id, "revision": revision, "action_url": view["action_url"],
                 "stream_url": media_url(bundle_id, STREAM_FILE), "frames": frames, "fps": fps,
                 "duration_s": frames / fps}  # fmt: skip
+
+    def segment_timing(self, bundle_id: str) -> tuple[int, int] | None:
+        """A cheap availability check for lists (post-S13 D7): ``(frames, fps)`` of a bundle whose action file is
+        still there and not retired, without verifying its hashes (a scene's detail and its export verify)."""
+        if not _BUNDLE_ID_RE.match(bundle_id) or self.hidden(bundle_id):
+            return None
+        if not (self.published_root / bundle_id / ACTION_FILE).is_file():
+            return None
+        return self._action_timing(bundle_id)
 
     def _action_timing(self, bundle_id: str) -> tuple[int, int] | None:
         """The action's decoded frame count and rate, as its (verified) part manifest recorded them."""
@@ -684,9 +712,18 @@ class PlaybackBody(BaseModel):
 # --- views -------------------------------------------------------------------------------
 
 
-def _revision_view(record: SessionRecord, library: MediaLibrary) -> dict[str, Any]:
-    bundle = library.bundle_view(record.result.bundle_id) if record.status == "published" else None
-    return {
+def _revision_view(record: SessionRecord, library: MediaLibrary, *, light: bool = False) -> dict[str, Any]:
+    """A session record for the page. ``light`` (post-S13 D7, history lists): no verified media view, only the
+    bundle id and whether its segment can still be played (checked without hashing)."""
+    published = record.status == "published" and record.result.bundle_id is not None
+    bundle = library.bundle_view(record.result.bundle_id) if published and not light else None
+    extra: dict[str, Any] = {}
+    if light:
+        playable = published and record.kind != "literal_anchor"
+        there = playable and library.segment_timing(record.result.bundle_id or "") is not None
+        extra = {"bundle_id": record.result.bundle_id if published else None, "segment": there,
+                 "segment_missing": playable and not there}  # fmt: skip
+    return {**extra,
         "revision": record.revision,
         "epoch": record.epoch,
         "kind": str(record.kind),
@@ -858,6 +895,80 @@ def _segments(rt: Any, lib: MediaLibrary, snap: SceneSnapshot) -> list[dict[str,
     return [view for view in views if view is not None]
 
 
+# --- the timeline (post-S13 D7): every scene, earlier ones view-only, and the scene export ------------
+
+
+def _segment_records(records: Sequence[SessionRecord]) -> list[SessionRecord]:
+    """The published revisions that carry a segment (an image-only opening has no video), oldest first."""
+    return [r for r in records if r.status == "published" and r.result.bundle_id and r.kind != "literal_anchor"]
+
+
+def scene_media(lib: MediaLibrary, records: Sequence[SessionRecord]) -> tuple[list[dict[str, Any]], list[ExportClip],
+                                                                              list[MissingClip]]:  # fmt: skip
+    """One scene's playable segments (verified, as the player gets them), the same as export clips, and the
+    published segments whose video is gone (reclaimed): the player skips those and the export reports them."""
+    segments: list[dict[str, Any]] = []
+    clips: list[ExportClip] = []
+    missing: list[MissingClip] = []
+    for record in _segment_records(records):
+        bundle_id = record.result.bundle_id
+        assert bundle_id is not None
+        view = lib.segment_view(bundle_id, record.revision)
+        resolved = None if view is None else lib.resolve(bundle_id, ACTION_FILE)
+        if view is None or resolved is None:
+            missing.append(MissingClip(bundle_id, record.revision))
+            continue
+        segments.append(view)
+        try:
+            size = resolved.path.stat().st_size
+        except OSError:
+            size = 0
+        clips.append(ExportClip(bundle_id, record.revision, resolved.path, view["frames"], view["fps"], size))
+    return segments, clips, missing
+
+
+def _scene_title(row: Any, records: Sequence[SessionRecord]) -> str | None:
+    """The scene's words: its seed prompt, else its first direction; ``None`` for an image alone."""
+    if row.seed_prompt:
+        return row.seed_prompt
+    first = next((r.instruction for r in records if r.kind == "continuation" and r.instruction), None)
+    return first
+
+
+def scene_summary(lib: MediaLibrary, row: Any, started_at: str, records: Sequence[SessionRecord],
+                  current_epoch: int) -> dict[str, Any]:  # fmt: skip
+    """One entry of the scene list (cheap: segment files are checked, not hashed)."""
+    frames = fps = available = missing = 0
+    for record in _segment_records(records):
+        timing = lib.segment_timing(record.result.bundle_id or "")
+        if timing is None:
+            missing += 1
+            continue
+        available += 1
+        frames += timing[0]
+        fps = fps or timing[1]
+    upload = row.upload
+    preview = lib.upload_view(upload) if upload is not None and Path(upload.path).is_file() else None
+    size = row.size or (576, 320)
+    return {
+        "epoch": row.epoch,
+        "current": row.epoch == current_epoch,
+        "view_only": row.epoch != current_epoch,  # continuing an earlier scene is not offered
+        "status": str(row.status),
+        "mode": str(row.mode),
+        "started_at": started_at,
+        "title": _scene_title(row, records),
+        "size": {"width": size[0], "height": size[1]},
+        "segments": available,
+        "missing": missing,
+        "frames": frames,
+        "fps": fps or recipe.FPS,
+        "duration_s": frames / (fps or recipe.FPS),
+        "directions": sum(1 for r in records if r.kind == "continuation"),
+        "preview": preview,
+    }
+
+
 def _media_status(rt: Any) -> dict[str, Any] | None:
     status = getattr(rt, "media_status", None)
     return None if status is None else status()
@@ -891,6 +1002,24 @@ def context_health(snap: SceneSnapshot) -> dict[str, Any]:
 RuntimeFactory = Callable[[Settings], Any]
 
 
+def _export_jobs(rt: Any, join: Callable[[Sequence[ExportClip], Path], Any] | None) -> ExportJobs:
+    """The scene exports (post-S13 D7): files under the media root's ``exports/``, clips held by playback leases."""
+    if join is None:
+        tools = getattr(rt.media, "tools", None)
+
+        def join(clips: Sequence[ExportClip], output: Path) -> Any:
+            if tools is None:
+                raise ExportError("FFmpeg is not available to this app, so scenes cannot be exported.")
+            return join_clips(tools, clips, output)
+
+    return ExportJobs(
+        Path(rt.media.published_root).parent / EXPORT_DIR,
+        join,
+        hold=lambda holder, media: rt.playback_heartbeat(holder, list(media), EXPORT_LEASE_TTL_S),
+        release=lambda holder: rt.playback_release(holder),
+    )
+
+
 def default_runtime_factory(settings: Settings, *, warm_up: bool = False) -> Any:
     from i_am_the_director_now.domain.runtime import start_scene_runtime
 
@@ -904,8 +1033,13 @@ def create_app(
     web_dist: Path | None = None,
     heartbeat_s: float = HEARTBEAT_S,
     token: str | None = None,
+    export_join: Callable[[Sequence[ExportClip], Path], Any] | None = None,
 ) -> FastAPI:
-    """Build the app; the runtime starts in the lifespan (``runtime_factory(settings)``)."""
+    """Build the app; the runtime starts in the lifespan (``runtime_factory(settings)``).
+
+    ``export_join`` replaces the FFmpeg join of a scene export (post-S13 D7; tests); by default it is
+    :func:`..media.export.join_clips` with the runtime's FFmpeg tools.
+    """
     token = token or new_launch_token()
     stream = secrets.token_hex(4)  # this launch's SSE id namespace
     dist = Path(web_dist) if web_dist is not None else settings.repo_root / "web" / "dist"
@@ -932,9 +1066,11 @@ def create_app(
                 preferences.update(restored)
         app.state.runtime = runtime
         app.state.leases = getattr(runtime, "leases", None)
+        holder["exports"] = app.state.exports = _export_jobs(runtime, export_join)
         try:
             yield
         finally:
+            holder["exports"].close()
             await anyio.to_thread.run_sync(runtime.close)
 
     app = FastAPI(
@@ -1543,6 +1679,80 @@ def create_app(
         except RuntimeError:  # closed between the check and the call
             raise HTTPException(503, "the scene runtime is not running") from None
         return _json({"holder": body.holder, "leases": [lease.media_id for lease in held]})
+
+    # -- the timeline (post-S13 D7): the scene list, earlier scenes view-only, history, export -------------
+
+    def exports() -> ExportJobs:
+        runtime()
+        return holder["exports"]
+
+    def scene_or_404(rt: Any, epoch: int) -> tuple[Any, str]:
+        found = next(((row, started) for row, started in rt.scene_list() if row.epoch == epoch), None)
+        if found is None:
+            raise HTTPException(404, "no such scene")
+        return found
+
+    @app.get("/api/scenes")
+    def scenes() -> JSONResponse:
+        rt, lib = runtime(), library()
+        current = rt.snapshot().epoch
+        by_epoch: dict[int, list[SessionRecord]] = {}
+        for record in rt.scene_records():
+            by_epoch.setdefault(record.epoch, []).append(record)
+        items = [scene_summary(lib, row, started, by_epoch.get(row.epoch, []), current)
+                 for row, started in rt.scene_list()]  # fmt: skip
+        return _json({"current": current, "scenes": items[::-1]})  # newest first
+
+    @app.get("/api/scenes/{epoch}")
+    def scene_detail(epoch: int) -> JSONResponse:
+        rt, lib = runtime(), library()
+        row, started = scene_or_404(rt, epoch)
+        records = rt.scene_records(epoch)
+        segments, _, missing = scene_media(lib, records)
+        return _json({
+            "scene": scene_summary(lib, row, started, records, rt.snapshot().epoch),
+            "segments": segments,  # every playable segment, oldest first (the player's timeline)
+            "missing": [m.to_json() for m in missing],  # published segments whose video is gone
+            "revisions": [_revision_view(r, lib, light=True) for r in records],
+        })  # fmt: skip
+
+    @app.get("/api/history")
+    def history(limit: int = HISTORY_LIMIT) -> JSONResponse:
+        rt, lib = runtime(), library()
+        records = rt.scene_records(limit=min(max(int(limit), 1), HISTORY_LIMIT))
+        return _json({"current": rt.snapshot().epoch,
+                      "revisions": [_revision_view(r, lib, light=True) for r in records]})  # fmt: skip
+
+    @app.post("/api/scenes/{epoch}/export")
+    def export_scene(epoch: int) -> JSONResponse:
+        rt, lib = runtime(), library()
+        scene_or_404(rt, epoch)
+        _, clips, missing = scene_media(lib, rt.scene_records(epoch))
+        try:
+            job = exports().start(epoch, clips, missing)
+        except ExportBusy as exc:
+            return _json({"detail": str(exc)}, 409)
+        except ExportError as exc:
+            return _json({"detail": str(exc)}, 422)
+        return _json(job.view(), 202)
+
+    @app.get("/api/exports/{export_id}")
+    def export_status(export_id: str) -> JSONResponse:
+        job = exports().get(export_id)
+        if job is None:
+            raise HTTPException(404, "no such export")
+        return _json(job.view())
+
+    @app.get("/api/exports/{export_id}/file")
+    def export_file(export_id: str) -> Response:
+        jobs = exports()
+        path, job = jobs.download_path(export_id), jobs.get(export_id)
+        if path is None or job is None:
+            raise HTTPException(404, "this export is not ready, or it was already downloaded (export the scene again)")
+        # Removed once it was sent completely (a temporary file); an interrupted download can be retried.
+        return FileResponse(path, media_type="video/mp4", filename=job.view()["file_name"],
+                            headers={**NO_STORE, "X-Content-Type-Options": "nosniff"},
+                            background=BackgroundTask(jobs.downloaded, export_id))  # fmt: skip
 
     # -- media -----------------------------------------------------------------------------
 

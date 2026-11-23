@@ -5,10 +5,15 @@
 // The starting image is a labelled still only until the first segment plays; after that the screen
 // always shows video. Under the picture, the player bar offers the end-of-scene choice: Repeat scene
 // (the default) or Repeat segment.
+//
+// Post-S13 D7 (Timeline): Pause / Play (also the space bar, unless typing or on a button), Replay (the
+// scene from its first segment) and the segment strip, which plays from any segment. ``tools`` adds the
+// page's own controls (the scene export) to the bar.
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { logFrame, logPlayback } from "./log";
 import { nextSegment, position, showing, type PlaybackInput, type PlaybackState, type RepeatMode } from "./machine";
+import { spaceTogglesPause } from "./keys";
 import { SceneStream, type TimelineEntry } from "./stream";
 
 const FRAME_MS = 1000 / 24; // the nominal frame interval of the 24 fps profile
@@ -23,9 +28,10 @@ export interface PlayerProps {
   previewLabel: string;
   previewNote: string | null;
   empty: ReactNode;
+  tools?: ReactNode;
 }
 
-export function Player({ state, send, onMode, previewLabel, previewNote, empty }: PlayerProps) {
+export function Player({ state, send, onMode, previewLabel, previewNote, empty, tools }: PlayerProps) {
   const element = useRef<HTMLVideoElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const stream = useRef<SceneStream | null>(null);
@@ -82,11 +88,42 @@ export function Player({ state, send, onMode, previewLabel, previewNote, empty }
     };
   }, [state.generation, send]);
 
-  // The machine's decision reaches the stream after every change; playback starts with the first segment.
+  // The machine's decision reaches the stream after every change; playback starts with the first segment
+  // (unless the viewer paused it).
   useLayoutEffect(() => {
     stream.current?.setNext(next);
-    if (next !== null && element.current?.paused) play();
-  }, [next, state.generation, play]);
+    if (next !== null && element.current?.paused && !state.paused) play();
+  }, [next, state.generation, state.paused, play]);
+
+  // Pause / resume (post-S13 D7): the element stops where it is; the stream keeps its plan.
+  const wasPaused = useRef(false);
+  useEffect(() => {
+    const v = element.current;
+    if (!v || state.paused === wasPaused.current) return;
+    wasPaused.current = state.paused;
+    if (state.paused) {
+      if (!v.paused) v.pause();
+      logPlayback({ kind: "paused", bundleId: state.current, position: v.currentTime });
+    } else {
+      // The effect above may already have restarted it (it runs first); otherwise resume here.
+      if (v.paused && (state.current !== null || state.start !== null)) play();
+      logPlayback({ kind: "resumed", bundleId: state.current, position: v.currentTime });
+    }
+    // only a pause change acts here (a play-from or a new segment starts playback above)
+  }, [state.paused]);
+
+  const canPause = what === "playing";
+  const togglePause = useCallback(() => send({ type: "pause", paused: !state.paused }), [send, state.paused]);
+  useEffect(() => {
+    if (!canPause) return undefined;
+    const onKey = (event: KeyboardEvent) => {
+      if (!spaceTogglesPause(event.key, event.target, event.repeat || event.isComposing)) return;
+      event.preventDefault();
+      togglePause();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [canPause, togglePause]);
 
   useEffect(() => {
     const v = element.current;
@@ -157,6 +194,11 @@ export function Player({ state, send, onMode, previewLabel, previewNote, empty }
         )}
         {what === "empty" && <div className="stage-empty">{empty}</div>}
         {failed && <div className="badge badge-error">{failed}</div>}
+        {what === "playing" && state.paused && (
+          <button type="button" className="badge badge-paused" data-testid="paused-badge" onClick={togglePause} title="Play (space bar)">
+            Paused
+          </button>
+        )}
         {what === "playing" && (
           <div className="stage-controls">
             <button type="button" className={blocked ? "attention" : ""} onClick={toggleSound} title={muted ? "Turn sound on" : "Mute"}>
@@ -169,9 +211,61 @@ export function Player({ state, send, onMode, previewLabel, previewNote, empty }
         )}
       </div>
       <div className="player-bar" data-testid="player-bar">
-        <span className="segment-position" data-testid="segment-position">
-          {place ? `Segment ${place.index} of ${place.total}` : "No segment yet"}
-        </span>
+        <div className="transport">
+          <button
+            type="button"
+            className="secondary small"
+            data-testid="pause-toggle"
+            aria-pressed={state.paused}
+            disabled={!canPause}
+            onClick={togglePause}
+            title={state.paused ? "Play (space bar)" : "Pause (space bar)"}
+          >
+            {state.paused ? "Play" : "Pause"}
+          </button>
+          <button
+            type="button"
+            className="secondary small"
+            data-testid="replay"
+            disabled={state.segments.length === 0}
+            onClick={(event) => {
+              event.currentTarget.blur(); // the space bar keeps pausing, not replaying again
+              send({ type: "seek", bundleId: null });
+            }}
+            title="Play the scene again from its first segment"
+          >
+            Replay
+          </button>
+          <span className="segment-position" data-testid="segment-position">
+            {place ? `Segment ${place.index} of ${place.total}` : "No segment yet"}
+          </span>
+        </div>
+        {state.segments.length > 1 && (
+          <div className="segment-strip" role="group" aria-label="Play from segment" data-testid="segment-strip">
+            {state.segments.map((segment, i) => {
+              const here = place !== null && place.index === i + 1;
+              const failedSegment = state.failed.includes(segment.bundleId);
+              return (
+                <button
+                  key={segment.bundleId}
+                  type="button"
+                  className={`segment-chip ${here ? "on" : ""}`}
+                  data-testid={`play-from-${i + 1}`}
+                  data-bundle={segment.bundleId}
+                  aria-current={here ? "true" : undefined}
+                  disabled={failedSegment}
+                  title={`Play from segment ${i + 1}`}
+                  onClick={(event) => {
+                    event.currentTarget.blur(); // the space bar keeps pausing, not playing from here again
+                    send({ type: "seek", bundleId: segment.bundleId });
+                  }}
+                >
+                  {i + 1}
+                </button>
+              );
+            })}
+          </div>
+        )}
         <div className="repeat-toggle" role="radiogroup" aria-label="At the end of the scene">
           {(["scene", "segment"] as const).map((mode) => (
             <button
@@ -192,6 +286,7 @@ export function Player({ state, send, onMode, previewLabel, previewNote, empty }
             </button>
           ))}
         </div>
+        {tools}
       </div>
     </div>
   );

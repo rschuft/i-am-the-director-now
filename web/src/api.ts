@@ -705,3 +705,97 @@ export function addActorReference(actorId: string): Promise<ReferencesView> {
     headers: JSON_HEADERS,
   });
 }
+
+// --- the timeline (post-S13 D7): every scene, earlier ones view-only, history, export ------------------
+
+/** One scene of the scene list (GET /api/scenes), newest first. */
+export interface SceneSummary {
+  epoch: number;
+  current: boolean;
+  view_only: boolean; // an earlier scene: it can be watched and exported, not continued
+  status: "initializing" | "ready" | "failed";
+  mode: string;
+  started_at: string;
+  title: string | null; // the seed prompt, else the first direction; null for an image alone
+  size: Size;
+  segments: number; // segments that can still be played
+  missing: number; // published segments whose video is gone (removed to stay under the media cap)
+  frames: number;
+  fps: number;
+  duration_s: number;
+  directions: number;
+  preview: PreviewView | null;
+}
+
+export interface ScenesView {
+  current: number;
+  scenes: SceneSummary[];
+}
+
+export interface MissingSegment {
+  bundle_id: string;
+  revision: number | null;
+  reason: string;
+}
+
+/** A history entry as GET /api/scenes/{epoch} and GET /api/history return it (no verified media view). */
+export interface HistoryRevision extends RevisionView {
+  bundle_id?: string | null;
+  segment?: boolean; // its segment can still be played
+  segment_missing?: boolean; // it was published, but its video is gone
+}
+
+export interface SceneDetail {
+  scene: SceneSummary;
+  segments: SegmentView[];
+  missing: MissingSegment[];
+  revisions: HistoryRevision[];
+}
+
+export interface HistoryView {
+  current: number;
+  revisions: HistoryRevision[];
+}
+
+export interface ExportView {
+  id: string;
+  epoch: number;
+  state: "running" | "done" | "failed" | "downloaded" | "discarded";
+  segments: number;
+  segment_revisions: (number | null)[];
+  missing: MissingSegment[];
+  expected_frames: number; // the player's timeline: the sum of the segments' frames
+  frames: number | null; // what the joined file holds (verified equal)
+  fps: number;
+  duration_s: number | null;
+  bytes: number | null;
+  video: "copy" | "encode" | null;
+  audio: string | null;
+  error: string | null;
+  file_name: string;
+  url: string | null;
+}
+
+export function fetchScenes(): Promise<ScenesView> {
+  return call<ScenesView>("/api/scenes");
+}
+
+export function fetchScene(epoch: number): Promise<SceneDetail> {
+  return call<SceneDetail>(`/api/scenes/${epoch}`);
+}
+
+export function fetchHistory(): Promise<HistoryView> {
+  return call<HistoryView>("/api/history");
+}
+
+export function postExport(epoch: number): Promise<ExportView> {
+  return call<ExportView>(`/api/scenes/${epoch}/export`, {
+    method: "POST",
+    body: "{}", // a state-changing request declares its body (the loopback guard)
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+export function fetchExport(id: string): Promise<ExportView> {
+  return call<ExportView>(`/api/exports/${encodeURIComponent(id)}`);
+}
