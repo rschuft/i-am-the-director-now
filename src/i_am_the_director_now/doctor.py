@@ -430,6 +430,28 @@ def check_face_detector(ctx: Context) -> Check:
     return Check(name, OK, f"{YUNET.name} ({YUNET.license}), {how}")
 
 
+def check_training(ctx: Context) -> Check:
+    """Actor LoRA training (post-S13 L1b): the dev transformer and the training environment. WARN when the transformer
+    is missing (only training needs it); never hashes the 42 GB file (the app verifies it once at first training)."""
+    from i_am_the_director_now.models.training_assets import DEV_TRANSFORMER, status
+    from i_am_the_director_now.training.environment import is_current
+
+    name = "models.training"
+    state = status(ctx.settings)
+    file_name = DEV_TRANSFORMER.path.split("/")[-1]
+    env = "the training environment is built" if is_current(ctx.settings) else         "the training environment is built at the first training (needs the network once)"  # fmt: skip
+    if state["state"] == "missing":
+        return Check(name, WARN, f"{file_name} is not installed: the Cast screen cannot train actor LoRAs ({env})",
+                     f"put {file_name} ({DEV_TRANSFORMER.size:,} bytes, Lightricks/LTX-2.5 at "
+                     f"{DEV_TRANSFORMER.revision[:12]}) in {ctx.settings.training_models_dir / 'diffusion_models'}")  # fmt: skip
+    if state["state"] in ("wrong-size", "mismatch"):
+        return Check(name, WARN, f"{file_name} does not match its pin (training refuses it)",
+                     f"replace it with the {DEV_TRANSFORMER.size:,}-byte file of Lightricks/LTX-2.5 at "
+                     f"{DEV_TRANSFORMER.revision[:12]}")  # fmt: skip
+    how = "SHA-256 verified" if state["state"] == "verified" else "size matches (SHA-256 checked at the first training)"
+    return Check(name, OK, f"{file_name}: {how}; {env}")
+
+
 def check_huggingface(ctx: Context, ltx_installed: bool) -> Check:
     if ctx.hf_logged_in():
         return Check("huggingface", OK, "logged in")
@@ -609,6 +631,7 @@ def run_checks(ctx: Context, emit: Callable[[Check], None]) -> list[Check]:
     if states:
         guarded("models", lambda: check_models(ctx, states))
     guarded("models.face-detector", lambda: check_face_detector(ctx))
+    guarded("models.training", lambda: check_training(ctx))
     ltx = next((s for s in states if s.name == "ltx"), None)
     guarded("huggingface", lambda: check_huggingface(ctx, bool(ltx and ltx.installed)))
     guarded("overrides", lambda: check_overrides(ctx))

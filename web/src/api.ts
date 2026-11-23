@@ -146,6 +146,7 @@ export interface StateSnapshot {
   preview: PreviewView | null;
   references?: ReferencesView;
   tone_hold?: ToneHold | null; // post-S13 T1: hold opening look (the direction hint reads it)
+  renders_paused?: string | null; // post-S13 L1b: new segments wait while an actor's LoRA trains
   segments: SegmentView[]; // every playable segment of the scene, oldest first
   scene_media?: { bundles: number; bytes: number; ceiling_bytes: number; over_ceiling: boolean } | null;
   current: (MediaView & { revision: number | null }) | null;
@@ -486,6 +487,44 @@ export interface CastActor {
   photos: CastPhoto[];
   ready: number; // photos with a crop
   views: string[];
+  training_set?: TrainingSet; // post-S13 L1b: photos ready to train / needed
+}
+
+/** Post-S13 L1b: whether an actor's photos can train a LoRA. */
+export interface TrainingSet {
+  ready: number; // cropped and captioned
+  cropped: number;
+  needed: number;
+  good: number;
+  can_train: boolean;
+  note: string | null;
+}
+
+/** Post-S13 L1b: one LoRA training job (the running one, or an actor's last one). */
+export interface TrainingJob {
+  job_id: string;
+  actor_id: string;
+  state: string;
+  label: string;
+  step: number | null;
+  total: number | null;
+  loss: number | null;
+  eta_s: number | null;
+  elapsed_s: number | null;
+  message: string | null;
+  lora_id: string | null;
+  running: boolean;
+  rendering_paused: boolean;
+  finished_at?: string | null;
+}
+
+export interface TrainingView {
+  available: boolean;
+  running: TrainingJob | null;
+  last: Record<string, TrainingJob>;
+  min_photos: number;
+  good_photos: number;
+  paused_note: string | null;
 }
 
 export interface CastView {
@@ -497,6 +536,8 @@ export interface CastView {
   view_kinds?: { kind: string; label: string }[];
   loras?: { id: string; trigger: string | null; strength: number | null }[];
   limits?: { actors: number; photos: number; name_chars: number; image_bytes: number; upscale_side: number };
+  training?: TrainingView | null; // post-S13 L1b
+  renders_paused?: string | null;
 }
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
@@ -555,6 +596,15 @@ export function redraftCaption(photoId: string): Promise<CastView> {
 
 export function removeCastPhoto(photoId: string): Promise<CastView> {
   return call<CastView>(`/api/cast/photos/${encodeURIComponent(photoId)}`, { method: "DELETE", body: "{}", headers: JSON_HEADERS });
+}
+
+/** Post-S13 L1b: train the actor's identity LoRA (the job runs in the background; the cast view reports it). */
+export function trainActor(actorId: string): Promise<CastView> {
+  return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/train`, { method: "POST", body: "{}", headers: JSON_HEADERS });
+}
+
+export function cancelTraining(): Promise<CastView> {
+  return call<CastView>("/api/cast/training/cancel", { method: "POST", body: "{}", headers: JSON_HEADERS });
 }
 
 /** Fill a subject of the current scene from a cast actor (from the next segment). */

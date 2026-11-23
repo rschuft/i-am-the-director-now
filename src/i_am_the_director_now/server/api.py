@@ -51,7 +51,11 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          it; ``POST /api/cast/actors/{id}/photos`` multipart ``image``; ``PUT
                          /api/cast/photos/{id}/box`` ``{"face" | "box", "framing", "orientation"}``; ``PATCH
                          /api/cast/photos/{id}`` ``{"caption", "view"}``; ``POST .../caption`` redrafts;
-                         ``DELETE`` a photo. ``GET /cast/{actor}/{file}`` serves a photo or crop.
+                         ``DELETE`` a photo. ``GET /cast/{actor}/{file}`` serves a photo or crop. Post-S13 L1b:
+                         ``POST /api/cast/actors/{id}/train`` trains the actor's identity LoRA (one job at a
+                         time; 409 with the reason when it cannot start), ``POST /api/cast/training/cancel``
+                         cancels it; ``GET /api/cast`` carries ``training`` (the running job, each actor's
+                         last job) and each actor's ``training_set`` (photos ready / needed).
                          ``POST /api/references/actor`` ``{"actor"}`` fills a subject of the current scene from
                          an actor; ``POST /api/seed`` takes a ``cast`` part (a JSON list of actor ids).
 ``GET /api/scene-context``, ``GET /api/director/context``, ``GET /api/director/status``
@@ -1072,6 +1076,8 @@ def create_app(
                 "preview": lib.upload_view(snap.preview),
                 "references": references_view(snap, lib, identity_hold_view(rt), identity_loras(rt)),
                 "tone_hold": tone_hold_view(rt),  # post-S13 T1: the direction hint (director off) reads it
+                # Post-S13 L1b: why new segments are refused now (an actor's LoRA trains), or None.
+                "renders_paused": getattr(rt, "renders_paused", None),
                 "segments": _segments(rt, lib, snap),
                 "scene_media": (_media_status(rt) or {}).get("scene"),
                 "current": None
@@ -1257,9 +1263,46 @@ def create_app(
             changes["lora"] = ...
         return _cast_change(lambda: cast_library().update_actor(actor_id, loaded=loaded_loras(), **changes))
 
+    def training_runner() -> Any:
+        runner = getattr(runtime(), "training", None)
+        if runner is None:
+            raise HTTPException(409, "LoRA training is not available in this runtime")
+        return runner
+
     @app.delete("/api/cast/actors/{actor_id}")
     def delete_actor(actor_id: str) -> JSONResponse:
-        return _cast_change(lambda: cast_library().delete_actor(actor_id))
+        from i_am_the_director_now.cast.library import CastRejected
+
+        runner = getattr(runtime(), "training", None)
+
+        def change() -> None:
+            if runner is not None and runner.training_actor() == actor_id:
+                raise CastRejected("this actor's LoRA is training; cancel the training first")
+            cast_library().delete_actor(actor_id)
+            if runner is not None:
+                runner.actor_deleted(actor_id)
+
+        return _cast_change(change)
+
+    @app.post("/api/cast/actors/{actor_id}/train")
+    def train_actor(actor_id: str) -> JSONResponse:
+        """Post-S13 L1b: train the actor's identity LoRA (the job runs in the background)."""
+        from i_am_the_director_now.training.jobs import TrainingRejected
+
+        runner = training_runner()
+        try:
+            runner.start(actor_id)
+        except KeyError:
+            return _json({"detail": "no such actor in the cast"}, 404)
+        except TrainingRejected as exc:
+            return _json({"detail": str(exc), **cast_body()}, 409)
+        return _json(cast_body(), 202)
+
+    @app.post("/api/cast/training/cancel")
+    def cancel_training() -> JSONResponse:
+        if training_runner().cancel() is None:
+            return _json({"detail": "no LoRA is training", **cast_body()}, 409)
+        return _json(cast_body())
 
     @app.post("/api/cast/actors/{actor_id}/photos")
     async def add_cast_photo(actor_id: str, request: Request) -> JSONResponse:

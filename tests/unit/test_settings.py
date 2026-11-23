@@ -63,8 +63,12 @@ def test_without_a_state_root_the_state_stays_under_local(tmp_path: Path) -> Non
     settings = load_settings(repo_root=tmp_path, environ={})
     local = tmp_path.resolve() / ".local"
     assert settings.state_root is None
-    assert (settings.config_dir, settings.data_dir, settings.media_dir, settings.logs_dir, settings.cast_dir) == tuple(
-        local / n for n in STATE_DIRS)
+    assert (settings.config_dir, settings.data_dir, settings.media_dir, settings.logs_dir, settings.cast_dir,
+            settings.training_dir) == tuple(local / n for n in STATE_DIRS)
+    # post-S13 L1b: training jobs and the trained LoRAs are state; the training venv is tooling
+    assert settings.trained_lora_dir == local / "training" / "loras"
+    assert settings.training_jobs_dir == local / "training" / "jobs"
+    assert settings.training_venv_dir == local / "tools" / "training-venv"
     assert settings.state_db_file == local / "data" / "state.sqlite3"
     assert settings.director_prompt_file == local / "config" / "director.system.md"
     assert settings.ffmpeg_config_file == local / "config" / "ffmpeg.json"
@@ -79,9 +83,11 @@ def test_a_state_root_moves_every_state_path_and_nothing_else(tmp_path: Path) ->
         assert path.is_relative_to(scratch.resolve()) and not path.is_relative_to(plain.local_dir), name
     assert settings.config_dir == scratch.resolve() / "config" and settings.logs_dir == scratch.resolve() / "logs"
     assert settings.cast_dir == scratch.resolve() / "cast"  # post-S13 L1a: the cast moves with the state
+    # post-S13 L1b: so do the training jobs and the trained LoRAs (a test never adds a LoRA to the Owner's launch)
+    assert settings.trained_lora_dir == scratch.resolve() / "training" / "loras"
     for unchanged in ("ffmpeg_config_file", "models_downloaded_dir", "models_overrides_dir", "bundle_manifest_file",
                       "cache_dir", "tools_dir", "upstream_dir", "local_dir", "default_director_prompt",
-                      "face_detector_dir"):
+                      "face_detector_dir", "training_venv_dir", "training_models_dir"):
         assert getattr(settings, unchanged) == getattr(plain, unchanged), unchanged
 
 
@@ -92,7 +98,7 @@ def test_an_empty_or_relative_state_root_is_refused(tmp_path: Path, value: str) 
 
 
 @pytest.mark.parametrize("rel", ["", ".local", ".local/data", ".local/media/x", ".local/logs", ".local/config",
-                                 ".local/config/sub", ".local/cast"])
+                                 ".local/config/sub", ".local/cast", ".local/training", ".local/training/loras"])
 def test_a_state_root_overlapping_the_clones_own_state_is_refused(tmp_path: Path, rel: str, monkeypatch) -> None:
     clone = tmp_path / "clone"
     resolved: list[Path] = []

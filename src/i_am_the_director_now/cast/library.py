@@ -41,6 +41,7 @@ from i_am_the_director_now.cast import triggers
 from i_am_the_director_now.domain.types import ReferenceView
 from i_am_the_director_now.media import anchors
 from i_am_the_director_now.persistence.cast import CastRows
+from i_am_the_director_now.training import dataset as training_set
 
 _log = logging.getLogger("i_am_the_director_now.cast")
 
@@ -60,6 +61,11 @@ _STOP = object()
 
 class CastRejected(ValueError):
     """A cast change cannot be accepted (nothing changed); the message is user-facing."""
+
+
+def _size_text(orientation: str) -> str:
+    w, h = geo.BUCKETS[orientation]
+    return f"{w}x{h}"
 
 
 @dataclass(frozen=True)
@@ -206,6 +212,17 @@ class CastLibrary:
             self.rows.update_actor(actor_id, changes)
             return self.actor_view(actor_id)
 
+    def bind_trained_lora(self, actor_id: str, lora_id: str) -> dict[str, Any]:
+        """Bind a LoRA trained for ``actor_id`` (post-S13 L1b), loaded or not (the status says which)."""
+        with self._lock:
+            self._check_open()
+            self._actor_row(actor_id)
+            for other in self.rows.actors():
+                if other["lora_id"] == lora_id and other["actor_id"] != actor_id:
+                    self.rows.update_actor(other["actor_id"], {"lora_id": None})
+            self.rows.update_actor(actor_id, {"lora_id": lora_id, "lora_training": 0})
+            return self.actor_view(actor_id)
+
     def delete_actor(self, actor_id: str) -> None:
         with self._lock:
             self._check_open()
@@ -285,6 +302,10 @@ class CastLibrary:
         width, height = row["width"], row["height"]
         faces = self.faces_of(row)
         current = None if row["box_json"] is None else geo.Box.from_json(_loads(row["box_json"], {}))
+        if framing == geo.BODY and orientation == geo.LANDSCAPE:
+            raise CastRejected(geo.BODY_IS_PORTRAIT)
+        if framing is None and orientation == geo.LANDSCAPE and row["framing"] == geo.BODY:
+            framing = geo.HEAD  # post-S13 L1b: a 768x448 crop asked of a full body is a head-and-shoulders crop
         framing = framing or row["framing"] or geo.HEAD
         if framing not in geo.FRAMINGS:
             raise CastRejected(f"a framing is one of {', '.join(geo.FRAMINGS)}")
@@ -302,8 +323,14 @@ class CastLibrary:
             if drawn.w <= 0 or drawn.h <= 0:
                 raise CastRejected("a box needs a width and a height")
             kind = orientation or geo.orientation_of(drawn)
+            if framing == geo.BODY and kind == geo.LANDSCAPE:
+                framing = geo.HEAD  # a wide box drawn on a full body: a head-and-shoulders crop (full body is portrait)
             chosen = geo.normalized_box(drawn, width, height, kind)
             subject = geo.face_in(chosen, faces)
+            if subject is not None:
+                chosen = geo.hold_face(chosen, subject, width, height, kind)  # the crop holds the face it was drawn on
+                if not geo.holds_face(chosen, subject):
+                    raise CastRejected(geo.FACE_TOO_LARGE.format(size=_size_text(kind)))
             if framing == geo.BODY and subject is not None:
                 fits = geo.propose(subject, width, height, geo.BODY, kind).fits
         else:
@@ -316,12 +343,14 @@ class CastLibrary:
             if subject is None:
                 if current is None:
                     raise CastRejected("click a face, or draw a box around the person")
-                kind = orientation or (row["orientation"] or geo.orientation_of(current))
+                kind = geo.PORTRAIT if framing == geo.BODY else orientation or (row["orientation"] or geo.orientation_of(current))
                 chosen = geo.normalized_box(current, width, height, kind)  # no face: the box itself, re-bucketed
             else:
                 others = [f for f in faces if f != subject]
                 proposal = geo.propose(subject, width, height, framing, orientation, others)
                 chosen, kind, fits = proposal.box, proposal.orientation, proposal.fits
+                if orientation is not None and not geo.holds_face(chosen, subject):
+                    raise CastRejected(geo.FACE_TOO_LARGE.format(size=_size_text(kind)))
         plan = geo.crop_plan(chosen, kind)
         crop_name, crop_sha = self._write_crop(row, chosen, plan.size)
         changes: dict[str, Any] = {
@@ -547,6 +576,7 @@ class CastLibrary:
             "lora_loaded": row["lora_id"] in loaded if row["lora_id"] else None,
             "lora_training": bool(row["lora_training"]), "lora_status": lora_status, "photos": items,
             "ready": sum(1 for p in photos if p["crop_file"]), "views": kinds,
+            "training_set": training_set.readiness(photos),  # post-S13 L1b: photos ready to train / needed
         }  # fmt: skip
 
     def view(self, loaded: Sequence[str] = ()) -> dict[str, Any]:

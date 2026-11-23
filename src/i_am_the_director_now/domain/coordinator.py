@@ -650,6 +650,8 @@ class Coordinator:
         if not isinstance(ev.bundle_id, str) or not ev.bundle_id:
             raise SubmissionRejected("a GPU bundle id is required")
         self._next_gpu_bundle = ev.bundle_id
+        if ev.identity_loras is not None:  # post-S13 L1b: the models were re-selected (a trained LoRA was added)
+            self._loras = {lora.id: lora for lora in ev.identity_loras}
         self._emit("gpu.bundle_requested", None, bundle_id=ev.bundle_id, reason=ev.reason)
         self._apply_bundle()
 

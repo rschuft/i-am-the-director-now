@@ -219,8 +219,18 @@ def test_the_cast_flow(edge, clips, tmp_path) -> None:
         assert app.runtime.cast.rows.photos()[2]["box_json"] != before
         one.get_by_test_id("cast-framing-body").click()
         expect(one.get_by_test_id("cast-framing-body")).to_have_class("secondary small active")
+        # Post-S13 L1b fix: a full body is always 448x768 and its crop holds the face; the bucket switch is for head
+        # and shoulders.
+        expect(one.get_by_test_id("cast-orientation")).to_have_text("448×768")
+        expect(one.get_by_test_id("cast-orientation")).to_be_disabled()
+        body = app.runtime.cast.rows.photos()[0]
+        assert (body["orientation"], body["crop_width"], body["crop_height"]) == ("portrait", 448, 768)
+        one.get_by_test_id("cast-framing-head").click()
+        expect(one.get_by_test_id("cast-framing-head")).to_have_class("secondary small active")
+        # This close portrait's face is taller than any 768x448 box of the photo: that bucket is refused, plainly.
         one.get_by_test_id("cast-orientation").click()
-        expect(one.get_by_test_id("cast-orientation")).to_have_text("768×448")
+        expect(page.get_by_test_id("cast-error")).to_contain_text("too large for a 768x448 crop")
+        expect(one.get_by_test_id("cast-orientation")).to_have_text("448×768")
 
         # 5. Captions: edit one (the trigger chip shows what the trainer prepends); a view kind set by hand.
         app.runtime.cast.wait_captions(player.TIMEOUT)

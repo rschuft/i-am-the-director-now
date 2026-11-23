@@ -6,11 +6,16 @@ import {
   captionStatusText,
   clampBox,
   drawnBox,
+  durationText,
   moveBox,
   orientationOf,
   rebucket,
   resizeBox,
+  syncedCaption,
   trainingCaption,
+  trainingFraction,
+  trainingProgressText,
+  trainState,
   triggerProblem,
   upscaled,
 } from "./castRules";
@@ -80,5 +85,52 @@ describe("cast texts", () => {
     expect(captionProgressText({ pending: 2, batch: 5, done: 3 })).toBe("Drafting captions: 3 of 5 done");
     expect(captionStatusText("drafting", null)).toBe("Drafting…");
     expect(captionStatusText(null, "edited")).toBe("Edited");
+  });
+});
+
+// --- post-S13 L1b: training and the caption fix --------------------------------------------------
+
+describe("actor LoRA training", () => {
+  const job = { state: "training", label: "Training", step: 300, total: 1500, loss: 0.41234, eta_s: 744, running: true };
+
+  it("says what the job does, with steps, loss and the time left", () => {
+    expect(trainingProgressText(job)).toBe("Training · step 300 of 1500 · loss 0.412 · about 12 min left");
+    expect(trainingProgressText({ ...job, state: "loading", label: "Loading the model", step: 16, total: 48, eta_s: null })).toBe(
+      "Loading the model · block 16 of 48",
+    );
+    expect(trainingProgressText({ ...job, state: "preprocessing", label: "Encoding the photos", step: null })).toBe("Encoding the photos");
+  });
+
+  it("shows a bar only while training steps run", () => {
+    expect(trainingFraction(job)).toBeCloseTo(0.2);
+    expect(trainingFraction({ ...job, state: "loading" })).toBeNull();
+    expect(trainingFraction({ ...job, running: false })).toBeNull();
+  });
+
+  it("writes durations plainly", () => {
+    expect(durationText(null)).toBeNull();
+    expect(durationText(42)).toBe("42 s");
+    expect(durationText(744)).toBe("12 min");
+    expect(durationText(3900)).toBe("1 h 05 min");
+  });
+
+  it("enables Train only with enough photos and no other training", () => {
+    const ready = { can_train: true, note: null };
+    expect(trainState(ready, null, "a", true)).toEqual({ enabled: true, reason: null });
+    expect(trainState({ can_train: false, note: "Add photos: 3 of the 8 needed are cropped and captioned." }, null, "a", true)).toEqual({
+      enabled: false,
+      reason: "Add photos: 3 of the 8 needed are cropped and captioned.",
+    });
+    expect(trainState(ready, { actor_id: "b" }, "a", true).enabled).toBe(false);
+    expect(trainState(ready, { actor_id: "a" }, "a", true)).toEqual({ enabled: false, reason: null });
+    expect(trainState(ready, null, "a", false).enabled).toBe(false);
+  });
+});
+
+describe("caption field (post-S13 L1b fix)", () => {
+  it("never replaces words being typed by a refreshed caption", () => {
+    expect(syncedCaption("my own words", "a drafted caption", true)).toBe("my own words");
+    expect(syncedCaption("", "a drafted caption", false)).toBe("a drafted caption");
+    expect(syncedCaption("old", null, false)).toBe("");
   });
 });

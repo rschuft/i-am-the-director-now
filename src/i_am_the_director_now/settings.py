@@ -6,7 +6,8 @@ binds to the IPv4 loopback address only; the host is not configurable.
 
 Test seam: ``IATDN_STATE_ROOT=<absolute dir>`` moves the user's state - the scene
 database, the media tree, the run logs, the prompt edit files and the cast (post-S13 L1a) - to
-``<dir>\\data``, ``\\media``, ``\\logs``, ``\\config`` and ``\\cast``, for ``start.ps1``, the
+``<dir>\\data``, ``\\media``, ``\\logs``, ``\\config``, ``\\cast`` and (post-S13 L1b) ``\\training`` (actor LoRA
+training jobs and the trained LoRAs), for ``start.ps1``, the
 doctor and the app alike (models, tools, the recorded FFmpeg and caches stay the
 clone's). Unset, nothing changes. Set, it fails closed: a value that is empty,
 relative, or overlaps the clone's own ``.local`` state folders stops the launch
@@ -23,7 +24,7 @@ from pathlib import Path
 LOOPBACK_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 STATE_ROOT_ENV = "IATDN_STATE_ROOT"
-STATE_DIRS = ("config", "data", "media", "logs", "cast")  # the user's state under .local (or under a state root)
+STATE_DIRS = ("config", "data", "media", "logs", "cast", "training")  # the user's state under .local (or a state root)
 
 _PACKAGE_DIR = Path(__file__).resolve().parent
 
@@ -141,6 +142,31 @@ class Settings:
         return self._state_dir("cast")
 
     @property
+    def training_dir(self) -> Path:
+        """Actor LoRA training (post-S13 L1b): ``jobs\\<job id>`` work folders and the trained LoRAs (``loras``)."""
+        return self._state_dir("training")
+
+    @property
+    def training_jobs_dir(self) -> Path:
+        return self.training_dir / "jobs"
+
+    @property
+    def trained_lora_dir(self) -> Path:
+        """The app-owned trained identity LoRAs (post-S13 L1b): one ``<actor id>-<n>\\`` folder each, scanned by the
+        LoRA discovery after the override slot; never ``models\\overrides``."""
+        return self.training_dir / "loras"
+
+    @property
+    def training_venv_dir(self) -> Path:
+        """The separate training environment (post-S13 L1b), built on first use; the app's ``.venv`` is unchanged."""
+        return self.tools_dir / "training-venv"
+
+    @property
+    def training_models_dir(self) -> Path:
+        """Training-only model assets (post-S13 L1b): the LTX-2.5 dev transformer the trainer starts from."""
+        return self.local_dir / "models" / "training-dev"
+
+    @property
     def face_detector_dir(self) -> Path:
         """The app-owned face-detector model (post-S13 L1a): ``.local\\models\\downloaded\\face-detector``."""
         return self.models_downloaded_dir / "face-detector"
@@ -197,6 +223,9 @@ class Settings:
             "gpu_worker_log": self.gpu_worker_log,
             "director_log": self.director_log,
             "cast": self.cast_dir,
+            "training": self.training_dir,
+            "training_jobs": self.training_jobs_dir,
+            "trained_loras": self.trained_lora_dir,
         }
 
     def managed_paths(self) -> dict[str, Path]:
@@ -216,6 +245,8 @@ class Settings:
             "media_uploads": self.media_uploads_dir,
             "logs": self.logs_dir,
             "cast": self.cast_dir,
+            "training": self.training_dir,
+            "training_venv": self.training_venv_dir,
         }
 
 

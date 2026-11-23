@@ -131,7 +131,8 @@ def select_bundle(
         if name == "ltx":
             transformer = BUNDLE_SPECS[name].files[0]
             loras, lora_reports = select_lora_slot(
-                settings.models_overrides_dir, lambda: read_safetensors_header(defaults[transformer]), hashes, disabled
+                settings.models_overrides_dir, lambda: read_safetensors_header(defaults[transformer]), hashes, disabled,
+                trained=getattr(settings, "trained_lora_dir", None),
             )
             reports = (*reports, *lora_reports)
         files.update(adopted)

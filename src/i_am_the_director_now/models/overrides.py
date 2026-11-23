@@ -465,30 +465,52 @@ def validate_ltx_file(
     return data, fmt
 
 
+TRAINED_REF_ROOT = "training/loras"  # how a trained LoRA's file is shown (post-S13 L1b)
+
+
 def select_lora_slot(
     root: Path, transformer: Callable[[], SafetensorsHeader], hashes: HashCache, disabled: frozenset[str] = frozenset(),
-    environ: Any = None,
+    environ: Any = None, trained: Path | None = None,
 ) -> tuple[tuple[LoraIdentity, ...], tuple[SlotReport, ...]]:
     """The launch-time LoRAs (I3) and one report per entry of the LoRA slot (``lora_dir``).
 
     ``transformer()`` is the default transformer's header: every transformer override decodes to
     its exact names and shapes, so LoRA targets bind the same way on either.
+
+    ``trained`` (post-S13 L1b): the app's trained identity LoRAs (``Settings.trained_lora_dir``, one folder each), read
+    after the override slot with the same checks and within the same limits; ``IATDN_DISABLE_OVERRIDES=lora`` disables
+    the override slot only. Reported as ``trained/<folder>``.
     """
     directory = lora_dir(root, environ)
+    model = lambda: transformer_model_keys(transformer())  # noqa: E731
+    loras: tuple[LoraIdentity, ...] = ()
+    reports: tuple[SlotReport, ...] = ()
     if LORA_SLOT in disabled:
         names = _names(directory)
-        return (), ((SlotReport(LORA_SLOT, DISABLED, names, DISABLED_REASON),) if names else ())
-    custom = directory != root / LORA_SLOT
-    ref_root = LORA_DIR_ENV if custom else f"overrides/{LORA_SLOT}"
-    try:
-        loras, entries = select_loras(directory, lambda: transformer_model_keys(transformer()), hashes.sha256, ref_root)
-    except OSError as exc:
-        return (), (SlotReport(LORA_SLOT, REJECTED, _names(directory), f"unreadable: {exc}"),)
-    reports = tuple(
-        SlotReport(f"{LORA_SLOT}/{e.name}", SELECTED if e.status == "selected" else REJECTED, e.files, e.reason, e.manifest,
-                   format=e.format)
-        for e in entries
-    )  # fmt: skip
+        reports = (SlotReport(LORA_SLOT, DISABLED, names, DISABLED_REASON),) if names else ()
+    else:
+        custom = directory != root / LORA_SLOT
+        ref_root = LORA_DIR_ENV if custom else f"overrides/{LORA_SLOT}"
+        try:
+            loras, entries = select_loras(directory, model, hashes.sha256, ref_root)
+            reports = tuple(
+                SlotReport(f"{LORA_SLOT}/{e.name}", SELECTED if e.status == "selected" else REJECTED, e.files, e.reason,
+                           e.manifest, format=e.format)
+                for e in entries
+            )  # fmt: skip
+        except OSError as exc:
+            reports = (SlotReport(LORA_SLOT, REJECTED, _names(directory), f"unreadable: {exc}"),)
+    if trained is not None:
+        try:
+            more, entries = select_loras(Path(trained), model, hashes.sha256, TRAINED_REF_ROOT, already=loras)
+        except OSError as exc:
+            return loras, (*reports, SlotReport("trained", REJECTED, _names(Path(trained)), f"unreadable: {exc}"))
+        loras = (*loras, *more)
+        reports = (*reports, *(
+            SlotReport(f"trained/{e.name}", SELECTED if e.status == "selected" else REJECTED, e.files, e.reason,
+                       e.manifest, format=e.format)
+            for e in entries
+        ))  # fmt: skip
     return loras, reports
 
 

@@ -409,7 +409,8 @@ def test_run_checks_emits_every_check_and_isolates_a_broken_one(tmp_path, monkey
                                lambda c: lines.append(c.line()))  # fmt: skip
     names = [c.name for c in checks]
     for name in ("python", "venv-sync", "pip-check", "uv", "llama.cpp", "ffmpeg", "web", "gpu", "ram", "disk",
-                 "models.director", "models.ltx", "huggingface", "overrides", "database", "media", "port"):
+                 "models.director", "models.ltx", "models.training", "huggingface", "overrides", "database", "media",
+                 "port"):
         assert name in names, name
     assert len(lines) == len(checks)
     gpu = next(c for c in checks if c.name == "gpu")

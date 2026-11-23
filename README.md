@@ -272,8 +272,9 @@ or fictional characters. The app detects and proposes; you only correct.
    - **several people**: each face is marked; click the one who is this actor;
    - **no face found** (or the detector is not installed): drag a box around the person.
    Drag a box to move it, drag its corner to resize it; *Full body* switches to the full-body proposal (from the
-   face and adult body proportions), and the size button switches between the trainer's two crop sizes, **768×448**
-   and **448×768**. A box under 448 px on its short side is enlarged, and the photo says so.
+   face and adult body proportions; always **448×768**), and the size button switches a head-and-shoulders crop
+   between the trainer's two crop sizes, **768×448** and **448×768**. A crop always holds the person's face. A box
+   under 448 px on its short side is enlarged, and the photo says so.
 3. **Captions**: each crop gets a caption drafted by the director (in the background, one crop at a time; the
    window shows "Drafting captions: 2 of 5 done"). It describes only what the crop shows; the trainer puts the
    trigger in front (`annakzq A woman with ...`, the chip before the text). Edit any caption; an edited caption is
@@ -281,6 +282,20 @@ or fictional characters. The app detects and proposes; you only correct.
    three-quarter, profile, full body), detected from the box and the face, which you can change.
 4. **LoRA**: *None*, *Training later* (an identity LoRA will be trained for this actor) or *Bound* to one of the
    identity LoRAs this launch loaded (see *LoRAs* below).
+5. **Train LoRA** (on this PC; nothing leaves it): once at least **8** photos are cropped and captioned (15 or more,
+   with different angles, expressions and framings, hold the identity better), press *Train LoRA*. The app trains an
+   identity LoRA of the actor with Lightricks' LTX trainer, then binds it to the actor; scenes with the actor use it
+   from the next segment. The panel shows what it does (encoding the photos, loading the model, *Training · step 300
+   of 1500 · loss 0.412 · about 12 min left*), and *Cancel* stops it. While it trains, **rendering is paused**: the
+   graphics card is the trainer's, a new scene or direction is refused with that note, and the GPU worker starts
+   again when it ends (successful, cancelled or failed). It takes about 17 minutes on the target PC (measured in
+   `docs\build-provenance.md`, "Actor LoRA training (post-S13 L1b)"). *Train again* makes a new version; the earlier
+   one is retired. At most two identity LoRAs load at once; a third actor's LoRA is trained and bound but not loaded
+   (the panel says so). The first training also prepares the trainer's own Python environment (about 15 s, needs the
+   network once) and checks the training model (about 40 s); it needs the LTX-2.5 **dev** transformer
+   (`ltx-2.5-22b-dev-transformer-bf16.safetensors`, 42 GB, the gated Lightricks/LTX-2.5 repository at the app's
+   revision) in `.local\models\training-dev\diffusion_models\` (the doctor checks it). Trained LoRAs are derivatives
+   of LTX-2.x and fall under its Community License.
 
 **Using an actor in a scene.** In the scene's *References* panel choose the actor under *Actor from the cast* and
 press *Add actor* (or, for a new scene, pick actors under *Cast* in the starting-image panel). The actor fills a
@@ -328,7 +343,7 @@ The page uses the loopback HTTP API (S07):
 |---|---|
 | `POST /api/seed` | Multipart `image` plus an optional `seed_prompt` (and `direct=true` to send it to LTX as typed). Image only = the image is the first scene (literal anchor); with a seed prompt, an opening action renders from it first. Starts a new scene at the size chosen in Settings; returns `epoch` and `revision`. |
 | `/api/references` | The current scene's reference images: `GET`; `POST` multipart `image`, `label`, `role` (`subject` or `background`) adds one; `PATCH /api/references/{id}` JSON `{"label", "role"}`; `PUT /api/references/{id}/image` multipart `image` replaces the image; `DELETE /api/references/{id}`; `PUT /api/references/order` JSON `{"order": [ids]}`. `POST /api/seed` also takes up to five `reference` images with a `references` JSON part `[{"label": "Anna", "role": "subject"}]`. A change applies from the next segment. |
-| `/api/cast` | The cast: `GET` (actors, photos, boxes, crops, captions, caption progress); `POST /api/cast/actors` `{"name"}`; `PATCH /api/cast/actors/{id}` `{"name", "trigger", "lora", "lora_training"}`; `DELETE` it; `POST /api/cast/actors/{id}/photos` multipart `image`; `PUT /api/cast/photos/{id}/box` `{"face": n}` or `{"box": {x, y, w, h}}`, plus `framing` (`head`/`body`) and `orientation` (`landscape`/`portrait`); `PATCH /api/cast/photos/{id}` `{"caption", "view"}`; `POST .../caption` drafts again; `DELETE` a photo. `GET /cast/{actor}/{file}` serves a photo or crop. `POST /api/references/actor` `{"actor"}` fills a subject of the current scene; `POST /api/seed` takes a `cast` part (a JSON list of actor ids). |
+| `/api/cast` | The cast: `GET` (actors, photos, boxes, crops, captions, caption progress); `POST /api/cast/actors` `{"name"}`; `PATCH /api/cast/actors/{id}` `{"name", "trigger", "lora", "lora_training"}`; `DELETE` it; `POST /api/cast/actors/{id}/photos` multipart `image`; `PUT /api/cast/photos/{id}/box` `{"face": n}` or `{"box": {x, y, w, h}}`, plus `framing` (`head`/`body`) and `orientation` (`landscape`/`portrait`); `PATCH /api/cast/photos/{id}` `{"caption", "view"}`; `POST .../caption` drafts again; `DELETE` a photo. `GET /cast/{actor}/{file}` serves a photo or crop. `POST /api/references/actor` `{"actor"}` fills a subject of the current scene; `POST /api/seed` takes a `cast` part (a JSON list of actor ids). `POST /api/cast/actors/{id}/train` trains the actor's identity LoRA (202; 409 with the reason when it cannot start); `POST /api/cast/training/cancel` cancels it; `GET /api/cast` carries `training` (the running job, each actor's last job) and each actor's `training_set`; `GET /api/state` carries `renders_paused` while a LoRA trains. |
 | `POST /api/scene` | JSON `{"instruction": "...", "direct": false}`: the next direction (kept verbatim, at most 2000 characters; `"direct": true` = director off, sent as typed). Returns its `revision`. Sent before the scene's opening is committed, it waits. |
 | `GET /api/state` | The scene's segments in order, the current action and anchor media URLs, preview, rendering status, recent directions, preferences, the startup recovery report, the read-only model selection (`diagnostics.models`) and media storage (`diagnostics.media`). |
 | `GET /api/events` | Server-sent events of every state change, resumable with `Last-Event-ID` (or `?after=<seq>` from the state). |
@@ -492,7 +507,10 @@ Nothing below is committed; `.venv\` and `.local\` are Git-ignored.
 | `.local\media\` | Generated media, capped at 2 GiB (see *Storage*): `staging\`, `published\`, `uploads\`, `trash\` |
 | `.local\data\state.sqlite3` | Scene memory (SQLite): scenes, directions, scene context, preferences, model selection per launch, the cast (actors, photos, captions) and the LoRA detections |
 | `.local\cast\<actor>\` | The cast's photos and crops (PNG, no metadata); outside the media storage limit |
-| `.local\logs\` | Logs: `gpu-worker.log`, `director-llama-server.log` (a new file at each start; the previous runs are kept as `.log.1` ... `.log.4`, at most 4 MiB each), `update.log` |
+| `.local\training\` | Actor LoRA training: `jobs\<job>\` (the copied crops, `dataset.json`, `config.json`, progress events), `loras\<actor>-<n>\` (the trained identity LoRAs the app loads), `retired\` (earlier versions) |
+| `.local\tools\training-venv\` | The trainer's own Python environment, built on the first training (the app's `.venv` is unchanged) |
+| `.local\models\training-dev\` | The LTX-2.5 dev transformer, used only to train actor LoRAs |
+| `.local\logs\` | Logs: `gpu-worker.log`, `director-llama-server.log` (a new file at each start; the previous runs are kept as `.log.1` ... `.log.4`, at most 4 MiB each), `update.log`, `training.log` (the trainer's output) |
 
 ## Scene memory and restarts
 

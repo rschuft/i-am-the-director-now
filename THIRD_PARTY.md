@@ -41,6 +41,16 @@ before every use. Licence read 2026-11-22 from the zoo repository at that commit
 |---|---|---|---|---|
 | YuNet face detector | `opencv/opencv_zoo` @ f12e12798e8314f7c074a6656816c048dcc95b7a, `models/face_detection_yunet/face_detection_yunet_2023mar.onnx` | MIT, Copyright (c) 2020 Shiqi Yu | 232,589 | `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4` |
 
+### LoRA training base (placed by the owner, never committed; post-S13 L1b)
+
+Actor LoRA training starts from the LTX-2.5 **dev** transformer, `diffusion_models/ltx-2.5-22b-dev-transformer-bf16.safetensors`
+of `Lightricks/LTX-2.5` (gated) at 49b093a39c19169a8a81721dcc541e07e945232f (the LTX bundle's revision),
+42,018,190,584 bytes, SHA-256 `792a2bad501ca03262c0bc2ce7a2949e85b142ce18e30894aad5bc849c8e7584` (Hub LFS record,
+confirmed against the bytes on the target machine 2026-11-22), in `.local\models\training-dev\`; license: the LTX-2.x
+Community License Agreement, https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x. **The identity LoRAs the app
+trains (`.local\training\loras\`) are derivatives of LTX-2.x** and fall under that license; they are the user's own
+files and never leave the machine.
+
 ### Optional identity-hold LoRAs (downloaded by the owner into the LoRA slot, never committed)
 
 | Model | Repository / file | License | SHA-256 |
@@ -102,6 +112,30 @@ read 2026-11-19:
 |---|---|---|---|
 | YuNet face detector `face_detection_yunet_2023mar.onnx` | f12e1279 | MIT | `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4` |
 | SFace face recognizer `face_recognition_sface_2021dec.onnx` | ba91a3b9 | Apache-2.0 | `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79` |
+
+## The LoRA trainer's environment (post-S13 L1b; installed on the first training, never committed)
+
+The app trains actor LoRAs with **ltx-trainer** 1.6.2 (Apache-2.0, `packages/ltx-trainer` of
+https://github.com/Lightricks/LTX-2 at f0f2f8607189c78a72420b2b63cb1975b5eca179, the commit of the ltx-core /
+ltx-pipelines pin), installed `--no-deps` into its own venv, `.local\tools\training-venv`, which shares the app's
+packages above read-only. `src/i_am_the_director_now/training/driver.py` calls the trainer's own classes; its only
+change to the trainer's flow is how the transformer is loaded (block by block, quantized with the trainer's own
+patterns), written for this app; no trainer source is copied. The packages training needs beyond the app's
+(`training/requirements.txt`, exact and hashed; licenses from the installed packages' metadata, read 2026-11-22):
+
+| Package | Version | License |
+|---|---|---|
+| ltx-trainer | 1.6.2 | Apache-2.0 |
+| peft | 0.22.0 | Apache-2.0 |
+| optimum-quanto | 0.2.7 | Apache-2.0 |
+| ninja | 1.13.2 | Apache-2.0 |
+| pandas | 3.1.1 | BSD-3-Clause |
+| python-dateutil | 4.0.0 | BSD-3-Clause |
+| tzdata | 2026.6 | Apache-2.0 |
+| pillow-heif | 1.8.1 | BSD-3-Clause. The Windows wheel bundles libheif and libde265 (LGPL-3.0) and x265 (GPL-2.0) DLLs; the trainer imports it at module level, the app's training never decodes HEIF (its stills are PNG). |
+
+The trainer's other declared dependencies (wandb, openai, google-genai, bitsandbytes, scenedetect, soundfile,
+torchcodec, imageio, sentencepiece and their own) are not installed; wandb is replaced by a stub module.
 
 ## Test fixtures
 

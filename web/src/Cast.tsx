@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPoi
 import {
   addCastPhoto,
   ApiError,
+  cancelTraining,
   createActor,
   deleteActor,
   editActor,
@@ -15,9 +16,11 @@ import {
   redraftCaption,
   removeCastPhoto,
   setCastBox,
+  trainActor,
   type CastActor,
   type CastPhoto,
   type CastView,
+  type TrainingJob,
 } from "./api";
 import {
   boxHint,
@@ -28,6 +31,10 @@ import {
   moveBox,
   orientationOf,
   resizeBox,
+  syncedCaption,
+  trainingFraction,
+  trainingProgressText,
+  trainState,
   triggerProblem,
   VIEW_TEXT,
   type Box,
@@ -46,6 +53,7 @@ function message(err: unknown): string {
 function pending(view: CastView | null): boolean {
   if (!view?.available) return false;
   if ((view.captions?.pending ?? 0) > 0) return true;
+  if (view.training?.running) return true; // post-S13 L1b: follow the training job
   return (view.actors ?? []).some((a) => a.photos.some((p) => p.caption_status === "queued" || p.caption_status === "drafting"));
 }
 
@@ -142,6 +150,7 @@ export function CastScreen({ onClose }: CastScreenProps) {
             <div className="cast-layout">
               <ActorList
                 actors={actors}
+                training={view.training?.running ?? null}
                 current={current?.actor_id ?? null}
                 busy={busy}
                 onSelect={setSelected}
@@ -182,13 +191,14 @@ export function CastScreen({ onClose }: CastScreenProps) {
 
 interface ActorListProps {
   actors: CastActor[];
+  training?: TrainingJob | null;
   current: string | null;
   busy: boolean;
   onSelect: (id: string) => void;
   onCreate: (name: string) => Promise<boolean>;
 }
 
-function ActorList({ actors, current, busy, onSelect, onCreate }: ActorListProps) {
+function ActorList({ actors, training, current, busy, onSelect, onCreate }: ActorListProps) {
   const [name, setName] = useState("");
   return (
     <aside className="cast-actors">
@@ -205,7 +215,7 @@ function ActorList({ actors, current, busy, onSelect, onCreate }: ActorListProps
             >
               <span className="cast-actor-name">{a.name}</span>
               <span className="cast-actor-meta">
-                {a.photos.length} photo{a.photos.length === 1 ? "" : "s"} · {a.lora_status}
+                {a.photos.length} photo{a.photos.length === 1 ? "" : "s"} · {training?.actor_id === a.actor_id ? "training…" : a.lora_status}
               </span>
             </button>
           </li>
@@ -364,6 +374,7 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted }: ActorEditorP
         </span>
       </div>
       {problem && <p className="ref-warning">{problem}</p>}
+      <TrainingPanel actor={actor} view={view} busy={busy} run={run} />
       <p className="field-note">
         Training captions start with the trigger (<code>{actor.trigger}</code>). {actor.ready} of {actor.photos.length} photos
         cropped{actor.views.length > 0 ? ` · views: ${actor.views.map((v) => VIEW_TEXT[v] ?? v).join(", ")}` : ""}.
@@ -400,6 +411,80 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted }: ActorEditorP
   );
 }
 
+// --- training (post-S13 L1b) ----------------------------------------------------------------------
+
+interface TrainingPanelProps {
+  actor: CastActor;
+  view: CastView;
+  busy: boolean;
+  run: (change: () => Promise<CastView>) => Promise<CastView | null>;
+}
+
+function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
+  const training = view.training;
+  const running = training?.running ?? null;
+  const mine = running && running.actor_id === actor.actor_id ? running : null;
+  const last = !mine ? training?.last?.[actor.actor_id] ?? null : null;
+  const set = actor.training_set;
+  const gate = trainState(set, running, actor.actor_id, Boolean(training?.available));
+  const fraction = mine ? trainingFraction(mine) : null;
+  return (
+    <div className="cast-training" data-testid="actor-training" data-state={mine?.state ?? last?.state ?? ""}>
+      <div className="cast-training-head">
+        <button
+          type="button"
+          className="primary small"
+          data-testid="actor-train"
+          disabled={busy || !gate.enabled}
+          title="Train an identity LoRA from this actor's cropped, captioned photos, here on this PC"
+          onClick={() => void run(() => trainActor(actor.actor_id))}
+        >
+          {actor.lora_id?.startsWith(`${actor.actor_id}-`) ? "Train again" : "Train LoRA"}
+        </button>
+        {set && (
+          <span className="field-note" data-testid="actor-training-set">
+            {set.ready} photo{set.ready === 1 ? "" : "s"} ready · {set.needed} needed{set.ready >= set.good ? "" : ` · ${set.good}+ recommended`}
+          </span>
+        )}
+        {mine && (
+          <button type="button" className="secondary small" data-testid="actor-train-cancel" disabled={busy} onClick={() => void run(() => cancelTraining())}>
+            Cancel
+          </button>
+        )}
+      </div>
+      {gate.reason && !mine && (
+        <p className={set && !set.can_train ? "field-note" : "ref-warning"} data-testid="actor-train-note">
+          {gate.reason}
+        </p>
+      )}
+      {!gate.reason && set?.note && !mine && (
+        <p className="ref-warning" data-testid="actor-train-note">
+          {set.note}
+        </p>
+      )}
+      {mine && (
+        <div className="cast-training-progress" role="status" data-testid="actor-train-progress">
+          <span data-testid="actor-train-status">{trainingProgressText(mine)}</span>
+          {fraction !== null && (
+            <span className="cast-training-bar" aria-hidden="true">
+              <span style={{ width: `${Math.round(fraction * 100)}%` }} />
+            </span>
+          )}
+          <span className="field-note" data-testid="actor-train-paused">
+            {training?.paused_note ?? "Rendering is paused while training."}
+          </span>
+        </div>
+      )}
+      {last && (
+        <p className={last.state === "failed" ? "field-error" : "field-note"} data-testid="actor-train-result" data-state={last.state}>
+          {last.state === "done" ? "" : `${last.label}: `}
+          {last.message}
+        </p>
+      )}
+    </div>
+  );
+}
+
 // --- one photo ------------------------------------------------------------------------------------
 
 interface PhotoCardProps {
@@ -417,7 +502,9 @@ function PhotoCard({ photo, trigger, detector, busy, run }: PhotoCardProps) {
   const [draft, setDraft] = useState<Box | null>(null);
   const drag = useRef<Drag | null>(null);
   const [caption, setCaption] = useState(photo.caption ?? "");
-  useEffect(() => setCaption(photo.caption ?? ""), [photo.caption]);
+  // Post-S13 L1b fix: a refresh (a draft arriving, the training poll) never replaces words being typed.
+  const dirty = useRef(false);
+  useEffect(() => setCaption((local) => syncedCaption(local, photo.caption, dirty.current)), [photo.caption]);
   const box = draft ?? photo.box;
   const orientation: Orientation = photo.orientation ?? (photo.height > photo.width ? "portrait" : "landscape");
   const hint = boxHint(photo.faces.length, photo.box !== null, detector);
@@ -540,8 +627,8 @@ function PhotoCard({ photo, trigger, detector, busy, run }: PhotoCardProps) {
           type="button"
           className="secondary small"
           data-testid="cast-orientation"
-          disabled={busy || !photo.box}
-          title="Switch between the 768×448 and 448×768 crop"
+          disabled={busy || !photo.box || photo.framing === "body"}
+          title={photo.framing === "body" ? "A full-body crop is always 448×768" : "Switch between the 768×448 and 448×768 crop"}
           onClick={() =>
             void run(() => setCastBox(photo.photo_id, { orientation: orientation === "landscape" ? "portrait" : "landscape" }))
           }
@@ -614,9 +701,19 @@ function PhotoCard({ photo, trigger, detector, busy, run }: PhotoCardProps) {
             rows={3}
             value={caption}
             placeholder={photo.caption_status === "failed" ? "Write the caption" : "The director drafts a caption…"}
-            onChange={(e) => setCaption(e.target.value)}
+            onChange={(e) => {
+              dirty.current = true;
+              setCaption(e.target.value);
+            }}
             onBlur={() => {
-              if (caption !== (photo.caption ?? "")) void run(() => editCastPhoto(photo.photo_id, { caption }));
+              const typed = caption;
+              if (typed !== (photo.caption ?? "")) {
+                void run(() => editCastPhoto(photo.photo_id, { caption: typed })).then((next) => {
+                  if (next !== null) dirty.current = false;
+                });
+              } else {
+                dirty.current = false;
+              }
             }}
           />
         </div>

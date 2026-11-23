@@ -513,6 +513,7 @@ class SceneRuntime:
         reference_sheet: Any = None,
         reference_sheet_note: str | None = None,
         cast: Any = None,
+        reselect: Callable[[], GpuSelection] | None = None,
     ) -> None:
         self.director = director
         self.renderer = renderer
@@ -523,6 +524,11 @@ class SceneRuntime:
             MediaRoots.of(media, None if cast is None else cast.root))  # fmt: skip
         # Post-S13 L1a: the cast (cast.library.CastLibrary built on this store, closed with the runtime) or None.
         self.cast = cast
+        # Post-S13 L1b: actor LoRA training (training.jobs.TrainingRunner, set by start_scene_runtime) and what it
+        # needs: the models re-selected after a LoRA was trained, and new renders refused while it trains.
+        self.training: Any = None
+        self._reselect = reselect
+        self._renders_paused: str | None = None
         self.render_timeout_s = render_timeout_s
         self._clock = clock
         self._owned = list(owned)
@@ -637,6 +643,7 @@ class SceneRuntime:
         ``SubmissionRejected`` for an unsupported size or reference set (nothing changes).
         """
         self._check_open()
+        self._check_renders()
         if len(references) + len(actors) > refs.MAX_REFERENCES:
             raise SubmissionRejected(f"a scene has at most {refs.MAX_REFERENCES} references")
         for item in references:
@@ -763,6 +770,9 @@ class SceneRuntime:
         view = self.cast.view(loaded)
         view["loras"] = [{"id": lora.id, "trigger": refs.usable_trigger(lora.trigger)[0], "strength": lora.strength}
                          for lora in self.identity_loras]  # fmt: skip
+        # Post-S13 L1b: the actor LoRA training (the running job, each actor's last job) and the render pause.
+        view["training"] = None if self.training is None else {"available": True, **self.training.view()}
+        view["renders_paused"] = self.renders_paused
         return view
 
     def replace_reference(self, ref_id: str, source: Path) -> ReferenceImage:
@@ -809,6 +819,7 @@ class SceneRuntime:
         ``direct``: the text is sent to LTX as typed (no director, no appearance description).
         """
         self._check_open()
+        self._check_renders()
         step = self._deliver(InstructionSubmitted(text, self._clock(), direct))
         assert step.revision is not None
         return step.revision
@@ -1209,8 +1220,90 @@ class SceneRuntime:
 
     # -- lifecycle ------------------------------------------------------------------
 
+    # -- actor LoRA training (post-S13 L1b): the training job's host -----------------------------------------------
+
+    def _check_renders(self) -> None:
+        with self._lock:
+            paused = self._renders_paused
+        if paused:
+            raise SubmissionRejected(paused)
+
+    @property
+    def renders_paused(self) -> str | None:
+        """Why new renders are refused now (a LoRA trains), or None."""
+        with self._lock:
+            return self._renders_paused
+
+    def training_busy_reason(self) -> str | None:
+        """None when rendering can be paused for a training now, else why not (user-facing)."""
+        if self._closed:
+            return "the app is stopping"
+        snap = self.snapshot()
+        if snap.active is not None or snap.pending_revision is not None or snap.director_busy:
+            return "a segment is being made; train when it is published"
+        return None
+
+    def pause_renders(self, reason: str) -> None:
+        """Refuse new scenes and directions with ``reason`` until :meth:`resume_renders` (nothing in flight)."""
+        with self._lock:
+            self._check_open()
+            busy = self.training_busy_reason()
+            if busy:
+                raise SubmissionRejected(busy)
+            self._renders_paused = reason
+
+    def resume_renders(self) -> None:
+        with self._lock:
+            self._renders_paused = None
+
+    def stop_renderer(self) -> None:
+        """Stop the GPU worker (its VRAM and host RAM go to the trainer); the next start loads it again."""
+        stop = getattr(self.renderer, "stop", None)
+        if stop is not None:
+            stop()
+
+    def reload_models(self) -> dict[str, Any]:
+        """Re-select the GPU models (a trained LoRA joined the trained-LoRA folder) and start the worker on them.
+
+        The coordinator gets the new bundle id and identity LoRAs (``GpuBundleRequested``: applied while nothing
+        renders), the GPU client the bundle and identity-hold variants. A failed worker start is logged and reported
+        (``worker_error``): the next render starts it again. Returns ``{"loaded": identity LoRA ids, "worker_error"}``.
+        """
+        self._check_open()
+        if self._reselect is not None:
+            selection = self._reselect()
+            hold = selection.hold
+            with self._lock:
+                self.identity_loras = tuple(selection.identity_loras)
+                if hold is not None:
+                    self.reference_adapter, self.reference_adapter_note = hold.adapter, hold.adapter_note
+                    self.reference_sheet, self.reference_sheet_note = hold.sheet, hold.sheet_note
+                    self.hold_bundles = None if hold.hold_bundles is None else dict(hold.hold_bundles)
+                if self.models is not None and selection.report is not None:
+                    self.models = {**self.models, "gpu": selection.report.get("gpu"), "reloaded": "after a LoRA trained"}
+            adopt = getattr(self.renderer, "adopt", None)
+            if adopt is not None:
+                adopt(selection.bundle_id, None if hold is None else hold.variants)
+            target = self._hold_bundle(self._identity_hold) if self.hold_bundles is not None else selection.bundle_id
+            select = getattr(self.renderer, "select", None)
+            if select is not None and self.hold_bundles is not None:
+                select(target)
+            self._deliver(GpuBundleRequested(target, "models re-selected (trained LoRA)", self._clock(),
+                                             tuple(self.identity_loras)))  # fmt: skip
+        start = getattr(self.renderer, "start", None)
+        error = None
+        if start is not None:
+            try:
+                start(switch=True)
+            except Exception as exc:  # noqa: BLE001 - the next render starts the worker lazily
+                error = (str(exc).splitlines()[0][:300] if str(exc) else type(exc).__name__)
+                _startup_log.warning("GPU worker restart after training failed (the next render retries): %s", error)
+        return {"loaded": [lora.id for lora in self.identity_loras], "worker_error": error}
+
     def close(self, timeout_s: float = 60.0) -> None:
         """Stop accepting work, let each lane finish its current effect, close owned services."""
+        if self.training is not None:
+            self.training.close()  # a running training's process tree is killed first
         with self._changed:
             self._closed = True
             self._changed.notify_all()
@@ -1604,6 +1697,16 @@ def warm_gpu_worker(client: Any, *, log: logging.Logger = _startup_log) -> threa
 
 
 @dataclass(frozen=True)
+class GpuSelection:
+    """The GPU models selected again during a launch (post-S13 L1b: after a LoRA was trained)."""
+
+    bundle_id: str
+    identity_loras: tuple[IdentityLora, ...]
+    hold: Any  # HoldOptions
+    report: dict[str, Any] | None = None  # the launch report (resolver.launch_report)
+
+
+@dataclass(frozen=True)
 class HoldOptions:
     """Identity hold's mechanisms for one launch (post-S13 I5b, I7): what loaded, the bundles, the worker variants."""
 
@@ -1721,6 +1824,11 @@ def start_scene_runtime(
     # IATDN_DISABLE_OVERRIDES is parsed once too (an unknown value raises OverrideSettingError) and
     # handed to the worker explicitly, so its own re-selection ignores exactly the same slots.
     disabled = disabled_slots()
+    from i_am_the_director_now.training import export as trained_loras
+
+    removed = trained_loras.purge_scheduled(settings.training_dir)  # post-S13 L1b: deleted actors' LoRAs, before selection
+    if removed:
+        _startup_log.info("removed %d trained LoRA folder(s) of deleted actors", len(removed))
     try:
         gpu = select_bundle(settings, "ltx", disabled=disabled)
     except (BundleUnavailableError, ValueError, OSError) as exc:
@@ -1744,14 +1852,26 @@ def start_scene_runtime(
         store.close()
         raise
     director = ServiceDirector(service)
+
+    def reselect() -> GpuSelection:
+        """Post-S13 L1b: the models selected again (a trained LoRA was added), as at launch."""
+        again = select_bundle(settings, "ltx", disabled=disabled)
+        options = identity_hold_options(settings, again, disabled)
+        record_lora_detections(store, again)
+        report = launch_report(service.selection, again, settings, director_fallback=service.fallback_reason)
+        return GpuSelection(again.bundle_id, identity_loras_of(again), options, report)
+
     cast = None
     try:
         cast = start_cast(settings, store, captioner=director)
         runtime = SceneRuntime(
             director=director, renderer=client, media=media, gpu_bundle_id=gpu.bundle_id,
             store=store, owned=(service.close, client.stop), prompts=prompts, identity_loras=identity_loras,
-            cast=cast, **hold.runtime_kwargs(),
+            cast=cast, reselect=reselect, **hold.runtime_kwargs(),
         )  # fmt: skip
+        from i_am_the_director_now.training.jobs import TrainingRunner
+
+        runtime.training = TrainingRunner(settings, store, cast, runtime)
     except BaseException:
         if cast is not None:
             cast.close()

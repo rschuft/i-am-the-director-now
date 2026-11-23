@@ -408,6 +408,36 @@ _V10 = (
     "ALTER TABLE scene_references ADD COLUMN views_json TEXT",
 )
 
+# --- migration 11: actor LoRA training jobs (post-S13 L1b) ---------------------------------------
+#
+# ``training_jobs``: one row per "Train" press. The job's state machine (``training/jobs.py``) is persisted here so a
+# restart shows the last job: a job found unfinished at startup is marked ``failed`` (interrupted). ``actor_id`` is
+# kept when the actor is deleted (no foreign key; the row is history). Progress (step, total, loss) is written at most
+# every few seconds; ``stats_json`` holds what was measured (times, peak VRAM, loss curve summary), ``dataset_json``
+# the training set's summary (counts, set hash; never captions or paths), ``recipe_json`` the recipe, ``lora_id`` the
+# exported LoRA. ``message`` is user-facing (no paths of the user's photos).
+
+_V11 = (
+    """CREATE TABLE training_jobs (
+        job_id TEXT PRIMARY KEY,          -- 'train_<16 hex>'
+        actor_id TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('queued', 'preparing', 'pausing', 'preprocessing', 'loading', 'training',
+                                             'exporting', 'restarting', 'done', 'failed', 'cancelled')),
+        step INTEGER,
+        total INTEGER,
+        loss REAL,
+        message TEXT,
+        lora_id TEXT,
+        recipe_json TEXT NOT NULL,
+        dataset_json TEXT,
+        stats_json TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        finished_at TEXT
+    )""",
+    "CREATE INDEX training_jobs_by_actor ON training_jobs (actor_id, created_at)",
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
     Migration(2, "model bundle selection per launch", _V2),
@@ -419,6 +449,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(8, "per-revision render recipe record (reference adapter mode)", _V8),
     Migration(9, "identity LoRA bound to a subject reference", _V9),
     Migration(10, "the cast: actors, photos, crops, captions; LoRA detections; actor references", _V10),
+    Migration(11, "actor LoRA training jobs", _V11),
 )
 SCHEMA_VERSION = MIGRATIONS[-1].version
 

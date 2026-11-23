@@ -118,6 +118,63 @@ export function boxHint(faces: number, hasBox: boolean, detector: boolean): stri
   return `${faces} faces found: click the person this actor is.`;
 }
 
+/** A caption field's text after a cast refresh: the user's unsaved words are never replaced (post-S13 L1b fix). */
+export function syncedCaption(local: string, server: string | null, dirty: boolean): string {
+  return dirty ? local : server ?? "";
+}
+
+/** "3 min", "45 s", "1 h 05 min" for an ETA in seconds (null: unknown yet). */
+export function durationText(seconds: number | null): string | null {
+  if (seconds === null || !Number.isFinite(seconds) || seconds < 0) return null;
+  const s = Math.round(seconds);
+  if (s < 60) return `${s} s`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min`;
+  return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`;
+}
+
+export interface TrainingJobLike {
+  state: string;
+  label: string;
+  step: number | null;
+  total: number | null;
+  loss: number | null;
+  eta_s: number | null;
+  running: boolean;
+}
+
+/** The progress line of a training job: "Training · step 300 of 1500 · loss 0.412 · about 12 min left". */
+export function trainingProgressText(job: TrainingJobLike): string {
+  const parts = [job.label];
+  if (job.state === "training" && job.step !== null && job.total) parts.push(`step ${job.step} of ${job.total}`);
+  if (job.state === "loading" && job.step !== null && job.total) parts.push(`block ${job.step} of ${job.total}`);
+  if (job.state === "training" && job.loss !== null) parts.push(`loss ${job.loss.toFixed(3)}`);
+  const eta = durationText(job.eta_s);
+  if (job.state === "training" && eta) parts.push(`about ${eta} left`);
+  return parts.join(" · ");
+}
+
+/** The fraction a job's progress bar shows (training steps; other running phases show no bar). */
+export function trainingFraction(job: TrainingJobLike): number | null {
+  if (!job.running || job.state !== "training" || job.step === null || !job.total) return null;
+  return Math.max(0, Math.min(1, job.step / job.total));
+}
+
+/** Whether "Train LoRA" can be pressed for an actor, and why not. */
+export function trainState(
+  set: { can_train: boolean; note: string | null } | undefined,
+  running: { actor_id: string } | null | undefined,
+  actorId: string,
+  available: boolean,
+): { enabled: boolean; reason: string | null } {
+  if (!available) return { enabled: false, reason: "LoRA training is not available in this runtime." };
+  if (running) {
+    return { enabled: false, reason: running.actor_id === actorId ? null : "Another actor's LoRA is training; one runs at a time." };
+  }
+  if (!set) return { enabled: false, reason: null };
+  return { enabled: set.can_train, reason: set.can_train ? null : set.note };
+}
+
 /** Photo pixels -> displayed pixels (and back) for an image shown ``shownWidth`` wide. */
 export function displayScale(photoWidth: number, shownWidth: number): number {
   return photoWidth > 0 ? shownWidth / photoWidth : 1;

@@ -38,7 +38,12 @@ commit = "f0f2f8607189c78a72420b2b63cb1975b5eca179"
 packages = ["ltx-core==1.6.2", "ltx-pipelines==1.6.2"]
 # Read-only reference checkout (docs, pipeline source); installation uses the uv git source.
 source_checkout = ".local/upstream/LTX-2"
-excluded = ["ltx-trainer", "ltx-kernels", "videoseal", "audioseal", "natten"]
+excluded = ["ltx-trainer", "ltx-kernels", "videoseal", "audioseal", "natten"]  # from .venv / uv.lock
+# Post-S13 L1b: ltx-trainer (same commit) is installed --no-deps into the separate training venv
+# .local/tools/training-venv on the first actor LoRA training, never into .venv
+# (src/i_am_the_director_now/training/environment.py, pins in training/requirements.txt).
+training_package = "ltx-trainer==1.6.2"
+training_venv = ".local/tools/training-venv"
 
 [recipe]
 id = "distilled-2.5-two-stage"

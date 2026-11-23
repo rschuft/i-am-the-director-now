@@ -11,12 +11,14 @@ aspect ratio, so the crop is the box resized (never stretched); a box whose shor
   it, ``1.5 fw`` either side of the face centre, then widened or heightened to the bucket aspect around that
   region's centre. The bucket follows the photo: portrait for a portrait photo, else landscape.
 * ``body`` (full body, derived by adult body proportions; no person detector): ``0.6 fh`` above the face box to
-  ``9 fh`` below its top, ``2 fw`` either side; always the portrait bucket.
+  ``9 fh`` below its top, ``2 fw`` either side; always the portrait bucket (post-S13 L1b: only that bucket is
+  tried, so a photo too short for the body gives a portrait box on the face, never a landscape strip).
 
 A box larger than the photo is shrunk (centre kept) to the largest bucket box that fits, then moved inside
 the photo, and moved again to hold the face (with its head room) if the shrink left it out; a box that would take in
-part of another face is shrunk around this one (:func:`propose`). ``fits`` says whether the whole proposal region
-stayed inside. The subject is thus centred with a margin whenever the photo allows it.
+part of another face is shrunk around this one (:func:`propose`). **A crop always holds its face** (post-S13 L1b,
+:func:`hold_face`): a box shorter or narrower than the face needs is enlarged around the face first. ``fits`` says
+whether the whole proposal region stayed inside. The subject is thus centred with a margin whenever the photo allows it.
 
 **View kind** (the reference sheet's views, ``media/reference_sheet.py``): ``full`` for a body box whose region
 fits the photo; else from the five landmarks: the nose's horizontal offset from the eyes' midpoint in units of
@@ -43,6 +45,10 @@ UPSCALE_SIDE = 448  # a crop from a region with a shorter short side is enlarged
 PROFILE_EYE_RATIO = 0.28
 _HEAD = (0.5, 1.3, 1.5)  # above the face box, below it, either side (in fh, fh, fw)
 _BODY = (0.6, 9.0, 2.0)  # above the face box, below its top, either side
+HOLD_FACE = (1.2, 1.7)  # the smallest box that holds a face: face width and height multiples (post-S13 L1b)
+HOLD_FACE_CHIN = 0.2  # of the face height below the face box, within HOLD_FACE's height
+BODY_IS_PORTRAIT = "a full-body crop is always 448x768 (portrait); choose Head & shoulders for a 768x448 crop"
+FACE_TOO_LARGE = "the face is too large for a {size} crop of this photo: a crop always holds the whole face"
 
 
 @dataclass(frozen=True)
@@ -178,11 +184,7 @@ def _candidate(face: Face, region: tuple[float, float, float, float], width: int
 
 
 def _keep_face(box: Box, face: Face, width: int, height: int) -> Box:
-    """``box`` moved (not resized) so that it holds the face with its head room, when the photo allows.
-
-    A region larger than the photo (a full body from a close portrait) is shrunk around its own centre, which can
-    leave the face out; the subject's face always stays in its box.
-    """
+    """``box`` moved (not resized) so that it holds the face with its head room, when the photo allows."""
     want_top = face.y - _HEAD[0] * face.h  # the head room above the face box
     x, y = float(box.x), float(box.y)
     if x > face.x:
@@ -198,6 +200,32 @@ def _keep_face(box: Box, face: Face, width: int, height: int) -> Box:
     return Box(int(round(x)), int(round(y)), box.w, box.h)
 
 
+def hold_face(box: Box, face: Face, width: int, height: int, orientation: str) -> Box:
+    """``box`` grown (bucket aspect kept) and moved so that it holds ``face`` with its head room (post-S13 L1b).
+
+    A region larger than the photo (a full body from a close portrait) is shrunk to fit the photo, and a box
+    from the other bucket can be shorter than the face: either could leave the face out. The crop always holds its
+    subject's face: a box smaller than :data:`HOLD_FACE` times the face is enlarged around the face (up to the largest
+    bucket box the photo allows), then moved to hold it. A face larger than any box of this bucket the photo allows
+    cannot be held (:func:`holds_face` is False): the box is then the largest one, centred on the face, and the
+    callers refuse it where the user chose the bucket (:data:`FACE_TOO_LARGE`) or take the other bucket.
+    """
+    need_w, need_h = HOLD_FACE[0] * face.w, HOLD_FACE[1] * face.h
+    if box.w < need_w or box.h < need_h:
+        cx = face.x + face.w / 2
+        cy = face.y + face.h / 2 - (_HEAD[0] - HOLD_FACE_CHIN) * face.h / 2  # the head room above, a little chin below
+        grown = fit_box(cx, cy, max(need_w, box.w), max(need_h, box.h), width, height, orientation)
+        box = grown if grown.w * grown.h > box.w * box.h else box
+    if box.w < face.w or box.h < face.h:  # cannot hold it: the face's middle (eyes to mouth), not the top of the head
+        return fit_box(face.x + face.w / 2, face.y + face.h / 2, box.w, box.h, width, height, orientation)
+    return _keep_face(box, face, width, height)
+
+
+def holds_face(box: Box, face: Face) -> bool:
+    """Whether ``box`` holds the whole face box (one pixel of rounding allowed)."""
+    return _holds_face(box, face)
+
+
 def propose(face: Face, width: int, height: int, framing: str = HEAD, orientation: str | None = None,
             others: tuple[Face, ...] | list[Face] = ()) -> Proposal:  # fmt: skip
     """The subject box a framing proposes for ``face`` in a ``width`` x ``height`` photo.
@@ -208,8 +236,13 @@ def propose(face: Face, width: int, height: int, framing: str = HEAD, orientatio
     """
     if framing not in FRAMINGS:
         raise ValueError(f"a framing is one of {', '.join(FRAMINGS)}")
+    if framing == BODY and orientation not in (None, PORTRAIT):
+        raise ValueError(BODY_IS_PORTRAIT)
     preferred = orientation or (PORTRAIT if framing == BODY else photo_orientation(width, height))
-    order = (preferred,) if orientation else (preferred, PORTRAIT if preferred == LANDSCAPE else LANDSCAPE)
+    if orientation or framing == BODY:  # a full body is always the portrait bucket (post-S13 L1b)
+        order: tuple[str, ...] = (preferred,)
+    else:
+        order = (preferred, PORTRAIT if preferred == LANDSCAPE else LANDSCAPE)
     region = _region(face, framing)
     others = tuple(o for o in others if o != face)
     scored = []
@@ -217,9 +250,11 @@ def propose(face: Face, width: int, height: int, framing: str = HEAD, orientatio
         box, alone = _candidate(face, region, width, height, kind, others)
         coverage = _coverage(box, region)
         # Prefer: no other face; then coverage (the preferred bucket wins within 5 points).
-        scored.append(((alone, coverage + (0.05 if rank == 0 else 0.0)), box, kind))
+        held = hold_face(box, face, width, height, kind)
+        # Prefer: a box that can hold the face (post-S13 L1b); no other face; then coverage (the preferred bucket wins
+        # within 5 points).
+        scored.append(((_holds_face(held, face), alone, coverage + (0.05 if rank == 0 else 0.0)), held, kind))
     _, box, kind = max(scored, key=lambda item: item[0])
-    box = _keep_face(box, face, width, height)
     left, top, right, bottom = region
     fits = left >= -1 and top >= -1 and right <= width + 1 and bottom <= height + 1 and _coverage(box, region) > 0.99
     return Proposal(box, kind, framing, fits)

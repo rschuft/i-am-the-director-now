@@ -1,0 +1,220 @@
+"""Browser contract for actor LoRA training on the Cast screen (post-S13 L1b), in headless Microsoft Edge.
+
+The real app (runtime, coordinator, store, cast library, training job runner, API, built ``web/dist``) with the
+browser fakes of ``test_browser_player.py``, a canned captioner and the fake trainer process of
+``tests/unit/test_training.py`` (it writes the driver's progress events and a small checkpoint; nothing trains).
+Covers: "Train LoRA" disabled below 8 ready photos and enabled with a warning below 15; pressing it: progress
+(phase, step of total, loss, time left, the bar), "rendering is paused" and Cancel; the main page refusing a new
+scene with the pause note; the job's end: "Bound: <id>", the LoRA select bound, the new LoRA loaded; and the two L1a
+fixes: a full-body crop is 448x768 (the bucket switch is disabled for it) and a caption being typed is not replaced
+when its draft arrives.
+
+Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves the screenshots (after the page's CSS
+transitions and animations have settled).
+"""
+
+import importlib.util
+import sys
+import threading
+from pathlib import Path
+
+from PIL import Image, ImageEnhance, ImageOps
+
+from i_am_the_director_now.cast.library import CastLibrary
+from i_am_the_director_now.domain.runtime import GpuSelection, SceneRuntime
+from i_am_the_director_now.domain.types import IdentityLora
+from i_am_the_director_now.models.formats import read_safetensors_header
+from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
+from i_am_the_director_now.settings import Settings
+from i_am_the_director_now.training import jobs
+
+HERE = Path(__file__).resolve().parent
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+cast_contract = _load("browser_cast", HERE / "test_browser_cast.py")
+player = cast_contract.player
+pytestmark = player.pytestmark
+edge = player.edge
+clips = player.clips
+expect = player.expect
+REPO = HERE.parents[1]
+IMAGES = REPO / "tests" / "fixtures" / "images"
+TRAINED_GPU = "ltx25-distilled@7ea1fed00b1b"
+training_fakes = _load("training_fakes", REPO / "tests" / "unit" / "training_fakes.py")
+
+
+class Trainer:
+    """The fake driver processes; ``hold`` stops the training at step 3 of 6 until released."""
+
+    def __init__(self, fakes) -> None:
+        self.fakes = fakes
+        self.hold = threading.Event()
+        self.hold.set()
+        self.at_step = threading.Event()
+
+    def script(self, child) -> None:
+        if child.command == "preprocess":
+            self.fakes.train_ok(child)
+            return
+        total = child.config["optimization"]["steps"]
+        child.emit("phase", phase="load")
+        child.emit("phase", phase="train", total=total)
+        for step in range(1, total + 1):
+            child.emit("step", step=step, total=total, loss=round(0.62 - step * 0.03, 3), step_s=0.6)
+            if step == 3:
+                self.at_step.set()
+                assert self.hold.wait(player.TIMEOUT)
+        out = Path(child.config["output_dir"]) / "checkpoints" / f"step_{total:05d}" / "weights.safetensors"
+        self.fakes.write_safetensors(out, self.fakes.lora_tensors())
+        child.emit("done", checkpoint=str(out), step=total)
+        child.exit(0)
+
+
+class App(cast_contract.App):
+    def __init__(self, root: Path, clips_: list[Path], fakes, **kw) -> None:
+        super().__init__(root, clips_, **kw)
+        self.fakes = fakes
+        self.trainer = Trainer(fakes)
+        self.settings: Settings | None = None
+
+    def reselect(self) -> GpuSelection:
+        assert self.settings is not None
+        found = []
+        folder = self.settings.trained_lora_dir
+        for sub in sorted(folder.iterdir()) if folder.is_dir() else ():
+            header = read_safetensors_header(next(sub.glob("*.safetensors")))
+            found.append(IdentityLora(sub.name, header.metadata["iatdn.trigger"], "s" * 64, 1.0))
+        return GpuSelection(TRAINED_GPU if found else player.GPU, tuple(found), None, None)
+
+    def _factory(self, settings: Settings) -> SceneRuntime:
+        self.settings = settings
+        store = SqliteSceneStore.open(self.cast_root.parent / "state.sqlite3", MediaRoots.of(self.media, self.cast_root))
+        cast = CastLibrary(self.cast_root, store, detector=cast_contract._detector(), captioner=self.captioner)
+        self.runtime = SceneRuntime(director=player.FakeDirector(), renderer=self.renderer, media=self.media,
+                                    gpu_bundle_id=player.GPU, store=store, cast=cast, reselect=self.reselect)  # fmt: skip
+        fakes = self.fakes
+
+        def spawn(args, **kw):
+            return fakes.FakeChild(args, script=self.trainer.script, **kw)
+
+        self.runtime.training = jobs.TrainingRunner(
+            settings, store, cast, self.runtime, spawn=spawn, environment=lambda s, log: Path("python.exe"),
+            assets=lambda s: Path("dev.safetensors"), base_files=lambda s: (Path("te"), Path("vae")),
+            detect=fakes.fake_detect, steps=6, checkpoint_every=3, poll_s=0.02,
+        )  # fmt: skip
+        return self.runtime
+
+
+def _photos(tmp_path: Path, count: int) -> list[Path]:
+    """Neutral adult fixtures varied at test time (mirrored, scaled, lighter or darker): one face each."""
+    out = []
+    with Image.open(IMAGES / "portrait.jpg") as base:
+        base = base.convert("RGB")
+        for i in range(count):
+            image = ImageOps.mirror(base) if i % 2 else base
+            scale = 1.0 + 0.08 * (i % 4)
+            image = image.resize((round(image.width * scale), round(image.height * scale)))
+            image = ImageEnhance.Brightness(image).enhance(0.85 + 0.05 * (i % 5))
+            path = tmp_path / f"actor-{i:02d}.jpg"
+            image.save(path, "JPEG", quality=90)
+            out.append(path)
+    return out
+
+
+def test_train_an_actor_lora(edge, clips, tmp_path) -> None:
+    fakes = training_fakes
+    shots = cast_contract._shot
+    with App(tmp_path, clips, fakes) as app:
+        page = edge.new_page()
+        page.set_viewport_size({"width": 1400, "height": 1700})
+        page.goto(app.base + "/")
+        page.get_by_test_id("cast-open").click()
+        page.get_by_test_id("cast-add-name").fill("Ada")
+        page.get_by_test_id("cast-add-submit").click()
+        expect(page.get_by_test_id("cast-actor")).to_have_count(1)
+        train = page.get_by_test_id("actor-train")
+        expect(train).to_be_disabled()
+        expect(page.get_by_test_id("actor-train-note")).to_contain_text("Add photos: 0 of the 8 needed")
+
+        # The caption fix: words typed while the draft is still coming are kept when it arrives.
+        app.captioner.gate.clear()
+        files = _photos(tmp_path, 10)
+        page.get_by_test_id("cast-photo-files").set_input_files(str(files[0]))
+        first = page.get_by_test_id("cast-photo").nth(0)
+        expect(first.get_by_test_id("cast-caption-status")).to_have_attribute("data-status", "drafting")
+        caption = first.get_by_test_id("cast-caption")
+        caption.click()
+        caption.type("An old man with a white beard and round glasses")
+        app.captioner.gate.set()
+        expect(first.get_by_test_id("cast-caption-status")).to_have_attribute("data-status", "done")
+        page.wait_for_timeout(1600)  # one more poll of the cast (1.5 s) after the draft arrived
+        expect(caption).to_have_value("An old man with a white beard and round glasses")
+        caption.blur()
+        expect(first.get_by_test_id("cast-caption-status")).to_contain_text("Edited")
+
+        # The full-body fix: portrait 448x768, the bucket switch disabled for it.
+        first.get_by_test_id("cast-framing-body").click()
+        expect(first.get_by_test_id("cast-framing-body")).to_have_class("secondary small active")
+        expect(first.get_by_test_id("cast-orientation")).to_have_text("448×768")
+        expect(first.get_by_test_id("cast-orientation")).to_be_disabled()
+        row = app.runtime.cast.rows.photos()[0]
+        assert (row["framing"], row["crop_width"], row["crop_height"]) == ("body", 448, 768)
+        app.runtime.cast.wait_captions(player.TIMEOUT)
+        first.scroll_into_view_if_needed()
+        shots(page, "l1b-05-full-body-portrait-and-typed-caption-kept")
+
+        # Enough photos: Train is enabled, with the "15 or more" advice.
+        page.get_by_test_id("cast-photo-files").set_input_files([str(p) for p in files[1:]])
+        expect(page.get_by_test_id("cast-photo")).to_have_count(10)
+        app.runtime.cast.wait_captions(player.TIMEOUT)
+        ready = app.runtime.cast.actor_view(app.runtime.cast.rows.actors()[0]["actor_id"])["training_set"]["ready"]
+        assert 8 <= ready < 15, ready  # a varied copy the detector finds no single face in stays without a crop
+        expect(page.get_by_test_id("actor-training-set")).to_contain_text(f"{ready} photos ready · 8 needed · 15+ recommended")
+        expect(train).to_be_enabled()
+        expect(page.get_by_test_id("actor-train-note")).to_contain_text("15 or more")
+        page.evaluate("window.scrollTo(0, 0)")
+        shots(page, "l1b-01-ready-to-train")
+
+        # Train: progress, the pause, Cancel offered.
+        app.trainer.hold.clear()
+        train.click()
+        assert app.trainer.at_step.wait(player.TIMEOUT)
+        status = page.get_by_test_id("actor-train-status")
+        expect(status).to_contain_text("Training · step 3 of 6 · loss 0.530")
+        expect(page.get_by_test_id("actor-train-paused")).to_contain_text("Rendering is paused while Ada's LoRA trains")
+        expect(page.get_by_test_id("actor-train-cancel")).to_be_visible()
+        expect(page.get_by_test_id("cast-actor")).to_contain_text("training…")
+        expect(train).to_be_disabled()
+        page.evaluate("window.scrollTo(0, 0)")
+        shots(page, "l1b-02-training-progress")
+
+        # The main page while it trains: a new scene is refused with the pause note.
+        page.get_by_test_id("cast-close").click()
+        expect(page.get_by_test_id("renders-paused")).to_contain_text("Ada's LoRA trains")
+        shots(page, "l1b-04-rendering-paused")
+
+        # The end: bound, loaded, rendering back.
+        app.trainer.hold.set()
+        page.get_by_test_id("cast-open").click()
+        result = page.get_by_test_id("actor-train-result")
+        expect(result).to_have_attribute("data-state", "done")
+        aid = app.runtime.cast.rows.actors()[0]["actor_id"]
+        expect(result).to_contain_text(f"Bound: {aid}-1. Scenes with Ada use it from the next segment.")
+        expect(page.get_by_test_id("actor-lora")).to_have_value(f"bound:{aid}-1")
+        expect(page.get_by_test_id("actor-lora-status")).to_have_text(f"bound {aid}-1")
+        expect(train).to_have_text("Train again")
+        assert [lo.id for lo in app.runtime.identity_loras] == [f"{aid}-1"]
+        assert app.runtime.renders_paused is None
+        page.evaluate("window.scrollTo(0, 0)")
+        shots(page, "l1b-03-trained-and-bound")
+        page.get_by_test_id("cast-close").click()
+        expect(page.get_by_test_id("renders-paused")).to_have_count(0)
+        page.close()

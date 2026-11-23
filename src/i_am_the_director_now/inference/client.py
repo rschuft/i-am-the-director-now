@@ -233,6 +233,14 @@ class GpuWorkerClient:
         with self._lock:
             self._target = bundle_id
 
+    def adopt(self, bundle_id: str, variants: dict[str, tuple[tuple[str, str], ...]] | None = None) -> None:
+        """Serve ``bundle_id`` (and ``variants``) from the next worker start on (post-S13 L1b: the models were
+        re-selected after a LoRA was trained, while no worker ran). A running worker is not touched."""
+        with self._lock:
+            self._probe = pinned_bundle_probe(bundle_id)
+            self._variants = dict(variants or {})
+            self._target = None
+
     def start(self, *, switch: bool = False) -> Ready:
         """Start a new worker generation (no-op while one is alive and ready).
 
@@ -519,8 +527,14 @@ class GpuWorkerClient:
 
 
 def default_worker_config(settings: Any, *, extra_roots: Sequence[Path] = ()) -> WorkerConfig:
+    """The worker of ``settings``' app. Post-S13 L1b: an app on a state root hands it to the worker explicitly
+    (``IATDN_STATE_ROOT``): the worker re-selects the models at its start, and the trained LoRAs live in the state."""
+    from i_am_the_director_now.settings import STATE_ROOT_ENV
+
+    state_root = getattr(settings, "state_root", None)
     return WorkerConfig(
         allow_roots=(settings.media_dir, *extra_roots),
         cwd=settings.local_dir,
         log_file=settings.gpu_worker_log,
+        extra_env=((STATE_ROOT_ENV, str(state_root)),) if state_root is not None else (),
     )

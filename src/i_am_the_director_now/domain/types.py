@@ -286,11 +286,15 @@ class InstructionSubmitted:
 @dataclass(frozen=True)
 class GpuBundleRequested:
     """Render with another GPU model bundle from the next transaction on (post-S13 I5b: identity hold
-    switched between the plain bundle and the one with the reference adapter fused)."""
+    switched between the plain bundle and the one with the reference adapter fused).
+
+    ``identity_loras`` (post-S13 L1b): the models were re-selected (a trained LoRA was added): the identity LoRAs
+    subjects can be bound to from now on (None: unchanged)."""
 
     bundle_id: str
     reason: str = ""
     at: float | None = None
+    identity_loras: tuple[IdentityLora, ...] | None = None
 
 
 @dataclass(frozen=True)

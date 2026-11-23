@@ -358,6 +358,11 @@ function DirectionBar({ model, enabled, seedOpen, onToggleSeed, directorOn, onDi
           {toneHint}
         </p>
       )}
+      {model.snapshot?.renders_paused && (
+        <p className="renders-paused" role="status" data-testid="renders-paused">
+          {model.snapshot.renders_paused}
+        </p>
+      )}
     </form>
   );
 }

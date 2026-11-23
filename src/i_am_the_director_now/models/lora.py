@@ -540,16 +540,18 @@ def _validate_file(
 
 def select_loras(
     directory: Path, model: Callable[[], dict[str, tuple[str, tuple[int, ...]]]], sha256: Callable[[Path], str],
-    ref_root: str = "overrides/lora",
+    ref_root: str = "overrides/lora", already: tuple[LoraIdentity, ...] = (),
 ) -> tuple[tuple[LoraIdentity, ...], tuple[LoraReport, ...]]:
     """The LoRAs this launch loads (name order, within the limits) and a report per slot entry.
 
     ``model()`` returns the transformer model keys (:func:`transformer_model_keys`); ``sha256``
-    hashes a file (cached by the caller). An absent or empty folder loads nothing.
+    hashes a file (cached by the caller). An absent or empty folder loads nothing. ``already``: LoRAs another folder
+    loaded first (post-S13 L1b: the override slot before the trained LoRAs); they count towards the limits and their
+    ids cannot be taken again.
     """
     if not directory.is_dir():
         return (), ()
-    selected: list[LoraIdentity] = []
+    selected: list[LoraIdentity] = list(already)
     reports: list[LoraReport] = []
     entries = _entries(directory)
     folders = {e.name.lower() for e in entries if e.is_dir()}
@@ -568,6 +570,8 @@ def select_loras(
         try:
             lora = _validate_file(entry, model, sha256, ref_root, folders) if loose else \
                 _validate_folder(entry, model, sha256, ref_root)  # fmt: skip
+            if any(s.id.lower() == lora.id.lower() for s in already):
+                raise LoraRejected(f"the id {lora.id!r} is taken by the override slot's LoRA of that name")
             same_kind = sum(1 for s in selected if s.kind == lora.kind)
             if len(selected) >= recipe.LORA_MAX or same_kind >= recipe.LORA_MAX_PER_KIND[lora.kind]:
                 raise LoraRejected(
@@ -588,4 +592,4 @@ def select_loras(
         if detected:
             manifest["detected"] = detected
         reports.append(LoraReport(entry.name, "selected", names, None, manifest, lora.format.descriptor))
-    return tuple(selected), tuple(reports)
+    return tuple(selected[len(already):]), tuple(reports)
