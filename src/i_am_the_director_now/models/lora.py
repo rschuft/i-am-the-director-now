@@ -5,14 +5,16 @@ Layout: one folder per LoRA, ``.local\\models\\overrides\\lora\\<id>\\`` holding
 
     base_model = "LTX-2.5 distilled"   # required: reported as declared, never verified
     strength = 0.8                       # required: the total multiplier, -2..2 (0 = loaded, no effect)
-    kind = "identity"                    # required: "identity" | "reference-adapter"
+    kind = "identity"                    # required: "identity" | "reference-adapter" | "reference-sheet"
     trigger = "ohwx man"                 # optional: the word the LoRA was trained on
     source = "https://..."               # optional provenance
     notes = "..."                        # optional
 
-At most :data:`~..inference.recipe.LORA_MAX` LoRAs load: one reference adapter and two identity
-LoRAs (``recipe.LORA_MAX_PER_KIND``). Folders are taken in name order; one over a limit, or one
-that fails a check, is refused with its reason and the app starts without it.
+At most :data:`~..inference.recipe.LORA_MAX` LoRAs load: one reference adapter, one reference-sheet IC-LoRA
+(post-S13 I7, ``models/reference_sheet.py``) and two identity LoRAs (``recipe.LORA_MAX_PER_KIND``). Folders
+are taken in name order; one over a limit, or one that fails a check, is refused with its reason and the app
+starts without it. A reference-sheet LoRA is an ordinary factor-pair file (no extra tensors); like a reference
+adapter it is fused only into the identity-hold bundle that uses it (``resolver.select_bundle``).
 
 Formats (decided from the safetensors header; no weights are read):
 
@@ -54,8 +56,8 @@ from i_am_the_director_now.models.formats import FormatError, SafetensorsHeader,
 LORA_SLOT = "lora"
 LORA_DIR_ENV = "IATDN_LORA_DIR"  # test seam: a LoRA slot folder elsewhere than overrides\lora
 MANIFEST_NAME = "manifest.toml"
-IDENTITY, REFERENCE_ADAPTER = "identity", "reference-adapter"
-KINDS = (IDENTITY, REFERENCE_ADAPTER)
+IDENTITY, REFERENCE_ADAPTER, REFERENCE_SHEET = "identity", "reference-adapter", "reference-sheet"
+KINDS = (IDENTITY, REFERENCE_ADAPTER, REFERENCE_SHEET)
 _REQUIRED = ("base_model", "strength", "kind")
 _ALLOWED = {*_REQUIRED, "trigger", "source", "notes"}
 _PARTIAL = (".part", ".partial", ".tmp", ".crdownload", ".download", ".incomplete", ".aria2")

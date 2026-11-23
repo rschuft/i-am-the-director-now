@@ -32,7 +32,7 @@ from i_am_the_director_now.models.overrides import (
     unknown_entries,
 )
 from i_am_the_director_now.settings import Settings
-from i_am_the_director_now.models.lora import REFERENCE_ADAPTER
+from i_am_the_director_now.models.lora import REFERENCE_ADAPTER, REFERENCE_SHEET
 
 
 class BundleUnavailableError(RuntimeError):
@@ -99,7 +99,7 @@ def _default_identities(settings: Settings, name: str, base: ResolvedBundle) -> 
 
 def select_bundle(
     settings: Settings, name: str, *, use_overrides: bool = True, disabled: frozenset[str] | None = None,
-    reference_adapter: bool = False,
+    reference_adapter: bool = False, reference_sheet: bool = False,
 ) -> SelectedBundle:
     """The effective bundle ``name`` for this launch (defaults + validated overrides).
 
@@ -110,7 +110,13 @@ def select_bundle(
     bundle). Without it the adapter is only recorded (``SelectedBundle.reference_adapter``): neither fused nor
     part of the bundle id, so with identity hold off the bundle is exactly the one without the adapter folder.
     Identity LoRAs are fused either way (I3).
+
+    ``reference_sheet`` (post-S13 I7): the same for the slot's reference-sheet IC-LoRA (the Ingredients
+    identity-hold bundle); recorded as ``SelectedBundle.reference_sheet`` either way. At most one of the two
+    identity-hold LoRAs is fused into a bundle.
     """
+    if reference_adapter and reference_sheet:
+        raise ValueError("an identity-hold bundle fuses the reference adapter or the reference-sheet LoRA, not both")
     if disabled is None:
         disabled = disabled_slots()
     base = resolve_bundle(settings, name)
@@ -131,8 +137,11 @@ def select_bundle(
         files.update(adopted)
         hashes.save()
     adapters = [lora for lora in loras if lora.kind == REFERENCE_ADAPTER]
+    sheets = [lora for lora in loras if lora.kind == REFERENCE_SHEET]
     if not reference_adapter:
         loras = tuple(lora for lora in loras if lora.kind != REFERENCE_ADAPTER)
+    if not reference_sheet:
+        loras = tuple(lora for lora in loras if lora.kind != REFERENCE_SHEET)
     label = BUNDLE_SPECS[name].label
     extra = identity_inputs(settings, name)
     identity = tuple(files[role] for role in BUNDLE_SPECS[name].files)
@@ -148,6 +157,7 @@ def select_bundle(
         identity_extra=extra,
         loras=loras,
         reference_adapter=adapters[0] if adapters else None,
+        reference_sheet=sheets[0] if sheets else None,
     )
 
 

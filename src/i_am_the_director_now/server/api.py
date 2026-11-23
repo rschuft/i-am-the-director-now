@@ -76,7 +76,7 @@ import anyio.to_thread
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import MultipartParser, parse_options_header
 from starlette.concurrency import run_in_threadpool
@@ -582,6 +582,7 @@ class PreferencesPatch(BaseModel):
 class IdentityHoldBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: StrictBool
+    mechanism: StrictStr | None = None  # post-S13 I7: "ingredients" | "msr" (None: keep the current choice)
 
 
 class ToneHoldBody(BaseModel):
@@ -1190,7 +1191,7 @@ def create_app(
         if setter is None:
             return _json({"detail": "identity hold is not available in this runtime"}, 409)
         try:
-            view = setter(body.enabled)
+            view = setter(body.enabled) if body.mechanism is None else setter(body.enabled, body.mechanism)
         except SubmissionRejected as exc:
             return _json({"detail": str(exc), "identity_hold": identity_hold_view(rt)}, 409)
         except RuntimeError:

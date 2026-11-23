@@ -14,15 +14,29 @@ export function statusLine(status: string | null | undefined): string {
   return `${text}. Changes apply from the next segment.`;
 }
 
-/** What the Settings switch says about identity hold (post-S13 I5). */
-export function identityHoldNote(hold: { enabled: boolean; available: boolean; note?: string } | null | undefined): string {
+/** What the Settings switch says about identity hold (post-S13 I5; the mechanism since post-S13 I7). */
+export function identityHoldNote(
+  hold: { enabled: boolean; available: boolean; note?: string; mechanism?: string | null } | null | undefined,
+): string {
   if (!hold || !hold.available) {
-    const reason = (hold?.note || "No reference adapter is installed.").replace(/^Identity hold is unavailable:\s*/, "");
+    const reason = (hold?.note || "No reference adapter is installed.").replace(
+      /^Identity hold( \(Ingredients\))? is unavailable:\s*/,
+      "",
+    );
     return `Unavailable: ${reason}`;
   }
-  return hold.enabled
-    ? "On: from the next segment, the scene's reference images (or, with none, the starting image) condition every render through the reference adapter."
-    : "Off: reference images only describe the scene. Turn it on to condition renders on them from the next segment.";
+  if (!hold.enabled) {
+    return "Off: reference images only describe the scene. Turn it on to condition renders on them from the next segment.";
+  }
+  return hold.mechanism === "ingredients"
+    ? "On: from the next segment, the scene's reference images (or, with none, the starting image) are composed into a reference sheet that conditions every render."
+    : "On: from the next segment, the scene's reference images (or, with none, the starting image) condition every render through the reference adapter.";
+}
+
+/** The mechanisms the Owner can choose between (post-S13 I7): offered only when more than one loaded. */
+export function choosableMechanisms<M extends { available: boolean }>(mechanisms: M[] | null | undefined): M[] {
+  const usable = (mechanisms ?? []).filter((m) => m.available);
+  return usable.length > 1 ? usable : [];
 }
 
 /** The measured limitation shown under the switch while the adapter is available (I5 measurement). */

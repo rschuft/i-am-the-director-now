@@ -19,7 +19,7 @@ import {
   type StateSnapshot,
   type ToneHold,
 } from "./api";
-import { IDENTITY_HOLD_CAVEAT, identityHoldNote } from "./referenceRules";
+import { IDENTITY_HOLD_CAVEAT, choosableMechanisms, identityHoldNote } from "./referenceRules";
 import { toneHoldCaveat, toneHoldNote } from "./toneRules";
 
 function message(err: unknown): string {
@@ -189,12 +189,14 @@ function IdentityHoldSection({ hold, onChanged }: { hold: IdentityHold | null; o
   const available = !!hold?.available;
   const on = !!hold?.enabled && available;
 
-  const toggle = async () => {
+  const choices = choosableMechanisms(hold?.mechanisms);
+
+  const send = async (enabled: boolean, mechanism?: string) => {
     if (!hold || !available) return;
     setSaving(true);
     setError(null);
     try {
-      const result = await putIdentityHold(!hold.enabled);
+      const result = await putIdentityHold(enabled, mechanism);
       onChanged(result.identity_hold);
     } catch (err) {
       setError(message(err));
@@ -202,6 +204,7 @@ function IdentityHoldSection({ hold, onChanged }: { hold: IdentityHold | null; o
       setSaving(false);
     }
   };
+  const toggle = () => send(!hold?.enabled);
 
   return (
     <section className="settings-section" data-testid="settings-identity-hold">
@@ -221,6 +224,27 @@ function IdentityHoldSection({ hold, onChanged }: { hold: IdentityHold | null; o
         </span>
         <span className="switch-label">Identity hold {on ? "on" : "off"}</span>
       </button>
+      {choices.length > 0 && hold && (
+        <div className="size-choices" role="radiogroup" aria-label="Identity hold mechanism" data-testid="identity-hold-mechanisms">
+          {choices.map((m) => {
+            const checked = m.id === hold.mechanism;
+            return (
+              <label key={m.id} className={`size-choice ${checked ? "checked" : ""}`}>
+                <input
+                  type="radio"
+                  name="identity-hold-mechanism"
+                  value={m.id}
+                  checked={checked}
+                  disabled={saving}
+                  data-testid={`identity-hold-mechanism-${m.id}`}
+                  onChange={() => void send(hold.enabled, m.id)}
+                />
+                <span className="size-name">{m.label}</span>
+              </label>
+            );
+          })}
+        </div>
+      )}
       <p className="field-note" data-testid="identity-hold-note">
         {identityHoldNote(hold)}
       </p>

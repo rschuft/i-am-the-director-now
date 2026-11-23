@@ -331,7 +331,15 @@ export interface PromptSetting {
   error: string | null;
 }
 
-/** Identity hold (post-S13 I5): the references condition renders through the MSR reference adapter. */
+/** One identity-hold mechanism (post-S13 I7): the reference sheet (IC-LoRA Ingredients) or the MSR adapter. */
+export interface HoldMechanism {
+  id: "ingredients" | "msr";
+  label: string;
+  available: boolean;
+  note?: string;
+}
+
+/** Identity hold (post-S13 I5, I7): the references condition renders through the chosen mechanism. */
 export interface IdentityHold {
   enabled: boolean; // the preference
   available: boolean; // a usable reference adapter is loaded
@@ -344,6 +352,9 @@ export interface IdentityHold {
   bundles?: { off: string; on: string; current: string } | null; // post-S13 I5b
   reload_s?: number;
   reload_note?: string; // switching reloads the video model before the next segment
+  mechanism?: "ingredients" | "msr" | null; // post-S13 I7: the mechanism in use (null: none loaded)
+  mechanisms?: HoldMechanism[];
+  reference_sheet?: { id: string; sha256: string; method: string } | null;
 }
 
 /** Hold opening look (post-S13 T1): each segment's overall brightness and colour held to the scene's look. */
@@ -372,10 +383,10 @@ export function putToneHold(enabled: boolean): Promise<{ tone_hold: ToneHold }> 
   });
 }
 
-export function putIdentityHold(enabled: boolean): Promise<{ identity_hold: IdentityHold }> {
+export function putIdentityHold(enabled: boolean, mechanism?: string): Promise<{ identity_hold: IdentityHold }> {
   return call<{ identity_hold: IdentityHold }>("/api/settings/identity-hold", {
     method: "PUT",
-    body: JSON.stringify({ enabled }),
+    body: JSON.stringify(mechanism ? { enabled, mechanism } : { enabled }),
     headers: { "Content-Type": "application/json" },
   });
 }

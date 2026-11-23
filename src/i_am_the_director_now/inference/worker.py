@@ -42,7 +42,11 @@ from i_am_the_director_now.inference.protocol import (
 )
 
 LTX_BUNDLE = "ltx"
-REFERENCE_ADAPTER_ENV = "IATDN_REFERENCE_ADAPTER"  # "1": the identity-hold bundle (post-S13 I5b); set by the client
+# The identity-hold bundle this worker serves, set by the client per generation: "1" = the MSR reference adapter
+# fused (post-S13 I5b), "ingredients" = the reference-sheet IC-LoRA fused (post-S13 I7), else the plain bundle.
+REFERENCE_ADAPTER_ENV = "IATDN_REFERENCE_ADAPTER"
+HOLD_ENV_MSR = "1"
+HOLD_ENV_INGREDIENTS = "ingredients"
 MAX_CONDITIONING_IMAGE_BYTES = 64 << 20
 MAX_CONDITIONING_VIDEO_BYTES = 256 << 20  # a motion prefix source (a published 12 s action is a few MB)
 
@@ -102,6 +106,12 @@ def check_request_paths(request: RenderRequest, roots: tuple[str, ...]) -> Path:
             raise BadRequest(f"motion prefix does not exist: {clip}")
         if clip.stat().st_size > MAX_CONDITIONING_VIDEO_BYTES:
             raise BadRequest(f"motion prefix is larger than {MAX_CONDITIONING_VIDEO_BYTES} bytes: {clip}")
+    if request.reference_sheet is not None:  # post-S13 I7 (its SHA-256 is verified when the engine reads it)
+        sheet = _real_path_within(request.reference_sheet.path, roots, "reference sheet")
+        if not sheet.is_file():
+            raise BadRequest(f"reference sheet does not exist: {sheet}")
+        if sheet.stat().st_size > MAX_CONDITIONING_IMAGE_BYTES:
+            raise BadRequest(f"reference sheet is larger than {MAX_CONDITIONING_IMAGE_BYTES} bytes: {sheet}")
     if request.reference_adapter is not None:  # post-S13 I5: the references are read only when they condition
         for ref in request.references or ():
             image = _real_path_within(ref.path, roots, "reference image")
@@ -113,7 +123,16 @@ def check_request_paths(request: RenderRequest, roots: tuple[str, ...]) -> Path:
 
 
 def check_reference_adapter(request: RenderRequest, engine: Engine) -> None:
-    """A request's reference adapter must be exactly the one this worker loaded (post-S13 I5)."""
+    """A request's reference adapter (post-S13 I5) or reference-sheet LoRA (post-S13 I7) must be exactly the one
+    this worker loaded."""
+    sheet = request.reference_sheet
+    if sheet is not None:
+        loaded = getattr(engine, "reference_sheet_lora_id", None)
+        if loaded is None:
+            raise BadRequest(f"request conditions through reference-sheet LoRA {sheet.lora_id}; this worker loaded none")
+        if (sheet.lora_id, sheet.lora_sha256) != tuple(loaded):
+            raise BadRequest(f"request conditions through reference-sheet LoRA {sheet.lora_id} "
+                             f"({sheet.lora_sha256[:12]}); this worker holds {loaded[0]} ({loaded[1][:12]})")
     wanted = request.reference_adapter
     if wanted is None:
         return
@@ -139,7 +158,9 @@ def verify_ltx_bundle(expected_bundle_id: str):
     try:
         # Post-S13 I5b: the client says per generation whether this is the identity-hold bundle (the reference
         # adapter fused) or the plain one.
-        bundle = select_bundle(settings, LTX_BUNDLE, reference_adapter=os.environ.get(REFERENCE_ADAPTER_ENV) == "1")
+        hold = os.environ.get(REFERENCE_ADAPTER_ENV)
+        bundle = select_bundle(settings, LTX_BUNDLE, reference_adapter=hold == HOLD_ENV_MSR,
+                               reference_sheet=hold == HOLD_ENV_INGREDIENTS)  # fmt: skip
     except BundleUnavailableError as exc:
         raise StartupFailure(str(exc), code="BUNDLE_UNAVAILABLE") from None
     if bundle.bundle_id != expected_bundle_id:

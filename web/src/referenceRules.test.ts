@@ -3,6 +3,7 @@ import {
   USE_NOTE,
   canAdd,
   identityHoldNote,
+  choosableMechanisms,
   labelProblem,
   moved,
   normalizedLabel,
@@ -59,5 +60,22 @@ describe("reference set rules", () => {
     ).toBe("Unavailable: the adapter is broken.");
     expect(identityHoldNote({ enabled: true, available: true })).toMatch(/^On: from the next segment/);
     expect(identityHoldNote({ enabled: false, available: true })).toMatch(/^Off:/);
+  });
+
+  it("names the mechanism and offers a choice only between loaded ones (post-S13 I7)", () => {
+    expect(identityHoldNote({ enabled: true, available: true, mechanism: "ingredients" })).toMatch(
+      /composed into a reference sheet/,
+    );
+    expect(identityHoldNote({ enabled: true, available: true, mechanism: "msr" })).toMatch(/through the reference adapter/);
+    expect(
+      identityHoldNote({ enabled: true, available: false, note: "Identity hold (Ingredients) is unavailable: not measured." }),
+    ).toBe("Unavailable: not measured.");
+    const both = [
+      { id: "ingredients", available: true },
+      { id: "msr", available: true },
+    ];
+    expect(choosableMechanisms(both).map((m) => m.id)).toEqual(["ingredients", "msr"]);
+    expect(choosableMechanisms([{ id: "ingredients", available: false }, { id: "msr", available: true }])).toEqual([]);
+    expect(choosableMechanisms(null)).toEqual([]);
   });
 });

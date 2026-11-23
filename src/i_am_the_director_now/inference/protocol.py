@@ -42,6 +42,13 @@ references condition the render through the worker's loaded MSR reference adapte
 order (subjects first, the background, if any, last), and a continuation then carries no scene reference
 guide: the adapter replaces it. Absent: the references are ignored as before.
 
+With the optional ``reference_sheet`` key (:class:`ReferenceSheetRef`, post-S13 I7: identity hold through the
+Ingredients IC-LoRA) the render is also conditioned on one composite reference sheet (a local PNG built by the
+app from the references, at the request's size): the worker verifies the sheet's SHA-256, refuses the job unless
+it loaded exactly the named reference-sheet LoRA, and appends the sheet, looped as a static video, as upstream
+IC-LoRA reference tokens (``recipe.INGREDIENTS_*``). The motion prefix and the scene reference guide stay. It
+excludes ``reference_adapter``. Absent: the request it always was.
+
 With the optional ``tone_hold`` key (:class:`ToneHold`, post-S13 T1: hold opening look) the worker holds the
 published frames' global tone and colour to the scene's anchor look (``media/tone.py``: one global L* tone curve
 and a*/b* affine map per frame, weighted from 0 at the first frame to 1 at the last, bounded per segment), and
@@ -310,6 +317,43 @@ class ReferenceAdapterRef:
 
 
 @dataclass(frozen=True)
+class ReferenceSheetRef:
+    """The reference sheet a request is conditioned on, and the IC-LoRA it goes through (post-S13 I7)."""
+
+    path: str
+    sha256: str
+    lora_id: str
+    lora_sha256: str
+
+    KEYS: ClassVar[tuple[str, ...]] = ("path", "sha256", "lora")
+
+    def __post_init__(self) -> None:
+        checked_local_path(self.path, "reference sheet path")
+        if not self.path.lower().endswith(".png"):
+            raise ProtocolError(f"reference sheet must be a .png: {self.path!r}")
+        for key in ("sha256", "lora_sha256"):
+            value = getattr(self, key)
+            if not isinstance(value, str) or not _SHA256_RE.match(value):
+                raise ProtocolError(f"reference_sheet {key} must be 64 lowercase hex characters")
+        if not isinstance(self.lora_id, str) or not _ADAPTER_ID_RE.match(self.lora_id):
+            raise ProtocolError("reference_sheet lora id must be a LoRA folder name")
+
+    def to_json(self) -> dict[str, Any]:
+        return {"path": self.path, "sha256": self.sha256, "lora": {"id": self.lora_id, "sha256": self.lora_sha256}}
+
+    @classmethod
+    def from_json(cls, data: Any) -> ReferenceSheetRef:
+        if not isinstance(data, dict):
+            raise ProtocolError("reference_sheet must be an object")
+        _exact_keys(data, cls.KEYS, "reference_sheet")
+        lora = data["lora"]
+        if not isinstance(lora, dict):
+            raise ProtocolError("reference_sheet lora must be an object")
+        _exact_keys(lora, ("id", "sha256"), "reference_sheet lora")
+        return cls(data["path"], data["sha256"], lora["id"], lora["sha256"])
+
+
+@dataclass(frozen=True)
 class ToneHold:
     """Hold the render's published frames to the scene's anchor look (post-S13 T1, ``media/tone.py``)."""
 
@@ -423,6 +467,8 @@ class RenderRequest:
     reference_adapter: ReferenceAdapterRef | None = None
     # Post-S13 T1: hold the published frames to the scene's anchor look; None: the key is absent.
     tone_hold: ToneHold | None = None
+    # Post-S13 I7: condition on this reference sheet through the loaded IC-LoRA (identity hold); None: absent.
+    reference_sheet: ReferenceSheetRef | None = None
     type: str = field(default="render", init=False)
 
     KEYS: ClassVar[tuple[str, ...]] = (
@@ -431,7 +477,8 @@ class RenderRequest:
     )  # fmt: skip
     # Absent means no prefix / no references: a request without them is exactly the protocol-1 request it
     # always was.
-    OPTIONAL_KEYS: ClassVar[tuple[str, ...]] = ("prefix", "references", "reference_adapter", "tone_hold")
+    OPTIONAL_KEYS: ClassVar[tuple[str, ...]] = ("prefix", "references", "reference_adapter", "tone_hold",
+                                                "reference_sheet")
 
     def __post_init__(self) -> None:
         _job_id(self.job_id)
@@ -490,6 +537,11 @@ class RenderRequest:
                 raise ProtocolError("with a reference_adapter a continuation carries no scene reference guide")
         if self.tone_hold is not None and not isinstance(self.tone_hold, ToneHold):
             raise ProtocolError("tone_hold must be a ToneHold")
+        if self.reference_sheet is not None:
+            if not isinstance(self.reference_sheet, ReferenceSheetRef):
+                raise ProtocolError("reference_sheet must be a ReferenceSheetRef")
+            if self.reference_adapter is not None:
+                raise ProtocolError("a request conditions through a reference adapter or a reference sheet, not both")
 
     @property
     def output_frames(self) -> int:
@@ -545,6 +597,8 @@ class RenderRequest:
             data["reference_adapter"] = self.reference_adapter.to_json()
         if self.tone_hold is not None:
             data["tone_hold"] = self.tone_hold.to_json()
+        if self.reference_sheet is not None:
+            data["reference_sheet"] = self.reference_sheet.to_json()
         return data
 
     @classmethod
@@ -564,7 +618,10 @@ class RenderRequest:
             raise ProtocolError("reference_adapter must be an object when present")
         if "tone_hold" in data and data["tone_hold"] is None:
             raise ProtocolError("tone_hold must be an object when present")
+        if "reference_sheet" in data and data["reference_sheet"] is None:
+            raise ProtocolError("reference_sheet must be an object when present")
         return cls(
+            reference_sheet=ReferenceSheetRef.from_json(data["reference_sheet"]) if "reference_sheet" in data else None,
             tone_hold=ToneHold.from_json(data["tone_hold"]) if "tone_hold" in data else None,
             references=references,
             reference_adapter=ReferenceAdapterRef.from_json(data["reference_adapter"]) if "reference_adapter" in data else None,

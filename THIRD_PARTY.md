@@ -29,11 +29,15 @@ model cards' Hub metadata, read on 2026-11-17.
 | CPU director | `unsloth/gemma-4-E2B-it-GGUF` (base `google/gemma-4-E2B-it`) | apache-2.0; license link https://ai.google.dev/gemma/docs/gemma_4_license |
 | GPU LTX | `Lightricks/LTX-2.5` (gated) | LTX-2.x Community License Agreement, https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x |
 
-### Optional reference adapter (downloaded by the owner into the LoRA slot, never committed)
+### Optional identity-hold LoRAs (downloaded by the owner into the LoRA slot, never committed)
 
 | Model | Repository / file | License | SHA-256 |
 |---|---|---|---|
 | Licon MSR V2 (LoRA + reference-slot embedding) | `LiconStudio/LTX-2.5-Multiple-Subject-Reference` @ aa19b48f, `LTX-2.5-Licon-MSR-V2.safetensors` (2,215,094,328 bytes) | Apache-2.0 (model card and repository metadata, read 2026-11-19) | `7cf982168d4f77f44b02943fb458f937f90c89335dcf7cf71b2f425e78bab713` |
+| LTX-2.5 IC-LoRA Ingredients 0.9 (reference sheet, post-S13 I7) | `Lightricks/LTX-2.5-22b-IC-LoRA-Ingredients` (gated) @ 5f83f6f7e5e6cd6eadfade02a57f03b9212d6434, `ltx-2.5-22b-ic-lora-ingredients-0.9.safetensors` (1,308,787,472 bytes) | LTX-2.x Community License Agreement, https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x (model card, read 2026-11-22; accepted by the owner on the Hub) | `ff873a5beada3c579a8137c7c53343916f78bcc9a529ba910143073fe8715e95` |
+
+`src/i_am_the_director_now/inference/ingredients.py` calls upstream's IC-LoRA reference path (`ltx-pipelines`,
+Apache-2.0) unchanged; no code of the model card's ComfyUI workflow is reproduced.
 
 ## Ported source
 

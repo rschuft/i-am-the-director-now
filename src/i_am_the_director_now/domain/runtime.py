@@ -40,6 +40,13 @@ image as reference 1), its prompt gets the slot convention (``references.referen
 continuation carries no scene reference guide. Every render's choice is recorded in its recipe record
 (``RenderOutcome.recipe`` -> ``scenes.recipe_json``).
 
+Identity hold mechanisms (post-S13 I7): identity hold conditions renders through ONE of two mechanisms, each fused
+only into its own GPU bundle: ``ingredients`` (Lightricks' IC-LoRA Ingredients, a ``reference-sheet`` LoRA: the
+revision's references, or the starting image, composed into one reference sheet, ``media/reference_sheet.py``,
+named in the request's ``reference_sheet`` key, with the card's two-part prompt; the motion prefix and the scene
+reference guide stay) and ``msr`` (I5's Licon MSR adapter, as above). The Owner chooses which when both are
+installed (``preferences`` key ``identity_hold_mechanism``); Ingredients is preferred when it is present.
+
 Identity LoRA bindings (post-S13 I6): ``identity_loras`` are the identity LoRAs the launch loaded (fused into every
 render, I3); :meth:`SceneRuntime.bind_reference_lora` binds one to a subject reference from the next revision. The
 coordinator inserts the bound triggers into director prompts (``domain/lora_bindings.py``); the worker request has no
@@ -115,10 +122,12 @@ from i_am_the_director_now.domain.types import (
     Step,
 )
 from i_am_the_director_now.inference import recipe
+from i_am_the_director_now.media import reference_sheet as sheets
 from i_am_the_director_now.inference.protocol import (
     Complete,
     Progress,
     ReferenceAdapterRef,
+    ReferenceSheetRef,
     ReferenceInput,
     RenderRequest,
     ToneHold,
@@ -130,6 +139,7 @@ from i_am_the_director_now.media.leases import Lease, LeaseBook, asset_for_media
 from i_am_the_director_now.media.prefix import PrefixChoice, first_frame
 from i_am_the_director_now.media.stream import REMUX_DIR
 from i_am_the_director_now.models.reference_adapter import UNAVAILABLE_NO_ADAPTER
+from i_am_the_director_now.models.reference_sheet import UNAVAILABLE_NO_SHEET_LORA
 from i_am_the_director_now.media.reference import choose_reference, no_reference
 from i_am_the_director_now.persistence.recovery import RecoveryReport, ids_after_existing_media, recover
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
@@ -466,8 +476,10 @@ class SceneRuntime:
         prompts: Any = None,
         reference_adapter: Any = None,
         reference_adapter_note: str | None = None,
-        hold_bundles: Mapping[bool, str] | None = None,
+        hold_bundles: Mapping[Any, str] | None = None,
         identity_loras: Sequence[IdentityLora] = (),
+        reference_sheet: Any = None,
+        reference_sheet_note: str | None = None,
     ) -> None:
         self.director = director
         self.renderer = renderer
@@ -490,18 +502,34 @@ class SceneRuntime:
             f"Reference adapter {reference_adapter.id} (Licon MSR) is loaded." if reference_adapter is not None
             else UNAVAILABLE_NO_ADAPTER
         )  # fmt: skip
+        # Post-S13 I7: the launch's usable reference-sheet IC-LoRA (models.reference_sheet.ReferenceSheetInfo) or None
+        # with the plain reason: identity hold's Ingredients mechanism.
+        self.reference_sheet = reference_sheet
+        self.reference_sheet_note = reference_sheet_note or (
+            f"Reference-sheet IC-LoRA {reference_sheet.id} (Ingredients) is loaded." if reference_sheet is not None
+            else UNAVAILABLE_NO_SHEET_LORA
+        )  # fmt: skip
+        self._sheets = sheets.SheetCache.for_media(media)
         stored_preferences = self.store.load_preferences()
         stored = stored_preferences.get(refs.IDENTITY_HOLD_KEY)
         self._identity_hold = stored if isinstance(stored, bool) else refs.IDENTITY_HOLD_DEFAULT
+        stored = stored_preferences.get(refs.IDENTITY_HOLD_MECHANISM_KEY)
+        self._hold_mechanism = stored if stored in refs.HOLD_MECHANISMS else None
         stored = stored_preferences.get(tones.PREFERENCE_KEY)  # post-S13 T1: hold opening look
         self._tone_hold = stored if isinstance(stored, bool) else tones.DEFAULT
-        self.hold_bundles = None if hold_bundles is None else {bool(k): v for k, v in hold_bundles.items()}
+        # The GPU bundle per identity-hold state: False = off (the launch bundle), "msr" / "ingredients" = that
+        # mechanism's bundle (True is accepted for "msr", the I5b form).
+        self.hold_bundles = None if hold_bundles is None else {
+            (refs.MECHANISM_MSR if k is True else k): v for k, v in hold_bundles.items()}
         # Post-S13 I6: the identity LoRAs this launch loaded (fused into every render), what subjects can be bound to.
         self.identity_loras = tuple(identity_loras)
         if self.hold_bundles is not None:
-            if set(self.hold_bundles) != {False, True} or gpu_bundle_id != self.hold_bundles[False]:
-                raise ValueError("hold_bundles names the plain bundle (False, the launch bundle) and the hold bundle (True)")
-            gpu_bundle_id = self.hold_bundles[self._identity_hold and reference_adapter is not None]
+            keys = set(self.hold_bundles)
+            if False not in keys or not keys - {False} or not keys <= {False, *refs.HOLD_MECHANISMS} \
+                    or gpu_bundle_id != self.hold_bundles[False]:
+                raise ValueError("hold_bundles names the plain bundle (False, the launch bundle) and each mechanism's "
+                                 "hold bundle (True or 'msr', 'ingredients')")
+            gpu_bundle_id = self._hold_bundle(self._identity_hold)
             select = getattr(renderer, "select", None)
             if select is not None:
                 select(gpu_bundle_id)  # the warm-up starts the worker the preference needs
@@ -752,43 +780,108 @@ class SceneRuntime:
 
     # -- identity hold (post-S13 I5) --------------------------------------------------------
 
+    def _mechanisms(self) -> list[str]:
+        """The usable identity-hold mechanisms, in preference order (Ingredients first, post-S13 I7)."""
+        found = []
+        if self.reference_sheet is not None:
+            found.append(refs.MECHANISM_INGREDIENTS)
+        if self.reference_adapter is not None:
+            found.append(refs.MECHANISM_MSR)
+        return found
+
+    def _mechanism(self) -> str | None:
+        """The mechanism identity hold uses: the Owner's choice when it is usable, else the preferred usable one."""
+        usable = self._mechanisms()
+        with self._lock:
+            chosen = self._hold_mechanism
+        if chosen in usable:
+            return chosen
+        return usable[0] if usable else None
+
+    def _mechanism_note(self, mechanism: str | None) -> str:
+        if mechanism == refs.MECHANISM_INGREDIENTS:
+            return self.reference_sheet_note
+        if mechanism == refs.MECHANISM_MSR:
+            return self.reference_adapter_note
+        # None usable: the reason of the one that was installed but refused, else the MSR text (I5's wording).
+        installed_but_refused = self.reference_sheet_note != UNAVAILABLE_NO_SHEET_LORA
+        return self.reference_sheet_note if installed_but_refused else self.reference_adapter_note
+
+    def _hold_bundle(self, enabled: bool) -> str:
+        """The GPU bundle for identity hold ``enabled`` with the current mechanism (``hold_bundles`` set)."""
+        assert self.hold_bundles is not None
+        mechanism = self._mechanism() if enabled else None
+        return self.hold_bundles.get(mechanism, self.hold_bundles[False]) if mechanism else self.hold_bundles[False]
+
     def identity_hold_view(self) -> dict[str, Any]:
         """The identity-hold switch as Settings and the reference panel show it."""
         with self._lock:
             enabled = self._identity_hold
-        available = self.reference_adapter is not None
+        mechanism = self._mechanism()
+        available = mechanism is not None
+        note = self._mechanism_note(mechanism)
         current = self._coordinator.snapshot().gpu_bundle_id
         bundles = self.hold_bundles
+        usable = self._mechanisms()
         return {
             "enabled": enabled,
             "available": available,
             "active": enabled and available,
             "default": refs.IDENTITY_HOLD_DEFAULT,
-            "adapter": None if not available else self.reference_adapter.to_json(),
-            "note": self.reference_adapter_note,
-            "status": refs.identity_hold_status(enabled, available, self.reference_adapter_note),
+            # Post-S13 I7: which mechanism identity hold uses, and each one's state (the Owner chooses when both load).
+            "mechanism": mechanism,
+            "mechanisms": [
+                {"id": m, "label": refs.MECHANISM_LABELS[m], "available": m in usable,
+                 "note": self._mechanism_note(m) if m in usable else (
+                     self.reference_sheet_note if m == refs.MECHANISM_INGREDIENTS else self.reference_adapter_note)}
+                for m in refs.HOLD_MECHANISMS
+            ],  # fmt: skip
+            "adapter": None if self.reference_adapter is None else self.reference_adapter.to_json(),
+            "reference_sheet": None if self.reference_sheet is None else self.reference_sheet.to_json(),
+            "note": note,
+            "status": refs.identity_hold_status(enabled, available, note, mechanism),
             "applies_to": "the next segment",
-            # Post-S13 I5b: switching changes the GPU bundle (the adapter is fused only with identity hold on): the
-            # next segment starts a GPU worker for it and fills its weights once.
-            "bundles": None if bundles is None else {"off": bundles[False], "on": bundles[True], "current": current},
+            # Post-S13 I5b: switching changes the GPU bundle (the mechanism's LoRA is fused only with identity hold on):
+            # the next segment starts a GPU worker for it and fills its weights once.
+            "bundles": None if bundles is None else {
+                "off": bundles[False], "on": bundles.get(mechanism) if mechanism else None, "current": current},
             "reload_s": recipe.MEASURED_HOLD_SWITCH_S,
             "reload_note": refs.reload_note(recipe.MEASURED_HOLD_SWITCH_S),
         }
 
-    def set_identity_hold(self, enabled: bool) -> dict[str, Any]:
-        """Switch identity hold (persisted; applies from the next dispatched render). Raises
-        ``SubmissionRejected`` when it is switched on without a usable reference adapter."""
+    def set_identity_hold(self, enabled: bool, mechanism: str | None = None) -> dict[str, Any]:
+        """Switch identity hold and/or choose its mechanism (persisted; applies from the next dispatched render).
+
+        Raises ``SubmissionRejected`` when it is switched on without a usable mechanism, or when ``mechanism`` is
+        not one that loaded.
+        """
         if not isinstance(enabled, bool):
             raise SubmissionRejected("identity hold is on or off")
-        if enabled and self.reference_adapter is None:
-            raise SubmissionRejected(self.reference_adapter_note)
+        if mechanism is not None:
+            if mechanism not in refs.HOLD_MECHANISMS:
+                raise SubmissionRejected(f"identity hold's mechanism is one of {', '.join(refs.HOLD_MECHANISMS)}")
+            if mechanism not in self._mechanisms():
+                raise SubmissionRejected(self._mechanism_note(None) if not self._mechanisms() else (
+                    self.reference_sheet_note if mechanism == refs.MECHANISM_INGREDIENTS else self.reference_adapter_note))
+        if enabled and self._mechanism() is None and mechanism is None:
+            raise SubmissionRejected(self._mechanism_note(None))
+        before = self._hold_bundle(self._identity_hold) if self.hold_bundles is not None else None
         with self._lock:
             self._check_open()
-            self.store.save_preferences({refs.IDENTITY_HOLD_KEY: enabled})
+            changes: dict[str, Any] = {refs.IDENTITY_HOLD_KEY: enabled}
+            if mechanism is not None:
+                changes[refs.IDENTITY_HOLD_MECHANISM_KEY] = mechanism
+            self.store.save_preferences(changes)
             self._identity_hold = enabled
+            if mechanism is not None:
+                self._hold_mechanism = mechanism
         if self.hold_bundles is not None:
-            self._deliver(GpuBundleRequested(self.hold_bundles[enabled], "identity hold " + ("on" if enabled else "off"),
-                                             self._clock()))  # fmt: skip
+            target = self._hold_bundle(enabled)
+            if mechanism is None or target != before:
+                reason = "identity hold " + ("on" if enabled else "off")
+                if enabled and mechanism is not None:
+                    reason += f" ({mechanism})"
+                self._deliver(GpuBundleRequested(target, reason, self._clock()))
         return self.identity_hold_view()
 
     # -- hold opening look (post-S13 T1) -------------------------------------------------------------
@@ -1208,7 +1301,7 @@ class SceneRuntime:
                 request = RenderRequest.seeded_opening(image_path=image, **common)
                 choice = first_frame("upload", "seeded opening: the upload is the literal first frame")
                 record = choice.record
-            elif hold is not None:
+            elif hold is not None and "reference_adapter" in hold:
                 # Post-S13 I5: the adapter's references replace the scene reference guide; the motion prefix stays.
                 choice = self.media.motion_prefix(Path(image), job.conditioning_sha256)
                 reference = no_reference("replaced by the reference adapter (identity hold)")
@@ -1228,12 +1321,19 @@ class SceneRuntime:
                 request = RenderRequest.continuation(anchor_path=image, prefix=choice.prefix,
                                                      reference_path=reference.path, **common)  # fmt: skip
                 record = {**choice.record, "reference": reference.record}
-                recipe_rec["reference_mode"] = reference.record.get("mode", "none")
+                if hold is None:
+                    recipe_rec["reference_mode"] = reference.record.get("mode", "none")
+                else:  # post-S13 I7: identity hold through the reference sheet keeps the scene reference guide
+                    recipe_rec["guide_mode"] = reference.record.get("mode", "none")
             if job.references:
                 kept = [r for r in job.references if r.ref_id not in {d["ref_id"] for d in dropped}]
+                attached_via = refs.ADAPTER_NONE
+                if hold is not None:
+                    sheet_ref = hold.get("reference_sheet")
+                    attached_via = sheet_ref.lora_id if sheet_ref is not None else hold["reference_adapter"].id
                 record = {**record, "references": {
                     "attached": hold is not None,
-                    "adapter": refs.ADAPTER_NONE if hold is None else self.reference_adapter.id,
+                    "adapter": attached_via,
                     "sent": [{"slot": item.slot, "ref_id": r.ref_id, "sha256": r.sha256} for item, r in zip(sent, kept)],
                     "dropped": dropped,
                 }}  # fmt: skip
@@ -1273,18 +1373,20 @@ class SceneRuntime:
         """Identity hold for this render: the request keywords (``None``: not active) and its recipe record."""
         with self._lock:
             enabled = self._identity_hold
-        adapter = self.reference_adapter
-        available = adapter is not None
+        mechanism = self._mechanism()
+        available = mechanism is not None
         if self.hold_bundles is not None:
-            # The job's bundle decides (post-S13 I5b): only the identity-hold bundle has the adapter fused.
-            enabled_now = job.gpu_bundle_id == self.hold_bundles[True]
+            # The job's bundle decides (post-S13 I5b/I7): only a mechanism's own bundle has its LoRA fused.
+            of_job = [m for m in refs.HOLD_MECHANISMS if self.hold_bundles.get(m) == job.gpu_bundle_id]
+            job_mechanism = of_job[0] if of_job and of_job[0] in self._mechanisms() else None
+            enabled_now = job_mechanism is not None
             if enabled_now != enabled:
                 reason = "identity hold changed while this render was queued; it applies from the next segment"
                 if not enabled_now:
                     return None, refs.recipe_record(mode="none", identity_hold=enabled, available=available, reason=reason)
-            enabled = enabled_now
+            enabled, mechanism = enabled_now, job_mechanism
         if not (enabled and available):
-            reason = None if not enabled else self.reference_adapter_note
+            reason = None if not enabled else self._mechanism_note(None)
             return None, refs.recipe_record(mode="none", identity_hold=enabled, available=available, reason=reason)
         dropped_ids = {d["ref_id"] for d in dropped}
         user = list(zip(sent, [r for r in job.references if r.ref_id not in dropped_ids], strict=True))
@@ -1300,6 +1402,9 @@ class SceneRuntime:
         if not slots:
             return None, refs.recipe_record(mode="none", identity_hold=True, available=True,
                                             reason="no usable reference image (the starting image does not verify)")  # fmt: skip
+        if mechanism == refs.MECHANISM_INGREDIENTS:
+            return self._ingredients_plan(job, slots)
+        adapter = self.reference_adapter
         prompt, prefix = refs.reference_prompt(job.prompt, slots)
         references = tuple(ReferenceInput(s["path"], s["role"], s["label"], s["slot"]) for s in slots)
         record = refs.recipe_record(
@@ -1310,6 +1415,30 @@ class SceneRuntime:
         )  # fmt: skip
         hold = {"references": references, "reference_adapter": ReferenceAdapterRef(adapter.id, adapter.sha256),
                 "prompt": prompt}  # fmt: skip
+        return hold, record
+
+    def _ingredients_plan(self, job: Any, slots: Sequence[dict[str, Any]]) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+        """Identity hold through the reference-sheet IC-LoRA (post-S13 I7): the sheet, the two-part prompt, the record."""
+        lora = self.reference_sheet
+        sources = [sheets.SheetSource.from_slot(s) for s in slots]
+        try:
+            sheet = self._sheets.sheet(sources, job.profile.width, job.profile.height)
+        except (OSError, ValueError) as exc:
+            reason = f"the reference sheet could not be built: {type(exc).__name__}"
+            return None, refs.recipe_record(mode="none", identity_hold=True, available=True, reason=reason)
+        composed = sheets.two_part_prompt(sources, job.prompt, refs.MAX_PROMPT_CHARS)
+        if composed is None:
+            reason = "the two-part reference-sheet prompt would exceed the prompt limit"
+            return None, refs.recipe_record(mode="none", identity_hold=True, available=True, reason=reason)
+        prompt, prefix = composed
+        record = refs.recipe_record(
+            mode=refs.MECHANISM_INGREDIENTS, identity_hold=True, available=True,
+            adapter={"id": lora.id, "sha256": lora.sha256, "method": lora.method, "lora_strength": float(lora.strength)},
+            slots=slots, prefix=prefix, frames=recipe.INGREDIENTS_REFERENCE_FRAMES or "render",
+            strength=recipe.INGREDIENTS_STRENGTH, sheet=sheet.record(),
+            prompt_convention=recipe.INGREDIENTS_PROMPT_CONVENTION,
+        )  # fmt: skip
+        hold = {"reference_sheet": ReferenceSheetRef(str(sheet.path), sheet.sha256, lora.id, lora.sha256), "prompt": prompt}
         return hold, record
 
     @staticmethod
@@ -1376,31 +1505,60 @@ def warm_gpu_worker(client: Any, *, log: logging.Logger = _startup_log) -> threa
     return thread
 
 
-def identity_hold_bundles(settings: Any, gpu: Any, disabled: frozenset[str]) -> tuple[Any, str, dict | None, dict | None]:
-    """Identity hold's adapter and bundles for a launch whose plain LTX bundle is ``gpu`` (post-S13 I5b).
+@dataclass(frozen=True)
+class HoldOptions:
+    """Identity hold's mechanisms for one launch (post-S13 I5b, I7): what loaded, the bundles, the worker variants."""
 
-    Returns ``(adapter info or None, plain reason, hold_bundles, client variants)``. ``gpu`` is selected without
-    the reference adapter (``select_bundle`` default); with a usable adapter the identity-hold bundle (adapter
-    fused) is selected too, and each bundle gets the worker environment that makes its worker select it.
+    adapter: Any  # models.reference_adapter.ReferenceAdapterInfo or None (MSR)
+    adapter_note: str
+    sheet: Any  # models.reference_sheet.ReferenceSheetInfo or None (Ingredients)
+    sheet_note: str
+    hold_bundles: dict[Any, str] | None  # False: the plain bundle; "msr" / "ingredients": that mechanism's bundle
+    variants: dict[str, tuple[tuple[str, str], ...]] | None  # bundle id -> the worker environment that selects it
+
+    def runtime_kwargs(self) -> dict[str, Any]:
+        return {"reference_adapter": self.adapter, "reference_adapter_note": self.adapter_note,
+                "reference_sheet": self.sheet, "reference_sheet_note": self.sheet_note,
+                "hold_bundles": self.hold_bundles}  # fmt: skip
+
+
+def identity_hold_options(settings: Any, gpu: Any, disabled: frozenset[str]) -> HoldOptions:
+    """Identity hold's mechanisms and bundles for a launch whose plain LTX bundle is ``gpu``.
+
+    ``gpu`` is selected without either identity-hold LoRA (``select_bundle`` default). For each usable one (the MSR
+    reference adapter, the reference-sheet IC-LoRA) its own bundle is selected too (that LoRA fused), and every
+    bundle gets the worker environment that makes its worker select it.
     """
-    from i_am_the_director_now.inference.worker import REFERENCE_ADAPTER_ENV
+    from i_am_the_director_now.inference.worker import HOLD_ENV_INGREDIENTS, HOLD_ENV_MSR, REFERENCE_ADAPTER_ENV
     from i_am_the_director_now.models.reference_adapter import find_reference_adapter
+    from i_am_the_director_now.models.reference_sheet import find_reference_sheet
     from i_am_the_director_now.models.resolver import select_bundle
 
     adapter_lora = getattr(gpu, "reference_adapter", None)
-    adapter, note = find_reference_adapter([adapter_lora] if adapter_lora is not None else [])
-    if adapter is None:
-        return None, note, None, None
-    on = select_bundle(settings, "ltx", disabled=disabled, reference_adapter=True)
-    hold_bundles = {False: gpu.bundle_id, True: on.bundle_id}
-    variants = {gpu.bundle_id: ((REFERENCE_ADAPTER_ENV, "0"),), on.bundle_id: ((REFERENCE_ADAPTER_ENV, "1"),)}
-    return adapter, note, hold_bundles, variants
+    adapter, adapter_note = find_reference_adapter([adapter_lora] if adapter_lora is not None else [])
+    sheet_lora = getattr(gpu, "reference_sheet", None)
+    sheet, sheet_note = find_reference_sheet([sheet_lora] if sheet_lora is not None else [])
+    if sheet is not None and not recipe.INGREDIENTS_OFFERED:  # withheld by its measurement (post-S13 I7)
+        sheet, sheet_note = None, recipe.INGREDIENTS_WITHHELD
+    if adapter is None and sheet is None:
+        return HoldOptions(None, adapter_note, None, sheet_note, None, None)
+    hold_bundles: dict[Any, str] = {False: gpu.bundle_id}
+    variants = {gpu.bundle_id: ((REFERENCE_ADAPTER_ENV, "0"),)}
+    if adapter is not None:
+        on = select_bundle(settings, "ltx", disabled=disabled, reference_adapter=True)
+        hold_bundles[refs.MECHANISM_MSR] = on.bundle_id
+        variants[on.bundle_id] = ((REFERENCE_ADAPTER_ENV, HOLD_ENV_MSR),)
+    if sheet is not None:
+        on = select_bundle(settings, "ltx", disabled=disabled, reference_sheet=True)
+        hold_bundles[refs.MECHANISM_INGREDIENTS] = on.bundle_id
+        variants[on.bundle_id] = ((REFERENCE_ADAPTER_ENV, HOLD_ENV_INGREDIENTS),)
+    return HoldOptions(adapter, adapter_note, sheet, sheet_note, hold_bundles, variants)
 
 
 def identity_loras_of(gpu: Any) -> tuple[IdentityLora, ...]:
     """The identity LoRAs fused into the launch's LTX bundle (post-S13 I6), in load order.
 
-    The reference adapter is not one (it is fused only into the identity-hold bundle); a strength-0 identity
+    The reference adapter and the reference-sheet LoRA are not (each is fused only into its identity-hold bundle); a strength-0 identity
     LoRA is loaded and listed, though it changes no weight.
     """
     return tuple(IdentityLora(lora.id, lora.trigger, lora.sha256, float(lora.strength))
@@ -1444,7 +1602,7 @@ def start_scene_runtime(
         gpu = select_bundle(settings, "ltx", disabled=disabled)
     except (BundleUnavailableError, ValueError, OSError) as exc:
         raise WorkerUnavailable(BUNDLE_MISSING_MESSAGE) from exc
-    adapter, adapter_note, hold_bundles, variants = identity_hold_bundles(settings, gpu, disabled)
+    hold = identity_hold_options(settings, gpu, disabled)
     identity_loras = identity_loras_of(gpu)
     tools = FFmpegTools.from_settings(settings)
     media = FFmpegMedia(tools, media_root or settings.media_dir)
@@ -1457,7 +1615,7 @@ def start_scene_runtime(
         worker_config = worker_config or default_worker_config(settings)
         worker_env = tuple((k, v) for k, v in worker_config.extra_env if k != DISABLE_ENV)
         worker_config = dataclasses.replace(worker_config, extra_env=(*worker_env, (DISABLE_ENV, disabled_setting(disabled))))
-        client = GpuWorkerClient(worker_config, bundle_probe=pinned_bundle_probe(gpu.bundle_id), variants=variants)
+        client = GpuWorkerClient(worker_config, bundle_probe=pinned_bundle_probe(gpu.bundle_id), variants=hold.variants)
         service = start_director_service(settings, disabled=disabled, catalog=prompts)
     except BaseException:
         store.close()
@@ -1465,8 +1623,8 @@ def start_scene_runtime(
     try:
         runtime = SceneRuntime(
             director=ServiceDirector(service), renderer=client, media=media, gpu_bundle_id=gpu.bundle_id,
-            store=store, owned=(service.close, client.stop), prompts=prompts, reference_adapter=adapter,
-            reference_adapter_note=adapter_note, hold_bundles=hold_bundles, identity_loras=identity_loras,
+            store=store, owned=(service.close, client.stop), prompts=prompts, identity_loras=identity_loras,
+            **hold.runtime_kwargs(),
         )  # fmt: skip
     except BaseException:
         service.close()

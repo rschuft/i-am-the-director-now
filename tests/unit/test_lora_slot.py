@@ -179,7 +179,33 @@ def test_limits_one_reference_adapter_two_identity_three_in_all(site) -> None:
     reports = lora_reports(gpu)
     assert "over the limit" in reports["lora/c"].reason and "2 of kind identity" in reports["lora/c"].reason
     assert "over the limit" in reports["lora/r2"].reason
-    assert recipe.LORA_MAX == 3 and recipe.LORA_MAX_PER_KIND == {"reference-adapter": 1, "identity": 2}
+    assert recipe.LORA_MAX == 4 and recipe.LORA_MAX_PER_KIND == {"reference-adapter": 1, "reference-sheet": 1, "identity": 2}
+
+
+def test_the_reference_sheet_lora_is_fused_only_into_its_identity_hold_bundle(site) -> None:
+    """Post-S13 I7: a reference-sheet IC-LoRA is recorded in every bundle and fused only into its own; it never
+    shares a bundle with the reference adapter, and the plain bundle keeps the id it had without the folder."""
+    empty = select_bundle(site.settings, "ltx").bundle_id
+    add_lora(site, "sheet", kind="reference-sheet", strength=1.0)
+    add_lora(site, "sheet2", kind="reference-sheet", strength=1.0)
+    add_lora(site, "ref", {**GOOD, "reference_slot_embedding.weight": ("BF16", [4, 32])}, kind="reference-adapter")
+    plain = select_bundle(site.settings, "ltx")
+    sheet = select_bundle(site.settings, "ltx", reference_sheet=True)
+    msr = select_bundle(site.settings, "ltx", reference_adapter=True)
+    assert plain.bundle_id == empty and plain.loras == ()
+    assert plain.reference_sheet.id == "sheet" and plain.reference_adapter.id == "ref"
+    assert [lora.id for lora in sheet.loras] == ["sheet"] and [lora.id for lora in msr.loras] == ["ref"]
+    assert len({plain.bundle_id, sheet.bundle_id, msr.bundle_id}) == 3
+    assert plain.to_json()["reference_sheet"]["fused"] is False and sheet.to_json()["reference_sheet"]["fused"] is True
+    assert "over the limit" in lora_reports(plain)["lora/sheet2"].reason
+    with pytest.raises(ValueError, match="not both"):
+        select_bundle(site.settings, "ltx", reference_adapter=True, reference_sheet=True)
+
+
+def test_a_reference_sheet_lora_may_not_carry_extra_tensors(site) -> None:
+    add_lora(site, "sheet", {**GOOD, "reference_slot_embedding.weight": ("BF16", [4, 32])}, kind="reference-sheet")
+    gpu = select_bundle(site.settings, "ltx", reference_sheet=True)
+    assert gpu.loras == () and "only a reference-adapter may carry extra tensors" in lora_reports(gpu)["lora/sheet"].reason
 
 
 def test_a_disabled_slot_is_ignored_and_keeps_the_empty_slot_id(site) -> None:

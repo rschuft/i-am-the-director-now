@@ -242,6 +242,9 @@ class SelectedBundle:
     # Post-S13 I5b: the slot's reference adapter, fused only into the identity-hold bundle
     # (select_bundle(reference_adapter=True)); listed here in both, so the app knows it can offer it.
     reference_adapter: LoraIdentity | None = None
+    # Post-S13 I7: the slot's reference-sheet IC-LoRA, fused only into the Ingredients identity-hold bundle
+    # (select_bundle(reference_sheet=True)); listed in every bundle, like the reference adapter.
+    reference_sheet: LoraIdentity | None = None
 
     @property
     def overridden(self) -> bool:
@@ -262,6 +265,9 @@ class SelectedBundle:
             "reference_adapter": None if self.reference_adapter is None else {
                 **self.reference_adapter.to_json(),
                 "fused": any(lora is self.reference_adapter for lora in self.loras)},
+            "reference_sheet": None if self.reference_sheet is None else {
+                **self.reference_sheet.to_json(),
+                "fused": any(lora is self.reference_sheet for lora in self.loras)},
             "slots": [s.to_json() for s in self.slots],
         }
 

@@ -62,6 +62,11 @@ Bound upstream API (LTX-2 f0f2f860 / ltx-pipelines 1.6.2, see ``recipe.py`` for 
   slot embedding and appended after the clip as clean keyframe tokens at the plugin's negative positions
   (``inference/msr.py``, wrapping ``_video_conditionings`` like the motion prefix, after it). Such a
   continuation carries no scene reference guide (the protocol forbids both).
+* Reference sheet (post-S13 I7, identity hold through the IC-LoRA Ingredients): a request with ``reference_sheet``
+  names the loaded reference-sheet LoRA and a composite sheet; the sheet, looped as a static video over the render,
+  is appended in every stage through upstream's IC-LoRA reference path (``inference/ingredients.py``, wrapping
+  ``_video_conditionings`` after the motion prefix). The motion prefix, the scene reference guide and the seam
+  residual are unchanged.
 * Hold opening look (post-S13 T1): a request with ``tone_hold`` has its kept frames held to the scene's anchor
   look before the encode (``inference/tone_hold.py``: one global tone/colour map per frame, smoothly weighted
   from the first frame to the last, bounded); without it the frames are encoded as decoded.
@@ -115,7 +120,7 @@ from ltx_pipelines.utils.model_paths import ModelPaths
 from ltx_pipelines.utils.types import ImageConditioningInput, LoadedImageConditioning, OffloadMode
 from PIL import Image
 
-from i_am_the_director_now.inference import lora_fuse, msr, recipe, tone_hold, weight_decode
+from i_am_the_director_now.inference import ingredients, lora_fuse, msr, recipe, tone_hold, weight_decode
 from i_am_the_director_now.inference.engine import (
     FatalDevice,
     ProgressFn,
@@ -126,6 +131,7 @@ from i_am_the_director_now.inference.engine import (
     host_memory,
 )
 from i_am_the_director_now.models.reference_adapter import find_reference_adapter
+from i_am_the_director_now.models.reference_sheet import ReferenceSheetInfo, find_reference_sheet
 from i_am_the_director_now.inference.protocol import (
     MEDIA_FORMAT_MP4,
     Conditioning,
@@ -894,6 +900,8 @@ class LtxAdapter:
         self.lora_extras: dict[str, dict[str, torch.Tensor]] = {}
         # Post-S13 I5: the MSR reference adapter built from them (its slot embedding), or None.
         self.reference_adapter: msr.MsrAdapter | None = None
+        # Post-S13 I7: the reference-sheet IC-LoRA fused into this bundle (identity hold, Ingredients), or None.
+        self.reference_sheet_lora: ReferenceSheetInfo | None = None
         self._phases: _Phases | None = None
         current = lambda: self._phases  # noqa: E731
         p = pipeline
@@ -911,6 +919,12 @@ class LtxAdapter:
         """(LoRA id, SHA-256) of the loaded MSR reference adapter, or None (the worker's request check)."""
         adapter = self.reference_adapter
         return None if adapter is None else (adapter.info.id, adapter.info.sha256)
+
+    @property
+    def reference_sheet_lora_id(self) -> tuple[str, str] | None:
+        """(LoRA id, SHA-256) of the fused reference-sheet IC-LoRA, or None (the worker's request check)."""
+        lora = self.reference_sheet_lora
+        return None if lora is None else (lora.id, lora.sha256)
 
     @classmethod
     def load(cls, bundle: Any) -> LtxAdapter:
@@ -989,6 +1003,14 @@ class LtxAdapter:
                      msr.REFERENCE_FRAMES, msr.GUIDE_STRENGTH)  # fmt: skip
         elif any(lora.kind == "reference-adapter" for lora in loras):
             log.warning("reference adapter not usable for identity hold: %s", note)
+        sheet_lora, sheet_note = find_reference_sheet(loras)
+        if sheet_lora is not None:
+            adapter.reference_sheet_lora = sheet_lora
+            log.info("reference-sheet IC-LoRA %s (%s): reference sheet strength %g, frames %s, both stages",
+                     sheet_lora.id, sheet_lora.sha256[:12], recipe.INGREDIENTS_STRENGTH,
+                     recipe.INGREDIENTS_REFERENCE_FRAMES or "the whole render")  # fmt: skip
+        elif any(lora.kind == "reference-sheet" for lora in loras):
+            log.warning("reference-sheet LoRA not usable for identity hold: %s", sheet_note)
         adapter.load_ms = (time.perf_counter() - started) * 1000.0
         log.info("pipeline ready in %.0f ms (weights load on first use, then stay in RAM)", adapter.load_ms)
         log.info("mem ready: %s", memory_line(device, registry))
@@ -1043,6 +1065,18 @@ class LtxAdapter:
                              ", ".join(f"{s.slot}{'=background' if s.background else ''}" for s in references.slots),
                              msr.REFERENCE_FRAMES,
                              [msr.frame_offset(i, len(references.slots)) for i in range(len(references.slots))])
+                if request.reference_sheet is not None:
+                    wanted = request.reference_sheet
+                    if self.reference_sheet_lora_id != (wanted.lora_id, wanted.lora_sha256):
+                        raise WorkerFailure(f"job {request.job_id}: reference-sheet LoRA {wanted.lora_id} "
+                                            "is not the one this worker loaded")
+                    with phases.timed("conditioning"):
+                        sheet = ingredients.ReferenceSheetConditioning.load(wanted)
+                    pipeline._video_conditionings = sheet.wrap(pipeline._video_conditionings, pipeline.image_conditioner)
+                    log.info("job %s: reference sheet %s (%s) through %s, %dx%d, strength %g, frames %s, both stages",
+                             request.job_id, wanted.path, wanted.sha256[:12], wanted.lora_id,
+                             int(sheet.still.shape[2]), int(sheet.still.shape[1]), recipe.INGREDIENTS_STRENGTH,
+                             recipe.INGREDIENTS_REFERENCE_FRAMES or "the whole render")  # fmt: skip
                 reference = request.reference
                 if reference is not None:
                     log.info("job %s: scene reference %s guides at pixel frame %d (strength %.2f, out of clip)",

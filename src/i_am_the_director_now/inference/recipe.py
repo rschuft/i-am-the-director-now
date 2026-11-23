@@ -136,6 +136,33 @@ MSR_PLACEMENT = "before-clip"
 # time of that next segment over a warm one (docs/build-provenance.md "Identity hold (post-S13 I5b)").
 MEASURED_HOLD_SWITCH_S = 60
 
+# --- Identity hold: IC-LoRA Ingredients reference sheet (post-S13 I7) ------------------------------------
+# With identity hold on through the Ingredients mechanism (Lightricks' LTX-2.5 IC-LoRA Ingredients, a LoRA of kind
+# "reference-sheet", models/reference_sheet.py), the render is conditioned on ONE composite reference sheet built from
+# the revision's references (media/reference_sheet.py: per subject a face close-up and the full image, the
+# background, on black, no text, at the output size), supplied as a static video: the still repeated over the
+# render's frames and encoded by upstream's IC-LoRA reference path (iclora_utils
+# append_ic_lora_reference_video_conditionings -> VideoConditionByReferenceLatent: clean tokens at the SAME
+# space/time coordinates as the target), in both stages. The LoRA is fused into the whole identity-hold bundle (as
+# for MSR), so the reference rides stage 2 too: upstream ICLoraPipeline's --stage-2-ic-lora layout (its default
+# keeps stage 2 plain, which would need a second, unfused transformer in RAM). The motion prefix, the seam residual
+# and the scene reference guide are unchanged. The prompt is the card's two parts: "Reference sheet: ...
+# Generated video: ...". Values: the model card (strength 1.0, downscale factor 1, the sheet looped to the clip).
+INGREDIENTS_STRENGTH = 1.0  # the reference tokens' conditioning strength (clean tokens)
+# Frames of the static reference video: None = the whole render (the sheet looped to the clip length, the card's
+# rule); an int N = only the first N frames' coordinates (the trained 121-frame bucket).
+INGREDIENTS_REFERENCE_FRAMES: int | None = None
+INGREDIENTS_PROMPT_CONVENTION = "ingredients-two-part-v1"
+# The deterministic face close-up of a subject panel (no face detection in the app): a square crop, side
+# FACE_CROP_FRACTION of the image height (at most its width), horizontally centred, from the top edge.
+SHEET_FACE_CROP_FRACTION = 0.6
+# Whether the app offers the mechanism at all: decided by its measurement (docs/build-provenance.md "Identity hold
+# through IC-LoRA Ingredients (post-S13 I7)"). False: an installed reference-sheet LoRA is reported unavailable with
+# INGREDIENTS_WITHHELD, never fused and never chosen; identity hold keeps the MSR mechanism when that is installed.
+INGREDIENTS_OFFERED = False
+INGREDIENTS_WITHHELD = ("Identity hold through a reference sheet (IC-LoRA Ingredients) is not offered: it has not "
+                        "passed its measurement (I7).")
+
 # --- Hold opening look (post-S13 T1) ----------------------------------------------------------------------
 # A request's optional ``tone_hold`` names the scene's anchor look (media/tone.py: global CIELAB statistics of the
 # upload, or of the last frame of the latest segment that carried out a requested lighting change); the worker maps
@@ -182,8 +209,8 @@ RETENTION = "active-units-in-pinned-host-ram-except-text-encoder"
 # Basis: docs/build-provenance.md "Launch-time LoRAs (I3)".
 LORA_FUSE_RULE = "iatdn-dither-v1"
 LORA_DITHER_SEED = 20261119
-LORA_MAX = 3  # one reference adapter + two identity LoRAs
-LORA_MAX_PER_KIND = {"reference-adapter": 1, "identity": 2}
+LORA_MAX = 4  # one reference adapter, one reference-sheet IC-LoRA (post-S13 I7) + two identity LoRAs
+LORA_MAX_PER_KIND = {"reference-adapter": 1, "reference-sheet": 1, "identity": 2}
 LORA_STRENGTH_RANGE = (-2.0, 2.0)
 
 # Default-size profile (a scene at another size uses profile_for(mode, width, height)).

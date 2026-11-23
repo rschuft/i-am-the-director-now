@@ -25,6 +25,12 @@ none, the starting image as reference 1. Off, or with no adapter, references fee
 description only and the worker request carries them in its optional ``references`` key, which the worker
 ignores. :func:`identity_hold_status` is the panel's plain status line.
 
+**Identity hold mechanisms** (post-S13 I7). Identity hold runs through one of :data:`HOLD_MECHANISMS`:
+``ingredients`` (Lightricks' IC-LoRA Ingredients: the same references composed into one reference sheet,
+``media/reference_sheet.py``) or ``msr`` (the Licon MSR adapter above). With both installed the Owner chooses
+(:data:`IDENTITY_HOLD_MECHANISM_KEY`); Ingredients is preferred when present. :func:`recipe_record` records which
+ran (``reference_mode``).
+
 **Identity LoRA binding** (post-S13 I6). A subject slot may be bound to one identity LoRA the launch
 loaded (``ReferenceImage.lora_id``, the LoRA slot folder name); a LoRA is bound to at most one subject
 and a background is never bound (:func:`check_set`, :func:`bound`). Binding never changes what is
@@ -66,6 +72,11 @@ USE_NOTE = "Used for the scene description; identity hold needs the reference ad
 # (post-S13 I5)"), so the switch ships OFF.
 IDENTITY_HOLD_DEFAULT = False
 IDENTITY_HOLD_KEY = "identity_hold"  # its preferences key
+IDENTITY_HOLD_MECHANISM_KEY = "identity_hold_mechanism"  # post-S13 I7: the Owner's choice of mechanism
+MECHANISM_INGREDIENTS, MECHANISM_MSR = "ingredients", "msr"
+HOLD_MECHANISMS = (MECHANISM_INGREDIENTS, MECHANISM_MSR)  # preference order: Ingredients first when present
+MECHANISM_LABELS = {MECHANISM_INGREDIENTS: "Reference sheet (IC-LoRA Ingredients)",
+                    MECHANISM_MSR: "Reference adapter (Licon MSR)"}  # fmt: skip
 PROMPT_CONVENTION = "msr-image-slots-v1"
 MAX_PROMPT_CHARS = 4000  # recipe.MAX_LTX_PROMPT_CHARS (kept torch- and inference-free here; a test pins it)
 CHANGES = ("add", "label", "replace", "remove", "reorder", "lora")
@@ -363,10 +374,14 @@ def with_descriptions(record: dict[str, Any] | None, descriptions: dict[str, str
 # --- identity hold (post-S13 I5) -----------------------------------------------------------------
 
 
-def identity_hold_status(enabled: bool, available: bool, note: str) -> str:
+def identity_hold_status(enabled: bool, available: bool, note: str, mechanism: str | None = None) -> str:
     """The reference panel's plain status line for the identity-hold state."""
     if not available:
-        return f"Identity hold is unavailable: {note.removeprefix('Identity hold is unavailable: ')}".rstrip(".") + "."
+        reason = note.removeprefix("Identity hold is unavailable: ").removeprefix("Identity hold (Ingredients) is unavailable: ")
+        return f"Identity hold is unavailable: {reason}".rstrip(".") + "."
+    if enabled and mechanism == MECHANISM_INGREDIENTS:
+        return ("Identity hold is on: these references (with none, the starting image) are composed into a reference "
+                "sheet that conditions every new segment.")
     if enabled:
         return ("Identity hold is on: these references condition every new segment through the reference adapter "
                 "(with none, the starting image does).")
@@ -428,10 +443,14 @@ def reference_prompt(prompt: str, slots: Sequence[dict[str, Any]]) -> tuple[str,
 def recipe_record(*, mode: str, identity_hold: bool, available: bool, adapter: dict[str, Any] | None = None,
                   slots: Sequence[dict[str, Any]] = (), prefix: str | None = None, frames: int | None = None,
                   strength: float | None = None, stage_2_sigmas: Sequence[float] | None = None,
-                  reason: str | None = None, placement: str | None = None) -> dict[str, Any]:  # fmt: skip
+                  reason: str | None = None, placement: str | None = None, sheet: dict[str, Any] | None = None,
+                  prompt_convention: str | None = None) -> dict[str, Any]:  # fmt: skip
     """A revision's render recipe record (``scenes.recipe_json``): which reference mode ran and with what.
 
-    ``mode``: ``msr`` (identity hold through the adapter), ``guide`` (the scene reference guide) or ``none``.
+    ``mode``: ``msr`` (identity hold through the adapter), ``ingredients`` (identity hold through the reference
+    sheet, post-S13 I7: ``adapter`` is the IC-LoRA, ``sheet`` the composed sheet's SHA-256, key and panels,
+    ``frames`` the static reference video's length, ``render`` = the whole render), ``guide`` (the scene reference
+    guide) or ``none``.
     Slots carry ids and SHA-256 only (labels are the user's words, kept in ``references_json``).
     ``stage_2_sigmas``: only when they differ from upstream's (``None``: unchanged).
     """
@@ -444,6 +463,13 @@ def recipe_record(*, mode: str, identity_hold: bool, available: bool, adapter: d
             "reference_frames": frames, "strength": strength, "placement": placement,
             "prompt_convention": PROMPT_CONVENTION,
             "prompt_prefix": prefix, "stage_2_sigmas": None if stage_2_sigmas is None else list(stage_2_sigmas),
+        })  # fmt: skip
+    if mode == MECHANISM_INGREDIENTS:
+        record.update({
+            "adapter": adapter,
+            "slots": [{k: s[k] for k in ("slot", "source", "role", "ref_id", "sha256")} for s in slots],
+            "sheet": sheet, "reference_frames": frames, "strength": strength, "stages": "both",
+            "prompt_convention": prompt_convention, "prompt_prefix": prefix,
         })  # fmt: skip
     if reason:
         record["reason"] = reason
