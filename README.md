@@ -168,6 +168,26 @@ playing; a new segment plays when the current pass ends and then becomes the one
 repeats. The page remembers your choice. Every join between segments is seamless; the jump
 back to the start of the scene is a cut.
 
+**Pause, Replay, play from here.** *Pause* under the picture (or the **space bar**, unless you
+are typing or on a button) stops the picture where it is; press it again to go on. *Replay*
+plays the scene from its first segment, and the numbered segment buttons play it from any
+segment; the repeat mode carries on from there. *History* has a *Play from here* link on
+every segment too.
+
+**Scenes.** *Scenes* (collapsed under the box) lists every scene you started, newest first.
+*Watch* opens an earlier scene in the same player, **view only**: you can watch it, pause
+it, play it from any segment and export it, but not continue it (new directions always go
+to the current scene; *Back to the current scene* returns). If the media cleanup (below)
+removed some of an earlier scene's segments, the list and the scene say how many and which.
+*History* shows the scene on screen, or *All scenes* grouped by scene.
+
+**Export scene.** *Export scene* in the player bar joins the scene on screen into one MP4,
+exactly as the player shows it: every frame of every segment, the same seamless joins, the
+report says how many frames (it is checked: the file holds exactly the frames the player
+plays). The video is copied, not re-encoded, when the segments allow it. Missing segments
+are left out and named. The file is temporary (*Download* it; it is then removed, and an
+undownloaded one is removed at the next start) and must stay under 2 GiB.
+
 The status line shows *Initializing*, *Rendering next segment* or *Ready*, plus errors.
 While a direction is worked on, a **progress bar** next to it shows its steps: the
 director writing the prompt (CPU), the action render (conditioning, diffusion, decoding,
@@ -919,7 +939,7 @@ Measured on the target PC; none of them blocks the release. Details and numbers 
 - An opening from text only, without a starting image.
 - Openings in a new setting from an image (an LTX edit LoRA; the Owner is researching it).
 - Variable-length segments and several actions in one direction.
-- A timeline: pause, replay from a chosen segment, a scene list and export.
+- Continuing an earlier scene (earlier scenes are view-only).
 - Keeping the text encoder resident on machines with more RAM (removes the per-prompt
   re-read).
 - **S14**: a native NVFP4 Windows build of the LTX kernels.
