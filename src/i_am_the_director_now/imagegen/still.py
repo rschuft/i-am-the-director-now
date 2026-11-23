@@ -59,8 +59,12 @@ HEADROOM_GIB = 1.5
 HOST_FLOOR_GIB = 6.0
 KLEIN_HOST_LOAD_GIB = 11.0
 KLEIN_LOAD_PEAK_GIB = 20.7
-LTX_RENDER_GIB_768 = 9.4  # AM M2: 10.26 GiB device peak - ~0.9 GiB desktop (the LTX worker's whole need)
-LTX_RENDER_GIB_LARGE = 13.5  # R1: torch reserved ~12.4 GiB at 1536x896 + ~0.9 GiB context (sizes above 768x448)
+# An LTX render's need beside klein: the COLD first render of a worker (its first after a start, a sheet or a training)
+# peaks higher than a warm one. H1 smoke at 768x448 with klein resident and idle (16.68 GiB on the device): the cold
+# first render peaked at 27.98 GiB (+11.3), warm renders at 25.93 GiB (+9.25; AM M2's warm figure 9.4).
+LTX_RENDER_GIB_768 = 11.3
+LTX_RENDER_GIB_LARGE = 15.3  # sizes above 768x448, not measured beside klein: R1's 1536x896 reserved 12.4 + ~0.9
+#                               context + the cold margin measured at 768x448 (1.9): klein unloads after each still
 RESIDENT, UNLOAD = "resident", "unload"
 RESULT_MARK = "RESULT "
 LOG_NAME = "imagegen.log"

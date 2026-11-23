@@ -274,7 +274,7 @@ affect every render; binding only adds the trigger.
   reference sheet*); it shares the GPU with the video model only while it fits, and is unloaded when the scene
   ends or the switch goes off. When it cannot hold (a direct prompt, the director fell back, identity hold is on,
   no klein, not enough memory, the edit failed) the direction renders as usual and the history says why. About
-  1-3 s per direction once klein is loaded, about 20 s the first time (`docs\build-provenance.md`, H1).
+  3-4 s per direction once klein is loaded (measured), about 10-20 s more the first time (`docs\build-provenance.md`, H1).
 - **Prompts**: the director system prompt and the director's appearance-description request.
   Edit and *Save*; an edit applies from
   the next direction on, never to a render that is running. *Restore original* brings back

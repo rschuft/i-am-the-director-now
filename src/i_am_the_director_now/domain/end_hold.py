@@ -41,7 +41,7 @@ NOTE = (
     "Experimental. Before each held direction the app makes an end picture of the scene (the starting image edited "
     "into the direction's end pose by the image model) and the render is guided toward it, so the light, the face "
     "and the framing stay put. A direction you render unheld lets its change through: later held directions keep "
-    "it. Costs about 1-3 s per direction once the image model is loaded (about 20 s the first time)."
+    "it. Costs about 3-4 s per direction once the image model is loaded (10-20 s more the first time)."
 )
 
 # Release reasons (codes recorded in the recipe; the text is shown with the direction).

@@ -605,7 +605,7 @@ def _ok(idle_free: float, load_s: float = 19.0) -> dict:
 
 def test_klein_stays_resident_only_when_an_ltx_render_still_fits_beside_it(tmp_path) -> None:
     rig = KleinRig(tmp_path)
-    rig.results.put(_ok(13.3))  # AM M2: ~13.3 GiB free with klein idle -> 3.9 GiB headroom beside a 768x448 render
+    rig.results.put(_ok(13.3))  # ~13.3 GiB free with klein idle -> 2.0 GiB headroom beside a cold 768x448 render (11.3 GiB)
     first = rig.maker.make(rig.job(1), keep_resident=True)
     assert first.residency == stills.RESIDENT and first.output.is_file() and len(rig.children) == 1
     job = rig.children[0].jobs[0]
