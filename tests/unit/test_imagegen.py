@@ -36,10 +36,10 @@ def test_detects_both_families_and_the_camera_angle_lora_with_their_revisions(tm
     assert (lora.id, lora.family, lora.role, lora.rank, lora.alpha, lora.sha256) == (
         "qwen-angles", "qwen-image-edit", detect.CAMERA_ANGLES, 2, 2.0, fakes.LFS_SHA)
     assert found.rejected == ()
-    model, chosen_lora = found.choose(recipe.PREFERRED_FAMILIES)  # the L1c rule (addendum A1): Qwen first
-    assert (model.id, chosen_lora.id) == ("qwen-image-edit-2511", "qwen-angles")
-    model, chosen_lora = found.choose(["flux2-klein"])
-    assert (model.id, chosen_lora) == ("flux2-klein-4b", None)
+    chosen = found.choose(recipe.PREFERRED_FAMILIES)  # the L1c rule (addendum A1): Qwen first
+    assert (chosen.model.id, chosen.angle.id, chosen.fast) == ("qwen-image-edit-2511", "qwen-angles", None)
+    chosen = found.choose(["flux2-klein"])
+    assert (chosen.model.id, chosen.angle, chosen.fast) == ("flux2-klein-4b", None, None)
     assert "qwen-angles" in detect.summary(found)
 
 
@@ -70,8 +70,8 @@ def test_a_lora_without_a_camera_angle_card_is_detected_but_not_chosen_and_kohya
     fakes.camera_lora(slot, "kohya", kohya=True)
     found = detect.scan(slot)
     assert [(x.id, x.role) for x in found.loras] == [("style", detect.OTHER_ROLE)]
-    assert found.choose(recipe.PREFERRED_FAMILIES)[1] is None
-    assert "lora_A / lora_B format" in {r.id: r.reason for r in found.rejected}["kohya"]
+    assert found.choose(recipe.PREFERRED_FAMILIES).angle is None
+    assert "format the app does not fuse" in {r.id: r.reason for r in found.rejected}["kohya"]
 
 
 def test_a_single_transformer_file_pairs_with_a_folder_of_its_size_and_the_manifest_overrides(tmp_path) -> None:
@@ -224,7 +224,7 @@ def test_make_renders_every_view_with_the_installed_family_and_stores_each_with_
     record = sink.saved[1][2]
     assert record["model"] == {"id": "qwen-image-edit-2511", "family": "qwen-image-edit", "layout": "diffusers",
                                "revision": fakes.COMMIT, "pipeline": "QwenImageEditPlusPipeline"}
-    assert record["lora"]["id"] == "qwen-angles" and record["lora"]["strength"] == 0.9
+    assert [(x["id"], x["role"], x["strength"]) for x in record["loras"]] == [("qwen-angles", "camera-angles", 0.9)]
     assert record["seed"] == recipe.BASE_SEED + 1 and record["attempt"] == 0 and record["pose_guide"] is False
     assert record["prompt"].startswith("<sks> front view eye-level shot wide shot.")
     assert record["identity_inputs"] == 2 and record["seconds"] == 2.5
@@ -233,6 +233,62 @@ def test_make_renders_every_view_with_the_installed_family_and_stores_each_with_
     assert [len(v["images"]) for v in job["views"]] == [2] * 5  # the LoRA's recipe sends no pose guide
     assert seen[0].args[1:4] == ["-I", "-m", "i_am_the_director_now.imagegen.driver"]
     assert not (sink.actor_folder(ACTOR) / jobs.JOBS_DIR / started["job_id"]).exists()  # the job folder is removed
+
+
+def test_lightning_loras_are_detected_as_fast_sampling_with_their_steps(tmp_path) -> None:
+    slot = fakes.image_slot(tmp_path, flux=False, lightning=True)
+    found = detect.scan(slot)
+    fast = [x for x in found.loras if x.role == detect.FAST_SAMPLING]
+    assert [(x.id, x.steps, x.rank, x.revision) for x in fast] == [
+        ("qwen-lightning/Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16", 4, 4, "107d238d68b8387e32843d0b4a2e24ceb0d3ad86"),
+        ("qwen-lightning/Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16", 8, 4, "107d238d68b8387e32843d0b4a2e24ceb0d3ad86"),
+    ]
+    assert all(x.family == "qwen-image-edit" and "(from the file name)" in x.evidence for x in fast)
+    assert found.rejected == ()
+    assert found.choose(recipe.PREFERRED_FAMILIES, ()).fast is None  # full steps unless the rule picks one
+    chosen = found.choose(recipe.PREFERRED_FAMILIES, (8, 4))
+    assert (chosen.angle.id, chosen.fast.steps) == ("qwen-angles", 8)
+    assert found.choose(recipe.PREFERRED_FAMILIES, (16, 4)).fast.steps == 4
+    assert "fast-sampling, 8 steps" in detect.summary(found)
+
+
+def test_step_metadata_wins_over_the_name_and_the_manifest_over_both(tmp_path) -> None:
+    slot = tmp_path / "image"
+    fakes.lightning_loras(slot, "meta", files=("turbo-lora-8steps",), metadata={"num_inference_steps": "6"})
+    fakes.lightning_loras(slot, "plain", files=("some-style-lora",))
+    fakes.lightning_loras(slot, "manifest", files=("Lightning-4steps",))
+    (slot / "manifest" / detect.MANIFEST_NAME).write_text("steps = 2\n", encoding="utf-8")
+    loras = {x.id: x for x in detect.scan(slot).loras}
+    assert (loras["meta"].role, loras["meta"].steps) == (detect.FAST_SAMPLING, 6)
+    assert "header metadata num_inference_steps" in loras["meta"].evidence
+    assert (loras["plain"].role, loras["plain"].steps) == (detect.OTHER_ROLE, None)  # no distillation word, no steps
+    assert (loras["manifest"].role, loras["manifest"].steps) == (detect.FAST_SAMPLING, 2)
+
+
+def test_a_fast_plan_uses_the_lora_steps_and_no_true_cfg() -> None:
+    plan = recipe.plan_view("front", "qwen-image-edit", ["head.png"], "pose.png", angle_lora=True, fast_steps=8)
+    full = recipe.plan_view("front", "qwen-image-edit", ["head.png"], "pose.png", angle_lora=True)
+    assert (plan.steps, plan.true_cfg, plan.negative) == (8, 1.0, None)
+    assert (plan.prompt, plan.seed, plan.width, plan.height) == (full.prompt, full.seed, full.width, full.height)
+    summary = recipe.recipe_summary("qwen-image-edit", True, 4)
+    assert summary["steps"] == 4 and summary["fast_sampling"]["scheduler"]["time_shift_type"] == "exponential"
+    assert recipe.recipe_summary("qwen-image-edit", True)["fast_sampling"] is None
+
+
+def test_the_job_fuses_both_loras_and_sends_the_lightning_scheduler(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(recipe, "FAST_STEPS", (8, 4))
+    seen = []
+    runner, sink, _ = _runner(tmp_path, seen=seen, slot_kw={"flux": False, "lightning": True})
+    runner.start(ACTOR, ["front"])
+    _wait(runner)
+    job = seen[0].job
+    assert [(x["role"], x["strength"], x["steps"]) for x in job["loras"]] == [("camera-angles", 0.9, None),
+                                                                               ("fast-sampling", 1.0, 8)]
+    assert job["scheduler"] == recipe.LIGHTNING_SCHEDULER and job["views"][0]["steps"] == 8
+    assert job["views"][0]["true_cfg"] == 1.0 and job["views"][0]["negative"] is None
+    record = sink.saved[0][2]
+    assert record["steps"] == 8 and record["recipe"]["fast_sampling"]["steps"] == 8
+    assert runner.view()["model"]["fast"]["steps"] == 8
 
 
 def test_a_redo_renders_one_view_with_the_next_seed(tmp_path) -> None:
@@ -312,6 +368,11 @@ def test_the_driver_maps_a_peft_lora_to_transformer_weights(tmp_path) -> None:
     assert sorted(deltas) == ["transformer_blocks.0.attn.to_q.weight", "transformer_blocks.0.img_mod.1.weight"]
     a, b, scale = deltas["transformer_blocks.0.attn.to_q.weight"]
     assert tuple(a.shape) == (2, 8) and tuple(b.shape) == (8, 2) and scale == pytest.approx(0.9)
+    fast = fakes.lightning_loras(tmp_path, "f", files=("x-Lightning-4steps",))
+    deltas = driver.lora_deltas(str(fast / "x-Lightning-4steps.safetensors"), 1.0, None)
+    assert sorted(deltas) == ["transformer_blocks.0.attn.to_q.weight", "transformer_blocks.0.img_mlp.net.2.weight"]
+    a, b, scale = deltas["transformer_blocks.0.img_mlp.net.2.weight"]
+    assert tuple(a.shape) == (4, 8) and tuple(b.shape) == (8, 4) and scale == 0.0  # the fake's alpha bytes are zero
 
 
 def test_the_imagegen_modules_the_app_imports_do_not_import_torch() -> None:

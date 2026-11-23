@@ -177,7 +177,7 @@ class SheetRunner:
             name = self.sink.actor_name(actor_id)
             if not self.sink.crops(actor_id):
                 raise SheetRejected("add a photo and choose its box first: the views are made from the actor's crops")
-            if self.models().choose(recipe.PREFERRED_FAMILIES) is None:
+            if self.models().choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS) is None:
                 raise SheetRejected(NO_MODEL)
             busy = self.host.training_busy_reason()
             if busy:
@@ -233,12 +233,13 @@ class SheetRunner:
         if current is not None:
             last[current["actor_id"]] = current
         found = self.models()
-        chosen = found.choose(recipe.PREFERRED_FAMILIES)
+        chosen = found.choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS)
         model = None
         if chosen is not None:
-            m, lora = chosen
+            m = chosen.model
             model = {"id": m.id, "family": m.family, "label": detect.FAMILIES[m.family].label, "revision": m.revision,
-                     "lora": None if lora is None else lora.id}  # fmt: skip
+                     "lora": None if chosen.angle is None else chosen.angle.id,
+                     "fast": None if chosen.fast is None else {"id": chosen.fast.id, "steps": chosen.fast.steps}}  # fmt: skip
         return {"running": current if current is not None and current["running"] else None, "last": last,
                 "model": model, "available": chosen is not None, "note": None if chosen is not None else NO_MODEL,
                 "rejected": [r.to_json() for r in found.rejected],
@@ -305,10 +306,11 @@ class SheetRunner:
                     self._live = None
 
     def _prepare(self, live: _Live, job_dir: Path) -> dict[str, Any]:
-        chosen = self.models().choose(recipe.PREFERRED_FAMILIES)
+        chosen = self.models().choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS)
         if chosen is None:
             raise SheetFailed(NO_MODEL)
-        model, lora = chosen
+        model, lora, fast = chosen.model, chosen.angle, chosen.fast
+        fast_steps = None if fast is None else fast.steps
         live.model = model.to_json()
         shutil.rmtree(job_dir, ignore_errors=True)
         inputs = job_dir / "inputs"
@@ -328,18 +330,21 @@ class SheetRunner:
         views = []
         for kind in live.kinds:
             attempt = attempts[kind] + 1 if kind in attempts else 0
-            plan = recipe.plan_view(kind, model.family, identity, str(guides[kind]), angle_lora=angle, attempt=attempt)
+            plan = recipe.plan_view(kind, model.family, identity, str(guides[kind]), angle_lora=angle, attempt=attempt,
+                                    fast_steps=fast_steps)  # fmt: skip
             images = [*plan.identity, *([plan.guide] if plan.guide else [])]
             views.append(plan.to_json() | {"images": images, "attempt": attempt,
                                            "output": str(job_dir / f"view-{kind}.png")})  # fmt: skip
         family = recipe.FAMILY_RECIPES[model.family]
-        lora_json = None
-        if lora is not None:
-            strength = lora.strength if lora.strength is not None else family.lora_strength
-            lora_json = {"id": lora.id, "path": lora.path, "strength": strength, "alpha": lora.alpha,
-                         "sha256": lora.sha256, "revision": lora.revision}  # fmt: skip
-        job = {"family": model.family, "model": model.to_json(), "lora": lora_json, "views": views,
-               "headroom_gib": HEADROOM_GIB, "recipe": recipe.recipe_summary(model.family, angle)}  # fmt: skip
+        loras = []
+        for item, role_strength in ((lora, family.lora_strength), (fast, recipe.FAST_LORA_STRENGTH)):
+            if item is not None:
+                strength = item.strength if item.strength is not None else role_strength
+                loras.append({"id": item.id, "role": item.role, "path": item.path, "strength": strength,
+                              "alpha": item.alpha, "steps": item.steps, "sha256": item.sha256, "revision": item.revision})  # fmt: skip
+        job = {"family": model.family, "model": model.to_json(), "loras": loras, "views": views,
+               "scheduler": recipe.LIGHTNING_SCHEDULER if fast is not None else None,
+               "headroom_gib": HEADROOM_GIB, "recipe": recipe.recipe_summary(model.family, angle, fast_steps)}  # fmt: skip
         (job_dir / "job.json").write_text(json.dumps(job, indent=1) + "\n", encoding="utf-8")
         return job
 
@@ -420,7 +425,7 @@ class SheetRunner:
             png = Path(plan["output"])
             record = {"job_id": live.job_id, "seed": plan["seed"], "attempt": plan["attempt"], "prompt": plan["prompt"],
                       "model": {k: job["model"].get(k) for k in ("id", "family", "layout", "revision", "pipeline")},
-                      "lora": None if job["lora"] is None else {k: job["lora"][k] for k in ("id", "strength", "sha256", "revision")},
+                      "loras": [{k: x[k] for k in ("id", "role", "strength", "steps", "sha256", "revision")} for x in job["loras"]],
                       "recipe": job["recipe"], "steps": plan["steps"], "true_cfg": plan["true_cfg"],
                       "guidance": plan["guidance"], "negative": plan["negative"], "width": plan["width"],
                       "height": plan["height"], "pose_guide": plan["guide"] is not None,

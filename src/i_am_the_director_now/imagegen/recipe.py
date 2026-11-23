@@ -23,6 +23,14 @@ Per family, one recipe, chosen on the families' own documentation (no tuning run
   the pose guide is always sent as the last reference image (multi-reference editing); the prompt names the
   inputs "image 1", "image 2", ...
 
+**Fast sampling (post-S13 L2).** With a step-distilled LoRA installed for the family (``detect.FAST_SAMPLING``: the
+lightx2v Qwen-Image-Edit-2511-Lightning LoRAs), the view is rendered the way its authors run it
+(ModelTC/Qwen-Image-Lightning ``generate_with_diffusers.py``, read 2026-11-23): its own step count (``steps``),
+``true_cfg_scale`` 1.0 (so no negative pass), the LoRA at strength 1.0 (``load_lora_weights`` without a scale; the
+file's own ``alpha / rank`` applies), and the scheduler config :data:`LIGHTNING_SCHEDULER` ("we use shift=3 in
+distillation"). The camera-angle LoRA, prompts, sizes and seeds are unchanged; both LoRAs are fused. Which step count
+the app picks, when several are installed, is :data:`FAST_STEPS` (set by L2's predeclared rule; empty: full steps).
+
 Seeds: a view's first render uses ``BASE_SEED + its index``; each redo adds ``REDO_STRIDE`` (recorded with the view).
 """
 
@@ -48,6 +56,16 @@ BACKGROUND = (214, 214, 214)  # the studio grey the prompts ask for and the pose
 # of 5 views, FLUX.2 [klein] in none (both: every pose right, clean backgrounds, S >= T on 2 of 3 face-visible views).
 # Render time is not a criterion (Owner rule). FLUX.2 [klein] is used when it is the only one installed.
 PREFERRED_FAMILIES = ("qwen-image-edit", "flux2-klein")
+# Fast-sampling LoRA step counts the app uses, in order of preference, when installed (post-S13 L2 rule,
+# dev/cast_l2/RESULTS.md). Empty: always the family's full-step recipe.
+FAST_STEPS: tuple[int, ...] = ()
+FAST_LORA_STRENGTH = 1.0
+LIGHTNING_SCHEDULER = {
+    "base_image_seq_len": 256, "base_shift": 1.0986122886681098, "invert_sigmas": False, "max_image_seq_len": 8192,
+    "max_shift": 1.0986122886681098, "num_train_timesteps": 1000, "shift": 1.0, "shift_terminal": None,
+    "stochastic_sampling": False, "time_shift_type": "exponential", "use_beta_sigmas": False,
+    "use_dynamic_shifting": True, "use_exponential_sigmas": False, "use_karras_sigmas": False,
+}  # ln(3) = 1.0986...: ModelTC/Qwen-Image-Lightning generate_with_diffusers.py, verbatim  # fmt: skip
 
 _VIEW_TEXT = {
     FACE: ("a close-up portrait of the head and shoulders, facing the camera and looking straight into the lens, "
@@ -138,8 +156,9 @@ def prompt_for(kind: str, family: str, identity_count: int, *, with_guide: bool,
 
 
 def plan_view(kind: str, family: str, identity: Sequence[str], guide: str, *, angle_lora: bool,
-              attempt: int = 0) -> ViewPlan:  # fmt: skip
-    """The render plan of one view for ``family`` (``identity``: the actor's crop files; ``guide``: its pose guide)."""
+              attempt: int = 0, fast_steps: int | None = None) -> ViewPlan:  # fmt: skip
+    """The render plan of one view for ``family`` (``identity``: the actor's crop files; ``guide``: its pose guide;
+    ``fast_steps``: a fast-sampling LoRA's step count, which replaces the steps and drops true CFG)."""
     if kind not in VIEWS:
         raise ValueError(f"a view is one of {', '.join(VIEWS)}")
     recipe = FAMILY_RECIPES[family]
@@ -149,8 +168,11 @@ def plan_view(kind: str, family: str, identity: Sequence[str], guide: str, *, an
     with_guide = recipe.guide_with_lora or not angle_lora
     width, height = SIZES[kind]
     prompt = prompt_for(kind, family, len(images), with_guide=with_guide, angle_lora=angle_lora)
-    return ViewPlan(kind, seed_for(kind, attempt), prompt, width, height, recipe.steps, recipe.true_cfg, recipe.guidance,
-                    recipe.negative, images, guide if with_guide else None)  # fmt: skip
+    steps, true_cfg, negative = recipe.steps, recipe.true_cfg, recipe.negative
+    if fast_steps:
+        steps, true_cfg, negative = fast_steps, (1.0 if recipe.true_cfg is not None else None), None
+    return ViewPlan(kind, seed_for(kind, attempt), prompt, width, height, steps, true_cfg, recipe.guidance, negative,
+                    images, guide if with_guide else None)  # fmt: skip
 
 
 def identity_images(crops: Sequence[tuple[str, str]]) -> list[str]:
@@ -166,10 +188,14 @@ def identity_images(crops: Sequence[tuple[str, str]]) -> list[str]:
     return chosen[:MAX_IDENTITY_IMAGES]
 
 
-def recipe_summary(family: str, angle_lora: bool) -> dict[str, object]:
+def recipe_summary(family: str, angle_lora: bool, fast_steps: int | None = None) -> dict[str, object]:
     recipe = FAMILY_RECIPES[family]
-    return {"id": RECIPE_ID, "family": family, "steps": recipe.steps, "true_cfg": recipe.true_cfg,
-            "guidance": recipe.guidance, "negative": recipe.negative,
+    fast = bool(fast_steps)
+    return {"id": RECIPE_ID, "family": family, "steps": fast_steps if fast else recipe.steps,
+            "true_cfg": (1.0 if recipe.true_cfg is not None else None) if fast else recipe.true_cfg,
+            "guidance": recipe.guidance, "negative": None if fast else recipe.negative,
+            "fast_sampling": {"steps": fast_steps, "lora_strength": FAST_LORA_STRENGTH, "scheduler": LIGHTNING_SCHEDULER}
+            if fast else None,
             "lora_strength": recipe.lora_strength if angle_lora else None,
             "pose_guide": recipe.guide_with_lora or not angle_lora, "sizes": {k: list(v) for k, v in SIZES.items()},
             "base_seed": BASE_SEED, "redo_stride": REDO_STRIDE}  # fmt: skip

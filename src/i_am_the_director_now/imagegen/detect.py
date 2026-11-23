@@ -12,13 +12,19 @@ override slot) and the app detects what it is; nothing is ever written into thos
     signature): it needs a diffusers folder of the same family for its text encoder, VAE and scheduler, and is
     paired with the first one whose transformer has the same block count and width (:class:`ImageModel` ``pairs``);
   - a **LoRA** (every key ends in ``lora_A`` / ``lora_B`` (PEFT, the diffusers format) or ``lora_down`` /
-    ``lora_up`` / ``alpha``): its family from the modules it targets; its *role* from its model card's YAML tags
-    (``camera-angles`` / ``multi-angle``: a camera-angle LoRA, whose ``<sks> <azimuth> <elevation> <distance>``
-    prompts the Qwen recipe uses, ``imagegen/recipe.py``); any other LoRA is reported and not used.
+    ``lora_up`` / ``alpha`` on the transformer's own module names, the format Lightning's LoRAs ship in): its family
+    from the modules it targets. Its *role*: a **camera-angle** LoRA by its model card's YAML tags (``camera-angles``
+    / ``multi-angle``; its ``<sks> <azimuth> <elevation> <distance>`` prompts the Qwen recipe uses,
+    ``imagegen/recipe.py``), or a **fast-sampling** (step-distilled) LoRA with its step count: from its header
+    metadata where present (``steps`` / ``num_inference_steps`` / ``distill_steps``), else by the file-name rule
+    :data:`FAST_NAME` (post-S13 L2): the name contains Lightning, Turbo, Hyper or LCM **and** ``<N>steps`` /
+    ``<N>-step`` gives N. Any other LoRA is reported and not used. A LoRA folder may hold several LoRA files (each is
+    one LoRA, its id ``<folder>/<file stem>``).
 
 * ``image-model.toml`` (optional) overrides what was detected: ``family``, ``kind`` (``model`` | ``lora``),
-  ``role`` (a LoRA's), ``components`` (the folder a single file pairs with), ``strength`` (a LoRA's). It never makes
-  a file of another structure acceptable.
+  ``role`` (a LoRA's), ``steps`` (a fast-sampling LoRA's), ``components`` (the folder a single file pairs with),
+  ``strength`` (a LoRA's); in a folder of several LoRA files it applies to each. It never makes a file of another
+  structure acceptable.
 
 The revision is read from Hugging Face's own download record when the folder has one
 (``.cache\\huggingface\\download\\<file>.metadata``: the commit, then the ETag, which for a Git LFS file is its
@@ -39,13 +45,18 @@ from i_am_the_director_now.models.formats import FormatError, read_safetensors_h
 
 IMAGE_SLOT = "image"
 MANIFEST_NAME = "image-model.toml"
-MANIFEST_KEYS = frozenset({"family", "kind", "role", "components", "strength"})
+MANIFEST_KEYS = frozenset({"family", "kind", "role", "components", "strength", "steps"})
 HF_CACHE = Path(".cache") / "huggingface" / "download"
 IGNORED_NAMES = frozenset({".cache", ".gitattributes", "readme.md", "license.md", "license", "license.txt", MANIFEST_NAME})
 MODEL_PREFIXES = ("model.diffusion_model.", "diffusion_model.")
 LORA_PREFIXES = ("transformer.", "diffusion_model.", "base_model.model.")
 DIFFUSERS, SINGLE_FILE = "diffusers", "single-file"
-CAMERA_ANGLES, OTHER_ROLE = "camera-angles", "other"
+CAMERA_ANGLES, FAST_SAMPLING, OTHER_ROLE = "camera-angles", "fast-sampling", "other"
+# The file-name rule for a step-distilled LoRA without step metadata (post-S13 L2, predeclared in
+# dev/cast_l2/PREDECLARED.md): a distillation word, and the step count before "step(s)".
+FAST_NAME = re.compile(r"(?i)(lightning|turbo|hyper|lcm)")
+FAST_STEPS = re.compile(r"(?i)(\d+)[-_ ]?steps?\b")
+STEP_METADATA = ("steps", "num_inference_steps", "distill_steps")
 FLOAT_DTYPES = frozenset({"BF16", "F16", "F32"})
 _LORA_SUFFIX = re.compile(r"\.(lora_A|lora_B|lora_down|lora_up)(\.[A-Za-z0-9_]+)?\.weight$|\.alpha$")
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -120,7 +131,7 @@ class ImageLora:
 
     id: str
     family: str
-    role: str  # CAMERA_ANGLES | OTHER_ROLE
+    role: str  # CAMERA_ANGLES | FAST_SAMPLING | OTHER_ROLE
     path: str
     sha256: str | None  # recorded by the Hugging Face download (its LFS ETag), not re-hashed
     revision: str | None
@@ -129,9 +140,19 @@ class ImageLora:
     alpha: float | None
     strength: float | None  # the manifest's, else None (the recipe's)
     evidence: str
+    steps: int | None = None  # FAST_SAMPLING: the step count it was distilled for
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
+
+
+@dataclass(frozen=True)
+class Chosen:
+    """What a sheet uses: the model, its camera-angle LoRA and its fast-sampling LoRA (each optional)."""
+
+    model: ImageModel
+    angle: ImageLora | None = None
+    fast: ImageLora | None = None
 
 
 @dataclass(frozen=True)
@@ -157,14 +178,21 @@ class ImageModels:
         return {"root": self.root, "models": [m.to_json() for m in self.models], "loras": [x.to_json() for x in self.loras],
                 "rejected": [r.to_json() for r in self.rejected], "note": self.note}  # fmt: skip
 
-    def choose(self, order: Iterable[str]) -> tuple[ImageModel, ImageLora | None] | None:
-        """The model a sheet uses: the first installed family in ``order`` (then any), and its camera-angle LoRA."""
+    def choose(self, order: Iterable[str], fast_steps: Iterable[int] = ()) -> Chosen | None:
+        """What a sheet uses: the first installed family in ``order`` (then any), its camera-angle LoRA, and the
+        first installed fast-sampling LoRA of that family whose step count is in ``fast_steps`` (in that order)."""
         ranked = list(order) + sorted(f for f in FAMILIES if f not in order)
         for family in ranked:
             model = next((m for m in self.models if m.family == family), None)
             if model is not None:
-                lora = next((x for x in self.loras if x.family == family and x.role == CAMERA_ANGLES), None)
-                return model, lora
+                angle = next((x for x in self.loras if x.family == family and x.role == CAMERA_ANGLES), None)
+                fast = None
+                for steps in fast_steps:
+                    fast = next((x for x in self.loras if x.family == family and x.role == FAST_SAMPLING
+                                 and x.steps == steps), None)  # fmt: skip
+                    if fast is not None:
+                        break
+                return Chosen(model, angle, fast)
         return None
 
 
@@ -309,6 +337,18 @@ def _lora_info(keys: Iterable[str], tensors: Mapping[str, Any], metadata: Mappin
     return rank, alpha
 
 
+def fast_steps_of(file: Path, metadata: Mapping[str, str]) -> tuple[int | None, str]:
+    """A fast-sampling LoRA's step count and where it came from: header metadata, else :data:`FAST_NAME`'s rule."""
+    for key in STEP_METADATA:
+        value = metadata.get(key)
+        if value is not None and str(value).strip().isdigit():
+            return int(str(value).strip()), f"header metadata {key}"
+    match = FAST_STEPS.search(file.stem)
+    if FAST_NAME.search(file.stem) and match:
+        return int(match.group(1)), "file name"
+    return None, ""
+
+
 def card_role(folder: Path) -> str:
     """A LoRA's role from its model card's YAML front matter tags (``README.md``), else :data:`OTHER_ROLE`."""
     for name in ("README.md", "readme.md"):
@@ -327,7 +367,7 @@ def card_role(folder: Path) -> str:
     return OTHER_ROLE
 
 
-def detect_single(folder: Path, file: Path, manifest: Mapping[str, Any]) -> ImageModel | ImageLora:
+def detect_single(folder: Path, file: Path, manifest: Mapping[str, Any], many: int = 1) -> ImageModel | ImageLora:
     try:
         header = read_safetensors_header(file)
     except (FormatError, OSError) as exc:
@@ -344,14 +384,24 @@ def detect_single(folder: Path, file: Path, manifest: Mapping[str, Any]) -> Imag
             (f.id for f in FAMILIES.values() if any(marker in m for m in modules for marker in f.lora_markers)), None)
         if family is None:
             raise ImageModelRejected(f"{file.name} is a LoRA for no family the app runs")
-        if not all(".lora_A" in k or ".lora_B" in k for k in lora_keys):
+        peft = all(".lora_A" in k or ".lora_B" in k for k in lora_keys)
+        named = all(re.match(r"^[a-z_]+\.\d+\.", _strip(k, LORA_PREFIXES)) for k in lora_keys)  # module paths, not kohya
+        if not peft and not (named and all(".lora_down" in k or ".lora_up" in k or k.endswith(".alpha") for k in lora_keys)):
             raise ImageModelRejected(f"{file.name} is a {FAMILIES[family].label} LoRA in a format the app does not fuse "
-                                     "(only the diffusers/PEFT lora_A / lora_B format is supported)")  # fmt: skip
+                                     "(supported: diffusers/PEFT lora_A / lora_B, or lora_down / lora_up / alpha on the "
+                                     "transformer's own module names)")  # fmt: skip
         rank, alpha = _lora_info(lora_keys, header.tensors, header.metadata)
-        role = manifest.get("role") or card_role(folder)
+        steps, source = fast_steps_of(file, header.metadata)
+        if "steps" in manifest:
+            steps, source = int(manifest["steps"]), MANIFEST_NAME
+        role = manifest.get("role") or (FAST_SAMPLING if steps else card_role(folder))
         how = f"LoRA tensors (rank {rank}) targeting {FAMILIES[family].label} modules; role {role}"
+        if role == FAST_SAMPLING:
+            how += f", {steps} steps (from the {source})"
         strength = float(manifest["strength"]) if "strength" in manifest else None
-        return ImageLora(folder.name, family, role, str(file), sha, commit, header.file_bytes, rank, alpha, strength, how)
+        lora_id = folder.name if many == 1 else f"{folder.name}/{file.stem}"
+        return ImageLora(lora_id, family, role, str(file), sha, commit, header.file_bytes, rank, alpha, strength, how,
+                         steps if role == FAST_SAMPLING else None)  # fmt: skip
     stripped = {_strip(k, MODEL_PREFIXES): v for k, v in header.tensors.items()}
     family = manifest.get("family") or _family_of_keys(set(stripped))
     if family is None:
@@ -410,11 +460,15 @@ def scan(root: Path) -> ImageModels:
                 continue
             files = [p for p in _entries(entry) if p.is_file()]
             weights = [p for p in files if p.suffix.lower() == ".safetensors"]
-            if len(weights) != 1 or len(files) != 1:
-                raise ImageModelRejected("a model folder holds a diffusers layout (model_index.json) or exactly one "
-                                         ".safetensors file (a README and the manifest aside)")  # fmt: skip
-            found = detect_single(entry, weights[0], manifest)
-            (loras if isinstance(found, ImageLora) else singles).append(found)  # type: ignore[arg-type]
+            if not weights or len(weights) != len(files):
+                raise ImageModelRejected("a model folder holds a diffusers layout (model_index.json), one .safetensors "
+                                         "file, or several LoRA files (a README and the manifest aside)")  # fmt: skip
+            found_all = [detect_single(entry, w, manifest, len(weights)) for w in weights]
+            if len(found_all) > 1 and not all(isinstance(f, ImageLora) for f in found_all):
+                raise ImageModelRejected("a folder of several .safetensors files must hold LoRAs only (a model "
+                                         "file needs a folder of its own)")  # fmt: skip
+            for found in found_all:
+                (loras if isinstance(found, ImageLora) else singles).append(found)  # type: ignore[arg-type]
         except (ImageModelRejected, OSError) as exc:
             rejected.append(Rejected(entry.name, str(exc)))
     paired: list[ImageModel] = []
@@ -432,7 +486,8 @@ def summary(found: ImageModels) -> str:
     """One plain line for the doctor and the Cast screen."""
     parts = [f"{m.id} ({FAMILIES[m.family].label}, {m.layout}{', rev ' + m.revision[:8] if m.revision else ''})"
              for m in found.models]  # fmt: skip
-    parts += [f"LoRA {x.id} ({FAMILIES[x.family].label}, {x.role})" for x in found.loras]
+    parts += [f"LoRA {x.id} ({FAMILIES[x.family].label}, {x.role}{f', {x.steps} steps' if x.steps else ''})"
+              for x in found.loras]
     text = "; ".join(parts) if parts else (found.note or "nothing installed")
     if found.rejected:
         text += "; not usable: " + "; ".join(f"{r.id}: {r.reason}" for r in found.rejected[:3])

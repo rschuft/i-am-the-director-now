@@ -93,7 +93,29 @@ def camera_lora(root: Path, name: str = "angles-lora", *, readme: str | None = C
     return folder
 
 
-def image_slot(root: Path, *, qwen: bool = True, flux: bool = True, lora: bool = True) -> Path:
+LIGHTNING_README = "---\nlicense: apache-2.0\ntags:\n- distillation\n- LoRA\nbase_model:\n- Qwen/Qwen-Image-Edit-2511\n---\n# x\n"
+LIGHTNING_FILES = ("Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16", "Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16")
+
+
+def lightning_loras(root: Path, name: str = "qwen-lightning", files=LIGHTNING_FILES, metadata: dict | None = None) -> Path:
+    """lightx2v's layout: several step-distilled LoRAs in one folder, lora_down / lora_up / alpha on module names."""
+    folder = root / name
+    for stem in files:
+        tensors = {}
+        for module in ("transformer_blocks.0.attn.to_q", "transformer_blocks.0.img_mlp.net.2"):
+            tensors[f"{module}.lora_down.weight"] = ("BF16", (4, 8))
+            tensors[f"{module}.lora_up.weight"] = ("BF16", (8, 4))
+            tensors[f"{module}.alpha"] = ("BF16", ())
+        write_safetensors(folder / f"{stem}.safetensors", tensors, metadata)
+        record = folder / ".cache" / "huggingface" / "download" / f"{stem}.safetensors.metadata"
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(f"107d238d68b8387e32843d0b4a2e24ceb0d3ad86\n{'a' * 63}{len(stem) % 10}\n1795434954.3\n",
+                          encoding="utf-8")  # fmt: skip
+    (folder / "README.md").write_text(LIGHTNING_README, encoding="utf-8")
+    return folder
+
+
+def image_slot(root: Path, *, qwen: bool = True, flux: bool = True, lora: bool = True, lightning: bool = False) -> Path:
     """An image slot like the Owner's: Qwen-Image-Edit, FLUX.2 [klein], the camera-angle LoRA."""
     slot = root / "image"
     slot.mkdir(parents=True, exist_ok=True)
@@ -107,6 +129,8 @@ def image_slot(root: Path, *, qwen: bool = True, flux: bool = True, lora: bool =
                          keys=keys)  # fmt: skip
     if lora:
         camera_lora(slot, "qwen-angles")
+    if lightning:
+        lightning_loras(slot)
     return slot
 
 

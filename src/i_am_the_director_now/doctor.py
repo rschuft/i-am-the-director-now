@@ -461,14 +461,15 @@ def check_image_models(ctx: Context) -> Check:
     found = detect.scan(ctx.settings.models_overrides_dir / detect.IMAGE_SLOT)
     name = "models.image"
     where = ctx.settings.models_overrides_dir / detect.IMAGE_SLOT
-    chosen = found.choose(recipe.PREFERRED_FAMILIES)
+    chosen = found.choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS)
     if chosen is None:
         detail = "no usable image-edit model: the Cast screen cannot make reference sheets"
         if found.rejected:
             detail += "; " + "; ".join(f"{r.id}: {r.reason}" for r in found.rejected[:3])
         return Check(name, WARN, detail, f"put a supported image-edit model (diffusers folder) in {where}\\<name>")
-    model, lora = chosen
-    used = f"sheets use {model.id}" + (f" with LoRA {lora.id}" if lora is not None else "")
+    model = chosen.model
+    loras = [x.id for x in (chosen.angle, chosen.fast) if x is not None]
+    used = f"sheets use {model.id}" + (f" with LoRA {' + '.join(loras)}" if loras else "")
     status = WARN if found.rejected else OK
     return Check(name, status, f"{detect.summary(found)}; {used}",
                  f"fix or remove the refused folder(s) in {where}" if found.rejected else "")  # fmt: skip

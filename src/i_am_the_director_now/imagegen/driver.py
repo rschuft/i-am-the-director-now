@@ -17,8 +17,10 @@ file, one JSON object per line (``phase``, ``load``, ``view``, ``step``, ``view_
   the text encoder is freed; (2) the transformer is built empty and filled tensor by tensor from its shards
   (positional reads, nothing mapped, so host RAM holds one tensor at a time), straight onto the GPU in diffusers'
   standard *layerwise casting* layout (``enable_layerwise_casting``: FP8 E4M3 storage, BF16 compute, the model's own
-  skip patterns kept BF16), about 20 GiB. A camera-angle LoRA (diffusers/PEFT ``lora_A``/``lora_B`` keys) is fused
-  into the BF16 weight before its FP8 cast (``W + strength * alpha / rank * B @ A``).
+  skip patterns kept BF16), about 20 GiB. The job's LoRAs (the camera-angle LoRA, a fast-sampling LoRA: diffusers/PEFT
+  ``lora_A``/``lora_B`` keys, or ``lora_down``/``lora_up`` with a per-module ``alpha``) are fused into the BF16 weight
+  before its FP8 cast, each ``W += strength * alpha / rank * B @ A``. A job's ``scheduler`` (a fast-sampling LoRA's
+  config) replaces the folder's scheduler config.
 """
 
 from __future__ import annotations
@@ -36,7 +38,9 @@ from i_am_the_director_now.training.driver import Events, memory
 PROBE_MARK = "IATDN-IMAGEGEN-PROBE "
 MODEL_PREFIXES = ("model.diffusion_model.", "diffusion_model.")
 LORA_PREFIXES = ("transformer.", "diffusion_model.", "base_model.model.")
-_LORA_KEY = re.compile(r"^(?P<module>.+)\.lora_(?P<part>A|B)(?:\.[A-Za-z0-9_]+)?\.weight$")
+_LORA_KEY = re.compile(r"^(?P<module>.+)\.lora_(?P<part>A|B|down|up)(?:\.[A-Za-z0-9_]+)?\.weight$")
+_ALPHA_KEY = re.compile(r"^(?P<module>.+)\.alpha$")
+_PART = {"A": "A", "down": "A", "B": "B", "up": "B"}
 
 
 def probe() -> dict[str, Any]:
@@ -71,21 +75,27 @@ def lora_deltas(path: str, strength: float, alpha: float | None) -> dict[str, tu
 
     reader = PositionalSafeOpen(path)
     parts: dict[str, dict[str, Any]] = {}
+    alphas: dict[str, float] = {}
     for key in reader.keys():
-        match = _LORA_KEY.match(_strip(key, LORA_PREFIXES))
-        if match is None:
+        name = _strip(key, LORA_PREFIXES)
+        match = _LORA_KEY.match(name)
+        if match is not None:
+            parts.setdefault(match.group("module"), {})[_PART[match.group("part")]] = reader.get_tensor(key)
             continue
-        parts.setdefault(match.group("module"), {})[match.group("part")] = reader.get_tensor(key)
+        found = _ALPHA_KEY.match(name)
+        if found is not None:
+            alphas[found.group("module")] = float(reader.get_tensor(key).float())
     out = {}
     for module, ab in parts.items():
         if set(ab) != {"A", "B"}:
             raise ValueError(f"LoRA {path} has an incomplete pair for {module}")
         rank = int(ab["A"].shape[0])
-        out[f"{module}.weight"] = (ab["A"], ab["B"], strength * ((alpha or rank) / rank))
+        module_alpha = alphas.get(module, alpha)
+        out[f"{module}.weight"] = (ab["A"], ab["B"], strength * ((rank if module_alpha is None else module_alpha) / rank))
     return out
 
 
-def load_transformer_fp8(transformer_cls: Any, config_dir: Path, files: list[Path], *, lora: dict[str, Any] | None,
+def load_transformer_fp8(transformer_cls: Any, config_dir: Path, files: list[Path], *, loras: list[dict[str, Any]],
                          events: Events) -> Any:  # fmt: skip
     """The transformer filled tensor by tensor onto the GPU in diffusers' layerwise-casting layout (see the module)."""
     import torch
@@ -101,7 +111,10 @@ def load_transformer_fp8(transformer_cls: Any, config_dir: Path, files: list[Pat
     model.enable_layerwise_casting(storage_dtype=torch.float8_e4m3fn, compute_dtype=torch.bfloat16)
     params = dict(model.named_parameters())
     target = {name: (torch.float8_e4m3fn if p.dtype == torch.float8_e4m3fn else torch.bfloat16) for name, p in params.items()}
-    deltas = {} if lora is None else lora_deltas(lora["path"], float(lora["strength"]), lora.get("alpha"))
+    deltas: dict[str, list[tuple[Any, Any, float]]] = {}
+    for lora in loras:
+        for name, delta in lora_deltas(lora["path"], float(lora["strength"]), lora.get("alpha")).items():
+            deltas.setdefault(name, []).append(delta)
     loaded: set[str] = set()
     fused = 0
     total = sum(len(PositionalSafeOpen(f).keys()) for f in files)
@@ -115,9 +128,11 @@ def load_transformer_fp8(transformer_cls: Any, config_dir: Path, files: list[Pat
                 raise ValueError(f"{Path(file).name} has a tensor the {transformer_cls.__name__} does not: {name}")
             tensor = reader.get_tensor(key).to("cuda")
             if name in deltas:
-                a, b, scale = deltas.pop(name)
-                tensor = (tensor.float() + scale * (b.to("cuda").float() @ a.to("cuda").float())).to(torch.bfloat16)
-                fused += 1
+                acc = tensor.float()
+                for a, b, scale in deltas.pop(name):
+                    acc += scale * (b.to("cuda").float() @ a.to("cuda").float())
+                    fused += 1
+                tensor = acc.to(torch.bfloat16)
             set_module_tensor_to_device(model, name, "cuda", value=tensor.to(target[name]), dtype=target[name])
             loaded.add(name)
             del tensor
@@ -139,6 +154,13 @@ def _by_dtype(model: Any) -> dict[Any, list[Any]]:
     for p in model.parameters():
         out.setdefault(p.dtype, []).append(p)
     return out
+
+
+def scheduler_for(job: dict[str, Any], scheduler_cls: Any, folder: Path) -> Any:
+    """The folder's scheduler, or the job's own config (a fast-sampling LoRA's) when it names one."""
+    if job.get("scheduler"):
+        return scheduler_cls.from_config(dict(job["scheduler"]))
+    return scheduler_cls.from_pretrained(str(folder / "scheduler"))
 
 
 def transformer_files(model: dict[str, Any]) -> list[Path]:
@@ -167,7 +189,7 @@ class QwenEdit:
                                                                          device_map="cuda")  # fmt: skip
         vae = AutoencoderKLQwenImage.from_pretrained(str(folder / "vae"), torch_dtype=bf16).to("cuda")
         pipe = QwenImageEditPlusPipeline(
-            scheduler=FlowMatchEulerDiscreteScheduler.from_pretrained(str(folder / "scheduler")), vae=vae,
+            scheduler=scheduler_for(job, FlowMatchEulerDiscreteScheduler, folder), vae=vae,
             text_encoder=text_encoder, tokenizer=Qwen2Tokenizer.from_pretrained(str(folder / "tokenizer")),
             processor=Qwen2VLProcessor.from_pretrained(str(folder / "processor")), transformer=None,
         )  # fmt: skip
@@ -194,7 +216,7 @@ class QwenEdit:
         torch.cuda.empty_cache()
         events.emit("phase", phase="transformer", **memory())
         transformer = load_transformer_fp8(QwenImageTransformer2DModel, folder / "transformer", transformer_files(job["model"]),
-                                           lora=job.get("lora"), events=events)  # fmt: skip
+                                           loras=job.get("loras") or [], events=events)  # fmt: skip
         pipe.register_modules(transformer=transformer)
         self.pipe = pipe
 
@@ -227,7 +249,7 @@ class Flux2Klein:
         if model["layout"] == "single-file":
             extra["transformer"] = Flux2Transformer2DModel.from_single_file(model["path"], config=str(folder),
                                                                             subfolder="transformer", torch_dtype=bf16)  # fmt: skip
-        if job.get("lora"):
+        if job.get("loras"):
             raise ValueError("the flux2-klein recipe uses no LoRA")
         pipe = Flux2KleinPipeline.from_pretrained(str(folder), torch_dtype=bf16, device_map="cuda", **extra)
         pipe.set_progress_bar_config(disable=True)
