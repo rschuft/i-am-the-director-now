@@ -134,20 +134,20 @@ class FakeDriver:
         self._thread = threading.Thread(target=script, args=(self,), daemon=True)
         self._thread.start()
 
-    def emit(self, event, /, **data):
+    def emit(self, kind, **data):  # the signature of training.driver.Events.emit, which the real driver uses
         with open(self.events, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"event": event, **data}) + "\n")
+            fh.write(json.dumps({"event": kind, **data}) + "\n")
 
     def render_view(self, index: int) -> None:
         view = self.job["views"][index]
-        self.emit("view", index=index, total=len(self.job["views"]), kind=view["kind"])
+        self.emit("view", index=index, total=len(self.job["views"]), view_kind=view["kind"])
         for step in range(1, int(view["steps"]) + 1):
-            self.emit("step", kind=view["kind"], step=step, total=int(view["steps"]))
+            self.emit("step", view_kind=view["kind"], step=step, total=int(view["steps"]))
         shade = 150 + 10 * index
         image = Image.new("RGB", (view["width"] // 8, view["height"] // 8), (214, 214, 214))
         image.paste((shade, 90, 60), (image.width // 3, image.height // 8, 2 * image.width // 3, image.height - 4))
         image.save(view["output"], format="PNG")
-        self.emit("view_done", index=index, kind=view["kind"], seconds=1.5 + index, width=image.width,
+        self.emit("view_done", index=index, view_kind=view["kind"], seconds=1.5 + index, width=image.width,
                   height=image.height, vram_reserved_gib=21.5, host_avail_gib=30.0)  # fmt: skip
 
     def exit(self, code: int) -> None:

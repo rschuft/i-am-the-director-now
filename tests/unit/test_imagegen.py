@@ -36,6 +36,8 @@ def test_detects_both_families_and_the_camera_angle_lora_with_their_revisions(tm
     assert (lora.id, lora.family, lora.role, lora.rank, lora.alpha, lora.sha256) == (
         "qwen-angles", "qwen-image-edit", detect.CAMERA_ANGLES, 2, 2.0, fakes.LFS_SHA)
     assert found.rejected == ()
+    model, chosen_lora = found.choose(recipe.PREFERRED_FAMILIES)  # the L1c rule: FLUX.2 [klein] first
+    assert (model.id, chosen_lora) == ("flux2-klein-4b", None)
     model, chosen_lora = found.choose(["qwen-image-edit", "flux2-klein"])
     assert (model.id, chosen_lora.id) == ("qwen-image-edit-2511", "qwen-angles")
     model, chosen_lora = found.choose(["flux2-klein"])
@@ -210,9 +212,9 @@ def _wait(runner, timeout=10.0):
     assert not runner.running
 
 
-def test_make_renders_every_view_with_the_preferred_family_and_stores_each_with_its_record(tmp_path) -> None:
+def test_make_renders_every_view_with_the_installed_family_and_stores_each_with_its_record(tmp_path) -> None:
     seen = []
-    runner, sink, host = _runner(tmp_path, seen=seen)
+    runner, sink, host = _runner(tmp_path, seen=seen, slot_kw={"flux": False})  # Qwen and its camera-angle LoRA
     started = runner.start(ACTOR)
     assert started["kinds"] == list(recipe.VIEWS) and started["running"]
     _wait(runner)
@@ -301,7 +303,8 @@ def test_doctor_reports_the_image_models_like_loras(tmp_path) -> None:
     fakes.image_slot(tmp_path / "overrides")
     check = doctor.check_image_models(Ctx())
     assert check.status == doctor.OK
-    assert "sheets use qwen-image-edit-2511 with LoRA qwen-angles" in check.detail and "flux2-klein-4b" in check.detail
+    assert "sheets use flux2-klein-4b;" in check.detail or check.detail.endswith("sheets use flux2-klein-4b")
+    assert "qwen-image-edit-2511" in check.detail and "LoRA qwen-angles" in check.detail
 
 
 def test_the_driver_maps_a_peft_lora_to_transformer_weights(tmp_path) -> None:

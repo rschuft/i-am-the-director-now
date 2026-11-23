@@ -247,3 +247,16 @@ def test_migration_12_adds_the_sheet_tables_to_a_schema_11_database(tmp_path) ->
         assert {"actor_sheet_views", "actor_sheets"} <= tables
     finally:
         store.close()
+
+
+def test_a_studio_gradient_or_vignette_is_not_taken_for_the_figure() -> None:
+    import numpy as np
+
+    w, h = 704, 1408
+    x = np.linspace(0, 1, w)[None, :, None]
+    y = np.linspace(0, 1, h)[:, None, None]
+    studio = 150 + 50 * x + 20 * y  # darker on the left (a vignette), brighter towards the floor (a sweep)
+    a = np.broadcast_to(studio, (h, w, 3)).copy()
+    a[200:1300, 300:420] = (60, 70, 80)  # the figure
+    image = Image.fromarray(a.astype(np.uint8))
+    assert cards.figure_box(image) == (300, 200, 420, 1300)

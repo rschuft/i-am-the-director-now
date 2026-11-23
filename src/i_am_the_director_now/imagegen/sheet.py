@@ -8,8 +8,8 @@ a plain light-grey studio background, separated by black gutters inside a black 
   Ingredients path conditions on the sheet at the render size (``media/reference_sheet.py`` fits it into the output
   canvas; X5's sizing rule: the workflow stretches the sheet to the latent canvas without cropping), so a 12:7 card
   is never distorted at 768x448 and only scaled down.
-* **Panels.** Each view's figure is found against its own studio background (the median of the image border; pixels
-  differing by more than :data:`FOREGROUND_DELTA` in any channel). A body view's figure box (with a small margin) is
+* **Panels.** Each view's figure is found against its own studio background (per row, from the row's two edges, so a
+  gradient or vignette is not the figure; pixels differing by more than :data:`FOREGROUND_DELTA` in any channel). A body view's figure box (with a small margin) is
   fitted whole into its panel, standing on a common floor line; the face close-up fills its panel (cover), centred on
   the figure and keeping the top of the head. The panel's free area is the view's own background colour.
 
@@ -31,7 +31,8 @@ CARD_SIZE = (1536, 896)
 FRAME = 8  # black frame, pixels at CARD_SIZE
 GUTTER = 8  # black gutter between panels
 FACE_PANEL_ASPECT = 0.5  # width / height of the face close-up panel
-FOREGROUND_DELTA = 28  # 0..255: a pixel this far from the background colour is the figure
+FOREGROUND_DELTA = 28  # 0..255: a pixel this far from the background is the figure
+EDGE_FRACTION = 0.03  # of the width: each row's background is read from this much at either edge
 BODY_MARGIN = 0.04  # of the panel height: space above the head and below the feet
 LAYOUT_VERSION = "iatdn-card-v1"
 
@@ -44,14 +45,26 @@ def background_colour(image: Image.Image) -> tuple[int, int, int]:
 
 
 def figure_box(image: Image.Image, colour: tuple[int, int, int] | None = None) -> tuple[int, int, int, int]:
-    """(left, top, right, bottom) of what differs from the background; the whole image when nothing does."""
-    a = np.asarray(image.convert("RGB")).astype(np.int16)
-    colour = colour or background_colour(image)
-    mask = (np.abs(a - np.array(colour, dtype=np.int16)).max(axis=2) > FOREGROUND_DELTA)
-    rows = np.flatnonzero(mask.sum(axis=1) > max(2, mask.shape[1] // 200))
-    cols = np.flatnonzero(mask.sum(axis=0) > max(2, mask.shape[0] // 200))
+    """(left, top, right, bottom) of what differs from the studio background; the whole image when nothing does.
+
+    The background is modelled per row, from that row's left and right edges (:data:`EDGE_FRACTION` of the width
+    each, medians) and interpolated across it, so a studio sweep's vertical gradient and a side vignette are not
+    taken for the figure; ``colour`` (a flat background) replaces the model when given."""
+    a = np.asarray(image.convert("RGB")).astype(np.float32)
+    h, w = a.shape[:2]
+    if colour is not None:
+        background = np.broadcast_to(np.array(colour, dtype=np.float32), a.shape)
+    else:
+        edge = max(1, round(EDGE_FRACTION * w))
+        left = np.median(a[:, :edge], axis=1)  # (h, 3)
+        right = np.median(a[:, -edge:], axis=1)
+        t = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :, None]
+        background = left[:, None, :] * (1 - t) + right[:, None, :] * t
+    mask = np.abs(a - background).max(axis=2) > FOREGROUND_DELTA
+    rows = np.flatnonzero(mask.sum(axis=1) > max(2, w // 200))
+    cols = np.flatnonzero(mask.sum(axis=0) > max(2, h // 200))
     if rows.size == 0 or cols.size == 0:
-        return 0, 0, image.width, image.height
+        return 0, 0, w, h
     return int(cols[0]), int(rows[0]), int(cols[-1]) + 1, int(rows[-1]) + 1
 
 
@@ -73,7 +86,7 @@ def panel_boxes(size: tuple[int, int] = CARD_SIZE) -> dict[str, tuple[int, int, 
 
 def _face_panel(image: Image.Image, w: int, h: int) -> Image.Image:
     colour = background_colour(image)
-    left, top, right, _ = figure_box(image, colour)
+    left, top, right, _ = figure_box(image)
     scale = max(w / image.width, h / image.height)
     scaled = image.resize((max(w, round(image.width * scale)), max(h, round(image.height * scale))), Image.Resampling.LANCZOS)
     cx = (left + right) / 2 * scale
@@ -84,7 +97,7 @@ def _face_panel(image: Image.Image, w: int, h: int) -> Image.Image:
 
 def _body_panel(image: Image.Image, w: int, h: int) -> Image.Image:
     colour = background_colour(image)
-    left, top, right, bottom = figure_box(image, colour)
+    left, top, right, bottom = figure_box(image)
     pad = round(0.02 * image.height)
     box = (max(0, left - pad), max(0, top - pad), min(image.width, right + pad), min(image.height, bottom + pad))
     figure = image.crop(box)

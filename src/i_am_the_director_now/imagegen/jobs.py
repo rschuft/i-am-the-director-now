@@ -410,12 +410,12 @@ class SheetRunner:
             live.load_s = event.get("load_s")
             self._set(live, "rendering")
         elif kind == "view":
-            live.view_index, live.view_kind, live.step = int(event["index"]), str(event["kind"]), 0
+            live.view_index, live.view_kind, live.step = int(event["index"]), str(event["view_kind"]), 0
             live.steps = int(plans[live.view_kind]["steps"])
         elif kind == "step":
             live.step, live.steps = int(event["step"]), int(event.get("total") or live.steps or 0)
         elif kind == "view_done":
-            view_kind = str(event["kind"])
+            view_kind = str(event["view_kind"])
             plan = plans[view_kind]
             png = Path(plan["output"])
             record = {"job_id": live.job_id, "seed": plan["seed"], "attempt": plan["attempt"], "prompt": plan["prompt"],

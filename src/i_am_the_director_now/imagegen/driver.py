@@ -4,7 +4,7 @@
 ``... render <job.json> <events.jsonl>`` loads the job's image-edit model, renders each of the job's views
 (``recipe.ViewPlan`` JSON) to its PNG and ends; the app kills the process tree to cancel. Progress goes to the events
 file, one JSON object per line (``phase``, ``load``, ``view``, ``step``, ``view_done`` with its time and memory,
-``done``).
+``done``); a view's kind is ``view_kind`` (``kind`` is the event's own name in ``training.driver.Events``).
 
 **Memory.** The RTX 5090's 32 GiB and this machine's ~61 GiB of RAM decide how a family loads (measured in L1c,
 ``dev/cast_l1c/RESULTS.md``); torch is capped at the GPU's total minus ``headroom_gib`` so that much VRAM stays free.
@@ -262,10 +262,10 @@ def render(job_path: Path, events: Events) -> None:
     for index, view in enumerate(views):
         torch.cuda.reset_peak_memory_stats()
         t0 = time.perf_counter()
-        events.emit("view", index=index, total=len(views), kind=view["kind"])
+        events.emit("view", index=index, total=len(views), view_kind=view["kind"])
 
         def on_step(_pipe: Any, step: int, _t: Any, kwargs: dict[str, Any], kind: str = view["kind"]) -> dict[str, Any]:
-            events.emit("step", kind=kind, step=step + 1, total=int(view["steps"]))
+            events.emit("step", view_kind=kind, step=step + 1, total=int(view["steps"]))
             return kwargs
 
         image = runner.render(view, on_step)
@@ -273,7 +273,7 @@ def render(job_path: Path, events: Events) -> None:
         tmp = out.with_name(out.name + ".tmp")
         image.save(tmp, format="PNG")
         tmp.replace(out)
-        events.emit("view_done", index=index, kind=view["kind"], seconds=round(time.perf_counter() - t0, 2),
+        events.emit("view_done", index=index, view_kind=view["kind"], seconds=round(time.perf_counter() - t0, 2),
                     width=image.width, height=image.height, **memory())  # fmt: skip
     events.emit("done", load_s=load_s, total_s=round(time.perf_counter() - started, 1), **memory())
 
