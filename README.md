@@ -275,6 +275,13 @@ affect every render; binding only adds the trigger.
   ends or the switch goes off. When it cannot hold (a direct prompt, the director fell back, identity hold is on,
   no klein, not enough memory, the edit failed) the direction renders as usual and the history says why. About
   3-4 s per direction once klein is loaded (measured), about 10-20 s more the first time (`docs\build-provenance.md`, H1).
+- **Prompting guidance** (no switch): the director's request for the hold's end picture can be followed by short
+  guides for the task and for the image model the app found (`config\guidance\tasks\`, `config\guidance\models\`;
+  sources cited in each file). They are measured before they are used: the hold's guides did not improve the end
+  pictures (`dev\guidance_pe\RESULTS.md`), so the request is unchanged. To try your own, put a file with the same
+  name in `.local\config\guidance\tasks\` or `.local\config\guidance\models\` (for example
+  `models\flux2-klein.md`); it is used from the next held direction, an empty file switches that guide off, and
+  the app never changes these files.
 - **Prompts**: the director system prompt and the director's appearance-description request.
   Edit and *Save*; an edit applies from
   the next direction on, never to a render that is running. *Restore original* brings back
@@ -552,6 +559,7 @@ Nothing below is committed; `.venv\` and `.local\` are Git-ignored.
 | `.local\models\overrides\<slot>\` | Your replacement models (see *Replacing models*); empty = the downloaded defaults |
 | `.local\config\ffmpeg.json` | FFmpeg location and hashes recorded by bootstrap |
 | `.local\config\director.system.md`, `appearance.request.md` | Your edits of the built-in prompts (Settings); a missing file means the shipped original. An `idle.prompt.md` left by an earlier version is no longer read |
+| `.local\config\guidance\` | Your own prompting guides for the director (same names as `config\guidance\tasks\` / `models\`); a missing file means the shipped guide where one is in use, an empty file switches it off |
 | `.local\cache\` | uv, Hugging Face and other download caches; `model-hashes.json` caches replacement-model SHA-256; `web-build.json` stamps the `web\dist` build |
 | `.local\media\` | Generated media, capped at 2 GiB (see *Storage*): `staging\`, `published\`, `uploads\`, `trash\` |
 | `.local\data\state.sqlite3` | Scene memory (SQLite): scenes, directions, scene context, preferences, model selection per launch, the cast (actors, photos, captions) and the LoRA detections |
