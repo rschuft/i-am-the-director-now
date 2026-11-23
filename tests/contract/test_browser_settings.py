@@ -312,6 +312,7 @@ def test_hold_opening_look_switch_and_direct_mode_hint(edge, clips, tmp_path) ->
         switch.click()
         expect(switch).to_have_attribute("aria-checked", "true")
         expect(page.get_by_test_id("tone-hold-note")).to_have_text(tones.NOTE_ON)
+        expect(page.get_by_test_id("tone-hold-caveat")).to_have_text(tones.CAVEAT)  # the measured limitation
         assert app.runtime.tone_hold_view()["enabled"] is True
         assert app.runtime.store.load_preferences()[tones.PREFERENCE_KEY] is True
         # Identity hold stays where it was, next to it.

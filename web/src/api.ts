@@ -352,6 +352,7 @@ export interface ToneHold {
   default?: boolean;
   applies_to?: string;
   note?: string; // what the switch does in its current state
+  caveat?: string; // the measured limitation (T1)
   direct_note?: string | null; // the direction hint with the director off (only while on)
 }
 

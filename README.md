@@ -226,6 +226,17 @@ affect every render; binding only adds the trigger.
   Without the adapter the switch is disabled and says why. It is off by default because it did not
   pass the identity test (`docs\build-provenance.md`, I5 and I5b): it keeps the opening face closer
   for a few segments, but faces still drift, darken and age.
+- **Hold opening look** (on/off, **off by default**): every new segment's overall brightness and
+  colour are pulled back toward the scene's opening look (the starting image), by one small, bounded,
+  global correction per segment that fades in from the segment's first frame, so it adds no step at a
+  join and needs no reload. A direction that asks for a lighting or colour change ("the lights dim",
+  "sunset", "turn on a red lamp") with the director on is not held back: the look it ends on is held
+  from then on. With the director off your words are not interpreted, so a lighting change you type is
+  held back (a hint under the direction bar says so; switch the hold off for it). It applies from the
+  next segment and is remembered. It is off by default because it did not pass its test
+  (`docs\build-provenance.md`, T1): it kept the whole picture's brightness and colour at the opening
+  look, but faces still darkened, on one scene much more than without it (it cannot tell a scene that
+  really changed, such as a bright window coming into view, from drift).
 - **Prompts**: the director system prompt and the director's appearance-description request.
   Edit and *Save*; an edit applies from
   the next direction on, never to a render that is running. *Restore original* brings back
@@ -285,6 +296,7 @@ The page uses the loopback HTTP API (S07):
 | `PUT /api/settings/prompts/{id}` | JSON `{"text": "..."}`: save an edit of `director_system` or `appearance_request` (applies from the next direction). |
 | `POST /api/settings/prompts/{id}/restore` | Back to the shipped text. |
 | `PUT /api/settings/identity-hold` | JSON `{"enabled": true}`: switch Identity hold (applies from the next segment; saved). `409` with the reason when no usable reference adapter is loaded. `GET /api/settings` and the `references` part of `GET /api/state` show its state (`identity_hold`). |
+| `PUT /api/settings/tone-hold` | JSON `{"enabled": true}`: switch Hold opening look (applies from the next segment; saved; no reload). `GET /api/settings` and `GET /api/state` show its state (`tone_hold`). |
 | `POST /api/playback` | Lease heartbeat/release for the media the player holds (kept across restarts until they expire). |
 | `GET /media/{id}/{file}` | Published media and the normalized upload, with HTTP range requests; `action.fmp4` is a segment's action remuxed for the player's gapless timeline. |
 | `GET /api/scene-context`, `GET /api/director/context`, `GET /api/director/status` | Read-only diagnostics. |

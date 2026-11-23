@@ -20,7 +20,7 @@ import {
   type ToneHold,
 } from "./api";
 import { IDENTITY_HOLD_CAVEAT, identityHoldNote } from "./referenceRules";
-import { toneHoldNote } from "./toneRules";
+import { toneHoldCaveat, toneHoldNote } from "./toneRules";
 
 function message(err: unknown): string {
   if (err instanceof ApiError) return err.message;
@@ -276,6 +276,9 @@ function ToneHoldSection({ hold, onChanged }: { hold: ToneHold; onChanged: (h: T
       </button>
       <p className="field-note" data-testid="tone-hold-note">
         {toneHoldNote(hold)}
+      </p>
+      <p className="field-note" data-testid="tone-hold-caveat">
+        {toneHoldCaveat(hold)}
       </p>
       {error && <p className="field-error">{error}</p>}
     </section>

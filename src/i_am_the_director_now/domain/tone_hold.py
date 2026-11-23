@@ -31,7 +31,9 @@ from typing import Any
 from i_am_the_director_now.media.tone import ToneStats
 
 PREFERENCE_KEY = "tone_hold"
-DEFAULT = False  # post-S13 T1: the measured acceptance decides (docs/build-provenance.md "Hold opening look")
+# Off by default: the T1 acceptance FAILED (docs/build-provenance.md "Hold opening look (post-S13 T1)"): the whole
+# frame was held, but faces still darkened (on the table fixture far more than without the hold).
+DEFAULT = False
 RECORD_KEY = "tone_hold"
 
 HOLD = "hold"
@@ -40,11 +42,16 @@ REANCHOR = "reanchor"
 UNMEASURED = "unmeasured"  # the anchor look could not be measured (an unreadable still): never held, never fatal
 
 NOTE_ON = (
-    "On: every new segment's overall brightness and colour are held to the scene's opening look (a small, "
-    "bounded correction per segment), so the picture does not get darker and greyer segment by segment. A "
-    "direction that asks for a lighting change (director on) is not held back: its new look becomes the one held."
+    "On: every new segment's overall brightness and colour are pulled back toward the scene's opening look (a "
+    "small, bounded correction per segment). A direction that asks for a lighting change (director on) is not held "
+    "back: its new look becomes the one held."
 )
 NOTE_OFF = "Off: segments are shown as rendered; their brightness and colour can drift from segment to segment."
+CAVEAT = (
+    "Experimental, off by default: in the T1 test it kept the whole picture's brightness and colour at the opening "
+    "look, but faces still darkened from segment to segment, on one scene much more than without it, because it "
+    "cannot tell a scene that really changed (a bright window coming into view) from drift."
+)
 DIRECT_NOTE = (
     "Hold opening look is on: with the director off, a lighting change you type is held back toward the scene's "
     "look. Turn the director on for it, or switch the hold off in Settings."
@@ -121,5 +128,6 @@ def view(enabled: bool) -> dict[str, Any]:
         "default": DEFAULT,
         "applies_to": "the next segment",
         "note": NOTE_ON if enabled else NOTE_OFF,
+        "caveat": CAVEAT,
         "direct_note": DIRECT_NOTE if enabled else None,
     }
