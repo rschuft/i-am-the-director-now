@@ -54,7 +54,8 @@ not automatic next steps or requirements for release.
 - Keep all installation/state under clone `.venv` and ignored `.local`.
 - Do not re-pin major dependencies ad hoc. Check official wheel compatibility
   and record exact hashes on the Windows machine during S01.
-- CPU Gemma directs scenes; it never uses GPU. RTX 5090 is reserved for LTX.
+- CPU Gemma directs scenes; it never uses GPU. RTX 5090 is reserved for LTX, with one Owner-approved exception:
+  an image-edit model may share the GPU during a held scene when it fits.
 - Always separate requested action from observed scene changes.
 - Image plus seed prompt is a seeded opening: the normalized upload is the first
   frame and the seed prompt describes the action (it cannot change the setting).

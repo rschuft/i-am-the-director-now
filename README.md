@@ -264,6 +264,17 @@ affect every render; binding only adds the trigger.
   (`docs\build-provenance.md`, T1): it kept the whole picture's brightness and colour at the opening
   look, but faces still darkened, on one scene much more than without it (it cannot tell a scene that
   really changed, such as a bright window coming into view, from drift).
+- **Hold** (experimental, **off by default**; on the direction bar, not in Settings): the scene's *Scene hold*
+  switch (also in the starting-image panel for a new scene) and each direction's own *Hold* toggle beside the
+  director switch, which starts from the scene's switch. Before a held direction renders, the director writes how the
+  scene looks when the action is done, the image model edits the starting image into that end picture (keeping its
+  light, face and framing), and the render is guided toward it, so the light, the face and the framing stay put
+  over many segments. A direction you render unheld lets its change through: later held directions start their end
+  picture from where it ended. It needs FLUX.2 [klein] 4B in `.local\models\overrides\image\` (see *Make
+  reference sheet*); it shares the GPU with the video model only while it fits, and is unloaded when the scene
+  ends or the switch goes off. When it cannot hold (a direct prompt, the director fell back, identity hold is on,
+  no klein, not enough memory, the edit failed) the direction renders as usual and the history says why. About
+  1-3 s per direction once klein is loaded, about 20 s the first time (`docs\build-provenance.md`, H1).
 - **Prompts**: the director system prompt and the director's appearance-description request.
   Edit and *Save*; an edit applies from
   the next direction on, never to a render that is running. *Restore original* brings back
@@ -389,6 +400,7 @@ The page uses the loopback HTTP API (S07):
 | `PUT /api/settings/prompts/{id}` | JSON `{"text": "..."}`: save an edit of `director_system` or `appearance_request` (applies from the next direction). |
 | `POST /api/settings/prompts/{id}/restore` | Back to the shipped text. |
 | `PUT /api/settings/identity-hold` | JSON `{"enabled": true}` (optionally `"mechanism": "ingredients"` or `"msr"`): switch Identity hold and/or choose its mechanism (applies from the next segment; saved). `409` with the reason when no usable mechanism is loaded. `GET /api/settings` and the `references` part of `GET /api/state` show its state (`identity_hold`). |
+| `PUT /api/scene/hold` | JSON `{"enabled": true}`: the current scene's Hold switch (experimental; saved with the scene; `409` without a scene). `POST /api/scene` takes `"hold": true/false` (the direction's toggle; absent: the switch decides) and `POST /api/seed` a `hold` field (the new scene's switch). `GET /api/state` shows `hold` and, per revision, what its render did (`hold`: held, or not held and why). |
 | `PUT /api/settings/tone-hold` | JSON `{"enabled": true}`: switch Hold opening look (applies from the next segment; saved; no reload). `GET /api/settings` and `GET /api/state` show its state (`tone_hold`). |
 | `POST /api/playback` | Lease heartbeat/release for the media the player holds (kept across restarts until they expire). |
 | `GET /media/{id}/{file}` | Published media and the normalized upload, with HTTP range requests; `action.fmp4` is a segment's action remuxed for the player's gapless timeline. |
