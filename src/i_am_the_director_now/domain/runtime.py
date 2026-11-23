@@ -781,12 +781,15 @@ class SceneRuntime:
     # -- identity hold (post-S13 I5) --------------------------------------------------------
 
     def _mechanisms(self) -> list[str]:
-        """The usable identity-hold mechanisms, in preference order (Ingredients first, post-S13 I7)."""
+        """The usable identity-hold mechanisms, in preference order (post-S13 I7: Ingredients first only when its
+        measurement made it the preferred one, ``recipe.INGREDIENTS_PREFERRED``)."""
         found = []
         if self.reference_sheet is not None:
             found.append(refs.MECHANISM_INGREDIENTS)
         if self.reference_adapter is not None:
             found.append(refs.MECHANISM_MSR)
+        if not recipe.INGREDIENTS_PREFERRED:  # its measurement decides which one is used when the Owner never chose
+            found.sort(key=lambda m: m != refs.MECHANISM_MSR)
         return found
 
     def _mechanism(self) -> str | None:
@@ -797,6 +800,10 @@ class SceneRuntime:
         if chosen in usable:
             return chosen
         return usable[0] if usable else None
+
+    @staticmethod
+    def _experimental(mechanism: str | None) -> bool:
+        return mechanism == refs.MECHANISM_INGREDIENTS and bool(recipe.INGREDIENTS_EXPERIMENTAL)
 
     def _mechanism_note(self, mechanism: str | None) -> str:
         if mechanism == refs.MECHANISM_INGREDIENTS:
@@ -831,7 +838,8 @@ class SceneRuntime:
             # Post-S13 I7: which mechanism identity hold uses, and each one's state (the Owner chooses when both load).
             "mechanism": mechanism,
             "mechanisms": [
-                {"id": m, "label": refs.MECHANISM_LABELS[m], "available": m in usable,
+                {"id": m, "label": refs.mechanism_label(m, self._experimental(m)), "experimental": self._experimental(m),
+                 "available": m in usable,
                  "note": self._mechanism_note(m) if m in usable else (
                      self.reference_sheet_note if m == refs.MECHANISM_INGREDIENTS else self.reference_adapter_note)}
                 for m in refs.HOLD_MECHANISMS
@@ -839,6 +847,8 @@ class SceneRuntime:
             "adapter": None if self.reference_adapter is None else self.reference_adapter.to_json(),
             "reference_sheet": None if self.reference_sheet is None else self.reference_sheet.to_json(),
             "note": note,
+            # The measured limitation of the mechanism in use (post-S13 I7; None: the page's own I5 caveat).
+            "caveat": recipe.INGREDIENTS_CAVEAT if self._experimental(mechanism) else None,
             "status": refs.identity_hold_status(enabled, available, note, mechanism),
             "applies_to": "the next segment",
             # Post-S13 I5b: switching changes the GPU bundle (the mechanism's LoRA is fused only with identity hold on):

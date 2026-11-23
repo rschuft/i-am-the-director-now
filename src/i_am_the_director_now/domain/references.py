@@ -77,6 +77,11 @@ MECHANISM_INGREDIENTS, MECHANISM_MSR = "ingredients", "msr"
 HOLD_MECHANISMS = (MECHANISM_INGREDIENTS, MECHANISM_MSR)  # preference order: Ingredients first when present
 MECHANISM_LABELS = {MECHANISM_INGREDIENTS: "Reference sheet (IC-LoRA Ingredients)",
                     MECHANISM_MSR: "Reference adapter (Licon MSR)"}  # fmt: skip
+
+
+def mechanism_label(mechanism: str, experimental: bool = False) -> str:
+    """The Settings label of a mechanism (post-S13 I7), marked when it is offered as experimental."""
+    return MECHANISM_LABELS[mechanism] + (" - experimental" if experimental else "")
 PROMPT_CONVENTION = "msr-image-slots-v1"
 MAX_PROMPT_CHARS = 4000  # recipe.MAX_LTX_PROMPT_CHARS (kept torch- and inference-free here; a test pins it)
 CHANGES = ("add", "label", "replace", "remove", "reorder", "lora")

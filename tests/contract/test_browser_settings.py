@@ -370,3 +370,66 @@ def test_hold_opening_look_switch_and_direct_mode_hint(edge, clips, tmp_path) ->
         expect(page.get_by_test_id("tone-hold-hint")).to_have_count(0)
         page.get_by_test_id("director-switch").click()
         page.close()
+
+
+class HoldApp(App):
+    """Post-S13 I7: both identity-hold mechanisms loaded (header-checked infos), each with its own bundle."""
+
+    def _factory(self, settings: Settings) -> SceneRuntime:
+        from tests.unit.test_identity_hold import INFO
+        from tests.unit.test_ingredients import HOLD_MSR, HOLD_SHEET, SHEET
+
+        prompts = PromptCatalog.open(settings.config_dir, REPO / "config" / "director.system.default.md")
+        self.runtime = SceneRuntime(director=self.director, renderer=self.renderer, media=self.media,
+                                    gpu_bundle_id=player.GPU, prompts=prompts, reference_adapter=INFO,
+                                    reference_sheet=SHEET,
+                                    hold_bundles={False: player.GPU, "msr": HOLD_MSR, "ingredients": HOLD_SHEET})  # fmt: skip
+        return self.runtime
+
+
+def test_identity_hold_mechanism_choice(edge, clips, tmp_path) -> None:
+    """Post-S13 I7: with both mechanisms loaded, Settings offers the choice; Ingredients is marked experimental and
+    shows its measured caveat; MSR stays the default; identity hold stays off until switched."""
+    from i_am_the_director_now.inference import recipe
+
+    with HoldApp(tmp_path, clips) as app:
+        page = edge.new_page()
+        page.set_viewport_size({"width": 1280, "height": 900})
+        page.goto(app.base + "/")
+        page.get_by_test_id("settings-open").click()
+        section, switch = page.get_by_test_id("settings-identity-hold"), page.get_by_test_id("identity-hold-switch")
+        expect(section).to_contain_text("Identity hold")
+        expect(page.get_by_test_id("identity-hold-mechanisms")).to_be_visible()
+        msr, ingredients = (page.get_by_test_id(f"identity-hold-mechanism-{m}") for m in ("msr", "ingredients"))
+        expect(msr).to_be_checked()
+        expect(ingredients).not_to_be_checked()
+        expect(section).to_contain_text("Reference sheet (IC-LoRA Ingredients) - experimental")
+        expect(switch).to_have_attribute("aria-checked", "false")
+        _switch_settled(page, "identity-hold-switch", on=False)
+        _shot(page, "i7-01-identity-hold-off-msr-default")
+
+        ingredients.click()  # a controlled radio: checked once the server answered
+        expect(ingredients).to_be_checked()
+        expect(page.get_by_test_id("identity-hold-caveat")).to_have_text(recipe.INGREDIENTS_CAVEAT)
+        expect(switch).to_have_attribute("aria-checked", "false")  # choosing a mechanism never switches it on
+        assert app.runtime.identity_hold_view()["mechanism"] == "ingredients"
+        assert app.runtime.store.load_preferences()["identity_hold_mechanism"] == "ingredients"
+        _shot(page, "i7-02-ingredients-chosen-off")
+
+        switch.click()
+        expect(switch).to_have_attribute("aria-checked", "true")
+        expect(page.get_by_test_id("identity-hold-note")).to_contain_text("composed into a reference sheet")
+        _switch_settled(page, "identity-hold-switch", on=True)
+        _shot(page, "i7-03-ingredients-on")
+        view = app.runtime.identity_hold_view()
+        assert view["active"] is True and view["mechanism"] == "ingredients" and view["bundles"]["on"] == "ltx25-distilled@5ee7c0ffee00"
+
+        msr.click()
+        expect(msr).to_be_checked()
+        expect(page.get_by_test_id("identity-hold-note")).to_contain_text("through the reference adapter")
+        switch.click()
+        expect(switch).to_have_attribute("aria-checked", "false")
+        _switch_settled(page, "identity-hold-switch", on=False)
+        _shot(page, "i7-04-msr-chosen-off")
+        assert app.runtime.identity_hold_view()["enabled"] is False
+        page.close()

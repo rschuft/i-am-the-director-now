@@ -125,6 +125,52 @@ def test_subjects_get_a_face_and_a_full_panel_and_the_background_comes_last(tmp_
         "Panel 3: Ben, a close-up of the face. Panel 4: Ben, full view. Panel 5: the location, Kitchen.")
 
 
+def test_a_subject_with_several_views_gets_one_panel_per_view_in_sheet_order(tmp_path: Path) -> None:
+    """For the Cast slice: N supplied views per subject (face, three-quarter, profile, full), no crop; a subject with
+    one image keeps exactly the single-view sheet (same key and bytes as before views existed)."""
+    paths = {k: _png(tmp_path / f"{k}.png", size, color) for k, size, color in (
+        ("face", (400, 400), (200, 150, 120)), ("three_quarter", (420, 500), (180, 140, 110)),
+        ("profile", (380, 480), (160, 130, 100)), ("full", (300, 700), (90, 90, 140)))}  # fmt: skip
+    sha = {k: hashlib.sha256(Path(v).read_bytes()).hexdigest() for k, v in paths.items()}
+    given = (rs.SheetView("full", paths["full"], sha["full"]), rs.SheetView("face", paths["face"], sha["face"]),
+             rs.SheetView("profile", paths["profile"], sha["profile"]))  # fmt: skip
+    anna = rs.SheetSource(1, "subject", "user", "Anna", paths["face"], sha["face"], given)
+    image, panels = rs.compose([anna], 768, 448)
+    assert [(p.kind, p.supplied) for p in panels] == [("face", True), ("profile", True), ("full", True)]
+    for panel, kind in zip(panels, ("face", "profile", "full")):  # each view whole, at its own aspect ratio
+        w, h = Image.open(paths[kind]).size
+        assert abs(panel.box[2] / panel.box[3] - w / h) < 0.05
+    assert rs.sheet_description([anna]) == ("Black background, no text. Panel 1: Anna, a close-up of the face. "
+                                            "Panel 2: Anna, profile view. Panel 3: Anna, full view.")  # fmt: skip
+    cache = rs.SheetCache(tmp_path / "sheets")
+    first, again = cache.sheet([anna], 768, 448), cache.sheet([anna], 768, 448)
+    assert again.reused and again.panels == first.panels and first.record()["views"] == "multi"
+    assert rs.png_bytes(image) == first.path.read_bytes()
+    with_three_quarter = rs.SheetSource(1, "subject", "user", "Anna", paths["face"], sha["face"],
+                                        (*given, rs.SheetView("three_quarter", paths["three_quarter"], sha["three_quarter"])))
+    assert rs.sheet_key([with_three_quarter], 768, 448) != first.key
+    assert [k for _, k in rs.panel_order([with_three_quarter])] == ["face", "three_quarter", "profile", "full"]
+    single = rs.SheetSource(1, "subject", "user", "Anna", paths["face"], sha["face"])
+    assert rs.sheet_key([single], 768, 448) != first.key and "views" not in cache.sheet([single], 768, 448).record()
+    assert rs.SheetSource.from_slot({"slot": 1, "role": "subject", "source": "user", "label": "A", "path": "p",
+                                     "sha256": "s", "views": [{"kind": "face", "path": "f", "sha256": "x"}]}).views[0].kind == "face"
+    with pytest.raises(ValueError, match="one of"):
+        rs.SheetView("back", "p", "s")
+    with pytest.raises(ValueError, match="only a subject"):
+        rs.SheetSource(2, "background", "user", "Room", "p", "s", (rs.SheetView("full", "p", "s"),))
+    with pytest.raises(ValueError, match="at most one view of each kind"):
+        rs.SheetSource(1, "subject", "user", "A", "p", "s", (rs.SheetView("face", "p", "s"), rs.SheetView("face", "q", "t")))
+
+
+def test_single_view_sheets_are_unchanged_by_the_view_support() -> None:
+    """The arm I run measured sheets made before views existed: the I7 table sheet's key is still the same."""
+    source = rs.SheetSource(1, "subject", "implicit", refs.IMPLICIT_LABEL, "x.png", "b" * 64)
+    identity = {"version": rs.SHEET_VERSION, "size": [768, 448], "face_crop": recipe.SHEET_FACE_CROP_FRACTION,
+                "panels": [[1, "subject", "b" * 64]]}  # fmt: skip
+    expected = hashlib.sha256(json.dumps(identity, sort_keys=True).encode("utf-8")).hexdigest()[:32]
+    assert rs.sheet_key([source], 768, 448) == expected
+
+
 def test_the_two_part_prompt(tmp_path: Path) -> None:
     start = _source(_png(tmp_path / "s.png", (768, 448), (1, 2, 3)), source="implicit", label=refs.IMPLICIT_LABEL)
     prompt, prefix = rs.two_part_prompt([start], "One woman is visible. She waves.", 4000)
@@ -241,7 +287,9 @@ class BothRig(AdapterRig):
         return self.runtime
 
 
-def test_both_installed_ingredients_is_preferred_and_the_owner_can_choose(tmp_path: Path) -> None:
+def test_both_installed_ingredients_is_preferred_and_the_owner_can_choose(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    """The design path when its measurement makes Ingredients the preferred mechanism (INGREDIENTS_PREFERRED)."""
+    monkeypatch.setattr(recipe, "INGREDIENTS_PREFERRED", True)
     rig = BothRig(tmp_path)
     with _client(rig) as c:
         assert c.get("/").status_code == 200
@@ -265,6 +313,28 @@ def test_both_installed_ingredients_is_preferred_and_the_owner_can_choose(tmp_pa
     assert first.model_bundle_id == HOLD_SHEET and first.reference_sheet is not None and first.reference_adapter is None
     assert second.model_bundle_id == HOLD_MSR and second.reference_adapter is not None and second.reference_sheet is None
     assert opening.recipe["reference_mode"] == "ingredients" and cont.recipe["reference_mode"] == "msr"
+
+
+def test_as_measured_ingredients_is_experimental_and_msr_stays_the_default(tmp_path: Path) -> None:
+    """I7 FAIL with the supervisor's amendment: offered, labelled experimental, never the default; off by default."""
+    assert (recipe.INGREDIENTS_OFFERED, recipe.INGREDIENTS_EXPERIMENTAL, recipe.INGREDIENTS_PREFERRED) == (True, True, False)
+    assert refs.IDENTITY_HOLD_DEFAULT is False
+    rig = BothRig(tmp_path)
+    with _client(rig) as c:
+        assert c.get("/").status_code == 200
+        hold = c.get("/api/settings").json()["identity_hold"]
+        assert hold["enabled"] is False and hold["mechanism"] == "msr" and hold["caveat"] is None
+        labels = {m["id"]: (m["label"], m["experimental"]) for m in hold["mechanisms"]}
+        assert labels == {"ingredients": ("Reference sheet (IC-LoRA Ingredients) - experimental", True),
+                          "msr": ("Reference adapter (Licon MSR)", False)}  # fmt: skip
+        chosen = c.put("/api/settings/identity-hold", json={"enabled": False, "mechanism": "ingredients"}).json()
+        assert chosen["identity_hold"]["mechanism"] == "ingredients" and chosen["identity_hold"]["enabled"] is False
+        assert chosen["identity_hold"]["caveat"] == recipe.INGREDIENTS_CAVEAT and "single-view" in recipe.INGREDIENTS_CAVEAT
+    only = BothRig(tmp_path / "only", adapter=None)  # Ingredients alone: it is the mechanism, still experimental
+    with _client(only) as c:
+        assert c.get("/").status_code == 200
+        hold = c.get("/api/settings").json()["identity_hold"]
+        assert hold["mechanism"] == "ingredients" and hold["enabled"] is False and hold["caveat"] == recipe.INGREDIENTS_CAVEAT
 
 
 def test_ingredients_sends_the_sheet_the_two_part_prompt_and_keeps_the_guide(tmp_path: Path) -> None:

@@ -336,6 +336,7 @@ export interface HoldMechanism {
   id: "ingredients" | "msr";
   label: string;
   available: boolean;
+  experimental?: boolean;
   note?: string;
 }
 
@@ -354,6 +355,7 @@ export interface IdentityHold {
   reload_note?: string; // switching reloads the video model before the next segment
   mechanism?: "ingredients" | "msr" | null; // post-S13 I7: the mechanism in use (null: none loaded)
   mechanisms?: HoldMechanism[];
+  caveat?: string | null; // the mechanism's measured limitation (post-S13 I7); null: the I5 caveat
   reference_sheet?: { id: string; sha256: string; method: string } | null;
 }
 

@@ -255,7 +255,7 @@ function IdentityHoldSection({ hold, onChanged }: { hold: IdentityHold | null; o
       )}
       {available && (
         <p className="field-note" data-testid="identity-hold-caveat">
-          {IDENTITY_HOLD_CAVEAT}
+          {hold?.caveat || IDENTITY_HOLD_CAVEAT}
         </p>
       )}
       {error && <p className="field-error">{error}</p>}

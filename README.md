@@ -218,15 +218,17 @@ affect every render; binding only adds the trigger.
   of one scene has the same size); the new size starts with the next image you add. Larger is
   sharper (skin, hair and fabric detail), not more stable: faces drift at the large sizes as
   much as at 768×448, so the default stays 768×448 (see *Known limitations*).
-- **Identity hold** (on/off, **off by default**): with the Licon MSR reference adapter installed
-  (a `reference-adapter` LoRA, see *Your own LoRAs*), every new segment is also conditioned on the
+- **Identity hold** (on/off, **off by default**): with an identity-hold model installed (the Licon MSR
+  reference adapter, or the experimental IC-LoRA Ingredients reference sheet, see *Your own LoRAs*), every new segment
+  is also conditioned on the references. With both installed, Settings lets you choose which; with
+  Licon MSR (a `reference-adapter` LoRA, see *Your own LoRAs*), every new segment is conditioned on the
   scene's reference images through the adapter: exactly your usable set (subjects first, the
   background last), or, without references, the starting image as reference 1; the LTX prompt then
   starts with "Image 1: Anna. Image 2: the setting, Kitchen." (or "Image 1:" before the scene's
   description), and the scene-reference guide is not used. It applies from the next segment and is
   remembered. The adapter's weights are loaded only while it is on, so switching reloads the video
   model before the next segment (that segment takes about 40-60 s longer; the scene keeps playing).
-  Without the adapter the switch is disabled and says why. It is off by default because it did not
+  Without either model the switch is disabled and says why. It is off by default because it did not
   pass the identity test (`docs\build-provenance.md`, I5 and I5b): it keeps the opening face closer
   for a few segments, but faces still drift, darken and age.
 - **Hold opening look** (on/off, **off by default**): every new segment's overall brightness and
@@ -298,7 +300,7 @@ The page uses the loopback HTTP API (S07):
 | `GET /api/settings` | The editable prompts (text, shipped default, edited or not) and the size choices with their measured action time. |
 | `PUT /api/settings/prompts/{id}` | JSON `{"text": "..."}`: save an edit of `director_system` or `appearance_request` (applies from the next direction). |
 | `POST /api/settings/prompts/{id}/restore` | Back to the shipped text. |
-| `PUT /api/settings/identity-hold` | JSON `{"enabled": true}`: switch Identity hold (applies from the next segment; saved). `409` with the reason when no usable reference adapter is loaded. `GET /api/settings` and the `references` part of `GET /api/state` show its state (`identity_hold`). |
+| `PUT /api/settings/identity-hold` | JSON `{"enabled": true}` (optionally `"mechanism": "ingredients"` or `"msr"`): switch Identity hold and/or choose its mechanism (applies from the next segment; saved). `409` with the reason when no usable mechanism is loaded. `GET /api/settings` and the `references` part of `GET /api/state` show its state (`identity_hold`). |
 | `PUT /api/settings/tone-hold` | JSON `{"enabled": true}`: switch Hold opening look (applies from the next segment; saved; no reload). `GET /api/settings` and `GET /api/state` show its state (`tone_hold`). |
 | `POST /api/playback` | Lease heartbeat/release for the media the player holds (kept across restarts until they expire). |
 | `GET /media/{id}/{file}` | Published media and the normalized upload, with HTTP range requests; `action.fmp4` is a segment's action remuxed for the player's gapless timeline. |
@@ -618,6 +620,17 @@ notes = "..."                        # optional
   Apache-2.0): its slot embedding drives *Identity hold*. Unlike an `identity` LoRA it is fused
   **only while Identity hold is on**: with the switch off the renders are exactly those without the
   folder (the same GPU bundle id).
+  A `reference-sheet` LoRA (kind `reference-sheet`, factor pairs only, `reference_downscale_factor` 1) is
+  **Lightricks' LTX-2.5 IC-LoRA Ingredients** (`Lightricks/LTX-2.5-22b-IC-LoRA-Ingredients`, gated, LTX-2.x
+  Community License; file `ltx-2.5-22b-ic-lora-ingredients-0.9.safetensors` in
+  `.local\models\overrides\lora\ic-lora-ingredients\` with `manifest.toml`: `kind = "reference-sheet"`,
+  `strength = 1.0`). It is Identity hold's **experimental** second mechanism: the scene's references (or the
+  starting image) are composed into one reference sheet (per person a face close-up and the whole photo, the
+  background, on black, no text) that conditions every new segment, and the prompt gets the model's two parts
+  ("Reference sheet: ... Generated video: ..."). Like the adapter it is fused only while it is the mechanism in
+  use with the switch on. Measured with one photo per person it **copied the sheet's layout into the video**
+  instead of using it as a reference (`docs\build-provenance.md`, I7), so it is off by default and never chosen
+  automatically when the adapter is installed; it waits for multi-view cast sheets.
 - **Checks at startup (from the file header, no weights read):** every pair is
   complete, **every** target is a weight of the LTX-2.5 transformer (nothing is
   silently dropped), and the factor shapes fit those weights. `base_model` is
@@ -797,7 +810,9 @@ Measured on the target PC; none of them blocks the release. Details and numbers 
   still mentions people in a background image). *Identity hold* conditions the render on them
   through the Licon MSR adapter, but in the I5 tests it did not stop faces drifting, darkening or
   ageing over six segments (it kept the opening face closer and held the hood for longer); it is off
-  by default. With Identity hold off everything renders exactly as before.
+  by default. The experimental IC-LoRA Ingredients mechanism, measured with one photo per person
+  (I7), reproduced the reference sheet's panel layout (side-by-side panels between black bars) in
+  the video. With Identity hold off everything renders exactly as before.
 - **Clothing and new people are only partly tracked.** A direction that changes clothing
   ("he puts on a red scarf") or brings someone in ("a second person walks in") is carried
   out, and a requested scarf stayed on in the tests, but the small director updates the

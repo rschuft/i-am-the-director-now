@@ -156,12 +156,19 @@ INGREDIENTS_PROMPT_CONVENTION = "ingredients-two-part-v1"
 # The deterministic face close-up of a subject panel (no face detection in the app): a square crop, side
 # FACE_CROP_FRACTION of the image height (at most its width), horizontally centred, from the top edge.
 SHEET_FACE_CROP_FRACTION = 0.6
-# Whether the app offers the mechanism at all: decided by its measurement (docs/build-provenance.md "Identity hold
-# through IC-LoRA Ingredients (post-S13 I7)"). False: an installed reference-sheet LoRA is reported unavailable with
-# INGREDIENTS_WITHHELD, never fused and never chosen; identity hold keeps the MSR mechanism when that is installed.
-INGREDIENTS_OFFERED = False
+# How the app offers the mechanism, decided by its measurement (docs/build-provenance.md "Identity hold through IC-LoRA
+# Ingredients (post-S13 I7)"). INGREDIENTS_OFFERED False: an installed reference-sheet LoRA is reported unavailable
+# with INGREDIENTS_WITHHELD, never fused and never chosen. INGREDIENTS_EXPERIMENTAL: offered, labelled experimental,
+# with INGREDIENTS_CAVEAT under the switch. INGREDIENTS_PREFERRED: the mechanism identity hold uses when both are
+# installed and the Owner never chose (else MSR).
+INGREDIENTS_OFFERED = True
+INGREDIENTS_EXPERIMENTAL = True
+INGREDIENTS_PREFERRED = False
 INGREDIENTS_WITHHELD = ("Identity hold through a reference sheet (IC-LoRA Ingredients) is not offered: it has not "
                         "passed its measurement (I7).")
+INGREDIENTS_CAVEAT = ("Experimental: measured only with single-view sheets (one photo per person), the renders "
+                      "reproduced the sheet's panel layout instead of using it as a reference. Off by default; to be "
+                      "re-measured with multi-view cast sheets.")
 
 # --- Hold opening look (post-S13 T1) ----------------------------------------------------------------------
 # A request's optional ``tone_hold`` names the scene's anchor look (media/tone.py: global CIELAB statistics of the
