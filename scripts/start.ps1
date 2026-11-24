@@ -33,11 +33,6 @@
     in place): sets IATDN_DISABLE_OVERRIDES=all. To ignore single slots, set the variable
     yourself, e.g.  $env:IATDN_DISABLE_OVERRIDES = 'director'
 
-.PARAMETER UseMyTransformerOverride
-    Render every scene on your LTX transformer replacement in .local\models\overrides for this
-    run instead of the official transformer: sets IATDN_USE_TRANSFORMER_OVERRIDE=1 (Ingredients
-    scenes still render on the official transformer).
-
 .NOTES
     Test seam: when IATDN_STATE_ROOT names an absolute folder, the doctor's preflight and the
     app keep the scene database, media, logs and prompt edits in its data, media, logs and
@@ -50,8 +45,7 @@ param(
     [int]$Port = 8765,
     [switch]$Open,
     [switch]$NoWarmup,
-    [switch]$NoOverrides,
-    [switch]$UseMyTransformerOverride
+    [switch]$NoOverrides
 )
 
 Set-StrictMode -Version Latest
@@ -76,7 +70,6 @@ foreach ($name in 'VIRTUAL_ENV', 'CONDA_PREFIX', 'PYTHONHOME', 'PYTHONPATH') {
     Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
 }
 if ($NoOverrides) { $env:IATDN_DISABLE_OVERRIDES = 'all' }  # this process and its children only
-if ($UseMyTransformerOverride) { $env:IATDN_USE_TRANSFORMER_OVERRIDE = '1' }  # likewise
 if (Test-Path -LiteralPath 'Env:IATDN_STATE_ROOT') {
     Write-Host "[start] State root (IATDN_STATE_ROOT): $env:IATDN_STATE_ROOT"  # checked by the doctor and the app
 }

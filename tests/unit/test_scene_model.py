@@ -225,8 +225,8 @@ def test_ingredients_scenes_render_on_the_official_bundle_chosen_at_scene_start(
 
 
 def test_an_official_bundle_equal_to_the_default_never_restarts_the_worker(tmp_path) -> None:  # noqa: ANN001
-    """Since the official transformer is every scene's default (Owner decision 2026-11-23) an Ingredients bundle is
-    the default's files plus the fused reference-sheet LoRA; when the two ids are equal nothing switches."""
+    """Without a transformer override the default bundle has the official transformer, so the Ingredients bundle may
+    end up with the same id; when the two ids are equal nothing switches (neither early, post-S13 W1, nor at render)."""
     same = Site(tmp_path, bundles={False: GPU, "msr": HOLD_MSR, "ingredients": GPU})
     rt = same.start()
     try:

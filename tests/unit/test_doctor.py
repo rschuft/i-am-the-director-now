@@ -379,22 +379,6 @@ def test_overrides_disabled_by_the_environment(tmp_path) -> None:
     assert any("IATDN_DISABLE_OVERRIDES" in line for line in lines)  # start.ps1 stops before launching
 
 
-def test_the_transformer_override_is_reported_unused_unless_opted_in(tmp_path) -> None:
-    """The Owner's decision of 2026-11-23: the official transformer is the default; the override only on request."""
-    root = _clone(tmp_path)
-    slot = Settings(root).models_overrides_dir / "transformer"
-    slot.mkdir(parents=True)
-    (slot / "remix.safetensors").write_bytes(b"x")
-    off = doctor.check_overrides(_ctx(root))
-    assert off.status == OK and off.detail.startswith("none (the downloaded models are used); disabled: transformer")
-    assert "IATDN_USE_TRANSFORMER_OVERRIDE=1" in off.detail
-    on = doctor.check_overrides(_ctx(root, base_env={"IATDN_USE_TRANSFORMER_OVERRIDE": "1"}))
-    assert on.status == OK and on.detail.startswith("files in transformer") and "disabled" not in on.detail
-    bad = _ctx(root, base_env={"IATDN_USE_TRANSFORMER_OVERRIDE": "remix"}, port=_free_port())
-    check = doctor.check_overrides(bad)
-    assert check.status == FAIL and "'remix'" in check.detail and "IATDN_USE_TRANSFORMER_OVERRIDE" in check.fix
-
-
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))

@@ -208,10 +208,7 @@ class Site:
 
 
 @pytest.fixture
-def site(tmp_path, monkeypatch) -> Site:
-    # The override mechanism's own tests opt into the transformer slot: since the Owner's decision of 2026-11-23 it is
-    # used only on request (the default's tests: test_the_official_transformer_is_the_default_*).
-    monkeypatch.setenv(ov.TRANSFORMER_OPT_IN_ENV, "1")
+def site(tmp_path) -> Site:
     return Site(tmp_path / "clone")
 
 
@@ -713,103 +710,3 @@ def test_the_worker_sees_the_slots_the_app_disabled(site, monkeypatch) -> None:
     monkeypatch.setenv(ov.DISABLE_ENV, env[ov.DISABLE_ENV])  # the worker process's environment
     assert worker.verify_ltx_bundle(launch.bundle_id).source == "default"
     assert ov.disabled_setting(frozenset()) == "" and ov.disabled_slots({ov.DISABLE_ENV: ""}) == frozenset()
-
-
-# --- the official transformer is the default (Owner decision 2026-11-23) ---------------------------------------------
-
-
-def _remix_and_text_encoder(site: Site) -> None:
-    write_safetensors(site.slot("transformer") / "remix.safetensors", STRUCTURES["transformer"], fill=7)
-    write_safetensors(site.slot("text_encoder") / "te.safetensors", STRUCTURES["text_encoder"], fill=3)
-
-
-def test_the_official_transformer_is_the_default_and_the_text_encoder_override_stays(site, monkeypatch) -> None:
-    _remix_and_text_encoder(site)
-    opted = select_bundle(site.settings, "ltx")  # the fixture opted in: both overrides
-    assert {_report(opted, s).status for s in ("transformer", "text_encoder")} == {"selected"}
-    monkeypatch.delenv(ov.TRANSFORMER_OPT_IN_ENV)
-    opened: list[Path] = []
-    real_sha = ov.sha256_file
-    monkeypatch.setattr(ov, "sha256_file", lambda p: opened.append(Path(p)) or real_sha(p))
-    (site.settings.cache_dir / "model-hashes.json").unlink()  # a cached hash would hide a read
-    gpu = select_bundle(site.settings, "ltx")
-    report = _report(gpu, "transformer")
-    assert (report.status, report.files, report.reason) == ("disabled", ("remix.safetensors",), ov.NOT_OPTED_IN_REASON)
-    assert "IATDN_USE_TRANSFORMER_OVERRIDE=1" in report.reason
-    assert _report(gpu, "text_encoder").status == "selected"  # the Owner named only the transformer
-    by_role = {f.role: f for f in gpu.identity}
-    assert by_role[ROLE["transformer"]].source == "default" and by_role[ROLE["text_encoder"]].source == "override"
-    assert all("transformer" not in p.parts for p in opened)  # the remix is neither hashed nor opened
-    # Exactly the bundle of a launch whose transformer slot is empty.
-    shutil.rmtree(site.slot("transformer"))
-    assert select_bundle(site.settings, "ltx").bundle_id == gpu.bundle_id
-    assert gpu.bundle_id != opted.bundle_id
-    # Explicit arguments win over the environment.
-    _remix_and_text_encoder(site)
-    assert select_bundle(site.settings, "ltx", transformer_override=True).bundle_id == opted.bundle_id
-    monkeypatch.setenv(ov.TRANSFORMER_OPT_IN_ENV, "1")
-    assert select_bundle(site.settings, "ltx", transformer_override=False).bundle_id == gpu.bundle_id
-    assert select_bundle(site.settings, "director").bundle_id  # the director bundle has no transformer slot
-
-
-def test_the_official_transformer_is_the_default_so_ingredients_differs_only_by_its_lora(site, monkeypatch) -> None:
-    """Post-S13 I8 on the new default: the Ingredients bundle (official transformer) and the default bundle are the
-    same files; without a reference-sheet LoRA fused they are the same bundle, so an I8 switch has nothing to do."""
-    _remix_and_text_encoder(site)
-    monkeypatch.delenv(ov.TRANSFORMER_OPT_IN_ENV)
-    default = select_bundle(site.settings, "ltx")
-    official = select_bundle(site.settings, "ltx", official_transformer=True)
-    assert official.bundle_id == default.bundle_id and official.identity == default.identity
-    monkeypatch.setenv(ov.TRANSFORMER_OPT_IN_ENV, "1")  # opted in: the remix is the default, Ingredients is not
-    remix = select_bundle(site.settings, "ltx")
-    official = select_bundle(site.settings, "ltx", official_transformer=True)
-    assert official.bundle_id == default.bundle_id != remix.bundle_id
-    assert _report(official, "transformer").reason == ov.OFFICIAL_REASON
-    monkeypatch.setenv(ov.DISABLE_ENV, "transformer")  # the test switch keeps its own reason
-    official = select_bundle(site.settings, "ltx", official_transformer=True)
-    assert _report(official, "transformer").reason == ov.DISABLED_REASON
-
-
-@pytest.mark.parametrize("value, expected", [
-    (None, False), ("", False), ("0", False), ("false", False), ("Off", False), ("no", False),
-    ("1", True), ("true", True), (" ON ", True), ("yes", True)])  # fmt: skip
-def test_the_transformer_override_opt_in_values(value, expected) -> None:
-    env = {} if value is None else {ov.TRANSFORMER_OPT_IN_ENV: value}
-    assert ov.transformer_override_opted_in(env) is expected
-    assert ov.opt_in_setting(expected) == ("1" if expected else "0")
-
-
-def test_a_mistyped_transformer_opt_in_stops_the_selection(site, monkeypatch) -> None:
-    with pytest.raises(ov.OverrideSettingError, match="IATDN_USE_TRANSFORMER_OVERRIDE='remix'"):
-        ov.transformer_override_opted_in({ov.TRANSFORMER_OPT_IN_ENV: "remix"})
-    monkeypatch.setenv(ov.TRANSFORMER_OPT_IN_ENV, "remix")
-    with pytest.raises(ov.OverrideSettingError):
-        select_bundle(site.settings, "ltx")
-
-
-def test_the_worker_sees_the_transformer_choice_the_app_made(site, monkeypatch) -> None:
-    from i_am_the_director_now.inference import worker
-    from i_am_the_director_now.inference.client import WorkerConfig, worker_environment
-
-    monkeypatch.setattr("i_am_the_director_now.settings.load_settings", lambda: site.settings)
-    _remix_and_text_encoder(site)
-    monkeypatch.delenv(ov.TRANSFORMER_OPT_IN_ENV)
-    launch = select_bundle(site.settings, "ltx")
-    cfg = WorkerConfig(allow_roots=(site.settings.media_dir,), cwd=site.settings.local_dir,
-                       extra_env=((ov.TRANSFORMER_OPT_IN_ENV, ov.opt_in_setting(False)),))  # fmt: skip
-    monkeypatch.setenv(ov.TRANSFORMER_OPT_IN_ENV, "1")  # whatever the app's own environment says later
-    env = worker_environment(cfg)
-    assert env[ov.TRANSFORMER_OPT_IN_ENV] == "0"
-    monkeypatch.setenv(ov.TRANSFORMER_OPT_IN_ENV, env[ov.TRANSFORMER_OPT_IN_ENV])  # the worker process's environment
-    assert worker.verify_ltx_bundle(launch.bundle_id).bundle_id == launch.bundle_id
-
-
-def test_the_launch_hands_its_selection_switches_to_the_worker(tmp_path) -> None:
-    from i_am_the_director_now.domain.runtime import with_selection_env
-    from i_am_the_director_now.inference.client import WorkerConfig
-
-    cfg = WorkerConfig(allow_roots=(tmp_path,), cwd=tmp_path,
-                       extra_env=(("A", "1"), (ov.DISABLE_ENV, "all"), (ov.TRANSFORMER_OPT_IN_ENV, "1")))  # fmt: skip
-    env = dict(with_selection_env(cfg, frozenset({"director"}), False).extra_env)
-    assert env == {"A": "1", ov.DISABLE_ENV: "director", ov.TRANSFORMER_OPT_IN_ENV: "0"}
-    assert dict(with_selection_env(cfg, frozenset(), True).extra_env)[ov.TRANSFORMER_OPT_IN_ENV] == "1"

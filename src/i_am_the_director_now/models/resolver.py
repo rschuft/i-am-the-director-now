@@ -4,9 +4,7 @@
 written by ``python -m i_am_the_director_now.models fetch``); the application never downloads at
 startup. :func:`select_bundle` (S11) returns the EFFECTIVE bundle for a launch: the downloaded
 defaults plus every file-drop override in ``.local/models/overrides/<slot>/`` that passes its
-checks (:mod:`.overrides`), with its immutable identity and bundle id. The transformer override is
-opt-in (Owner decision 2026-11-23): without ``IATDN_USE_TRANSFORMER_OVERRIDE=1`` every LTX bundle
-renders on the official (downloaded) transformer. Overrides are read only
+checks (:mod:`.overrides`), with its immutable identity and bundle id. Overrides are read only
 here, once per launch; the GPU worker re-resolves at its own start only to prove it still sees
 the same bundle id.
 """
@@ -23,8 +21,6 @@ from i_am_the_director_now.models.formats import read_safetensors_header
 from i_am_the_director_now.models.manifest import BUNDLE_SPECS, read_bundle_manifest
 from i_am_the_director_now.models.overrides import (
     DEFAULT,
-    NOT_OPTED_IN_REASON,
-    OFFICIAL_REASON,
     disabled_slots,
     FileIdentity,
     HashCache,
@@ -33,7 +29,6 @@ from i_am_the_director_now.models.overrides import (
     select_director_override,
     select_lora_slot,
     select_ltx_overrides,
-    transformer_override_opted_in,
     unknown_entries,
 )
 from i_am_the_director_now.settings import Settings
@@ -107,7 +102,6 @@ def _default_identities(settings: Settings, name: str, base: ResolvedBundle) -> 
 def select_bundle(
     settings: Settings, name: str, *, use_overrides: bool = True, disabled: frozenset[str] | None = None,
     reference_adapter: bool = False, reference_sheet: bool = False, official_transformer: bool = False,
-    transformer_override: bool | None = None,
 ) -> SelectedBundle:
     """The effective bundle ``name`` for this launch (defaults + validated overrides).
 
@@ -125,31 +119,15 @@ def select_bundle(
 
     ``official_transformer`` (post-S13 I8): the downloaded (official) transformer instead of a transformer override,
     every other slot as usual (the scene bundle of an Ingredients scene: :func:`select_ingredients_bundle`).
-
-    ``transformer_override`` (Owner decision 2026-11-23): whether the ``transformer`` slot's override may be adopted at
-    all; ``None`` reads ``IATDN_USE_TRANSFORMER_OVERRIDE`` (:func:`~.overrides.transformer_override_opted_in`, off
-    by default). Off, the slot is reported ``disabled`` (``NOT_OPTED_IN_REASON``), never opened or hashed, and the
-    bundle renders on the official transformer: then the default bundle and an Ingredients bundle differ only in the
-    fused reference-sheet LoRA.
     """
     if reference_adapter and reference_sheet:
         raise ValueError("an identity-hold bundle fuses the reference adapter or the reference-sheet LoRA, not both")
     if disabled is None:
         disabled = disabled_slots()
-    disabled = frozenset(disabled)
-    reasons: dict[str, str] = {}
     if official_transformer:
         if name != "ltx":
             raise ValueError("only the LTX bundle has a transformer")
-        if TRANSFORMER_SLOT not in disabled:
-            reasons[TRANSFORMER_SLOT] = OFFICIAL_REASON
-        disabled = disabled | {TRANSFORMER_SLOT}
-    if name == "ltx" and TRANSFORMER_SLOT not in disabled:
-        if transformer_override is None:
-            transformer_override = transformer_override_opted_in()
-        if not transformer_override:
-            reasons[TRANSFORMER_SLOT] = NOT_OPTED_IN_REASON
-            disabled = disabled | {TRANSFORMER_SLOT}
+        disabled = frozenset(disabled) | {TRANSFORMER_SLOT}
     base = resolve_bundle(settings, name)
     files = _default_identities(settings, name, base)
     reports: tuple = ()
@@ -157,10 +135,8 @@ def select_bundle(
     if use_overrides:
         hashes = HashCache(hash_cache_file(settings))
         defaults = {role: f.path for role, f in files.items()}
-        if name == "ltx":
-            adopted, reports = select_ltx_overrides(settings.models_overrides_dir, defaults, hashes, disabled, reasons)
-        else:
-            adopted, reports = select_director_override(settings.models_overrides_dir, defaults, hashes, disabled)
+        select = select_ltx_overrides if name == "ltx" else select_director_override
+        adopted, reports = select(settings.models_overrides_dir, defaults, hashes, disabled)
         if name == "ltx":
             transformer = BUNDLE_SPECS[name].files[0]
             loras, lora_reports = select_lora_slot(
@@ -200,9 +176,7 @@ def select_ingredients_bundle(settings: Settings, *, disabled: frozenset[str] | 
 
     The official (downloaded) LTX transformer, because Ingredients works only there (X5: the remix transformer pastes
     the sheet's face panel in as an inset); every other slot exactly as :func:`select_bundle` adopts it (the text
-    encoder override included); the reference-sheet IC-LoRA fused. The app and the worker both select it here. Since
-    the official transformer is every scene's default (Owner decision 2026-11-23), this is the default bundle plus the
-    fused reference-sheet LoRA, unless the launch opted into the transformer override.
+    encoder override included); the reference-sheet IC-LoRA fused. The app and the worker both select it here.
     """
     return select_bundle(settings, "ltx", disabled=disabled, reference_sheet=True, official_transformer=True)
 

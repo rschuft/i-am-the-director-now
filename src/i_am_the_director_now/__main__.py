@@ -23,11 +23,7 @@ from uvicorn.logging import DefaultFormatter  # noqa: E402
 
 from i_am_the_director_now import __version__  # noqa: E402
 from i_am_the_director_now.childproc import rotate_logs  # noqa: E402
-from i_am_the_director_now.models.overrides import (  # noqa: E402
-    OverrideSettingError,
-    disabled_slots,
-    transformer_override_opted_in,
-)
+from i_am_the_director_now.models.overrides import OverrideSettingError, disabled_slots  # noqa: E402
 from i_am_the_director_now.server.api import AppServer as _StreamEndingServer  # noqa: E402
 from i_am_the_director_now.server.api import uvicorn_config  # noqa: E402
 from i_am_the_director_now.settings import DEFAULT_PORT, STATE_ROOT_ENV, StateRootError, load_settings  # noqa: E402
@@ -72,7 +68,6 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging()
     try:
         disabled_slots()  # a mistyped IATDN_DISABLE_OVERRIDES stops the launch before anything starts
-        transformer_override_opted_in()  # so does a mistyped IATDN_USE_TRANSFORMER_OVERRIDE
         settings = load_settings(port=args.port)  # so does an unusable IATDN_STATE_ROOT (never a .local fallback)
     except (OverrideSettingError, StateRootError) as exc:
         log.error("%s", exc)

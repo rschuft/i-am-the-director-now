@@ -509,35 +509,18 @@ def check_disk(ctx: Context, missing_model_bytes: int, usage: Callable[[Path], A
 
 
 def check_overrides_setting(ctx: Context) -> Check | None:
-    """FAIL for an unknown ``IATDN_DISABLE_OVERRIDES`` or ``IATDN_USE_TRANSFORMER_OVERRIDE`` value (the app would
-    refuse to start)."""
-    from i_am_the_director_now.models.overrides import (
-        DISABLE_ENV,
-        TRANSFORMER_OPT_IN_ENV,
-        OverrideSettingError,
-        disabled_slots,
-        transformer_override_opted_in,
-    )
+    """FAIL for an unknown ``IATDN_DISABLE_OVERRIDES`` value (the app would refuse to start)."""
+    from i_am_the_director_now.models.overrides import DISABLE_ENV, OverrideSettingError, disabled_slots
 
-    for name, parse in ((DISABLE_ENV, disabled_slots), (TRANSFORMER_OPT_IN_ENV, transformer_override_opted_in)):
-        try:
-            parse(ctx.base_env)
-        except OverrideSettingError as exc:
-            return Check("overrides", FAIL, str(exc), f"fix or remove the {name} environment variable")
+    try:
+        disabled_slots(ctx.base_env)
+    except OverrideSettingError as exc:
+        return Check("overrides", FAIL, str(exc), f"fix or remove the {DISABLE_ENV} environment variable")
     return None
 
 
 def check_overrides(ctx: Context) -> Check:
-    from i_am_the_director_now.models.overrides import (
-        DISABLED,
-        DISABLED_REASON,
-        NOT_OPTED_IN_REASON,
-        OPT_IN_SLOT,
-        SLOTS,
-        disabled_slots,
-        transformer_override_opted_in,
-        unknown_entries,
-    )
+    from i_am_the_director_now.models.overrides import DISABLED, DISABLED_REASON, SLOTS, disabled_slots, unknown_entries
 
     invalid = check_overrides_setting(ctx)
     if invalid is not None:
@@ -546,14 +529,12 @@ def check_overrides(ctx: Context) -> Check:
     root = ctx.settings.models_overrides_dir
     used = sorted(s for s in SLOTS if (root / s).is_dir() and any((root / s).iterdir()))
     ignored = [s for s in used if s in disabled]
-    held = [s for s in used if s == OPT_IN_SLOT and s not in disabled and not transformer_override_opted_in(ctx.base_env)]
-    used = [s for s in used if s not in disabled and s not in held]
+    used = [s for s in used if s not in disabled]
     unknown = unknown_entries(root)
     if unknown:
         return Check("overrides", WARN, "; ".join(r.reason for r in unknown[:3]),
                      rf"move or delete it; slots are {', '.join(SLOTS)}")  # fmt: skip
     off = f"; {DISABLED}: {', '.join(ignored)} ({DISABLED_REASON})" if ignored else ""
-    off += f"; {DISABLED}: {', '.join(held)} ({NOT_OPTED_IN_REASON})" if held else ""
     if not used:
         return Check("overrides", OK, f"none (the downloaded models are used){off}")
     return Check("overrides", OK, f"files in {', '.join(used)}; validated at the next start "
