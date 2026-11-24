@@ -1183,27 +1183,51 @@ button.secondary.small.danger {
   color: var(--error);
 }
 
-.cast-photo-add {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 10px 0;
-}
-
 .cast-photos {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+
+/* Post-S13 C2a: the add control is the grid's first tile (new photos appear right after it, newest first). */
+.cast-photo-add {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 160px;
+  padding: 10px;
+  border: 2px dashed var(--line);
+  border-radius: 12px;
+  text-align: center;
+}
+
+.cast-add-button {
+  font-size: 15px;
+  font-weight: 600;
+  padding: 10px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--accent);
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.cast-add-button:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .cast-photo {
   background: var(--panel-2);
   border: 1px solid var(--line);
   border-radius: 12px;
-  padding: 10px;
+  padding: 8px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
 
@@ -1281,8 +1305,9 @@ button.secondary.small.danger {
 
 .cast-tools button.secondary.small,
 .cast-caption-head button.secondary.small {
-  height: 32px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
 }
 
 .cast-crop-row {
@@ -1292,13 +1317,13 @@ button.secondary.small.danger {
 }
 
 .cast-crop {
-  height: 64px;
+  height: 40px;
   border-radius: 6px;
   border: 1px solid var(--line);
 }
 
 .cast-crop.portrait {
-  height: 96px;
+  height: 56px;
 }
 
 .cast-caption {
@@ -1328,7 +1353,7 @@ button.secondary.small.danger {
 }
 
 .cast-caption-text {
-  min-height: 72px;
+  min-height: 48px;
   font-size: 13px;
 }
 
@@ -1385,6 +1410,89 @@ button.secondary.small.danger {
   height: 100%;
   background: var(--accent);
   transition: width 0.4s ease;
+}
+
+/* --- the training result (post-S13 C2a) ------------------------------------------------------------ */
+
+.cast-train-result {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.cast-train-result summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.cast-compare {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.cast-compare figure,
+.cast-samples figure {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.cast-compare video {
+  width: 288px;
+  height: auto;
+  border-radius: 6px;
+  background: #000;
+}
+
+.cast-compare-note {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.cast-loss {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.cast-loss svg {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  max-width: 100%;
+}
+
+.cast-loss-raw {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 0.6;
+  opacity: 0.6;
+}
+
+.cast-loss-trend {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.cast-samples {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.cast-samples video {
+  width: 100%;
+  border-radius: 4px;
+  background: #000;
 }
 
 .renders-paused {

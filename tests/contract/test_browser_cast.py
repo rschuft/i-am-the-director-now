@@ -138,7 +138,8 @@ def _shot(page, name: str) -> None:
 
 
 def _photo(page, index: int):
-    return page.get_by_test_id("cast-photo").nth(index)
+    """The ``index``-th photo added (post-S13 C2a: the grid shows the newest first; ``data-position`` is the order)."""
+    return page.locator(f'[data-testid="cast-photo"][data-position="{index + 1}"]')
 
 
 def test_the_cast_flow(edge, clips, tmp_path) -> None:

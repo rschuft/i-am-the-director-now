@@ -236,3 +236,40 @@ export function sheetStatusText(
   if (!sheet.card) return "Some views are missing: make the sheet again.";
   return `${sheet.used} of ${sheet.total} views used · use every view to use the sheet.`;
 }
+
+// --- layout and the training result (post-S13 C2a) ---------------------------------------------------
+
+/** The actor's photos newest first (the add tile sits before them, so a new photo appears beside it). */
+export function newestFirst<T extends { position: number }>(photos: T[]): T[] {
+  return [...photos].sort((a, b) => b.position - a.position);
+}
+
+/** The mean of each point and the ``window - 1`` points before it (the loss curve's trend line). */
+export function movingAverage(points: [number, number][], window: number): [number, number][] {
+  const n = Math.max(1, Math.floor(window));
+  return points.map((p, i) => {
+    const part = points.slice(Math.max(0, i - n + 1), i + 1);
+    return [p[0], part.reduce((sum, q) => sum + q[1], 0) / part.length] as [number, number];
+  });
+}
+
+/** An SVG path of ``points`` ([step, loss]) in a ``width`` x ``height`` box: steps left to right, loss bottom to top,
+ *  scaled to ``[lo, hi]`` (default: the points' own range). Empty for no points. */
+export function lossPath(points: [number, number][], width: number, height: number, lo?: number, hi?: number): string {
+  if (points.length === 0) return "";
+  const xs = points.map((p) => p[0]);
+  const x0 = Math.min(...xs);
+  const x1 = Math.max(...xs);
+  const min = lo ?? Math.min(...points.map((p) => p[1]));
+  const max = hi ?? Math.max(...points.map((p) => p[1]));
+  const sx = (x: number) => (x1 > x0 ? ((x - x0) / (x1 - x0)) * width : width / 2);
+  const sy = (y: number) => (max > min ? height - ((y - min) / (max - min)) * height : height / 2);
+  return points.map((p, i) => `${i === 0 ? "M" : "L"}${sx(p[0]).toFixed(1)},${sy(p[1]).toFixed(1)}`).join(" ");
+}
+
+/** "loss 0.978 → 0.839" (the first and the last trend value) for the curve's caption; null without points. */
+export function lossSummary(points: [number, number][], window: number): string | null {
+  if (points.length === 0) return null;
+  const trend = movingAverage(points, window);
+  return `loss ${trend[0][1].toFixed(3)} → ${trend[trend.length - 1][1].toFixed(3)}`;
+}

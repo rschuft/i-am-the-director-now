@@ -26,6 +26,7 @@ import {
   type CastPhoto,
   type CastView,
   type TrainingJob,
+  type TrainingResult,
 } from "./api";
 import {
   boxHint,
@@ -33,6 +34,10 @@ import {
   captionStatusText,
   displayScale,
   drawnBox,
+  lossPath,
+  lossSummary,
+  movingAverage,
+  newestFirst,
   moveBox,
   orientationOf,
   resizeBox,
@@ -51,6 +56,7 @@ import {
 } from "./castRules";
 
 const ACCEPT = "image/png,image/jpeg,image/webp";
+const FRAME_H = 200; // post-S13 C2a: a photo's frame height in the grid (was 360): compact cards
 const POLL_MS = 1500;
 
 function message(err: unknown): string {
@@ -390,31 +396,31 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted }: ActorEditorP
         Training captions start with the trigger (<code>{actor.trigger}</code>). {actor.ready} of {actor.photos.length} photos
         cropped{actor.views.length > 0 ? ` · views: ${actor.views.map((v) => VIEW_TEXT[v] ?? v).join(", ")}` : ""}.
       </p>
-      <div className="cast-photo-add">
-        <input
-          ref={files}
-          type="file"
-          accept={ACCEPT}
-          multiple
-          className="visually-hidden"
-          data-testid="cast-photo-files"
-          onChange={(e) => {
-            const list = Array.from(e.target.files ?? []);
-            e.target.value = "";
-            if (list.length) void upload(list);
-          }}
-        />
-        <button type="button" className="secondary small" data-testid="cast-add-photos" disabled={busy} onClick={() => files.current?.click()}>
-          Add photos
-        </button>
-        {uploading && (
-          <span className="field-note" data-testid="cast-uploading">
-            {uploading}
-          </span>
-        )}
-      </div>
       <div className="cast-photos">
-        {actor.photos.map((p) => (
+        {/* Post-S13 C2a: the add control is the grid's first tile and new photos appear right after it (newest
+            first), so adding never needs a scroll between the control and the new photo. */}
+        <div className="cast-photo-add" data-testid="cast-add-tile">
+          <input
+            ref={files}
+            type="file"
+            accept={ACCEPT}
+            multiple
+            className="visually-hidden"
+            data-testid="cast-photo-files"
+            onChange={(e) => {
+              const list = Array.from(e.target.files ?? []);
+              e.target.value = "";
+              if (list.length) void upload(list);
+            }}
+          />
+          <button type="button" className="cast-add-button" data-testid="cast-add-photos" disabled={busy} onClick={() => files.current?.click()}>
+            <span aria-hidden="true">+</span> Add photos
+          </button>
+          <span className="field-note" data-testid={uploading ? "cast-uploading" : undefined}>
+            {uploading ?? "New photos appear here, newest first."}
+          </span>
+        </div>
+        {newestFirst(actor.photos).map((p) => (
           <PhotoCard key={p.photo_id} photo={p} trigger={actor.trigger} detector={view.detector?.available ?? false} busy={busy} run={run} />
         ))}
       </div>
@@ -492,7 +498,63 @@ function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
           {last.message}
         </p>
       )}
+      {!mine && actor.training_result && <TrainingResultView result={actor.training_result} />}
     </div>
+  );
+}
+
+// --- the training result (post-S13 C2a) ------------------------------------------------------------
+
+const CURVE_W = 320;
+const CURVE_H = 96;
+
+function TrainingResultView({ result }: { result: TrainingResult }) {
+  const trend = movingAverage(result.loss, 25);
+  const values = result.loss.map((p) => p[1]);
+  const lo = values.length ? Math.min(...values) : 0;
+  const hi = values.length ? Math.max(...values) : 1;
+  const c = result.comparison;
+  return (
+    <details className="cast-train-result" data-testid="train-result" data-lora={result.lora_id} open>
+      <summary>
+        What the training learned · {result.lora_id} · {result.steps} steps
+      </summary>
+      {c && (
+        <div className="cast-compare" data-testid="train-compare">
+          <figure>
+            <video src={c.without_url} data-testid="train-without" autoPlay muted loop playsInline width={c.width} height={c.height} />
+            <figcaption>Without the LoRA (step {c.without_step})</figcaption>
+          </figure>
+          <figure>
+            <video src={c.with_url} data-testid="train-with" autoPlay muted loop playsInline width={c.width} height={c.height} />
+            <figcaption>With the LoRA (step {c.with_step})</figcaption>
+          </figure>
+          <p className="field-note cast-compare-note" data-testid="train-compare-prompt">
+            Same prompt and seed {c.seed}, {c.width}×{c.height}, {c.frames} frames, rendered by the trainer on {result.model}: “{c.prompt}”
+          </p>
+        </div>
+      )}
+      <div className="cast-loss" data-testid="train-loss">
+        <svg viewBox={`0 0 ${CURVE_W} ${CURVE_H}`} width={CURVE_W} height={CURVE_H} role="img" aria-label="Training loss by step">
+          <path d={lossPath(result.loss, CURVE_W, CURVE_H, lo, hi)} className="cast-loss-raw" />
+          <path d={lossPath(trend, CURVE_W, CURVE_H, lo, hi)} className="cast-loss-trend" />
+        </svg>
+        <span className="field-note">
+          {lossSummary(result.loss, 25) ?? "No loss recorded."} · steps 1–{result.steps}
+          {result.added_s !== null ? ` · the samples added ${Math.round(result.added_s)} s` : ""}
+        </span>
+      </div>
+      {result.samples.length > 0 && (
+        <div className="cast-samples" data-testid="train-samples">
+          {result.samples.map((s) => (
+            <figure key={s.step} data-testid="train-sample" data-step={s.step}>
+              <video src={s.url} autoPlay muted loop playsInline />
+              <figcaption>Step {s.step}</figcaption>
+            </figure>
+          ))}
+        </div>
+      )}
+    </details>
   );
 }
 
@@ -711,6 +773,7 @@ function PhotoCard({ photo, trigger, detector, busy, run }: PhotoCardProps) {
       className="cast-photo"
       data-testid="cast-photo"
       data-photo-id={photo.photo_id}
+      data-position={photo.position}
       data-box-origin={photo.box_origin ?? ""}
       data-view={photo.view ?? ""}
       data-faces={photo.faces.length}
@@ -718,7 +781,7 @@ function PhotoCard({ photo, trigger, detector, busy, run }: PhotoCardProps) {
       <div
         className="cast-frame"
         ref={frame}
-        style={{ aspectRatio: `${photo.width} / ${photo.height}`, width: `min(100%, ${Math.round((360 * photo.width) / photo.height)}px)` }}
+        style={{ aspectRatio: `${photo.width} / ${photo.height}`, width: `min(100%, ${Math.round((FRAME_H * photo.width) / photo.height)}px)` }}
         onPointerDown={(e) => begin("draw", e)}
         onPointerMove={onMove}
         onPointerUp={end}
@@ -845,7 +908,7 @@ function PhotoCard({ photo, trigger, detector, busy, run }: PhotoCardProps) {
           <textarea
             className="seed-prompt cast-caption-text"
             data-testid="cast-caption"
-            rows={3}
+            rows={2}
             value={caption}
             placeholder={photo.caption_status === "failed" ? "Write the caption" : "The director drafts a caption…"}
             onChange={(e) => {

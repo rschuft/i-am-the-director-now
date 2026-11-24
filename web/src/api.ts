@@ -679,6 +679,35 @@ export interface CastActor {
   views: string[];
   training_set?: TrainingSet; // post-S13 L1b: photos ready to train / needed
   sheet?: ActorSheet; // post-S13 L1c: the reference sheet's views and card
+  training_result?: TrainingResult | null; // post-S13 C2a: what the actor's current trained LoRA learned
+}
+
+/** Post-S13 C2a: one validation sample the trainer rendered at a step (a short silent clip). */
+export interface TrainingSample {
+  step: number;
+  url: string;
+}
+
+/** Post-S13 C2a: the result of the training that made the actor's current LoRA (stored with that LoRA). */
+export interface TrainingResult {
+  lora_id: string;
+  job_id: string;
+  steps: number;
+  loss: [number, number][]; // [step, loss], at most a few hundred points
+  samples: TrainingSample[];
+  comparison: {
+    prompt: string;
+    seed: number;
+    width: number;
+    height: number;
+    frames: number;
+    without_step: number;
+    with_step: number;
+    without_url: string;
+    with_url: string;
+  } | null;
+  added_s: number | null; // the training time the samples added
+  model: string; // the model the samples were rendered with
 }
 
 /** Post-S13 L1c: one view of an actor's reference sheet. */
