@@ -246,12 +246,16 @@ are left out and named. The file is temporary (*Download* it; it is then removed
 undownloaded one is removed at the next start) and must stay under 2 GiB.
 
 The status line shows *Initializing*, *Rendering next segment* or *Ready*, plus errors.
-While a direction is worked on, a **progress bar** next to it shows its steps: the
-director writing the prompt (CPU), the action render (conditioning, diffusion, decoding,
-encoding), finishing and publishing. Only the diffusion phase has a real
-count (the 8 + 3 denoising steps, shown as "diffusion 5/11" and a filling segment); the
-other steps show as running (striped) without a percentage. "+1 waiting" means another
-direction waits behind it. The bar clears to *Ready* when the scene publishes, fails or is
+While a direction is worked on, **one progress bar** next to it fills as the direction
+moves through its phases: the director writing the prompt (CPU), the action render
+(starting, conditioning, diffusion, decoding, encoding), finishing and publishing. Each
+phase has a fixed share of the bar (diffusion the largest), and the fill moves only when a
+phase is reported or a denoising step finishes, never with the clock: inside diffusion it
+moves step by step (shown as "diffusion 5/11"), and a phase without a count shows its share
+as a striped span. A direction split into parts fills one bar across its parts ("part 2/3"
+in the label), and the bar never goes backward. (It replaced the earlier bar of one segment
+per step, which never seemed to get past its first segment: the Owner's request of
+2026-11-24.) "+1 waiting" means another direction waits behind it. The bar clears to *Ready* when the scene publishes, fails or is
 replaced. The current scene's size (for example 768×448 · 24 FPS) is shown on the right.
 *History* (collapsed under the box) lists your directions verbatim, the prompt each one
 was rendered with, and its status.

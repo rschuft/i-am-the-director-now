@@ -29,7 +29,7 @@ import { heldMedia, Player, usePlayback, usePlaybackLeases, type PlaybackSegment
 import { currentSegment } from "./playback/machine";
 import { partsActive, partsOf, type PartsView } from "./partRules";
 import { ExportControl, HistoryPanel, ScenesPanel, ViewingBanner } from "./Scenes";
-import { progressFor, type ProgressView } from "./progress";
+import { advance, progressFor, type ProgressView } from "./progress";
 import { sceneModelNotice } from "./sceneModelRules";
 import { gpuIndicator, INDICATOR_TITLE, nextSceneIntent } from "./gpuRules";
 import { CastScreen } from "./Cast";
@@ -158,6 +158,10 @@ export function App() {
   useEffect(() => {
     if (lorasKey) void refreshCastActors();
   }, [lorasKey]);
+  // Post-S13 P1: one bar per direction that never goes backward (the last view is kept across a gap between parts).
+  const lastProgress = useRef<ProgressView | null>(null);
+  const progress = advance(lastProgress.current, progressFor(snapshot));
+  if (progress) lastProgress.current = progress;
   const liveKey = snapshot ? `${snapshot.epoch}:${snapshot.segments.length}:${snapshot.epoch_status}:${deletions}` : "";
 
   const setMode = useCallback(
@@ -235,7 +239,7 @@ export function App() {
     <div className="app">
       <StatusBar
         status={status}
-        progress={progressFor(snapshot)}
+        progress={progress}
         snapshot={snapshot}
         onSettings={() => setSettingsOpen(true)}
         onCast={() => setCastOpen(true)}
@@ -395,30 +399,32 @@ function Resolution({ snapshot }: { snapshot: StateSnapshot | null }) {
 }
 
 function RenderProgress({ view }: { view: ProgressView }) {
-  const current = view.steps.find((s) => s.state === "active");
+  // Post-S13 P1: one bar for the whole direction (progress.ts): the fill is the finished share and moves only on real
+  // events; a phase without a count shows a striped span for its share.
+  const fill = Math.round(view.fill * 1000) / 10;
+  const end = Math.max(fill, Math.round(view.phaseEnd * 1000) / 10);
   return (
     <span
       className="progress"
       data-testid="progress"
       data-revision={view.revision}
-      data-step={current?.key ?? ""}
+      data-phase={view.phase}
       title={`Direction #${view.revision}: ${view.title}`}
     >
-      <span className="progress-bar" role="list" aria-label="Render progress">
-        {view.steps.map((s) => (
-          <span
-            key={s.key}
-            role="listitem"
-            aria-label={`${s.label}: ${s.state}`}
-            className={`progress-seg ${s.state} ${s.state === "active" && s.fraction === null ? "indeterminate" : ""}`}
-            data-key={s.key}
-            data-state={s.state}
-          >
-            {s.state === "active" && s.fraction !== null && (
-              <span className="progress-fill" style={{ width: `${Math.round(s.fraction * 100)}%` }} />
-            )}
-          </span>
-        ))}
+      <span
+        className="progress-bar"
+        role="progressbar"
+        aria-label="Render progress"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(view.fill * 100)}
+        aria-valuetext={view.title}
+        data-testid="progress-bar"
+      >
+        <span className="progress-fill" data-testid="progress-fill" style={{ width: `${fill}%` }} />
+        {!view.counted && end > fill && (
+          <span className="progress-current indeterminate" style={{ left: `${fill}%`, width: `${end - fill}%` }} />
+        )}
       </span>
       <span className="progress-label" data-testid="progress-label">
         {view.title}

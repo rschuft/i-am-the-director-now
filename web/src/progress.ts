@@ -1,29 +1,54 @@
-// The header's progress bar for the current direction (pure; post-S13 D-ui).
+// The header's progress bar for the current direction (pure; post-S13 D-ui; one bar since P1).
 //
-// A direction moves through steps: the director writes (CPU), the action renders (GPU: conditioning,
-// diffusion, decode, encode), the segment is packaged, the bundle publishes. A step
-// is determinate only where a real count exists: inside the diffusion phase the GPU worker reports
-// finished denoising steps (step of steps). Every other step is shown as running without a fraction;
-// nothing here is ever derived from elapsed time.
+// A direction moves through phases: the director writes (CPU), the action renders (GPU: starting, conditioning,
+// diffusion, decode, encode), the segment is finished (packaged), the bundle publishes. The Owner (2026-11-24): "The
+// three part bar for progress at the top never seems to progress past the first bar. Maybe just one progress bar would
+// suffice." The old bar had one segment per step and filled only the Action segment, only during diffusion; decode,
+// encode, finishing and publishing showed no fill, so it sat on its first segments, then cleared.
+//
+// One bar, filled by position in the known phase sequence: each phase has a fixed declared share (PHASE_SHARES,
+// roughly a warm render's proportions, never measured or timed live), the fill is the shares of the phases already
+// finished plus, inside diffusion only, the share times the worker's finished denoising steps (step of steps). A split
+// direction's parts divide the bar equally, so it moves through the whole direction. The fill moves only on real
+// events (a phase reported, a step finished), never on elapsed time; a phase without a count shows a striped span
+// for its share, and the caller keeps the fill from going backward (advance).
 
 import type { ActiveJob, RevisionView, StateSnapshot } from "./api";
 
-export type StepState = "done" | "active" | "pending";
-
-export interface ProgressStep {
-  key: "director" | "action" | "package" | "publish";
-  label: string;
-  state: StepState;
-  fraction: number | null; // 0..1 only when a real count exists (diffusion steps), else null
-}
+export type Phase =
+  | "director"
+  | "starting"
+  | "conditioning"
+  | "diffusion"
+  | "decode"
+  | "encode"
+  | "finishing"
+  | "publishing";
 
 export interface ProgressView {
   revision: number;
-  title: string; // what is running now, e.g. "Rendering action · diffusion 5/11"
-  steps: ProgressStep[];
+  direction: string; // the direction this bar belongs to (a split direction's parts share it)
+  title: string; // what is running now, e.g. "Action · 6.0 s · diffusion 5/8 (part 1/3)"
+  phase: Phase;
+  fill: number; // 0..1: the finished share of the whole direction
+  phaseEnd: number; // 0..1: where the current phase's share ends (the striped span runs from fill to here)
+  counted: boolean; // the current phase has a real count (diffusion steps)
   waiting: number; // further directions waiting behind this one
 }
 
+/** Each phase's fixed share of a direction (declared, not measured): diffusion dominates a render. */
+export const PHASE_SHARES: Record<Phase, number> = {
+  director: 0.1,
+  starting: 0.02,
+  conditioning: 0.05,
+  diffusion: 0.55,
+  decode: 0.15,
+  encode: 0.06,
+  finishing: 0.05,
+  publishing: 0.02,
+};
+
+const RENDER: Phase[] = ["starting", "conditioning", "diffusion", "decode", "encode"];
 const OPEN = new Set(["received", "queued", "directing", "directed", "rendering", "packaged", "validated"]);
 const PHASE_TEXT: Record<string, string> = {
   length: "length chosen", // post-S13 D6: the segment's length was predicted (or fell back to 10 s)
@@ -34,20 +59,33 @@ const PHASE_TEXT: Record<string, string> = {
   encode: "encoding",
   switching_model: "switching model…", // post-S13 I8: the worker restarts on the scene's bundle first
 };
-
-function plan(record: RevisionView | undefined, kind: string): ProgressStep["key"][] {
-  if (kind === "literal_anchor") return ["publish"];
-  const direct = record?.direct || record?.direction_mode === "direct";
-  const steps: ProgressStep["key"][] = direct ? [] : ["director"];
-  return [...steps, "action", "package", "publish"];
-}
-
-const LABELS: Record<ProgressStep["key"], string> = {
-  director: "Director",
-  action: "Action",
-  package: "Finishing",
-  publish: "Publishing",
+const RENDER_PHASES: Record<string, Phase> = {
+  length: "starting",
+  accepted: "starting",
+  switching_model: "starting",
+  conditioning: "conditioning",
+  diffusion: "diffusion",
+  decode: "decode",
+  encode: "encode",
 };
+
+const LABELS: Record<Phase, string> = {
+  director: "Director",
+  starting: "Action",
+  conditioning: "Action",
+  diffusion: "Action",
+  decode: "Action",
+  encode: "Action",
+  finishing: "Finishing",
+  publishing: "Publishing",
+};
+
+/** The phases a direction goes through, in order. */
+export function phasePlan(record: RevisionView | undefined, kind: string): Phase[] {
+  if (kind === "literal_anchor") return ["publishing"];
+  const direct = record?.direct || record?.direction_mode === "direct";
+  return [...(direct ? [] : (["director"] as Phase[])), ...RENDER, "finishing", "publishing"];
+}
 
 /** "6.0 s · " for a known segment length (post-S13 D6: each segment has its own), else "". */
 export function segmentSeconds(frames: number | undefined, fps = 24): string {
@@ -56,58 +94,65 @@ export function segmentSeconds(frames: number | undefined, fps = 24): string {
   return `${s % 1 === 0 ? s.toFixed(0) : s.toFixed(1)} s · `;
 }
 
-function renderDetail(active: ActiveJob): { text: string; fraction: number | null } {
+function renderDetail(active: ActiveJob): { phase: Phase; text: string; fraction: number | null } {
   const p = active.progress;
-  if (!p) return { text: "starting", fraction: null };
-  const phase = PHASE_TEXT[p.phase] ?? p.phase;
+  if (!p) return { phase: "starting", text: "starting", fraction: null };
+  const phase = RENDER_PHASES[p.phase] ?? "starting";
+  const text = PHASE_TEXT[p.phase] ?? p.phase;
   const length = segmentSeconds(p.frames);
   if (p.phase === "diffusion" && p.step !== null && p.steps !== null && p.steps > 0) {
-    return { text: `${length}${phase} ${p.step}/${p.steps}`, fraction: Math.min(1, Math.max(0, p.step / p.steps)) };
+    return { phase, text: `${length}${text} ${p.step}/${p.steps}`, fraction: Math.min(1, Math.max(0, p.step / p.steps)) };
   }
-  return { text: `${length}${phase}`, fraction: null };
+  return { phase, text: `${length}${text}`, fraction: null };
 }
 
 /** The progress of the direction being worked on now, or null when nothing runs (the status says Ready). */
 export function progressFor(snapshot: StateSnapshot | null): ProgressView | null {
   if (!snapshot) return null;
-  const r = snapshot.rendering;
   const records = snapshot.revisions;
   const open = records.filter((rec) => rec.epoch === snapshot.epoch && OPEN.has(rec.status));
   let revision: number | null = null;
-  let current: ProgressStep["key"] | null = null;
-  let detail: { text: string; fraction: number | null } = { text: "", fraction: null };
-  const active = r.active;
+  let detail: { phase: Phase; text: string; fraction: number | null } | null = null;
+  const active = snapshot.rendering.active;
   if (active) {
     revision = active.revision;
-    if (active.stage === "render") {
-      current = "action";
-      detail = renderDetail(active);
-    } else if (active.stage === "package") {
-      current = "package";
-    } else {
-      current = "publish";
-    }
+    if (active.stage === "render") detail = renderDetail(active);
+    else if (active.stage === "package") detail = { phase: "finishing", text: "", fraction: null };
+    else detail = { phase: "publishing", text: "", fraction: null }; // publish, or a literal opening's anchor
   } else {
     const directing = open.find((rec) => rec.status === "directing");
     if (directing) {
       revision = directing.revision;
-      current = "director";
-      detail = { text: "writing the prompt", fraction: null };
+      detail = { phase: "director", text: "writing the prompt", fraction: null };
     }
   }
-  if (revision === null || current === null) return null;
+  if (revision === null || detail === null) return null;
   const record = records.find((rec) => rec.revision === revision);
   const kind = active?.kind ?? record?.kind ?? "continuation";
-  const keys = plan(record, kind);
-  const at = keys.indexOf(current);
-  const steps = keys.map<ProgressStep>((key, i) => ({
-    key,
-    label: LABELS[key],
-    state: at < 0 || i > at ? "pending" : i < at ? "done" : "active",
-    fraction: i === at ? detail.fraction : i < at ? 1 : 0,
-  }));
-  const part = record?.part && record.part.count > 1 ? ` (part ${record.part.index}/${record.part.count})` : "";
-  const title = (detail.text ? `${LABELS[current]} · ${detail.text}` : LABELS[current]) + part;
-  const waiting = open.filter((rec) => rec.revision !== revision).length;
-  return { revision, title, steps, waiting };
+  const phases = phasePlan(record, kind);
+  const total = phases.reduce((sum, p) => sum + PHASE_SHARES[p], 0);
+  const at = Math.max(0, phases.indexOf(detail.phase));
+  const start = phases.slice(0, at).reduce((sum, p) => sum + PHASE_SHARES[p], 0) / total;
+  const share = PHASE_SHARES[phases[at]] / total;
+  const within = start + share * (detail.fraction ?? 0);
+  // A split direction's parts divide the bar equally (part n of m covers its own n-th of it).
+  const part = record?.part && record.part.count > 1 ? record.part : null;
+  const scale = (x: number) => (part ? (part.index - 1 + x) / part.count : x);
+  const label = detail.text ? `${LABELS[detail.phase]} · ${detail.text}` : LABELS[detail.phase];
+  return {
+    revision,
+    direction: part ? `${snapshot.epoch}:d${part.direction}` : `${snapshot.epoch}:r${revision}`,
+    title: label + (part ? ` (part ${part.index}/${part.count})` : ""),
+    phase: detail.phase,
+    fill: scale(within),
+    phaseEnd: scale(start + share),
+    counted: detail.fraction !== null,
+    waiting: open.filter((rec) => rec.revision !== revision).length,
+  };
+}
+
+/** The bar never goes backward within a direction: ``next`` with its fill raised to ``previous``'s. */
+export function advance(previous: ProgressView | null, next: ProgressView | null): ProgressView | null {
+  if (!next || !previous || previous.direction !== next.direction || next.fill >= previous.fill) return next;
+  return { ...next, fill: previous.fill, phaseEnd: Math.max(next.phaseEnd, previous.fill) };
 }

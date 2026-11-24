@@ -196,25 +196,35 @@ def test_progress_bar_director_switch_settings_and_size(edge, clips, tmp_path) -
         expect(page.get_by_test_id("resolution")).to_have_text("768×448 · 24 FPS")
         _shot(page, "d-ui-02-a0-committed")
 
-        # 1. Progress through director, action phases with diffusion steps, finishing and publish.
+        # 1. Progress through director, action phases with diffusion steps, finishing and publish: one bar (post-S13
+        # P1) whose fill only moves forward, by the phases' declared shares and the diffusion steps.
         app.director.gate = director_gate = threading.Event()
         cond = app.renderer.hold("continuation", "conditioning")
         step5 = app.renderer.hold("continuation", "diffusion", 5)
         encode = app.renderer.hold("continuation", "encode")
         player._direct(page, "she walks to the window")
         expect(page.get_by_test_id("progress-label")).to_have_text("Director · writing the prompt")
-        expect(page.locator("[data-testid=progress] [data-key=director]")).to_have_attribute("data-state", "active")
+        expect(page.get_by_test_id("progress")).to_have_attribute("data-phase", "director")
+        bar, fill = page.get_by_test_id("progress-bar"), page.get_by_test_id("progress-fill")
+        expect(bar).to_have_attribute("role", "progressbar")
+        expect(bar).to_have_attribute("aria-valuenow", "0")
+        expect(bar).to_have_attribute("aria-valuetext", "Director · writing the prompt")
+        expect(fill).to_have_attribute("style", "width: 0%;")
+        expect(bar.locator(".progress-current.indeterminate")).to_have_count(1)  # the director's share, striped
         _shot(page, "d-ui-03-progress-director")
         director_gate.set()
         _wait(cond[0])
         expect(page.get_by_test_id("progress-label")).to_have_text("Action · conditioning")
-        assert "indeterminate" in page.locator("[data-testid=progress] [data-key=action]").get_attribute("class")
+        expect(page.get_by_test_id("progress")).to_have_attribute("data-phase", "conditioning")
+        expect(fill).to_have_attribute("style", "width: 12%;")  # director 10 % + starting 2 %
+        expect(bar.locator(".progress-current.indeterminate")).to_have_count(1)
         _shot(page, "d-ui-04-progress-conditioning")
         cond[1].set()
         _wait(step5[0])
         expect(page.get_by_test_id("progress-label")).to_have_text("Action · diffusion 5/11")
-        fill = page.locator("[data-testid=progress] [data-key=action] .progress-fill")
-        expect(fill).to_have_attribute("style", "width: 45%;")
+        expect(fill).to_have_attribute("style", "width: 42%;")  # 17 % + diffusion's 55 % x 5/11
+        expect(bar).to_have_attribute("aria-valuenow", "42")
+        expect(bar.locator(".progress-current")).to_have_count(0)  # a real count: no striped span
         # A second direction waits behind it: the bar shows the queue.
         player._direct(page, "she sits down")
         expect(page.get_by_test_id("progress-queue")).to_have_text("+1 waiting")
@@ -222,8 +232,8 @@ def test_progress_bar_director_switch_settings_and_size(edge, clips, tmp_path) -
         step5[1].set()
         _wait(encode[0])
         expect(page.get_by_test_id("progress-label")).to_have_text("Action · encoding")
-        states = page.locator("[data-testid=progress] .progress-seg").evaluate_all("els => els.map(e => e.dataset.state)")
-        assert states == ["done", "active", "pending", "pending"]  # director, action, finishing, publish
+        expect(fill).to_have_attribute("style", "width: 87%;")  # past diffusion and decoding: the bar kept moving
+        expect(bar).to_have_attribute("aria-valuenow", "87")
         _shot(page, "d-ui-06-progress-encoding")
         app.renderer.holds.clear()
         encode[1].set()
