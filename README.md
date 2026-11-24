@@ -100,7 +100,7 @@ SHA-256, and the official LTX-2.5 duration head (3.8 MB, `Lightricks/LTX-2.5`
 into `.local\models\downloaded\duration-head\`, which sets each segment's length. Both are optional:
 without the duration head every segment is 10 s long (`doctor.ps1` warns). It also fetches BiRefNet
 (`ZhengPeng7/BiRefNet`, 424 MB, MIT) into `.local\models\downloaded\birefnet\`, optional too: without it LoRA
-trainings keep the photos' backgrounds. The bundles are independent: if the gated LTX
+trainings keep the photos' backgrounds (and a masked training trains unmasked). The bundles are independent: if the gated LTX
 download is refused, bootstrap prints one actionable message and exits with code
 3 while the director bundle still completes. Fix access and re-run; finished
 files are not downloaded again.
@@ -430,12 +430,16 @@ or fictional characters. The app detects and proposes; you only correct.
    revision) in `.local\models\training-dev\diffusion_models\` (the doctor checks it). Trained LoRAs are derivatives
    of LTX-2.x and fall under its Community License.
    **Photo backgrounds** (next to *Train LoRA*): *Keep the photos' backgrounds* (the default), *Plain grey studio
-   background* or *Varied plain backgrounds*. The last two cut the person out of each photo (BiRefNet, fetched by
-   `bootstrap.ps1 -Models`, 424 MB, MIT) and train on the cut-outs, so the LoRA does not learn the places the photos
-   were taken; the captions then name the plain background instead of the old one. It adds about 6 seconds; the
-   panel shows the photos as they are trained, while it trains and afterwards. Without the model the backgrounds are
-   kept and the panel says why. Measured in `dev\train_c2c\RESULTS.md`: in scenes started from a picture none of the
-   three settings leaked a training background, so *Keep* stays the default.
+   background*, *Varied plain backgrounds* or *Mask (learn the person only)*. The middle two cut the person out of
+   each photo (BiRefNet, fetched by `bootstrap.ps1 -Models`, 424 MB, MIT) and train on the cut-outs, so the LoRA does
+   not learn the places the photos were taken; the captions then name the plain background instead of the old one.
+   *Mask* keeps the photos and captions as they are but has the training count only the person: BiRefNet finds the
+   person, and the trainer's loss ignores the rest of each photo (a photo in which almost no person is found, under
+   5 % of it, trains unmasked; the panel says which). Either adds about 6 seconds; the panel shows the photos as they
+   are trained (for *Mask*: each photo with the ignored part dimmed and tinted violet), while it trains and
+   afterwards. Without the model the backgrounds are kept (unmasked) and the panel says why. Measured in
+   `dev\train_c2c\RESULTS.md`: in scenes started from a picture none of the three replacing settings leaked a
+   training background, so *Keep* stays the default; `dev\train_c2d\` measures *Mask*.
 6. **Make reference sheet** (on this PC; nothing leaves it): renders a reference sheet of the actor from their
    photos with an image-edit model you install: a face close-up and front, three-quarter, side and back
    full-body views, each on a plain light-grey studio background, laid out with black gutters (the card style

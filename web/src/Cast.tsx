@@ -50,6 +50,7 @@ import {
   initialPick,
   pickFace,
   pickOutfit,
+  maskCaption,
   preparedHeadline,
   sourceCaption,
   syncedCaption,
@@ -494,7 +495,7 @@ function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
             value={training.backgrounds.mode}
             data-testid="actor-train-backgrounds-mode"
             disabled={busy || Boolean(running)}
-            title="What a training does with the photos' backgrounds: replaced backgrounds keep the LoRA from learning the places the photos were taken"
+            title="What a training does with the photos' backgrounds: replaced backgrounds, or a mask that leaves them out of what the LoRA learns, keep it from learning the places the photos were taken"
             onChange={(e) => {
               const mode = e.currentTarget.value;
               void run(() => setTrainingBackgrounds(mode));
@@ -553,9 +554,14 @@ function PreparedView({ prepared, when }: { prepared: PreparedImages; when: "now
       {replaced && (
         <div className="cast-prepared-grid">
           {prepared.images.map((img) => (
-            <figure key={img.photo_id} data-testid="train-prepared-image" data-photo={img.photo_id}>
-              <img src={img.url} alt={`Prepared training image ${img.photo_id}`} loading="lazy" />
-              {img.background && <figcaption>{img.background}</figcaption>}
+            <figure
+              key={img.photo_id}
+              data-testid="train-prepared-image"
+              data-photo={img.photo_id}
+              data-guarded={img.mask ? String(img.mask.guarded) : undefined}
+            >
+              <img src={img.url} alt={`${img.mask ? "Loss mask of training image" : "Prepared training image"} ${img.photo_id}`} loading="lazy" />
+              {(img.background ?? maskCaption(img.mask)) && <figcaption>{img.background ?? maskCaption(img.mask)}</figcaption>}
             </figure>
           ))}
         </div>

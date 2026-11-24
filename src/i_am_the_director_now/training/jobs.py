@@ -11,7 +11,8 @@ holds are the trainer's now; the CPU director stays up, the trainer's host RAM i
 load; post-S13 C2a: host RAM and VRAM measured before and after the stop and checked against what the trainer needs,
 ``training/handoff.py``) -> ``preprocessing`` (post-S13 C2c: first, when the background setting replaces them, the
 photos' backgrounds in their own GPU process, ``training/backgrounds.py``, kept with a recorded reason when that is
-not possible; then latents and caption embeddings) -> ``loading`` (the quantized
+not possible; post-S13 C2d: or, for ``mask``, the same process makes each crop's loss mask, which the ``train`` step
+gets; then latents and caption embeddings) -> ``loading`` (the quantized
 transformer, block by block) -> ``training`` (step / total, loss, ETA; post-S13 C2a: a result sample at step 0 and every
 ``recipe.VALIDATION_EVERY`` steps) -> ``exporting`` (the last checkpoint with its metadata into
 ``training\\loras\\<actor id>-<n>``, atomically; then the LoRA detection must find an identity LoRA with the actor's
@@ -138,6 +139,7 @@ class _Live:
     preparing_backgrounds: bool = False
     matted: int = 0
     matte_total: int = 0
+    masking: bool = False  # post-S13 C2d: the step makes loss masks
     prepared: dict[str, Any] | None = None
     child: ManagedChild | None = None
     cancel: threading.Event = field(default_factory=threading.Event)
@@ -313,17 +315,23 @@ class TrainingRunner:
         job_dir = paths.job_dir
         record = {"schema": backgrounds.PREPARED_SCHEMA, "mode": plan["mode"], "used": plan["used"],
                   "reason": plan["reason"], "model": plan["model_id"], "s": None, "images": []}  # fmt: skip
+        masks_file = job_dir / backgrounds.LOSS_MASKS_FILE
         if plan["used"] != backgrounds.KEEP:
-            items = [{"photo_id": s.photo_id, "src": job_dir / dataset.STILLS_DIR / f"{s.photo_id}.png"} for s in stills]
+            items = [{"photo_id": s.photo_id, "src": job_dir / dataset.STILLS_DIR / f"{s.photo_id}.png",
+                      "media": f"{dataset.STILLS_DIR}/{s.photo_id}.png"} for s in stills]  # fmt: skip
             request = backgrounds.request_for(job_dir, items, plan["used"], plan["model"].path, plan["model"].sha256)
             request_file = job_dir / backgrounds.REQUEST_FILE
             request_file.write_text(json.dumps(request, indent=1) + "\n", encoding="utf-8")
             started = time.time()
             live.preparing_backgrounds, live.matted, live.matte_total = True, 0, len(items)
+            live.masking = plan["used"] == backgrounds.MASK
             self._persist(live, force=True)
             try:
                 self._phase(live, python, "backgrounds", paths, config=request_file)
-                record["images"] = self._check_prepared(request, stills)
+                if plan["used"] == backgrounds.MASK:  # post-S13 C2d: the loss masks and their overlays
+                    record["images"], record["loss_masks"] = self._check_masks(request, stills, masks_file)
+                else:
+                    record["images"] = self._check_prepared(request, stills)
             except _Cancelled:
                 raise
             except Exception as exc:  # noqa: BLE001 - the backgrounds are optional: kept, with the reason
@@ -332,10 +340,12 @@ class TrainingRunner:
                 text = str(exc) if isinstance(exc, TrainingFailed) else f"{type(exc).__name__}: {exc}"
                 _log.warning("training job %s: the background step failed: %s", live.job_id, text.splitlines()[0][:300])
                 record.update(used=backgrounds.KEEP, reason=f"the background step failed: {text}"[:600], images=[])
+                record.pop("loss_masks", None)
+                masks_file.unlink(missing_ok=True)  # never handed to the trainer: it trains unmasked
             finally:
                 live.preparing_backgrounds = False
                 record["s"] = round(time.time() - started, 1)
-        if record["used"] != backgrounds.KEEP:
+        if backgrounds.replaces(record["used"]):
             rows = [(f"{backgrounds.PREPARED_DIR}/{s.photo_id}.png",
                      backgrounds.training_caption(s.caption, record["used"], i)) for i, s in enumerate(stills)]  # fmt: skip
             paths.dataset_file.write_text(json.dumps(recipe.dataset_rows(rows), indent=1, ensure_ascii=False) + "\n",
@@ -344,6 +354,8 @@ class TrainingRunner:
                 [(img["sha256"], caption) for img, (_path, caption) in zip(record["images"], rows, strict=True)])}  # fmt: skip
         (job_dir / backgrounds.PREPARED_FILE).write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
         summary = {**summary, "backgrounds": {k: record[k] for k in ("mode", "used", "reason", "model", "s")}}
+        if record.get("loss_masks"):  # post-S13 C2d
+            summary["backgrounds"]["loss_masks"] = record["loss_masks"]
         live.prepared = self.prepared_view(live.job_id)
         self.rows.update(live.job_id, {"dataset_json": summary})
         return summary
@@ -367,6 +379,48 @@ class TrainingRunner:
                         "background": item["background"]})  # fmt: skip
         return out
 
+    def _check_masks(self, request: dict[str, Any], stills: list[dataset.Still],
+                     masks_file: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:  # fmt: skip
+        """Post-S13 C2d: the loss masks file names every training image once, in order, with a grid of the crop's
+        latent cells (``backgrounds.MASK_BLOCK_PX``), and every overlay is a PNG at the crop's size; returns the
+        images' records (with each mask's numbers) and the masks' summary."""
+        from PIL import Image
+
+        try:
+            data = backgrounds.read_masks(masks_file)
+        except (OSError, ValueError) as exc:
+            raise TrainingFailed(f"the background step left no usable loss masks ({exc})") from None
+        block = backgrounds.MASK_BLOCK_PX
+        if data["rule"] != backgrounds.mask_rule() or len(data["items"]) != len(stills):
+            raise TrainingFailed("the loss masks do not match this training set")
+        images = []
+        for item, entry, still in zip(request["items"], data["items"], stills, strict=True):
+            if entry.get("photo_id") != still.photo_id or entry.get("media") != item["media"] or \
+                    (entry.get("width"), entry.get("height")) != (still.width, still.height):  # fmt: skip
+                raise TrainingFailed("the loss masks do not match this training set")
+            try:
+                backgrounds.parse_rows(entry.get("rows"), still.height // block, still.width // block)
+            except ValueError as exc:
+                raise TrainingFailed(f"a loss mask is not usable: {exc}") from None
+            dest = Path(item["dest"])
+            try:
+                with Image.open(dest) as image:
+                    size, kind = image.size, image.format
+            except OSError:
+                raise TrainingFailed(f"the background step left no mask overlay for a photo ({dest.name})") from None
+            if kind != "PNG" or size != (still.width, still.height):
+                raise TrainingFailed(f"the background step made a {size[0]}x{size[1]} {kind} overlay, not the crop's "
+                                     f"{still.width}x{still.height} PNG")  # fmt: skip
+            mask = {k: entry.get(k) for k in ("fraction", "person_tokens", "loss_tokens", "tokens", "guarded")}
+            images.append({"photo_id": still.photo_id, "file": dest.name, "sha256": dataset._sha256(dest),
+                           "background": None, "mask": mask})  # fmt: skip
+        fractions = [i["mask"]["fraction"] for i in images]
+        summary = {"file": backgrounds.LOSS_MASKS_FILE, "sha256": dataset._sha256(masks_file), "rule": data["rule"],
+                   "guarded": [i["photo_id"] for i in images if i["mask"]["guarded"]],
+                   "person_fraction_mean": round(sum(fractions) / len(fractions), 4),
+                   "person_fraction_min": min(fractions)}  # fmt: skip
+        return images, summary
+
     def prepared_view(self, job_id: str | None) -> dict[str, Any] | None:
         """A job's background record with the prepared images' URLs (the cut-outs as they are trained), or None."""
         record = self._prepared_record(job_id)
@@ -374,9 +428,9 @@ class TrainingRunner:
             return None
         url = f"/training/jobs/{job_id}/prepared/"
         return {"job_id": job_id, "mode": record.get("mode"), "used": record.get("used"), "reason": record.get("reason"),
-                "model": record.get("model"), "s": record.get("s"),
-                "images": [{"photo_id": i["photo_id"], "url": url + i["file"], "background": i.get("background")}
-                           for i in record.get("images") or ()]}  # fmt: skip
+                "model": record.get("model"), "s": record.get("s"), "loss_masks": record.get("loss_masks"),
+                "images": [{"photo_id": i["photo_id"], "url": url + i["file"], "background": i.get("background"),
+                            "mask": i.get("mask")} for i in record.get("images") or ()]}  # fmt: skip
 
     def _prepared_record(self, job_id: str | None) -> dict[str, Any] | None:
         if not job_id or not JOB_ID.match(job_id):
@@ -456,7 +510,7 @@ class TrainingRunner:
         if live.state == "training" and live.sampling is not None:
             label = SAMPLING_LABEL
         if live.preparing_backgrounds:  # post-S13 C2c: inside "preprocessing", before the encoding
-            label, step, total = BACKGROUNDS_LABEL, live.matted, live.matte_total
+            label, step, total = MASKS_LABEL if live.masking else BACKGROUNDS_LABEL, live.matted, live.matte_total
         return {"job_id": live.job_id, "actor_id": live.actor_id, "state": live.state, "label": label,
                 "step": step, "total": total, "loss": live.loss, "eta_s": eta,
                 "elapsed_s": round(time.time() - live.started, 1), "message": live.message, "lora_id": live.lora_id,
@@ -538,7 +592,9 @@ class TrainingRunner:
             self._check(live)
             self._phase(live, python, "preprocess", paths)
             self._set(live, "loading", step=None)
-            done = self._phase(live, python, "train", paths)
+            masked = summary["backgrounds"]["used"] == backgrounds.MASK  # post-S13 C2d: the loss counts the person only
+            done = self._phase(live, python, "train", paths,
+                               extra=(str(job_dir / backgrounds.LOSS_MASKS_FILE),) if masked else ())  # fmt: skip
             self._check(live)
             self._set(live, "exporting", step=live.total)
             lora_id = self._export(live, done, summary)
@@ -619,13 +675,14 @@ class TrainingRunner:
                 "validation_setup_s": live.validation_setup_s, "samples_added_s": samples_added_s(live)}  # fmt: skip
 
     def _phase(self, live: _Live, python: Path, command: str, paths: recipe.Paths, *,
-               config: Path | None = None) -> dict[str, Any]:  # fmt: skip
+               config: Path | None = None, extra: tuple[str, ...] = ()) -> dict[str, Any]:  # fmt: skip
         """Run one driver command to its end, following its events; returns the ``done`` event (train). ``config``:
-        the command's input file (default: the trainer's config)."""
+        the command's input file (default: the trainer's config); ``extra``: arguments after the events file
+        (post-S13 C2d: ``train``'s loss masks file)."""
         env = child_environment(drop_names=("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX"),
                                 extra={"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"})  # fmt: skip
         args = [str(python), "-I", "-m", "i_am_the_director_now.training.driver", command,
-                str(config or paths.config_file), str(paths.events_file)]  # fmt: skip
+                str(config or paths.config_file), str(paths.events_file), *extra]  # fmt: skip
         Path(self.settings.logs_dir).mkdir(parents=True, exist_ok=True)
         offset = paths.events_file.stat().st_size if paths.events_file.exists() else 0
         self._check(live)
@@ -793,6 +850,7 @@ class TrainingRunner:
 
 SAMPLING_LABEL = "Rendering a result sample"
 BACKGROUNDS_LABEL = "Removing the photos' backgrounds"  # post-S13 C2c
+MASKS_LABEL = "Finding the person in each photo"  # post-S13 C2d: the loss masks
 JOB_ID = re.compile(r"^train_[0-9a-f]{16}$")
 RESULT_LOSS_POINTS = 300  # loss points the Cast's curve gets
 

@@ -50,9 +50,11 @@ class FakeChild:
     """A driver process: writes the driver's events (and, for ``train``, a checkpoint), then exits with ``code``."""
 
     def __init__(self, args, *, env, cwd, log_file, script):
-        self.args, self.command = list(args), args[-3]
-        self.events = Path(args[-1])
-        self.config = json.loads(Path(args[-2]).read_text(encoding="utf-8"))
+        self.args = list(args)
+        at = self.args.index("i_am_the_director_now.training.driver") + 1 if "i_am_the_director_now.training.driver" in             self.args else len(self.args) - 3  # fmt: skip
+        self.command, self.extra = self.args[at], self.args[at + 3:]  # post-S13 C2d: train's loss masks file
+        self.events = Path(self.args[at + 2])
+        self.config = json.loads(Path(self.args[at + 1]).read_text(encoding="utf-8"))
         self.code: int | None = None
         self._done = threading.Event()
         self.killed = False
@@ -117,25 +119,44 @@ def _sample(child: FakeChild, step: int) -> None:
     child.emit("sample", step=step, file=str(clip), media="video", s=1.5)
 
 
-def fake_backgrounds(child: FakeChild) -> None:
+def fake_backgrounds(child: FakeChild, tiny: tuple[int, ...] = (), after=None) -> None:
     """The driver's ``backgrounds`` command (post-S13 C2c): each item's crop with its outer band painted in the
-    item's plain colour (a stand-in cut-out at the crop's size), the step's events."""
+    item's plain colour (a stand-in cut-out at the crop's size), the step's events. Post-S13 C2d, ``mask``: the same
+    ellipse as the person's probability through the real loss-mask rule (``tiny``: those items' person is a small
+    dot, below the coverage guard), the overlays and the masks file; ``after(child)`` runs before the exit."""
+    import numpy as np
     from PIL import Image, ImageDraw
 
+    from i_am_the_director_now.training import backgrounds
+
     items = child.config["items"]
+    masking = child.config.get("mode") == backgrounds.MASK
     child.emit("backgrounds_check", vram_free_gib=30.5, vram_total_gib=31.8, need_vram_gib=6.0)
     child.emit("backgrounds_loaded", s=0.5, items=len(items))
+    masks = []
     for index, item in enumerate(items):
         with Image.open(item["src"]) as opened:
             image = opened.convert("RGB")
         w, h = image.size
-        cut = Image.new("RGB", image.size, tuple(item["color"]))
         mask = Image.new("L", image.size, 0)
-        ImageDraw.Draw(mask).ellipse((w // 4, h // 8, 3 * w // 4, h - 1), fill=255)
-        cut.paste(image, (0, 0), mask)
+        box = (w // 2 - 4, h // 2 - 4, w // 2 + 4, h // 2 + 4) if index in tiny else (w // 4, h // 8, 3 * w // 4, h - 1)
+        ImageDraw.Draw(mask).ellipse(box, fill=255)
         Path(item["dest"]).parent.mkdir(parents=True, exist_ok=True)
-        cut.save(item["dest"], format="PNG")
+        if masking:
+            record = backgrounds.loss_mask_record(np.asarray(mask, dtype=np.float32) / 255.0)
+            out = image if record["guarded"] else Image.fromarray(backgrounds.mask_overlay(np.asarray(image),
+                                                                                            record["rows"]))  # fmt: skip
+            out.save(item["dest"], format="PNG")
+            masks.append({"photo_id": item["photo_id"], "media": item["media"], "width": w, "height": h, **record})
+        else:
+            cut = Image.new("RGB", image.size, tuple(item["color"]))
+            cut.paste(image, (0, 0), mask)
+            cut.save(item["dest"], format="PNG")
         child.emit("matte", index=index + 1, total=len(items), photo_id=item["photo_id"], s=0.2, foreground=0.4)
+    if masking:
+        backgrounds.write_masks(Path(child.config["masks_file"]), masks)
+    if after is not None:
+        after(child)
     child.emit("done", s=1.0, items=len(items))
     child.exit(0)
 

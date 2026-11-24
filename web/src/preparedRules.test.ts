@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { preparedHeadline } from "./castRules";
+import { maskCaption, preparedHeadline } from "./castRules";
 
 describe("preparedHeadline (post-S13 C2c)", () => {
   const img = { photo_id: "p", url: "/u", background: "neutral grey" };
@@ -16,5 +16,28 @@ describe("preparedHeadline (post-S13 C2c)", () => {
       "The photos' backgrounds were kept: the model is not installed",
     );
     expect(preparedHeadline({ used: "keep", reason: null, s: null, images: [] }, "result")).toBe("The photos' backgrounds were kept");
+  });
+});
+
+describe("the mask setting (post-S13 C2d)", () => {
+  const m = (fraction: number, guarded = false) => ({ photo_id: "p", url: "/u", background: null, mask: { fraction, person_tokens: 1, loss_tokens: 1, tokens: 336, guarded } });
+  it("says the LoRA learns the person only, and how many crops trained unmasked", () => {
+    expect(preparedHeadline({ mode: "mask", used: "mask", reason: null, s: 5.6, images: [m(0.4), m(0.3)] }, "now")).toBe(
+      "Training on 2 photos, learning the person only · prepared in 6 s",
+    );
+    expect(preparedHeadline({ mode: "mask", used: "mask", reason: null, s: null, images: [m(0.4), m(0.03, true)] }, "result")).toBe(
+      "Trained on 2 photos, learning the person only (1 unmasked: too little of the person found)",
+    );
+  });
+  it("says why a masked training trained unmasked", () => {
+    expect(preparedHeadline({ mode: "mask", used: "keep", reason: "the model is not installed", s: null, images: [] }, "last")).toBe(
+      "Trained unmasked: the model is not installed",
+    );
+    expect(preparedHeadline({ mode: "mask", used: "keep", reason: null, s: null, images: [] }, "now")).toBe("Training unmasked");
+  });
+  it("captions each masked image with the person's share", () => {
+    expect(maskCaption({ fraction: 0.4123, guarded: false })).toBe("person 41% · rest ignored");
+    expect(maskCaption({ fraction: 0.031, guarded: true })).toBe("unmasked: person 3% (under 5%)");
+    expect(maskCaption(null)).toBeNull();
   });
 });

@@ -84,7 +84,7 @@ def test_find_model_verifies_the_pin_and_says_why_not(tmp_path) -> None:
 
 
 def test_the_modes_their_backgrounds_and_the_default() -> None:
-    assert backgrounds.MODES == ("keep", "grey", "varied") and backgrounds.DEFAULT_MODE in backgrounds.MODES
+    assert backgrounds.MODES[:3] == ("keep", "grey", "varied") and backgrounds.DEFAULT_MODE in backgrounds.MODES
     assert backgrounds.normalized_mode("bogus") == backgrounds.DEFAULT_MODE == backgrounds.normalized_mode(None)
     assert backgrounds.background_for("grey", 5) == ("neutral grey", (128, 128, 128))
     names = [backgrounds.background_for("varied", i)[0] for i in range(10)]

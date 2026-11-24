@@ -3,8 +3,9 @@
 ``python -I -m i_am_the_director_now.training.driver probe`` imports the trainer and prints one JSON line of versions.
 ``... preprocess <config.json> <events.jsonl>`` precomputes the stills' latents and caption embeddings (Lightricks'
 ``scripts/preprocess.py`` flow, in-process); ``... train <config.json> <events.jsonl>`` trains the LoRA
-(``LtxvTrainer``). Each is its own process, so every model of a phase is gone when it ends; the app runs them one
-after the other (``training/jobs.py``) and kills the process tree to cancel. Post-S13 C2c: ``... backgrounds
+(``LtxvTrainer``; post-S13 C2d: ``... train <config.json> <events.jsonl> <loss_masks.json>`` counts only the
+person's tokens in the loss, :func:`use_loss_masks`). Each is its own process, so every model of a phase is gone when
+it ends; the app runs them one after the other (``training/jobs.py``) and kills the process tree to cancel. Post-S13 C2c: ``... backgrounds
 <backgrounds.json> <events.jsonl>`` replaces the photos' backgrounds before the encoding (``training/backgrounds.py``,
 BiRefNet on the GPU; it imports nothing of the trainer).
 
@@ -26,6 +27,16 @@ and the quantized group stays on the GPU, where ``accelerator.prepare`` would pu
 ltx-core's own (``create_shell`` from the checkpoint's config, ``LTXV_MODEL_COMFY_RENAMING_MAP``'s prefix and the
 connector exclusion of ``transformer_checkpoint_selection_ops``); every persistent tensor must come from the file.
 Host RAM then holds one block (~0.8 GiB) at a time instead of the model.
+
+**Loss masks (post-S13 C2d, :func:`use_loss_masks`).** The trainer's flexible strategy already carries a per-token loss
+mask (``ModalityProcessingResult.loss_mask`` -> ``ModelInputs.video_loss_mask`` -> ``compute_modality_loss``, the
+masked MSE normalized by the masked fraction); upstream sets it only through conditioning (a masked token is also
+given clean, at timestep 0). The ``mask`` background setting wants the opposite of conditioning: every token stays
+noised in the input, only the loss ignores the background. So, without touching the trainer's files or config: each
+dataset item also carries its loss mask (``PrecomputedDataset.__getitem__`` wrapped: the item's latent file names
+its training image, whose grid the job's masks file holds; the grid must equal the latent's height and width), and
+``FlexibleStrategy._prepare_training_inputs`` is wrapped to AND that mask into the video loss mask upstream built.
+Everything else (noise, timesteps, positions, the loss and its normalization) is upstream's.
 """
 
 from __future__ import annotations
@@ -387,12 +398,74 @@ def use_sequential_validation_encoding(events: Events) -> None:
     runner_mod.ValidationRunner._cache_prompt_embeddings = cache
 
 
-def train(config_path: Path, events: Events) -> None:
+LOSS_MASK_KEY = "iatdn_loss_mask"  # the batch key of the person's token mask (post-S13 C2d)
+
+
+def read_loss_masks(path: Path) -> dict[str, list[str]]:
+    """The job's masks file (``training/backgrounds.py``): training image path without its suffix -> grid rows."""
+    from i_am_the_director_now.training.backgrounds import read_masks
+
+    data = read_masks(Path(path))
+    return {str(Path(item["media"]).with_suffix("").as_posix()): item["rows"] for item in data["items"]}
+
+
+def use_loss_masks(masks: dict[str, list[str]], events: Events) -> None:
+    """Count only the person's tokens in the video loss (see the module): every dataset item gets its mask, every
+    training batch's video loss mask is ANDed with it. Fails (KeyError / ValueError) on an item without a mask or a
+    mask that does not fit its latent."""
+    import torch
+    import ltx_trainer.training_strategies.flexible.strategy as strategy
+    from ltx_trainer.datasets import PrecomputedDataset
+
+    from i_am_the_director_now.training.backgrounds import parse_rows
+
+    upstream_item = PrecomputedDataset.__getitem__
+    upstream_inputs = strategy.FlexibleStrategy._prepare_training_inputs
+    reported: dict[str, Any] = {}
+
+    def getitem(self: Any, index: int) -> Any:
+        item = upstream_item(self, index)
+        name = str(Path(self.sample_files["video_latents"][index]).with_suffix("").as_posix())
+        if name not in masks:
+            raise KeyError(f"no loss mask for the training item {name!r}")
+        latents = item["video_latents"]["latents"]  # [C, F, H, W]
+        frames, height, width = (int(v) for v in latents.shape[1:])
+        grid = torch.tensor(parse_rows(masks[name], height, width), dtype=torch.bool)
+        item[LOSS_MASK_KEY] = grid.unsqueeze(0).expand(frames, height, width).contiguous()
+        return item
+
+    def prepare_inputs(self: Any, batch: dict[str, Any]) -> Any:
+        inputs = upstream_inputs(self, batch)
+        person = batch[LOSS_MASK_KEY]
+        loss_mask = inputs.video_loss_mask
+        person = person.reshape(person.shape[0], -1).to(device=loss_mask.device, dtype=torch.bool)
+        tokens = person.shape[1]
+        if loss_mask.shape[0] != person.shape[0] or loss_mask.shape[1] < tokens:
+            raise ValueError(f"a loss mask of {tuple(person.shape)} does not fit the video tokens {tuple(loss_mask.shape)}")
+        combined = loss_mask.clone()
+        combined[:, -tokens:] &= person  # the target tokens are last (upstream prepends reference tokens)
+        inputs.video_loss_mask = combined
+        if not reported:
+            reported["first"] = True
+            events.emit("loss_mask_applied", tokens=int(tokens), loss_tokens=int(combined[:, -tokens:].sum()),
+                        upstream_tokens=int(loss_mask[:, -tokens:].sum()))  # fmt: skip
+        return inputs
+
+    PrecomputedDataset.__getitem__ = getitem
+    strategy.FlexibleStrategy._prepare_training_inputs = prepare_inputs
+    fractions = [sum(r.count("1") for r in rows) / sum(len(r) for r in rows) for rows in masks.values()]
+    events.emit("loss_masks", items=len(masks), loss_fraction_mean=round(sum(fractions) / len(fractions), 4),
+                loss_fraction_min=round(min(fractions), 4))  # fmt: skip
+
+
+def train(config_path: Path, events: Events, loss_masks: Path | None = None) -> None:
     from ltx_trainer.trainer import LtxvTrainer
 
     check_handoff("train", events)
     use_blockwise_loading(events)
     use_sequential_validation_encoding(events)
+    if loss_masks is not None:  # post-S13 C2d
+        use_loss_masks(read_loss_masks(loss_masks), events)
     config = load_config(config_path, "train")
     total = config.optimization.steps
 
@@ -438,15 +511,15 @@ def main(argv: list[str]) -> int:
         if reconfigure is not None:
             reconfigure(encoding="utf-8", errors="replace")
     if not argv:
-        print("usage: driver probe | preprocess <config.json> <events.jsonl> | train <config.json> <events.jsonl>",
-              file=sys.stderr)  # fmt: skip
+        print("usage: driver probe | preprocess <config.json> <events.jsonl> | train <config.json> <events.jsonl> "
+              "[<loss_masks.json>] | backgrounds <backgrounds.json> <events.jsonl>", file=sys.stderr)  # fmt: skip
         return 2
     command = argv[0]
     if command == "probe":
         isolate_app_packages()
         print(PROBE_MARK + json.dumps(probe(), sort_keys=True), flush=True)
         return 0
-    if command not in ("preprocess", "train", "backgrounds") or len(argv) != 3:
+    if command not in ("preprocess", "train", "backgrounds") or len(argv) not in ((3, 4) if command == "train" else (3,)):
         print(f"unknown command {argv!r}", file=sys.stderr)
         return 2
     events = Events(Path(argv[2]))
@@ -463,7 +536,7 @@ def main(argv: list[str]) -> int:
     if command == "preprocess":
         preprocess(Path(argv[1]), events)
     else:
-        train(Path(argv[1]), events)
+        train(Path(argv[1]), events, Path(argv[3]) if len(argv) == 4 else None)
     return 0
 
 

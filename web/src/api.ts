@@ -719,7 +719,17 @@ export interface PreparedImages {
   reason: string | null;
   model: string | null;
   s: number | null;
-  images: { photo_id: string; url: string; background: string | null }[];
+  images: { photo_id: string; url: string; background: string | null; mask?: LossMask | null }[];
+  loss_masks?: { guarded: string[]; person_fraction_mean: number; person_fraction_min: number } | null; // post-S13 C2d
+}
+
+/** Post-S13 C2d: one training image's loss mask (the person's latent cells; guarded: too few, trained unmasked). */
+export interface LossMask {
+  fraction: number; // the person's share of the cells
+  person_tokens: number;
+  loss_tokens: number; // the cells the loss counts (every cell when guarded)
+  tokens: number;
+  guarded: boolean;
 }
 
 export interface BackgroundsView {

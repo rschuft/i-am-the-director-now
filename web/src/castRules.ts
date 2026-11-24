@@ -321,14 +321,30 @@ export function lossSummary(points: [number, number][], window: number): string 
   return `loss ${trend[0][1].toFixed(3)} → ${trend[trend.length - 1][1].toFixed(3)}`;
 }
 
-/** Post-S13 C2c: the headline of a training job's prepared images ("now": the running job, else a finished one). */
+/** Post-S13 C2c: the headline of a training job's prepared images ("now": the running job, else a finished one).
+ * Post-S13 C2d: ``mask`` trains on the photos as they are with the loss on the person only. */
+/** Post-S13 C2d: the caption under one masked training image (dimmed: what the loss ignores). */
+export function maskCaption(mask: { fraction: number; guarded: boolean } | null | undefined): string | null {
+  if (!mask) return null;
+  const pct = Math.round(mask.fraction * 100);
+  return mask.guarded ? `unmasked: person ${pct}% (under 5%)` : `person ${pct}% · rest ignored`;
+}
+
 export function preparedHeadline(
-  prepared: { used: string; reason: string | null; s: number | null; images: unknown[] },
+  prepared: { mode?: string; used: string; reason: string | null; s: number | null; images: { photo_id?: string; mask?: { guarded: boolean } | null }[] },
   when: "now" | "last" | "result",
 ): string {
-  if (prepared.used === "keep") return `The photos' backgrounds were kept${prepared.reason ? `: ${prepared.reason}` : ""}`;
+  if (prepared.used === "keep") {
+    const what = prepared.mode === "mask" ? (when === "now" ? "Training unmasked" : "Trained unmasked") : "The photos' backgrounds were kept";
+    return `${what}${prepared.reason ? `: ${prepared.reason}` : ""}`;
+  }
   const n = prepared.images.length;
-  const where = prepared.used === "grey" ? "on a plain grey studio background" : prepared.used === "varied" ? "on varied plain backgrounds" : prepared.used;
   const took = prepared.s !== null ? ` · prepared in ${Math.round(prepared.s)} s` : "";
+  if (prepared.used === "mask") {
+    const guarded = prepared.images.filter((i) => i.mask?.guarded).length;
+    const plain = guarded ? ` (${guarded} unmasked: too little of the person found)` : "";
+    return `${when === "now" ? "Training on" : "Trained on"} ${n} photo${n === 1 ? "" : "s"}, learning the person only${plain}${took}`;
+  }
+  const where = prepared.used === "grey" ? "on a plain grey studio background" : prepared.used === "varied" ? "on varied plain backgrounds" : prepared.used;
   return `${when === "now" ? "Training on" : "Trained on"} ${n} photo${n === 1 ? "" : "s"} ${where}${took}`;
 }

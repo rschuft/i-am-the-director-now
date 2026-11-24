@@ -7,7 +7,10 @@ encodes it:
 
 * ``keep``: the crop as it is (the L1b behaviour: the same files, the same captions);
 * ``grey``: the person cut out (BiRefNet, ``models/birefnet.py``) and put on one plain neutral grey studio background;
-* ``varied``: cut out and put on a plain background whose colour varies from photo to photo (:data:`PALETTE`).
+* ``varied``: cut out and put on a plain background whose colour varies from photo to photo (:data:`PALETTE`);
+* ``mask`` (post-S13 C2d): the crops and captions as they are, but the trainer's loss counts only the person's tokens
+  (:func:`token_mask`, :func:`loss_mask_record`; the training driver's :func:`~.driver.use_loss_masks`). The Owner
+  (2026-11-24): "The masking is what I was after, not literally repainting the background."
 
 **Where it runs.** Inside the training job (``training/jobs.py``), after the GPU hand-off (the LTX worker stopped,
 klein released) and before the trainer's encoding: one windowless child process, the training driver's ``backgrounds``
@@ -20,9 +23,22 @@ plain colour; same size as the crop (the trainer's bucket), PNG.
 sentences about the background and the phrases that place the subject somewhere (:func:`strip_setting`), then names
 the new background ("Plain neutral grey studio background."). ``keep`` leaves the caption exactly as it is.
 
-**Optional.** Without a verified model, a job keeps the backgrounds and records why; a failed background step does the
-same. Its files - ``prepared\\<photo id>.png`` and ``prepared.json`` (what was asked, what was used and why, the
-model, the time) - live in the job's folder with the copied crops and are removed with it.
+**The loss mask (``mask``, post-S13 C2d).** The background step computes the same foreground probability for each
+crop and turns it into one boolean per latent token (the VAE's 32x32-pixel cell of a one-frame clip), by the
+predeclared rule (``dev/train_c2d/PREDECLARED.md``): the probability dilated by :data:`MASK_DILATE_PX` pixels (a grey
+max filter: hair wisps and the soft edge the matte under-calls), averaged per cell, a cell is the person's when the
+average is at least :data:`MASK_TOKEN_COVERAGE` (upstream's own mask preprocessing averages the same way but keeps a
+cell only above 0.5, which drops edge and hair cells). **Coverage guard:** a crop whose person cells are fewer than
+:data:`MASK_MIN_FRACTION` of its cells trains unmasked (all cells), recorded (``guarded``): the trainer normalizes
+each sample's loss by its masked fraction, so a few cells would carry that photo's whole weight. The step writes
+:data:`LOSS_MASKS_FILE` (every training image's grid, keyed by its ``dataset.json`` path) and, as the prepared image,
+the crop with the cells outside the loss dimmed and tinted (a guarded crop: the crop as it is). The pixels and the
+captions are not changed.
+
+**Optional.** Without a verified model, a job keeps the backgrounds (``mask``: trains unmasked) and records why; a
+failed background step does the same. Its files - ``prepared\\<photo id>.png`` and ``prepared.json`` (what was asked,
+what was used and why, the model, the time; ``mask``: also :data:`LOSS_MASKS_FILE`) - live in the job's folder with
+the copied crops and are removed with it.
 """
 
 from __future__ import annotations
@@ -36,11 +52,14 @@ from typing import Any
 KEEP = "keep"
 GREY = "grey"
 VARIED = "varied"
-MODES = (KEEP, GREY, VARIED)
+MASK = "mask"  # post-S13 C2d: the loss counts only the person's tokens
+MODES = (KEEP, GREY, VARIED, MASK)
+REPLACING = (GREY, VARIED)  # the modes that change the pixels (and the captions)
 LABELS = {
     KEEP: "Keep the photos' backgrounds",
     GREY: "Plain grey studio background",
     VARIED: "Varied plain backgrounds",
+    MASK: "Mask (learn the person only)",
 }
 # The default: decided by the post-S13 C2c measurement (dev/train_c2c/RESULTS.md): no arm reduced the background
 # leakage of scenes (none leaked in 18 seeded openings), so keep stays the default and the option ships off.
@@ -64,10 +83,26 @@ PALETTE = (  # VARIED: (name used in the caption, sRGB), one per photo in the tr
 )
 NEED_VRAM_GIB = 6.0  # what the background step's process needs free on the GPU (C2c: 2.9 GiB reserved, + margin)
 
+# Post-S13 C2d, the loss mask (predeclared in dev/train_c2d/PREDECLARED.md before any GPU run; see the module).
+MASK_BLOCK_PX = 32  # one latent token of a still: the video VAE's spatial factor (the driver checks the latent grid)
+MASK_DILATE_PX = 8  # the foreground probability's grey dilation radius (a 17x17 max filter)
+MASK_TOKEN_COVERAGE = 0.10  # a cell is the person's when its mean dilated probability reaches this
+MASK_MIN_FRACTION = 0.05  # the coverage guard: fewer person cells than this fraction -> the crop trains unmasked
+LOSS_MASKS_FILE = "loss_masks.json"
+LOSS_MASKS_SCHEMA = "iatdn-training-loss-masks.v1"
+MASK_DIM = 0.35  # the prepared image: cells outside the loss at this brightness ...
+MASK_TINT = (170, 60, 200)  # ... blended with this colour
+MASK_TINT_SHARE = 0.35
+
 
 def normalized_mode(value: Any) -> str:
     """A stored or requested mode; anything else is the default."""
     return value if value in MODES else DEFAULT_MODE
+
+
+def replaces(mode: str) -> bool:
+    """Whether ``mode`` changes the photos' pixels (and captions): grey and varied; keep and mask do not."""
+    return mode in REPLACING
 
 
 def background_for(mode: str, index: int) -> tuple[str, tuple[int, int, int]]:
@@ -155,7 +190,7 @@ def training_caption(caption: str, mode: str, index: int) -> str:
     """The caption the trainer gets for the training set's ``index``-th photo (without the trigger, which the trainer
     prepends): unchanged for ``keep``; otherwise the place removed and the new background named."""
     text = " ".join(caption.split())
-    if mode == KEEP:
+    if not replaces(mode):  # keep and mask (post-S13 C2d): the caption as it is
         return text
     stripped = strip_setting(text)
     return f"{stripped} {background_sentence(mode, index)}".strip()
@@ -179,21 +214,131 @@ def composite(image: Any, alpha: Any, color: tuple[int, int, int]) -> Any:
     return (np.clip(out, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
 
 
+# --- the loss mask (post-S13 C2d) ---------------------------------------------------------------------------------
+
+
+def _dilate(alpha: Any, radius: int) -> Any:
+    """A grey dilation of ``alpha`` (HxW float): the maximum over a (2 * radius + 1)-pixel square (separable)."""
+    import numpy as np
+
+    out = np.asarray(alpha, dtype=np.float32)
+    if radius <= 0:
+        return out.copy()
+    for axis in (0, 1):
+        n = out.shape[axis]
+        padded = np.pad(out, [(radius, radius) if a == axis else (0, 0) for a in (0, 1)], mode="edge")
+        best = padded.take(range(0, n), axis=axis)
+        for shift in range(1, 2 * radius + 1):
+            best = np.maximum(best, padded.take(range(shift, shift + n), axis=axis))
+        out = best
+    return out
+
+
+def token_mask(alpha: Any, *, block: int = MASK_BLOCK_PX, dilate_px: int = MASK_DILATE_PX,
+               coverage: float = MASK_TOKEN_COVERAGE) -> tuple[Any, Any]:  # fmt: skip
+    """``alpha`` HxW float in [0, 1] (the person's probability at the crop's size; H and W multiples of ``block``) ->
+    (the person cells, a (H/block)x(W/block) bool array; each cell's mean dilated probability)."""
+    import numpy as np
+
+    a = np.clip(np.asarray(alpha, dtype=np.float32), 0.0, 1.0)
+    h, w = a.shape
+    if h % block or w % block:
+        raise ValueError(f"a {w}x{h} mask is not a whole number of {block}-pixel tokens")
+    cells = _dilate(a, dilate_px).reshape(h // block, block, w // block, block).mean(axis=(1, 3))
+    return cells >= coverage, cells
+
+
+def grid_rows(grid: Any) -> list[str]:
+    """A bool grid as rows of "0"/"1" (the masks file's form)."""
+    return ["".join("1" if v else "0" for v in row) for row in grid]
+
+
+def loss_mask_record(alpha: Any, **rule: Any) -> dict[str, Any]:
+    """One crop's loss mask by the rule and the coverage guard: ``rows`` (what the trainer uses: the person cells, or
+    every cell when guarded), ``person_rows`` (the person cells), counts, the person fraction and ``guarded``."""
+    import numpy as np
+
+    grid, _cells = token_mask(alpha, **rule)
+    tokens, person = int(grid.size), int(grid.sum())
+    fraction = person / tokens
+    guarded = fraction < MASK_MIN_FRACTION
+    used = np.ones_like(grid) if guarded else grid
+    return {"rows": grid_rows(used), "person_rows": grid_rows(grid), "tokens": tokens, "person_tokens": person,
+            "fraction": round(fraction, 4), "loss_tokens": int(used.sum()), "guarded": guarded}  # fmt: skip
+
+
+def parse_rows(rows: Any, height: int, width: int) -> list[list[bool]]:
+    """The masks file's rows for a ``width`` x ``height`` latent grid (raises ValueError when they do not fit)."""
+    if not isinstance(rows, list) or len(rows) != height:
+        raise ValueError(f"a loss mask has {len(rows) if isinstance(rows, list) else 'no'} rows, not {height}")
+    out = []
+    for row in rows:
+        if not isinstance(row, str) or len(row) != width or set(row) - {"0", "1"}:
+            raise ValueError(f"a loss mask row is not {width} cells of 0/1")
+        out.append([c == "1" for c in row])
+    if not any(any(r) for r in out):
+        raise ValueError("a loss mask without a single cell would train on nothing")
+    return out
+
+
+def mask_overlay(image: Any, rows: list[str], block: int = MASK_BLOCK_PX) -> Any:
+    """The prepared image of a masked crop: ``image`` HxWx3 uint8 with the cells outside the loss (``rows``: "0")
+    dimmed and tinted; the cells the loss counts unchanged."""
+    import numpy as np
+
+    rgb = np.asarray(image, dtype=np.float32)
+    off = np.array([[c == "0" for c in row] for row in rows], dtype=bool)
+    off = np.repeat(np.repeat(off, block, axis=0), block, axis=1)[: rgb.shape[0], : rgb.shape[1]]
+    tint = np.asarray(MASK_TINT, dtype=np.float32)[None, :]
+    shaded = rgb[off] * MASK_DIM * (1.0 - MASK_TINT_SHARE) + tint * MASK_TINT_SHARE
+    out = rgb.copy()
+    out[off] = shaded
+    return (np.clip(out, 0.0, 255.0) + 0.5).astype(np.uint8)
+
+
+# --- the background step ------------------------------------------------------------------------------------------
+
+
 def request_for(job_dir: Path, items: list[dict[str, Any]], mode: str, model: Path, model_sha256: str) -> dict[str, Any]:
-    """The background step's request (``backgrounds.json``): ``items`` are ``{photo_id, src}`` (absolute paths of the
-    job's copied crops), in the training set's order."""
+    """The background step's request (``backgrounds.json``): ``items`` are ``{photo_id, src, media}`` (absolute paths
+    of the job's copied crops; ``media``: the crop's path in ``dataset.json``), in the training set's order. ``mask``
+    (post-S13 C2d): no background colour; the step also writes the loss masks (``masks_file``)."""
     rows = []
     for index, item in enumerate(items):
-        name, rgb = background_for(mode, index)
-        rows.append({"photo_id": item["photo_id"], "src": str(item["src"]),
-                     "dest": str(Path(job_dir) / PREPARED_DIR / f"{item['photo_id']}.png"), "background": name,
-                     "color": list(rgb)})  # fmt: skip
-    return {"schema": PREPARED_SCHEMA, "mode": mode, "model": str(model), "model_sha256": model_sha256,
-            "need_vram_gib": NEED_VRAM_GIB, "items": rows}  # fmt: skip
+        row = {"photo_id": item["photo_id"], "src": str(item["src"]),
+               "dest": str(Path(job_dir) / PREPARED_DIR / f"{item['photo_id']}.png")}  # fmt: skip
+        if mode == MASK:
+            row["media"] = item["media"]
+        else:
+            name, rgb = background_for(mode, index)
+            row.update(background=name, color=list(rgb))
+        rows.append(row)
+    request = {"schema": PREPARED_SCHEMA, "mode": mode, "model": str(model), "model_sha256": model_sha256,
+               "need_vram_gib": NEED_VRAM_GIB, "items": rows}  # fmt: skip
+    if mode == MASK:
+        request["masks_file"] = str(Path(job_dir) / LOSS_MASKS_FILE)
+        request["rule"] = mask_rule()
+    return request
+
+
+def mask_rule() -> dict[str, Any]:
+    """The loss mask's rule as recorded with every masks file and job (post-S13 C2d)."""
+    return {"block_px": MASK_BLOCK_PX, "dilate_px": MASK_DILATE_PX, "token_coverage": MASK_TOKEN_COVERAGE,
+            "min_fraction": MASK_MIN_FRACTION}  # fmt: skip
+
+
+def _save_png(array: Any, dest: Path) -> None:
+    from PIL import Image
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".tmp")
+    Image.fromarray(array, mode="RGB").save(tmp, format="PNG")
+    tmp.replace(dest)
 
 
 def run_request(request_path: Path, events: Any) -> None:
-    """The driver's ``backgrounds`` command: every item's prepared image (see the module). Runs in its own process."""
+    """The driver's ``backgrounds`` command: every item's prepared image (see the module); ``mask`` (post-S13 C2d):
+    every item's loss mask and its overlay. Runs in its own process."""
     import numpy as np
     import torch
     from PIL import Image
@@ -201,6 +346,7 @@ def run_request(request_path: Path, events: Any) -> None:
     from i_am_the_director_now.models import birefnet
 
     request = json.loads(Path(request_path).read_text(encoding="utf-8"))
+    masking = request.get("mode") == MASK
     if not torch.cuda.is_available():
         raise RuntimeError("no CUDA device for the background step")
     free, total = torch.cuda.mem_get_info()
@@ -214,6 +360,7 @@ def run_request(request_path: Path, events: Any) -> None:
     events.emit("backgrounds_loaded", s=round(time.perf_counter() - started, 2), items=len(request["items"]))
     mean = torch.tensor(birefnet.MEAN, device="cuda").view(1, 3, 1, 1)
     std = torch.tensor(birefnet.STD, device="cuda").view(1, 3, 1, 1)
+    masks = []
     for index, item in enumerate(request["items"]):
         t = time.perf_counter()
         with Image.open(item["src"]) as opened:
@@ -225,16 +372,41 @@ def run_request(request_path: Path, events: Any) -> None:
             logits = model(x)[-1]
         probability = logits.float().sigmoid()[0, 0].cpu().numpy()
         alpha = np.asarray(Image.fromarray(probability.astype(np.float32), mode="F").resize(image.size, Image.BILINEAR))
-        out = composite(np.asarray(image), alpha, tuple(item["color"]))
-        dest = Path(item["dest"])
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_name(dest.name + ".tmp")
-        Image.fromarray(out, mode="RGB").save(tmp, format="PNG")
-        tmp.replace(dest)
+        extra: dict[str, Any] = {}
+        if masking:
+            record = loss_mask_record(alpha)
+            out = np.asarray(image) if record["guarded"] else mask_overlay(np.asarray(image), record["rows"])
+            masks.append({"photo_id": item["photo_id"], "media": item["media"], "width": image.size[0],
+                          "height": image.size[1], **record})  # fmt: skip
+            extra = {"person_fraction": record["fraction"], "guarded": record["guarded"]}
+        else:
+            out = composite(np.asarray(image), alpha, tuple(item["color"]))
+        _save_png(out, Path(item["dest"]))
         events.emit("matte", index=index + 1, total=len(request["items"]), photo_id=item["photo_id"],
                     s=round(time.perf_counter() - t, 3), foreground=round(float(alpha.mean()), 4),
                     vram_peak_gib=round(torch.cuda.max_memory_allocated() / 2**30, 2),
-                    vram_reserved_gib=round(torch.cuda.max_memory_reserved() / 2**30, 2))  # fmt: skip
+                    vram_reserved_gib=round(torch.cuda.max_memory_reserved() / 2**30, 2), **extra)  # fmt: skip
     del model
     torch.cuda.empty_cache()
+    if masking:
+        write_masks(Path(request["masks_file"]), masks)
     events.emit("done", s=round(time.perf_counter() - started, 2), items=len(request["items"]))
+
+
+def write_masks(path: Path, items: list[dict[str, Any]]) -> None:
+    """The loss masks file (atomic): the rule and every training image's grid (post-S13 C2d)."""
+    data = {"schema": LOSS_MASKS_SCHEMA, "rule": mask_rule(), "items": items}
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def read_masks(path: Path) -> dict[str, Any]:
+    """The loss masks file, checked (schema, one entry per training image path); raises ValueError."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("schema") != LOSS_MASKS_SCHEMA or not isinstance(data.get("items"), list):
+        raise ValueError("not a loss masks file")
+    media = [i.get("media") for i in data["items"]]
+    if len(set(media)) != len(media) or not all(isinstance(m, str) and m for m in media):
+        raise ValueError("a loss masks file names each training image once")
+    return data
