@@ -6,7 +6,7 @@ one) and a canned captioner standing in for the CPU director. Covers: the Cast r
 rights note; adding an actor (trigger generated); a one-person photo boxed and cropped with zero clicks; a two-person
 photo waiting for a click on a face; a photo without a face boxed by dragging; moving the box; full body and the
 other bucket; caption drafts (progress while drafting), an edited caption with the trigger shown before it; the LoRA
-status (none / training later / bound); and picking the actor into a scene (References -> Add actor), which fills a
+status (no LoRA yet / bound; post-S13 C2e: no "Training later" choice); and picking the actor into a scene (References -> Add actor), which fills a
 subject with the actor's name and binds its LoRA.
 
 Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves the screenshots (after the page's CSS
@@ -257,10 +257,14 @@ def test_the_cast_flow(edge, clips, tmp_path) -> None:
         row = next(p for p in app.runtime.cast.rows.photos() if p["position"] == 2)
         assert row["caption_origin"] == "edited" and row["view_origin"] == "user"
 
-        # 6. The LoRA status: training later, then bound to the loaded identity LoRA.
+        # 6. The LoRA status: none yet (how to get one; post-S13 C2e: no "Training later" choice, which did nothing),
+        # then bound to the loaded identity LoRA.
         lora = page.get_by_test_id("actor-lora")
-        lora.select_option("training")
-        expect(page.get_by_test_id("actor-lora-status")).to_have_text("training later")
+        expect(lora).to_have_value("none")
+        assert lora.locator("option").all_inner_texts()[0] == "No LoRA"
+        assert lora.locator("option[value=training]").count() == 0
+        expect(page.get_by_test_id("actor-lora-status")).to_have_text(
+            "No LoRA yet: Train LoRA below trains one from these photos and binds it here when it finishes")
         lora.select_option("bound:ben-v1")
         expect(page.get_by_test_id("actor-lora-status")).to_have_text("bound ben-v1")
         page.evaluate("window.scrollTo(0, 0)")

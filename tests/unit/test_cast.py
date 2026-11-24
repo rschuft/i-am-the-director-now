@@ -234,8 +234,8 @@ def test_actors_crud_names_triggers_and_loras(library) -> None:
     assert bound["lora_id"] == "anna-v1" and bound["lora_status"].startswith("bound anna-v1")
     with pytest.raises(CastRejected, match="already bound to"):
         library.update_actor(ben["actor_id"], lora="anna-v1", loaded=["anna-v1"])
-    later = library.update_actor(ben["actor_id"], lora_training=True)
-    assert later["lora_status"] == "training later"
+    later = library.update_actor(ben["actor_id"], lora_training=True)  # post-S13 C2e: the L1a flag is no state
+    assert later["lora_status"] == "none" and later["lora_id"] is None
     assert library.view(["anna-v1"])["actors"][0]["lora_status"] == "bound anna-v1"
     library.delete_actor(ben["actor_id"])
     assert [a["name"] for a in library.view()["actors"]] == ["Anna B."]

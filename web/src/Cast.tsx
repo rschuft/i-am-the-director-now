@@ -58,6 +58,7 @@ import {
   trainingFraction,
   trainingProgressText,
   trainState,
+  loraStatusText,
   triggerHelp,
   triggerProblem,
   VIEW_TEXT,
@@ -294,7 +295,8 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted }: ActorEditorP
   useEffect(() => setTrigger(actor.trigger), [actor.trigger]);
   const problem = trigger !== actor.trigger ? triggerProblem(trigger, others.map((o) => o.trigger)) : null;
   const loras = view.loras ?? [];
-  const loraValue = actor.lora_id ? `bound:${actor.lora_id}` : actor.lora_training ? "training" : "none";
+  const loraValue = actor.lora_id ? `bound:${actor.lora_id}` : "none";
+  const trainingNow = view.training?.running?.actor_id === actor.actor_id;
 
   const upload = async (list: File[]) => {
     for (let i = 0; i < list.length; i += 1) {
@@ -351,12 +353,10 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted }: ActorEditorP
             onChange={(e) => {
               const v = e.target.value;
               if (v === "none") void run(() => editActor(actor.actor_id, { lora: null, lora_training: false }));
-              else if (v === "training") void run(() => editActor(actor.actor_id, { lora: null, lora_training: true }));
               else void run(() => editActor(actor.actor_id, { lora: v.slice("bound:".length) }));
             }}
           >
-            <option value="none">None</option>
-            <option value="training">Training later</option>
+            <option value="none">No LoRA</option>
             {actor.lora_id && !loras.some((l) => l.id === actor.lora_id) && (
               <option value={`bound:${actor.lora_id}`}>Bound: {actor.lora_id} · not loaded</option>
             )}
@@ -371,8 +371,8 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted }: ActorEditorP
               );
             })}
           </select>
-          <span className="field-note" data-testid="actor-lora-status">
-            {actor.lora_status}
+          <span className="field-note" data-testid="actor-lora-status" data-training={trainingNow ? "yes" : "no"}>
+            {loraStatusText(actor.lora_status, actor.lora_id, trainingNow)}
           </span>
         </label>
         <span className="cast-actions">

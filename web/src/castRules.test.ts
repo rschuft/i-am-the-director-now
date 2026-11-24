@@ -24,11 +24,31 @@ import {
   trainingFraction,
   trainingProgressText,
   trainState,
+  loraStatusText,
   triggerHelp,
   triggerProblem,
   upscaled,
   viewControl,
 } from "./castRules";
+
+describe("the actor's LoRA line shows the state, not a do-nothing choice (post-S13 C2e)", () => {
+  it("says how to get a LoRA when there is none", () => {
+    expect(loraStatusText("none", null, false)).toBe(
+      "No LoRA yet: Train LoRA below trains one from these photos and binds it here when it finishes",
+    );
+  });
+
+  it("shows a training of this actor as a state", () => {
+    expect(loraStatusText("none", null, true)).toBe("Training now: the new LoRA is bound to this actor when it finishes");
+    expect(loraStatusText("bound ada-1", "ada-1", true)).toBe(
+      "bound ada-1 · a new LoRA is training now and replaces it when it finishes",
+    );
+  });
+
+  it("keeps the bound LoRA's own status", () => {
+    expect(loraStatusText("bound ada-1 (not loaded now)", "ada-1", false)).toBe("bound ada-1 (not loaded now)");
+  });
+});
 
 describe("the trigger word says what it is (post-S13 C2e)", () => {
   it("explains the made-up letters and that the app adds it", () => {

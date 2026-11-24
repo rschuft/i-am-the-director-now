@@ -183,7 +183,10 @@ class CastLibrary:
 
     def update_actor(self, actor_id: str, *, name: str | None = None, trigger: str | None = None,
                      lora: Any = ..., lora_training: bool | None = None, loaded: Sequence[str] = ()) -> dict[str, Any]:  # fmt: skip
-        """Rename, set the trigger, bind a loaded identity LoRA (``None``: unbind) or flag "train one later"."""
+        """Rename, set the trigger or bind a loaded identity LoRA (``None``: unbind).
+
+        ``lora_training`` is kept for the API's sake only: the L1a "train one later" flag, which nothing ever read
+        (post-S13 C2e: no longer shown; training is the Train button, and a finished training binds its LoRA)."""
         with self._lock:
             self._check_open()
             row = self._actor_row(actor_id)
@@ -582,9 +585,7 @@ class CastLibrary:
         items = [self._photo_json(p, row["trigger"]) for p in photos]
         if row["lora_id"]:
             lora_status = f"bound {row['lora_id']}" + ("" if row["lora_id"] in loaded else " (not loaded now)")
-        elif row["lora_training"]:
-            lora_status = "training later"
-        else:
+        else:  # post-S13 C2e: the "training later" flag did nothing, so it is no state
             lora_status = "none"
         kinds = sorted({self._view_kind(p) for p in photos if p["crop_file"]}, key=geo.VIEW_KINDS.index)
         return {

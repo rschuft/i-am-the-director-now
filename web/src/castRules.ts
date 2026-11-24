@@ -101,6 +101,20 @@ export function triggerHelp(name: string): string {
   );
 }
 
+/** The actor's LoRA line, in plain words (post-S13 C2e; the Owner: "The option for the LoRA is 'Training later' which
+ * isn't clear what it does"). "Training later" was a choice that did nothing: a flag only this line showed, which no
+ * training read. Training is the Train LoRA button; a finished training binds its LoRA to the actor, replacing a bound
+ * one. So the line shows the state: bound, training now, or none yet and how to get one. */
+export function loraStatusText(status: string, loraId: string | null, trainingNow: boolean): string {
+  if (trainingNow) {
+    return loraId
+      ? `${status} · a new LoRA is training now and replaces it when it finishes`
+      : "Training now: the new LoRA is bound to this actor when it finishes";
+  }
+  if (loraId) return status;
+  return "No LoRA yet: Train LoRA below trains one from these photos and binds it here when it finishes";
+}
+
 export function captionProgressText(c: { pending: number; batch: number; done: number }): string | null {
   if (c.pending <= 0) return null;
   return `Drafting captions: ${c.done} of ${c.batch} done`;

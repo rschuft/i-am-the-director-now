@@ -195,6 +195,10 @@ def test_train_an_actor_lora(edge, clips, tmp_path) -> None:
         expect(page.get_by_test_id("actor-train-cancel")).to_be_visible()
         expect(page.get_by_test_id("cast-actor")).to_contain_text("training…")
         expect(train).to_be_disabled()
+        # Post-S13 C2e: the LoRA line shows the training as a state (no "Training later" choice).
+        expect(page.get_by_test_id("actor-lora-status")).to_have_text(
+            "Training now: the new LoRA is bound to this actor when it finishes")
+        expect(page.get_by_test_id("actor-lora-status")).to_have_attribute("data-training", "yes")
         page.evaluate("window.scrollTo(0, 0)")
         shots(page, "l1b-02-training-progress")
 
