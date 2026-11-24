@@ -1151,6 +1151,9 @@ class Director:
 # short system text (the editable director prompt is about LTX prompts) and one image-first user turn per crop.
 # Post-S13 C2e (the Owner: "The director will say 'woman' even if the subject is young"): the subject is named by the
 # apparent age and gender the photo shows; the only example used to be "A woman with ...", which every draft copied.
+# Post-S13 C2f (live on the fixture actor): the real director still wrote "A young person" (13 of 16 drafts, one "An
+# older person" for a woman of about 30), and later drafts copy the first one's subject: the gender word is asked for
+# plainly and "older" needs visible signs of age (sampled: 14 of 16 drafts named her "a (young) woman", none older).
 # Not editable (no file under .local\config): the shipped text is always the one sent.
 CAPTION_SYSTEM = (
     "You write literal, accurate captions of photos for training an image model. You describe only what is "
@@ -1160,7 +1163,9 @@ CAPTION_TASK = (
     "Write the training caption of this photo crop. The subject is the main person in the crop.\n"
     "- One to three plain sentences, starting directly with the subject, named by the apparent age and gender the "
     "photo shows (for example \"A girl ...\", \"A teenage boy ...\", \"A young woman ...\", \"An older man ...\"). "
-    "Never default to an adult word: a child or a teenager is never \"a woman\" or \"a man\".\n"
+    "Say \"woman\", \"man\", \"girl\" or \"boy\" whenever the photo shows which; write \"person\" only when it does "
+    "not. Judge the age from the face and hair: \"older\" only with visible signs of age such as grey hair or deep "
+    "wrinkles. Never default to an adult word: a child or a teenager is never \"a woman\" or \"a man\".\n"
     "- First the subject's lasting features that are visible: apparent age range, hair colour and style, facial "
     "hair, glasses, build. Then clothing, expression, pose and framing (close-up, head and shoulders, half body or "
     "full body), then the lighting and the background.\n"

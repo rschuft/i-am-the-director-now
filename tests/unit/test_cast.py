@@ -489,6 +489,8 @@ def test_captions_and_descriptions_name_the_subject_by_apparent_age() -> None:
     for word in ("A girl ...", "A teenage boy ...", "A young woman ...", "An older man ..."):
         assert word in task
     assert 'a child or a teenager is never "a woman" or "a man"' in task
+    # Post-S13 C2f: the gender word plainly, "person" only when the photo does not show it; "older" needs signs of age.
+    assert 'write "person" only when it does not' in task and '"older" only with visible signs of age' in task
     system = (REPO / "config" / "director.system.default.md").read_text(encoding="utf-8")
     section = system.split("## Appearance description mode", 1)[1].split("##", 1)[0]
     assert '"One girl ..."' in section and 'a child or a teenager is never "a woman" or "a man"' in section
