@@ -134,11 +134,33 @@ def memory() -> dict[str, float]:
     return out
 
 
+def use_lean_caption_encoding() -> None:
+    """Encode the training captions with only the embeddings processor's feature extractor on the GPU (post-S13 C2a).
+
+    Upstream's caption step (``ltx_trainer.preprocessing.captions``) puts the whole embeddings processor on the GPU
+    beside the 12B text encoder, but uses only its feature extractor (2.15 GiB); the video and audio connectors
+    (3.75 GiB of the dev checkpoint) are applied at training time. Built on the CPU (1.2 s), only the feature extractor
+    moves to the device: the same weights, dtype and device for every computation, 3.75 GiB less VRAM at the step's
+    peak (L1b measured 31.3 GiB reserved, which left the desktop less than 1 GiB of a 32 GiB card).
+    """
+    import ltx_trainer.preprocessing.captions as captions
+
+    upstream = captions.load_embeddings_processor
+
+    def load(checkpoint_path: Any, gemma_model_path: Any, device: Any = "cpu", dtype: Any = None) -> Any:
+        processor = upstream(checkpoint_path, gemma_model_path=gemma_model_path, device="cpu", dtype=dtype)
+        processor.feature_extractor.to(device)
+        return processor
+
+    captions.load_embeddings_processor = load
+
+
 def preprocess(config_path: Path, events: Events) -> None:
     from accelerate import PartialState
     from ltx_trainer.preprocessing.manifest import assert_preprocess_manifest_can_be_updated, write_preprocess_manifest
     from ltx_trainer.training_strategies import get_training_strategy
 
+    use_lean_caption_encoding()
     config = load_config(config_path, "preprocess")
     strategy = get_training_strategy(config.training_strategy)
     fingerprint = strategy.preprocessing_fingerprint()
