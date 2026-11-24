@@ -120,7 +120,8 @@ def test_the_overlay_dims_and_tints_only_the_cells_outside_the_loss() -> None:
 
 
 def test_the_mode_its_label_and_what_it_leaves_unchanged() -> None:
-    assert backgrounds.MODES == ("keep", "grey", "varied", "mask") and backgrounds.DEFAULT_MODE == "keep"
+    assert backgrounds.MODES == ("keep", "grey", "varied", "mask")
+    assert backgrounds.DEFAULT_MODE == "mask"  # post-S13 C2d-default (the supervisor's decision on the Owner's words)
     assert backgrounds.LABELS["mask"] == "Mask (learn the person only)"
     assert not backgrounds.replaces("mask") and not backgrounds.replaces("keep") and backgrounds.replaces("grey")
     caption = "A woman on a trail. The background is a forest."
@@ -306,6 +307,73 @@ def test_the_step_is_labelled_as_finding_the_person(tmp_path) -> None:
         rig.runner.cancel()
         gate.set()
         assert rig.wait()["state"] == "cancelled"
+    finally:
+        rig.close()
+
+
+# --- the default (post-S13 C2d-default) -------------------------------------------------------------------------
+
+
+def test_mask_is_the_default_only_where_nothing_is_stored(tmp_path) -> None:
+    rig = BgRig(tmp_path)
+    try:
+        prefs = rig.store.load_preferences
+        assert backgrounds.PREFERENCE_KEY not in prefs()  # a state that never chose
+        assert rig.runner.background_mode() == "mask" and rig.runner.backgrounds_view()["default"] == "mask"
+        assert backgrounds.PREFERENCE_KEY not in prefs()  # reading the default writes nothing
+        for stored in ("keep", "grey", "varied"):  # a stored choice wins, as stored
+            rig.store.save_preferences({backgrounds.PREFERENCE_KEY: stored})
+            assert rig.runner.background_mode() == stored and prefs()[backgrounds.PREFERENCE_KEY] == stored
+    finally:
+        rig.close()
+
+
+def test_a_stored_keep_still_trains_todays_set_after_the_default_changed(tmp_path) -> None:
+    rig = BgRig(tmp_path)
+    try:
+        rig.store.save_preferences({backgrounds.PREFERENCE_KEY: "keep"})  # chosen before the default changed
+        aid = rig.actor()
+        rig.runner.start(aid)
+        job = rig.wait()
+        assert job["state"] == "done" and [c.command for c in rig.children] == ["preprocess", "train"]
+        assert job["dataset"]["backgrounds"]["mode"] == "keep" and rig.children[-1].extra == []
+        assert rig.store.load_preferences()[backgrounds.PREFERENCE_KEY] == "keep"
+    finally:
+        rig.close()
+
+
+def test_by_default_a_training_is_masked(tmp_path) -> None:
+    rig = BgRig(tmp_path)
+    try:
+        aid = rig.actor()
+        rig.runner.start(aid)
+        job = rig.wait()
+        assert job["state"] == "done" and [c.command for c in rig.children] == ["backgrounds", "preprocess", "train"]
+        assert job["dataset"]["backgrounds"]["used"] == "mask" and len(rig.children[-1].extra) == 1
+        assert backgrounds.PREFERENCE_KEY not in rig.store.load_preferences()
+    finally:
+        rig.close()
+
+
+def test_by_default_without_the_model_it_trains_unmasked_and_says_so(tmp_path) -> None:
+    missing = SimpleNamespace(path=None, reason="the background-removal model (BiRefNet) is not installed", sha256=None,
+                              id=None)  # fmt: skip
+    rig = BgRig(tmp_path, model=missing)
+    try:
+        view = rig.runner.backgrounds_view()  # the rig's clone has no model file
+        assert view["mode"] == "mask" and view["available"] is False
+        assert "so trainings learn the whole photo (unmasked)" in view["note"]
+        aid = rig.actor()
+        rig.runner.start(aid)
+        job = rig.wait()
+        assert job["state"] == "done" and [c.command for c in rig.children] == ["preprocess", "train"]
+        bg = job["dataset"]["backgrounds"]
+        assert (bg["mode"], bg["used"]) == ("mask", "keep") and "not installed" in bg["reason"]
+        assert rig.children[-1].extra == []
+        prepared = rig.runner.prepared_view(job["job_id"])
+        assert (prepared["mode"], prepared["used"], prepared["images"]) == ("mask", "keep", [])
+        rig.store.save_preferences({backgrounds.PREFERENCE_KEY: "grey"})
+        assert "so trainings keep the photos' backgrounds" in rig.runner.backgrounds_view()["note"]
     finally:
         rig.close()
 

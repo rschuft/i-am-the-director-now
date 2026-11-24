@@ -61,9 +61,14 @@ LABELS = {
     VARIED: "Varied plain backgrounds",
     MASK: "Mask (learn the person only)",
 }
-# The default: decided by the post-S13 C2c measurement (dev/train_c2c/RESULTS.md): no arm reduced the background
-# leakage of scenes (none leaked in 18 seeded openings), so keep stays the default and the option ships off.
-DEFAULT_MODE = KEEP
+# The default (post-S13 C2d-default, 2026-11-24): mask, on the Owner's instruction ("Expect masking to be the default
+# unless it doesn't work"), decided by the supervisor after the C2d rule (dev/train_c2d/RESULTS.md, "Supervisor
+# decision"): the predeclared rule failed, but measured against the Owner's words the masked training works (no scene
+# leakage, identity not lower, it trains, binds and renders). It applies to trainings that start without a stored
+# setting: the setting is one app-wide preference (PREFERENCE_KEY); a stored choice always wins and is never
+# rewritten, and finished jobs and trained LoRAs are not touched. Without BiRefNet a masked training trains unmasked
+# and says why. (Before: keep, by the C2c measurement.)
+DEFAULT_MODE = MASK
 PREFERENCE_KEY = "training_backgrounds"
 PREPARED_DIR = "prepared"
 PREPARED_FILE = "prepared.json"

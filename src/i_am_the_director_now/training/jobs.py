@@ -290,9 +290,12 @@ class TrainingRunner:
         except OSError:
             size = None
         available = pin is not None and size == pin[0]
-        note = None if available else ("The background-removal model is not installed, so trainings keep the photos' "
-                                       "backgrounds; to install it, " + birefnet.FETCH_HINT + ".")  # fmt: skip
-        return {"mode": self.background_mode(), "default": backgrounds.DEFAULT_MODE, "available": available,
+        mode = self.background_mode()
+        effect = ("trainings learn the whole photo (unmasked)" if mode == backgrounds.MASK  # post-S13 C2d-default
+                  else "trainings keep the photos' backgrounds")  # fmt: skip
+        note = None if available else (f"The background-removal model is not installed, so {effect}; to install it, "
+                                       + birefnet.FETCH_HINT + ".")  # fmt: skip
+        return {"mode": mode, "default": backgrounds.DEFAULT_MODE, "available": available,
                 "note": note, "modes": [{"id": m, "label": backgrounds.LABELS[m]} for m in backgrounds.MODES]}  # fmt: skip
 
     def _background_plan(self) -> dict[str, Any]:

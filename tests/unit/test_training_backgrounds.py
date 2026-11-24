@@ -217,6 +217,7 @@ def test_grey_backgrounds_run_after_the_handoff_and_before_the_encoding(bg_rig) 
 def test_keep_is_todays_training_set(bg_rig) -> None:
     rig = bg_rig
     aid = rig.actor()
+    rig.runner.set_background_mode("keep")  # post-S13 C2d-default: keep is a choice now, not the default
     rig.runner.start(aid)
     job = rig.wait()
     assert job["state"] == "done" and [c.command for c in rig.children] == ["preprocess", "train"]

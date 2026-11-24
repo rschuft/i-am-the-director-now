@@ -155,6 +155,12 @@ def test_masked_training_shows_each_crop_with_its_mask_overlay(edge, clips, tmp_
         expect(page.get_by_test_id("cast-photo")).to_have_count(10)
         app.runtime.cast.wait_captions(player.TIMEOUT)
         mode = page.get_by_test_id("actor-train-backgrounds-mode")
+        expect(mode).to_have_value("mask")  # post-S13 C2d-default: the default, nothing stored
+        labels = [o.inner_text() for o in mode.locator("option").all()]
+        assert labels[3] == "Mask (learn the person only) (default)", labels
+        # The rig's clone has no BiRefNet file: the panel says what a training then does (unmasked).
+        expect(page.get_by_test_id("actor-train-backgrounds-note")).to_contain_text(
+            "so trainings learn the whole photo (unmasked)")  # fmt: skip
         mode.select_option("mask")
         expect(mode).to_have_value("mask")
         assert app.runtime.training.background_mode() == "mask"
