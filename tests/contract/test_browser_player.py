@@ -407,6 +407,25 @@ def _wait_order(page, count: int) -> list[str]:
     return _order(page)
 
 
+def _wait_frames_of(page, count: int) -> list[str]:
+    """Like ``_wait_order``, and until the frame log also holds a frame of the ``count``-th segment.
+
+    A ``segment`` event does not imply that its frame is already in ``__iatdnFrames``: the player also marks a
+    segment started from its playback clock (``stream.ts`` ``pump``, so that a hidden page, which presents no
+    frames, still moves on), and when a frame callback is late at a join the clock gets there first. A test that
+    counts the joins in the frame log waits for the frame itself. Positions identify a timeline entry only on one
+    continuous timeline (no page load, no play-from-here in between).
+    """
+    page.wait_for_function(
+        """(n) => {
+            const shown = (window.__iatdnPlayback || []).filter((e) => e.kind === 'segment');
+            return shown.length >= n && (window.__iatdnFrames || []).some((f) => f.segmentStart === shown[n - 1].position);
+        }""",
+        arg=count, timeout=UI_MS,
+    )  # fmt: skip
+    return _order(page)
+
+
 def _wait_playing(page, bundle: str) -> None:
     page.wait_for_function(
         "(b) => { const el = document.querySelector('[data-testid=player]'); return el && el.dataset.bundle === b; }",
@@ -521,7 +540,7 @@ def test_every_join_is_gapless_and_repeat_scene_wraps_through_all_segments(edge,
         _wait_playing(page, bundles[0])
         _start_audio_probe(page)
         expect(page.get_by_test_id("repeat-scene")).to_have_attribute("aria-checked", "true")  # the default
-        order = _wait_order(page, 9)  # two whole passes of four segments, and the start of the third
+        order = _wait_frames_of(page, 9)  # two whole passes of four segments, and the start of the third
         assert order[:9] == bundles + bundles + [bundles[0]], order
         expect(_player(page)).to_have_attribute("data-position", re.compile(r"[1-4]/4"))
         frames = _frames(page)
