@@ -248,4 +248,30 @@ def test_the_masked_outputs_and_the_notes() -> None:
     assert backgrounds.caption_note("mask", 3) == backgrounds.CAPTION_NOTE_PERSON
     assert "plain light grey studio background" in backgrounds.caption_note("varied", 0)
     assert backgrounds.described_caption("The background is a forest.", "grey", 0) == ""  # nothing of the person
+    # Post-S13 C2f (live, the real director on Wren): a description that names the plain background inside the
+    # sentence about the person kept only its later sentences ("She is wearing ...").
+    live = {
+        "A young woman with dark hair in two braids stands against a plain neutral grey studio background. She is "
+        "wearing a green t-shirt.":
+            "A young woman with dark hair in two braids stands. She is wearing a green t-shirt.",
+        "A young woman with dark braided hair is shown on a plain neutral grey studio background, facing the camera.":
+            "A young woman with dark braided hair is shown, facing the camera.",
+        "A close-up of a young woman with braids in front of a plain grey studio background. The lighting is even.":
+            "A close-up of a young woman with braids. The lighting is even.",
+        "A young woman with braids, set against a plain warm beige backdrop. Neutral expression.":
+            "A young woman with braids. Neutral expression.",
+        "A braid falls on her shoulder against a plain grey background.": "A braid falls on her shoulder.",
+        "The background is a plain neutral grey studio background.": "",
+        # the live re-run: the phrase took the clause's last words and left its verb ("... and is.")
+        "The person is wearing a green t-shirt and is set against a plain neutral grey studio background.":
+            "The person is wearing a green t-shirt.",
+        "A young woman is against a plain grey background, smiling.": "A young woman, smiling.",
+    }  # fmt: skip
+    for given, kept in live.items():
+        assert backgrounds.strip_setting(given) == kept, given
+    assert backgrounds.described_caption(next(iter(live)), "grey", 0) == (
+        "A young woman with dark hair in two braids stands. She is wearing a green t-shirt. Plain neutral grey studio "
+        "background.")  # fmt: skip
+    assert backgrounds.described_caption(next(iter(live)), "mask", 0) == (
+        "A young woman with dark hair in two braids stands. She is wearing a green t-shirt.")
     assert backgrounds.person_file(Path("J") / "prepared" / "p1.png") == Path("J") / "prepared" / "p1.person.png"

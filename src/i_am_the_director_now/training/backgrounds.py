@@ -170,17 +170,34 @@ _PLACE_PHRASE = re.compile(
     r"(?:\s+(?:on|to|at)\s+(?:the\s+)?(?:left|right|far left|far right)(?:\s+side)?)?"
     r"(?=\s*(?:[,.;:!?)]|$|\b(?:and|with|while|as|under|looking|facing|smiling)\b))",
     re.IGNORECASE)  # fmt: skip
+# Post-S13 C2f: a phrase that puts the person in front of a background ("stands against a plain grey studio
+# background", ", set against a beige backdrop"). C2e's note asks the director to name the plain background, and it
+# often does so inside the sentence that describes the person: that phrase is removed, not the whole sentence (which
+# would drop who is trained). The words in between are not prepositions, so a phrase never starts earlier in the
+# sentence ("a braid on her shoulder against a grey background" keeps "on her shoulder").
+_BACKGROUND_PHRASE = re.compile(
+    r"\s*,?\s*\b(?:(?:set|posed|placed|isolated)\s+)?"
+    r"(?:against|in front of|on|before|over)\s+"
+    r"(?:(?!(?:on|in|at|against|over|before|with|of|and|while)\b)[\w'-]+\s+){0,6}?(?:backgrounds?|backdrops?)\b"
+    r"(?=\s*(?:[,.;:!?)]|$|\b(?:and|with|while|as|looking|facing|smiling)\b))",
+    re.IGNORECASE)  # fmt: skip
+# ... and the verb such a phrase leaves behind at the end of a clause ("... and is [set against a grey background].").
+_DANGLING_VERB = re.compile(r"(?:,\s*|\s+)(?:and\s+)?(?:is|are|was|were|being)\s*(?=[,.;:!?]|$)", re.IGNORECASE)
 _LOOSE_WORDS = re.compile(r"\s*\b(?:outdoors|indoors|outside|in the open air|in nature)\b(?!\s+of)", re.IGNORECASE)
 _CLAUSES = re.compile(r",\s*(?:and|while|with|but)\s+|;\s*|,\s+(?=the background\b)", re.IGNORECASE)
 _SENTENCES = re.compile(r"(?<=[.!?;])\s+")  # a ";" part is judged on its own ("Soft daylight; the background is ...")
 
 
 def strip_setting(caption: str) -> str:
-    """``caption`` without what it says about the place: background sentences and place phrases (see the module)."""
+    """``caption`` without what it says about the place: background phrases inside a sentence (post-S13 C2f), then
+    background sentences and place phrases (see the module)."""
     kept = []
     for sentence in _SENTENCES.split(" ".join(caption.split())):
         if not sentence:
             continue
+        shorter = _BACKGROUND_PHRASE.sub("", sentence)  # post-S13 C2f: "... against a plain grey background."
+        if shorter != sentence:
+            sentence = _DANGLING_VERB.sub("", shorter)
         if _BACKGROUND_SENTENCE.search(sentence):  # keep only its clauses that say nothing about the background
             clauses = _CLAUSES.split(sentence.rstrip(".!?;"))
             if _BACKGROUND_SENTENCE.search(clauses[0]):
