@@ -39,6 +39,28 @@ from typing import Any
 
 
 PROBE_MARK = "IATDN-TRAINING-PROBE "  # the probe's result line (other output: library noise at exit)
+# Post-S13 C2a: packages of the app's .venv the training environment was never resolved with, hidden from the trainer's
+# process (see :func:`isolate_app_packages`).
+APP_ONLY_PACKAGES = ("diffusers",)
+
+
+def isolate_app_packages() -> list[str]:
+    """Hide the app-only packages of ``.venv`` from this process (post-S13 C2a); returns the names hidden.
+
+    The training environment borrows the app's ``.venv`` (one ``.pth``), and was resolved and probed against it
+    without ``diffusers`` (L1b). ``diffusers`` joined ``.venv`` for the reference sheets (L1c), and optimum-quanto
+    imports its diffusers models whenever ``find_spec("diffusers")`` finds it; diffusers' import then calls
+    ``find_spec("matplotlib")`` on the ``MagicMock`` that ``colour.plotting`` (imported by ``ltx_core.color``) leaves in
+    ``sys.modules`` and raises ``ValueError: matplotlib.__spec__ is not set``: the block-wise transformer load failed
+    ("Loading the model"). A ``None`` entry in ``sys.modules`` makes ``find_spec`` answer None and ``import`` fail
+    with ImportError, so the trainer runs on exactly the package set it was resolved with. Must run first.
+    """
+    hidden = []
+    for name in APP_ONLY_PACKAGES:
+        if name not in sys.modules:  # already hidden (None) or imported: nothing to do
+            sys.modules[name] = None  # type: ignore[assignment]
+            hidden.append(name)
+    return hidden
 
 
 class Events:
@@ -87,12 +109,16 @@ def install_shims() -> list[str]:
 
 
 def probe() -> dict[str, Any]:
+    """The versions, importing what the preprocess and train steps import, in their order (post-S13 C2a: the shims,
+    whose ``ltx_core`` imports ``colour``, before the trainer and quanto, as in the train step)."""
     from importlib import metadata
 
     stub_wandb()
+    install_shims()
     import torch
 
     import ltx_trainer.trainer  # noqa: F401
+    import ltx_trainer.validation.runner  # noqa: F401
     import optimum.quanto  # noqa: F401
     import peft  # noqa: F401
 
@@ -155,11 +181,47 @@ def use_lean_caption_encoding() -> None:
     captions.load_embeddings_processor = load
 
 
+class HandoffRefused(RuntimeError):
+    """What the trainer needs is not free on this machine (post-S13 C2a); the message is user-facing."""
+
+
+def check_handoff(phase: str, events: Events, *, mem_get_info: Any = None, host: Any = None) -> dict[str, Any]:
+    """Before a phase loads anything: free VRAM (this process's CUDA view) and available host RAM against the
+    recipe's needs (post-S13 C2a, the Owner's rule); emits a ``handoff`` event with the numbers, raises
+    :class:`HandoffRefused` when either is short."""
+    from i_am_the_director_now.training import recipe
+
+    if mem_get_info is None:
+        import torch
+
+        mem_get_info = torch.cuda.mem_get_info
+    free, total = mem_get_info()
+    host_avail = (host or (lambda: memory().get("host_avail_gib")))()
+    row = {"phase": phase, "vram_free_gib": round(free / 2**30, 2), "vram_total_gib": round(total / 2**30, 2),
+           "host_avail_gib": host_avail, "need_vram_gib": recipe.HANDOFF_VRAM_FREE_GIB,
+           "need_host_gib": recipe.HANDOFF_HOST_FREE_GIB}  # fmt: skip
+    problems = []
+    if row["vram_free_gib"] < recipe.HANDOFF_VRAM_FREE_GIB:
+        problems.append(f"the GPU has {row['vram_free_gib']:.1f} GiB free of {row['vram_total_gib']:.1f} GiB; training "
+                        f"needs {recipe.HANDOFF_VRAM_FREE_GIB:.0f} GiB (close other programs that use the GPU)")  # fmt: skip
+    if host_avail is not None and host_avail < recipe.HANDOFF_HOST_FREE_GIB:
+        problems.append(f"{host_avail:.1f} GiB of RAM is available; training needs "
+                        f"{recipe.HANDOFF_HOST_FREE_GIB:.0f} GiB (close other programs)")  # fmt: skip
+    row["ok"] = not problems
+    if problems:
+        row["reason"] = "; ".join(problems)
+    events.emit("handoff", **row)
+    if problems:
+        raise HandoffRefused(row["reason"])
+    return row
+
+
 def preprocess(config_path: Path, events: Events) -> None:
     from accelerate import PartialState
     from ltx_trainer.preprocessing.manifest import assert_preprocess_manifest_can_be_updated, write_preprocess_manifest
     from ltx_trainer.training_strategies import get_training_strategy
 
+    check_handoff("preprocess", events)
     use_lean_caption_encoding()
     config = load_config(config_path, "preprocess")
     strategy = get_training_strategy(config.training_strategy)
@@ -279,10 +341,56 @@ def use_blockwise_loading(events: Events) -> None:
     strategy.FlexibleStrategy.build_models = build_models
 
 
+def use_sequential_validation_encoding(events: Events) -> None:
+    """Cache the validation prompts' embeddings with the text encoder and the embeddings processor on the GPU one
+    after the other (post-S13 C2a), never together: upstream's ``ValidationRunner._cache_prompt_embeddings`` holds the
+    12B text encoder and the whole processor (5.9 GiB) at once. Here every prompt's hidden states are encoded and moved
+    to the CPU (about 0.4 GB each), the encoder is freed, then the processor turns them into the same embeddings (the
+    same modules, dtype and device for every computation). Also reports how long the caching took."""
+    import torch
+    from ltx_trainer.model_loader import embedding_weight_paths, load_embeddings_processor, load_text_encoder
+    from ltx_trainer.validation import runner as runner_mod
+
+    def cache(self: Any, text_encoder_path: Any, load_in_8bit: bool) -> list[Any]:
+        prompts = [s.prompt for s in self._config.samples]
+        if not prompts:
+            return []
+        started = time.time()
+        device = runner_mod._local_rank_device()
+        with torch.no_grad():
+            encoder = load_text_encoder(gemma_model_path=text_encoder_path, device=device, dtype=torch.bfloat16,
+                                        load_in_8bit=load_in_8bit)  # fmt: skip
+            hidden = []
+            for text in [self._config.negative_prompt, *prompts]:
+                states, mask = encoder.encode([text])[0]
+                hidden.append((tuple(h.cpu() for h in states), mask.cpu()))
+            del encoder
+            torch.cuda.empty_cache()
+            processor = load_embeddings_processor(embedding_weight_paths(self._model_path, text_encoder_path),
+                                                  gemma_model_path=text_encoder_path, device=device,
+                                                  dtype=torch.bfloat16)  # fmt: skip
+            outs = [processor.process_hidden_states(tuple(h.to(device) for h in states), mask.to(device))
+                    for states, mask in hidden]  # fmt: skip
+            del processor
+            torch.cuda.empty_cache()
+        negative, positives = outs[0], outs[1:]
+        cached = [runner_mod.CachedPromptEmbeddings(
+            video_context_positive=out.video_encoding.cpu(), audio_context_positive=out.audio_encoding.cpu(),
+            video_context_negative=negative.video_encoding.cpu(),
+            audio_context_negative=None if negative.audio_encoding is None else negative.audio_encoding.cpu())
+            for out in positives]  # fmt: skip
+        events.emit("validation_setup", s=round(time.time() - started, 2), prompts=len(prompts), **memory())
+        return cached
+
+    runner_mod.ValidationRunner._cache_prompt_embeddings = cache
+
+
 def train(config_path: Path, events: Events) -> None:
     from ltx_trainer.trainer import LtxvTrainer
 
+    check_handoff("train", events)
     use_blockwise_loading(events)
+    use_sequential_validation_encoding(events)
     config = load_config(config_path, "train")
     total = config.optimization.steps
 
@@ -293,6 +401,17 @@ def train(config_path: Path, events: Events) -> None:
             events.emit("phase", phase="load", **memory())
             super()._build_and_prepare()
             events.emit("phase", phase="train", total=total, **memory())
+
+        def _run_validation(self, progress: Any) -> Any:
+            """Post-S13 C2a: report each validation sample (the result view's samples and with/without pair)."""
+            step = self._global_step
+            events.emit("sampling", step=step)
+            started = time.time()
+            result = super()._run_validation(progress)
+            seconds = round(time.time() - started, 2)
+            for media in result.media:
+                events.emit("sample", step=step, file=str(media.path), media=media.kind, s=seconds, **memory())
+            return result
 
         def _log_step(self, result: Any, step_start_time: float, *, is_optimization_step: bool, progress: Any) -> None:
             super()._log_step(result, step_start_time, is_optimization_step=is_optimization_step, progress=progress)
@@ -322,15 +441,17 @@ def main(argv: list[str]) -> int:
         return 2
     command = argv[0]
     if command == "probe":
+        isolate_app_packages()
         print(PROBE_MARK + json.dumps(probe(), sort_keys=True), flush=True)
         return 0
     if command not in ("preprocess", "train") or len(argv) != 3:
         print(f"unknown command {argv!r}", file=sys.stderr)
         return 2
     events = Events(Path(argv[2]))
+    hidden = isolate_app_packages()
     stub_wandb()
     patched = install_shims()
-    events.emit("start", command=command, shims=patched, pid=os.getpid())
+    events.emit("start", command=command, shims=patched, hidden=hidden, pid=os.getpid())
     if command == "preprocess":
         preprocess(Path(argv[1]), events)
     else:

@@ -87,18 +87,59 @@ class FakeChild:
         return True
 
 
+def plenty_memory() -> dict:
+    """The hand-off measurement of an idle machine (post-S13 C2a): the trainer's needs are free."""
+    return {"host_avail_gib": 40.0, "vram_used_gib": 1.0, "vram_total_gib": 31.8, "vram_free_gib": 30.8}
+
+
+def write_clip(path: Path, shade: int, size: tuple[int, int] = (64, 48), frames: int = 4) -> Path:
+    """A tiny real H.264 MP4 (PyAV), one flat grey ``shade``: a stand-in for a result sample (post-S13 C2a)."""
+    import av
+    import numpy as np
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with av.open(str(path), mode="w") as container:
+        stream = container.add_stream("libx264", rate=24)
+        stream.width, stream.height, stream.pix_fmt = size[0], size[1], "yuv420p"
+        for _ in range(frames):
+            frame = av.VideoFrame.from_ndarray(np.full((size[1], size[0], 3), shade, dtype=np.uint8), format="rgb24")
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    return path
+
+
+def _sample(child: FakeChild, step: int) -> None:
+    """The driver's result-sample events and file at ``step`` (as the trainer's validation saves it)."""
+    child.emit("sampling", step=step)
+    clip = write_clip(Path(child.config["output_dir"]) / "samples" / f"step_{step:06d}_1.mp4", 40 + step % 200)
+    child.emit("sample", step=step, file=str(clip), media="video", s=1.5)
+
+
 def train_ok(child: FakeChild) -> None:
     if child.command == "preprocess":
+        child.emit("handoff", phase="preprocess", vram_free_gib=30.5, vram_total_gib=31.8, host_avail_gib=40.0,
+                   need_vram_gib=28.0, need_host_gib=9.0, ok=True)  # fmt: skip
         child.emit("phase", phase="preprocess", host_avail_gib=40.0, vram_peak_gib=30.1)
         child.emit("preprocessed")
         child.exit(0)
         return
     total = child.config["optimization"]["steps"]
+    every = child.config["validation"].get("interval")
+    child.emit("handoff", phase="train", vram_free_gib=30.4, vram_total_gib=31.8, host_avail_gib=39.8,
+               need_vram_gib=28.0, need_host_gib=9.0, ok=True)  # fmt: skip
     child.emit("phase", phase="load")
+    if every:
+        child.emit("validation_setup", s=12.5, prompts=1)
     child.emit("load", blocks=48, total=48, host_avail_gib=39.5)
     child.emit("phase", phase="train", total=total, vram_peak_gib=23.6)
+    if every:
+        _sample(child, 0)
     for step in range(1, total + 1):
         child.emit("step", step=step, total=total, loss=1.0 - step / 100, step_s=0.6)
+        if every and step % every == 0:
+            _sample(child, step)
     out = Path(child.config["output_dir"]) / "checkpoints" / f"step_{total:05d}" / "weights.safetensors"
     write_safetensors(out, lora_tensors())
     child.emit("done", checkpoint=str(out), step=total)

@@ -73,7 +73,9 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          ``POST /api/cast/actors/{id}/train`` trains the actor's identity LoRA (one job at a
                          time; 409 with the reason when it cannot start), ``POST /api/cast/training/cancel``
                          cancels it; ``GET /api/cast`` carries ``training`` (the running job, each actor's
-                         last job) and each actor's ``training_set`` (photos ready / needed).
+                         last job) and each actor's ``training_set`` (photos ready / needed). Post-S13 C2a:
+                         each actor's ``training_result`` (the loss, the samples, the with/without pair of its
+                         bound trained LoRA); ``GET /training/results/{lora}/{file}`` serves those samples.
                          Post-S13 L1c: ``POST /api/cast/actors/{id}/sheet`` makes the actor's reference sheet
                          with the local image model (every view; one job at a time, never beside a training; 409
                          with the reason), ``POST .../sheet/views/{kind}/redo`` renders one view again,
@@ -1782,6 +1784,20 @@ def create_app(
         if f'"{sha}"' in tags:
             return Response(status_code=304, headers=headers)
         return FileResponse(path, media_type="image/png", headers=headers)
+
+    @app.get("/training/results/{lora_id}/{file_name}")
+    def training_result_file(lora_id: str, file_name: str) -> Response:
+        """Post-S13 C2a: a sample clip of a trained LoRA's result (only the files its result.json names)."""
+        from i_am_the_director_now.training import export
+
+        if not re.fullmatch(r"actor_[0-9a-f]{16}-\d{1,6}", lora_id):
+            raise HTTPException(404, "no such training result")
+        path = export.result_file(Path(settings.training_dir), lora_id, file_name)
+        if path is None:
+            raise HTTPException(404, "no such training result")
+        media = "video/mp4" if path.suffix == ".mp4" else "image/png"
+        return FileResponse(path, media_type=media, headers={"Cache-Control": MEDIA_CACHE_CONTROL,
+                                                             "X-Content-Type-Options": "nosniff"})  # fmt: skip
 
     # -- preferences and playback ---------------------------------------------------------
 

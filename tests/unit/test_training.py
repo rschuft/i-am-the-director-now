@@ -35,7 +35,8 @@ from i_am_the_director_now.steering.prompts import PromptCatalog
 from i_am_the_director_now.training import dataset, environment, export, jobs, recipe
 
 from .test_api import BASE, GPU, REPO, TIMEOUT, _jpeg, _seed
-from .training_fakes import MODEL, TARGETS, FakeChild, fake_detect, lora_tensors, train_ok, write_safetensors
+from .training_fakes import (MODEL, TARGETS, FakeChild, fake_detect, lora_tensors, plenty_memory, train_ok,
+                             write_safetensors)
 from .test_cast import CastRig, FakeDetector, _png_bytes
 
 # --- the recipe and the training set --------------------------------------------------------------------------
@@ -55,7 +56,13 @@ def test_the_trainer_config_is_the_recipe_on_stills(tmp_path) -> None:
     assert strategy["data"]["lora_trigger"] == "adarxk"  # prepended by the trainer: the Cast's training caption
     assert strategy["data"]["num_dataloader_workers"] == 0 and strategy["data"]["encode_num_workers"] == 0
     assert strategy["video"] == {"is_generated": True, "latents_dir": "latents", "conditions": []}  # stills: no first frame
-    assert strategy["validation"] == {"samples": []} and cfg["wandb"] == {"enabled": False}
+    # Post-S13 C2a: one result sample (the trigger in a fixed sentence, 576x320x25, seed 42, silent) at step 0 and
+    # every 500 steps: step 0 is the base model, the last step the LoRA (the with/without pair).
+    assert strategy["validation"] == {"samples": [{"prompt": recipe.sample_prompt("adarxk")}],
+                                      "video_dims": [576, 320, 25], "frame_rate": 24.0, "seed": 42,
+                                      "generate_audio": False} and cfg["wandb"] == {"enabled": False}  # fmt: skip
+    assert cfg["validation"] == {"interval": 500, "skip_initial_validation": False}
+    assert recipe.sample_prompt("adarxk").startswith("adarxk, a person, looks into the camera")
     assert strategy["optimizer"]["learning_rate"] == 1e-4 and strategy["optimizer"]["gradient_checkpointing"] is True
     assert cfg["optimization"]["steps"] == 1500 and cfg["optimization"]["batch_size"] == 1
     assert cfg["checkpoints"]["interval"] == 250 and cfg["checkpoints"]["precision"] == "bfloat16"
@@ -360,6 +367,7 @@ class JobRig:
         self.children: list[FakeChild] = []
         self.script = script
         self.steps = steps
+        self.measure = plenty_memory
         self.runner = self.make_runner()
 
     def make_runner(self) -> jobs.TrainingRunner:
@@ -371,7 +379,7 @@ class JobRig:
         return jobs.TrainingRunner(
             self.settings, self.store, self.cast, self.host, spawn=spawn, environment=lambda s, log: Path("python.exe"),
             assets=lambda s: Path("dev.safetensors"), base_files=lambda s: (Path("te"), Path("vae")), detect=fake_detect,
-            steps=self.steps, checkpoint_every=3, poll_s=0.01,
+            measure=self.measure, steps=self.steps, checkpoint_every=3, poll_s=0.01,
         )  # fmt: skip
 
     def actor(self, photos: int = 9, name: str = "Ada") -> str:
@@ -615,7 +623,7 @@ class TrainRig(CastRig):
         self.runtime.training = jobs.TrainingRunner(
             settings, store, cast, self.runtime, spawn=spawn, environment=lambda s, log: Path("python.exe"),
             assets=lambda s: Path("dev.safetensors"), base_files=lambda s: (Path("te"), Path("vae")), detect=fake_detect,
-            steps=6, checkpoint_every=3, poll_s=0.01,
+            measure=plenty_memory, steps=6, checkpoint_every=3, poll_s=0.01,
         )  # fmt: skip
         return self.runtime
 

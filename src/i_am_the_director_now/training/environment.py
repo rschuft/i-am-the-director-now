@@ -19,6 +19,12 @@ site-packages changed: the stamp ``iatdn-training-env.json`` records them): the 
 installs from PyPI with ``--require-hashes`` (wheels come from uv's cache ``.local\\cache\\uv`` when present) and the
 trainer from the LTX-2 git commit; then a probe imports the trainer, peft and quanto in the new interpreter. A failure
 removes the half-built venv and says what failed (typically: no network on the very first training).
+
+**The app's packages (post-S13 C2a).** The stamp also records a digest of the distributions installed in the app's
+``.venv`` (``app_packages_sha256``: their ``.dist-info`` names). When only that changed (the app gained or updated a
+package, as ``diffusers`` for the reference sheets did), nothing is rebuilt: the probe runs again in the existing
+environment, and the stamp is updated when it passes; when it fails the training stops in *preparing* with the
+import error, instead of minutes later while loading the model.
 """
 
 from __future__ import annotations
@@ -73,14 +79,28 @@ def trainer_requirement(settings: Any) -> str:
     return f"ltx-trainer @ git+{repository}@{commit}#subdirectory={TRAINER_SUBDIRECTORY}"
 
 
+APP_PACKAGES_KEY = "app_packages_sha256"
+
+
+def app_packages_digest(site: Path) -> str:
+    """SHA-256 of the sorted ``.dist-info`` folder names in ``site`` (name and version of every installed package)."""
+    try:
+        names = sorted(p.name.lower() for p in Path(site).iterdir() if p.name.lower().endswith(".dist-info"))
+    except OSError:
+        names = []
+    return hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest()
+
+
 def environment_key(settings: Any) -> dict[str, Any]:
-    """What the built environment must match (its stamp): requirements, trainer pin, the app's site-packages."""
+    """What the built environment must match (its stamp): requirements, trainer pin, the app's site-packages and
+    (post-S13 C2a) the packages installed there."""
     return {
         "schema": STAMP_SCHEMA,
         "requirements_sha256": hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest(),
         "trainer": trainer_requirement(settings),
         "app_site_packages": str(site_packages(settings.venv_dir)),
         "python": f"{sys.version_info.major}.{sys.version_info.minor}",
+        APP_PACKAGES_KEY: app_packages_digest(site_packages(settings.venv_dir)),
     }
 
 
@@ -142,6 +162,19 @@ def ensure_environment(settings: Any, log: Callable[[str], None] = lambda _l: No
     key = environment_key(settings)
     if is_current(settings):
         return TrainingEnvironment(venv, python, read_stamp(venv) or key)
+    stamp = read_stamp(venv)
+    if stamp is not None and python.is_file() and all(stamp.get(k) == v for k, v in key.items() if k != APP_PACKAGES_KEY):
+        # Post-S13 C2a: only the app's packages changed: check the trainer still imports with them, rebuild nothing.
+        log("training environment: the app's packages changed; checking that the trainer still imports")
+        try:
+            probe = _probe(run, python, child_env(settings))
+        except TrainingEnvironmentError as exc:
+            raise TrainingEnvironmentError(f"the training environment no longer works with the app's packages: {exc}"
+                                           ) from None  # fmt: skip
+        stamp = {**key, "probe": probe}
+        (venv / STAMP).write_text(json.dumps(stamp, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        log("training environment: ready with the app's current packages")
+        return TrainingEnvironment(venv, python, stamp)
     app_python = venv_python(settings.venv_dir)
     uv = uv_executable(settings)
     for what, path in (("the app's Python", app_python), ("the pinned uv", uv)):
@@ -166,15 +199,7 @@ def ensure_environment(settings: Any, log: Callable[[str], None] = lambda _l: No
         _step(run, env, log, "install ltx-trainer (pinned commit)",
               [str(uv), "pip", "install", "--python", str(python), "--no-deps", "--link-mode", "copy",
                key["trainer"]])  # fmt: skip
-        code, output = run(probe_args(python), env)
-        if code != 0:
-            raise TrainingEnvironmentError("the training environment does not import the trainer: "
-                                           + _tail(output))  # fmt: skip
-        try:
-            line = next(x for x in output.splitlines() if x.startswith(PROBE_MARK))
-            probe = json.loads(line[len(PROBE_MARK):])
-        except (ValueError, StopIteration):
-            raise TrainingEnvironmentError("the training environment's probe printed no result: " + _tail(output)) from None
+        probe = _probe(run, python, env)
         stamp = {**key, "probe": probe}
         (venv / STAMP).write_text(json.dumps(stamp, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         log("training environment: ready (" + ", ".join(f"{k} {v}" for k, v in sorted(probe.items())) + ")")
@@ -182,6 +207,26 @@ def ensure_environment(settings: Any, log: Callable[[str], None] = lambda _l: No
     except BaseException:
         shutil.rmtree(venv, ignore_errors=True)
         raise
+
+
+def _probe(run: Runner, python: Path, env: dict[str, str]) -> dict[str, Any]:
+    """Run the driver's probe in the training interpreter; its versions, or :class:`TrainingEnvironmentError`."""
+    code, output = run(probe_args(python), env)
+    if code != 0:
+        raise TrainingEnvironmentError("the training environment does not import the trainer: " + _error(output))
+    try:
+        line = next(x for x in output.splitlines() if x.startswith(PROBE_MARK))
+        return json.loads(line[len(PROBE_MARK):])
+    except (ValueError, StopIteration):
+        raise TrainingEnvironmentError("the training environment's probe printed no result: " + _tail(output)) from None
+
+
+def _error(output: str) -> str:
+    """The exception line of a Python traceback in ``output`` (library noise printed after it is skipped), else the
+    output's tail."""
+    from i_am_the_director_now.training.jobs import exception_line
+
+    return exception_line(output.splitlines()) or _tail(output)
 
 
 def _step(run: Runner, env: dict[str, str], log: Callable[[str], None], what: str, args: list[str]) -> None:

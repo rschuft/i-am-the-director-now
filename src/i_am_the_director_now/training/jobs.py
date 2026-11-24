@@ -6,12 +6,17 @@ kill-on-close job object) running ``training/driver.py`` in the training environ
 
 ``queued`` -> ``preparing`` (the dev transformer verified, the training environment built on first use, the actor's
 cropped and captioned photos copied into the job folder, the trainer's config written) -> ``pausing`` (new renders
-refused, the GPU worker stopped: the RTX 5090 and ~30 GB of host RAM it holds are the trainer's now; the CPU director
-stays up, the trainer's host RAM is small, see the driver's block-wise load) -> ``preprocessing`` (latents and caption
-embeddings) -> ``loading`` (the quantized transformer, block by block) -> ``training`` (step / total, loss, ETA) ->
-``exporting`` (the last checkpoint with its metadata into ``training\\loras\\<actor id>-<n>``, atomically; then the
-LoRA detection must find an identity LoRA with the actor's trigger) -> ``restarting`` (the models re-selected with the
-new LoRA, the GPU worker started again, the LoRA bound to the actor) -> ``done``. ``cancelled`` (the user, or the app
+refused, early GPU work finished, klein released and the GPU worker stopped: the RTX 5090 and ~30 GB of host RAM it
+holds are the trainer's now; the CPU director stays up, the trainer's host RAM is small, see the driver's block-wise
+load; post-S13 C2a: host RAM and VRAM measured before and after the stop and checked against what the trainer needs,
+``training/handoff.py``) -> ``preprocessing`` (latents and caption embeddings) -> ``loading`` (the quantized
+transformer, block by block) -> ``training`` (step / total, loss, ETA; post-S13 C2a: a result sample at step 0 and every
+``recipe.VALIDATION_EVERY`` steps) -> ``exporting`` (the last checkpoint with its metadata into
+``training\\loras\\<actor id>-<n>``, atomically; then the LoRA detection must find an identity LoRA with the actor's
+trigger; post-S13 C2a: the loss curve and the samples into ``training\\results\\<lora id>``) -> ``restarting`` (the
+models re-selected with the new LoRA, the GPU worker started again and warmed, the LoRA bound to the actor) ->
+``done``. No worker start, warm-up, bundle switch or klein load happens between ``pausing`` and ``restarting``: renders
+and the runtime's early GPU work are paused, and the warm-up runs with the restart. ``cancelled`` (the user, or the app
 stopping) and ``failed`` (with a plain message) end a job from any state; rendering is resumed and the worker restarted
 either way. A job found unfinished at startup was interrupted by the app stopping and is marked failed.
 
@@ -65,6 +70,21 @@ LOSS_POINTS = 60  # loss curve samples kept in the job record
 TRAINER = "ltx-trainer 1.6.2 (Lightricks/LTX-2 f0f2f86), flexible LoRA"
 
 
+def exception_line(lines: list[str]) -> str | None:
+    """The exception line of the last Python traceback in ``lines`` (post-S13 C2a: library noise printed after it,
+    such as OpenImageIO's nanobind leak report at exit, is not the reason), or None without a traceback."""
+    start = None
+    for index, line in enumerate(lines):
+        if line.startswith("Traceback (most recent call last):"):
+            start = index
+    if start is None:
+        return None
+    for line in lines[start + 1:]:
+        if line.strip() and not line.startswith((" ", "\t")):
+            return line.strip()
+    return None
+
+
 class TrainingRejected(ValueError):
     """A training cannot start (nothing changed); the message is user-facing."""
 
@@ -82,7 +102,7 @@ class TrainingHost(Protocol):
 
     def training_busy_reason(self) -> str | None: ...  # None: rendering can be paused now
     def pause_renders(self, reason: str) -> None: ...
-    def stop_renderer(self) -> None: ...
+    def stop_renderer(self) -> dict[str, Any] | None: ...  # post-S13 C2a: what it released
     def reload_models(self) -> dict[str, Any]: ...  # re-select the models, restart the worker: {loaded, worker_error}
     def resume_renders(self) -> None: ...
 
@@ -105,6 +125,10 @@ class _Live:
     memory: dict[str, float] = field(default_factory=dict)
     phases: dict[str, float] = field(default_factory=dict)  # state -> seconds spent
     phase_started: float = field(default_factory=time.time)
+    handoff: dict[str, Any] = field(default_factory=dict)  # post-S13 C2a: the GPU hand-off's numbers
+    sampling: int | None = None  # post-S13 C2a: the step whose result sample renders now
+    samples: list[dict[str, Any]] = field(default_factory=list)  # post-S13 C2a: {step, file, s}
+    validation_setup_s: float | None = None
     child: ManagedChild | None = None
     cancel: threading.Event = field(default_factory=threading.Event)
     persisted: float = 0.0
@@ -152,6 +176,7 @@ class TrainingRunner:
                  assets: Callable[[Any], Path] = default_assets,
                  base_files: Callable[[Any], tuple[Path, Path]] = default_base_files,
                  detect: Callable[[Any, Path], Any] = default_detect,
+                 measure: Callable[[], dict[str, Any]] | None = None,
                  steps: int | None = None, checkpoint_every: int | None = None,
                  poll_s: float = 0.5) -> None:  # fmt: skip
         self.settings = settings
@@ -163,6 +188,9 @@ class TrainingRunner:
         self._assets = assets
         self._base_files = base_files
         self._detect = detect
+        if measure is None:
+            from i_am_the_director_now.training.handoff import measure
+        self._measure = measure
         self.steps = steps or recipe.STEPS
         self.checkpoint_every = min(checkpoint_every or recipe.CHECKPOINT_EVERY, self.steps)
         self.poll_s = poll_s
@@ -267,7 +295,10 @@ class TrainingRunner:
         if live.state == "training" and live.step and live.total and live.step_times:
             per = sum(live.step_times) / len(live.step_times)
             eta = round(per * (live.total - live.step), 1)
-        return {"job_id": live.job_id, "actor_id": live.actor_id, "state": live.state, "label": LABELS[live.state],
+        label = LABELS[live.state]
+        if live.state == "training" and live.sampling is not None:
+            label = SAMPLING_LABEL
+        return {"job_id": live.job_id, "actor_id": live.actor_id, "state": live.state, "label": label,
                 "step": live.step, "total": live.total, "loss": live.loss, "eta_s": eta,
                 "elapsed_s": round(time.time() - live.started, 1), "message": live.message, "lora_id": live.lora_id,
                 "running": live.state in ACTIVE, "rendering_paused": live.state in ACTIVE and live.state != "queued"}  # fmt: skip
@@ -338,7 +369,7 @@ class TrainingRunner:
             self._set(live, "pausing")
             self.host.pause_renders(PAUSED_NOTE.format(name=live.name, minutes=minutes(self.steps)))
             paused = True
-            self.host.stop_renderer()
+            self._hand_off(live)
             self._check(live)
             self._set(live, "preprocessing", step=None)
             self._phase(live, python, "preprocess", paths)
@@ -389,6 +420,21 @@ class TrainingRunner:
                 if self._live is live:
                     self._live = None
 
+    def _hand_off(self, live: _Live) -> None:
+        """Stop the video model (and klein) and check that what the trainer needs is free (post-S13 C2a)."""
+        from i_am_the_director_now.training import handoff
+
+        before = self._measure()
+        released = self.host.stop_renderer()
+        after = self._measure()
+        live.handoff = {"before": before, "after": after, "freed": handoff.freed(before, after),
+                        "released": released, "need": {"vram_free_gib": recipe.HANDOFF_VRAM_FREE_GIB,
+                                                       "host_avail_gib": recipe.HANDOFF_HOST_FREE_GIB}}  # fmt: skip
+        _log.info("training job %s: hand-off %s", live.job_id, json.dumps(live.handoff, default=str))
+        short = handoff.shortfall(after, recipe.HANDOFF_VRAM_FREE_GIB, recipe.HANDOFF_HOST_FREE_GIB)
+        if short:
+            raise TrainingFailed(f"not enough memory for the trainer: {short}")
+
     def _finish(self, live: _Live, state: str, message: str) -> None:
         live.message = message
         stats = self._stats(live)
@@ -404,11 +450,14 @@ class TrainingRunner:
                 "step_s": round(sum(live.step_times) / len(live.step_times), 3) if live.step_times else None,
                 "loss_first": losses[0][1] if losses else None,
                 "loss_last50_mean": round(sum(tail) / len(tail), 4) if tail else None,
-                "loss_curve": losses[::stride], "memory": live.memory}  # fmt: skip
+                "loss_curve": losses[::stride], "memory": live.memory, "handoff": live.handoff,
+                "samples": [{k: v for k, v in s.items() if k != "file"} for s in live.samples],
+                "validation_setup_s": live.validation_setup_s, "samples_added_s": samples_added_s(live)}  # fmt: skip
 
     def _phase(self, live: _Live, python: Path, command: str, paths: recipe.Paths) -> dict[str, Any]:
         """Run one driver command to its end, following its events; returns the ``done`` event (train)."""
-        env = child_environment(drop_names=("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX"))
+        env = child_environment(drop_names=("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX"),
+                                extra={"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"})  # fmt: skip
         args = [str(python), "-I", "-m", "i_am_the_director_now.training.driver", command, str(paths.config_file),
                 str(paths.events_file)]  # fmt: skip
         Path(self.settings.logs_dir).mkdir(parents=True, exist_ok=True)
@@ -434,9 +483,12 @@ class TrainingRunner:
             live.child = None
         self._check(live)
         if code != 0:
+            refused = next((h for h in live.handoff.get("driver", ()) if not h.get("ok", True)), None)
+            if refused is not None:
+                raise TrainingFailed(f"not enough memory for the trainer: {refused.get('reason')}")
             excerpt = crash_excerpt(child.output.lines()).strip().splitlines()
-            reason = next((line.strip() for line in reversed(excerpt) if line.strip() and not line.startswith(" ")),
-                          "no output")  # fmt: skip
+            reason = exception_line(child.output.lines()) or next(
+                (line.strip() for line in reversed(excerpt) if line.strip() and not line.startswith(" ")), "no output")
             raise TrainingFailed(f"the {command} step stopped (exit {describe_exit_code(code)}): {reason[:400]}; "
                                  f"see logs\\{LOG_NAME}")  # fmt: skip
         if command == "train" and "checkpoint" not in done:
@@ -470,7 +522,17 @@ class TrainingRunner:
         for key in ("vram_peak_gib", "vram_reserved_gib"):
             if key in event:
                 live.memory[f"max_{key}"] = max(live.memory.get(f"max_{key}", 0.0), float(event[key]))
-        if kind == "load":
+        if kind == "handoff":
+            live.handoff.setdefault("driver", []).append({k: v for k, v in event.items() if k not in ("event", "t")})
+        elif kind == "validation_setup":
+            live.validation_setup_s = float(event.get("s") or 0.0)
+        elif kind == "sampling":
+            live.sampling = int(event.get("step") or 0)
+        elif kind == "sample":
+            live.sampling = None
+            live.samples.append({"step": int(event.get("step") or 0), "file": str(event.get("file")),
+                                 "s": float(event.get("s") or 0.0)})  # fmt: skip
+        elif kind == "load":
             live.step, live.total = int(event.get("blocks", 0)), int(event.get("total", 0))
         elif kind == "phase" and event.get("phase") == "train":
             self._set(live, "training", step=0, total=int(event.get("total") or self.steps))
@@ -505,12 +567,71 @@ class TrainingRunner:
         if found.kind != IDENTITY or found.trigger != live.trigger:
             export.withdraw(training_dir, lora_id)
             raise TrainingFailed(f"the saved LoRA was detected as {found.kind} with trigger {found.trigger!r}")
+        try:
+            self._save_result(live, lora_id, int(done.get("step") or self.steps))
+        except (OSError, export.ExportError, ValueError) as exc:  # the LoRA is good; only its result view is missing
+            _log.warning("training job %s: the training result was not saved: %s", live.job_id, str(exc)[:300])
         return lora_id
+
+    def _save_result(self, live: _Live, lora_id: str, steps: int) -> None:
+        """The loss curve and the result samples into ``training\\results\\<lora id>`` (post-S13 C2a)."""
+        files: list[tuple[Path, str]] = []
+        samples = []
+        for sample in sorted(live.samples, key=lambda s: s["step"]):
+            source = Path(sample["file"])
+            if not source.is_file() or any(s["step"] == sample["step"] for s in samples):
+                continue
+            name = f"step-{sample['step']:05d}{source.suffix.lower()}"
+            files.append((source, name))
+            samples.append({"step": sample["step"], "file": name, "s": sample["s"]})
+        comparison = None
+        if len(samples) >= 2 and samples[0]["step"] == 0:
+            width, height, frames = recipe.SAMPLE_SIZE
+            comparison = {"prompt": recipe.sample_prompt(live.trigger), "seed": recipe.SAMPLE_SEED, "width": width,
+                          "height": height, "frames": frames, "without": samples[0]["file"],
+                          "without_step": 0, "with": samples[-1]["file"], "with_step": samples[-1]["step"]}  # fmt: skip
+        result = {"schema": export.RESULT_SCHEMA, "lora_id": lora_id, "job_id": live.job_id, "actor_id": live.actor_id,
+                  "steps": steps, "loss": [[step, loss] for step, loss in live.losses], "samples": samples,
+                  "comparison": comparison, "validation_setup_s": live.validation_setup_s,
+                  "added_s": samples_added_s(live), "model": recipe.BASE_MODEL_LABEL}  # fmt: skip
+        export.install_result(Path(self.settings.training_dir), lora_id, result, files)
+
+    def result_view(self, actor_id: str, lora_id: str | None) -> dict[str, Any] | None:
+        """The Cast's view of the training result of ``lora_id`` (the actor's bound LoRA, when one of its own
+        trainings made it), with file URLs; None without one (post-S13 C2a)."""
+        if not lora_id or not lora_id.startswith(f"{actor_id}-"):
+            return None
+        result = export.read_result(Path(self.settings.training_dir), lora_id)
+        if result is None:
+            return None
+        url = f"/training/results/{lora_id}/"
+        loss = result.get("loss") or []
+        stride = max(1, len(loss) // RESULT_LOSS_POINTS)
+        comparison = result.get("comparison")
+        if comparison:
+            comparison = {**{k: v for k, v in comparison.items() if k not in ("with", "without")},
+                          "without_url": url + comparison["without"], "with_url": url + comparison["with"]}  # fmt: skip
+        return {"lora_id": lora_id, "job_id": result.get("job_id"), "steps": result.get("steps"),
+                "loss": loss[::stride], "samples": [{"step": s["step"], "url": url + s["file"]}
+                                                    for s in result.get("samples") or ()],
+                "comparison": comparison, "added_s": result.get("added_s"), "model": result.get("model")}  # fmt: skip
 
     def _cleanup(self, job_id: str) -> None:
         job_dir = Path(self.settings.training_jobs_dir) / job_id
         for name in ("precomputed", "out"):
             shutil.rmtree(job_dir / name, ignore_errors=True)
+
+
+SAMPLING_LABEL = "Rendering a result sample"
+RESULT_LOSS_POINTS = 300  # loss points the Cast's curve gets
+
+
+def samples_added_s(live: _Live) -> float | None:
+    """The training time the result samples added: the prompt caching and every validation (post-S13 C2a)."""
+    if live.validation_setup_s is None and not live.samples:
+        return None
+    per_step = {s["step"]: s["s"] for s in live.samples}
+    return round((live.validation_setup_s or 0.0) + sum(per_step.values()), 1)
 
 
 def minutes(steps: int) -> int:

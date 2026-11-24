@@ -390,8 +390,9 @@ or fictional characters. The app detects and proposes; you only correct.
    word made from the name (for example `annakzq`): the word an identity LoRA of this actor is trained on and
    that prompts use. It stays the same when you rename the actor; you can change it (4-24 lowercase letters and
    digits, unique).
-2. **Add photos** (several at once; a photo may show several people). For each photo the face detector
-   (YuNet) runs at once:
+2. **Add photos** (several at once; a photo may show several people) with the *+ Add photos* tile at the start of
+   the photo grid: new photos appear right after it (newest first), so there is nothing to scroll to. For each photo
+   the face detector (YuNet) runs at once:
    - **one person**: the box (head and shoulders) and the crop are chosen for you; nothing to click;
    - **several people**: each face is marked; click the one who is this actor;
    - **no face found** (or the detector is not installed): drag a box around the person.
@@ -411,8 +412,13 @@ or fictional characters. The app detects and proposes; you only correct.
    identity LoRA of the actor with Lightricks' LTX trainer, then binds it to the actor; scenes with the actor use it
    from the next segment. The panel shows what it does (encoding the photos, loading the model, *Training · step 300
    of 1500 · loss 0.412 · about 12 min left*), and *Cancel* stops it. While it trains, **rendering is paused**: the
-   graphics card is the trainer's, a new scene or direction is refused with that note, and the GPU worker starts
-   again when it ends (successful, cancelled or failed). It takes about 17 minutes on the target PC (measured in
+   graphics card is the trainer's (the video model and the end-picture model are unloaded first, and the training
+   starts only when the memory it needs is free; nothing is loaded or warmed up on the GPU until it ends), a new
+   scene or direction is refused with that note, and the GPU worker starts again (and warms up) when it ends
+   (successful, cancelled or failed). When it is done, **What the training learned** shows a short clip of the same
+   prompt and seed without and with the new LoRA, the loss curve, and a sample clip every 500 steps (rendered by
+   the trainer on the dev model; about 2 minutes of the training time); they are kept with the LoRA and removed with
+   it. It takes about 17 minutes on the target PC (measured in
    `docs\build-provenance.md`, "Actor LoRA training (post-S13 L1b)"). *Train again* makes a new version; the earlier
    one is retired. At most two identity LoRAs load at once; a third actor's LoRA is trained and bound but not loaded
    (the panel says so). The first training also prepares the trainer's own Python environment (about 15 s, needs the
@@ -656,7 +662,7 @@ Nothing below is committed; `.venv\` and `.local\` are Git-ignored.
 | `.local\media\` | Generated media, capped at 2 GiB (see *Storage*): `staging\`, `published\`, `uploads\`, `trash\` |
 | `.local\data\state.sqlite3` | Scene memory (SQLite): scenes, directions, scene context, preferences, model selection per launch, the cast (actors, photos, captions) and the LoRA detections |
 | `.local\cast\<actor>\` | The cast's photos and crops (PNG, no metadata); outside the media storage limit |
-| `.local\training\` | Actor LoRA training: `jobs\<job>\` (the copied crops, `dataset.json`, `config.json`, progress events), `loras\<actor>-<n>\` (the trained identity LoRAs the app loads), `retired\` (earlier versions) |
+| `.local\training\` | Actor LoRA training: `jobs\<job>\` (the copied crops, `dataset.json`, `config.json`, progress events), `loras\<actor>-<n>\` (the trained identity LoRAs the app loads), `retired\` (earlier versions), `results\<actor>-<n>\` (what each training learned: its samples and loss, removed with its LoRA) |
 | `.local\tools\training-venv\` | The trainer's own Python environment, built on the first training (the app's `.venv` is unchanged) |
 | `.local\models\training-dev\` | The LTX-2.5 dev transformer, used only to train actor LoRAs |
 | `.local\logs\` | Logs: `gpu-worker.log`, `director-llama-server.log` (a new file at each start; the previous runs are kept as `.log.1` ... `.log.4`, at most 4 MiB each), `update.log`, `training.log` (the trainer's output) |

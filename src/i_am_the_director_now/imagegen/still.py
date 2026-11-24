@@ -256,6 +256,11 @@ class KleinStills:
         self.released = reason
         _log.info("end-still model released: %s", reason)
 
+    def resident(self) -> bool:
+        """Whether klein is loaded now (post-S13 C2a: the GPU hand-off reports what it released)."""
+        with self._lock:
+            return self._alive()
+
     def release(self, reason: str) -> None:
         """Unload klein (scene ended, holds off, the GPU is needed elsewhere, the app stops)."""
         with self._lock:

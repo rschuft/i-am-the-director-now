@@ -67,11 +67,13 @@ class Trainer:
         total = child.config["optimization"]["steps"]
         child.emit("phase", phase="load")
         child.emit("phase", phase="train", total=total)
+        self.fakes._sample(child, 0)  # post-S13 C2a: the result samples (step 0 = the base model) ...
         for step in range(1, total + 1):
             child.emit("step", step=step, total=total, loss=round(0.62 - step * 0.03, 3), step_s=0.6)
             if step == 3:
                 self.at_step.set()
                 assert self.hold.wait(player.TIMEOUT)
+        self.fakes._sample(child, total)  # ... and the last step (the LoRA)
         out = Path(child.config["output_dir"]) / "checkpoints" / f"step_{total:05d}" / "weights.safetensors"
         self.fakes.write_safetensors(out, self.fakes.lora_tensors())
         child.emit("done", checkpoint=str(out), step=total)
@@ -108,7 +110,7 @@ class App(cast_contract.App):
         self.runtime.training = jobs.TrainingRunner(
             settings, store, cast, self.runtime, spawn=spawn, environment=lambda s, log: Path("python.exe"),
             assets=lambda s: Path("dev.safetensors"), base_files=lambda s: (Path("te"), Path("vae")),
-            detect=fakes.fake_detect, steps=6, checkpoint_every=3, poll_s=0.02,
+            detect=fakes.fake_detect, measure=fakes.plenty_memory, steps=6, checkpoint_every=3, poll_s=0.02,
         )  # fmt: skip
         return self.runtime
 
@@ -215,6 +217,25 @@ def test_train_an_actor_lora(edge, clips, tmp_path) -> None:
         assert app.runtime.renders_paused is None
         page.evaluate("window.scrollTo(0, 0)")
         shots(page, "l1b-03-trained-and-bound")
+
+        # Post-S13 C2a: what the training learned: the with/without pair (step 0 = the base model, the last step = the
+        # LoRA; the same prompt and seed), the loss curve and the samples by step, served from the LoRA's result.
+        view = page.get_by_test_id("train-result")
+        expect(view).to_have_attribute("data-lora", f"{aid}-1")
+        expect(page.get_by_test_id("train-compare-prompt")).to_contain_text("Same prompt and seed 42")
+        for tid, step in (("train-without", 0), ("train-with", 6)):
+            src = page.get_by_test_id(tid).get_attribute("src")
+            assert src == f"/training/results/{aid}-1/step-{step:05d}.mp4", src
+            got = page.request.get(app.base + src)
+            assert got.status == 200 and got.headers["content-type"] == "video/mp4"
+        assert page.request.get(app.base + f"/training/results/{aid}-1/result.json").status == 404  # samples only
+        page.wait_for_function("[...document.querySelectorAll('[data-testid=train-compare] video')]"
+                               ".every(v => v.readyState >= 2)")  # fmt: skip
+        expect(page.get_by_test_id("train-sample")).to_have_count(2)
+        expect(page.get_by_test_id("train-loss")).to_contain_text("loss 0.590 → ")
+        assert page.locator("[data-testid=train-loss] path.cast-loss-trend").get_attribute("d").startswith("M0.0,")
+        view.scroll_into_view_if_needed()
+        shots(page, "c2a-03-training-result")
         page.get_by_test_id("cast-close").click()
         expect(page.get_by_test_id("renders-paused")).to_have_count(0)
         page.close()

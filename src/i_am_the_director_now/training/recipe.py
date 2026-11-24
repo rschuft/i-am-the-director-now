@@ -9,9 +9,15 @@ With stills only there is no first-frame conditioning (a one-frame clip would ha
 Recipe ``identity-v1`` (the L0 starting point; no search): video self- and cross-attention projections
 (``attn1``/``attn2`` ``to_q``/``to_k``/``to_v``/``to_out.0``), rank 32, alpha = rank (scale 1, which is what the app's
 loader applies to a file without alpha tensors), int8-quanto base, AdamW at 1e-4 with a linear decay, gradient
-checkpointing, 1500 steps at batch 1 (two buckets need batch 1), a checkpoint every 250 steps, no validation
-samples, BF16 weights, seed 42. Base model: the LTX-2.5 **dev** transformer (``models/training_assets.py``), the
-model LoRAs are trained on; the app renders with the distilled one (and the Owner's INT8 remix of it).
+checkpointing, 1500 steps at batch 1 (two buckets need batch 1), a checkpoint every 250 steps, BF16 weights, seed 42.
+Base model: the LTX-2.5 **dev** transformer (``models/training_assets.py``), the model LoRAs are trained on; the app
+renders with the distilled one (and the Owner's INT8 remix of it).
+
+**Result samples (post-S13 C2a).** The trainer's own validation sampling renders one short silent clip
+(:data:`SAMPLE_SIZE`, :data:`SAMPLE_SEED`, :func:`sample_prompt`: the trigger in a fixed neutral sentence) at step 0
+and every :data:`VALIDATION_EVERY` steps, with upstream's sampling defaults (30 steps, CFG 3, STG on block 28) on the
+model being trained. Step 0 is the base model exactly (a fresh LoRA's B factors are zero), the last step the trained
+LoRA: the same prompt and seed, the with/without pair of the Cast's result view. The result is saved with the LoRA.
 """
 
 from __future__ import annotations
@@ -39,6 +45,19 @@ MEASURED_STEP_S = 0.625  # 0.60 s per step + a checkpoint every 250 (post-S13 L1
 MEASURED_OVERHEAD_S = 80.0  # preparing, encoding, loading, saving, restarting: 71 s measured (+43 s the very first time)
 GOOD_PHOTOS = 15  # below this the UI warns: identity learned from few photos is weaker
 LATENTS_DIR = "latents"
+# Post-S13 C2a: the result samples (see the module): every VALIDATION_EVERY steps and at step 0, one clip.
+VALIDATION_EVERY = 500
+SAMPLE_SIZE = (576, 320, 25)  # width, height, frames (1 s at 24 fps; divisible by 32, frames % 8 == 1)
+SAMPLE_SEED = 42
+SAMPLE_FPS = 24
+SAMPLE_PROMPT = ("{trigger}, a person, looks into the camera, smiles and slowly turns their head to the side. Soft "
+                 "window light, a medium close-up, the camera is still.")  # fmt: skip
+# Post-S13 C2a, the Owner's rule ("before training, unload VRAM where possible"): what must be free when the trainer's
+# process starts a phase (training/handoff.py, driver.check_handoff). VRAM: the encoding step's measured peak with the
+# lean caption encoding (C2a R0b: 27.5 GiB reserved) + its CUDA context (~0.5 GiB); the training step's (L1b: 25.5 GiB
+# reserved) is lower. Host RAM: the 6 GiB floor + the trainer's working set (L1b: 2.6 GiB peak), rounded up.
+HANDOFF_VRAM_FREE_GIB = 28.0
+HANDOFF_HOST_FREE_GIB = 9.0
 
 
 @dataclass(frozen=True)
@@ -108,17 +127,28 @@ def trainer_config(paths: Paths, trigger: str, *, steps: int = STEPS, checkpoint
             "video": {"is_generated": True, "latents_dir": LATENTS_DIR, "conditions": []},
             "optimizer": {"learning_rate": LEARNING_RATE, "optimizer_type": "adamw", "scheduler_type": "linear",
                           "scheduler_params": {}, "gradient_checkpointing": True},  # fmt: skip
-            "validation": {"samples": []},
+            "validation": {
+                "samples": [{"prompt": sample_prompt(trigger)}],
+                "video_dims": list(SAMPLE_SIZE),
+                "frame_rate": float(SAMPLE_FPS),
+                "seed": SAMPLE_SEED,
+                "generate_audio": False,
+            },
         },
         "optimization": {"steps": steps, "batch_size": 1, "gradient_accumulation_steps": 1, "max_grad_norm": 1.0,
                          "mixed_precision_mode": "bf16"},  # fmt: skip
-        "validation": {"interval": None},
+        "validation": {"interval": min(VALIDATION_EVERY, steps), "skip_initial_validation": False},
         "checkpoints": {"interval": checkpoint_every, "keep_last_n": -1, "precision": "bfloat16",
                         "save_training_state": "off"},  # fmt: skip
         "wandb": {"enabled": False},
         "seed": SEED,
         "output_dir": str(paths.output_dir),
     }
+
+
+def sample_prompt(trigger: str) -> str:
+    """The result samples' prompt for an actor's trigger (post-S13 C2a)."""
+    return SAMPLE_PROMPT.format(trigger=trigger.strip())
 
 
 def dataset_rows(items: list[tuple[str, str]]) -> list[dict[str, str]]:

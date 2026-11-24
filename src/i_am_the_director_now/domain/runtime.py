@@ -597,6 +597,7 @@ class _PrepareGpu:
 
 # Post-S13 W1: what the page shows while the GPU lane works ahead (``gpu.indicator``), and its words.
 GPU_WARMING, GPU_SWITCHING, GPU_LOADING_IMAGE = "warming_up", "switching", "loading_image_model"
+GPU_HANDOFF_WAIT_S = 120.0  # post-S13 C2a: a bound on early GPU work in flight at a hand-off (a switch, a klein load)
 GPU_LABELS = {
     GPU_WARMING: "Warming up the video model…",
     GPU_SWITCHING: "Switching the video model for the next scene…",
@@ -952,6 +953,9 @@ class SceneRuntime:
                          for lora in self.identity_loras]  # fmt: skip
         # Post-S13 L1b: the actor LoRA training (the running job, each actor's last job) and the render pause.
         view["training"] = None if self.training is None else {"available": True, **self.training.view()}
+        result_view = getattr(self.training, "result_view", None)  # post-S13 C2a: what each actor's LoRA learned
+        for actor in view["actors"]:
+            actor["training_result"] = None if result_view is None else result_view(actor["actor_id"], actor["lora_id"])
         # Post-S13 L1c: reference sheets (the running job, the image model, and each actor's views and card).
         library = getattr(self.cast, "sheets", None)
         if self.sheets is not None and library is not None:
@@ -2311,13 +2315,26 @@ class SceneRuntime:
     def resume_renders(self) -> None:
         with self._lock:
             self._renders_paused = None
+        self._maybe_prepare()  # post-S13 C2a: early work recorded while paused runs now (if nothing blocks it)
 
-    def stop_renderer(self) -> None:
-        """Stop the GPU worker (its VRAM and host RAM go to the trainer); the next start loads it again."""
+    def stop_renderer(self, timeout_s: float = GPU_HANDOFF_WAIT_S) -> dict[str, Any]:
+        """Hand the GPU over (post-S13 C2a, the Owner's rule): with renders paused, let early GPU work in flight (an
+        I8 switch, a klein preload) end - none starts while paused - then release klein and stop the GPU worker (its
+        VRAM and host RAM go to the trainer or the sheet); the next start loads it again (and warms it). Returns what
+        was released."""
+        with self._changed:
+            idle = self._changed.wait_for(lambda: self._closed or (not self._prepare_queued and self._gpu_activity is None),
+                                          timeout_s)  # fmt: skip
+        resident = getattr(self.stills, "resident", False)
+        klein = bool(resident() if callable(resident) else resident)
         self._release_stills("rendering is paused for a reference sheet or a training")
+        serving = getattr(self.renderer, "serving", lambda: None)()
+        status = getattr(self.renderer, "status", None)
         stop = getattr(self.renderer, "stop", None)
         if stop is not None:
             stop()
+        state = status().state if status is not None else None
+        return {"early_work_idle": idle, "klein_released": klein, "worker_bundle": serving, "worker_state": state}
 
     def restart_renderer(self) -> str | None:
         """Start the GPU worker again on the same models (post-S13 L1c, after a reference sheet); None, or why it did

@@ -14,6 +14,11 @@
 * **Removal.** Deleting an actor schedules its trained LoRAs for removal (``training\\remove.json``); they are removed
   at the next app start, before the models are selected: the running launch may still have one fused, and its GPU
   worker re-selects the same files whenever it restarts.
+* **Result (post-S13 C2a).** What a training learned - ``result.json`` (the loss of every step, the samples, the
+  with/without pair, the time the samples added) and the sample clips ``step-NNNNN.mp4`` - lives in
+  ``<state>\\training\\results\\<lora id>\\`` (a LoRA folder holds exactly one ``.safetensors``, the discovery's
+  contract), written atomically (staged, renamed) after the LoRA passed its checks, and removed whenever its LoRA is
+  (a withdrawn export, an actor's LoRAs purged at the next start).
 """
 
 from __future__ import annotations
@@ -32,6 +37,10 @@ LORA_SUFFIX = ".safetensors"
 STAGING = "staging"
 RETIRED = "retired"
 REMOVALS = "remove.json"
+RESULTS = "results"  # post-S13 C2a: <training>\results\<lora id>\
+RESULT_FILE = "result.json"
+RESULT_SCHEMA = "iatdn-training-result.v1"
+_RESULT_NAME = re.compile(r"^step-\d{5}\.(mp4|png)$")
 _MAX_HEADER = 100_000_000
 
 
@@ -135,8 +144,55 @@ def earlier_loras(loras: Path, actor_id: str) -> list[Path]:
 
 
 def withdraw(training_dir: Path, lora_id: str) -> None:
-    """Remove an installed LoRA that failed its checks (the export is undone)."""
+    """Remove an installed LoRA that failed its checks (the export is undone), and its result."""
     shutil.rmtree(Path(training_dir) / "loras" / lora_id, ignore_errors=True)
+    shutil.rmtree(Path(training_dir) / RESULTS / lora_id, ignore_errors=True)
+
+
+def install_result(training_dir: Path, lora_id: str, result: Mapping[str, Any], files: list[tuple[Path, str]]) -> Path:
+    """Write ``<training>\\results\\<lora id>\\`` (``result.json`` + the sample files, copied under ``files``' names)
+    atomically; an earlier result of the same id is replaced. Returns the folder."""
+    training_dir = Path(training_dir)
+    results, staging = training_dir / RESULTS, training_dir / STAGING
+    for folder in (results, staging):
+        folder.mkdir(parents=True, exist_ok=True)
+    for _source, name in files:
+        if not _RESULT_NAME.match(name):
+            raise ExportError(f"unexpected result file name {name!r}")
+    tmp = staging / f"{lora_id}.result"
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir()
+    try:
+        for source, name in files:
+            shutil.copyfile(source, tmp / name)
+        (tmp / RESULT_FILE).write_text(json.dumps(dict(result), indent=1) + "\n", encoding="utf-8")
+        final = results / lora_id
+        shutil.rmtree(final, ignore_errors=True)
+        os.replace(tmp, final)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    return final
+
+
+def read_result(training_dir: Path, lora_id: str) -> dict[str, Any] | None:
+    """A LoRA's training result (``result.json``), or None when it has none (or it is unreadable)."""
+    try:
+        data = json.loads((Path(training_dir) / RESULTS / lora_id / RESULT_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and data.get("schema") == RESULT_SCHEMA else None
+
+
+def result_file(training_dir: Path, lora_id: str, name: str) -> Path | None:
+    """A file of a LoRA's result that its ``result.json`` names (a sample), or None (the result view's file route)."""
+    result = read_result(training_dir, lora_id)
+    if result is None or not _RESULT_NAME.match(name):
+        return None
+    if name not in {s.get("file") for s in result.get("samples") or ()}:
+        return None
+    path = Path(training_dir) / RESULTS / lora_id / name
+    return path if path.is_file() else None
 
 
 def schedule_removal(training_dir: Path, actor_id: str) -> None:
@@ -163,10 +219,11 @@ def purge_scheduled(training_dir: Path) -> list[str]:
     training_dir = Path(training_dir)
     removed = []
     for actor_id in scheduled(training_dir):
-        for folder in (training_dir / "loras", training_dir / RETIRED):
+        for folder in (training_dir / "loras", training_dir / RETIRED, training_dir / RESULTS):
             for path in earlier_loras(folder, actor_id):
                 shutil.rmtree(path, ignore_errors=True)
-                removed.append(path.name)
+                if folder.name != RESULTS:
+                    removed.append(path.name)
     (training_dir / REMOVALS).unlink(missing_ok=True)
     shutil.rmtree(training_dir / STAGING, ignore_errors=True)
     return removed
