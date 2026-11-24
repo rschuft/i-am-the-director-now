@@ -1,5 +1,12 @@
 """SQL that turns a current database back into an older build's (tests of the numbered migrations)."""
 
+# Migration 15 (post-S13 I8: the GPU bundle each scene renders on) undone; run it before undoing older migrations.
+UNDO_V15 = (
+    "ALTER TABLE sessions DROP COLUMN model_json",
+    "DELETE FROM schema_version WHERE version >= 15",
+    "PRAGMA user_version = 14",
+)
+
 # Migration 14 (post-S13 R1: takes of a segment) undone; run it before undoing older migrations.
 UNDO_V14 = (
     "DROP INDEX scenes_slot",

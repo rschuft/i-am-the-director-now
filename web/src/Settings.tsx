@@ -20,6 +20,7 @@ import {
   type ToneHold,
 } from "./api";
 import { IDENTITY_HOLD_CAVEAT, choosableMechanisms, identityHoldNote } from "./referenceRules";
+import { NEXT_SCENE_NOTE } from "./sceneModelRules";
 import { toneHoldCaveat, toneHoldNote } from "./toneRules";
 
 function message(err: unknown): string {
@@ -248,6 +249,16 @@ function IdentityHoldSection({ hold, onChanged }: { hold: IdentityHold | null; o
       <p className="field-note" data-testid="identity-hold-note">
         {identityHoldNote(hold)}
       </p>
+      {available && hold?.applies_to === "the next scene" && (
+        <p className="field-note" data-testid="identity-hold-scene">
+          {NEXT_SCENE_NOTE}
+        </p>
+      )}
+      {hold?.mechanism === "ingredients" && hold.official_note && (
+        <p className="field-note" data-testid="identity-hold-official">
+          Ingredients scenes start on the default model without it: {hold.official_note}.
+        </p>
+      )}
       {available && hold?.reload_note && (
         <p className="field-note" data-testid="identity-hold-reload">
           {hold.reload_note}

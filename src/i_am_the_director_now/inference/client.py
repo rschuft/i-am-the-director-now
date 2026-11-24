@@ -241,6 +241,27 @@ class GpuWorkerClient:
             self._variants = dict(variants or {})
             self._target = None
 
+    def serving(self) -> str | None:
+        """The bundle the running, ready worker serves; None when no worker is ready (post-S13 I8)."""
+        with self._lock:
+            return self._ready.model_bundle_id if self._alive() and self._ready is not None else None
+
+    def switch_to(self, bundle_id: str) -> Ready:
+        """Serve ``bundle_id`` (a known variant) now: the running worker is shut down cleanly between jobs and a
+        worker for ``bundle_id`` is started (post-S13 I8: a scene's bundle, switched before its first render). Never
+        two workers at once; a switch is not a crash restart (no restart budget is spent)."""
+        if not self._job_lock.acquire(blocking=False):
+            raise WorkerBusy("a GPU job is already running")
+        try:
+            self.select(bundle_id)
+            if self.serving() not in (None, bundle_id):
+                log.info("GPU worker switching bundle %s -> %s (scene start)", self.serving(), bundle_id)
+                self.stop()
+                self.switches += 1
+            return self.start(switch=True)
+        finally:
+            self._job_lock.release()
+
     def start(self, *, switch: bool = False) -> Ready:
         """Start a new worker generation (no-op while one is alive and ready).
 

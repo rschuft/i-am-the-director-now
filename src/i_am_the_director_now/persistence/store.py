@@ -142,6 +142,7 @@ class SessionRow:
     head_anchor: AnchorInfo | None
     size: tuple[int, int] | None = None  # the scene's render size; None: the 576x320 of pre-D-ui scenes
     hold: bool = False  # the scene's "Hold" switch (post-S13 H1; an earlier build's scene: off)
+    model: dict[str, Any] | None = None  # the scene's GPU bundle choice (post-S13 I8, scene_model.SceneModel JSON)
 
 
 @dataclass(frozen=True)
@@ -168,6 +169,16 @@ class OrphanAsset:
 
 def _json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def _loads(text: str | None) -> Any:
+    """A stored JSON column; None when NULL (an earlier build's row) or unreadable."""
+    if text is None:
+        return None
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
 
 
 _RECORD_COLUMNS = (
@@ -578,6 +589,13 @@ class SqliteSceneStore:
                                  (int(bool(enabled)), self._now(), int(epoch))).rowcount  # fmt: skip
         return changed == 1
 
+    def set_scene_model(self, epoch: int, model: Mapping[str, Any]) -> bool:
+        """The GPU bundle chosen for the scene when it started (post-S13 I8); False when there is no such epoch."""
+        with self._transaction() as db:
+            changed = db.execute("UPDATE sessions SET model_json = ?, updated_at = ? WHERE epoch = ?",
+                                 (_json(dict(model)), self._now(), int(epoch))).rowcount  # fmt: skip
+        return changed == 1
+
     def save_preferences(self, preferences: Mapping[str, Any]) -> None:
         with self._transaction() as db:
             db.executemany(
@@ -697,6 +715,7 @@ class SqliteSceneStore:
             head_anchor=anchor,
             size=None if row["render_width"] is None else (row["render_width"], row["render_height"]),
             hold=bool(row["hold"]),
+            model=_loads(row["model_json"]),
         )
 
     def load_state(self) -> StoredState:

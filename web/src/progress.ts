@@ -31,6 +31,7 @@ const PHASE_TEXT: Record<string, string> = {
   diffusion: "diffusion",
   decode: "decoding",
   encode: "encoding",
+  switching_model: "switching model…", // post-S13 I8: the worker restarts on the scene's bundle first
 };
 
 function plan(record: RevisionView | undefined, kind: string): ProgressStep["key"][] {

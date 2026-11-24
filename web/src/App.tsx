@@ -23,6 +23,7 @@ import { OPEN_STATUSES, playbackSegment, statusFor, type Model, type Status } fr
 import { heldMedia, Player, usePlayback, usePlaybackLeases, type PlaybackSegment, type RepeatMode } from "./playback";
 import { ExportControl, HistoryPanel, ScenesPanel, ViewingBanner } from "./Scenes";
 import { progressFor, type ProgressView } from "./progress";
+import { sceneModelNotice } from "./sceneModelRules";
 import { CastScreen } from "./Cast";
 import { DraftActors, DraftReferences, ReferencePanel } from "./References";
 import { setProblem, triggerHint } from "./referenceRules";
@@ -551,6 +552,16 @@ function DirectionBar({
       {toneHint && (
         <p className="field-note direction-hint" data-testid="tone-hold-hint">
           {toneHint}
+        </p>
+      )}
+      {sceneModelNotice(model.snapshot?.scene_model) && (
+        <p
+          className={sceneModelNotice(model.snapshot?.scene_model)?.released ? "renders-paused" : "field-note"}
+          role="status"
+          data-testid="scene-model"
+          data-model={model.snapshot?.scene_model?.model ?? ""}
+        >
+          {sceneModelNotice(model.snapshot?.scene_model)?.text}
         </p>
       )}
       {model.snapshot?.renders_paused && (

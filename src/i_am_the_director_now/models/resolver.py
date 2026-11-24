@@ -34,6 +34,8 @@ from i_am_the_director_now.models.overrides import (
 from i_am_the_director_now.settings import Settings
 from i_am_the_director_now.models.lora import REFERENCE_ADAPTER, REFERENCE_SHEET
 
+TRANSFORMER_SLOT = "transformer"  # the override slot an Ingredients scene does without (post-S13 I8)
+
 
 class BundleUnavailableError(RuntimeError):
     pass
@@ -99,7 +101,7 @@ def _default_identities(settings: Settings, name: str, base: ResolvedBundle) -> 
 
 def select_bundle(
     settings: Settings, name: str, *, use_overrides: bool = True, disabled: frozenset[str] | None = None,
-    reference_adapter: bool = False, reference_sheet: bool = False,
+    reference_adapter: bool = False, reference_sheet: bool = False, official_transformer: bool = False,
 ) -> SelectedBundle:
     """The effective bundle ``name`` for this launch (defaults + validated overrides).
 
@@ -114,11 +116,18 @@ def select_bundle(
     ``reference_sheet`` (post-S13 I7): the same for the slot's reference-sheet IC-LoRA (the Ingredients
     identity-hold bundle); recorded as ``SelectedBundle.reference_sheet`` either way. At most one of the two
     identity-hold LoRAs is fused into a bundle.
+
+    ``official_transformer`` (post-S13 I8): the downloaded (official) transformer instead of a transformer override,
+    every other slot as usual (the scene bundle of an Ingredients scene: :func:`select_ingredients_bundle`).
     """
     if reference_adapter and reference_sheet:
         raise ValueError("an identity-hold bundle fuses the reference adapter or the reference-sheet LoRA, not both")
     if disabled is None:
         disabled = disabled_slots()
+    if official_transformer:
+        if name != "ltx":
+            raise ValueError("only the LTX bundle has a transformer")
+        disabled = frozenset(disabled) | {TRANSFORMER_SLOT}
     base = resolve_bundle(settings, name)
     files = _default_identities(settings, name, base)
     reports: tuple = ()
@@ -160,6 +169,16 @@ def select_bundle(
         reference_adapter=adapters[0] if adapters else None,
         reference_sheet=sheets[0] if sheets else None,
     )
+
+
+def select_ingredients_bundle(settings: Settings, *, disabled: frozenset[str] | None = None) -> SelectedBundle:
+    """The GPU bundle a scene that uses Ingredients renders on (post-S13 I8, Owner decision 2026-11-23).
+
+    The official (downloaded) LTX transformer, because Ingredients works only there (X5: the remix transformer pastes
+    the sheet's face panel in as an inset); every other slot exactly as :func:`select_bundle` adopts it (the text
+    encoder override included); the reference-sheet IC-LoRA fused. The app and the worker both select it here.
+    """
+    return select_bundle(settings, "ltx", disabled=disabled, reference_sheet=True, official_transformer=True)
 
 
 def launch_report(

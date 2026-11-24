@@ -303,16 +303,21 @@ def test_both_installed_ingredients_is_preferred_and_the_owner_can_choose(tmp_pa
         opening = rig.wait_published(_seed(c, prompt=SEED).json()["revision"])
         msr = c.put("/api/settings/identity-hold", json={"enabled": True, "mechanism": "msr"}).json()["identity_hold"]
         assert msr["mechanism"] == "msr" and msr["bundles"]["on"] == HOLD_MSR
+        # Post-S13 I8: an Ingredients scene keeps its bundle (and Ingredients) until it ends.
+        assert msr["applies_to"] == "the next scene" and msr["bundles"]["current"] == HOLD_SHEET
         cont = _direct(rig, c, "pour the wine")
+        nxt = rig.wait_published(_seed(c, prompt=SEED).json()["revision"])  # the next scene: MSR
         bad = c.put("/api/settings/identity-hold", json={"enabled": True, "mechanism": "magic"})
         assert bad.status_code == 409 and "one of" in bad.json()["detail"]
     with _client(rig) as c:  # the choice survives a restart
         assert c.get("/").status_code == 200
         assert c.get("/api/settings").json()["identity_hold"]["mechanism"] == "msr"
-    first, second = rig.renderer.requests[:2]
+    first, second, third = rig.renderer.requests[:3]
     assert first.model_bundle_id == HOLD_SHEET and first.reference_sheet is not None and first.reference_adapter is None
-    assert second.model_bundle_id == HOLD_MSR and second.reference_adapter is not None and second.reference_sheet is None
-    assert opening.recipe["reference_mode"] == "ingredients" and cont.recipe["reference_mode"] == "msr"
+    assert second.model_bundle_id == HOLD_SHEET and second.reference_sheet is not None and second.reference_adapter is None
+    assert third.model_bundle_id == HOLD_MSR and third.reference_adapter is not None and third.reference_sheet is None
+    assert opening.recipe["reference_mode"] == "ingredients" and cont.recipe["reference_mode"] == "ingredients"
+    assert nxt.recipe["reference_mode"] == "msr"
 
 
 def test_as_measured_ingredients_is_experimental_and_msr_stays_the_default(tmp_path: Path) -> None:
@@ -443,10 +448,13 @@ def test_identity_hold_options_withhold_an_unmeasured_mechanism(monkeypatch, tmp
     offered = rt_mod.identity_hold_options(None, gpu, frozenset())
     assert offered.sheet is SHEET and offered.hold_bundles == {False: GPU, "ingredients": HOLD_SHEET}
     assert offered.variants == {GPU: (("IATDN_REFERENCE_ADAPTER", "0"),), HOLD_SHEET: (("IATDN_REFERENCE_ADAPTER", "ingredients"),)}
-    assert calls == [{"disabled": frozenset(), "reference_sheet": True}]
+    # Post-S13 I8: the reference-sheet bundle is the official transformer's (resolver.select_ingredients_bundle).
+    assert calls == [{"disabled": frozenset(), "reference_sheet": True, "official_transformer": True}]
 
 
-def test_switching_mechanism_switches_the_bundle_between_transactions(tmp_path: Path) -> None:
+def test_choosing_ingredients_mid_scene_waits_for_the_next_scene(tmp_path: Path) -> None:
+    """Post-S13 I8 (supersedes I7's "switches between transactions"): an MSR scene never switches to the official
+    transformer midway; its next segments render on the default bundle with the reason, the next scene on Ingredients."""
     rig = BothRig(tmp_path)
     gate = threading.Event()
     with _client(rig) as c:
@@ -459,12 +467,16 @@ def test_switching_mechanism_switches_the_bundle_between_transactions(tmp_path: 
             time.sleep(0.01)
         switched = c.put("/api/settings/identity-hold", json={"enabled": True, "mechanism": "ingredients"}).json()
         assert switched["identity_hold"]["bundles"]["current"] == HOLD_MSR  # a transaction is active: it waits
+        assert switched["identity_hold"]["applies_to"] == "the next scene"
         gate.set()
         during = rig.wait_published(revision)
         after = _direct(rig, c, "she smiles")
+        nxt = rig.wait_published(_seed(c, prompt=SEED).json()["revision"])
     by_rev = {r.revision: r for r in rig.renderer.requests}
     assert by_rev[during.revision].model_bundle_id == HOLD_MSR and during.recipe["reference_mode"] == "msr"
-    assert by_rev[after.revision].model_bundle_id == HOLD_SHEET and after.recipe["reference_mode"] == "ingredients"
+    assert by_rev[after.revision].model_bundle_id == GPU and by_rev[after.revision].reference_sheet is None
+    assert after.recipe["reference_mode"] == "guide" and after.recipe["reason"].startswith("Ingredients starts with")
+    assert by_rev[nxt.revision].model_bundle_id == HOLD_SHEET and nxt.recipe["reference_mode"] == "ingredients"
 
 
 def test_status_lines_name_the_mechanism() -> None:

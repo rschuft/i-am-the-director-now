@@ -44,6 +44,18 @@ export interface RevisionView {
   hold?: RenderHold | null; // post-S13 H1: what its render did (held, or released and why); null: no render
   slot?: number; // post-S13 R1: the segment slot it belongs to (its own revision unless it is a redo)
   redo?: RedoRecord | null; // post-S13 R1: how a redo made this take (null: not a redo)
+  gpu_bundle_id?: string | null; // post-S13 I8: the GPU bundle it rendered with (name@hash)
+  scene_model?: SceneModelView | null; // post-S13 I8: its scene's bundle choice (null: an earlier build's scene)
+}
+
+/** The GPU bundle a scene renders on, chosen when it starts (post-S13 I8). */
+export interface SceneModelView {
+  bundle_id: string;
+  model: "default" | "official";
+  ingredients: boolean; // the scene uses Ingredients (on the official LTX transformer)
+  wanted: boolean; // Ingredients was on when the scene started
+  reason: string | null; // why a wanted Ingredients was released
+  note: string | null; // what the page says about it (null: nothing, the default model as always)
 }
 
 /** How a redo made a take (post-S13 R1). */
@@ -213,6 +225,7 @@ export interface StateSnapshot {
   tone_hold?: ToneHold | null; // post-S13 T1: hold opening look (the direction hint reads it)
   hold?: SceneHold | null; // post-S13 H1: the end-frame hold's scene switch
   renders_paused?: string | null; // post-S13 L1b: new segments wait while an actor's LoRA trains
+  scene_model?: SceneModelView | null; // post-S13 I8: this scene's GPU bundle (official for Ingredients)
   segments: SegmentView[]; // every playable segment of the scene, oldest first
   takes?: SlotView[]; // post-S13 R1: each segment's takes
   redo?: RedoInfo; // post-S13 R1: the redo notes
@@ -470,6 +483,7 @@ export interface IdentityHold {
   mechanisms?: HoldMechanism[];
   caveat?: string | null; // the mechanism's measured limitation (post-S13 I7); null: the I5 caveat
   reference_sheet?: { id: string; sha256: string; method: string } | null;
+  official_note?: string | null; // post-S13 I8: why Ingredients scenes start on the default model (null: they do not)
 }
 
 /** Hold opening look (post-S13 T1): each segment's overall brightness and colour held to the scene's look. */
@@ -844,6 +858,7 @@ export interface SceneSummary {
   duration_s: number;
   directions: number;
   preview: PreviewView | null;
+  model?: SceneModelView | null; // post-S13 I8: the GPU bundle the scene started on
 }
 
 export interface ScenesView {

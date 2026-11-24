@@ -121,6 +121,7 @@ from starlette.staticfiles import StaticFiles
 from i_am_the_director_now import __version__
 import i_am_the_director_now.domain.end_hold as end_hold
 import i_am_the_director_now.domain.references as refs
+import i_am_the_director_now.domain.scene_model as scene_models
 import i_am_the_director_now.domain.takes as takes
 from i_am_the_director_now.domain.coordinator import MAX_TEXT_CHARS, SubmissionRejected
 from i_am_the_director_now.domain.runtime import UPLOAD_ID_RE, ReferenceUpload
@@ -755,9 +756,11 @@ class PlaybackBody(BaseModel):
 # --- views -------------------------------------------------------------------------------
 
 
-def _revision_view(record: SessionRecord, library: MediaLibrary, *, light: bool = False) -> dict[str, Any]:
+def _revision_view(record: SessionRecord, library: MediaLibrary, *, light: bool = False,
+                   scene_model: dict[str, Any] | None = None) -> dict[str, Any]:  # fmt: skip
     """A session record for the page. ``light`` (post-S13 D7, history lists): no verified media view, only the
-    bundle id and whether its segment can still be played (checked without hashing)."""
+    bundle id and whether its segment can still be played (checked without hashing). ``scene_model`` (post-S13 I8):
+    the GPU bundle its scene was given when it started (``scene_model.view``)."""
     published = record.status == "published" and record.result.bundle_id is not None
     bundle = library.bundle_view(record.result.bundle_id) if published and not light else None
     extra: dict[str, Any] = {}
@@ -788,7 +791,25 @@ def _revision_view(record: SessionRecord, library: MediaLibrary, *, light: bool 
         # Post-S13 R1: the segment slot it belongs to, and how a redo made it (latest | body; no paths).
         "slot": record.slot_id,
         "redo": record.redo,
+        # Post-S13 I8: the GPU bundle this revision rendered with (name@hash), and its scene's bundle choice.
+        "gpu_bundle_id": record.gpu_bundle_id,
+        "scene_model": scene_model,
     }
+
+
+def scene_models_of(rt: Any) -> dict[int, dict[str, Any] | None]:
+    """Every scene's GPU bundle choice by epoch (post-S13 I8; None: an earlier build's scene)."""
+    rows = getattr(rt, "scene_list", None)
+    if rows is None:
+        return {}
+    return {row.epoch: scene_models.view(scene_models.SceneModel.from_json(getattr(row, "model", None)))
+            for row, _ in rows()}  # fmt: skip
+
+
+def scene_model_view(rt: Any) -> dict[str, Any] | None:
+    """The current scene's GPU bundle choice (post-S13 I8); None without a scene or for a runtime without one."""
+    view = getattr(rt, "scene_model_view", None)
+    return None if view is None else view()
 
 
 def _with_takes(views: list[dict[str, Any]], active: Mapping[int, int]) -> list[dict[str, Any]]:
@@ -1038,6 +1059,8 @@ def scene_summary(lib: MediaLibrary, row: Any, started_at: str, records: Sequenc
         "directions": sum(1 for r in records if r.kind == "continuation" and r.slot is None),
         "redos": sum(1 for r in records if r.slot is not None),  # post-S13 R1: new takes of its segments
         "preview": preview,
+        # Post-S13 I8: the GPU bundle the scene was given when it started (None: an earlier build's scene).
+        "model": scene_models.view(scene_models.SceneModel.from_json(getattr(row, "model", None))),
     }
 
 
@@ -1341,6 +1364,7 @@ def create_app(
         with preferences_lock:
             prefs = dict(preferences)
         active = snap.active
+        model = scene_model_view(rt)  # post-S13 I8: this scene's GPU bundle (official for Ingredients)
         return _json(
             {
                 "stream": stream,
@@ -1374,7 +1398,9 @@ def create_app(
                     "pending_revision": snap.pending_revision,
                     "director_busy": snap.director_busy,
                 },
-                "revisions": [_revision_view(r, lib) for r in snap.records[-RECENT_REVISIONS:]],
+                "revisions": [_revision_view(r, lib, scene_model=model if r.epoch == snap.epoch else None)
+                              for r in snap.records[-RECENT_REVISIONS:]],  # fmt: skip
+                "scene_model": model,
                 "preferences": prefs,  # the size the next new scene renders at
                 "profiles": list(PROFILES),
                 "scene_size": {"width": snap.profile.width, "height": snap.profile.height},  # this scene's
@@ -1837,6 +1863,9 @@ def create_app(
         runtime()
         return holder["exports"]
 
+    def row_model(row: Any) -> dict[str, Any] | None:
+        return scene_models.view(scene_models.SceneModel.from_json(getattr(row, "model", None)))
+
     def scene_or_404(rt: Any, epoch: int) -> tuple[Any, str]:
         found = next(((row, started) for row, started in rt.scene_list() if row.epoch == epoch), None)
         if found is None:
@@ -1868,7 +1897,8 @@ def create_app(
             "scene": scene_summary(lib, row, started, records, snap.epoch, chosen),
             "segments": segments,  # every playable segment, oldest first (the player's timeline)
             "missing": [m.to_json() for m in missing],  # published segments whose video is gone
-            "revisions": _with_takes([_revision_view(r, lib, light=True) for r in records], chosen),
+            "revisions": _with_takes([_revision_view(r, lib, light=True, scene_model=row_model(row))
+                                      for r in records], chosen),  # fmt: skip
             # Post-S13 R1: each segment's takes (an earlier scene's are listed, never switched).
             "takes": takes.slot_views(records, chosen, snap.head_slot if current else None,
                                       live=current and str(snap.epoch_status) == "ready"),
@@ -1878,9 +1908,10 @@ def create_app(
     def history(limit: int = HISTORY_LIMIT) -> JSONResponse:
         rt, lib = runtime(), library()
         records = rt.scene_records(limit=min(max(int(limit), 1), HISTORY_LIMIT))
+        models = scene_models_of(rt)
         return _json({"current": rt.snapshot().epoch,
-                      "revisions": _with_takes([_revision_view(r, lib, light=True) for r in records],
-                                               active_takes(rt))})  # fmt: skip
+                      "revisions": _with_takes([_revision_view(r, lib, light=True, scene_model=models.get(r.epoch))
+                                                for r in records], active_takes(rt))})  # fmt: skip
 
     @app.post("/api/scenes/{epoch}/export")
     def export_scene(epoch: int) -> JSONResponse:

@@ -76,6 +76,15 @@ beside the idle LTX worker, memory-checked) edit the reference into it, stores t
 the render is exactly an unheld one and the reason is recorded under ``recipe_json["hold"]``. klein is released when
 the scene ends, the switch goes off, rendering is paused for a sheet or a training, and at close.
 
+The scene's GPU bundle (post-S13 I8, ``domain/scene_model.py``): chosen when a scene starts (:meth:`SceneRuntime
+.submit_seed`) and never changed inside it. A scene that uses Ingredients (identity hold on with that mechanism) renders
+on the official LTX transformer's bundle (``hold_bundles["ingredients"]``, ``resolver.select_ingredients_bundle``);
+every other scene on the default bundle exactly as before (the launch's bundle, or MSR's identity-hold bundle). When
+the official transformer is missing or does not verify (``official_check``), the scene starts on the default bundle
+with Ingredients released and the reason recorded (``sessions.model_json``) and shown. Before the first render on
+another bundle the GPU lane releases the image-edit model and switches the worker (``switch_to``: stop, then start on
+the scene's bundle; never two LTX workers), reporting the ``switching_model`` progress phase.
+
 Scene memory (S10) is SQLite (:class:`~..persistence.store.SqliteSceneStore`): every step's
 changes are saved in one transaction inside the same critical section, so a publish (the
 rename) is followed by its commit before any other event is handled. On construction,
@@ -103,6 +112,7 @@ from typing import Any, Protocol
 
 import i_am_the_director_now.domain.end_hold as end_hold
 import i_am_the_director_now.domain.references as refs
+import i_am_the_director_now.domain.scene_model as scene_models
 import i_am_the_director_now.domain.tone_hold as tones
 from i_am_the_director_now.domain.coordinator import (
     Coordinator,
@@ -564,6 +574,8 @@ class SceneRuntime:
         cast: Any = None,
         reselect: Callable[[], GpuSelection] | None = None,
         stills: Any = None,
+        official_check: Callable[[str], str | None] | None = None,
+        official_note: str | None = None,
     ) -> None:
         self.director = director
         # Post-S13 H1: the end-still maker (imagegen.still.KleinStills, or a test fake); None: holds always release.
@@ -620,13 +632,19 @@ class SceneRuntime:
             (refs.MECHANISM_MSR if k is True else k): v for k, v in hold_bundles.items()}
         # Post-S13 I6: the identity LoRAs this launch loaded (fused into every render), what subjects can be bound to.
         self.identity_loras = tuple(identity_loras)
+        # Post-S13 I8: why the official-transformer (Ingredients) bundle could not be selected at launch (None: it was,
+        # or no reference-sheet LoRA is offered), the scene-start check that it still verifies (``official_check(
+        # bundle_id)``: None, or why not), and the current scene's bundle choice (restored with the scene).
+        self.official_note = official_note
+        self._official_check = official_check
+        self._scene_model: scene_models.SceneModel | None = self._restored_scene_model()
         if self.hold_bundles is not None:
             keys = set(self.hold_bundles)
-            if False not in keys or not keys - {False} or not keys <= {False, *refs.HOLD_MECHANISMS} \
+            if False not in keys or not keys <= {False, *refs.HOLD_MECHANISMS} \
                     or gpu_bundle_id != self.hold_bundles[False]:
                 raise ValueError("hold_bundles names the plain bundle (False, the launch bundle) and each mechanism's "
                                  "hold bundle (True or 'msr', 'ingredients')")
-            gpu_bundle_id = self._hold_bundle(self._identity_hold)
+            gpu_bundle_id = self._scene_target()
             select = getattr(renderer, "select", None)
             if select is not None:
                 select(gpu_bundle_id)  # the warm-up starts the worker the preference needs
@@ -732,10 +750,24 @@ class SceneRuntime:
                 raise SubmissionRejected(str(exc)) from None
             if not isinstance(hold, bool):
                 raise SubmissionRejected("the scene's hold switch is on or off")
+            chosen = self._choose_scene_model()  # post-S13 I8: may check the official files (outside the lock)
             with self._lock:
-                step = self._deliver(SeedSubmitted(os.path.realpath(upload.path), upload.sha256, seed_prompt,
-                                                   self._clock(), (width, height), direct, tuple(images), hold))  # fmt: skip
+                switch = None
+                if self.hold_bundles is not None and chosen.bundle_id != self._coordinator.snapshot().gpu_bundle_id:
+                    switch = self._coordinator.snapshot().gpu_bundle_id
+                    self._deliver(GpuBundleRequested(chosen.bundle_id, f"scene start ({chosen.model} model)",
+                                                     self._clock()))  # fmt: skip
+                try:
+                    step = self._deliver(SeedSubmitted(os.path.realpath(upload.path), upload.sha256, seed_prompt,
+                                                       self._clock(), (width, height), direct, tuple(images), hold))  # fmt: skip
+                except BaseException:
+                    if switch is not None:  # the scene was refused: the current scene keeps its bundle
+                        self._deliver(GpuBundleRequested(switch, "scene start refused", self._clock()))
+                    raise
                 self._scene_hold = hold
+                epoch = self._coordinator.snapshot().epoch
+                self.store.set_scene_model(epoch, chosen.to_json())
+                self._scene_model = chosen
         except (AnchorError, SubmissionRejected, KeyError):
             # Nothing was accepted: the images normalized for this submission are not kept.
             self._drop_files([upload.path, *(r.path for r in images)] if references or actors else
@@ -1116,6 +1148,88 @@ class SceneRuntime:
         mechanism = self._mechanism() if enabled else None
         return self.hold_bundles.get(mechanism, self.hold_bundles[False]) if mechanism else self.hold_bundles[False]
 
+    # -- the scene's GPU bundle (post-S13 I8) ----------------------------------------------------------------------
+
+    def _default_bundle(self, enabled: bool) -> str:
+        """The bundle a scene WITHOUT Ingredients renders on: the plain launch bundle, or MSR's identity-hold bundle
+        (exactly the pre-I8 choice; Ingredients never starts inside a scene, so its preference maps to the plain)."""
+        assert self.hold_bundles is not None
+        bundle = self._hold_bundle(enabled)
+        if bundle == self.hold_bundles.get(refs.MECHANISM_INGREDIENTS):
+            return self.hold_bundles[False]
+        return bundle
+
+    def _scene_target(self) -> str:
+        """The bundle the current scene renders on now (``hold_bundles`` set): an Ingredients scene's official bundle,
+        else the default bundle for the identity-hold preference."""
+        assert self.hold_bundles is not None
+        model = self._scene_model
+        official = self.hold_bundles.get(refs.MECHANISM_INGREDIENTS)
+        if model is not None and model.ingredients and official is not None:
+            return official
+        return self._default_bundle(self._identity_hold)
+
+    def _restored_scene_model(self) -> scene_models.SceneModel | None:
+        """The latest scene's recorded bundle choice (None: no scene, or a scene of an earlier build)."""
+        rows = self.store.scene_list()
+        return scene_models.SceneModel.from_json(rows[-1][0].model) if rows else None
+
+    def _choose_scene_model(self) -> scene_models.SceneModel:
+        """The bundle a scene starting now renders on (and keeps): official when it uses Ingredients, else default."""
+        with self._lock:
+            enabled = self._identity_hold
+            current = self._coordinator.snapshot().gpu_bundle_id
+        if self.hold_bundles is None:
+            return scene_models.SceneModel(current, scene_models.DEFAULT, False)
+        mechanism = self._mechanism() if enabled else None
+        if mechanism != refs.MECHANISM_INGREDIENTS:
+            return scene_models.SceneModel(self._default_bundle(enabled), scene_models.DEFAULT, False)
+        default = self.hold_bundles[False]
+        official = self.hold_bundles.get(refs.MECHANISM_INGREDIENTS)
+        if official is None:
+            return scene_models.released(default, self.official_note or scene_models.NOT_INSTALLED)
+        if self._official_check is not None:
+            try:
+                problem = self._official_check(official)
+            except Exception as exc:  # noqa: BLE001 - a failed check releases Ingredients, never the scene
+                problem = f"{scene_models.NOT_INSTALLED} ({type(exc).__name__})"
+            if problem:
+                return scene_models.released(default, problem)
+        return scene_models.SceneModel(official, scene_models.OFFICIAL, True, True)
+
+    def scene_model_view(self) -> dict[str, Any] | None:
+        """The current scene's bundle choice as the page shows it (None: no scene, or an earlier build's scene)."""
+        with self._lock:
+            if not self._coordinator.snapshot().epoch:
+                return None
+            return scene_models.view(self._scene_model)
+
+    def _ingredients_waits_reason(self) -> str:
+        """Why a render of this scene is not conditioned through Ingredients although it is the chosen mechanism."""
+        model = self._scene_model
+        if model is not None and model.wanted and model.reason:
+            return f"{scene_models.RELEASED_PREFIX}: {model.reason}"
+        return scene_models.NEXT_SCENE
+
+    def _switch_renderer(self, effect: Any, job: Any) -> dict[str, Any] | None:
+        """Before a render on another bundle than the running worker's, when one of the two is the official
+        (Ingredients) bundle: report ``switching_model``, release the image model and switch the worker (stop it, start
+        one on the job's bundle). Returns the switch's record, or None. Every other switch (MSR's identity hold on or
+        off) stays the GPU client's own, inside its render, exactly as before I8."""
+        serving = getattr(self.renderer, "serving", None)
+        switch = getattr(self.renderer, "switch_to", None)
+        official = None if self.hold_bundles is None else self.hold_bundles.get(refs.MECHANISM_INGREDIENTS)
+        if serving is None or switch is None or official is None:
+            return None
+        running = serving()
+        if running is None or running == job.gpu_bundle_id or official not in (running, job.gpu_bundle_id):
+            return None  # no worker up (the render starts the right one), already the scene's bundle, or not I8's
+        self._progress_reporter(effect.effect_id, job.job_id, "action")(Progress(job.job_id, scene_models.SWITCHING_PHASE))
+        started = self._clock()
+        self._release_stills("the video model is switching")  # klein out before the worker restarts (H1)
+        switch(job.gpu_bundle_id)
+        return {"from": running, "to": job.gpu_bundle_id, "ms": self._elapsed(started)}
+
     def identity_hold_view(self) -> dict[str, Any]:
         """The identity-hold switch as Settings and the reference panel show it."""
         with self._lock:
@@ -1146,7 +1260,10 @@ class SceneRuntime:
             # The measured limitation of the mechanism in use (post-S13 I7; None: the page's own I5 caveat).
             "caveat": recipe.INGREDIENTS_CAVEAT if self._experimental(mechanism) else None,
             "status": refs.identity_hold_status(enabled, available, note, mechanism),
-            "applies_to": "the next segment",
+            # Post-S13 I8: Ingredients (and leaving an Ingredients scene) waits for the next scene.
+            "applies_to": "the next scene" if mechanism == refs.MECHANISM_INGREDIENTS or (
+                self._scene_model is not None and self._scene_model.ingredients) else "the next segment",
+            "official_note": self.official_note,
             # Post-S13 I5b: switching changes the GPU bundle (the mechanism's LoRA is fused only with identity hold on):
             # the next segment starts a GPU worker for it and fills its weights once.
             "bundles": None if bundles is None else {
@@ -1171,7 +1288,7 @@ class SceneRuntime:
                     self.reference_sheet_note if mechanism == refs.MECHANISM_INGREDIENTS else self.reference_adapter_note))
         if enabled and self._mechanism() is None and mechanism is None:
             raise SubmissionRejected(self._mechanism_note(None))
-        before = self._hold_bundle(self._identity_hold) if self.hold_bundles is not None else None
+        before = self._scene_target() if self.hold_bundles is not None else None
         with self._lock:
             self._check_open()
             changes: dict[str, Any] = {refs.IDENTITY_HOLD_KEY: enabled}
@@ -1182,7 +1299,7 @@ class SceneRuntime:
             if mechanism is not None:
                 self._hold_mechanism = mechanism
         if self.hold_bundles is not None:
-            target = self._hold_bundle(enabled)
+            target = self._scene_target()  # post-S13 I8: never Ingredients inside a scene, never out of one either
             if mechanism is None or target != before:
                 reason = "identity hold " + ("on" if enabled else "off")
                 if enabled and mechanism is not None:
@@ -1676,12 +1793,13 @@ class SceneRuntime:
                     self.reference_adapter, self.reference_adapter_note = hold.adapter, hold.adapter_note
                     self.reference_sheet, self.reference_sheet_note = hold.sheet, hold.sheet_note
                     self.hold_bundles = None if hold.hold_bundles is None else dict(hold.hold_bundles)
+                    self.official_note = hold.official_note
                 if self.models is not None and selection.report is not None:
                     self.models = {**self.models, "gpu": selection.report.get("gpu"), "reloaded": "after a LoRA trained"}
             adopt = getattr(self.renderer, "adopt", None)
             if adopt is not None:
                 adopt(selection.bundle_id, None if hold is None else hold.variants)
-            target = self._hold_bundle(self._identity_hold) if self.hold_bundles is not None else selection.bundle_id
+            target = self._scene_target() if self.hold_bundles is not None else selection.bundle_id
             select = getattr(self.renderer, "select", None)
             if select is not None and self.hold_bundles is not None:
                 select(target)
@@ -1868,6 +1986,7 @@ class SceneRuntime:
     def _gpu_step(self, effect: Effect, started: float) -> object:
         if isinstance(effect, RenderAction):
             job = effect.job
+            switched = self._switch_renderer(effect, job)  # post-S13 I8: the scene's bundle, before anything else
             out_dir = self._staging_dir(job.job_id)
             out_dir.mkdir(parents=True, exist_ok=True)
             image = os.path.realpath(job.conditioning_path)
@@ -1952,6 +2071,8 @@ class SceneRuntime:
                 recipe_rec[tones.RECORD_KEY]["applied"] = complete.tone
             if complete.splice is not None and "redo" in recipe_rec:
                 recipe_rec["redo"]["splice"] = complete.splice
+            if switched is not None:  # post-S13 I8: recorded only when the worker switched bundles for this render
+                recipe_rec["model_switch"] = switched
             # The job's profile holds the published length (recipe.SEGMENT_FRAMES); the render itself
             # is longer by the motion prefix (or by the frame an opening drops).
             outcome = RenderOutcome(
@@ -1990,6 +2111,8 @@ class SceneRuntime:
             enabled_now = job_mechanism is not None
             if enabled_now != enabled:
                 reason = "identity hold changed while this render was queued; it applies from the next segment"
+                if mechanism == refs.MECHANISM_INGREDIENTS and enabled:  # post-S13 I8: the scene's bundle decides
+                    reason = self._ingredients_waits_reason()
                 if not enabled_now:
                     return None, refs.recipe_record(mode="none", identity_hold=enabled, available=available, reason=reason)
             enabled, mechanism = enabled_now, job_mechanism
@@ -2134,11 +2257,12 @@ class HoldOptions:
     sheet_note: str
     hold_bundles: dict[Any, str] | None  # False: the plain bundle; "msr" / "ingredients": that mechanism's bundle
     variants: dict[str, tuple[tuple[str, str], ...]] | None  # bundle id -> the worker environment that selects it
+    official_note: str | None = None  # post-S13 I8: why the official-transformer (Ingredients) bundle is unavailable
 
     def runtime_kwargs(self) -> dict[str, Any]:
         return {"reference_adapter": self.adapter, "reference_adapter_note": self.adapter_note,
                 "reference_sheet": self.sheet, "reference_sheet_note": self.sheet_note,
-                "hold_bundles": self.hold_bundles}  # fmt: skip
+                "hold_bundles": self.hold_bundles, "official_note": self.official_note}  # fmt: skip
 
 
 def identity_hold_options(settings: Any, gpu: Any, disabled: frozenset[str]) -> HoldOptions:
@@ -2146,12 +2270,14 @@ def identity_hold_options(settings: Any, gpu: Any, disabled: frozenset[str]) -> 
 
     ``gpu`` is selected without either identity-hold LoRA (``select_bundle`` default). For each usable one (the MSR
     reference adapter, the reference-sheet IC-LoRA) its own bundle is selected too (that LoRA fused), and every
-    bundle gets the worker environment that makes its worker select it.
+    bundle gets the worker environment that makes its worker select it. Post-S13 I8: the reference-sheet bundle is the
+    official transformer's (``select_ingredients_bundle``); when it cannot be selected, Ingredients stays offered and
+    every scene that wants it starts on the default bundle with ``official_note`` as the reason.
     """
     from i_am_the_director_now.inference.worker import HOLD_ENV_INGREDIENTS, HOLD_ENV_MSR, REFERENCE_ADAPTER_ENV
     from i_am_the_director_now.models.reference_adapter import find_reference_adapter
     from i_am_the_director_now.models.reference_sheet import find_reference_sheet
-    from i_am_the_director_now.models.resolver import select_bundle
+    from i_am_the_director_now.models.resolver import BundleUnavailableError, select_bundle, select_ingredients_bundle
 
     adapter_lora = getattr(gpu, "reference_adapter", None)
     adapter, adapter_note = find_reference_adapter([adapter_lora] if adapter_lora is not None else [])
@@ -2167,11 +2293,40 @@ def identity_hold_options(settings: Any, gpu: Any, disabled: frozenset[str]) -> 
         on = select_bundle(settings, "ltx", disabled=disabled, reference_adapter=True)
         hold_bundles[refs.MECHANISM_MSR] = on.bundle_id
         variants[on.bundle_id] = ((REFERENCE_ADAPTER_ENV, HOLD_ENV_MSR),)
+    official_note = None
     if sheet is not None:
-        on = select_bundle(settings, "ltx", disabled=disabled, reference_sheet=True)
-        hold_bundles[refs.MECHANISM_INGREDIENTS] = on.bundle_id
-        variants[on.bundle_id] = ((REFERENCE_ADAPTER_ENV, HOLD_ENV_INGREDIENTS),)
-    return HoldOptions(adapter, adapter_note, sheet, sheet_note, hold_bundles, variants)
+        try:
+            on = select_ingredients_bundle(settings, disabled=disabled)
+        except (BundleUnavailableError, ValueError, OSError) as exc:
+            official_note = official_problem(exc)
+            _startup_log.warning("Ingredients scenes will start on the default bundle: %s", official_note)
+        else:
+            hold_bundles[refs.MECHANISM_INGREDIENTS] = on.bundle_id
+            variants[on.bundle_id] = ((REFERENCE_ADAPTER_ENV, HOLD_ENV_INGREDIENTS),)
+    return HoldOptions(adapter, adapter_note, sheet, sheet_note, hold_bundles, variants, official_note)
+
+
+def official_problem(exc: BaseException) -> str:
+    """The plain reason an official-transformer bundle could not be selected (post-S13 I8; no paths)."""
+    first = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+    first = re.sub(r"[A-Za-z]:\\\S*|/\S+", "<path>", first)[:200]
+    return f"{scene_models.NOT_INSTALLED} ({first})"
+
+
+def official_checker(settings: Any, disabled: frozenset[str]) -> Callable[[str], str | None]:
+    """The scene-start check of the official-transformer bundle (post-S13 I8): it is selected again, as the worker will
+    select it, and must still be ``bundle_id``. Returns None, or why not."""
+
+    def check(bundle_id: str) -> str | None:
+        from i_am_the_director_now.models.resolver import BundleUnavailableError, select_ingredients_bundle
+
+        try:
+            again = select_ingredients_bundle(settings, disabled=disabled)
+        except (BundleUnavailableError, ValueError, OSError) as exc:
+            return official_problem(exc)
+        return None if again.bundle_id == bundle_id else scene_models.CHANGED
+
+    return check
 
 
 def identity_loras_of(gpu: Any) -> tuple[IdentityLora, ...]:
@@ -2285,7 +2440,7 @@ def start_scene_runtime(
         runtime = SceneRuntime(
             director=director, renderer=client, media=media, gpu_bundle_id=gpu.bundle_id,
             store=store, owned=(service.close, client.stop), prompts=prompts, identity_loras=identity_loras,
-            cast=cast, reselect=reselect, **hold.runtime_kwargs(),
+            cast=cast, reselect=reselect, official_check=official_checker(settings, disabled), **hold.runtime_kwargs(),
         )  # fmt: skip
         from i_am_the_director_now.training.jobs import TrainingRunner
 

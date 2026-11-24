@@ -157,16 +157,18 @@ def verify_ltx_bundle(expected_bundle_id: str):
     generation; if the overrides (or a default file) changed since, the ids differ and the worker
     refuses to start rather than adopt a replacement between scenes.
     """
-    from i_am_the_director_now.models.resolver import BundleUnavailableError, select_bundle
+    from i_am_the_director_now.models.resolver import BundleUnavailableError, select_bundle, select_ingredients_bundle
     from i_am_the_director_now.settings import load_settings
 
     settings = load_settings()
     try:
         # Post-S13 I5b: the client says per generation whether this is the identity-hold bundle (the reference
-        # adapter fused) or the plain one.
+        # adapter fused) or the plain one. Post-S13 I8: the Ingredients bundle is the official transformer's.
         hold = os.environ.get(REFERENCE_ADAPTER_ENV)
-        bundle = select_bundle(settings, LTX_BUNDLE, reference_adapter=hold == HOLD_ENV_MSR,
-                               reference_sheet=hold == HOLD_ENV_INGREDIENTS)  # fmt: skip
+        if hold == HOLD_ENV_INGREDIENTS:
+            bundle = select_ingredients_bundle(settings)
+        else:
+            bundle = select_bundle(settings, LTX_BUNDLE, reference_adapter=hold == HOLD_ENV_MSR)
     except BundleUnavailableError as exc:
         raise StartupFailure(str(exc), code="BUNDLE_UNAVAILABLE") from None
     if bundle.bundle_id != expected_bundle_id:

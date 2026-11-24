@@ -21,6 +21,7 @@ import {
 } from "./api";
 import { directionHoldDefault, holdNote, holdPill } from "./holdRules";
 import { errorSummary } from "./model";
+import { historyModelLine } from "./sceneModelRules";
 import { activeSlotOf, bodyNote, redoBlocked, redoKind, switchNote, takeLabel, takeOf } from "./takeRules";
 import {
   exportActive,
@@ -551,6 +552,11 @@ function HistoryItem({
       {holdNote(r.hold) && (
         <p className="field-note" data-testid="history-hold-note">
           {holdNote(r.hold)}
+        </p>
+      )}
+      {historyModelLine(r) && (
+        <p className="field-note" data-testid="history-model">
+          {historyModelLine(r)}
         </p>
       )}
       {r.size && r.kind !== "continuation" && (

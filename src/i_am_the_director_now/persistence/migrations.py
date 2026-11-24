@@ -509,6 +509,14 @@ _V14 = (
     "CREATE INDEX scenes_slot ON scenes (slot)",
 )
 
+# --- migration 15: the GPU bundle a scene renders on (post-S13 I8) ---------------------------------------------------
+#
+# ``sessions.model_json``: the bundle chosen when the scene started (``domain/scene_model.py``: its id, default |
+# official, whether the scene uses Ingredients, and why a wanted Ingredients was released); NULL: a scene of an earlier
+# build (the default bundle). Each revision's own ``scenes.gpu_bundle_id`` stays what it rendered with.
+
+_V15 = ("ALTER TABLE sessions ADD COLUMN model_json TEXT",)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
     Migration(2, "model bundle selection per launch", _V2),
@@ -524,6 +532,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(12, "actors' reference sheets: views and the composed card", _V12),
     Migration(13, "the end-frame hold: the scene's switch and each direction's toggle", _V13),
     Migration(14, "takes of a segment: a redo's slot and how it was made, the active take per slot", _V14),
+    Migration(15, "the GPU bundle each scene renders on (Ingredients scenes on the official transformer)", _V15),
 )
 SCHEMA_VERSION = MIGRATIONS[-1].version
 

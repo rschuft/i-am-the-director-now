@@ -436,6 +436,35 @@ def test_a_reference_adapter_request_needs_that_adapter_and_its_images(tmp_path,
         assert _gone(h.pids)
 
 
+def test_switch_to_stops_the_worker_before_starting_the_scenes_bundle(tmp_path) -> None:
+    """Post-S13 I8: a scene's bundle is switched to before its first render: the running worker is shut down (gone)
+    before the worker for the other bundle starts; never two workers; not a crash restart; a no-op for the same one."""
+    official = "ltx25-distilled@0ff1c1a10000"
+    h = Harness(tmp_path)
+    h.client = GpuWorkerClient(
+        dataclasses.replace(h.client.cfg), bundle_probe=lambda: FAKE_BUNDLE,
+        variants={FAKE_BUNDLE: (("IATDN_REFERENCE_ADAPTER", "0"),), official: (("IATDN_REFERENCE_ADAPTER", "ingredients"),)},
+    )  # fmt: skip
+    try:
+        assert h.client.serving() is None
+        first = h.render(h.request())
+        assert h.client.serving() == FAKE_BUNDLE
+        old = {first.worker_pid, h.client.status().pid}
+        ready = h.client.switch_to(official)
+        assert _gone(old, timeout_s=0.5)  # the old worker tree was gone before switch_to returned the new one
+        h.track()
+        assert ready.model_bundle_id == official == h.client.serving()
+        again = h.client.switch_to(official)  # already serving it: nothing restarts
+        assert again.worker_pid == ready.worker_pid
+        done = h.render(dataclasses.replace(h.request(), model_bundle_id=official))
+        assert done.worker_pid == ready.worker_pid and done.model_bundle_id == official
+        assert h.client.switches == 1 and h.client.status().restarts == 0 and h.client.generation == 2
+    finally:
+        h.track()
+        h.client.stop()
+        assert _gone(h.pids)
+
+
 def test_a_bundle_variant_switch_restarts_the_worker_between_jobs(tmp_path) -> None:
     """Post-S13 I5b: a request for another known bundle variant shuts the worker down after its last job and starts
     one for that bundle with the variant's environment; it is not a crash restart."""
