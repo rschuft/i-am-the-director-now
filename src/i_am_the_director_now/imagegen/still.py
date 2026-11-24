@@ -14,7 +14,8 @@ seeded with the render's own seed. The output is then normalized like an upload 
 
 **Memory custody** (the Owner's 2026-11-23 approval: the image model may share the RTX 5090 during a held scene when it
 fits safely). Before the model is loaded: host RAM available must exceed the app's 6 GiB floor plus klein's load
-need (:data:`KLEIN_HOST_LOAD_GIB`), checked here; and the child checks the real device (``torch.cuda.mem_get_info``)
+need (:data:`KLEIN_HOST_LOAD_GIB`, klein's measured load transient beside the resident LTX worker and director plus a
+margin, post-S13 HR), checked here; and the child checks the real device (``torch.cuda.mem_get_info``)
 for klein's measured load peak (:data:`KLEIN_LOAD_PEAK_GIB`) plus :data:`HEADROOM_GIB` free, refusing to load
 otherwise, and caps its own allocator to the free memory minus that headroom. After a still the child reports the
 device's free memory with klein loaded and idle; klein **stays resident** (``resident``) only while the scene's hold
@@ -52,12 +53,17 @@ EDIT_PROMPT = ("Show the same scene as in image 1 a few seconds later: {end}. Ke
                "the same background. Photorealistic.")  # fmt: skip
 EDIT_AREA = 1344 * 784  # DK/DC/AM's edit size for 768x448 (about one megapixel, the family's native area)
 SIZE_MULTIPLE = 16
-# Memory (GiB). HEADROOM / HOST_FLOOR: the Owner's rule. The rest measured in AM M2 beside the idle LTX worker at
-# 768x448 (dev/anchor_am/RESULTS.md): available RAM fell from ~22 to 11.4 GiB while klein loaded; the device peaked at
-# 22.45 GiB with LTX idle at ~1.8 GiB; a warm LTX render peaked at 10.5 GiB of which ~0.9 GiB is the desktop.
+# Memory (GiB). HEADROOM / HOST_FLOOR: the Owner's rule. KLEIN_LOAD_PEAK (device) measured in AM M2 beside the idle LTX
+# worker at 768x448 (dev/anchor_am/RESULTS.md): the device peaked at 22.45 GiB with LTX idle at ~1.8 GiB; a warm LTX
+# render peaked at 10.5 GiB of which ~0.9 GiB is the desktop.
+# KLEIN_HOST_LOAD (host RAM): post-S13 HR (dev/hold_hr/RESULTS.md) measured klein's load in the product beside the
+# resident LTX worker (official default bundle) and the director at 50 ms: available RAM fell by 7.62-8.28 GiB over
+# 4 loads (klein child working set peak 8.2-8.4 GiB: its single 7.2 GiB transformer file mapped while it loads), from
+# 15.5-16.5 GiB. 9.0 = the largest fall + 0.7 GiB, so the 6 GiB floor holds through the load. H1's 11.0 (AM's fall
+# from ~22 to 11.4 GiB in a different harness) refused every load beside the resident worker (~16 GiB available).
 HEADROOM_GIB = 1.5
 HOST_FLOOR_GIB = 6.0
-KLEIN_HOST_LOAD_GIB = 11.0
+KLEIN_HOST_LOAD_GIB = 9.0
 KLEIN_LOAD_PEAK_GIB = 20.7
 # An LTX render's need beside klein: the COLD first render of a worker (its first after a start, a sheet or a training)
 # peaks higher than a warm one. H1 smoke at 768x448 with klein resident and idle (16.68 GiB on the device): the cold

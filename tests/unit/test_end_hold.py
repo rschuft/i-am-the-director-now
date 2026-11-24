@@ -634,6 +634,30 @@ def test_klein_stays_resident_only_when_an_ltx_render_still_fits_beside_it(tmp_p
     assert stills.edit_size(1536, 896) == (1344, 784) and stills.edit_size(1024, 576) == (1376, 768)
 
 
+@pytest.mark.parametrize("avail, loads", [(16.4, True), (15.5, True), (15.0, True), (14.9, False), (12.0, False)])
+def test_klein_loads_beside_the_resident_worker_when_the_floor_survives_its_measured_load(tmp_path, avail,
+                                                                                         loads) -> None:  # fmt: skip
+    """Post-S13 HR: klein's host need is its measured load fall beside the resident LTX worker (at most 8.28 GiB) plus a
+    margin, so the ~16 GiB a resident worker and the director leave free loads it and the 6 GiB floor still holds; H1's
+    11 GiB need refused it (D6: 15.8 GiB available, 17.0 needed)."""
+    from i_am_the_director_now.domain import end_hold as eh
+
+    assert stills.HOST_FLOOR_GIB == 6.0 and stills.KLEIN_HOST_LOAD_GIB == 9.0
+    measured_fall = 8.28  # dev/hold_hr/RESULTS.md: the largest of 4 loads
+    assert stills.HOST_FLOOR_GIB + stills.KLEIN_HOST_LOAD_GIB - measured_fall >= stills.HOST_FLOOR_GIB + 0.5
+    rig = KleinRig(tmp_path, avail=avail)
+    if loads:
+        rig.results.put(_ok(15.1))
+        made = rig.maker.make(rig.job(), keep_resident=False)
+        assert made.residency == stills.UNLOAD and made.figures["host_need_gib"] == 15.0 and len(rig.children) == 1
+        return
+    with pytest.raises(stills.StillUnavailable) as host:
+        rig.maker.make(rig.job(), keep_resident=False)
+    assert host.value.code == eh.MEMORY and rig.children == []
+    assert str(host.value) == f"host RAM: {avail:.1f} GiB available, 15.0 GiB needed"
+    assert host.value.figures == {"host_avail_gib": avail, "host_need_gib": 15.0, "was_resident": False}
+
+
 def test_klein_is_not_loaded_without_room_and_only_qwen_releases(tmp_path) -> None:
     from i_am_the_director_now.domain import end_hold as eh
 
