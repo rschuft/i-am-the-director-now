@@ -58,6 +58,7 @@ import {
   trainingFraction,
   trainingProgressText,
   trainState,
+  triggerHelp,
   triggerProblem,
   VIEW_TEXT,
   viewControl,
@@ -323,14 +324,14 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted }: ActorEditorP
           />
         </label>
         <label className="cast-field">
-          <span>Trigger</span>
+          <span>Trigger word</span>
           <input
             className="ref-label cast-trigger"
             data-testid="actor-trigger"
             value={trigger}
             maxLength={24}
             spellCheck={false}
-            title="The word the actor's LoRA is trained on and prompts carry; generated from the name, then stable"
+            title={triggerHelp(actor.name)}
             onChange={(e) => setTrigger(e.target.value)}
             onBlur={() => {
               if (trigger !== actor.trigger && !problem) void run(() => editActor(actor.actor_id, { trigger }));
@@ -400,11 +401,13 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted }: ActorEditorP
         </span>
       </div>
       {problem && <p className="ref-warning">{problem}</p>}
+      <p className="field-note" data-testid="actor-trigger-help">
+        Trigger word <code>{actor.trigger}</code>: {triggerHelp(actor.name)}
+      </p>
       <TrainingPanel actor={actor} view={view} busy={busy} run={run} />
       <SheetPanel actor={actor} view={view} busy={busy} run={run} />
       <p className="field-note">
-        Training captions start with the trigger (<code>{actor.trigger}</code>). {actor.ready} of {actor.photos.length} photos
-        cropped{actor.views.length > 0 ? ` · views: ${actor.views.map((v) => VIEW_TEXT[v] ?? v).join(", ")}` : ""}.
+        {actor.ready} of {actor.photos.length} photos cropped{actor.views.length > 0 ? ` · views: ${actor.views.map((v) => VIEW_TEXT[v] ?? v).join(", ")}` : ""}.
       </p>
       <div className="cast-photos">
         {/* Post-S13 C2a: the add control is the grid's first tile and new photos appear right after it (newest

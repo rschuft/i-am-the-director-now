@@ -161,6 +161,11 @@ def test_the_cast_flow(edge, clips, tmp_path) -> None:
         trigger = page.get_by_test_id("actor-trigger")
         expect(trigger).to_have_value(app.runtime.cast.rows.actors()[0]["trigger"])
         assert trigger.input_value().startswith("ben")
+        # Post-S13 C2e: the trigger says what it is and that the app adds it.
+        expect(page.locator(".cast-field", has=trigger)).to_contain_text("Trigger word")
+        help_ = page.get_by_test_id("actor-trigger-help")
+        expect(help_).to_contain_text(f"Trigger word {trigger.input_value()}: A made-up word the LoRA learns to mean Ben")
+        expect(help_).to_contain_text("The app adds it for you")
 
         # 2. One person: boxed, cropped, captioned without a click (the draft is held to show its progress).
         app.captioner.gate.clear()

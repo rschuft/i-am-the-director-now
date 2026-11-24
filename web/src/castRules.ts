@@ -89,6 +89,18 @@ export function triggerProblem(trigger: string, others: string[]): string | null
   return null;
 }
 
+/** What an actor's trigger word is, in plain words (post-S13 C2e; the Owner: "The option for trigger name uses knf
+ * which I don't recognize as an acronym"). The behaviour it describes: the trainer prepends the trigger to every
+ * training caption (training/recipe.py, data.lora_trigger); with the director on, a bound LoRA's trigger is put after
+ * the actor's name in every prompt (domain/lora_bindings.py); with the director off nothing is inserted. */
+export function triggerHelp(name: string): string {
+  return (
+    `A made-up word the LoRA learns to mean ${name}: the name's first letters plus three letters chosen so the word ` +
+    "means nothing else (not an acronym). The app adds it for you: in front of every training caption, and " +
+    `after ${name} in the director's prompts once the LoRA is bound. You only type it yourself with the director off.`
+  );
+}
+
 export function captionProgressText(c: { pending: number; batch: number; done: number }): string | null {
   if (c.pending <= 0) return null;
   return `Drafting captions: ${c.done} of ${c.batch} done`;
