@@ -110,6 +110,26 @@ export const VIEW_TEXT: Record<string, string> = {
   full: "Full body",
 };
 
+/** The View dropdown of a cropped photo (post-S13 C2e): one source of truth with the framing buttons. A full-body crop
+ * is the "Full body" view and nothing else (the dropdown only shows it); a head-and-shoulders crop picks its angle.
+ * Before, the dropdown also offered "Full body" as a second, independent choice that the buttons never changed. */
+export function viewControl(
+  framing: string | null,
+  view: string | null,
+): { value: string; options: [string, string][]; locked: boolean; title: string } {
+  if (framing === "body") {
+    return {
+      value: "full",
+      options: [["full", VIEW_TEXT.full]],
+      locked: true,
+      title: "A full-body crop is the Full body view; choose Head & shoulders to pick an angle",
+    };
+  }
+  const angles = (["face", "three_quarter", "profile"] as const).map((k): [string, string] => [k, VIEW_TEXT[k]]);
+  const value = view !== null && angles.some(([k]) => k === view) ? view : "";
+  return { value, options: angles, locked: false, title: "The angle of this head-and-shoulders crop" };
+}
+
 /** What the Cast says about a photo's box, in plain words. */
 export function boxHint(faces: number, hasBox: boolean, detector: boolean): string | null {
   if (hasBox) return null;

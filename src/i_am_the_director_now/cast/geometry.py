@@ -25,6 +25,11 @@ fits the photo; else from the five landmarks: the nose's horizontal offset from 
 the eye distance (``yaw``), and the eye distance relative to the face width: ``profile`` when the eyes nearly
 overlap (ratio under :data:`PROFILE_EYE_RATIO`) or the nose is far out (``|yaw| > 0.6``), ``three_quarter`` when
 ``|yaw| > 0.18``, else ``face``. Without a face: ``full`` for a body box, else ``face``. The user can change it.
+
+**One source of truth** (post-S13 C2e, :func:`view_of`): whether a crop is the ``full`` view is its framing, nothing else:
+a full-body crop is always ``full`` (even where the photo cuts the body off: the user asked for the full body), and a
+head-and-shoulders crop is always one of the :data:`ANGLES` (the user's or the detected one). Before C2e the view was
+a second, independent choice, so "Full body" could be picked in one control and not in the other.
 """
 
 from __future__ import annotations
@@ -39,6 +44,7 @@ HEAD, BODY = "head", "body"
 FRAMINGS = (HEAD, BODY)
 FACE, THREE_QUARTER, PROFILE, FULL = "face", "three_quarter", "profile", "full"
 VIEW_KINDS = (FACE, THREE_QUARTER, PROFILE, FULL)  # media/reference_sheet.VIEW_KINDS
+ANGLES = (FACE, THREE_QUARTER, PROFILE)  # the views of a head-and-shoulders crop (post-S13 C2e)
 VIEW_LABELS = {FACE: "Face close-up", THREE_QUARTER: "Three-quarter", PROFILE: "Profile", FULL: "Full body"}
 MIN_BOX_SIDE = 64  # a box's short side in photo pixels
 UPSCALE_SIDE = 448  # a crop from a region with a shorter short side is enlarged
@@ -288,6 +294,16 @@ def view_kind(face: Face | None, framing: str, fits: bool) -> str:
     if abs(yaw) > 0.18:
         return THREE_QUARTER
     return FACE
+
+
+def view_of(framing: str | None, view: str | None, face: Face | None) -> str:
+    """A cropped photo's view kind from its framing (post-S13 C2e, see the module): ``full`` for a full-body crop,
+    else the stored angle, else the angle detected from ``face`` (a head crop stored as ``full`` before C2e)."""
+    if framing == BODY:
+        return FULL
+    if view in ANGLES:
+        return str(view)
+    return view_kind(face, HEAD, True)
 
 
 @dataclass(frozen=True)

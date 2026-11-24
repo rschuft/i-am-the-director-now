@@ -226,8 +226,15 @@ def test_the_cast_flow(edge, clips, tmp_path) -> None:
         expect(one.get_by_test_id("cast-orientation")).to_be_disabled()
         body = app.runtime.cast.rows.photos()[0]
         assert (body["orientation"], body["crop_width"], body["crop_height"]) == ("portrait", 448, 768)
+        # Post-S13 C2e: the View dropdown follows the framing (one source of truth): Full body, and nothing to pick.
+        expect(one.get_by_test_id("cast-view")).to_have_value("full")
+        expect(one.get_by_test_id("cast-view")).to_be_disabled()
+        expect(one).to_have_attribute("data-view", "full")
         one.get_by_test_id("cast-framing-head").click()
         expect(one.get_by_test_id("cast-framing-head")).to_have_class("secondary small active")
+        expect(one.get_by_test_id("cast-view")).to_be_enabled()
+        expect(one.get_by_test_id("cast-view")).not_to_have_value("full")
+        assert one.get_by_test_id("cast-view").locator("option[value=full]").count() == 0
         # This close portrait's face is taller than any 768x448 box of the photo: that bucket is refused, plainly.
         one.get_by_test_id("cast-orientation").click()
         expect(page.get_by_test_id("cast-error")).to_contain_text("too large for a 768x448 crop")

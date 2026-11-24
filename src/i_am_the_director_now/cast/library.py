@@ -317,7 +317,6 @@ class CastLibrary:
         if face is not None and not 0 <= face < len(faces):
             raise CastRejected("no such face in this photo")
         subject: geo.Face | None
-        fits = True
         if box is not None:
             try:
                 drawn = geo.Box.from_json(box)
@@ -334,8 +333,6 @@ class CastLibrary:
                 chosen = geo.hold_face(chosen, subject, width, height, kind)  # the crop holds the face it was drawn on
                 if not geo.holds_face(chosen, subject):
                     raise CastRejected(geo.FACE_TOO_LARGE.format(size=_size_text(kind)))
-            if framing == geo.BODY and subject is not None:
-                fits = geo.propose(subject, width, height, geo.BODY, kind).fits
         else:
             if face is not None:
                 subject = faces[face]
@@ -351,7 +348,7 @@ class CastLibrary:
             else:
                 others = [f for f in faces if f != subject]
                 proposal = geo.propose(subject, width, height, framing, orientation, others)
-                chosen, kind, fits = proposal.box, proposal.orientation, proposal.fits
+                chosen, kind = proposal.box, proposal.orientation
                 if orientation is not None and not geo.holds_face(chosen, subject):
                     raise CastRejected(geo.FACE_TOO_LARGE.format(size=_size_text(kind)))
         plan = geo.crop_plan(chosen, kind)
@@ -361,8 +358,12 @@ class CastLibrary:
             "crop_file": crop_name, "crop_sha256": crop_sha, "crop_width": plan.size[0], "crop_height": plan.size[1],
             "upscaled": 1 if plan.upscaled else 0,
         }  # fmt: skip
-        if row["view_origin"] != "user":
-            changes.update(view=geo.view_kind(subject, framing, fits), view_origin="detected")
+        # Post-S13 C2e: the view follows the crop's framing (one source of truth, geometry.view_of): a full body is the
+        # full view; the user's angle is kept only while the crop stays head and shoulders.
+        if framing == geo.BODY:
+            changes.update(view=geo.FULL, view_origin="detected")
+        elif row["view_origin"] != "user" or row["framing"] != geo.HEAD or row["view"] not in geo.ANGLES:
+            changes.update(view=geo.view_kind(subject, geo.HEAD, True), view_origin="detected")
         if row["caption_origin"] != "edited" and crop_sha != row["crop_sha256"]:
             changes.update(caption=None, caption_origin=None, caption_error=None)
         self.rows.update_photo(photo_id, changes)
@@ -380,7 +381,10 @@ class CastLibrary:
         return name, sha
 
     def update_photo(self, photo_id: str, *, caption: str | None = None, view: str | None = None) -> dict[str, Any]:
-        """The user's caption (an empty one asks for a new draft) or view kind for a photo."""
+        """The user's caption (an empty one asks for a new draft) or view kind for a photo.
+
+        Post-S13 C2e: the view and the framing are one choice. ``full`` makes the crop the full-body crop (as the Full
+        body button does); an angle of a full-body crop makes it a head-and-shoulders crop with that angle."""
         with self._lock:
             self._check_open()
             row = self._photo_row(photo_id)
@@ -388,7 +392,14 @@ class CastLibrary:
             if view is not None:
                 if view not in geo.VIEW_KINDS:
                     raise CastRejected(f"a view is one of {', '.join(geo.VIEW_KINDS)}")
-                changes.update(view=view, view_origin="user")
+                framing = geo.BODY if view == geo.FULL else geo.HEAD
+                if framing != row["framing"] or not row["crop_file"]:
+                    if row["box_json"] is None:
+                        raise CastRejected("choose the photo's box first: the view is the crop's")
+                    self._set_box(photo_id, framing=framing, origin="user")
+                    row = self._photo_row(photo_id)
+                if view != geo.FULL:
+                    changes.update(view=view, view_origin="user")
             redraft = False
             if caption is not None:
                 text = " ".join(caption.split())
@@ -557,7 +568,7 @@ class CastLibrary:
             "orientation": row["orientation"], "crop": crop, "upscaled": bool(row["upscaled"]),
             "upscale_note": "The box is under 448 px on its short side: the crop is enlarged and may look soft."
             if row["upscaled"] else None,
-            "view": row["view"], "view_origin": row["view_origin"], "caption": row["caption"],
+            "view": self._view_kind(row), "view_origin": row["view_origin"], "caption": row["caption"],
             "caption_origin": row["caption_origin"], "caption_status": caption_status,
             "caption_error": row["caption_error"],
             "training_caption": f"{trigger} {row['caption']}" if row["caption"] else None,
@@ -575,7 +586,7 @@ class CastLibrary:
             lora_status = "training later"
         else:
             lora_status = "none"
-        kinds = sorted({p["view"] for p in photos if p["crop_file"] and p["view"]}, key=geo.VIEW_KINDS.index)
+        kinds = sorted({self._view_kind(p) for p in photos if p["crop_file"]}, key=geo.VIEW_KINDS.index)
         return {
             "actor_id": row["actor_id"], "name": row["name"], "trigger": row["trigger"],
             "trigger_origin": row["trigger_origin"], "lora_id": row["lora_id"],
@@ -613,7 +624,7 @@ class CastLibrary:
             if not crops:
                 raise CastRejected(f"{row['name']!r} has no cropped photo yet: add a photo and choose its box in the Cast")
             rank = {kind: i for i, kind in enumerate(PRIMARY_ORDER)}
-            primary = min(crops, key=lambda p: (rank.get(p["view"], len(rank)), p["position"]))
+            primary = min(crops, key=lambda p: (rank.get(self._view_kind(p), len(rank)), p["position"]))
             card = None if self.sheets is None else self.sheets.accepted_card(actor_id)
             if card is not None:  # post-S13 L1c: the accepted reference card is the actor's sheet for Ingredients
                 path, sha = card
@@ -622,7 +633,7 @@ class CastLibrary:
                                      (ReferenceView(CARD_VIEW, os.path.realpath(path), sha),), (str(path), sha))  # fmt: skip
             views: list[ReferenceView] = []
             for kind in geo.VIEW_KINDS:
-                first = next((p for p in crops if p["view"] == kind), None)
+                first = next((p for p in crops if self._view_kind(p) == kind), None)
                 if first is not None:
                     views.append(ReferenceView(kind, os.path.realpath(self.path_of(first, "crop_file")),
                                                first["crop_sha256"]))  # fmt: skip
@@ -630,6 +641,15 @@ class CastLibrary:
                                  self.path_of(primary, "crop_file"), tuple(views) if len(views) >= 2 else ())  # fmt: skip
 
     # -- internals ----------------------------------------------------------------------------
+
+    def _view_kind(self, row: dict[str, Any]) -> str | None:
+        """A photo's view kind as its crop is (post-S13 C2e, ``geometry.view_of``); None before it has a crop."""
+        if not row["crop_file"]:
+            return row["view"]
+        if row["framing"] == geo.BODY or row["view"] in geo.ANGLES:
+            return geo.view_of(row["framing"], row["view"], None)
+        box = None if row["box_json"] is None else geo.Box.from_json(_loads(row["box_json"], {}))
+        return geo.view_of(row["framing"], row["view"], None if box is None else geo.face_in(box, self.faces_of(row)))
 
     def _check_open(self) -> None:
         if self._closed:

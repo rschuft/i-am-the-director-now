@@ -82,8 +82,9 @@ class SheetLibrary:
             if not path.is_file() or not (self.root / actor_id / photo["crop_file"]).is_file():
                 continue
             box = geo.Box.from_json(json.loads(photo["box_json"]))
-            out.append(sources.SourcePhoto(photo["photo_id"], int(photo["position"]), str(photo["view"] or geo.FACE),
-                                           path, box, sources.subject_face(photo["faces_json"], box)))  # fmt: skip
+            face = sources.subject_face(photo["faces_json"], box)
+            view = geo.view_of(photo["framing"], photo["view"], face)  # post-S13 C2e: the crop's framing decides
+            out.append(sources.SourcePhoto(photo["photo_id"], int(photo["position"]), view, path, box, face))
         return out
 
     def _source_items(self, actor_id: str, record: dict[str, Any]) -> list[dict[str, Any]]:

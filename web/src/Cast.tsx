@@ -60,6 +60,7 @@ import {
   trainState,
   triggerProblem,
   VIEW_TEXT,
+  viewControl,
   type Box,
   type Orientation,
 } from "./castRules";
@@ -899,6 +900,7 @@ function PhotoCard({ photo, trigger, detector, busy, run }: PhotoCardProps) {
   const box = draft ?? photo.box;
   const orientation: Orientation = photo.orientation ?? (photo.height > photo.width ? "portrait" : "landscape");
   const hint = boxHint(photo.faces.length, photo.box !== null, detector);
+  const viewChoice = viewControl(photo.framing, photo.view);
 
   const toPhoto = (event: ReactPointerEvent): [number, number] => {
     const rect = frame.current?.getBoundingClientRect();
@@ -1030,13 +1032,14 @@ function PhotoCard({ photo, trigger, detector, busy, run }: PhotoCardProps) {
         <select
           className="ref-role"
           data-testid="cast-view"
-          value={photo.view ?? ""}
-          disabled={busy || !photo.box}
+          value={viewChoice.value}
+          disabled={busy || !photo.box || viewChoice.locked}
+          title={viewChoice.title}
           aria-label="View"
           onChange={(e) => void run(() => editCastPhoto(photo.photo_id, { view: e.target.value }))}
         >
-          {!photo.view && <option value="">View…</option>}
-          {Object.entries(VIEW_TEXT).map(([kind, text]) => (
+          {viewChoice.value === "" && <option value="">View…</option>}
+          {viewChoice.options.map(([kind, text]) => (
             <option key={kind} value={kind}>
               {text}
             </option>

@@ -293,6 +293,34 @@ def test_several_faces_wait_for_a_click_and_no_face_for_a_drawn_box(tmp_path) ->
         store.close()
 
 
+def test_the_full_body_button_and_the_view_are_one_choice(library, tmp_path) -> None:
+    """Post-S13 C2e (the Owner: "Picking Full Body the button doesn't seem to impact the dropdown where you also have to
+    pick full body"): the framing decides the full view, whichever control chose it, and the sheet sees the same."""
+    actor = library.create_actor("Anna")
+    photo = library.add_photo(actor["actor_id"], _photo(tmp_path / "close.jpg", (1600, 1200)))  # the body is cut off
+    pid = photo["photo_id"]
+    assert library.update_photo(pid, view="three_quarter")["view_origin"] == "user"  # an angle picked first
+    body = library.set_box(pid, framing="body")  # the button: the dropdown follows, even for a cut-off body
+    assert (body["framing"], body["view"], body["orientation"]) == ("body", "full", "portrait")
+    assert library.actor_view(actor["actor_id"])["views"] == ["full"]
+    head = library.set_box(pid, framing="head")  # back to head and shoulders: the angle the crop shows
+    assert (head["framing"], head["view"]) == ("head", "face")
+    full = library.update_photo(pid, view="full")  # the dropdown's Full body is the button's choice
+    assert (full["framing"], full["view"], full["crop"]["height"]) == ("body", "full", 768)
+    angle = library.update_photo(pid, view="profile")  # an angle of a full body: head and shoulders at that angle
+    assert (angle["framing"], angle["view"], angle["view_origin"]) == ("head", "profile", "user")
+    assert library.set_box(pid, framing="head")["view"] == "profile"  # kept while the crop stays head and shoulders
+    # A row from before C2e (a head crop marked "full" by hand) reads as the angle its crop shows, everywhere.
+    library.rows.update_photo(pid, {"view": "full", "view_origin": "user"})
+    assert library.photo_view(pid)["view"] == "face" and library.actor_view(actor["actor_id"])["views"] == ["face"]
+    library.rows.update_photo(pid, {"view": "profile"})
+    library.rows.update_photo(pid, {"framing": "body"})  # and a body crop with an angle is the full view
+    assert library.photo_view(pid)["view"] == "full"
+    assert geo.view_of("body", "face", None) == "full" and geo.view_of("head", "full", None) == "face"
+    with pytest.raises(CastRejected):
+        library.update_photo(pid, view="sideways")
+
+
 def test_proposal_geometry() -> None:
     face = geo.Face(450, 200, 100, 125, 0.9)
     head = geo.propose(face, 2000, 1500)

@@ -26,7 +26,27 @@ import {
   trainState,
   triggerProblem,
   upscaled,
+  viewControl,
 } from "./castRules";
+
+describe("the View dropdown and the framing buttons are one choice (post-S13 C2e)", () => {
+  it("shows a full-body crop as Full body and offers nothing else", () => {
+    const body = viewControl("body", "three_quarter");
+    expect(body.value).toBe("full");
+    expect(body.options).toEqual([["full", "Full body"]]);
+    expect(body.locked).toBe(true);
+    expect(body.title).toMatch(/Head & shoulders/);
+  });
+
+  it("offers a head-and-shoulders crop its angles only", () => {
+    const head = viewControl("head", "profile");
+    expect(head.value).toBe("profile");
+    expect(head.options.map(([k]) => k)).toEqual(["face", "three_quarter", "profile"]);
+    expect(head.locked).toBe(false);
+    expect(viewControl("head", "full").value).toBe("");
+    expect(viewControl(null, null).value).toBe("");
+  });
+});
 
 describe("cast boxes", () => {
   it("keeps a box inside the photo, shrinking it around its centre", () => {
