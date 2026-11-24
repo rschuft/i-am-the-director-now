@@ -417,9 +417,10 @@ or fictional characters. The app detects and proposes; you only correct.
    scene or direction is refused with that note, and the GPU worker starts again (and warms up) when it ends
    (successful, cancelled or failed). When it is done, **What the training learned** shows a short clip of the same
    prompt and seed without and with the new LoRA, the loss curve, and a sample clip every 500 steps (rendered by
-   the trainer on the dev model; about 2 minutes of the training time); they are kept with the LoRA and removed with
-   it. It takes about 17 minutes on the target PC (measured in
-   `docs\build-provenance.md`, "Actor LoRA training (post-S13 L1b)"). *Train again* makes a new version; the earlier
+   the trainer on the dev model; they add about 1.5 minutes, 86 s measured, to the training); they are kept with
+   the LoRA and removed with it. It takes about 19 minutes on the target PC (measured in `docs\build-provenance.md`,
+   "Actor LoRA training (post-S13 L1b)" and "Training loads again, hands the GPU over, shows its result (post-S13
+   C2a)"). *Train again* makes a new version; the earlier
    one is retired. At most two identity LoRAs load at once; a third actor's LoRA is trained and bound but not loaded
    (the panel says so). The first training also prepares the trainer's own Python environment (about 15 s, needs the
    network once) and checks the training model (about 40 s); it needs the LTX-2.5 **dev** transformer
