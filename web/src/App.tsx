@@ -33,6 +33,7 @@ import { progressFor, type ProgressView } from "./progress";
 import { sceneModelNotice } from "./sceneModelRules";
 import { gpuIndicator, INDICATOR_TITLE, nextSceneIntent } from "./gpuRules";
 import { CastScreen } from "./Cast";
+import { refreshCastActors } from "./castStore";
 import { DraftActors, DraftReferences, ReferencePanel } from "./References";
 import { setProblem, triggerHint } from "./referenceRules";
 import { toneDirectHint } from "./toneRules";
@@ -152,6 +153,11 @@ export function App() {
   const hasScene = snapshot !== null && (snapshot.epoch_status === "initializing" || snapshot.epoch_status === "ready");
   const showSeed = !viewing && (seedOpen || (snapshot !== null && !hasScene));
   const shownEpoch = viewing ? viewing.scene.epoch : snapshot && snapshot.epoch > 0 ? snapshot.epoch : null;
+  // Post-S13 C2e: a LoRA loaded or bound by a training (also while the Cast is closed) reaches the scene pickers.
+  const lorasKey = (snapshot?.references?.loras ?? []).map((l) => l.id).join(",");
+  useEffect(() => {
+    if (lorasKey) void refreshCastActors();
+  }, [lorasKey]);
   const liveKey = snapshot ? `${snapshot.epoch}:${snapshot.segments.length}:${snapshot.epoch_status}:${deletions}` : "";
 
   const setMode = useCallback(
@@ -236,8 +242,11 @@ export function App() {
       />
       {castOpen && (
         <CastScreen
+          hasScene={hasScene}
+          hold={snapshot?.references?.identity_hold ?? null}
           onClose={() => {
             setCastOpen(false);
+            void refreshCastActors(); // post-S13 C2e: the scene pickers show the cast as it is now
             dispatch({ type: "resync" });
           }}
         />

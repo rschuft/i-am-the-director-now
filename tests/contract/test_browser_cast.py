@@ -287,4 +287,61 @@ def test_the_cast_flow(edge, clips, tmp_path) -> None:
         assert ref.actor_id is not None and ref.lora_id == "ben-v1" and ref.label == "Ben"
         assert len(ref.views) >= 2  # the actor's crops by view kind (the reference sheet's panels)
         _shot(page, "l1a-06-scene-reference-from-the-cast")
+
+        # 8. Post-S13 C2e: with a scene running, the actor card points to References (and says what is used).
+        page.get_by_test_id("cast-open").click()
+        use = page.get_by_test_id("actor-use")
+        expect(use).to_have_attribute("data-scene", "running")
+        expect(page.get_by_test_id("actor-use-next")).to_have_text(
+            'To use Ben in this scene: close the Cast, open References below the direction bar, choose Ben under '
+            '"Actor from the cast" and press Add actor. For a new scene: Add image, then pick Ben under Cast.')
+        expect(page.get_by_test_id("actor-use-lora")).to_have_text(
+            "LoRA ben-v1: loaded, so every scene Ben joins uses it (the app adds the trigger word).")
+        expect(page.get_by_test_id("actor-use-sheet")).to_have_count(0)  # no accepted sheet: nothing to say
+        page.close()
+
+
+def test_an_actor_made_in_the_cast_reaches_the_starting_image_panel(edge, clips, tmp_path) -> None:
+    """Post-S13 C2e: the starting-image panel is on screen with an empty cast; an actor made in the Cast shows in its
+    Cast row after the Cast closes, without a reload (before, the row read the cast once when the panel mounted and
+    stayed hidden); an actor without a cropped photo shows the row with the reason."""
+    images = _images(tmp_path)
+    with App(tmp_path, clips) as app:
+        page = edge.new_page()
+        page.set_viewport_size({"width": 1400, "height": 1600})
+        page.goto(app.base + "/")
+        expect(page.get_by_test_id("seed-panel")).to_be_visible()
+        expect(page.get_by_test_id("seed-actors")).to_have_count(0)  # an empty cast: no row
+
+        # The panel stays mounted under the Cast: an actor made and cropped there reaches its row.
+        page.get_by_test_id("cast-open").click()
+        page.get_by_test_id("cast-add-name").fill("Ada")
+        page.get_by_test_id("cast-add-submit").click()
+        page.get_by_test_id("cast-photo-files").set_input_files(str(images["portrait"]))
+        expect(page.get_by_test_id("cast-crop")).to_be_visible()
+        page.get_by_test_id("cast-close").click()
+        actor = page.get_by_test_id("seed-actor")
+        expect(actor).to_have_text("Ada")
+        actor.click()
+        expect(actor).to_have_attribute("aria-pressed", "true")
+        _shot(page, "c2e-01-new-actor-in-the-starting-image-panel")
+
+        # The actor card says where Ada is used next (no scene: the starting image's Cast row) and what is used.
+        page.get_by_test_id("cast-open").click()
+        expect(page.get_by_test_id("actor-use")).to_have_attribute("data-scene", "none")
+        expect(page.get_by_test_id("actor-use-next")).to_have_text(
+            "To use Ada: close the Cast, choose the starting image, pick Ada under Cast below it, then Start scene.")
+        expect(page.get_by_test_id("actor-use-lora")).to_have_text(
+            "LoRA: none, so scenes with Ada use the photos only (Train LoRA below makes one).")
+        _shot(page, "c2e-02-actor-card-next-step")
+
+        # Without a cropped photo the row stays, with the reason.
+        page.get_by_test_id("cast-remove-photo").click()
+        expect(page.get_by_test_id("cast-photo")).to_have_count(0)
+        expect(page.get_by_test_id("actor-use-next")).to_have_text(
+            "Ada can join a scene once a photo is cropped (choose its box above).")
+        page.get_by_test_id("cast-close").click()
+        expect(page.get_by_test_id("seed-actor")).to_have_count(0)
+        expect(page.get_by_test_id("seed-actors-note")).to_have_text(
+            "The cast's actor has no cropped photo yet: open Cast and choose a photo's box to use them here.")
         page.close()

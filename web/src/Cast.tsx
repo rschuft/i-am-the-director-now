@@ -26,6 +26,7 @@ import {
   type CastActor,
   type CastPhoto,
   type CastView,
+  type IdentityHold,
   type TrainingJob,
   type PreparedImages,
   type TrainingResult,
@@ -59,6 +60,9 @@ import {
   trainingProgressText,
   trainState,
   loraStatusText,
+  loraUseText,
+  sceneUseText,
+  sheetUseText,
   triggerHelp,
   triggerProblem,
   VIEW_TEXT,
@@ -66,6 +70,7 @@ import {
   type Box,
   type Orientation,
 } from "./castRules";
+import { publishCastActors } from "./castStore";
 
 const ACCEPT = "image/png,image/jpeg,image/webp";
 const FRAME_H = 200; // post-S13 C2a: a photo's frame height in the grid (was 360): compact cards
@@ -87,9 +92,11 @@ function pending(view: CastView | null): boolean {
 
 interface CastScreenProps {
   onClose: () => void;
+  hasScene?: boolean; // post-S13 C2e: a scene is running (where an actor is used next)
+  hold?: IdentityHold | null; // post-S13 C2e: whether a reference sheet is used
 }
 
-export function CastScreen({ onClose }: CastScreenProps) {
+export function CastScreen({ onClose, hasScene = false, hold = null }: CastScreenProps) {
   const [view, setView] = useState<CastView | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -107,6 +114,11 @@ export function CastScreen({ onClose }: CastScreenProps) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Post-S13 C2e: every view read here reaches the scene pickers (an actor added, deleted, cropped or trained).
+  useEffect(() => {
+    if (view?.actors) publishCastActors(view.actors);
+  }, [view]);
 
   // Caption drafts run on the server; while any is queued or drafting, re-read the cast.
   const polling = pending(view);
@@ -198,6 +210,8 @@ export function CastScreen({ onClose }: CastScreenProps) {
                   busy={busy}
                   run={run}
                   onDeleted={() => setSelected(null)}
+                  hasScene={hasScene}
+                  hold={hold}
                 />
               ) : (
                 <p className="field-note cast-empty">Add an actor: a name, then a few photos of them.</p>
@@ -283,9 +297,11 @@ interface ActorEditorProps {
   busy: boolean;
   run: (change: () => Promise<CastView>) => Promise<CastView | null>;
   onDeleted: () => void;
+  hasScene: boolean;
+  hold: IdentityHold | null;
 }
 
-function ActorEditor({ actor, others, view, busy, run, onDeleted }: ActorEditorProps) {
+function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScene, hold }: ActorEditorProps) {
   const [name, setName] = useState(actor.name);
   const [trigger, setTrigger] = useState(actor.trigger);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -404,6 +420,13 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted }: ActorEditorP
       <p className="field-note" data-testid="actor-trigger-help">
         Trigger word <code>{actor.trigger}</code>: {triggerHelp(actor.name)}
       </p>
+      <div className="field-note cast-use" data-testid="actor-use" data-scene={hasScene ? "running" : "none"}>
+        <p data-testid="actor-use-next">{sceneUseText(actor.name, actor.ready, hasScene)}</p>
+        <p data-testid="actor-use-lora">{loraUseText(actor.name, actor.lora_id, actor.lora_loaded)}</p>
+        {sheetUseText(Boolean(actor.sheet?.accepted), hold) && (
+          <p data-testid="actor-use-sheet">{sheetUseText(Boolean(actor.sheet?.accepted), hold)}</p>
+        )}
+      </div>
       <TrainingPanel actor={actor} view={view} busy={busy} run={run} />
       <SheetPanel actor={actor} view={view} busy={busy} run={run} />
       <p className="field-note">

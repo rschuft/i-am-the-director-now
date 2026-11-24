@@ -24,12 +24,57 @@ import {
   trainingFraction,
   trainingProgressText,
   trainState,
+  castPickerNote,
   loraStatusText,
+  loraUseText,
+  sceneUseText,
+  sheetUseText,
   triggerHelp,
   triggerProblem,
   upscaled,
   viewControl,
 } from "./castRules";
+
+describe("where and how an actor is used next (post-S13 C2e)", () => {
+  it("points to the starting image's Cast row when no scene runs", () => {
+    expect(sceneUseText("Ada", 3, false)).toBe(
+      "To use Ada: close the Cast, choose the starting image, pick Ada under Cast below it, then Start scene.",
+    );
+  });
+
+  it("points to References when a scene runs, and to Add image for a new one", () => {
+    const text = sceneUseText("Ada", 3, true);
+    expect(text).toContain("open References below the direction bar");
+    expect(text).toContain('choose Ada under "Actor from the cast" and press Add actor');
+    expect(text).toContain("For a new scene: Add image, then pick Ada under Cast.");
+  });
+
+  it("says what a scene needs first without a cropped photo", () => {
+    expect(sceneUseText("Ada", 0, true)).toBe("Ada can join a scene once a photo is cropped (choose its box above).");
+    expect(castPickerNote(1, 0)).toMatch(/no cropped photo yet/);
+    expect(castPickerNote(3, 0)).toMatch(/None of the 3 actors/);
+    expect(castPickerNote(2, 1)).toBeNull();
+    expect(castPickerNote(0, 0)).toBeNull();
+  });
+
+  it("says what is used of the LoRA", () => {
+    expect(loraUseText("Ada", null, null)).toMatch(/^LoRA: none, so scenes with Ada use the photos only/);
+    expect(loraUseText("Ada", "ada-1", true)).toMatch(/^LoRA ada-1: loaded, so every scene Ada joins uses it/);
+    expect(loraUseText("Ada", "ada-1", false)).toMatch(/bound but not loaded in this launch.*restart the app/);
+  });
+
+  it("says when the reference sheet is not used and where the setting is", () => {
+    const off = sheetUseText(true, { active: false, mechanism: "ingredients" });
+    expect(off).toBe(
+      "Reference sheet: not used now. Only Identity hold through Ingredients (experimental, off by default) uses it: " +
+        "Settings → Identity hold.",
+    );
+    expect(sheetUseText(true, null)).toBe(off);
+    expect(sheetUseText(true, { active: true, mechanism: "msr" })).toBe(off);
+    expect(sheetUseText(true, { active: true, mechanism: "ingredients" })).toMatch(/^Reference sheet: used/);
+    expect(sheetUseText(false, { active: true, mechanism: "ingredients" })).toBeNull();
+  });
+});
 
 describe("the actor's LoRA line shows the state, not a do-nothing choice (post-S13 C2e)", () => {
   it("says how to get a LoRA when there is none", () => {

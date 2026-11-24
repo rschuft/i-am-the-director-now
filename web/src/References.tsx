@@ -9,12 +9,10 @@ import {
   addActorReference,
   addReference,
   bindReferenceLora,
-  fetchCast,
   editReference,
   removeReference,
   reorderReferences,
   replaceReference,
-  type CastActor,
   type DraftReference,
   type LoraOption,
   type ReferenceSlotView,
@@ -33,6 +31,8 @@ import {
   statusLine,
   type ReferenceRole,
 } from "./referenceRules";
+import { castPickerNote } from "./castRules";
+import { useCastActors } from "./castStore";
 
 const ACCEPT = "image/png,image/jpeg,image/webp";
 
@@ -283,20 +283,6 @@ function LoraChoice({ slot, others, loras, busy, onRun }: LoraChoiceProps) {
 // --- cast actors (post-S13 L1a) ---------------------------------------------------------------------
 
 /** The cast's actors that can fill a subject now (a cropped photo, not in the set yet), read from the server. */
-function useCastActors(): CastActor[] {
-  const [actors, setActors] = useState<CastActor[]>([]);
-  useEffect(() => {
-    let live = true;
-    fetchCast()
-      .then((view) => live && setActors((view.actors ?? []).filter((a) => a.ready > 0)))
-      .catch(() => live && setActors([]));
-    return () => {
-      live = false;
-    };
-  }, []);
-  return actors;
-}
-
 interface AddActorProps {
   slots: { label: string; role: ReferenceRole; actor_id?: string | null }[];
   busy: boolean;
@@ -304,10 +290,19 @@ interface AddActorProps {
 }
 
 function AddActor({ slots, busy, onAdd }: AddActorProps) {
-  const actors = useCastActors();
+  const cast = useCastActors(); // post-S13 C2e: the shared, current cast
+  const actors = cast.filter((a) => a.ready > 0);
   const [choice, setChoice] = useState("");
   const free = actors.filter((a) => !slots.some((s) => s.actor_id === a.actor_id));
-  if (actors.length === 0 || slots.length >= MAX_REFERENCES) return null;
+  const note = castPickerNote(cast.length, actors.length);
+  if (cast.length === 0 || slots.length >= MAX_REFERENCES) return null;
+  if (note) {
+    return (
+      <p className="field-note" data-testid="ref-add-actor-note">
+        {note}
+      </p>
+    );
+  }
   return (
     <div className="ref-add" data-testid="ref-add-actor">
       <select className="ref-role ref-lora" value={choice} aria-label="Actor from the cast" data-testid="ref-actor" onChange={(e) => setChoice(e.target.value)}>
@@ -338,13 +333,20 @@ function AddActor({ slots, busy, onAdd }: AddActorProps) {
 
 /** The cast actors a new scene starts with (sent with the starting image, after the reference images). */
 export function DraftActors({ chosen, drafts, onChange }: { chosen: string[]; drafts: DraftReference[]; onChange: (ids: string[]) => void }) {
-  const actors = useCastActors();
-  if (actors.length === 0) return null;
+  const cast = useCastActors(); // post-S13 C2e: the shared, current cast (an actor made meanwhile shows up)
+  const actors = cast.filter((a) => a.ready > 0);
+  if (cast.length === 0) return null;
   const set = [...drafts, ...chosen.map(() => ({ label: "", role: "subject" as ReferenceRole }))];
   const full = set.length >= MAX_REFERENCES || !canAdd(set, "subject");
+  const note = castPickerNote(cast.length, actors.length);
   return (
     <div className="ref-add cast-draft" data-testid="seed-actors">
       <span className="ref-drafts-title">Cast</span>
+      {note && (
+        <span className="field-note" data-testid="seed-actors-note">
+          {note}
+        </span>
+      )}
       {actors.map((a) => {
         const on = chosen.includes(a.actor_id);
         return (

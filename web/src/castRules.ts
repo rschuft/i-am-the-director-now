@@ -115,6 +115,50 @@ export function loraStatusText(status: string, loraId: string | null, trainingNo
   return "No LoRA yet: Train LoRA below trains one from these photos and binds it here when it finishes";
 }
 
+/** The scene pickers' line when the cast has actors but none can join a scene yet (post-S13 C2e). */
+export function castPickerNote(total: number, ready: number): string | null {
+  if (total === 0 || ready > 0) return null;
+  return total === 1
+    ? "The cast's actor has no cropped photo yet: open Cast and choose a photo's box to use them here."
+    : `None of the ${total} actors has a cropped photo yet: open Cast and choose a photo's box to use one here.`;
+}
+
+/** Where and how an actor is used next (post-S13 C2e; the Owner: "Once closed, the cast modal closes and I have the
+ * option of loading a reference image, but it's otherwise not clear"). ``hasScene``: a scene is running. */
+export function sceneUseText(name: string, ready: number, hasScene: boolean): string {
+  if (ready === 0) return `${name} can join a scene once a photo is cropped (choose its box above).`;
+  if (!hasScene) {
+    return `To use ${name}: close the Cast, choose the starting image, pick ${name} under Cast below it, then Start scene.`;
+  }
+  return (
+    `To use ${name} in this scene: close the Cast, open References below the direction bar, choose ${name} under ` +
+    `"Actor from the cast" and press Add actor. For a new scene: Add image, then pick ${name} under Cast.`
+  );
+}
+
+/** What a scene with the actor uses of their LoRA (post-S13 C2e). ``loaded``: loaded in this launch. */
+export function loraUseText(name: string, loraId: string | null, loaded: boolean | null): string {
+  if (!loraId) return `LoRA: none, so scenes with ${name} use the photos only (Train LoRA below makes one).`;
+  if (loaded) return `LoRA ${loraId}: loaded, so every scene ${name} joins uses it (the app adds the trigger word).`;
+  return `LoRA ${loraId}: bound but not loaded in this launch, so scenes do not use it yet: restart the app to load it.`;
+}
+
+/** Whether a scene uses the actor's accepted reference sheet (post-S13 C2e): only Identity hold through
+ * Ingredients does (experimental, off by default); null when the actor has no accepted sheet. */
+export function sheetUseText(
+  accepted: boolean,
+  hold: { active: boolean; mechanism?: string | null } | null | undefined,
+): string | null {
+  if (!accepted) return null;
+  if (hold?.active && hold.mechanism === "ingredients") {
+    return "Reference sheet: used, because Identity hold runs through Ingredients.";
+  }
+  return (
+    "Reference sheet: not used now. Only Identity hold through Ingredients (experimental, off by default) uses it: " +
+    "Settings → Identity hold."
+  );
+}
+
 export function captionProgressText(c: { pending: number; batch: number; done: number }): string | null {
   if (c.pending <= 0) return null;
   return `Drafting captions: ${c.done} of ${c.batch} done`;

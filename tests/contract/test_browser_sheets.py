@@ -139,6 +139,10 @@ def test_make_use_and_redo_a_reference_sheet(edge, clips, tmp_path) -> None:
         expect(page.get_by_test_id("sheet-card")).to_have_attribute("data-status", "accepted")
         expect(page.get_by_test_id("actor-sheet")).to_have_attribute("data-accepted", "1")
         expect(page.get_by_test_id("sheet-status")).to_contain_text("References → Add actor")
+        # Post-S13 C2e: the actor card says plainly that the sheet is unused while Identity hold (Ingredients) is off.
+        expect(page.get_by_test_id("actor-use-sheet")).to_have_text(
+            "Reference sheet: not used now. Only Identity hold through Ingredients (experimental, off by default) uses "
+            "it: Settings → Identity hold.")
         _shot(page, "l1c-05-sheet-used")
 
         side = page.locator('[data-testid="sheet-view"][data-kind="side"]')
