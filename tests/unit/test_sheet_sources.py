@@ -28,6 +28,7 @@ _spec.loader.exec_module(fakes)
 REPO = Path(__file__).resolve().parents[2]
 SHIPPED = REPO / "config" / "guidance"
 OLD_TEMPLATE = REPO / "dev" / "sheets_c2b" / "old_prompt"
+NEW_CANDIDATE = REPO / "dev" / "sheets_c2b" / "new_prompt"  # C2b's NEW arm: measured, not shipped (RESULTS.md)
 FACE_COLOUR = (200, 40, 40)
 
 
@@ -340,16 +341,28 @@ def test_the_old_prompt_as_a_template_gives_the_l1c_prompts_byte_for_byte() -> N
                     assert got == want, (kind, family, count, guide, lora)
 
 
-def test_the_shipped_prompt_names_each_picture_and_keeps_the_person() -> None:
+def test_the_shipped_default_is_l1cs_words_as_the_c2b_rule_decided() -> None:
     shipped = sheet_prompts.load(GuideLibrary(SHIPPED, None))
     assert shipped.errors == () and len(shipped.files) == 6 and all("override" not in f for f in shipped.files)
-    two = recipe.prompt_for("front", "qwen-image-edit", 2, with_guide=False, angle_lora=True, templates=shipped)
+    for kind in recipe.VIEWS:
+        for family in recipe.FAMILY_RECIPES:
+            for count, guide, lora in ((1, True, False), (2, False, True), (2, True, True)):
+                assert recipe.prompt_for(kind, family, count, with_guide=guide, angle_lora=lora, templates=shipped) == \
+                    _l1c_prompt_for(kind, family, count, with_guide=guide, angle_lora=lora)  # fmt: skip
+    assert recipe.prompt_for("face", "qwen-image-edit", 2, with_guide=False, angle_lora=True) == \
+        _l1c_prompt_for("face", "qwen-image-edit", 2, with_guide=False, angle_lora=True)  # the default templates
+
+
+def test_the_measured_candidate_names_each_picture_and_keeps_the_person() -> None:
+    candidate = sheet_prompts.load(GuideLibrary(SHIPPED, NEW_CANDIDATE))  # as an Owner override, as it was measured
+    assert candidate.files[0] == "tasks/sheet-views.md (override)" and candidate.errors == ()
+    two = recipe.prompt_for("front", "qwen-image-edit", 2, with_guide=False, angle_lora=True, templates=candidate)
     assert two.startswith("<sks> front view eye-level shot wide shot. A character reference photo of the person in "
                           "Picture 1 and Picture 2: the whole body from head to feet")  # fmt: skip
     for words in ("same face", "same age", "same skin tone", "same hairstyle", "build", "garments", "as in Picture 2"):
         assert words in two, words
     assert "mannequin" not in two and "{" not in two and "[" not in two
-    one = recipe.prompt_for("side", "flux2-klein", 1, with_guide=True, angle_lora=False, templates=shipped)
+    one = recipe.prompt_for("side", "flux2-klein", 1, with_guide=True, angle_lora=False, templates=candidate)
     assert "Picture" not in one and "grey mannequin in image 2" in one and "as in image 1" in one
     assert " no " not in f" {one.lower()} " and "without" not in one.lower()  # FLUX.2: describe what is wanted
 

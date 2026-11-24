@@ -1,4 +1,4 @@
-<!-- Sheet view prompt template (post-S13 C2b): the edit prompt of every reference sheet view; no director request composes this file, the sheet job fills it in. Sources: Qwen EDIT_SYSTEM_PROMPT https://raw.githubusercontent.com/QwenLM/Qwen-Image/main/src/examples/tools/prompt_utils.py (human edits keep the person's core visual consistency: age, hairstyle, outfit) and BFL "Multi-Reference Editing" https://docs.bfl.ml/guides/prompting_editing_multi_reference.md (name each input picture's role; describe what is wanted, not what is not), both accessed 2026-11-23 and summarized in config/guidance/models/qwen-image-edit.md and flux2-klein.md; dev/cast_l1c, dev/cast_l2 and dev/sheets_c2b RESULTS.md. -->
+<!-- Sheet view prompt template (post-S13 C2b): the edit prompt of every reference sheet view; no director request composes this file, the sheet job fills it in. The words are L1c's (the C2b rule kept them: the candidate in dev/sheets_c2b/new_prompt did not beat them, dev/sheets_c2b/RESULTS.md). Sources: BFL "Pose & Layout Guidance" https://docs.bfl.ml/guides/usecases_editing_controlnets.md and "Multi-Reference Editing" https://docs.bfl.ml/guides/prompting_editing_multi_reference.md, Qwen EDIT_SYSTEM_PROMPT https://raw.githubusercontent.com/QwenLM/Qwen-Image/main/src/examples/tools/prompt_utils.py (all accessed 2026-11-23; summarized in config/guidance/models/); dev/cast_l1c, dev/cast_l2 and dev/sheets_c2b RESULTS.md. -->
 <!--
 How this file works (imagegen/sheet_prompts.py): it is the edit prompt of every reference sheet view. The lines below
 are joined with one space. A line that starts with [outfit] is used only when a separate outfit picture is sent,
@@ -8,10 +8,7 @@ are joined with one space. A line that starts with [outfit] is used only when a 
 model's own names ("Picture 1" for Qwen-Image-Edit, "image 1" for FLUX.2 [klein]). With the camera-angle LoRA the app
 puts the LoRA's own words for the view first. Override: a file at the same path under <config dir>/guidance/.
 -->
-A character reference photo of the person in {photos}: {view}.
-It is exactly the same person as in {face}: the same face and facial features, the same age, the same skin tone and complexion, the same hairstyle and hair colour.
-[outfit] The same body and clothes as in {outfit}: the same build, body shape and proportions, and exactly the same garments, colours, patterns, shoes and accessories.
-[no-outfit] The same build and body shape, and exactly the same garments, colours, patterns and accessories as in {face}.
-[pose] Take only the pose, body direction and framing from the grey mannequin in {guide}, and draw the person in its place.
-Change only the pose, the camera angle and the framing; the person is alone in front of a plain light-grey seamless studio background, in soft, even studio lighting.
-Photorealistic, sharp focus.
+A character reference photo of the same person shown in {photos}: {view}.
+Keep exactly the same face, hair, skin tone, body shape and clothing as in {photos}.
+[pose] Match the pose, body direction and framing of the grey mannequin in {guide}; do not draw the mannequin itself.
+Plain light-grey seamless studio background, soft even studio lighting, sharp focus, photorealistic. Only this one person in the picture, nothing else, no text.
