@@ -58,16 +58,17 @@ def _as_sent(sheets, actor, photo_id, canvas, tmp) -> np.ndarray:
         return np.asarray(image.convert("RGB"))
 
 
-def test_the_setting_defaults_to_the_original_photos_is_stored_and_checked(cast_site) -> None:
+def test_the_setting_defaults_to_the_cut_out_photos_is_stored_and_checked(cast_site) -> None:
     cast, sheets, actor, store, tmp, _ = cast_site
     runner, _host = _runner(tmp, sheets, store, [])
     view = runner.view()["sources"]
-    assert view["mode"] == cutouts.ORIGINAL == view["default"] and view["available"] and view["note"] is None
+    assert view["mode"] == cutouts.CUTOUT == view["default"] and view["available"] and view["note"] is None  # C2f
     assert [m["id"] for m in view["modes"]] == ["original", "cutout"]
-    assert runner.set_sources_mode("cutout")["mode"] == "cutout"
-    assert store.load_preferences()[cutouts.PREFERENCE_KEY] == "cutout"
+    assert runner.set_sources_mode("original")["mode"] == "original"
+    assert store.load_preferences()[cutouts.PREFERENCE_KEY] == "original"  # a stored choice wins over the default
     again, _ = _runner(tmp, sheets, store, [], installed=False)  # the next launch reads it back
-    assert again.sources_mode() == "cutout"
+    assert again.sources_mode() == "original"
+    store.save_preferences({cutouts.PREFERENCE_KEY: "cutout"})
     missing = again.view()["sources"]
     assert not missing["available"] and "not installed, so reference sheets use the original photos" in missing["note"]
     with pytest.raises(jobs.SheetRejected, match="one of original, cutout"):
@@ -75,13 +76,15 @@ def test_the_setting_defaults_to_the_original_photos_is_stored_and_checked(cast_
     store.save_preferences({cutouts.PREFERENCE_KEY: "nonsense"})
     assert runner.sources_mode() == cutouts.DEFAULT_MODE
     memory_only = jobs.SheetRunner(runner.settings, sheets, fakes.Host(), cutout_installed=lambda s: False)
-    assert memory_only.set_sources_mode("cutout")["mode"] == "cutout" and memory_only.sources_mode() == "cutout"
+    assert memory_only.sources_mode() == "cutout"
+    assert memory_only.set_sources_mode("original")["mode"] == "original" and memory_only.sources_mode() == "original"
 
 
 def test_original_sends_the_photos_as_they_are_and_records_it(cast_site) -> None:
     cast, sheets, actor, store, tmp, (small, big, body) = cast_site
     seen = []
     runner, host = _runner(tmp, sheets, store, seen)
+    runner.set_sources_mode("original")
     runner.start(actor)
     _wait(runner)
     last = runner.view()["last"][actor]
@@ -100,6 +103,7 @@ def test_cutout_cuts_each_chosen_photo_once_and_sends_the_same_pictures_on_grey(
     cast, sheets, actor, store, tmp, (small, big, body) = cast_site
     plain = []
     runner, _ = _runner(tmp, sheets, store, plain)
+    runner.set_sources_mode("original")
     runner.start(actor)
     _wait(runner)
     original = sheets.rows.view(actor, "front")["record"]["sources"]

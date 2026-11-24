@@ -210,26 +210,28 @@ def test_each_view_shows_its_photos_and_a_view_can_be_redone_from_picked_photos(
 
 
 def test_the_photos_setting_makes_the_views_from_cut_out_photos(edge, clips, tmp_path) -> None:
-    """Post-S13 C2f: "Photos for the views" (original by default, or cut out on grey), stored; a sheet made with it
-    says so on each view; without BiRefNet the panel says the original photos are used."""
+    """Post-S13 C2f: "Photos for the views" (cut out on grey by default, or the original photos), stored; a sheet
+    made with it says so on each view; without BiRefNet the panel says the original photos are used."""
     with App(tmp_path, clips, models=True) as app:
         page = edge.new_page()
         page.set_viewport_size({"width": 1400, "height": 1900})
         page.goto(app.base + "/")
         _actor_with_a_photo(page)
         mode = page.get_by_test_id("actor-sheet-sources-mode")
-        expect(mode).to_have_value("original")
-        expect(mode.locator("option:checked")).to_have_text("Original photos (default)")
-        expect(page.get_by_test_id("actor-sheet-sources-note")).to_have_count(0)
-        mode.select_option("cutout")
         expect(mode).to_have_value("cutout")
+        expect(mode.locator("option:checked")).to_have_text("Cut out (the person on plain grey) (default)")
+        expect(page.get_by_test_id("actor-sheet-sources-note")).to_have_count(0)
         page.get_by_test_id("actor-make-sheet").click()
         expect(page.get_by_test_id("actor-sheet-result")).to_have_attribute("data-state", "done")
         front = page.locator('[data-testid="sheet-view"][data-kind="front"]')
         expect(front.get_by_test_id("sheet-sources-mode")).to_have_text("from the photos cut out on grey")
         expect(front.get_by_test_id("sheet-sources-mode")).to_have_attribute("data-mode", "cutout")
         _shot(page, "c2f-01-cut-out-views")
-        assert app.runtime.store.load_preferences()["sheet_sources"] == "cutout"  # stored with the preferences
+        mode.select_option("original")
+        expect(mode).to_have_value("original")
+        assert app.runtime.store.load_preferences()["sheet_sources"] == "original"  # stored with the preferences
+        mode.select_option("cutout")
+        expect(mode).to_have_value("cutout")
         app.cutout_installed = False
         mode.select_option("original")  # the next view of the cast (this choice's answer) ...
         expect(page.get_by_test_id("actor-sheet-sources-note")).to_have_count(0)  # ... no note for the originals

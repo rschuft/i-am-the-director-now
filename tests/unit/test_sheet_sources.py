@@ -241,7 +241,8 @@ def _runner(tmp_path, sheets, seen, settings=None):
     settings = settings or type("S", (), {"venv_dir": tmp_path / "venv", "logs_dir": tmp_path / "logs",
                                           "models_overrides_dir": slot.parent})()  # fmt: skip
     return jobs.SheetRunner(settings, sheets, fakes.Host(), spawn=fakes.spawner(_sizes_then_render, seen=seen),
-                            poll_s=0.01, cutout_installed=fakes.no_cutout_model)  # fmt: skip
+                            poll_s=0.01, cutout_installed=fakes.no_cutout_model,
+                              cutout_model=fakes.no_cutout_state)  # fmt: skip
 
 
 def _wait(runner) -> None:

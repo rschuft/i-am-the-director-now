@@ -119,12 +119,14 @@ def test_the_sheet_photos_setting_through_the_api(tmp_path) -> None:
     with _client(rig) as c:
         assert c.get("/").status_code == 200
         sources = c.get("/api/cast").json()["sheets"]["sources"]
-        assert sources["mode"] == "original" == sources["default"] and not sources["available"]
+        assert sources["mode"] == "cutout" == sources["default"] and not sources["available"]  # C2f: the default
         assert "use the original photos" in sources["note"]
-        r = c.put("/api/cast/sheets/sources", json={"mode": "cutout"})
+        r = c.put("/api/cast/sheets/sources", json={"mode": "original"})
         assert r.status_code == 200, r.text
-        assert r.json()["sheets"]["sources"]["mode"] == "cutout"
-        assert rig.runtime.store.load_preferences()["sheet_sources"] == "cutout"
+        assert r.json()["sheets"]["sources"]["mode"] == "original"
+        assert rig.runtime.store.load_preferences()["sheet_sources"] == "original"
+        r = c.put("/api/cast/sheets/sources", json={"mode": "cutout"})
+        assert r.status_code == 200 and rig.runtime.store.load_preferences()["sheet_sources"] == "cutout"
         assert c.put("/api/cast/sheets/sources", json={"mode": "grey"}).status_code == 422
         assert c.put("/api/cast/sheets/sources", json={"mode": "cutout", "x": 1}).status_code == 422
         aid = _ready_actor(c, photos=1)["actor_id"]  # without the model the job uses the photos as they are

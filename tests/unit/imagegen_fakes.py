@@ -261,6 +261,15 @@ def no_cutout_model(settings) -> bool:
     return False
 
 
+NO_CUTOUT_MODEL = SimpleNamespace(path=None, reason="no background-removal model in this rig", sha256=None, id=None)
+
+
+def no_cutout_state(settings):
+    """The sheet runner's ``cutout_model`` for those rigs: BiRefNet is not installed (the default "cutout" then uses
+    the original photos and says so)."""
+    return NO_CUTOUT_MODEL
+
+
 class Host:
     """The runtime as the sheet job sees it; records the calls."""
 
