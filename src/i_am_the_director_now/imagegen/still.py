@@ -63,11 +63,15 @@ SIZE_MULTIPLE = 16
 # KLEIN_HOST_LOAD (host RAM): post-S13 HR (dev/hold_hr/RESULTS.md) measured klein's load in the product beside the
 # resident LTX worker (official default bundle) and the director at 50 ms: available RAM fell by 7.62-8.28 GiB over
 # 4 loads (klein child working set peak 8.2-8.4 GiB: its single 7.2 GiB transformer file mapped while it loads), from
-# 15.5-16.5 GiB. 9.0 = the largest fall + 0.7 GiB, so the 6 GiB floor holds through the load. H1's 11.0 (AM's fall
-# from ~22 to 11.4 GiB in a different harness) refused every load beside the resident worker (~16 GiB available).
+# 15.5-16.5 GiB; HR set 9.0 = the largest fall + 0.7 GiB. Post-S13 W1 loads klein's transformer and text encoder by
+# positional per-tensor reads (imagegen/driver.py load_positional: nothing mapped): beside the resident worker and
+# the director (dev/warm_w1, run W1-H) available RAM fell by 2.17-2.20 GiB over 4 loads and a preload (child working
+# set peak 1.6-2.1 GiB), and klein alone fell 1.27-1.75 GiB against the mapped loader's 7.12-8.30 (W1-K, the same
+# PNG bytes). 3.0 = the largest in-situ fall (2.20) + 0.7 GiB, rounded up to 0.1: a load needs 9.0 GiB available
+# instead of 15.0, and the 6 GiB floor still holds through it.
 HEADROOM_GIB = 1.5
 HOST_FLOOR_GIB = 6.0
-KLEIN_HOST_LOAD_GIB = 9.0
+KLEIN_HOST_LOAD_GIB = 3.0
 KLEIN_LOAD_PEAK_GIB = 20.7
 # An LTX render's need beside klein: the COLD first render of a worker (its first after a start, a sheet or a training)
 # peaks higher than a warm one. H1 smoke at 768x448 with klein resident and idle (16.68 GiB on the device): the cold

@@ -130,9 +130,13 @@ INFO:     I Am the Director Now 0.1.0 is ready at http://127.0.0.1:8765/ (starte
 ```
 
 after a few seconds. The page works from then on. In the background the GPU worker
-loads the video pipeline, so the first scene does not pay for that (it takes about
-12 GiB of RAM at that point, which the first scene would otherwise take). A scene
-started before that line appears waits for it. `-NoWarmup` leaves
+starts and then **warms itself up**: it loads the video model's weights into RAM and
+builds every part a first render needs, without rendering anything (about 40 s; the
+status bar says *Warming up the video model…* meanwhile). The first render after that
+runs at normal speed (measured: about 9 s instead of about 41 s at 768×448). You never
+have to wait for it: a scene or direction sent while it warms up goes first (the
+warm-up stops within a second and the render finishes the loading itself). The same
+happens after the video model switches for an Ingredients scene. `-NoWarmup` leaves
 the GPU worker to the first scene instead.
 
 Stop the app with **Ctrl+C** in its console: the server shuts down, the GPU worker
@@ -295,10 +299,14 @@ affect every render; binding only adds the trigger.
   encoder, stay in use. The model is chosen when the
   scene starts and never changes inside it: choosing Ingredients during a scene applies from the **next
   scene** (Settings says so), and an Ingredients scene keeps it until it ends, its redos and takes included.
-  The first segment of a scene on the other model shows **Action · switching model…** while the video model
-  is swapped: the swap takes about 10 s, and that segment's render then loads the model too (about
-  80 s on the official transformer with the Ingredients LoRA, and a reload again when the next scene leaves
-  Ingredients, like the first segment after the app starts; measured on this PC at 768×448). If the official
+  **The swap happens early:** as soon as you choose Ingredients for the next scene (or open the
+  starting-image panel while it is chosen) and nothing renders, the video model is swapped (about 10 s) and
+  warms itself up (about 40 s) in the background (*Switching the video model for the next scene…*), so the
+  next scene's first segment renders at normal speed (measured: about 12 s instead of about 53 s). If you
+  direct the current scene instead, that segment swaps back first (**Action · switching model…**, about 10 s
+  plus the model's loading in that render); closing the starting-image panel without starting a scene swaps
+  back too. When the swap could not happen early, the first segment of a scene on the other model shows
+  **Action · switching model…** and its render loads the model (about 80 s; measured on this PC at 768×448). If the official
   transformer is missing or does not verify, the scene starts on the default models with Ingredients off and
   says why under the
   direction bar. The history names each scene's model (`name@hash`) on its first entry.
@@ -323,7 +331,11 @@ affect every render; binding only adds the trigger.
   reference sheet*); it shares the GPU with the video model only while it fits, and is unloaded when the scene
   ends or the switch goes off. When it cannot hold (a direct prompt, the director fell back, identity hold is on,
   no klein, not enough memory, the edit failed) the direction renders as usual and the history says why. About
-  3-4 s per direction once klein is loaded (measured), about 10-20 s more the first time (`docs\build-provenance.md`, H1).
+  3-4 s per direction once klein is loaded (measured), about 20 s more the first time (`docs\build-provenance.md`, H1).
+  Turning *Scene hold* on (or *Hold* in the starting-image panel) loads klein right away when the GPU is idle
+  (*Loading the image model for the held scene…*), so the first held direction does not wait for it. klein now
+  loads piece by piece and needs about 9 GiB of free RAM to start (it needed 15), so it fits beside the video
+  model with room to spare (`docs\build-provenance.md`, W1).
 - **Prompting guidance** (no switch): the director's request for the hold's end picture can be followed by short
   guides for the task and for the image model the app found (`config\guidance\tasks\`, `config\guidance\models\`;
   sources cited in each file). They are measured before they are used: the hold's guides did not improve the end
@@ -459,6 +471,7 @@ The page uses the loopback HTTP API (S07):
 | `PUT /api/settings/prompts/{id}` | JSON `{"text": "..."}`: save an edit of `director_system` or `appearance_request` (applies from the next direction). |
 | `POST /api/settings/prompts/{id}/restore` | Back to the shipped text. |
 | `PUT /api/settings/identity-hold` | JSON `{"enabled": true}` (optionally `"mechanism": "ingredients"` or `"msr"`): switch Identity hold and/or choose its mechanism (applies from the next segment; Ingredients, and leaving a scene that uses it, from the next scene; saved). `409` with the reason when no usable mechanism is loaded. `GET /api/settings` and the `references` part of `GET /api/state` show its state (`identity_hold`). |
+| `PUT /api/next-scene` | JSON `{"preparing": true, "hold": false}`: the page opened (`true`) or closed the starting-image panel and its Hold choice; while it is open the idle GPU worker switches early to the next scene's model (and klein loads early for a held new scene). `GET /api/state` shows `gpu`: what the GPU does ahead (`indicator`: `warming_up`, `switching`, `loading_image_model` or none) and the worker's warm-up. |
 | `PUT /api/scene/hold` | JSON `{"enabled": true}`: the current scene's Hold switch (experimental; saved with the scene; `409` without a scene). `POST /api/scene` takes `"hold": true/false` (the direction's toggle; absent: the switch decides) and `POST /api/seed` a `hold` field (the new scene's switch). `GET /api/state` shows `hold` and, per revision, what its render did (`hold`: held, or not held and why). |
 | `PUT /api/settings/tone-hold` | JSON `{"enabled": true}`: switch Hold opening look (applies from the next segment; saved; no reload). `GET /api/settings` and `GET /api/state` show its state (`tone_hold`). |
 | `POST /api/playback` | Lease heartbeat/release for the media the player holds (kept across restarts until they expire). |
@@ -700,6 +713,7 @@ stops the start), for example
 $env:IATDN_USE_TRANSFORMER_OVERRIDE = '1'; pwsh -NoProfile -File scripts\start.ps1
 Remove-Item Env:IATDN_USE_TRANSFORMER_OVERRIDE   # back to the official transformer in this console
 ```
+
 
 Every other slot (the text encoder, the VAEs, the upscaler, the director, LoRAs) is used as soon as it holds a
 valid file, as before.
