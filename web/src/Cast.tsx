@@ -721,9 +721,12 @@ function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
             placeholder="(optional)"
             data-testid="actor-sheet-outfit-text"
             disabled={busy || Boolean(running)}
-            title="Dress every view in this outfit, e.g. black running jacket and grey leggings; blank keeps the clothes in the photos. Redo keeps each view's outfit."
+            title="Dress every view in this outfit, e.g. black running jacket and grey leggings; blank keeps the clothes in the photos. Name the colour, sleeves and length: anything left unnamed can differ between the views. Redo keeps each view's outfit."
             onChange={(e) => setOutfit(e.currentTarget.value)}
           />
+          <span className="field-note" data-testid="actor-sheet-outfit-hint">
+            Be specific: colour, sleeves, length.
+          </span>
           {outfitError && (
             <span className="field-error" data-testid="actor-sheet-outfit-error">
               {" "}

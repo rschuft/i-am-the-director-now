@@ -81,6 +81,47 @@ def test_an_outfit_text_dresses_the_view_and_keeps_the_person() -> None:
     assert sheet_prompts.takes_outfit(t)
 
 
+# What the jacket sheets of C2g's measurement were sent for the front view (outfit photo omitted): C2g-b keeps it.
+C2G_FRONT = ("<sks> front view eye-level shot wide shot. A character reference photo of the same person shown in Picture "
+             "1: the whole body from head to feet, standing upright, facing the camera, arms relaxed at the sides. Keep "
+             "exactly the same face, hair, skin tone, age and body shape as in Picture 1. Dress the person in a black "
+             "running jacket and grey leggings, replacing all the clothing seen in Picture 1. Plain light-grey seamless "
+             "studio background, soft even studio lighting, sharp focus, photorealistic. Only this one person in the "
+             "picture, nothing else, no text.")  # fmt: skip
+
+
+def test_the_close_up_gets_its_own_outfit_lines_and_the_full_body_views_keep_c2gs() -> None:
+    """Post-S13 C2g-b: [close-up] / [full-body] lines; the close-up shows the outfit only at the collar and is told its
+    framing; it does not name the body shape; the four full-body views are word for word what C2g measured."""
+    t = _shipped()
+    close = recipe.prompt_for("face", "qwen-image-edit", 1, with_guide=False, angle_lora=True, templates=t,
+                              new_outfit=JACKET)  # fmt: skip
+    assert close.startswith("<sks> front view eye-level shot close-up. A character reference photo of the same person "
+                            "shown in Picture 1: a close-up portrait of the head and shoulders")  # fmt: skip
+    assert "Keep exactly the same face, hair, skin tone and age as in Picture 1." in close
+    assert f"The person wears {JACKET}; only its collar or neckline shows." in close
+    assert "Frame it exactly as Picture 1 is framed: a tight close-up" in close and "cropped at the collarbones" in close
+    assert "Dress the person" not in close and "body shape" not in close and "[" not in close
+    assert recipe.prompt_for("front", "qwen-image-edit", 1, with_guide=False, angle_lora=True, templates=t,
+                             new_outfit=JACKET) == C2G_FRONT  # fmt: skip
+    for kind in ("front", "three_quarter", "side", "back"):
+        p = recipe.prompt_for(kind, "flux2-klein", 1, with_guide=True, angle_lora=False, templates=t, new_outfit=JACKET)
+        assert f"Dress the person in {JACKET}," in p and "only its collar" not in p and "body shape" in p, kind
+    blank = recipe.prompt_for("face", "qwen-image-edit", 2, with_guide=False, angle_lora=True, templates=t)
+    assert "body shape and clothing as in Picture 1 and Picture 2" in blank and "collar" not in blank
+
+
+def test_a_line_may_carry_several_conditions_and_needs_every_one(tmp_path) -> None:
+    root = _tree(tmp_path / "g", {"tasks/sheet-views.md": "V {view}\n[new-outfit][close-up] CLOSE {new_outfit}\n"
+                                                          "[full-body][new-outfit] BODY\n[no-new-outfit][close-up] PLAIN"})  # fmt: skip
+    for name in sheet_prompts.VIEW_NAMES.values():
+        (root / "tasks" / f"sheet-views.{name}.md").write_bytes(name.encode())
+    t = sheet_prompts.load(GuideLibrary(root, None))
+    r = lambda kind, o: sheet_prompts.render(t, kind, word="Picture", pictures=1, outfit=False, guide=False, new_outfit=o)  # noqa: E731
+    assert r("face", "red") == "V face CLOSE red" and r("front", "red") == "V front BODY"
+    assert r("face", None) == "V face PLAIN" and r("back", None) == "V back"
+
+
 # --- the job ----------------------------------------------------------------------------------------------------
 
 
@@ -98,7 +139,8 @@ def test_the_job_dresses_every_view_records_the_outfit_and_sends_the_outfit_phot
     job = seen[0].job
     assert job["outfit"] == JACKET
     for view in job["views"]:
-        assert f"Dress the person in {JACKET}," in view["prompt"], view["kind"]
+        line = f"The person wears {JACKET};" if view["kind"] == "face" else f"Dress the person in {JACKET},"
+        assert line in view["prompt"], view["kind"]
         roles = [s["role"] for s in view["sources"]]
         assert roles == (["face", "outfit"] if photo_with_text else ["face"]), view["kind"]
         assert len(view["identity"]) == len(roles) and view["outfit_photo_omitted"] is (not photo_with_text)
@@ -198,7 +240,7 @@ def test_the_api_takes_the_outfit_and_shows_it_with_the_sheet(tmp_path) -> None:
         assert c.get("/").status_code == 200
         aid = _ready_actor(c, photos=2)["actor_id"]
         offer = c.get("/api/cast").json()["sheets"]["outfit"]
-        assert offer == {"offered": True, "max_chars": 200, "photo_with_text": True}  # C2g's rule: shipped, photo sent
+        assert offer == {"offered": True, "max_chars": 200, "photo_with_text": False}  # C2g-b: the photo omitted
         r = c.post(f"/api/cast/actors/{aid}/sheet", json={"outfit": "x" * 401})
         assert r.status_code == 422  # over the field's own limit
         r = c.post(f"/api/cast/actors/{aid}/sheet", json={"outfit": "x" * 201})
@@ -209,7 +251,8 @@ def test_the_api_takes_the_outfit_and_shows_it_with_the_sheet(tmp_path) -> None:
         sheet = _actor(view, aid)["sheet"]
         assert sheet["outfit"] == JACKET and view["sheets"]["last"][aid]["outfit"] == JACKET
         assert all(v["outfit"] == JACKET for v in sheet["views"])
-        assert f"Dress the person in {JACKET}," in rig.drivers[-1].job["views"][0]["prompt"]
+        assert all(JACKET in v["prompt"] for v in rig.drivers[-1].job["views"])
+        assert all(len(v["identity"]) == 1 and v["outfit_photo_omitted"] for v in rig.drivers[-1].job["views"])
         r = c.post(f"/api/cast/actors/{aid}/sheet/views/back/redo")  # Redo keeps the outfit
         assert r.status_code == 202, r.text
         _wait_sheet(c)

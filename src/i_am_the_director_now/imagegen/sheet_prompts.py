@@ -16,7 +16,9 @@ view needs a prompt), an empty view file makes ``{view}`` empty. The app only re
 more; the kept lines are joined with one space. A line that starts with a condition is kept only when it holds:
 ``[outfit]`` (a separate outfit picture is sent), ``[no-outfit]``, ``[pose]`` (a pose guide is sent last),
 ``[no-pose]``, and (post-S13 C2g) ``[new-outfit]`` (the sheet is made with an outfit text: the person is dressed
-in it) and ``[no-new-outfit]`` (no outfit text: the photos' clothes are kept). Placeholders: ``{view}`` (the view's
+in it) and ``[no-new-outfit]`` (no outfit text: the photos' clothes are kept), and (post-S13 C2g-b) ``[close-up]`` (the
+face close-up view) and ``[full-body]`` (the other four views). A line may start with several conditions
+(``[new-outfit][close-up] ...``); it is kept only when every one holds. Placeholders: ``{view}`` (the view's
 file), ``{photos}`` (every picture of the actor, e.g. "Picture 1 and Picture 2"), ``{face}`` (the face picture),
 ``{outfit}`` (the outfit picture; the face picture when there is none), ``{guide}`` (the pose guide picture),
 ``{new_outfit}`` (post-S13 C2g: the outfit text as the user typed it, normalized by :func:`outfit_text`). The names
@@ -41,7 +43,8 @@ from i_am_the_director_now.steering.guidance import OVERRIDE, SHEET_VIEWS, TASKS
 
 TASK = SHEET_VIEWS
 VIEW_NAMES = {"face": "face", "front": "front", "three_quarter": "three-quarter", "side": "side", "back": "back"}
-CONDITIONS = ("outfit", "no-outfit", "pose", "no-pose", "new-outfit", "no-new-outfit")
+CONDITIONS = ("outfit", "no-outfit", "pose", "no-pose", "new-outfit", "no-new-outfit", "close-up", "full-body")
+CLOSE_UP_VIEW = "face"  # post-S13 C2g-b: the view [close-up] holds for (every other view: [full-body])
 PLACEHOLDERS = ("view", "photos", "face", "outfit", "guide", "new_outfit")
 MAX_OUTFIT_CHARS = 200  # post-S13 C2g: the outfit text's limit (a garment list, not a prompt)
 NO_OUTFIT_LINE = ("the sheet prompt template {file} has no {{new_outfit}} line, so it cannot dress the views in an "
@@ -176,16 +179,16 @@ def render(templates: Templates, kind: str, *, word: str, pictures: int, outfit:
               "guide": f"{word} {pictures + 1}", "new_outfit": new_outfit or ""}  # fmt: skip
     values["view"] = " ".join(_fill(templates.views.get(kind, ""), values).split())
     holds = {"outfit": outfit, "no-outfit": not outfit, "pose": guide, "no-pose": not guide,
-             "new-outfit": bool(new_outfit), "no-new-outfit": not new_outfit}  # fmt: skip
+             "new-outfit": bool(new_outfit), "no-new-outfit": not new_outfit,
+             "close-up": kind == CLOSE_UP_VIEW, "full-body": kind != CLOSE_UP_VIEW}  # fmt: skip
     kept = []
     for line in templates.main.splitlines():
         line = line.strip()
-        match = _CONDITION_RE.match(line)
-        if match is not None:
-            if not holds[match.group(1)]:
-                continue
+        keep = True
+        while (match := _CONDITION_RE.match(line)) is not None:  # every leading condition must hold
+            keep = keep and holds[match.group(1)]
             line = line[match.end():]
-        if line:
+        if keep and line:
             kept.append(_fill(line, values))
     text = " ".join(" ".join(kept).split())
     return f"{angle}. {text}" if angle else text

@@ -62,13 +62,14 @@ BASE_SEED = 20261123
 REDO_STRIDE = 7919
 MAX_IDENTITY_IMAGES = 2  # the actor's pictures sent per view: the face picture and the outfit picture (sources.py)
 # Post-S13 C2g: the sheet panel's Outfit box. OUTFIT_OFFERED: the box is shown and an outfit text accepted (C2g's
-# gate passed: the requested outfit in 5 of 5 views on all 4 sheets, mean S 0.559 vs the blank sheet's 0.603 - 0.05;
-# dev/sheets_c2g/RESULTS.md). OUTFIT_PHOTO_WITH_TEXT: whether the outfit picture (the full-body photo of the photos'
-# clothes) is still sent beside the face picture with an outfit text; C2g's rule picked "sent" (both variants showed
-# the outfit in all 20 views with nothing of the olive t-shirt or khaki trousers; sent had the higher mean S, 0.559 vs
-# 0.523). Without an outfit text the outfit picture is always sent.
+# gate: the requested outfit in 5 of 5 views on all 4 sheets; dev/sheets_c2g/RESULTS.md). OUTFIT_PHOTO_WITH_TEXT:
+# whether the outfit picture (the full-body photo of the photos' clothes) is still sent beside the face picture with
+# an outfit text. The supervisor's correction after C2g's rule (RESULTS.md): False - sent, it kept the photos' hiking
+# boots (old footwear) in 2-3 views of every sheet and their outdoor light; omitted, nothing of the old outfit stayed,
+# at an equal S on the shared views (0.526 vs 0.530) and ~9 s less per view. Without an outfit text the outfit
+# picture is always sent.
 OUTFIT_OFFERED = True
-OUTFIT_PHOTO_WITH_TEXT = True
+OUTFIT_PHOTO_WITH_TEXT = False
 BACKGROUND = (214, 214, 214)  # the studio grey the prompts ask for and the pose guides are drawn on
 # The family a sheet uses when several are installed, by L1c's selection rule as amended (addendum A1,
 # dev/cast_l1c/RESULTS.md): Qwen-Image-Edit with the camera-angle LoRA keeps the same garments, hair and colours in 4

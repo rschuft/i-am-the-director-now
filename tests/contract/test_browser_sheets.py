@@ -255,6 +255,7 @@ def test_an_outfit_text_dresses_every_view_and_a_redo_keeps_it(edge, clips, tmp_
         box = page.get_by_test_id("actor-sheet-outfit-text")
         expect(box).to_have_attribute("placeholder", "(optional)")
         expect(box).to_have_value("")
+        expect(page.get_by_test_id("actor-sheet-outfit-hint")).to_have_text("Be specific: colour, sleeves, length.")
         make = page.get_by_test_id("actor-make-sheet")
         box.fill("x" * 201)
         expect(page.get_by_test_id("actor-sheet-outfit-error")).to_contain_text("201 characters; at most 200")
@@ -269,7 +270,8 @@ def test_an_outfit_text_dresses_every_view_and_a_redo_keeps_it(edge, clips, tmp_
             expect(page.locator(f'[data-testid="sheet-view"][data-kind="{kind}"]')).to_have_attribute("data-outfit", outfit)
         actor_id = app.runtime.cast.sheets.rows.store._query("SELECT actor_id FROM actors")[0]["actor_id"]
         rows = app.runtime.cast.sheets.rows.views(actor_id)
-        assert len(rows) == 5 and all(f"Dress the person in {outfit}," in r["prompt"] for r in rows)
+        assert len(rows) == 5 and all(outfit in r["prompt"] for r in rows)
+        assert all(("Dress the person in" in r["prompt"]) is (r["kind"] != "face") for r in rows)  # C2g-b close-up
         _shot(page, "c2g-02-dressed-views")
         side = page.locator('[data-testid="sheet-view"][data-kind="side"]')
         before = side.locator("img").first.get_attribute("src")
