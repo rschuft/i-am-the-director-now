@@ -266,6 +266,19 @@ affect every render; binding only adds the trigger.
   Without either model the switch is disabled and says why. It is off by default because it did not
   pass the identity test (`docs\build-provenance.md`, I5 and I5b): it keeps the opening face closer
   for a few segments, but faces still drift, darken and age.
+  **Ingredients scenes use the official video model.** A scene that starts with Identity hold on through
+  Ingredients renders on Lightricks' official LTX transformer, even when you installed your own transformer
+  in `.local\models\overrides\transformer\` (Ingredients works only on the official one; with a replaced
+  transformer the sheet's face panel was pasted into the picture). Your other replacements, such as a text
+  encoder, stay in use; every other scene keeps your models exactly as before. The model is chosen when the
+  scene starts and never changes inside it: choosing Ingredients during a scene applies from the **next
+  scene** (Settings says so), and an Ingredients scene keeps it until it ends, its redos and takes included.
+  The first segment of a scene on the other model shows **Action · switching model…** while the video model
+  is swapped: the swap takes about 10 s, and that segment's render then loads the model too (about
+  80 s on the official transformer, about 74 s back on yours, like the first segment after
+  the app starts; measured on this PC at 768×448). If the official transformer is
+  missing or does not verify, the scene starts on your models with Ingredients off and says why under the
+  direction bar. The history names each scene's model (`name@hash`) on its first entry.
 - **Hold opening look** (on/off, **off by default**): every new segment's overall brightness and
   colour are pulled back toward the scene's opening look (the starting image), by one small, bounded,
   global correction per segment that fades in from the segment's first frame, so it adds no step at a
@@ -421,7 +434,7 @@ The page uses the loopback HTTP API (S07):
 | `GET /api/settings` | The editable prompts (text, shipped default, edited or not) and the size choices with their measured action time. |
 | `PUT /api/settings/prompts/{id}` | JSON `{"text": "..."}`: save an edit of `director_system` or `appearance_request` (applies from the next direction). |
 | `POST /api/settings/prompts/{id}/restore` | Back to the shipped text. |
-| `PUT /api/settings/identity-hold` | JSON `{"enabled": true}` (optionally `"mechanism": "ingredients"` or `"msr"`): switch Identity hold and/or choose its mechanism (applies from the next segment; saved). `409` with the reason when no usable mechanism is loaded. `GET /api/settings` and the `references` part of `GET /api/state` show its state (`identity_hold`). |
+| `PUT /api/settings/identity-hold` | JSON `{"enabled": true}` (optionally `"mechanism": "ingredients"` or `"msr"`): switch Identity hold and/or choose its mechanism (applies from the next segment; Ingredients, and leaving a scene that uses it, from the next scene; saved). `409` with the reason when no usable mechanism is loaded. `GET /api/settings` and the `references` part of `GET /api/state` show its state (`identity_hold`). |
 | `PUT /api/scene/hold` | JSON `{"enabled": true}`: the current scene's Hold switch (experimental; saved with the scene; `409` without a scene). `POST /api/scene` takes `"hold": true/false` (the direction's toggle; absent: the switch decides) and `POST /api/seed` a `hold` field (the new scene's switch). `GET /api/state` shows `hold` and, per revision, what its render did (`hold`: held, or not held and why). |
 | `PUT /api/settings/tone-hold` | JSON `{"enabled": true}`: switch Hold opening look (applies from the next segment; saved; no reload). `GET /api/settings` and `GET /api/state` show its state (`tone_hold`). |
 | `POST /api/playback` | Lease heartbeat/release for the media the player holds (kept across restarts until they expire). |
@@ -770,7 +783,8 @@ notes = "..."                        # free text
   ("Reference sheet: ... Generated video: ..."). Like the adapter it is fused only while it is the mechanism in
   use with the switch on. Measured with one photo per person it **copied the sheet's layout into the video**
   instead of using it as a reference (`docs\build-provenance.md`, I7), so it is off by default and never chosen
-  automatically when the adapter is installed; it waits for multi-view cast sheets.
+  automatically when the adapter is installed; it waits for multi-view cast sheets. Its bundle is built on the
+  **official** transformer, whatever is in `overrides\transformer\` (I8, see *Identity hold*).
 - **Checks at startup (from the file header, no weights read):** every pair is
   complete, **every** target is a weight of the LTX-2.5 transformer (nothing is
   silently dropped), and the factor shapes fit those weights. `base_model` is
@@ -957,7 +971,9 @@ Measured on the target PC; none of them blocks the release. Details and numbers 
   ageing over six segments (it kept the opening face closer and held the hood for longer); it is off
   by default. The experimental IC-LoRA Ingredients mechanism, measured with one photo per person
   (I7), reproduced the reference sheet's panel layout (side-by-side panels between black bars) in
-  the video. With Identity hold off everything renders exactly as before.
+  the video; with a card-style sheet it works only on the official transformer, which its scenes
+  therefore use (I8: a scene switching to or from it costs a model swap and a cold first render).
+  With Identity hold off everything renders exactly as before.
 - **Clothing and new people are only partly tracked.** A direction that changes clothing
   ("he puts on a red scarf") or brings someone in ("a second person walks in") is carried
   out, and a requested scarf stayed on in the tests, but the small director updates the
