@@ -163,6 +163,10 @@ def adoption_problems(record: SessionRecord, info: PublishedInfo | None, session
     """Why a published bundle without a committed record may NOT be adopted (empty: adopt)."""
     if info is None:
         return ["the published bundle is missing or does not verify"]
+    if record.slot is not None or record.redo is not None:
+        # Post-S13 R1: a redo commits a take, never a head the scene was waiting for; one interrupted between its
+        # publish and its commit is left out (an orphan the reclaimer removes): the segment keeps its active take.
+        return ["a redo's take is not adopted after a stop: the segment keeps its active take"]
     problems = []
     if record.epoch != session.epoch:
         problems.append(f"revision {record.revision} is of epoch {record.epoch}, the latest is {session.epoch}")
@@ -227,7 +231,9 @@ def _reference_anchor(store: SqliteSceneStore, media: RecoverableMedia, session:
     a *requested* appearance anchor, else the committed anchor of the epoch's opening revision.
     """
     requested = context.appearance_origin == APPEARANCE_REQUESTED and context.appearance_revision
-    record = store.load_record(context.appearance_revision if requested else session.opening_revision)
+    # Post-S13 R1: the opening's active take holds A0 (a redo of the opening may have replaced its first take).
+    opening = store.active_takes(session.epoch).get(session.opening_revision, session.opening_revision)
+    record = store.load_record(context.appearance_revision if requested else opening)
     if record is None or record.status is not Phase.PUBLISHED or record.epoch != session.epoch:
         return None
     result = record.result
@@ -342,6 +348,8 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
         ready = status is EpochStatus.READY
         context = store.scene_context(session.epoch) if ready else SceneContext(epoch=session.epoch)
         references = verified_references(store.references(session.epoch))
+        takes = store.active_takes(session.epoch)
+        head_record = store.load_record(session.head_revision) if ready and session.head_revision else None
         restored = RestoredScene(
             epoch=session.epoch,
             mode=session.mode,
@@ -356,6 +364,8 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
             reference_anchor=_reference_anchor(store, media, session, context) if ready else None,
             profile=_scene_profile(session),
             references=references,
+            takes=tuple(sorted(takes.items())),
+            head_slot=None if head_record is None else head_record.slot_id,
         )
 
     # 5. ids continue after the database and never below the media tree.

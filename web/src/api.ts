@@ -42,6 +42,44 @@ export interface RevisionView {
   references?: RevisionReferences | null; // its effective reference set (post-S13 I4); null: an earlier build's
   hold_requested?: boolean | null; // post-S13 H1: the direction's hold toggle as submitted (null: the scene's switch)
   hold?: RenderHold | null; // post-S13 H1: what its render did (held, or released and why); null: no render
+  slot?: number; // post-S13 R1: the segment slot it belongs to (its own revision unless it is a redo)
+  redo?: RedoRecord | null; // post-S13 R1: how a redo made this take (null: not a redo)
+}
+
+/** How a redo made a take (post-S13 R1). */
+export interface RedoRecord {
+  mode: "latest" | "body";
+  slot: number;
+  position: number;
+  replaces: number;
+  replaces_bundle_id: string;
+}
+
+/** One take of a segment as the take list shows it (post-S13 R1). */
+export interface TakeItem {
+  revision: number;
+  take: number; // 1-based, in the order the takes were made
+  bundle_id: string;
+  instruction: string | null;
+  redo: "latest" | "body" | null;
+  active: boolean;
+  same_end: boolean; // ends on the same frame as the active take
+  switchable: boolean;
+}
+
+/** One segment of a scene with its takes (post-S13 R1). */
+export interface SlotView {
+  slot: number;
+  position: number; // 1-based place in the scene
+  latest: boolean; // the scene's latest segment (redone freely)
+  active: number; // the active take's revision
+  takes: TakeItem[];
+}
+
+export interface RedoInfo {
+  body_experimental: boolean;
+  body_note: string;
+  tail_frames: number;
 }
 
 /** What one render did about the end-frame hold (post-S13 H1). */
@@ -176,6 +214,8 @@ export interface StateSnapshot {
   hold?: SceneHold | null; // post-S13 H1: the end-frame hold's scene switch
   renders_paused?: string | null; // post-S13 L1b: new segments wait while an actor's LoRA trains
   segments: SegmentView[]; // every playable segment of the scene, oldest first
+  takes?: SlotView[]; // post-S13 R1: each segment's takes
+  redo?: RedoInfo; // post-S13 R1: the redo notes
   scene_media?: { bundles: number; bytes: number; ceiling_bytes: number; over_ceiling: boolean } | null;
   current: (MediaView & { revision: number | null }) | null;
   rendering: {
@@ -295,6 +335,39 @@ export function postScene(instruction: string, direct = false, hold: boolean | n
     method: "POST",
     body: JSON.stringify(hold === null ? { instruction, direct } : { instruction, direct, hold }),
     headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey() },
+  });
+}
+
+// --- redo a segment (post-S13 R1) ---------------------------------------------------------------
+
+export interface RedoAccepted {
+  revision: number;
+  epoch: number | null;
+  status: string | null;
+  slot: number;
+  mode: "latest" | "body" | null;
+  instruction: string;
+}
+
+export function postRedo(
+  slot: number,
+  instruction: string,
+  direct = false,
+  hold: boolean | null = null,
+): Promise<RedoAccepted> {
+  const body = hold === null ? { slot, instruction, direct } : { slot, instruction, direct, hold };
+  return call<RedoAccepted>("/api/scene/redo", {
+    method: "POST",
+    body: JSON.stringify(body),
+    headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey() },
+  });
+}
+
+export function putTake(slot: number, revision: number): Promise<{ slot: number; active: number; takes: SlotView[] }> {
+  return call(`/api/scene/takes/${slot}`, {
+    method: "PUT",
+    body: JSON.stringify({ revision }),
+    headers: { "Content-Type": "application/json" },
   });
 }
 
@@ -789,6 +862,7 @@ export interface HistoryRevision extends RevisionView {
   bundle_id?: string | null;
   segment?: boolean; // its segment can still be played
   segment_missing?: boolean; // it was published, but its video is gone
+  active_take?: boolean; // post-S13 R1: it is its segment's active take (only those are in the timeline)
 }
 
 export interface SceneDetail {
@@ -796,6 +870,7 @@ export interface SceneDetail {
   segments: SegmentView[];
   missing: MissingSegment[];
   revisions: HistoryRevision[];
+  takes?: SlotView[]; // post-S13 R1
 }
 
 export interface HistoryView {

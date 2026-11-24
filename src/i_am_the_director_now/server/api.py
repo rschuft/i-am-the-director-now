@@ -96,7 +96,7 @@ import secrets
 import threading
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
 from fractions import Fraction
@@ -118,6 +118,7 @@ from starlette.staticfiles import StaticFiles
 from i_am_the_director_now import __version__
 import i_am_the_director_now.domain.end_hold as end_hold
 import i_am_the_director_now.domain.references as refs
+import i_am_the_director_now.domain.takes as takes
 from i_am_the_director_now.domain.coordinator import MAX_TEXT_CHARS, SubmissionRejected
 from i_am_the_director_now.domain.runtime import UPLOAD_ID_RE, ReferenceUpload
 from i_am_the_director_now.domain.types import (
@@ -647,6 +648,23 @@ class SceneBody(BaseModel):
     hold: StrictBool | None = None  # post-S13 H1: the direction's hold toggle (None: the scene's "Hold" switch decides)
 
 
+class RedoBody(BaseModel):
+    """Post-S13 R1: a new take of segment ``slot`` of the current scene (its direction, editable)."""
+
+    model_config = ConfigDict(extra="forbid")
+    slot: int = Field(ge=1)
+    instruction: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
+    direct: bool = False
+    hold: StrictBool | None = None  # the latest segment only (an earlier one keeps its own end)
+
+
+class TakeBody(BaseModel):
+    """Post-S13 R1: the take to make active."""
+
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=1)
+
+
 class HoldBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: StrictBool
@@ -764,7 +782,18 @@ def _revision_view(record: SessionRecord, library: MediaLibrary, *, light: bool 
         # Post-S13 H1: the direction's hold toggle as submitted, and what its render did (no paths).
         "hold_requested": record.hold_requested,
         "hold": end_hold.view_of((record.recipe or {}).get(end_hold.RECORD_KEY)),
+        # Post-S13 R1: the segment slot it belongs to, and how a redo made it (latest | body; no paths).
+        "slot": record.slot_id,
+        "redo": record.redo,
     }
+
+
+def _with_takes(views: list[dict[str, Any]], active: Mapping[int, int]) -> list[dict[str, Any]]:
+    """History entries marked with whether each published take is its segment's active take (post-S13 R1)."""
+    for view in views:
+        if view.get("bundle_id"):
+            view["active_take"] = view["revision"] == active.get(view["slot"], view["slot"])
+    return views
 
 
 def _reference_view(slot: int, ref: ReferenceImage, loras: dict[str, IdentityLora] | None = None) -> dict[str, Any]:
@@ -929,19 +958,27 @@ def _segments(rt: Any, lib: MediaLibrary, snap: SceneSnapshot) -> list[dict[str,
 # --- the timeline (post-S13 D7): every scene, earlier ones view-only, and the scene export ------------
 
 
-def _segment_records(records: Sequence[SessionRecord]) -> list[SessionRecord]:
-    """The published revisions that carry a segment (an image-only opening has no video), oldest first."""
-    return [r for r in records if r.status == "published" and r.result.bundle_id and r.kind != "literal_anchor"]
+def _segment_records(records: Sequence[SessionRecord], active: Mapping[int, int] | None = None) -> list[SessionRecord]:
+    """The scene's segments: each slot's active take (post-S13 R1) that carries a segment (an image-only opening has no
+    video), in slot order."""
+    return takes.active_segments(records, active or {})
 
 
-def scene_media(lib: MediaLibrary, records: Sequence[SessionRecord]) -> tuple[list[dict[str, Any]], list[ExportClip],
-                                                                              list[MissingClip]]:  # fmt: skip
+def active_takes(rt: Any, epoch: int | None = None) -> dict[int, int]:
+    """The runtime's active take per slot (post-S13 R1); a runtime without takes has only first takes."""
+    view = getattr(rt, "active_takes", None)
+    return {} if view is None else view(epoch)
+
+
+def scene_media(lib: MediaLibrary, records: Sequence[SessionRecord], active: Mapping[int, int] | None = None,
+                ) -> tuple[list[dict[str, Any]], list[ExportClip], list[MissingClip]]:  # fmt: skip
     """One scene's playable segments (verified, as the player gets them), the same as export clips, and the
-    published segments whose video is gone (reclaimed): the player skips those and the export reports them."""
+    published segments whose video is gone (reclaimed): the player skips those and the export reports them.
+    Post-S13 R1: each segment is its slot's active take."""
     segments: list[dict[str, Any]] = []
     clips: list[ExportClip] = []
     missing: list[MissingClip] = []
-    for record in _segment_records(records):
+    for record in _segment_records(records, active):
         bundle_id = record.result.bundle_id
         assert bundle_id is not None
         view = lib.segment_view(bundle_id, record.revision)
@@ -967,10 +1004,10 @@ def _scene_title(row: Any, records: Sequence[SessionRecord]) -> str | None:
 
 
 def scene_summary(lib: MediaLibrary, row: Any, started_at: str, records: Sequence[SessionRecord],
-                  current_epoch: int) -> dict[str, Any]:  # fmt: skip
+                  current_epoch: int, active: Mapping[int, int] | None = None) -> dict[str, Any]:  # fmt: skip
     """One entry of the scene list (cheap: segment files are checked, not hashed)."""
     frames = fps = available = missing = 0
-    for record in _segment_records(records):
+    for record in _segment_records(records, active):
         timing = lib.segment_timing(record.result.bundle_id or "")
         if timing is None:
             missing += 1
@@ -995,7 +1032,8 @@ def scene_summary(lib: MediaLibrary, row: Any, started_at: str, records: Sequenc
         "frames": frames,
         "fps": fps or recipe.FPS,
         "duration_s": frames / (fps or recipe.FPS),
-        "directions": sum(1 for r in records if r.kind == "continuation"),
+        "directions": sum(1 for r in records if r.kind == "continuation" and r.slot is None),
+        "redos": sum(1 for r in records if r.slot is not None),  # post-S13 R1: new takes of its segments
         "preview": preview,
     }
 
@@ -1238,6 +1276,59 @@ def create_app(
                                                     lambda: submit_scene(body.instruction, body.direct, body.hold))  # fmt: skip
         return _json(payload, status, {"Idempotent-Replayed": "true"} if replayed else None)
 
+    # -- redo a segment (post-S13 R1) ------------------------------------------------------
+
+    def submit_redo(body: RedoBody) -> tuple[int, dict[str, Any]]:
+        rt = runtime()
+        try:
+            revision = rt.submit_redo(body.slot, body.instruction, direct=body.direct, hold=body.hold)
+        except KeyError:
+            return 404, {"detail": "that segment is not part of the current scene"}
+        except SubmissionRejected as exc:
+            return 409, {"detail": str(exc)}
+        record = rt.snapshot().record(revision)
+        return 202, {
+            "revision": revision,
+            "epoch": None if record is None else record.epoch,
+            "status": None if record is None else str(record.status),
+            "slot": body.slot,
+            "mode": None if record is None or record.redo is None else record.redo.get("mode"),
+            "instruction": body.instruction,
+            "direct": body.direct,
+            "hold": body.hold,
+        }
+
+    @app.post("/api/scene/redo")
+    def redo(body: RedoBody, request: Request) -> JSONResponse:
+        key = _idempotency_key(request)
+        if not body.instruction.strip():
+            raise HTTPException(422, "the direction is empty")
+        fingerprint = _fingerprint(b"redo:%d" % body.slot, body.instruction.encode("utf-8"),
+                                   b"direct" if body.direct else b"director",
+                                   *([] if body.hold is None else [b"hold=%d" % body.hold]))  # fmt: skip
+        status, payload, replayed = idempotency.run("redo", key, fingerprint, lambda: submit_redo(body))
+        return _json(payload, status, {"Idempotent-Replayed": "true"} if replayed else None)
+
+    @app.put("/api/scene/takes/{slot}")
+    def select_take(slot: int, body: TakeBody) -> JSONResponse:
+        rt = runtime()
+        try:
+            rt.select_take(slot, body.revision)
+        except KeyError:
+            raise HTTPException(404, "no such take of a segment of the current scene") from None
+        except SubmissionRejected as exc:
+            return _json({"detail": str(exc)}, 409)
+        snap = rt.snapshot()
+        return _json({"slot": slot, "active": body.revision, "takes": scene_takes(rt, snap)})
+
+    def scene_takes(rt: Any, snap: SceneSnapshot) -> list[dict[str, Any]]:
+        """The current scene's segments and their takes (post-S13 R1), as the history's take lists show them."""
+        if not snap.epoch:
+            return []
+        records = rt.scene_records(snap.epoch) if hasattr(rt, "scene_records") else snap.records
+        return takes.slot_views(records, active_takes(rt, snap.epoch), snap.head_slot,
+                                live=str(snap.epoch_status) == "ready")  # fmt: skip
+
     # -- state and events ----------------------------------------------------------------
 
     @app.get("/api/state")
@@ -1261,6 +1352,10 @@ def create_app(
                 # Post-S13 L1b: why new segments are refused now (an actor's LoRA trains), or None.
                 "renders_paused": getattr(rt, "renders_paused", None),
                 "segments": _segments(rt, lib, snap),
+                # Post-S13 R1: each segment's takes (which one plays; which can be switched to) and the redo notes.
+                "takes": scene_takes(rt, snap),
+                "redo": {"body_experimental": recipe.REDO_BODY_EXPERIMENTAL, "body_note": recipe.REDO_BODY_NOTE,
+                         "tail_frames": recipe.REDO_TAIL_FRAMES},  # fmt: skip
                 "scene_media": (_media_status(rt) or {}).get("scene"),
                 "current": None
                 if snap.head_bundle_id is None
@@ -1291,7 +1386,7 @@ def create_app(
 
     def enrich(event: StateEvent) -> dict[str, Any]:
         lib: MediaLibrary = holder["library"]
-        if event.kind == "bundle.published":
+        if event.kind in ("bundle.published", "take.selected"):  # post-S13 R1: a take switch plays another bundle
             bundle_id = event.data.get("bundle_id")
             return {"media": lib.bundle_view(bundle_id), "segment": lib.segment_view(bundle_id, event.revision)}
         if event.kind == "scene.epoch":
@@ -1752,7 +1847,8 @@ def create_app(
         by_epoch: dict[int, list[SessionRecord]] = {}
         for record in rt.scene_records():
             by_epoch.setdefault(record.epoch, []).append(record)
-        items = [scene_summary(lib, row, started, by_epoch.get(row.epoch, []), current)
+        chosen = active_takes(rt)
+        items = [scene_summary(lib, row, started, by_epoch.get(row.epoch, []), current, chosen)
                  for row, started in rt.scene_list()]  # fmt: skip
         return _json({"current": current, "scenes": items[::-1]})  # newest first
 
@@ -1761,12 +1857,18 @@ def create_app(
         rt, lib = runtime(), library()
         row, started = scene_or_404(rt, epoch)
         records = rt.scene_records(epoch)
-        segments, _, missing = scene_media(lib, records)
+        chosen = active_takes(rt, epoch)
+        segments, _, missing = scene_media(lib, records, chosen)
+        snap = rt.snapshot()
+        current = epoch == snap.epoch
         return _json({
-            "scene": scene_summary(lib, row, started, records, rt.snapshot().epoch),
+            "scene": scene_summary(lib, row, started, records, snap.epoch, chosen),
             "segments": segments,  # every playable segment, oldest first (the player's timeline)
             "missing": [m.to_json() for m in missing],  # published segments whose video is gone
-            "revisions": [_revision_view(r, lib, light=True) for r in records],
+            "revisions": _with_takes([_revision_view(r, lib, light=True) for r in records], chosen),
+            # Post-S13 R1: each segment's takes (an earlier scene's are listed, never switched).
+            "takes": takes.slot_views(records, chosen, snap.head_slot if current else None,
+                                      live=current and str(snap.epoch_status) == "ready"),
         })  # fmt: skip
 
     @app.get("/api/history")
@@ -1774,13 +1876,14 @@ def create_app(
         rt, lib = runtime(), library()
         records = rt.scene_records(limit=min(max(int(limit), 1), HISTORY_LIMIT))
         return _json({"current": rt.snapshot().epoch,
-                      "revisions": [_revision_view(r, lib, light=True) for r in records]})  # fmt: skip
+                      "revisions": _with_takes([_revision_view(r, lib, light=True) for r in records],
+                                               active_takes(rt))})  # fmt: skip
 
     @app.post("/api/scenes/{epoch}/export")
     def export_scene(epoch: int) -> JSONResponse:
         rt, lib = runtime(), library()
         scene_or_404(rt, epoch)
-        _, clips, missing = scene_media(lib, rt.scene_records(epoch))
+        _, clips, missing = scene_media(lib, rt.scene_records(epoch), active_takes(rt, epoch))
         try:
             job = exports().start(epoch, clips, missing)
         except ExportBusy as exc:

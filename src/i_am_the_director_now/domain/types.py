@@ -81,6 +81,13 @@ class Lane(StrEnum):
     INLINE = "inline"
 
 
+class RedoMode(StrEnum):
+    """How a redo makes a new take of a segment (post-S13 R1)."""
+
+    LATEST = "latest"  # the scene's latest segment: a free new take from the same start; its anchor becomes the head
+    BODY = "body"  # an earlier segment: the same start and the old take's last frames kept, so its anchor stays
+
+
 @dataclass(frozen=True)
 class RenderProfile:
     width: int
@@ -204,6 +211,45 @@ class Proposal:
 
 
 @dataclass(frozen=True)
+class RedoSpec:
+    """What a redo re-renders (post-S13 R1), resolved by the runtime from the stored scene.
+
+    A segment's ``slot`` is the revision that first published it; its takes are that revision and every redo of it.
+    ``replaces`` is the slot's active take when the redo was submitted: the redo publishes only while it still is.
+    The new take starts exactly as that take did: from ``base`` (anchor k-1 as frame 0, its action's tail as the
+    motion prefix; ``None``: the slot is the scene's seeded opening, which starts from the upload) with the scene
+    reference frame as it was before the slot (``reference``, ``reference_note``) and the director context after
+    slot k-1 (``base_context``). A body redo also keeps the old take's end: ``end_anchor`` (anchor k, kept byte for
+    byte) and ``tail_path`` (the old take's published action, whose last frames it keeps).
+    """
+
+    mode: RedoMode
+    slot: int
+    replaces: int
+    replaces_bundle_id: str
+    position: int  # the segment's 1-based place in the scene (for the page)
+    base: AnchorInfo | None
+    base_context: SceneContext
+    reference: AnchorInfo | None = None
+    reference_note: str | None = None
+    end_anchor: AnchorInfo | None = None
+    tail_path: str | None = None
+    tail_frames: int = 0  # how many of the old take's last frames a body redo keeps (recipe.REDO_TAIL_FRAMES)
+
+    def record(self) -> dict[str, Any]:
+        """The ``redo`` part of the new take's session record (ids and hashes, no paths)."""
+        out: dict[str, Any] = {
+            "mode": str(self.mode), "slot": self.slot, "position": self.position, "replaces": self.replaces,
+            "replaces_bundle_id": self.replaces_bundle_id,
+            "start": "upload" if self.base is None else {"anchor_id": self.base.anchor_id, "sha256": self.base.sha256},
+        }  # fmt: skip
+        if self.end_anchor is not None:
+            out["end"] = {"anchor_id": self.end_anchor.anchor_id, "sha256": self.end_anchor.sha256,
+                          "kept_frames": self.tail_frames}  # fmt: skip
+        return out
+
+
+@dataclass(frozen=True)
 class JobSpec:
     """One render transaction on the GPU lane (a rendered segment, or an image-only scene's A0)."""
 
@@ -231,6 +277,8 @@ class JobSpec:
     starting_image: UploadRef | None = None
     # Post-S13 H1: the direction's hold toggle as submitted (None: the scene's "Hold" switch decides).
     hold_requested: bool | None = None
+    # Post-S13 R1: a redo's new take of an existing segment (None: a new segment).
+    redo: RedoSpec | None = None
 
     @property
     def bundle_id(self) -> str:
@@ -285,6 +333,40 @@ class InstructionSubmitted:
     at: float | None = None
     direct: bool = False  # post-S13 D-ui: the text is the LTX prompt as typed (no director)
     hold: bool | None = None  # post-S13 H1: the direction's hold toggle (None: the scene's switch decides)
+
+
+@dataclass(frozen=True)
+class RedoSubmitted:
+    """Make a new take of an existing segment (post-S13 R1): ``text`` is its direction (editable), ``spec`` what the
+    runtime resolved from the stored scene. ``hold``: the direction's hold toggle (a latest redo only)."""
+
+    text: str
+    spec: RedoSpec
+    at: float | None = None
+    direct: bool = False
+    hold: bool | None = None
+
+
+@dataclass(frozen=True)
+class TakeSelected:
+    """Make ``take`` (a published take of ``slot``) the slot's active take (post-S13 R1).
+
+    ``replaces``: the active take the runtime saw, with its anchor's SHA-256. ``anchor`` is ``take``'s committed
+    anchor where it lives now. For the scene's latest segment the head changes to it: ``base_context`` (the director
+    context after the slot before) and ``reference`` / ``reference_note`` (the scene reference frame before the slot)
+    rebuild what its publish committed. An earlier segment switches only between takes that end on the same anchor.
+    """
+
+    slot: int
+    take: SessionRecord
+    anchor: AnchorInfo
+    replaces: int
+    replaces_bundle_id: str
+    replaces_anchor_sha256: str
+    base_context: SceneContext | None = None
+    reference: AnchorInfo | None = None
+    reference_note: str | None = None
+    at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -398,6 +480,8 @@ class JobFailed:
 InputEvent = (
     SeedSubmitted
     | InstructionSubmitted
+    | RedoSubmitted
+    | TakeSelected
     | ReferencesChanged
     | DirectorPromptObserved
     | RenderProgress
@@ -566,6 +650,15 @@ class SessionRecord:
     # Post-S13 H1: the direction's hold toggle as the user submitted it (None: the scene's switch decided, or an
     # earlier build's revision). What the render did is ``recipe["hold"]``.
     hold_requested: bool | None = None
+    # Post-S13 R1: a redo revision is a new take of an existing segment: ``slot`` is that segment's first revision
+    # (None: the revision is its own slot) and ``redo`` how it was made (RedoSpec.record()).
+    slot: int | None = None
+    redo: dict[str, Any] | None = None
+
+    @property
+    def slot_id(self) -> int:
+        """The segment slot this revision belongs to (its own revision unless it is a redo)."""
+        return self.revision if self.slot is None else self.slot
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)
@@ -610,6 +703,9 @@ class SceneSnapshot:
     last_error: str | None
     reference_anchor: AnchorInfo | None = None  # the scene's reference frame (post-S13 D5c)
     references: tuple[ReferenceImage, ...] = ()  # the scene's current user-supplied reference set (post-S13 I4)
+    # Post-S13 R1: the scene's active take per slot where it is not the slot's first take, and the head's slot.
+    takes: tuple[tuple[int, int], ...] = ()
+    head_slot: int | None = None
 
     def record(self, revision: int) -> SessionRecord | None:
         return next((r for r in self.records if r.revision == revision), None)
@@ -636,6 +732,8 @@ class SceneSnapshot:
             "last_error": self.last_error,
             "reference_anchor": None if self.reference_anchor is None else self.reference_anchor.to_json(),
             "references": [r.to_json() for r in self.references],
+            "takes": {str(slot): revision for slot, revision in self.takes},
+            "head_slot": self.head_slot,
         }
 
 
@@ -680,6 +778,9 @@ class RestoredScene:
     # The scene's reference set (post-S13 I4) as recovery re-verified it: an image that is missing or no
     # longer matches its SHA-256 keeps its slot with that status and is left out of every render.
     references: tuple[ReferenceImage, ...] = ()
+    # Post-S13 R1: the epoch's active take per slot where it is not the slot's first take, and the head's slot.
+    takes: tuple[tuple[int, int], ...] = ()
+    head_slot: int | None = None
 
 
 @dataclass(frozen=True)
@@ -694,3 +795,8 @@ class Step:
     epoch_start: EpochStart | None = None  # a new epoch began in this step
     epoch_status: tuple[int, EpochStatus] | None = None  # (epoch, status) when the status changed
     references: tuple[int, tuple[ReferenceImage, ...]] | None = None  # (epoch, new set) when the user changed it
+    # Post-S13 R1: (epoch, slot, active take) per slot whose active take changed; a take published without moving the
+    # head (a body redo: bundle id, epoch, revision); a new context revision committed without a head change.
+    takes: tuple[tuple[int, int, int], ...] = ()
+    take_published: tuple[str, int, int] | None = None
+    context: SceneContext | None = None

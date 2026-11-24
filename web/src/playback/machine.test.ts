@@ -272,3 +272,26 @@ describe("pause and play from here (post-S13 D7)", () => {
     expect(next.start).toBeNull();
   });
 });
+
+describe("a segment's take replaced in place (post-S13 R1)", () => {
+  it("keeps the timeline's order and plays the new take where the old one was", () => {
+    const s = play(scene(["a", "b", "c"]), "a");
+    const next = reducePlayback(s, { type: "replaced", old: "b", segment: seg("b2") });
+    expect(next.segments.map((x) => x.bundleId)).toEqual(["a", "b2", "c"]);
+    expect(nextSegment(next)?.bundleId).toBe("b2");
+  });
+
+  it("lets the segment on screen finish and carries on after its new take", () => {
+    const s = play(scene(["a", "b", "c"]), "b");
+    const next = reducePlayback(s, { type: "replaced", old: "b", segment: seg("b2") });
+    expect(next.current).toBe("b2");
+    expect(nextSegment(next)?.bundleId).toBe("c");
+  });
+
+  it("ignores another scene's take and a take it already has", () => {
+    const s = play(scene(["a", "b"]), "a");
+    expect(reducePlayback(s, { type: "replaced", old: "b", segment: seg("x", 2) })).toBe(s);
+    expect(reducePlayback(s, { type: "replaced", old: "zz", segment: seg("x") })).toBe(s);
+    expect(reducePlayback(s, { type: "replaced", old: "b", segment: seg("a") })).toBe(s);
+  });
+});

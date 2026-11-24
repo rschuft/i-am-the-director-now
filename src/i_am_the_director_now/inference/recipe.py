@@ -132,6 +132,44 @@ def hold_guide_frame_idx(frames: int) -> int:
     """The pixel frame a held render's end still guides: the render's last frame."""
     return frames - 1
 
+
+# --- Redo a segment (post-S13 R1) ------------------------------------------------------------------------
+# A BODY REDO re-renders an earlier segment k with both ends pinned: it starts exactly as the old take did (anchor
+# k-1 as frame 0, the same motion prefix, the scene reference guide) and is end-conditioned on the OLD take's last
+# REDO_TAIL_FRAMES published frames, each an upstream ImageConditioningInput.guide at its own render frame, strength
+# REDO_TAIL_STRENGTH (H1's guide item, repeated). The published take is the new render's first REDO_TAIL_START frames
+# followed by the old take's last REDO_TAIL_FRAMES frames reused bit for bit (their H.264 packets copied), so the
+# anchor k and every later segment stay exactly as they were; the only new seam is body -> tail inside the segment.
+# One predeclared configuration: the tail is as long as the motion prefix plus its anchor (25 frames), never swept.
+# The packet copy needs a closed GOP at the tail: every render therefore encodes an IDR at published frame
+# REDO_TAIL_START (one extra keyframe, the picture is unchanged). A take made before that has none and can only be
+# redone while it is the scene's latest segment (a latest redo replaces the whole segment and pins nothing).
+# Basis: docs/build-provenance.md "Redo a segment (post-S13 R1)".
+REDO_TAIL_FRAMES = MOTION_PREFIX_FRAMES + 1  # 25: the motion prefix's 24 frames + its anchor
+REDO_TAIL_STRENGTH = 1.0  # H1's guide strength (clean keyframe tokens)
+REDO_TAIL_START = SEGMENT_FRAMES - REDO_TAIL_FRAMES  # 263: the first kept frame, and every segment's forced keyframe
+# The body's audio crosses into the old take's audio over this long (raised cosine) at the splice.
+REDO_AUDIO_CROSSFADE_S = AUDIO_EDGE_FADE_S
+# Post-measurement switch (docs/build-provenance.md): the body redo of an earlier segment is offered as experimental
+# (labelled, with the limitation shown) when its predeclared seam rule did not pass on every measured take.
+REDO_BODY_EXPERIMENTAL = True
+REDO_BODY_NOTE = ("The start and the end of this segment stay exactly as they are (the next segment still joins it "
+                  "frame for frame); only the middle is made again, so the new action must end where the old one "
+                  "ended.")
+
+
+def redo_tail_frame_indices(render_frames: int, prefix_frames: int | None) -> tuple[int, ...]:
+    """The render frames a body redo's tail guides sit at: the old take's last published frames, in place.
+
+    ``prefix_frames``: the request's motion prefix length (its frames + the anchor are dropped before the published
+    frames), or ``None`` for a render without one (published frame ``i`` is render frame ``i``).
+    """
+    lead = 0 if prefix_frames is None else prefix_frames + 1
+    first = lead + REDO_TAIL_START
+    if first + REDO_TAIL_FRAMES > render_frames:
+        raise ValueError(f"a {render_frames}-frame render has no room for the {REDO_TAIL_FRAMES}-frame pinned tail")
+    return tuple(range(first, first + REDO_TAIL_FRAMES))
+
 # --- Identity hold: MSR reference conditioning (post-S13 I5) ---------------------------------------
 # With identity hold on and the Licon MSR reference adapter loaded (models/reference_adapter.py), the
 # revision's references are VAE-encoded at each stage's size, given their learned slot embedding and

@@ -57,6 +57,13 @@ What it owns:
 * **GPU bundle switch** (post-S13 I5b). :class:`GpuBundleRequested` names the bundle later renders use
   (identity hold on or off). It takes effect only while no GPU transaction is active, i.e. before the next
   render is dispatched: a transaction always renders, validates and publishes with one bundle.
+* **Takes of a segment** (post-S13 R1). A segment's slot is the revision that first published it; a redo
+  (:class:`RedoSubmitted`, resolved by the runtime from the stored scene) is a new revision of that slot, queued like a
+  direction and published only as a validated bundle while the take it replaces is still the slot's active take. The
+  scene's latest segment is redone freely (its new anchor becomes the head; a waiting direction is superseded, a running
+  render refuses it); an earlier one keeps its start and its last frames (``RedoMode.BODY``: its package must end on the
+  segment's anchor, byte for byte; the head stays). :class:`TakeSelected` switches a slot's active take back (the latest
+  segment freely, an earlier one only between takes with the same anchor). A failed or superseded redo changes nothing.
 * **Render progress and prompt revisions** (post-S13 D-ui). The worker's progress of the active
   job's render is kept on the active job and emitted as ``job.progress`` (no record changes). Each
   record lists the fingerprint of every built-in prompt it used (``prompts``).
@@ -96,6 +103,9 @@ from i_am_the_director_now.domain.types import (
     Phase,
     Proposal,
     PublishBundle,
+    RedoMode,
+    RedoSpec,
+    RedoSubmitted,
     RenderAction,
     RenderOutcome,
     RenderProfile,
@@ -114,6 +124,7 @@ from i_am_the_director_now.domain.types import (
     StartOpeningDirection,
     StateEvent,
     Step,
+    TakeSelected,
     UploadRef,
 )
 from i_am_the_director_now.steering.scene_context import APPEARANCE_REQUESTED, SceneContext
@@ -131,6 +142,9 @@ def _reference_basis(anchor: AnchorInfo, context: SceneContext | None, *, openin
     if opening:
         return f"the scene's opening anchor (revision {anchor.revision})"
     return f"the result of the requested appearance change at revision {anchor.revision}"
+
+
+reference_basis = _reference_basis  # post-S13 R1: the runtime names a redo's reference frame the same way
 
 
 class SubmissionRejected(ValueError):
@@ -222,6 +236,9 @@ class _Revision:
     appearance_references: str | None = None  # the set the director composed the appearance from
     recipe: dict[str, Any] | None = None  # the render recipe record (post-S13 I5)
     hold_requested: bool | None = None  # the direction's hold toggle as submitted (post-S13 H1)
+    slot: int | None = None  # post-S13 R1: a redo's segment slot (None: its own slot)
+    redo: dict[str, Any] | None = None  # post-S13 R1: how the redo was made (RedoSpec.record())
+    redo_spec: RedoSpec | None = None  # post-S13 R1: what a live redo re-renders (not persisted)
 
     def record(self) -> SessionRecord:
         return SessionRecord(
@@ -251,6 +268,8 @@ class _Revision:
             references=self.references,
             recipe=self.recipe,
             hold_requested=self.hold_requested,
+            slot=self.slot,
+            redo=self.redo,
         )
 
     @classmethod
@@ -265,7 +284,7 @@ class _Revision:
             job_id=r.job_id, result=r.result, error=r.error, timings=dict(r.timings_ms),
             appearance=r.appearance, appearance_origin=r.appearance_origin, conditioning=r.conditioning,
             direct=r.direction_mode is DirectionMode.DIRECT, prompts=dict(r.prompts or {}), references=r.references,
-            recipe=r.recipe, hold_requested=r.hold_requested,
+            recipe=r.recipe, hold_requested=r.hold_requested, slot=r.slot, redo=r.redo,
         )  # fmt: skip
 
 
@@ -327,6 +346,13 @@ class Coordinator:
         self._changed: dict[int, None] = {}
         self._commit: tuple[AnchorInfo, str, SceneContext] | None = None
         self._epoch_start: EpochStart | None = None
+        # Post-S13 R1: the epoch's active take per slot (absent: the slot's own revision) and the head's slot; per step
+        # the active-take changes, a take published without a head change, and a context committed without one.
+        self._takes: dict[int, int] = {}
+        self._head_slot: int | None = None
+        self._take_changes: list[tuple[int, int, int]] = []
+        self._take_published: tuple[str, int, int] | None = None
+        self._context_step: SceneContext | None = None
         if restored is not None:
             self._restore(restored)
 
@@ -349,6 +375,8 @@ class Coordinator:
         self._context, self._last_error = r.context, r.last_error
         self._profile = r.profile or self.config.profile
         self._reference = r.reference_anchor
+        self._takes = dict(r.takes)
+        self._head_slot = r.head_slot if r.head_slot is not None else r.head_revision
         self._references = tuple(r.references)
         self._references_last = self._bindings_last = self._views_last = None
         for record in sorted(r.records, key=lambda rec: rec.revision):
@@ -373,10 +401,13 @@ class Coordinator:
         self._effects, self._events, self._changed, self._commit = [], [], {}, None
         self._epoch_start = None
         self._references_step = None
+        self._take_changes, self._take_published, self._context_step = [], None, None
         status_before = (self._epoch, self._status)
         handlers = {
             SeedSubmitted: self._on_seed,
             InstructionSubmitted: self._on_instruction,
+            RedoSubmitted: self._on_redo,
+            TakeSelected: self._on_take,
             ReferencesChanged: self._on_references,
             GpuBundleRequested: self._on_bundle_requested,
             DirectorPromptObserved: self._on_prompt,
@@ -399,6 +430,7 @@ class Coordinator:
         step = Step(
             tuple(self._effects), tuple(self._events), records, revision, self._commit, self._epoch_start,
             status_after if status_after != status_before else None, self._references_step,
+            tuple(self._take_changes), self._take_published, self._context_step,
         )  # fmt: skip
         self._prune()
         return step
@@ -431,6 +463,8 @@ class Coordinator:
             records=tuple(self._revisions[r].record() for r in sorted(self._revisions)),
             last_error=self._last_error,
             references=self._references,
+            takes=tuple(sorted((s, r) for s, r in self._takes.items() if s != r)),
+            head_slot=self._head_slot,
         )
 
     # -- bookkeeping -------------------------------------------------------------------
@@ -528,6 +562,7 @@ class Coordinator:
         self._profile = profile
         self._preview = UploadRef(ev.image_path, ev.image_sha256)
         self._head_anchor = self._head_bundle = self._head_revision = None
+        self._takes, self._head_slot = {}, None
         self._reference, self._reference_note = None, "the scene's opening is not committed yet"
         self._references, self._references_last, self._bindings_last = references, None, None
         self._views_last = None
@@ -621,6 +656,142 @@ class Coordinator:
         if ev.direct:
             self._resolve_direct(rec)
         return revision
+
+    # -- takes of a segment (post-S13 R1) --------------------------------------------------------
+
+    def _active_take(self, slot: int) -> int:
+        return self._takes.get(slot, slot)
+
+    def _busy(self) -> bool:
+        """A GPU transaction runs or a direction waits (directing, directed, queued)."""
+        pending = self._rev(self._pending)
+        return (self._active is not None and not self._active.stale) or (
+            pending is not None and pending.phase not in TERMINAL_PHASES)  # fmt: skip
+
+    def _check_scene_ready(self, what: str) -> None:
+        if self._status is EpochStatus.NONE:
+            raise SubmissionRejected("no scene yet: upload a starting image first")
+        if self._status is EpochStatus.FAILED:
+            raise SubmissionRejected("the scene opening failed: upload a starting image again")
+        if self._status is not EpochStatus.READY:
+            raise SubmissionRejected(f"the scene's opening is not committed yet: {what} once it is")
+
+    def _on_redo(self, ev: RedoSubmitted) -> int:
+        """A new take of an existing segment (post-S13 R1), queued like a direction.
+
+        The scene's latest segment is redone freely: a direction that waits for the GPU is superseded (the newest
+        replaces the pending one), but a render in progress is never interrupted, so a latest redo is refused while
+        one runs (when it publishes, the segment is no longer the latest). An earlier segment is redone with both
+        ends pinned; it waits for nothing and replaces nothing, so it is refused while anything is queued or rendering.
+        """
+        spec = ev.spec
+        self._check_scene_ready("redo a segment")
+        text = ev.text
+        if not isinstance(text, str) or not text.strip():
+            raise SubmissionRejected("the redo's direction is empty")
+        if len(text) > MAX_TEXT_CHARS:
+            raise SubmissionRejected(f"the redo's direction is longer than {MAX_TEXT_CHARS} characters")
+        if spec.mode is RedoMode.LATEST:
+            if spec.slot != self._head_slot or spec.replaces != self._head_revision:
+                raise SubmissionRejected("that segment is no longer the scene's latest one; reload and try again")
+            if self._active is not None and not self._active.stale:
+                raise SubmissionRejected("a segment is being made: redo the latest segment after it is published")
+        else:
+            if spec.slot == self._head_slot:
+                raise SubmissionRejected("the scene's latest segment is redone freely, not with its ends pinned")
+            if spec.replaces != self._active_take(spec.slot):
+                raise SubmissionRejected("that segment's active take changed; reload and try again")
+            if spec.end_anchor is None or spec.tail_path is None:
+                raise SubmissionRejected("an earlier segment's redo needs its pinned end")
+            if self._busy():
+                raise SubmissionRejected("a direction is queued or being made: redo an earlier segment after it is "
+                                         "published")  # fmt: skip
+        revision = self._take_revision()
+        previous = self._rev(self._pending)
+        if previous is not None and previous.phase not in TERMINAL_PHASES:
+            self._set_phase(previous, Phase.SUPERSEDED, reason=f"replaced by redo revision {revision}")
+        kind = RevisionKind.SEEDED_OPENING if spec.base is None else RevisionKind.CONTINUATION
+        rec = _Revision(revision, self._epoch, kind, text, Phase.RECEIVED, self._profile, ev.at)
+        rec.slot, rec.redo, rec.redo_spec = spec.slot, spec.record(), spec
+        if spec.mode is RedoMode.LATEST:  # the hold applies as to a new direction; a pinned end needs none
+            rec.hold_requested = None if ev.hold is None else bool(ev.hold)
+        self._revisions[revision] = rec
+        self._take_references(rec)
+        self._set_phase(rec, Phase.RECEIVED, redo=str(spec.mode), slot=spec.slot, replaces=spec.replaces)
+        self._pending = revision
+        self._set_phase(rec, Phase.QUEUED, waiting_for="GPU" if ev.direct else "director")
+        if ev.direct:
+            self._resolve_direct(rec)
+        return revision
+
+    def _on_take(self, ev: TakeSelected) -> None:
+        """Switch a segment's active take (post-S13 R1); a step without a revision."""
+        self._check_scene_ready("switch takes")
+        if self._busy():
+            raise SubmissionRejected("a direction is queued or being made: switch takes after it is published")
+        current = self._active_take(ev.slot)
+        if ev.replaces != current:
+            raise SubmissionRejected("that segment's active take changed; reload and try again")
+        take = ev.take
+        if (take.slot_id != ev.slot or take.status is not Phase.PUBLISHED or take.epoch != self._epoch
+                or not take.result.bundle_id or take.kind is RevisionKind.LITERAL_ANCHOR):  # fmt: skip
+            raise SubmissionRejected("that is not a published take of this segment")
+        if take.revision == current:
+            return
+        latest = ev.slot == self._head_slot
+        if not latest and ev.anchor.sha256 != ev.replaces_anchor_sha256:
+            raise SubmissionRejected("an earlier segment can only switch between takes that end on the same frame "
+                                     "(the next segment continues from it)")  # fmt: skip
+        if latest and ev.base_context is None:
+            raise SubmissionRejected("the scene context before this segment is not known")
+        assert take.instruction is not None and take.result.bundle_id is not None
+        self._takes[ev.slot] = take.revision
+        self._take_changes.append((self._epoch, ev.slot, take.revision))
+        if latest:
+            assert ev.base_context is not None
+            anchor = ev.anchor
+            self._head_anchor, self._head_bundle, self._head_revision = anchor, take.result.bundle_id, take.revision
+            self._context = ev.base_context.with_committed_beat(
+                context_revision=self._take_context_revision(), revision=take.revision, requested=take.instruction,
+                appearance=take.appearance, appearance_origin=take.appearance_origin,
+                appearance_references=(take.references or {}).get("appearance_references"),
+            )  # fmt: skip
+            self._set_reference_after(anchor, take.kind is RevisionKind.SEEDED_OPENING, take.appearance_origin,
+                                      ev.reference, ev.reference_note)  # fmt: skip
+            self._commit = (anchor, take.result.bundle_id, self._context)
+        else:
+            self._replace_beat(current, take.revision, take.instruction)
+        self._emit("take.selected", take.revision, slot=ev.slot, bundle_id=take.result.bundle_id, replaces=current,
+                   replaces_bundle_id=ev.replaces_bundle_id, latest=latest)  # fmt: skip
+
+    def _set_reference_after(self, anchor: AnchorInfo, opening: bool, appearance_origin: str | None,
+                             base: AnchorInfo | None, base_note: str | None) -> None:  # fmt: skip
+        """The scene reference frame once ``anchor`` is the head again (a latest redo or take switch)."""
+        if opening or appearance_origin == APPEARANCE_REQUESTED:
+            self._reference = anchor
+            self._reference_note = _reference_basis(anchor, None, opening=opening)
+        else:
+            self._reference = base
+            self._reference_note = base_note or ("the scene's reference frame could not be restored"
+                                                 if base is None else _reference_basis(base, self._context))
+
+    def _replace_beat(self, replaced: int, revision: int, requested: str) -> None:
+        """An earlier segment's new take: its request replaces the old take's beat in the director context."""
+        if any(b.revision == replaced for b in self._context.recent_beats):
+            self._context = self._context.with_replaced_beat(
+                context_revision=self._take_context_revision(), replaced=replaced, revision=revision,
+                requested=requested,
+            )  # fmt: skip
+            self._context_step = self._context
+
+    def _redo_stale(self, spec: RedoSpec) -> str | None:
+        """Why a redo can no longer publish (``None``: it still can)."""
+        if spec.mode is RedoMode.LATEST:
+            if self._head_revision != spec.replaces:
+                return "the scene's latest segment changed since this redo was submitted"
+        elif self._active_take(spec.slot) != spec.replaces:
+            return "the segment's active take changed since this redo was submitted"
+        return None
 
     def _take_references(self, rec: _Revision) -> None:
         """The revision uses the scene's reference set as it is now (a later change applies from the next)."""
@@ -802,6 +973,8 @@ class Coordinator:
         if active is not None and not active.stale and active.job.kind is not RevisionKind.LITERAL_ANCHOR:
             return False  # a running action will move the anchor; direct against its result
         assert rec.instruction is not None
+        if rec.redo_spec is not None:
+            return self._direct_redo(rec, rec.redo_spec)
         eid = self._effect_id()
         self._director = _DirectorCall(eid, rec.revision, self._epoch)
         self._set_phase(rec, Phase.DIRECTING, anchor_id=self._head_anchor.anchor_id)
@@ -816,6 +989,42 @@ class Coordinator:
         )
         return True
 
+    def _direct_redo(self, rec: _Revision, spec: RedoSpec) -> bool:
+        """A redo's direction resolves against the segment's own start: anchor k-1 and the context after slot k-1
+        (the seeded opening's: the upload, as the opening did)."""
+        assert rec.instruction is not None and self._preview is not None
+        eid = self._effect_id()
+        self._director = _DirectorCall(eid, rec.revision, self._epoch)
+        if spec.base is None:
+            self._set_phase(rec, Phase.DIRECTING, image="upload")
+            self._effects.append(StartOpeningDirection(eid, self._epoch, rec.revision, self._preview.path,
+                                                       rec.instruction, self._prompt_sha, rec.ref_images))  # fmt: skip
+            return True
+        self._set_phase(rec, Phase.DIRECTING, anchor_id=spec.base.anchor_id)
+        context = spec.base_context
+        starting = None
+        if not rec.ref_images and context.appearance_references:
+            starting = self._preview.path
+        self._effects.append(
+            StartContinuationDirection(eid, self._epoch, rec.revision, spec.base, rec.instruction, context,
+                                       self._prompt_sha, rec.ref_images, starting)  # fmt: skip
+        )
+        return True
+
+    def _obsolete_redo(self, p: Proposal, spec: RedoSpec) -> tuple[str, str] | None:
+        assert self._preview is not None
+        if spec.base is None:
+            if p.image_sha256 != self._preview.sha256:
+                return "fail", "the director examined an image other than the normalized upload"
+            return self._obsolete_common(p)
+        if p.epoch != self._epoch:
+            return "redirect", f"computed for epoch {p.epoch}, the scene is epoch {self._epoch}"
+        if p.anchor_id != spec.base.anchor_id or p.image_sha256 != spec.base.sha256:
+            return "fail", f"the director examined an image other than the segment's start {spec.base.anchor_id}"
+        if p.context_revision != spec.base_context.context_revision:
+            return "fail", "the director used a context other than the one before this segment"
+        return self._obsolete_common(p)
+
     # -- GPU lane ----------------------------------------------------------------------
 
     def _job(self, rec: _Revision, render_mode: str | None, prompt: str | None, cond_path: str, cond_sha: str,
@@ -828,7 +1037,7 @@ class Coordinator:
         return JobSpec(
             job_id, rec.epoch, rec.revision, rec.kind, render_mode, prompt, cond_path, cond_sha, cond_anchor,
             job_seed(job_id, prompt), self._gpu_bundle, rec.profile, reference, reference_note, rec.ref_images,
-            self._preview, rec.hold_requested,
+            self._preview, rec.hold_requested, rec.redo_spec,
         )  # fmt: skip
 
     def _continuation_reference(self, proposal: Proposal) -> tuple[AnchorInfo | None, str]:
@@ -880,6 +1089,8 @@ class Coordinator:
         rec = self._rev(self._pending)
         if rec is None or rec.phase is not Phase.DIRECTED:
             return False
+        if rec.redo_spec is not None:
+            return self._dispatch_redo(rec, rec.redo_spec)
         if rec.direct:  # the typed text as is; the scene's reference frame still guides it
             head = self._head_anchor
             assert head is not None and rec.resolved_prompt is not None
@@ -901,6 +1112,34 @@ class Coordinator:
         assert rec.resolved_prompt is not None
         job = self._job(rec, "continuation", rec.resolved_prompt, head.path, head.sha256, head.anchor_id, reference,
                         note)  # fmt: skip
+        self._pending = None
+        return self._start_render(rec, job)
+
+    def _dispatch_redo(self, rec: _Revision, spec: RedoSpec) -> bool:
+        """Render a redo from the segment's own start (post-S13 R1), while it can still publish."""
+        stale = self._redo_stale(spec)
+        if stale is not None:
+            self._fail(rec, "redo", stale)
+            return True
+        if not rec.direct:
+            assert rec.proposal is not None
+            verdict = self._obsolete_redo(rec.proposal, spec)
+            if verdict is not None:
+                action, reason = verdict
+                if action == "fail":
+                    self._fail(rec, "director", reason)
+                else:
+                    self._drop_proposal(rec, reason)
+                return True
+        assert rec.resolved_prompt is not None and self._preview is not None
+        if spec.base is None:  # the seeded opening's take: from the upload, as the opening rendered
+            job = self._job(rec, "seeded_opening", rec.resolved_prompt, self._preview.path, self._preview.sha256, None)
+        else:
+            reference, note = spec.reference, spec.reference_note
+            if rec.proposal is not None and rec.proposal.appearance_origin == APPEARANCE_REQUESTED:
+                reference, note = self._continuation_reference(rec.proposal)
+            job = self._job(rec, "continuation", rec.resolved_prompt, spec.base.path, spec.base.sha256,
+                            spec.base.anchor_id, reference, note)  # fmt: skip
         self._pending = None
         return self._start_render(rec, job)
 
@@ -949,11 +1188,13 @@ class Coordinator:
             problems.append(f"render profile {out.profile} is not the scene's {self._profile}")
         if out.conditioning_sha256 != job.conditioning_sha256:
             problems.append("the conditioning image changed during dispatch")
-        if job.kind is RevisionKind.CONTINUATION:
+        if job.redo is not None:
+            problems += self._redo_problems(job)
+        elif job.kind is RevisionKind.CONTINUATION:
             head = self._head_anchor
             if head is None or head.sha256 != job.conditioning_sha256:
                 problems.append("its conditioning anchor is no longer the committed head")
-        elif job.kind is RevisionKind.SEEDED_OPENING:
+        if job.kind is RevisionKind.SEEDED_OPENING:
             if self._preview is None or self._preview.sha256 != job.conditioning_sha256:
                 problems.append("its first frame is not this epoch's upload")
         return problems
@@ -997,6 +1238,16 @@ class Coordinator:
             return
         anchor = AnchorInfo(anchor_id_for(rec.revision), ev.anchor_sha256, ev.anchor_path, rec.revision,
                             "render_last_frame")  # fmt: skip
+        spec = active.job.redo
+        if spec is not None and spec.mode is RedoMode.BODY:
+            # Post-S13 R1: a body redo keeps the old take's end, so it must end on exactly the segment's anchor.
+            end = spec.end_anchor
+            assert end is not None
+            if ev.anchor_sha256 != end.sha256:
+                self._reject(active, rec, "package", "the new take does not end on the segment's anchor (its kept "
+                             "frames did not survive packaging); the segment keeps its take")  # fmt: skip
+                return
+            anchor = AnchorInfo(end.anchor_id, end.sha256, ev.anchor_path, end.revision, "render_last_frame")
         active.staged_anchor = anchor
         self._set_phase(rec, Phase.PACKAGED, anchor_id=anchor.anchor_id, anchor_sha256=anchor.sha256)
         self._validate_and_publish(active, rec)
@@ -1030,10 +1281,26 @@ class Coordinator:
             problems.append(f"job of epoch {job.epoch}, scene is epoch {self._epoch}")
         if job.gpu_bundle_id != self._gpu_bundle:
             problems.append(f"rendered with {job.gpu_bundle_id}, active model bundle is {self._gpu_bundle}")
-        if job.kind is RevisionKind.CONTINUATION:
+        if job.redo is not None:
+            problems += self._redo_problems(job)
+        elif job.kind is RevisionKind.CONTINUATION:
             head = self._head_anchor
             if head is None or head.sha256 != job.conditioning_sha256:
                 problems.append("its conditioning anchor is no longer the committed head")
+        return problems
+
+    def _redo_problems(self, job: JobSpec) -> list[str]:
+        """A redo publishes only while it replaces the slot's active take, from the segment's own start."""
+        spec = job.redo
+        assert spec is not None
+        problems = []
+        stale = self._redo_stale(spec)
+        if stale is not None:
+            problems.append(stale)
+        start = self._preview.sha256 if spec.base is None and self._preview is not None else (
+            None if spec.base is None else spec.base.sha256)  # fmt: skip
+        if start != job.conditioning_sha256:
+            problems.append("its first frame is not the segment's start")
         return problems
 
     def _on_published(self, ev: BundlePublished) -> None:
@@ -1049,7 +1316,11 @@ class Coordinator:
             self._fail(rec, "publish", f"published bundle {ev.bundle_id} does not match job {job.job_id}")
             return
         anchor = AnchorInfo(staged.anchor_id, staged.sha256, ev.anchor_path, staged.revision, staged.source)
+        if job.redo is not None:
+            self._published_take(rec, job.redo, ev, anchor)
+            return
         self._head_anchor, self._head_bundle, self._head_revision = anchor, ev.bundle_id, rec.revision
+        self._head_slot = rec.revision
         if job.kind is not RevisionKind.CONTINUATION or rec.appearance_origin == APPEARANCE_REQUESTED:
             # The scene's reference frame: its committed opening anchor (A0), or the committed result
             # of a requested appearance change (post-S13 D5c); kept in the published bundle.
@@ -1079,6 +1350,43 @@ class Coordinator:
             anchor_sha256=anchor.sha256, context_revision=self._context.context_revision,
         )  # fmt: skip
         self._commit = (anchor, ev.bundle_id, self._context)
+
+    def _published_take(self, rec: _Revision, spec: RedoSpec, ev: BundlePublished, anchor: AnchorInfo) -> None:
+        """A redo's take is published (post-S13 R1): it becomes its slot's active take.
+
+        A latest redo's anchor becomes the head (nothing follows it); the scene context is the one after the slot
+        before, advanced by this take, and the scene reference frame what it was before the slot unless this take
+        set it (the opening's take, or a requested appearance change). A body redo ends on the segment's own anchor:
+        the head stays, and only the slot's beat in the director context changes to this take's request.
+        """
+        assert rec.instruction is not None
+        self._takes[spec.slot] = rec.revision
+        self._take_changes.append((rec.epoch, spec.slot, rec.revision))
+        rec.result = published_result(ev.bundle_id, True, anchor)
+        if ev.at is not None and rec.received_at is not None:
+            rec.timings["total_ms"] = round((ev.at - rec.received_at) * 1000.0, 1)
+        self._active = None
+        if spec.mode is RedoMode.LATEST:
+            self._head_anchor, self._head_bundle, self._head_revision = anchor, ev.bundle_id, rec.revision
+            self._head_slot = spec.slot
+            self._context = spec.base_context.with_committed_beat(
+                context_revision=self._take_context_revision(), revision=rec.revision, requested=rec.instruction,
+                appearance=rec.appearance, appearance_origin=rec.appearance_origin,
+                appearance_references=rec.appearance_references,
+            )  # fmt: skip
+            self._set_reference_after(anchor, spec.base is None, rec.appearance_origin, spec.reference,
+                                      spec.reference_note)  # fmt: skip
+            self._commit = (anchor, ev.bundle_id, self._context)
+        else:
+            self._replace_beat(spec.replaces, rec.revision, rec.instruction)
+            self._take_published = (ev.bundle_id, rec.epoch, rec.revision)
+        self._set_phase(rec, Phase.PUBLISHED, bundle_id=ev.bundle_id)
+        self._emit(
+            "bundle.published", rec.revision, bundle_id=ev.bundle_id, kind=ev.kind, anchor_id=anchor.anchor_id,
+            anchor_sha256=anchor.sha256, context_revision=self._context.context_revision, slot=spec.slot,
+            redo=str(spec.mode), replaces=spec.replaces, replaces_bundle_id=spec.replaces_bundle_id,
+            position=spec.position,
+        )  # fmt: skip
 
     def _on_job_failed(self, ev: JobFailed) -> None:
         found = self._gpu_outcome(ev, None)

@@ -175,8 +175,12 @@ _RECORD_COLUMNS = (
     "gpu_bundle_id", "cpu_director_id", "director_prompt_sha256", "context_revision", "settings_json",
     "boundary_anchor_id", "boundary_anchor_sha256", "job_id", "bundle_id", "action_id", "idle_id", "anchor_id",
     "anchor_sha256", "idle_source", "error", "timings_json", "appearance", "appearance_origin", "conditioning_json",
-    "prompts_json", "references_json", "recipe_json", "hold_requested",
+    "prompts_json", "references_json", "recipe_json", "hold_requested", "slot", "redo_json",
 )  # fmt: skip
+# Post-S13 R1: a revision's segment slot, and whether it is its slot's active take (no ``takes`` row: the slot's
+# own revision is). SQL fragments over ``scenes s LEFT JOIN takes t ON t.slot = <SLOT>``.
+_SLOT = "COALESCE(s.slot, s.revision)"
+_ACTIVE = f"s.revision = COALESCE(t.revision, {_SLOT})"
 
 
 def _record_values(r: SessionRecord) -> tuple[Any, ...]:
@@ -190,6 +194,7 @@ def _record_values(r: SessionRecord) -> tuple[Any, ...]:
         r.appearance_origin, None if r.conditioning is None else _json(r.conditioning),
         None if not r.prompts else _json(r.prompts), None if r.references is None else _json(r.references),
         None if r.recipe is None else _json(r.recipe), None if r.hold_requested is None else int(r.hold_requested),
+        r.slot, None if r.redo is None else _json(r.redo),
     )  # fmt: skip
 
 
@@ -222,6 +227,8 @@ def _record_from_row(row: sqlite3.Row) -> SessionRecord:
         references=None if row["references_json"] is None else json.loads(row["references_json"]),
         recipe=None if row["recipe_json"] is None else json.loads(row["recipe_json"]),
         hold_requested=None if row["hold_requested"] is None else bool(row["hold_requested"]),
+        slot=row["slot"],
+        redo=None if row["redo_json"] is None else json.loads(row["redo_json"]),
     )
 
 
@@ -312,7 +319,8 @@ class SqliteSceneStore:
 
     def save_step(self, step: Step) -> None:
         """Persist what one coordinator step changed, atomically (one transaction)."""
-        if not (step.records or step.commit or step.epoch_start or step.epoch_status or step.references):
+        if not (step.records or step.commit or step.epoch_start or step.epoch_status or step.references or step.takes
+                or step.take_published or step.context):  # fmt: skip
             return
         now = self._now()
         with self._transaction() as db:
@@ -322,6 +330,17 @@ class SqliteSceneStore:
                 self._upsert_record(db, record, now)
             if step.commit is not None:
                 self._commit_head(db, *step.commit, now)
+            if step.take_published is not None:  # post-S13 R1: a body redo's take (the head does not move)
+                bundle_id, epoch, revision = step.take_published
+                self._published_asset(db, bundle_id, epoch, revision, now)
+            if step.context is not None:
+                self._insert_context(db, step.context, now)
+            for epoch, slot, revision in step.takes:
+                db.execute(
+                    "INSERT INTO takes (slot, epoch, revision, updated_at) VALUES (?, ?, ?, ?)"
+                    " ON CONFLICT (slot) DO UPDATE SET revision = excluded.revision, updated_at = excluded.updated_at",
+                    (slot, epoch, revision, now),
+                )
             if step.epoch_status is not None:
                 epoch, status = step.epoch_status
                 db.execute("UPDATE sessions SET status = ?, updated_at = ? WHERE epoch = ?", (str(status), now, epoch))
@@ -409,12 +428,15 @@ class SqliteSceneStore:
         if changed != 1:
             raise ValueError(f"no persisted epoch {ctx.epoch} for committed bundle {bundle_id}")
         self._insert_context(db, ctx, now)
+        self._published_asset(db, bundle_id, ctx.epoch, anchor.revision, now)
+
+    def _published_asset(self, db: sqlite3.Connection, bundle_id: str, epoch: int, revision: int, now: str) -> None:
         db.execute(
             "INSERT INTO assets (id, kind, path, state, epoch, revision, note, updated_at)"
             " VALUES (?, 'bundle', ?, 'published', ?, ?, NULL, ?)"
             " ON CONFLICT (id) DO UPDATE SET state = 'published', epoch = excluded.epoch,"
             " revision = excluded.revision, note = NULL, updated_at = excluded.updated_at",
-            (f"bundle:{bundle_id}", f"published/{bundle_id}", ctx.epoch, anchor.revision, now),
+            (f"bundle:{bundle_id}", f"published/{bundle_id}", epoch, revision, now),
         )
 
     def record_orphans(self, orphans: Sequence[OrphanAsset]) -> None:
@@ -456,22 +478,58 @@ class SqliteSceneStore:
             )
 
     def epoch_opening_bundle(self, epoch: int) -> str | None:
-        """The committed bundle of ``epoch``'s opening revision (the bundle holding its A0)."""
+        """The committed bundle of ``epoch``'s opening (the bundle holding its A0: the opening slot's active take)."""
         rows = self._query(
-            "SELECT s.bundle_id FROM sessions e JOIN scenes s ON s.revision = e.opening_revision"
-            " WHERE e.epoch = ? AND s.status = 'published'",
+            f"SELECT s.bundle_id FROM sessions e JOIN scenes s ON {_SLOT} = e.opening_revision"
+            " LEFT JOIN takes t ON t.slot = e.opening_revision"
+            f" WHERE e.epoch = ? AND s.status = 'published' AND {_ACTIVE}",
             (epoch,),
         )
         return rows[0]["bundle_id"] if rows else None
 
     def epoch_bundles(self, epoch: int) -> list[str]:
-        """The epoch's published bundles in revision order (its segments, oldest first)."""
+        """The epoch's timeline: each slot's active published bundle in slot order (its segments, oldest first)."""
+        rows = self._query(
+            f"SELECT s.bundle_id FROM scenes s LEFT JOIN takes t ON t.slot = {_SLOT}"
+            f" WHERE s.epoch = ? AND s.status = 'published' AND s.bundle_id IS NOT NULL AND {_ACTIVE}"
+            f" ORDER BY {_SLOT}",
+            (epoch,),
+        )
+        return [row["bundle_id"] for row in rows]
+
+    def epoch_take_bundles(self, epoch: int) -> list[str]:
+        """Every published bundle of the epoch, every take of every slot (post-S13 R1), in revision order."""
         rows = self._query(
             "SELECT bundle_id FROM scenes WHERE epoch = ? AND status = 'published' AND bundle_id IS NOT NULL"
             " ORDER BY revision",
             (epoch,),
         )
         return [row["bundle_id"] for row in rows]
+
+    def active_takes(self, epoch: int | None = None) -> dict[int, int]:
+        """Slot -> active take for the slots whose active take is not their first revision (post-S13 R1)."""
+        where, params = ("WHERE epoch = ?", (epoch,)) if epoch is not None else ("", ())
+        return {row["slot"]: row["revision"] for row in self._query(f"SELECT slot, revision FROM takes {where}", params)}
+
+    def context_after_slot(self, epoch: int, slot: int | None, anchor_sha256: str | None) -> SceneContext | None:
+        """The director context as it was committed after ``slot`` ended on ``anchor_sha256`` (post-S13 R1: the
+        context a redo of the NEXT segment starts from); ``slot`` None: the epoch's first context (before its
+        opening). Its beats are the active takes up to that slot. None when no such context is stored."""
+        with self._lock:
+            if slot is None:
+                row = self._conn.execute(
+                    "SELECT * FROM contexts WHERE epoch = ? ORDER BY context_revision LIMIT 1", (epoch,)
+                ).fetchone()
+                upto = 0
+            else:
+                row = self._conn.execute(
+                    f"SELECT c.* FROM contexts c JOIN scenes s ON s.revision = c.anchor_revision"
+                    f" WHERE c.epoch = ? AND {_SLOT} = ? AND s.anchor_sha256 = ?"
+                    " ORDER BY c.context_revision DESC LIMIT 1",
+                    (epoch, slot, anchor_sha256),
+                ).fetchone()
+                upto = slot
+            return None if row is None else self._context_from_row(epoch, row, upto)
 
     def save_browser_leases(self, holder: str, leases: Sequence[tuple[str, str, str]], now: str) -> None:
         """Replace ``holder``'s browser leases with ``(media, asset_id, deadline)`` rows; prune expired ones."""
@@ -674,14 +732,20 @@ class SqliteSceneStore:
         """
         with self._lock:
             row = self._conn.execute(
-                "SELECT context_revision, anchor_revision, summary, appearance, appearance_origin,"
-                " appearance_revision, references_sha256 FROM contexts WHERE epoch = ?"
-                " ORDER BY context_revision DESC LIMIT 1",
-                (epoch,),
+                "SELECT * FROM contexts WHERE epoch = ? ORDER BY context_revision DESC LIMIT 1", (epoch,)
             ).fetchone()
             if row is None:
                 return SceneContext(epoch=epoch)
-            revision, anchor_revision = row["context_revision"], row["anchor_revision"]
+            anchor = self._conn.execute(
+                "SELECT COALESCE(slot, revision) FROM scenes WHERE revision = ?", (row["anchor_revision"],)
+            ).fetchone()
+            return self._context_from_row(epoch, row, row["anchor_revision"] if anchor is None else anchor[0])
+
+    def _context_from_row(self, epoch: int, row: sqlite3.Row, upto_slot: int) -> SceneContext:
+        """One stored context revision with its facts and the last committed beats: since post-S13 R1 the active take
+        of each slot up to ``upto_slot``, in slot order (the anchor's slot; before any redo, the anchor revision)."""
+        with self._lock:
+            revision = row["context_revision"]
 
             def facts(kind: str) -> list[sqlite3.Row]:
                 return self._conn.execute(
@@ -691,14 +755,15 @@ class SqliteSceneStore:
                 ).fetchall()[::-1]
 
             beats = self._conn.execute(
-                "SELECT revision, instruction, observed FROM scenes WHERE epoch = ? AND status = ?"
-                " AND kind != ? AND revision <= ? ORDER BY revision DESC LIMIT ?",
-                (epoch, str(Phase.PUBLISHED), str(RevisionKind.LITERAL_ANCHOR), anchor_revision, MAX_RECENT_BEATS),
+                f"SELECT s.revision, s.instruction, s.observed FROM scenes s LEFT JOIN takes t ON t.slot = {_SLOT}"
+                f" WHERE s.epoch = ? AND s.status = ? AND s.kind != ? AND {_ACTIVE} AND {_SLOT} <= ?"
+                f" ORDER BY {_SLOT} DESC LIMIT ?",
+                (epoch, str(Phase.PUBLISHED), str(RevisionKind.LITERAL_ANCHOR), upto_slot, MAX_RECENT_BEATS),
             ).fetchall()[::-1]
             return SceneContext(
                 epoch=epoch,
                 context_revision=revision,
-                anchor_revision=anchor_revision,
+                anchor_revision=row["anchor_revision"],
                 summary=row["summary"],
                 user_constraints=tuple(f["text"] for f in facts("user_constraint")),
                 observed=tuple(ObservedFact(f["text"], f["confidence"]) for f in facts("observed")),

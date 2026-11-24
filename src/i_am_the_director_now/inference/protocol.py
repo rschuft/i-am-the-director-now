@@ -63,6 +63,13 @@ input; it never becomes an anchor (the canonical next anchor is still the packag
 excludes ``reference_adapter`` and ``reference_sheet`` (identity hold): the two holds are not combined. Absent: the
 request is the one it always was, byte for byte.
 
+With the optional ``tail`` key (:class:`PinnedTail`, post-S13 R1: a body redo) the render is also end-conditioned on
+the old take's last ``recipe.REDO_TAIL_FRAMES`` published frames, each a ``guide`` at its own render frame (strength
+``recipe.REDO_TAIL_STRENGTH``), and the produced media keeps the new frames before them and the old take's frames from
+``recipe.REDO_TAIL_START`` on, bit for bit (their H.264 packets copied; ``complete`` then carries an optional ``splice``
+report). It excludes the end-frame hold. Absent: the request and ``complete`` are the ones they always were. Every
+render encodes an IDR at published frame ``recipe.REDO_TAIL_START`` so that its tail can later be kept this way.
+
 ``progress`` names the phase a job entered; inside ``diffusion`` it may also carry ``step`` and
 ``steps`` (post-S13 D-ui): the denoising steps finished so far out of the distilled schedule's total
 (stage 1 plus the stage-2 refinement). A progress line without them is the protocol-1 line it always
@@ -427,6 +434,48 @@ class MotionPrefix:
         return cls(data["path"], data["start_frame"], data["frames"], data["strength"])
 
 
+@dataclass(frozen=True)
+class PinnedTail:
+    """A body redo's pinned end (post-S13 R1): the slot's old take and the last frames it keeps.
+
+    Decoded frames ``start_frame .. start_frame + frames - 1`` of the local MP4 ``path`` (the old take's published
+    action) guide the render at their own frames (``recipe.redo_tail_frame_indices``), strength ``strength``; after
+    the encode the worker replaces the new render's frames from ``start_frame`` on with the old take's H.264 packets
+    (a closed GOP starts there), so the produced media ends on exactly the old take's frames and anchor.
+    """
+
+    path: str
+    start_frame: int
+    frames: int
+    strength: float
+
+    KEYS: ClassVar[tuple[str, ...]] = ("path", "start_frame", "frames", "strength")
+
+    def __post_init__(self) -> None:
+        checked_local_path(self.path, "pinned tail path")
+        if not self.path.lower().endswith(_VIDEO_SUFFIXES):
+            raise ProtocolError(f"pinned tail must be one of {_VIDEO_SUFFIXES}: {self.path!r}")
+        for key in ("start_frame", "frames"):
+            _int({key: getattr(self, key)}, key, low=0)
+        if (self.start_frame, self.frames) != (recipe.REDO_TAIL_START, recipe.REDO_TAIL_FRAMES):
+            raise ProtocolError(f"a pinned tail is the last {recipe.REDO_TAIL_FRAMES} frames from frame "
+                                f"{recipe.REDO_TAIL_START}, got {self.frames} from {self.start_frame}")
+        if isinstance(self.strength, bool) or not isinstance(self.strength, (int, float)):
+            raise ProtocolError("pinned tail strength must be a number")
+        if float(self.strength) != recipe.REDO_TAIL_STRENGTH:
+            raise ProtocolError(f"pinned tail strength must be {recipe.REDO_TAIL_STRENGTH}")
+
+    def to_json(self) -> dict[str, Any]:
+        return {"path": self.path, "start_frame": self.start_frame, "frames": self.frames, "strength": self.strength}
+
+    @classmethod
+    def from_json(cls, data: Any) -> PinnedTail:
+        if not isinstance(data, dict):
+            raise ProtocolError("tail must be an object")
+        _exact_keys(data, cls.KEYS, "tail")
+        return cls(data["path"], data["start_frame"], data["frames"], data["strength"])
+
+
 def expected_conditioning_shape(mode: str, frames: int, *, reference: bool = False,
                                 hold: bool = False) -> tuple[tuple[str, int, float], ...]:  # fmt: skip
     """(binding, frame_idx, strength) per item, as the locked recipe requires for ``mode``.
@@ -483,6 +532,8 @@ class RenderRequest:
     tone_hold: ToneHold | None = None
     # Post-S13 I7: condition on this reference sheet through the loaded IC-LoRA (identity hold); None: absent.
     reference_sheet: ReferenceSheetRef | None = None
+    # Post-S13 R1: a body redo's pinned end (the old take's last frames, guided and then kept); None: absent.
+    tail: PinnedTail | None = None
     type: str = field(default="render", init=False)
 
     KEYS: ClassVar[tuple[str, ...]] = (
@@ -492,7 +543,7 @@ class RenderRequest:
     # Absent means no prefix / no references: a request without them is exactly the protocol-1 request it
     # always was.
     OPTIONAL_KEYS: ClassVar[tuple[str, ...]] = ("prefix", "references", "reference_adapter", "tone_hold",
-                                                "reference_sheet")
+                                                "reference_sheet", "tail")
 
     def __post_init__(self) -> None:
         _job_id(self.job_id)
@@ -559,6 +610,24 @@ class RenderRequest:
                 raise ProtocolError("reference_sheet must be a ReferenceSheetRef")
             if self.reference_adapter is not None:
                 raise ProtocolError("a request conditions through a reference adapter or a reference sheet, not both")
+        if self.tail is not None:
+            if not isinstance(self.tail, PinnedTail):
+                raise ProtocolError("tail must be a PinnedTail")
+            if self.end_guide is not None:
+                raise ProtocolError("a pinned tail already fixes the end: it is not combined with the end-frame hold")
+            if self.output_frames != recipe.SEGMENT_FRAMES:
+                raise ProtocolError(f"a pinned tail needs a {recipe.SEGMENT_FRAMES}-frame segment")
+            try:
+                self.tail_frame_indices
+            except ValueError as exc:
+                raise ProtocolError(str(exc)) from None
+
+    @property
+    def tail_frame_indices(self) -> tuple[int, ...]:
+        """The render frames a pinned tail's frames guide (post-S13 R1); empty without one."""
+        if self.tail is None:
+            return ()
+        return recipe.redo_tail_frame_indices(self.frames, None if self.prefix is None else self.prefix.frames)
 
     @property
     def output_frames(self) -> int:
@@ -628,6 +697,8 @@ class RenderRequest:
             data["tone_hold"] = self.tone_hold.to_json()
         if self.reference_sheet is not None:
             data["reference_sheet"] = self.reference_sheet.to_json()
+        if self.tail is not None:
+            data["tail"] = self.tail.to_json()
         return data
 
     @classmethod
@@ -649,7 +720,10 @@ class RenderRequest:
             raise ProtocolError("tone_hold must be an object when present")
         if "reference_sheet" in data and data["reference_sheet"] is None:
             raise ProtocolError("reference_sheet must be an object when present")
+        if "tail" in data and data["tail"] is None:
+            raise ProtocolError("tail must be an object when present")
         return cls(
+            tail=PinnedTail.from_json(data["tail"]) if "tail" in data else None,
             reference_sheet=ReferenceSheetRef.from_json(data["reference_sheet"]) if "reference_sheet" in data else None,
             tone_hold=ToneHold.from_json(data["tone_hold"]) if "tone_hold" in data else None,
             references=references,
@@ -846,6 +920,8 @@ class Complete:
     jobs_completed: int
     # Post-S13 T1: what the tone hold did (only for a request with ``tone_hold``); None: the key is absent.
     tone: dict[str, Any] | None = None
+    # Post-S13 R1: how a pinned-tail render was spliced (only for a request with ``tail``); None: the key is absent.
+    splice: dict[str, Any] | None = None
     type: str = field(default="complete", init=False)
 
     KEYS: ClassVar[tuple[str, ...]] = (
@@ -863,13 +939,17 @@ class Complete:
         data["timings"] = dict(self.timings)
         if self.tone is not None:
             data["tone"] = self.tone
+        if self.splice is not None:
+            data["splice"] = self.splice
         return data
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Complete:
-        _exact_keys(data, cls.KEYS, "complete", optional=("tone",))
+        _exact_keys(data, cls.KEYS, "complete", optional=("tone", "splice"))
         if "tone" in data and not isinstance(data["tone"], dict):
             raise ProtocolError("tone must be an object when present")
+        if "splice" in data and not isinstance(data["splice"], dict):
+            raise ProtocolError("splice must be an object when present")
         timings = data["timings"]
         if not isinstance(timings, dict) or set(timings) != set(TIMING_KEYS):
             raise ProtocolError(f"timings must have exactly {TIMING_KEYS}")
@@ -901,6 +981,7 @@ class Complete:
             cuda_init_count=_int(data, "cuda_init_count", low=0),
             jobs_completed=_int(data, "jobs_completed", low=1),
             tone=data.get("tone"),
+            splice=data.get("splice"),
         )
 
 

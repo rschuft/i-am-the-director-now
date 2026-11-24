@@ -104,13 +104,26 @@ from typing import Any, Protocol
 import i_am_the_director_now.domain.end_hold as end_hold
 import i_am_the_director_now.domain.references as refs
 import i_am_the_director_now.domain.tone_hold as tones
-from i_am_the_director_now.domain.coordinator import Coordinator, CoordinatorConfig, SubmissionRejected
+from i_am_the_director_now.domain.coordinator import (
+    Coordinator,
+    CoordinatorConfig,
+    SubmissionRejected,
+    reference_basis,
+)
 from i_am_the_director_now.domain.types import (
     TERMINAL_PHASES,
     ActionPackaged,
     ActionRendered,
+    AnchorInfo,
     AnchorStaged,
     BundlePublished,
+    EpochStatus,
+    Phase,
+    RedoMode,
+    RedoSpec,
+    RedoSubmitted,
+    RevisionKind,
+    TakeSelected,
     DirectionFailed,
     DirectionResolved,
     DirectorPromptObserved,
@@ -144,6 +157,7 @@ from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.media import reference_sheet as sheets
 from i_am_the_director_now.inference.protocol import (
     Complete,
+    PinnedTail,
     Progress,
     ReferenceAdapterRef,
     ReferenceSheetRef,
@@ -164,7 +178,7 @@ from i_am_the_director_now.media.reference import choose_reference, no_reference
 from i_am_the_director_now.persistence.recovery import RecoveryReport, ids_after_existing_media, recover
 from i_am_the_director_now.persistence.store import MediaRoots, SessionRow, SqliteSceneStore
 from i_am_the_director_now.steering.director import AnchorRef, DescriptionKey, DirectorReference, DirectorResult
-from i_am_the_director_now.steering.scene_context import SceneContext
+from i_am_the_director_now.steering.scene_context import APPEARANCE_REQUESTED, SceneContext
 
 __all__ = [
     "DirectorPort",
@@ -273,6 +287,11 @@ class MediaPort(Protocol):
 
     def discard(self, staging_dir: Path) -> None: ...
 
+    def redo_tail_problem(self, action: Path) -> str | None:
+        """Post-S13 R1: why a take's last frames cannot be kept bit for bit (None: they can). Optional: a media
+        port without it accepts every take of this build."""
+        ...
+
 
 # --- real adapters -----------------------------------------------------------------------
 
@@ -379,6 +398,12 @@ class FFmpegMedia:
     def discard(self, staging_dir: Path) -> None:
         if Path(staging_dir).resolve().is_relative_to(self.staging_root.resolve()):
             shutil.rmtree(staging_dir, ignore_errors=True)
+
+    def redo_tail_problem(self, action: Path) -> str | None:
+        """Post-S13 R1: why a published take's last frames cannot be kept by a body redo (None: they can)."""
+        from i_am_the_director_now.media.redo import tail_keyframe_problem
+
+        return tail_keyframe_problem(self.tools, action, self.staging_root)
 
 
 MAX_JOB_ERROR_CHARS = 4000
@@ -876,6 +901,129 @@ class SceneRuntime:
         assert step.revision is not None
         return step.revision
 
+    # -- redo a segment (post-S13 R1) -----------------------------------------------------------------------
+
+    def submit_redo(self, slot: int, text: str, *, direct: bool = False, hold: bool | None = None) -> int:
+        """Queue a new take of segment ``slot`` of the current scene; return its revision.
+
+        The scene's latest segment is redone freely (``hold``: the direction's hold toggle, as for a new direction);
+        an earlier one keeps its start and its last frames (its hold does not apply). Raises ``KeyError`` for a slot
+        that is not a segment of the current scene and ``SubmissionRejected`` when the redo cannot be made now.
+        """
+        self._check_open()
+        self._check_renders()
+        if hold is not None and not isinstance(hold, bool):
+            raise SubmissionRejected("a direction's hold is on or off")
+        with self._lock:
+            spec = self._redo_spec(int(slot))
+            if spec.mode is RedoMode.BODY:
+                hold = None
+            step = self._deliver(RedoSubmitted(text, spec, self._clock(), direct, hold))
+        assert step.revision is not None
+        return step.revision
+
+    def select_take(self, slot: int, revision: int) -> None:
+        """Make take ``revision`` the active take of segment ``slot`` (raises ``KeyError`` / ``SubmissionRejected``)."""
+        self._check_open()
+        with self._lock:
+            epoch = self._coordinator.snapshot().epoch
+            slots = self._slots(epoch)
+            index = next((i for i, r in enumerate(slots) if r.slot_id == slot), None)
+            take = self.store.load_record(int(revision))
+            if index is None or take is None or take.epoch != epoch or take.slot_id != slot:
+                raise KeyError(f"no take {revision} of segment {slot} in the current scene")
+            if take.status is not Phase.PUBLISHED:
+                raise SubmissionRejected("that take was not published")
+            current = slots[index]
+            anchor = self._committed_anchor(take)
+            base_context = reference = note = None
+            if index == len(slots) - 1:
+                previous = slots[index - 1] if index > 0 else None
+                base_context = self._context_before(epoch, previous)
+                reference, note = self._reference_before(base_context, slots, previous)
+            assert current.result.bundle_id is not None and current.result.next_anchor_sha256 is not None
+            self._deliver(TakeSelected(slot, take, anchor, current.revision, current.result.bundle_id,
+                                       current.result.next_anchor_sha256, base_context, reference, note,
+                                       self._clock()))  # fmt: skip
+
+    def active_takes(self, epoch: int | None = None) -> dict[int, int]:
+        """Slot -> active take where it is not the slot's first revision (``None``: every scene)."""
+        return self.store.active_takes(epoch)
+
+    def _slots(self, epoch: int) -> list[SessionRecord]:
+        """The epoch's committed slots in order: each one's active published take (an image-only opening included)."""
+        if not epoch:
+            return []
+        active = self.store.active_takes(epoch)
+        found = [r for r in self.store.records(epoch=epoch)
+                 if r.status is Phase.PUBLISHED and r.result.bundle_id and r.revision == active.get(r.slot_id, r.slot_id)]
+        return sorted(found, key=lambda r: r.slot_id)
+
+    def _committed_anchor(self, record: SessionRecord) -> AnchorInfo:
+        """A published take's anchor where it lives now, verified with its bundle (raises SubmissionRejected)."""
+        result = record.result
+        info = self.media.inspect_published(result.bundle_id) if result.bundle_id else None
+        if info is None or not result.next_anchor_id or info.anchor_sha256 != result.next_anchor_sha256:
+            raise SubmissionRejected(f"the media of revision {record.revision} is missing or does not verify")
+        match = re.fullmatch(r"anchor_(\d+)", result.next_anchor_id)
+        source = "upload" if record.kind is RevisionKind.LITERAL_ANCHOR else "render_last_frame"
+        return AnchorInfo(result.next_anchor_id, info.anchor_sha256, os.path.realpath(info.anchor_path),
+                          int(match.group(1)) if match else record.revision, source)  # fmt: skip
+
+    def _context_before(self, epoch: int, previous: SessionRecord | None) -> SceneContext:
+        context = self.store.context_after_slot(epoch, None if previous is None else previous.slot_id,
+                                                None if previous is None else previous.result.next_anchor_sha256)  # fmt: skip
+        if context is None:
+            raise SubmissionRejected("the scene context before this segment is not stored; it cannot be redone")
+        return context
+
+    def _reference_before(self, context: SceneContext, slots: Sequence[SessionRecord],
+                          previous: SessionRecord | None) -> tuple[AnchorInfo | None, str | None]:  # fmt: skip
+        """The scene reference frame as it was before a segment (the recovery rule over the active takes)."""
+        if previous is None:
+            return None, None  # the seeded opening renders without one
+        requested = context.appearance_origin == APPEARANCE_REQUESTED and context.appearance_revision
+        record = self.store.load_record(context.appearance_revision) if requested else slots[0]
+        try:
+            if record is None:
+                raise SubmissionRejected("no record")
+            anchor = self._committed_anchor(record)
+        except SubmissionRejected:
+            return None, "the scene's reference frame could not be restored (its media is missing or does not verify)"
+        return anchor, reference_basis(anchor, None, opening=not requested)
+
+    def _redo_spec(self, slot: int) -> RedoSpec:
+        """What a redo of ``slot`` re-renders, from the stored scene (raises KeyError / SubmissionRejected)."""
+        snap = self._coordinator.snapshot()
+        if snap.epoch_status is not EpochStatus.READY:
+            raise SubmissionRejected("the scene has no committed segment to redo yet")
+        slots = self._slots(snap.epoch)
+        index = next((i for i, r in enumerate(slots) if r.slot_id == slot), None)
+        if index is None:
+            raise KeyError(f"segment {slot} is not part of the current scene")
+        take = slots[index]
+        if take.kind is RevisionKind.LITERAL_ANCHOR:
+            raise SubmissionRejected("the starting image is not a segment: it cannot be redone")
+        assert take.result.bundle_id is not None
+        previous = slots[index - 1] if index > 0 else None
+        if previous is None and take.kind is not RevisionKind.SEEDED_OPENING:
+            raise SubmissionRejected("this segment's start is not stored; it cannot be redone")
+        base = None if previous is None else self._committed_anchor(previous)
+        context = self._context_before(snap.epoch, previous)
+        reference, note = self._reference_before(context, slots, previous)
+        position = sum(1 for r in slots[: index + 1] if r.kind is not RevisionKind.LITERAL_ANCHOR)
+        common = dict(slot=slot, replaces=take.revision, replaces_bundle_id=take.result.bundle_id, position=position,
+                      base=base, base_context=context, reference=reference, reference_note=note)  # fmt: skip
+        if index == len(slots) - 1:
+            return RedoSpec(RedoMode.LATEST, **common)
+        end = self._committed_anchor(take)
+        tail = os.path.realpath(Path(self.media.published_root) / take.result.bundle_id / "action.mp4")
+        check = getattr(self.media, "redo_tail_problem", None)
+        problem = None if check is None else check(Path(tail))
+        if problem is not None:
+            raise SubmissionRejected(problem)
+        return RedoSpec(RedoMode.BODY, **common, end_anchor=end, tail_path=tail, tail_frames=recipe.REDO_TAIL_FRAMES)
+
     # -- observation ----------------------------------------------------------------
 
     def snapshot(self) -> SceneSnapshot:
@@ -1127,6 +1275,8 @@ class SceneRuntime:
         def release(code: str, detail: str | None = None, **extra: Any) -> tuple[None, dict[str, Any]]:
             return None, end_hold.record(held=False, reason=code, detail=detail, **base, **extra)
 
+        if job.redo is not None and job.redo.mode is RedoMode.BODY:  # post-S13 R1: its end is the old take's own
+            return release(end_hold.PINNED_END)
         if not wanted:
             return release(end_hold.NOT_HELD)
         if direction is None:
@@ -1342,9 +1492,11 @@ class SceneRuntime:
             hold("head", f"bundle:{snap.head_bundle_id}", asset=True)
         if snap.epoch:
             # Post-S13 E: every segment of the current scene stays, whatever it adds up to, so that
-            # the scene can be replayed from its first segment (Repeat scene).
-            for bundle_id in self.store.epoch_bundles(snap.epoch):
-                hold("scene", f"bundle:{bundle_id}", asset=True)
+            # the scene can be replayed from its first segment (Repeat scene). Post-S13 R1: so does every other take
+            # of its segments (the history lists them and can switch back to any of them).
+            active = set(self.store.epoch_bundles(snap.epoch))
+            for bundle_id in self.store.epoch_take_bundles(snap.epoch):
+                hold("scene" if bundle_id in active else "take", f"bundle:{bundle_id}", asset=True)
         if snap.head_anchor is not None:
             hold("head-anchor", snap.head_anchor.path)
         if snap.reference_anchor is not None:
@@ -1591,7 +1743,7 @@ class SceneRuntime:
 
     def _deliver(self, event: object) -> Step:
         with self._changed:
-            if self._closed and not isinstance(event, (SeedSubmitted, InstructionSubmitted)):
+            if self._closed and not isinstance(event, (SeedSubmitted, InstructionSubmitted, RedoSubmitted, TakeSelected)):
                 return Step((), (), ())
             self._observe_prompt()
             step = self._apply(event)
@@ -1642,7 +1794,7 @@ class SceneRuntime:
         # (records + head + context) lands before any other event is handled. A crash between
         # the rename and this commit is converged by startup recovery (adopt or report).
         self.store.save_step(step)
-        if step.commit is not None:
+        if step.commit is not None or step.take_published is not None:
             self._gc_due = "publish"
         elif step.epoch_start is not None or step.epoch_status is not None:
             self._gc_due = self._gc_due or "epoch"
@@ -1740,6 +1892,17 @@ class SceneRuntime:
             recipe_rec[end_hold.RECORD_KEY] = hold_rec
             if end_still is not None:
                 common["end_still_path"] = end_still
+            redo = job.redo
+            if redo is not None and redo.mode is RedoMode.BODY:
+                # Post-S13 R1: the old take's last frames guide the render's end and are kept bit for bit.
+                assert redo.tail_path is not None
+                common["tail"] = PinnedTail(os.path.realpath(redo.tail_path), recipe.REDO_TAIL_START,
+                                            recipe.REDO_TAIL_FRAMES, recipe.REDO_TAIL_STRENGTH)  # fmt: skip
+                recipe_rec["redo"] = {"mode": str(redo.mode), "slot": redo.slot, "replaces": redo.replaces,
+                                      "tail_frames": recipe.REDO_TAIL_FRAMES, "tail_start": recipe.REDO_TAIL_START,
+                                      "tail_strength": recipe.REDO_TAIL_STRENGTH}  # fmt: skip
+            elif redo is not None:
+                recipe_rec["redo"] = {"mode": str(redo.mode), "slot": redo.slot, "replaces": redo.replaces}
             if job.render_mode == "seeded_opening":
                 request = RenderRequest.seeded_opening(image_path=image, **common)
                 choice = first_frame("upload", "seeded opening: the upload is the literal first frame")
@@ -1787,6 +1950,8 @@ class SceneRuntime:
                 self._jobs[job.job_id] = _JobState(request, complete)
             if complete.tone is not None:
                 recipe_rec[tones.RECORD_KEY]["applied"] = complete.tone
+            if complete.splice is not None and "redo" in recipe_rec:
+                recipe_rec["redo"]["splice"] = complete.splice
             # The job's profile holds the published length (recipe.SEGMENT_FRAMES); the render itself
             # is longer by the motion prefix (or by the frame an opening drops).
             outcome = RenderOutcome(

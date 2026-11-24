@@ -78,6 +78,7 @@ class RenderResult:
     vram_allocated_after_bytes: int
     vram_reserved_after_bytes: int
     tone: dict | None = None  # post-S13 T1: the tone hold's report (only for a request with ``tone_hold``)
+    splice: dict | None = None  # post-S13 R1: the pinned tail's splice report (only for a request with ``tail``)
 
 
 class Engine(Protocol):

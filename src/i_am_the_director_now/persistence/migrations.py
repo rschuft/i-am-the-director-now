@@ -489,6 +489,26 @@ _V13 = (
     "ALTER TABLE scenes ADD COLUMN hold_requested INTEGER",
 )
 
+# --- migration 14: takes of a segment (post-S13 R1) -------------------------------------------------------------
+#
+# A segment's SLOT is the revision that first published it. ``scenes.slot``: for a redo revision (a new take of an
+# existing segment), its slot; NULL: the revision is its own slot (every revision of an earlier build).
+# ``scenes.redo_json``: how the redo was made (``latest`` | ``body``, the take it replaced, the pinned frames; no
+# paths); NULL otherwise. ``takes``: the active take of a slot whose active take is not its first one (absent: the
+# slot's own revision is active). Playback, the timeline, the history and the export use the active takes.
+
+_V14 = (
+    "ALTER TABLE scenes ADD COLUMN slot INTEGER",
+    "ALTER TABLE scenes ADD COLUMN redo_json TEXT",
+    """CREATE TABLE takes (
+        slot INTEGER PRIMARY KEY,         -- the slot's first revision
+        epoch INTEGER NOT NULL REFERENCES sessions (epoch),
+        revision INTEGER NOT NULL,        -- its active take (a published revision of this slot)
+        updated_at TEXT NOT NULL
+    )""",
+    "CREATE INDEX scenes_slot ON scenes (slot)",
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
     Migration(2, "model bundle selection per launch", _V2),
@@ -503,6 +523,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(11, "actor LoRA training jobs", _V11),
     Migration(12, "actors' reference sheets: views and the composed card", _V12),
     Migration(13, "the end-frame hold: the scene's switch and each direction's toggle", _V13),
+    Migration(14, "takes of a segment: a redo's slot and how it was made, the active take per slot", _V14),
 )
 SCHEMA_VERSION = MIGRATIONS[-1].version
 

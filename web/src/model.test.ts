@@ -187,3 +187,17 @@ describe("the media cap", () => {
     });
   });
 });
+
+describe("takes of a segment (post-S13 R1)", () => {
+  it("turns a redo's publish and a take switch into an in-place replacement", () => {
+    const base = { seq: 9, epoch: 1, revision: 7, segment: { ...SEG2, bundle_id: "rev7", revision: 7 } };
+    const redo = { ...base, kind: "bundle.published", data: { bundle_id: "rev7", redo: "body", replaces_bundle_id: "rev2" } };
+    const take = { ...base, kind: "take.selected", data: { bundle_id: "rev7", replaces_bundle_id: "rev2" } };
+    for (const event of [redo, take]) {
+      const [input] = playbackInputsForEvent(event);
+      expect(input).toMatchObject({ type: "replaced", old: "rev2", segment: { bundleId: "rev7" } });
+    }
+    const plain = { ...base, kind: "bundle.published", data: { bundle_id: "rev7" } };
+    expect(playbackInputsForEvent(plain)[0]).toMatchObject({ type: "published" });
+  });
+});

@@ -106,6 +106,12 @@ def check_request_paths(request: RenderRequest, roots: tuple[str, ...]) -> Path:
             raise BadRequest(f"motion prefix does not exist: {clip}")
         if clip.stat().st_size > MAX_CONDITIONING_VIDEO_BYTES:
             raise BadRequest(f"motion prefix is larger than {MAX_CONDITIONING_VIDEO_BYTES} bytes: {clip}")
+    if request.tail is not None:  # post-S13 R1: the old take a body redo keeps the end of
+        clip = _real_path_within(request.tail.path, roots, "pinned tail")
+        if not clip.is_file():
+            raise BadRequest(f"pinned tail does not exist: {clip}")
+        if clip.stat().st_size > MAX_CONDITIONING_VIDEO_BYTES:
+            raise BadRequest(f"pinned tail is larger than {MAX_CONDITIONING_VIDEO_BYTES} bytes: {clip}")
     if request.reference_sheet is not None:  # post-S13 I7 (its SHA-256 is verified when the engine reads it)
         sheet = _real_path_within(request.reference_sheet.path, roots, "reference sheet")
         if not sheet.is_file():
@@ -300,6 +306,7 @@ class Worker:
                 cuda_init_count=e.cuda_init_count,
                 jobs_completed=self.jobs_completed,
                 tone=result.tone,
+                splice=result.splice,
             )
         )
         return None

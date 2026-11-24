@@ -109,6 +109,8 @@ class FakePipeline:
             vram_reserved_after_bytes=0,
             # Post-S13 T1: no frames to hold; the report says so and echoes the anchor it was given.
             tone=None if request.tone_hold is None else {"fake": True, "anchor": request.tone_hold.anchor.to_json()},
+            # Post-S13 R1: nothing to splice; the report says so and names the frames it was given.
+            splice=None if request.tail is None else {"fake": True, "guides": list(request.tail_frame_indices)},
         )
 
     def close(self) -> None:

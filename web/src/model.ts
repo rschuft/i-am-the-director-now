@@ -91,6 +91,7 @@ function applyEvent(snapshot: StateSnapshot, event: ServerEvent): StateSnapshot 
     }
     case "bundle.published": {
       if (!event.media || event.epoch !== snapshot.epoch) return snapshot;
+      if (event.data.redo === "body") return snapshot; // post-S13 R1: an earlier segment's take; the head stays
       return {
         ...snapshot,
         epoch_status: "ready",
@@ -158,9 +159,13 @@ export function playbackInputsForEvent(event: ServerEvent): PlaybackInput[] {
   if (event.kind === "scene.epoch") {
     return [{ type: "epoch", epoch: event.epoch, previewUrl: event.preview?.url ?? null }];
   }
-  if (event.kind === "bundle.published") {
+  if (event.kind === "bundle.published" || event.kind === "take.selected") {
     const segment = playbackSegment(event.segment, event.epoch);
-    return segment ? [{ type: "published", segment }] : [];
+    if (!segment) return [];
+    // Post-S13 R1: a redo's take or a switched take replaces the slot's old take in place.
+    const old = event.data.replaces_bundle_id;
+    if (typeof old === "string" && old) return [{ type: "replaced", old, segment }];
+    return event.kind === "bundle.published" ? [{ type: "published", segment }] : [];
   }
   return [];
 }

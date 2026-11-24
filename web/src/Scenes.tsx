@@ -2,22 +2,26 @@
 // and the history (this scene, or every scene). Earlier scenes can be watched, played from any segment and
 // exported; continuing one is not offered.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   fetchExport,
   fetchHistory,
   fetchScene,
   fetchScenes,
   postExport,
+  postRedo,
+  putTake,
   type ExportView,
   type HistoryRevision,
   type RevisionView,
   type SceneDetail,
   type SceneSummary,
+  type SlotView,
   type StateSnapshot,
 } from "./api";
-import { holdNote, holdPill } from "./holdRules";
+import { directionHoldDefault, holdNote, holdPill } from "./holdRules";
 import { errorSummary } from "./model";
+import { activeSlotOf, bodyNote, redoBlocked, redoKind, switchNote, takeLabel, takeOf } from "./takeRules";
 import {
   exportActive,
   exportText,
@@ -261,19 +265,243 @@ function pillText(r: RevisionView, snapshot: StateSnapshot | null): string {
   return STATUS_TEXT[r.status] ?? r.status;
 }
 
+// --- takes of a segment (post-S13 R1): the Redo control and the take list -----------------------------------------
+
+const DIRECTOR_KEY = "iatdn.director"; // the direction bar's remembered director switch (App.tsx)
+
+function directorDefault(): boolean {
+  try {
+    return window.localStorage.getItem(DIRECTOR_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+
+function RedoForm({
+  slot,
+  snapshot,
+  instruction,
+  onDone,
+  onCancel,
+}: {
+  slot: SlotView;
+  snapshot: StateSnapshot | null;
+  instruction: string;
+  onDone: () => void;
+  onCancel: () => void;
+}) {
+  const [text, setText] = useState(instruction);
+  const [directorOn, setDirectorOn] = useState(directorDefault);
+  const sceneHold = snapshot?.hold ?? null;
+  const [hold, setHold] = useState<boolean>(directionHoldDefault(sceneHold));
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!text.trim() || sending) return;
+    setSending(true);
+    setError(null);
+    try {
+      await postRedo(slot.slot, text.trim(), !directorOn, slot.latest && sceneHold ? hold : null);
+      onDone();
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <form className="redo-form" data-testid="redo-form" data-mode={slot.latest ? "latest" : "body"} onSubmit={submit}>
+      <textarea
+        className="redo-text"
+        data-testid="redo-text"
+        rows={2}
+        maxLength={2000}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        aria-label={`Direction for the new take of segment ${slot.position}`}
+      />
+      {slot.latest ? (
+        <p className="field-note" data-testid="redo-note">
+          A new take of the latest segment, from the same start. It replaces what plays from there.
+        </p>
+      ) : (
+        <p className="field-note" data-testid="redo-note">
+          {snapshot?.redo?.body_experimental && <span className="pill pill-experimental">experimental</span>}{" "}
+          {bodyNote(snapshot?.redo).replace(/^Experimental\. /, "")}
+        </p>
+      )}
+      <div className="redo-actions">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={directorOn}
+          className={`director-switch ${directorOn ? "on" : "off"}`}
+          data-testid="redo-director"
+          onClick={() => setDirectorOn(!directorOn)}
+        >
+          <span className="switch-track" aria-hidden="true">
+            <span className="switch-thumb" />
+          </span>
+          <span className="switch-label">Director {directorOn ? "on" : "off"}</span>
+        </button>
+        {slot.latest && sceneHold && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={hold}
+            className={`director-switch hold-switch ${hold ? "on" : "off"}`}
+            data-testid="redo-hold"
+            title="This take: guide the render toward an end picture (experimental), as for a new direction."
+            onClick={() => setHold(!hold)}
+          >
+            <span className="switch-track" aria-hidden="true">
+              <span className="switch-thumb" />
+            </span>
+            <span className="switch-label">Hold {hold ? "on" : "off"}</span>
+          </button>
+        )}
+        <button type="button" className="secondary small" onClick={onCancel}>
+          Cancel
+        </button>
+        <button type="submit" className="primary small" data-testid="redo-submit" disabled={sending || !text.trim()}>
+          {sending ? "Sending…" : "Make a new take"}
+        </button>
+      </div>
+      {error && (
+        <p className="field-error" data-testid="redo-error">
+          {error}
+        </p>
+      )}
+    </form>
+  );
+}
+
+function SegmentTakes({
+  slot,
+  r,
+  snapshot,
+  live,
+  onChanged,
+}: {
+  slot: SlotView;
+  r: HistoryRevision;
+  snapshot: StateSnapshot | null;
+  live: boolean;
+  onChanged: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [switching, setSwitching] = useState(false);
+  const blocked = live ? redoBlocked(snapshot, slot) : null;
+
+  const use = async (revision: number) => {
+    setSwitching(true);
+    setError(null);
+    try {
+      await putTake(slot.slot, revision);
+      onChanged();
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setSwitching(false);
+    }
+  };
+
+  return (
+    <div className="segment-takes" data-testid="segment-takes" data-slot={slot.slot} data-latest={slot.latest}>
+      {slot.takes.length > 1 && (
+        <ol className="take-list" data-testid="take-list" aria-label={`Takes of segment ${slot.position}`}>
+          {slot.takes.map((t) => (
+            <li key={t.revision} className={`take ${t.active ? "active" : ""}`} data-testid="take" data-revision={t.revision}
+                data-active={t.active}>
+              <span className="take-label" title={t.instruction ?? undefined}>
+                {takeLabel(t)} <span className="history-rev">#{t.revision}</span>
+              </span>
+              {t.active ? (
+                <span className="pill pill-current">playing</span>
+              ) : live && t.switchable ? (
+                <button
+                  type="button"
+                  className="link"
+                  data-testid="take-use"
+                  disabled={switching || blocked !== null && !slot.latest}
+                  onClick={() => void use(t.revision)}
+                >
+                  Use this take
+                </button>
+              ) : (
+                live && <span className="muted">{switchNote(t, slot)}</span>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+      {live && !open && (
+        <button
+          type="button"
+          className="secondary small"
+          data-testid="redo-open"
+          disabled={blocked !== null}
+          title={blocked ?? (slot.latest ? "Make a new take of the latest segment" : "Remake the middle of this segment")}
+          onClick={() => setOpen(true)}
+        >
+          Redo segment {slot.position}
+        </button>
+      )}
+      {live && blocked && <span className="muted redo-blocked" data-testid="redo-blocked">{blocked}</span>}
+      {live && open && (
+        <RedoForm
+          slot={slot}
+          snapshot={snapshot}
+          instruction={r.instruction ?? ""}
+          onCancel={() => setOpen(false)}
+          onDone={() => {
+            setOpen(false);
+            onChanged();
+          }}
+        />
+      )}
+      {error && (
+        <p className="field-error" data-testid="take-error">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function HistoryItem({
   r,
   snapshot,
   onPlayFrom,
+  slots,
+  live = false,
+  onChanged = () => undefined,
 }: {
   r: HistoryRevision;
   snapshot: StateSnapshot | null;
   onPlayFrom: ((r: HistoryRevision) => void) | null;
+  slots?: SlotView[];
+  live?: boolean;
+  onChanged?: () => void;
 }) {
+  const slot = activeSlotOf(r, slots);
+  const take = takeOf(r, slots);
+  const inactive = r.active_take === false || (take !== null && !take.active);
   return (
-    <li className={`history-item status-${r.status}`} data-revision={r.revision} data-status={r.status} data-epoch={r.epoch}>
+    <li className={`history-item status-${r.status}`} data-revision={r.revision} data-status={r.status} data-epoch={r.epoch}
+        data-take={take?.take ?? ""} data-playing={take ? String(take.active) : ""}>
       <div className="history-head">
-        <span className="history-kind">{kindText(r)}</span>
+        <span className="history-kind">{redoKind(r) ?? kindText(r)}</span>
+        {take && (slot?.takes.length ?? 2) > 1 && (
+          <span className={`pill ${take.active ? "pill-current" : "pill-muted"}`} data-testid="history-take">
+            take {take.take}
+            {take.active ? " · playing" : " · not playing"}
+          </span>
+        )}
         {isDirect(r) && (
           <span className="pill pill-direct" data-testid="history-direct" title="Sent to LTX exactly as typed">
             direct
@@ -289,7 +517,7 @@ function HistoryItem({
             {holdPill(r.hold)?.text}
           </span>
         )}
-        {r.segment && onPlayFrom && (
+        {r.segment && onPlayFrom && !inactive && (
           <button
             type="button"
             className="link history-play"
@@ -349,6 +577,7 @@ function HistoryItem({
           {errorSummary(r.error)}
         </p>
       )}
+      {slot && <SegmentTakes slot={slot} r={r} snapshot={snapshot} live={live} onChanged={onChanged} />}
     </li>
   );
 }
@@ -361,9 +590,17 @@ interface HistoryPanelProps {
   viewing: SceneDetail | null;
   onPlayFrom: (epoch: number, bundleId: string) => void;
   onOpenScene: (epoch: number) => void;
+  onChanged?: () => void; // post-S13 R1: a redo was submitted or a take switched (re-read the state)
 }
 
-export function HistoryPanel({ snapshot, shownEpoch, viewing, onPlayFrom, onOpenScene }: HistoryPanelProps) {
+export function HistoryPanel({
+  snapshot,
+  shownEpoch,
+  viewing,
+  onPlayFrom,
+  onOpenScene,
+  onChanged = () => undefined,
+}: HistoryPanelProps) {
   const [open, setOpen] = useState(false);
   const [scope, setScope] = useState<Scope>("scene");
   const [stored, setStored] = useState<HistoryRevision[] | null>(null);
@@ -373,6 +610,12 @@ export function HistoryPanel({ snapshot, shownEpoch, viewing, onPlayFrom, onOpen
   // Re-read the stored history when the live scene's records change (a status, a new direction).
   const liveKey = live.map((r) => `${r.revision}:${r.status}`).join(",");
   const request = useRef(0);
+  // Post-S13 R1: the current scene's segments can be redone and their takes switched; an earlier scene's takes are
+  // listed only (earlier scenes are view-only).
+  const liveScene = viewing === null && shownEpoch !== null && shownEpoch === current;
+  const slots = liveScene ? snapshot?.takes : viewing?.scene.epoch === shownEpoch ? viewing?.takes : undefined;
+  // A switch or a published redo changes the take lists: re-read the stored history too.
+  const takesKey = (snapshot?.takes ?? []).map((s) => `${s.slot}:${s.active}:${s.takes.length}`).join(",");
 
   useEffect(() => {
     if (!open) return undefined;
@@ -394,7 +637,7 @@ export function HistoryPanel({ snapshot, shownEpoch, viewing, onPlayFrom, onOpen
       })
       .catch((err: unknown) => mine === request.current && setError(message(err)));
     return undefined;
-  }, [open, scope, shownEpoch, viewing, liveKey]);
+  }, [open, scope, shownEpoch, viewing, liveKey, takesKey]);
 
   const sceneRecords =
     shownEpoch === null ? [] : shownEpoch === current ? mergeRevisions(stored ?? [], live, current) : (stored ?? []);
@@ -427,7 +670,15 @@ export function HistoryPanel({ snapshot, shownEpoch, viewing, onPlayFrom, onOpen
         ) : (
           <ol className="history-list">
             {[...sceneRecords].reverse().map((r) => (
-              <HistoryItem key={r.revision} r={r} snapshot={snapshot} onPlayFrom={play} />
+              <HistoryItem
+                key={r.revision}
+                r={r}
+                snapshot={snapshot}
+                onPlayFrom={play}
+                slots={slots}
+                live={liveScene}
+                onChanged={onChanged}
+              />
             ))}
           </ol>
         ))}

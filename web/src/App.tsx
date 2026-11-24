@@ -284,6 +284,7 @@ export function App() {
           viewing={viewing}
           onPlayFrom={playFrom}
           onOpenScene={(epoch) => void openScene(epoch)}
+          onChanged={() => dispatch({ type: "resync" })}
         />
       </main>
     </div>

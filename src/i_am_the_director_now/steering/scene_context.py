@@ -28,6 +28,7 @@ equals the one an uninterrupted run would have sent.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 from collections.abc import Iterable
@@ -155,6 +156,16 @@ class SceneContext:
             appearance_revision=revision if changed else self.appearance_revision,
             appearance_references=(appearance_references or "") if changed else self.appearance_references,
         )
+
+    def with_replaced_beat(self, *, context_revision: int, replaced: int, revision: int, requested: str) -> SceneContext:
+        """The next context revision after a new take of an earlier segment became active (post-S13 R1).
+
+        The beat of the take it replaced (``replaced``), if it is among the recent beats, becomes the new take's
+        request; the anchor, the appearance and everything else stay (the segment still ends on the same anchor).
+        """
+        beats = tuple(SceneBeat(revision, requested, b.outcome) if b.revision == replaced else b
+                      for b in self.recent_beats)  # fmt: skip
+        return dataclasses.replace(self, context_revision=context_revision, recent_beats=beats)
 
     def appearance_label(self) -> str:
         """Where the anchor came from, for the director (requested and observed stay apart)."""

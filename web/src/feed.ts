@@ -23,6 +23,8 @@ export const EVENT_KINDS = [
   // reference panel's status line and Settings follow at once.
   "gpu.bundle_requested",
   "gpu.bundle",
+  // Post-S13 R1: a segment's active take was switched (the player swaps it in place; the history re-reads).
+  "take.selected",
 ] as const;
 
 const RETRY_MS = 2000;

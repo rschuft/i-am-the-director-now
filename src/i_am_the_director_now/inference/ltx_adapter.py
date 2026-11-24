@@ -70,6 +70,11 @@ Bound upstream API (LTX-2 f0f2f860 / ltx-pipelines 1.6.2, see ``recipe.py`` for 
 * Hold opening look (post-S13 T1): a request with ``tone_hold`` has its kept frames held to the scene's anchor
   look before the encode (``inference/tone_hold.py``: one global tone/colour map per frame, smoothly weighted
   from the first frame to the last, bounded); without it the frames are encoded as decoded.
+* Redo a segment (post-S13 R1, ``inference/redo_splice.py``): every 288-frame segment is encoded with an IDR at
+  published frame ``recipe.REDO_TAIL_START``. A request with ``tail`` (a body redo) also passes the old take's last
+  frames as upstream ``ImageConditioningInput.guide`` items at their own render frames; after the encode its frames
+  from that keyframe on are replaced by the old take's packets (verified by decoding) and its audio from there on
+  by the old take's audio (a short crossfade).
 * Prompt-encoding cache (S05.1): upstream has no precomputed-embeddings input on
   ``DistilledPipeline.__call__``; ``_prepare_run`` calls its ``prompt_encoder`` block
   (``distilled.py:284-290``) and uses only the returned ``EmbeddingsProcessorOutput``. The
@@ -120,7 +125,7 @@ from ltx_pipelines.utils.model_paths import ModelPaths
 from ltx_pipelines.utils.types import ImageConditioningInput, LoadedImageConditioning, OffloadMode
 from PIL import Image
 
-from i_am_the_director_now.inference import ingredients, lora_fuse, msr, recipe, tone_hold, weight_decode
+from i_am_the_director_now.inference import ingredients, lora_fuse, msr, recipe, redo_splice, tone_hold, weight_decode
 from i_am_the_director_now.inference.engine import (
     FatalDevice,
     ProgressFn,
@@ -1081,6 +1086,18 @@ class LtxAdapter:
                 if reference is not None:
                     log.info("job %s: scene reference %s guides at pixel frame %d (strength %.2f, out of clip)",
                              request.job_id, reference.path, reference.frame_idx, float(reference.strength))
+                if request.tail is not None:
+                    # Post-S13 R1: a body redo's pinned end, the old take's last frames as guides at their own frames.
+                    tail = request.tail
+                    tail_dir = output_dir / redo_splice.TAIL_GUIDES_DIR
+                    with phases.timed("conditioning"):
+                        stills = redo_splice.write_tail_guides(Path(tail.path), tail.start_frame, tail.frames, tail_dir)
+                    indices = request.tail_frame_indices
+                    images += [ImageConditioningInput.guide(str(p), idx, float(tail.strength))
+                               for p, idx in zip(stills, indices, strict=True)]  # fmt: skip
+                    log.info("job %s: pinned tail %s frames %d..%d guide render frames %d..%d (strength %.2f)",
+                             request.job_id, tail.path, tail.start_frame, tail.start_frame + tail.frames - 1,
+                             indices[0], indices[-1], float(tail.strength))  # fmt: skip
                 output = self.pipeline(
                     prompt=request.prompt,
                     seed=request.seed,
@@ -1105,6 +1122,7 @@ class LtxAdapter:
             pipeline.__dict__.pop("_video_conditionings", None)  # back to the upstream method
             upstream_log.removeHandler(milestones)
             (output_dir / _PARTIAL_NAME).unlink(missing_ok=True)
+            redo_splice.remove_tail_guides(output_dir / redo_splice.TAIL_GUIDES_DIR)
         # Exception frames are released here, so the cached blocks can actually be returned.
         gc.collect()
         torch.cuda.empty_cache()
@@ -1161,8 +1179,13 @@ class LtxAdapter:
         if has_audio:
             audio = fade_audio_edges(trim_audio(audio, lead / request.fps, frames / request.fps),
                                      recipe.AUDIO_EDGE_FADE_S)  # fmt: skip
+            if request.tail is not None:  # post-S13 R1: the old take's audio from the kept tail on
+                audio = redo_splice.splice_audio(audio, Path(request.tail.path), request.tail.start_frame / request.fps,
+                                                 recipe.REDO_AUDIO_CROSSFADE_S)  # fmt: skip
         partial, media = output_dir / _PARTIAL_NAME, output_dir / MEDIA_NAME
-        with phases.timed("encode"):
+        # Post-S13 R1: every segment codes a keyframe where a later body redo's kept tail would begin.
+        keyframe = recipe.REDO_TAIL_START if frames == recipe.SEGMENT_FRAMES else None
+        with phases.timed("encode"), redo_splice.keyframe_at(keyframe):
             encode_video(
                 iter(batches),
                 fps=float(request.fps),
@@ -1171,6 +1194,13 @@ class LtxAdapter:
                 video_chunks_number=len(batches),
             )
         os.replace(partial, media)
+        splice = None
+        if request.tail is not None:
+            with phases.timed("encode"):
+                splice = redo_splice.splice_tail(media, Path(request.tail.path), partial, request.tail.start_frame)
+            os.replace(partial, media)
+            log.info("job %s: kept the old take's last %d frames bit for bit (%d + %d packets)", request.job_id,
+                     splice["tail_frames"], splice["body_packets"], splice["tail_packets"])  # fmt: skip
         stage1_w, stage1_h = recipe.stage1_size(request.width, request.height)
         device = self._torch_device
         return RenderResult(
@@ -1194,6 +1224,7 @@ class LtxAdapter:
             vram_allocated_after_bytes=0,
             vram_reserved_after_bytes=0,
             tone=tone_report,
+            splice=splice,
         )
 
     def _device_usable(self) -> bool:

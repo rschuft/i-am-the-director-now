@@ -54,7 +54,9 @@ REFERENCE_UNVERIFIED = "reference_unverified"
 NO_IMAGE_MODEL = "no_image_model"
 MEMORY = "memory"
 STILL_FAILED = "still_failed"
+PINNED_END = "pinned_end"  # post-S13 R1: a body redo keeps the old take's last frames
 REASONS = {
+    PINNED_END: "Not held: this redo keeps the segment's own end, so no end picture is needed.",
     NOT_HELD: "Not held: the direction's hold was off.",
     DIRECT_PROMPT: "Not held: a direct prompt (director off) has no end state.",
     DIRECTOR_FALLBACK: "Not held: the director fell back to your words, so there is no end state.",

@@ -46,6 +46,9 @@ export type PlaybackInput =
   | { type: "epoch"; epoch: number; previewUrl: string | null }
   /** A segment was published (SSE ``bundle.published``). */
   | { type: "published"; segment: PlaybackSegment }
+  /** A segment's active take changed (post-S13 R1: a redo published, or a take switch): the new take takes the old
+   *  one's place in the timeline. What is on screen plays to its end; what follows it is planned from the new list. */
+  | { type: "replaced"; old: string; segment: PlaybackSegment }
   /** A full state snapshot (page load, reconnect, ``resync``): adopt its segments without replaying. */
   | { type: "sync"; epoch: number; previewUrl: string | null; segments: PlaybackSegment[] }
   /** The element presented the first frame of this segment. */
@@ -132,6 +135,20 @@ export function reducePlayback(state: PlaybackState, input: PlaybackInput): Play
     }
     case "published":
       return accept(state, input.segment);
+    case "replaced": {
+      const at = indexOf(state, input.old);
+      if (input.segment.epoch !== state.epoch || at < 0) return state; // not this timeline (a later sync adopts it)
+      if (state.segments.some((s) => s.bundleId === input.segment.bundleId)) return state;
+      const segments = state.segments.map((s, i) => (i === at ? input.segment : s));
+      const swap = (id: string | null) => (id === input.old ? input.segment.bundleId : id);
+      return {
+        ...state,
+        segments,
+        current: swap(state.current),
+        start: swap(state.start),
+        unplayed: state.unplayed.map((id) => swap(id) as string),
+      };
+    }
     case "sync": {
       if (input.epoch < state.epoch) return state;
       const base = input.epoch > state.epoch ? freshEpoch(state, input.epoch, input.previewUrl) : state;

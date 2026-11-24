@@ -1,5 +1,15 @@
 """SQL that turns a current database back into an older build's (tests of the numbered migrations)."""
 
+# Migration 14 (post-S13 R1: takes of a segment) undone; run it before undoing older migrations.
+UNDO_V14 = (
+    "DROP INDEX scenes_slot",
+    "DROP TABLE takes",
+    "ALTER TABLE scenes DROP COLUMN slot",
+    "ALTER TABLE scenes DROP COLUMN redo_json",
+    "DELETE FROM schema_version WHERE version >= 14",
+    "PRAGMA user_version = 13",
+)
+
 # Migration 13 (post-S13 H1: the end-frame hold switches) undone; run it before undoing older migrations.
 UNDO_V13 = (
     "ALTER TABLE sessions DROP COLUMN hold",
