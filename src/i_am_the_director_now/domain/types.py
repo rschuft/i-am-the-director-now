@@ -507,11 +507,74 @@ class JobFailed:
     at: float | None = None
 
 
+# Post-S13 X1: what a user can delete.
+DELETE_SCENE, DELETE_SEGMENT, DELETE_ENTRY, DELETE_TAKE, DELETE_ALL = "scene", "segment", "entry", "take", "all"
+DELETE_KINDS = (DELETE_SCENE, DELETE_SEGMENT, DELETE_ENTRY, DELETE_TAKE, DELETE_ALL)
+
+
+@dataclass(frozen=True)
+class Deletion:
+    """What one user delete removes (post-S13 X1), planned from the store by the runtime.
+
+    ``kind``: a whole scene, a segment and every later one of its scene, one history entry without published media,
+    one non-active take, or every scene. ``epochs``: the scenes whose every row goes (their session rows too);
+    ``revisions``: every session record that goes (for a scene, all of its records); ``slots``: the segment slots that
+    go whole (every take); ``contexts``: the director-context revisions that go with them. ``assets``: the asset ids
+    (``bundle:``, ``upload:``) whose media goes: their rows become ``retiring`` in the same transaction and the reclaimer
+    removes the files at once, or when the lease that keeps one ends. ``bytes``: the media's size when it was planned.
+    ``ends_live``: the coordinator sets it when the delete ends the live scene (the app returns to the start state).
+    """
+
+    kind: str
+    epoch: int | None  # the scene it touches (None: every scene)
+    epochs: tuple[int, ...] = ()
+    revisions: tuple[int, ...] = ()
+    slots: tuple[int, ...] = ()
+    contexts: tuple[int, ...] = ()
+    assets: tuple[str, ...] = ()
+    sheet_keys: tuple[str, ...] = ()  # composed reference sheets only these revisions used (the media cache)
+    description_shas: tuple[str, ...] = ()  # cached reference descriptions only these scenes' images used
+    target: int | None = None  # the segment slot, or the entry / take revision
+    segments: int = 0  # active segments (playable slots) that go
+    takes: int = 0  # non-active takes that go
+    entries: int = 0  # history entries without published media that go
+    bytes: int = 0
+    files: int = 0
+    bundle_ids: tuple[str, ...] = ()  # the active segments' bundles that leave the scene's timeline
+    ends_live: bool = False
+
+    def counts(self) -> dict[str, Any]:
+        return {"kind": self.kind, "epoch": self.epoch, "scenes": len(self.epochs), "revisions": len(self.revisions),
+                "segments": self.segments, "takes": self.takes, "entries": self.entries, "files": self.files,
+                "bytes": self.bytes}  # fmt: skip
+
+
+@dataclass(frozen=True)
+class HistoryDeleted:
+    """The user deletes ``deletion`` (post-S13 X1); a step without a revision.
+
+    The live scene changes only through it: deleting the live scene ends it (no scene, the start state), and deleting
+    its latest segments makes the previous segment the head again exactly as its publish left it: ``head`` is that
+    take's committed anchor, ``head_record`` the take, ``base_context`` the director context committed after it and
+    ``reference`` / ``reference_note`` the scene reference frame it had. For an earlier scene the same fields rewrite
+    its stored head. Refused while anything of the live scene is queued or rendering, when it touches the live scene.
+    """
+
+    deletion: Deletion
+    head: AnchorInfo | None = None
+    head_record: SessionRecord | None = None
+    base_context: SceneContext | None = None
+    reference: AnchorInfo | None = None
+    reference_note: str | None = None
+    at: float | None = None
+
+
 InputEvent = (
     SeedSubmitted
     | InstructionSubmitted
     | RedoSubmitted
     | TakeSelected
+    | HistoryDeleted
     | ReferencesChanged
     | DirectorPromptObserved
     | RenderProgress
@@ -850,3 +913,5 @@ class Step:
     takes: tuple[tuple[int, int, int], ...] = ()
     take_published: tuple[str, int, int] | None = None
     context: SceneContext | None = None
+    # Post-S13 X1: what a user delete removes (applied in the same transaction, before ``commit``).
+    deletion: Deletion | None = None

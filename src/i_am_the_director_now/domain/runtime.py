@@ -130,13 +130,20 @@ from i_am_the_director_now.domain.coordinator import (
     reference_basis,
 )
 from i_am_the_director_now.domain.types import (
+    DELETE_ALL,
+    DELETE_ENTRY,
+    DELETE_SCENE,
+    DELETE_SEGMENT,
+    DELETE_TAKE,
     TERMINAL_PHASES,
     ActionPackaged,
     ActionRendered,
     AnchorInfo,
     AnchorStaged,
     BundlePublished,
+    Deletion,
     EpochStatus,
+    HistoryDeleted,
     Phase,
     RedoMode,
     RedoSpec,
@@ -199,7 +206,7 @@ from i_am_the_director_now.models.reference_adapter import UNAVAILABLE_NO_ADAPTE
 from i_am_the_director_now.models.reference_sheet import UNAVAILABLE_NO_SHEET_LORA
 from i_am_the_director_now.media.reference import choose_reference, no_reference
 from i_am_the_director_now.persistence.recovery import RecoveryReport, ids_after_existing_media, recover
-from i_am_the_director_now.persistence.store import MediaRoots, SessionRow, SqliteSceneStore
+from i_am_the_director_now.persistence.store import USER_DELETED_NOTE, MediaRoots, SessionRow, SqliteSceneStore
 from i_am_the_director_now.steering.director import AnchorRef, DescriptionKey, DirectorReference, DirectorResult
 from i_am_the_director_now.steering.scene_context import APPEARANCE_REQUESTED, SceneContext
 from i_am_the_director_now.steering.split import MAX_DIRECTION_PARTS, SplitResult
@@ -735,6 +742,7 @@ class SceneRuntime:
         self._server_holds: tuple[tuple[str, str], ...] | None = None  # last journaled server holds
         self._gc_due: str | None = None
         self.gc_last: dict[str, Any] | None = None
+        self._deleted_pending: set[str] = set()  # post-S13 X1: deleted media still kept by a lease or a running job
         self._scene_over_ceiling = False  # the last run's verdict, so the log line is written once
         now = iso_utc(wall_clock())
         pruned = self.store.prune_leases(now)
@@ -1270,9 +1278,10 @@ class SceneRuntime:
         return self._default_bundle(self._identity_hold)
 
     def _restored_scene_model(self) -> scene_models.SceneModel | None:
-        """The latest scene's recorded bundle choice (None: no scene, or a scene of an earlier build)."""
-        rows = self.store.scene_list()
-        return scene_models.SceneModel.from_json(rows[-1][0].model) if rows else None
+        """The live scene's recorded bundle choice (None: no scene, or a scene of an earlier build)."""
+        live = self.store.live_epoch()  # post-S13 X1: none after the live scene was deleted
+        row = None if live is None else self.store.session(live)
+        return None if row is None else scene_models.SceneModel.from_json(row.model)
 
     def _choose_scene_model(self) -> scene_models.SceneModel:
         """The bundle a scene starting now renders on (and keeps): official when it uses Ingredients, else default."""
@@ -1646,6 +1655,9 @@ class SceneRuntime:
             self._check_open()
             held = self.leases.release(holder, media)
             self._journal_leases(holder, held)
+            if self._deleted_pending:  # post-S13 X1: deleted media a lease kept goes as soon as the lease ends
+                self._collect("lease released")
+                self._deleted_pending = self._still_retiring(self._deleted_pending)
             return held
 
     def _journal_leases(self, holder: str, held: Sequence[Lease]) -> None:
@@ -1694,6 +1706,203 @@ class SceneRuntime:
     def scene_records(self, epoch: int | None = None, limit: int | None = None) -> tuple[SessionRecord, ...]:
         """The session records of one scene (``None``: of every scene; the newest ``limit``), oldest first."""
         return self.store.records(epoch=epoch, limit=limit)
+
+    # -- deleting scenes, segments and history (post-S13 X1) --------------------------------------------
+
+    def delete_preview(self, kind: str, *, epoch: int | None = None, slot: int | None = None,
+                       revision: int | None = None) -> dict[str, Any]:  # fmt: skip
+        """What a delete would remove (counts, size, what is in use now); nothing changes. Raises ``KeyError`` (no such
+        scene, segment or entry) or ``SubmissionRejected`` (it cannot be deleted, or not now)."""
+        with self._lock:
+            self._check_open()
+            event = self._delete_event(kind, epoch=epoch, slot=slot, revision=revision)
+            plan = event.deletion
+            snap = self._coordinator.snapshot()
+            live = snap.epoch if snap.epoch_status is not EpochStatus.NONE else None
+            touches_live = live is not None and (live in plan.epochs or plan.epoch == live)
+            blocked = None
+            if touches_live and plan.kind in (DELETE_SCENE, DELETE_SEGMENT, DELETE_ALL) and self._scene_busy(snap):
+                blocked = ("Something of this scene is queued or being made: delete it after it is published or has "
+                           "failed.")  # fmt: skip
+            held = self._in_use(plan.assets)
+        sizes = self._asset_sizes(plan)
+        return {**plan.counts(), "files": len(sizes), "bytes": sum(sizes.values()), "epochs": list(plan.epochs),
+                "target": plan.target, "live": touches_live,
+                "ends_scene": live is not None and live in plan.epochs, "blocked": blocked,
+                "in_use": {"files": len(held), "bytes": sum(sizes.get(a, 0) for a in held)}}  # fmt: skip
+
+    def delete(self, kind: str, *, epoch: int | None = None, slot: int | None = None,
+               revision: int | None = None) -> dict[str, Any]:  # fmt: skip
+        """Delete a scene, a segment (and every later one of its scene), a history entry or take, or every scene.
+
+        One SQLite transaction removes the rows and marks the media ``retiring``; the reclaimer then removes the files
+        at once, except what a lease or a running job keeps (removed as soon as that ends). Raises ``KeyError`` /
+        ``SubmissionRejected`` with nothing changed. Returns what went.
+        """
+        with self._lock:
+            self._check_open()
+            event = self._delete_event(kind, epoch=epoch, slot=slot, revision=revision)
+            sizes = self._asset_sizes(event.deletion)
+            event = dataclasses.replace(event, deletion=dataclasses.replace(event.deletion, bytes=sum(sizes.values()),
+                                                                            files=len(sizes)))  # fmt: skip
+            step = self._deliver(event)  # validated, committed in one transaction, then the reclaimer runs
+            deletion = step.deletion
+            assert deletion is not None
+            states = {row["id"]: row["state"] for row in self.store.assets() if row["id"] in set(deletion.assets)}
+            deferred = {a for a, state in states.items() if state == "retiring"}
+            self._deleted_pending |= deferred
+            sheets = self._remove_sheets(deletion.sheet_keys)
+            if deletion.ends_live:
+                self._scene_model = None
+                self._scene_hold = end_hold.SCENE_DEFAULT
+                self._prepare_klein = None
+            snap = self._coordinator.snapshot()
+        if deletion.ends_live:
+            self._release_stills("the scene was deleted")
+        freed = [a for a in deletion.assets if a not in deferred]
+        return {
+            **deletion.counts(), "epochs": list(deletion.epochs), "target": deletion.target,
+            "ended_scene": deletion.ends_live, "bundle_ids": list(deletion.bundle_ids),
+            "head_bundle_id": snap.head_bundle_id if snap.epoch_status is not EpochStatus.NONE else None,
+            "freed": {"files": len(freed) + sheets[0], "bytes": sum(sizes.get(a, 0) for a in freed) + sheets[1]},
+            "deferred": {"files": len(deferred), "bytes": sum(sizes.get(a, 0) for a in deferred)},
+        }  # fmt: skip
+
+    def _scene_busy(self, snap: SceneSnapshot) -> bool:
+        """Anything of the live scene is queued or rendering (the coordinator decides; this explains it first)."""
+        open_records = any(r.epoch == snap.epoch and r.status not in TERMINAL_PHASES for r in snap.records)
+        return snap.active is not None or snap.pending_revision is not None or snap.director_busy or open_records
+
+    def _delete_event(self, kind: str, *, epoch: int | None, slot: int | None, revision: int | None) -> HistoryDeleted:
+        """The planned delete (inside the lock): the rows and media it removes and, for a segment, the head it falls
+        back to. Raises ``KeyError`` / ``SubmissionRejected``."""
+        at = self._clock()
+        if kind == DELETE_ALL:
+            epochs = [row.epoch for row, _ in self.store.scene_list()]
+            if not epochs:
+                raise SubmissionRejected("there are no scenes to delete")
+            return HistoryDeleted(self.store.plan_scenes(epochs, DELETE_ALL), at=at)
+        if kind == DELETE_SCENE:
+            if epoch is None:
+                raise KeyError("no scene given")
+            return HistoryDeleted(self.store.plan_scenes([int(epoch)]), at=at)
+        if kind == DELETE_SEGMENT:
+            if epoch is None or slot is None:
+                raise KeyError("no segment given")
+            return self._segment_event(int(epoch), int(slot), at)
+        if kind in (DELETE_ENTRY, DELETE_TAKE):
+            if revision is None:
+                raise KeyError("no history entry given")
+            return self._entry_event(int(revision), at)
+        raise SubmissionRejected(f"unknown delete {kind!r}")
+
+    def _segment_event(self, epoch: int, slot: int, at: float) -> HistoryDeleted:
+        session = self.store.session(epoch)
+        slots = self.store.segment_slots(epoch)
+        if session is None or slot not in slots:
+            raise KeyError(f"segment {slot} is not part of scene {epoch}")
+        index = slots.index(slot)
+        if index == 0:  # the opening segment (or the starting image): the whole scene goes
+            return HistoryDeleted(dataclasses.replace(self.store.plan_scenes([epoch]), target=slot), at=at)
+        plan = self.store.plan_segment(epoch, slot)
+        records = self._slots(epoch)
+        previous = next(r for r in records if r.slot_id == slots[index - 1])
+        snap = self._coordinator.snapshot()
+        live = snap.epoch_status is not EpochStatus.NONE and snap.epoch == epoch
+        context = self.store.context_after_slot(epoch, previous.slot_id, previous.result.next_anchor_sha256)
+        if live:
+            head = self._committed_anchor(previous)  # raises SubmissionRejected when its media does not verify
+            if context is None:
+                raise SubmissionRejected("the director context after the previous segment is not stored: the segments "
+                                         "cannot be deleted")  # fmt: skip
+            reference, note = self._reference_before(context, records, previous)
+        else:  # an earlier scene: its stored head is rewritten (it is never resumed; its media need not verify)
+            try:
+                head = self._committed_anchor(previous)
+            except SubmissionRejected:
+                result = previous.result
+                assert result.bundle_id is not None and result.next_anchor_id and result.next_anchor_sha256
+                path = os.path.realpath(Path(self.media.published_root) / result.bundle_id / "anchor.png")
+                head = AnchorInfo(result.next_anchor_id, result.next_anchor_sha256, path, previous.revision,
+                                  "upload" if previous.kind is RevisionKind.LITERAL_ANCHOR else "render_last_frame")
+            context = context or SceneContext(epoch=epoch, anchor_revision=previous.revision)
+            reference, note = None, None
+        return HistoryDeleted(plan, head, previous, context, reference, note, at)
+
+    def _entry_event(self, revision: int, at: float) -> HistoryDeleted:
+        record = self.store.load_record(revision)
+        session = None if record is None else self.store.session(record.epoch)
+        if record is None or session is None:
+            raise KeyError(f"no history entry {revision}")
+        if record.status not in TERMINAL_PHASES:
+            raise SubmissionRejected("this entry is still queued or being made: it can be deleted once it is "
+                                     "published or has failed")  # fmt: skip
+        opening = record.slot is None and record.revision == session.opening_revision
+        if record.status is not Phase.PUBLISHED or not record.result.bundle_id:
+            if opening:  # the scene never opened from it: deleting it deletes the scene
+                return HistoryDeleted(dataclasses.replace(self.store.plan_scenes([record.epoch]), target=revision),
+                                      at=at)  # fmt: skip
+            return HistoryDeleted(self.store.plan_revision(revision), at=at)
+        active = self.store.active_takes(record.epoch).get(record.slot_id, record.slot_id)
+        if record.revision == active:
+            what = "the scene" if record.slot_id == session.opening_revision else "its segment"
+            raise SubmissionRejected(f"this is the take that plays: delete {what} instead (a segment goes with every "
+                                     "later segment of its scene)")  # fmt: skip
+        snap = self._coordinator.snapshot()
+        if snap.epoch_status is not EpochStatus.NONE and snap.epoch == record.epoch:
+            reference = snap.reference_anchor
+            if (reference is not None and Path(reference.path).parent.name == record.result.bundle_id) or \
+                    snap.context.appearance_revision == record.revision:  # fmt: skip
+                raise SubmissionRejected("this take's last frame is the scene's reference frame (a requested change "
+                                         "of look): it cannot be deleted while it is")  # fmt: skip
+        return HistoryDeleted(self.store.plan_revision(revision), at=at)
+
+    def _asset_sizes(self, plan: Deletion) -> dict[str, int]:
+        """Bytes on disk of each asset the plan removes (with a bundle's end still); absent: not on disk."""
+        rows = {row["id"]: row for row in self.store.assets() if row["id"] in set(plan.assets)}
+        sizes: dict[str, int] = {}
+        for asset_id, row in rows.items():
+            try:
+                path = self.store.roots.path(row["path"])
+            except ValueError:
+                continue
+            if os.path.lexists(path):
+                sizes[asset_id] = tree_bytes(path)
+                if asset_id.startswith("bundle:"):
+                    sizes[asset_id] += tree_bytes(self._hold_stills.root / asset_id.partition(":")[2])
+        return sizes
+
+    def _in_use(self, assets: Sequence[str]) -> set[str]:
+        """The assets a browser lease (playing, exporting) or a running job keeps now."""
+        kept = set(self.leases.leased_assets())
+        for _, paths in self._effect_inputs.values():
+            kept.update(a for a in (self.reclaimer.asset_of(p) for p in paths) if a is not None)
+        return set(assets) & kept
+
+    def _still_retiring(self, assets: set[str]) -> set[str]:
+        return {row["id"] for row in self.store.assets("retiring") if row["id"] in assets
+                and str(row.get("note") or "").startswith(USER_DELETED_NOTE)}  # fmt: skip
+
+    def _remove_sheets(self, keys: Sequence[str]) -> tuple[int, int]:
+        """Remove composed reference sheets only deleted revisions used (the media root's sheet cache); never while a
+        render runs (it may read one). Returns (files, bytes)."""
+        if not keys or self._coordinator.snapshot().active is not None:
+            return 0, 0
+        root = Path(self._sheets.root)
+        files = size = 0
+        for key in keys:
+            if not re.fullmatch(r"[0-9a-f]{32}", key):
+                continue
+            path = root / f"{key}.png"
+            try:
+                if path.is_symlink() or not path.is_file():
+                    continue
+                n = path.stat().st_size
+                path.unlink()
+            except OSError:
+                continue  # in use or gone: the cache prunes it later
+            files, size = files + 1, size + n
+        return files, size
 
     def _holds(self) -> tuple[dict[str, list[str]], set[str], list[tuple[str, str]]]:
         """Browser leases + server holds: (asset -> holders, in-flight staging, server rows)."""
@@ -1786,6 +1995,8 @@ class SceneRuntime:
                 if self._closed:
                     return
                 self._collect("timer")
+                if self._deleted_pending:
+                    self._deleted_pending = self._still_retiring(self._deleted_pending)
 
     def _hold_inputs(self, effect: Effect) -> None:
         """Server holds for what a dispatched effect reads or writes, until it is done."""
@@ -2259,7 +2470,9 @@ class SceneRuntime:
         # (records + head + context) lands before any other event is handled. A crash between
         # the rename and this commit is converged by startup recovery (adopt or report).
         self.store.save_step(step)
-        if step.commit is not None or step.take_published is not None:
+        if step.deletion is not None:  # post-S13 X1: the deleted media goes now (what a lease keeps, when it ends)
+            self._gc_due = "delete"
+        elif step.commit is not None or step.take_published is not None:
             self._gc_due = "publish"
         elif step.epoch_start is not None or step.epoch_status is not None:
             self._gc_due = self._gc_due or "epoch"

@@ -526,6 +526,31 @@ _V15 = ("ALTER TABLE sessions ADD COLUMN model_json TEXT",)
 
 _V16 = ("ALTER TABLE scenes ADD COLUMN part_json TEXT",)
 
+# --- migration 17: user deletes of scenes, segments and history (post-S13 X1) ------------------------------------------
+#
+# ``deletions``: one row per delete the user confirmed (a scene, a segment and every later one of its scene, a history
+# entry without published media, a non-active take, or every scene), written in the same transaction as the rows it
+# removes: what it was, how many records and media assets it removed and their size, and when (no user words, no
+# paths). ``max_epoch`` / ``max_revision`` are id floors: a removed epoch or revision number is never used again (its
+# bundle id may still be on disk while a lease keeps it). ``ended_live`` = 1: the delete ended the live scene, so a
+# restart resumes no earlier scene (the latest remaining session is not live when its epoch is at most that floor).
+
+_V17 = (
+    """CREATE TABLE deletions (
+        id INTEGER PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('scene', 'segment', 'entry', 'take', 'all')),
+        epoch INTEGER,                    -- the scene it touched (NULL: every scene)
+        target INTEGER,                   -- the segment slot, or the entry / take revision
+        max_epoch INTEGER,                -- id floors: the newest epoch and revision it removed
+        max_revision INTEGER,
+        ended_live INTEGER NOT NULL CHECK (ended_live IN (0, 1)),
+        revisions INTEGER NOT NULL,
+        assets INTEGER NOT NULL,
+        bytes INTEGER NOT NULL,
+        deleted_at TEXT NOT NULL
+    )""",
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
     Migration(2, "model bundle selection per launch", _V2),
@@ -543,6 +568,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(14, "takes of a segment: a redo's slot and how it was made, the active take per slot", _V14),
     Migration(15, "the GPU bundle each scene renders on (Ingredients scenes on the official transformer)", _V15),
     Migration(16, "parts of a direction: each part's direction, index and count, and how it was split", _V16),
+    Migration(17, "user deletes of scenes, segments and history: what went, id floors, the live scene ended", _V17),
 )
 SCHEMA_VERSION = MIGRATIONS[-1].version
 

@@ -154,10 +154,19 @@ export function playbackSegment(view: SegmentView | null | undefined, epoch: num
   return { bundleId: view.bundle_id, epoch, revision: view.revision, url: view.stream_url, duration: view.duration_s };
 }
 
-/** Playback inputs an SSE event implies (``bundle.published``, ``scene.epoch``). */
+/** Playback inputs an SSE event implies (``bundle.published``, ``scene.epoch``, ``take.selected``, ``history.deleted``). */
 export function playbackInputsForEvent(event: ServerEvent): PlaybackInput[] {
   if (event.kind === "scene.epoch") {
     return [{ type: "epoch", epoch: event.epoch, previewUrl: event.preview?.url ?? null }];
+  }
+  if (event.kind === "history.deleted") {
+    // Post-S13 X1: the current scene ended, or its latest segments left its timeline.
+    if (event.data.ended === true) return [{ type: "reset" }];
+    const ids = event.data.bundle_ids;
+    if (event.data.live === true && Array.isArray(ids) && ids.length > 0) {
+      return [{ type: "removed", epoch: event.epoch, bundleIds: ids.filter((id): id is string => typeof id === "string") }];
+    }
+    return [];
   }
   if (event.kind === "bundle.published" || event.kind === "take.selected") {
     const segment = playbackSegment(event.segment, event.epoch);

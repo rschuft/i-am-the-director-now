@@ -22,7 +22,9 @@ The file is temporary: it is written under the media root's ``exports/`` directo
 managed areas), removed after its download, when a new export replaces it, at shutdown, and in any case at
 the next start (:class:`ExportJobs` clears the directory). It is capped below 2 GiB (:data:`MAX_EXPORT_BYTES`).
 While an export reads them, its clips are held by playback leases (``export-<id>-<n>`` holders), so the
-reclaimer never retires a segment that is being joined; the published files are only ever read.
+reclaimer never retires a segment that is being joined; the published files are only ever read. Post-S13 X1: deleting
+a scene (or a segment of it) removes its export file (:meth:`ExportJobs.discard_epochs`, state ``deleted``); one still
+running is removed when it ends, and its leases keep its clips until then.
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ import secrets
 import shutil
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -324,11 +326,12 @@ class ExportJob:
     clips: tuple[ExportClip, ...]
     missing: tuple[MissingClip, ...]
     path: Path
-    state: str = "running"  # running | done | failed | downloaded | discarded
+    state: str = "running"  # running | done | failed | downloaded | discarded | deleted
     result: JoinResult | None = None
     error: str | None = None
     holders: tuple[str, ...] = ()
     done: threading.Event = field(default_factory=threading.Event)
+    deleted: bool = False  # post-S13 X1: its scene was deleted while it ran: removed when it ends
 
     @property
     def expected_frames(self) -> int:
@@ -417,6 +420,38 @@ class ExportJobs:
             if job is not None and job.state == "done":
                 self._discard(job, "downloaded")
 
+    def epoch_files(self, epochs: Collection[int] | None) -> tuple[int, int]:
+        """(files, bytes) of the finished export files of these scenes (``None``: every scene)."""
+        with self._lock:
+            jobs = [j for j in self._jobs.values() if j.state == "done" and (epochs is None or j.epoch in epochs)]
+        sizes = []
+        for job in jobs:
+            try:
+                sizes.append(job.path.stat().st_size)
+            except OSError:
+                continue
+        return len(sizes), sum(sizes)
+
+    def discard_epochs(self, epochs: Collection[int] | None) -> tuple[int, int]:
+        """Post-S13 X1: the scenes ``epochs`` (``None``: every scene) were deleted or changed: remove their export files
+        (state ``deleted``); a running export is removed when it ends. Returns the (files, bytes) removed now."""
+        files = size = 0
+        with self._lock:
+            for job in self._jobs.values():
+                if epochs is not None and job.epoch not in epochs:
+                    continue
+                if job.state == "running":
+                    job.deleted = True
+                elif job.state == "done":
+                    try:
+                        n = job.path.stat().st_size
+                    except OSError:
+                        n = 0
+                    self._discard(job, "deleted")
+                    if not job.path.exists():
+                        files, size = files + 1, size + n
+        return files, size
+
     def close(self) -> None:
         with self._lock:
             self._closed = True
@@ -479,6 +514,8 @@ class ExportJobs:
                 job.path.unlink(missing_ok=True)
             elif self._closed:
                 self._discard(job, "discarded")
+            elif job.deleted:  # post-S13 X1: its scene was deleted meanwhile
+                self._discard(job, "deleted")
             else:
                 job.state = "done"
         job.done.set()

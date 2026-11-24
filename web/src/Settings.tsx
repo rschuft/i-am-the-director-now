@@ -21,6 +21,7 @@ import {
   type StateSnapshot,
   type ToneHold,
 } from "./api";
+import { DeleteButton } from "./Delete";
 import { splitNote } from "./partRules";
 import { IDENTITY_HOLD_CAVEAT, choosableMechanisms, identityHoldNote } from "./referenceRules";
 import { NEXT_SCENE_NOTE } from "./sceneModelRules";
@@ -116,6 +117,20 @@ export function SettingsDialog({ snapshot, onClose, onToneHold }: SettingsDialog
             </section>
           </>
         )}
+        <section className="settings-section" data-testid="settings-scenes">
+          <h3>Scenes</h3>
+          <p className="field-note">
+            Delete every scene, with its history, its videos and its exports, to free their disk space. The cast,
+            actors, trained LoRAs, reference sheets, these settings and the models are kept. You confirm first.
+          </p>
+          <DeleteButton
+            target={{ kind: "all" }}
+            label="Delete all scenes…"
+            title="Delete every scene and its history (asks first)"
+            className="secondary small danger"
+            testId="delete-all"
+          />
+        </section>
       </div>
     </div>
   );

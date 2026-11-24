@@ -77,6 +77,13 @@ What it owns:
 * **Segment length** (post-S13 D6). A render's outcome reports its own published length, which must be one of
   ``CoordinatorConfig.segment_lengths`` (and, for a body redo, the old take's length); the revision's record carries it
   (``render_profile.frames``). The scene profile keeps the scene's size and rate.
+* **Deleting history** (post-S13 X1). :class:`HistoryDeleted` carries a planned :class:`Deletion`: its records leave
+  the coordinator's history. When it touches the live scene it is refused while anything of the scene is queued or
+  rendering (an opening, a direction, a part, a redo, a director call). Deleting the live scene ends it: no scene,
+  epoch 0 and the start state, exactly as before the first upload (the next upload opens the next epoch). Deleting the
+  live scene's latest segments makes the segment before them the head again exactly as its publish left it (its anchor,
+  the director context committed after it, the scene reference frame it had), committed with a new context revision.
+  For an earlier scene the same head fallback rewrites its stored head only.
 * **Render progress and prompt revisions** (post-S13 D-ui). The worker's progress of the active
   job's render is kept on the active job and emitted as ``job.progress`` (no record changes). Each
   record lists the fingerprint of every built-in prompt it used (``prompts``).
@@ -84,6 +91,7 @@ What it owns:
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import re
 from dataclasses import dataclass, field
@@ -99,6 +107,7 @@ from i_am_the_director_now.domain.types import (
     AnchorInfo,
     AnchorStaged,
     BundlePublished,
+    Deletion,
     DirectionFailed,
     DirectionMode,
     DirectionResolved,
@@ -110,6 +119,7 @@ from i_am_the_director_now.domain.types import (
     EpochStatus,
     GpuBundleRequested,
     GpuWorkerObserved,
+    HistoryDeleted,
     IdentityLora,
     InstructionSubmitted,
     JobFailed,
@@ -332,7 +342,7 @@ class _Active:
 class Coordinator:
     def __init__(self, config: CoordinatorConfig, restored: RestoredScene | None = None) -> None:
         self.config = config
-        self._epoch = config.first_epoch - 1  # no epoch until the first upload
+        self._epoch = 0  # no epoch until the first upload (post-S13 X1: also after the live scene was deleted)
         self._next_epoch = config.first_epoch
         self._next_revision = config.first_revision
         self._next_context_revision = config.first_context_revision
@@ -377,6 +387,7 @@ class Coordinator:
         self._take_changes: list[tuple[int, int, int]] = []
         self._take_published: tuple[str, int, int] | None = None
         self._context_step: SceneContext | None = None
+        self._deletion: Deletion | None = None  # post-S13 X1: what this step deletes
         if restored is not None:
             self._restore(restored)
 
@@ -426,12 +437,14 @@ class Coordinator:
         self._epoch_start = None
         self._references_step = None
         self._take_changes, self._take_published, self._context_step = [], None, None
+        self._deletion = None
         status_before = (self._epoch, self._status)
         handlers = {
             SeedSubmitted: self._on_seed,
             InstructionSubmitted: self._on_instruction,
             RedoSubmitted: self._on_redo,
             TakeSelected: self._on_take,
+            HistoryDeleted: self._on_deleted,
             ReferencesChanged: self._on_references,
             GpuBundleRequested: self._on_bundle_requested,
             GpuWorkerObserved: self._on_worker_observed,
@@ -456,7 +469,7 @@ class Coordinator:
         step = Step(
             tuple(self._effects), tuple(self._events), records, revision, self._commit, self._epoch_start,
             status_after if status_after != status_before else None, self._references_step,
-            tuple(self._take_changes), self._take_published, self._context_step,
+            tuple(self._take_changes), self._take_published, self._context_step, self._deletion,
         )  # fmt: skip
         self._prune()
         return step
@@ -838,6 +851,99 @@ class Coordinator:
                 requested=requested,
             )  # fmt: skip
             self._context_step = self._context
+
+    # -- deleting history (post-S13 X1) ------------------------------------------------------------
+
+    def _scene_busy(self) -> bool:
+        """Anything of the live scene is queued or rendering: its opening, a direction or part, a redo, a director
+        call (also a split), or a GPU transaction."""
+        opening = self._rev(self._opening)
+        return (self._busy() or (opening is not None and opening.phase not in TERMINAL_PHASES) or bool(self._queue)
+                or (self._director is not None and not self._director.stale))  # fmt: skip
+
+    def _on_deleted(self, ev: HistoryDeleted) -> None:
+        d = ev.deletion
+        live_epoch = self._epoch if self._status is not EpochStatus.NONE else None
+        touches_live = live_epoch is not None and (live_epoch in d.epochs or d.epoch == live_epoch)
+        ends_live = live_epoch is not None and live_epoch in d.epochs
+        gone = set(d.revisions)
+        if touches_live:
+            whole = d.kind in ("scene", "segment", "all")
+            if whole and self._scene_busy():
+                raise SubmissionRejected("something of this scene is queued or being made: delete it after it is "
+                                         "published or has failed")  # fmt: skip
+            live = {self._opening, self._pending, *self._queue}
+            if self._head_slot not in d.slots:  # the head goes only with its whole segment (the head falls back)
+                live.add(self._head_revision)
+            if self._active is not None and not self._active.stale:
+                live.add(self._active.job.revision)
+            if self._director is not None and not self._director.stale:
+                live.add(self._director.revision)
+            if not ends_live and gone & live:
+                raise SubmissionRejected("that is still part of the live scene's work: it cannot be deleted now")
+            for revision in gone:
+                rec = self._revisions.get(revision)
+                if rec is not None and rec.epoch == live_epoch and rec.phase not in TERMINAL_PHASES:
+                    raise SubmissionRejected("that is still queued or being made: it cannot be deleted now")
+            if not ends_live and self._head_slot in d.slots and (ev.head is None or ev.head_record is None
+                                                                 or ev.base_context is None):  # fmt: skip
+                raise SubmissionRejected("the segment before the deleted ones is not known: nothing was deleted")
+        for revision in gone:
+            self._revisions.pop(revision, None)
+        if self._last_error is not None and any(self._last_error.startswith(f"revision {r} ") for r in gone):
+            self._last_error = None
+        commit_context = None
+        if ev.head is not None and ev.head_record is not None and ev.base_context is not None and not ends_live:
+            # The segment before the deleted ones is the head again, exactly as its publish left it.
+            commit_context = dataclasses.replace(ev.base_context, context_revision=self._take_context_revision())
+            assert ev.head_record.result.bundle_id is not None
+            self._commit = (ev.head, ev.head_record.result.bundle_id, commit_context)
+        if ends_live:
+            self._end_scene()
+        elif touches_live:
+            for slot in d.slots:
+                self._takes.pop(slot, None)
+            if commit_context is not None and self._head_slot in d.slots:
+                record = ev.head_record
+                assert record is not None and ev.head is not None
+                self._head_anchor, self._head_bundle, self._head_revision = ev.head, record.result.bundle_id, record.revision
+                self._head_slot = record.slot_id
+                self._context = commit_context
+                self._reference = ev.reference
+                self._reference_note = ev.reference_note or (
+                    "the scene's reference frame could not be restored" if ev.reference is None
+                    else _reference_basis(ev.reference, commit_context))  # fmt: skip
+            self._refresh_reference_marks()
+        self._deletion = dataclasses.replace(d, ends_live=ends_live)
+        self._emit("history.deleted", None, epoch=d.epoch if d.epoch is not None else 0, delete=d.kind,
+                   epochs=list(d.epochs), revisions=sorted(gone), slots=list(d.slots), target=d.target,
+                   bundle_ids=list(d.bundle_ids), live=touches_live, ended=ends_live,
+                   head_bundle_id=self._head_bundle if touches_live and not ends_live else None)  # fmt: skip
+
+    def _end_scene(self) -> None:
+        """The live scene was deleted: no scene, as before the first upload (the next upload opens the next epoch)."""
+        self._epoch, self._mode, self._status, self._preview = 0, None, EpochStatus.NONE, None
+        self._head_anchor = self._head_bundle = self._head_revision = None
+        self._reference, self._reference_note = None, "no scene yet"
+        self._references, self._references_last, self._bindings_last, self._views_last = (), None, None, None
+        self._context = SceneContext(epoch=0)
+        self._opening = self._pending = None
+        self._queue = []
+        self._takes, self._head_slot = {}, None
+        self._profile = self.config.profile
+        self._last_error = None
+
+    def _refresh_reference_marks(self) -> None:
+        """The live scene's latest remaining revision's reference fingerprints (a deleted entry no longer counts)."""
+        assert self._preview is not None
+        self._references_last = self._bindings_last = self._views_last = None
+        for revision in sorted(self._revisions):
+            rec = self._revisions[revision]
+            if rec.epoch == self._epoch:
+                recorded = (rec.references or {}).get("set_sha256")
+                self._references_last = recorded or refs.effective_sha256((), self._preview.sha256)
+                self._bindings_last = (rec.references or {}).get("lora_bindings_sha256")
+                self._views_last = (rec.references or {}).get("views_sha256")
 
     def _redo_stale(self, spec: RedoSpec) -> str | None:
         """Why a redo can no longer publish (``None``: it still can)."""

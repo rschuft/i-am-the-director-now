@@ -26,6 +26,12 @@ Eligibility comes from references, never from age (architecture "Storage" contra
   oldest revision first, only while the tree is above the ceiling. History rows (instructions,
   prompts) stay in SQLite without their video files.
 
+Post-S13 X1: media the user deleted is a ``retiring`` row whose note starts with :data:`USER_DELETED_NOTE` (the
+delete's own transaction marks it, with its scene rows already gone): like any retiring row it is removed by the next
+run, which the runtime starts right after the delete - unless a browser lease (playing, exporting) or a running job's
+server hold keeps it, exactly as above; then it stays (never served again) and goes in the first run after that hold
+ends (a released lease starts one; an expired one, the timer's). The note is kept through deferred retries.
+
 Removal is journaled in ``assets``: the row becomes ``retiring`` first, the entry is renamed
 into ``trash/`` (one same-volume rename, so the media id stops resolving at once) and then
 deleted; the row becomes ``deleted``. A Windows sharing violation (an open handle: errors 5,
@@ -58,6 +64,7 @@ REPORT_LIMIT = 16
 _UPLOAD_FILE_RE = re.compile(r"^(upload_[0-9a-f]{16})\.png$")
 _JOB_RE = re.compile(r"^e(\d+)-r(\d+)-")
 _LIVE_STATES = ("active", "published", "orphan")
+USER_DELETED_NOTE = "deleted by the user"  # persistence.store.USER_DELETED_NOTE (post-S13 X1)
 
 
 class UnsafePath(RuntimeError):
@@ -383,7 +390,8 @@ class MediaReclaimer:
             elif e.kind == "stray":
                 why = "upload temp file of a stopped process"
             elif e.row is not None and e.row["state"] == "retiring":
-                why = "retry of a deferred removal"
+                user = str(e.row.get("note") or "").startswith(USER_DELETED_NOTE)
+                why = USER_DELETED_NOTE if user else "retry of a deferred removal"
             else:
                 why = "orphan (no scene record or epoch refers to it)"
             retire(e, why)

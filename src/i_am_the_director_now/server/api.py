@@ -688,6 +688,13 @@ class HoldBody(BaseModel):
     enabled: StrictBool
 
 
+class DeleteBody(BaseModel):
+    """Post-S13 X1: a delete is sent only after the page's confirmation (``confirm`` must be true)."""
+
+    model_config = ConfigDict(extra="forbid")
+    confirm: StrictBool
+
+
 class NextSceneBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     preparing: StrictBool
@@ -2028,6 +2035,63 @@ def create_app(
         return FileResponse(path, media_type="video/mp4", filename=job.view()["file_name"],
                             headers={**NO_STORE, "X-Content-Type-Options": "nosniff"},
                             background=BackgroundTask(jobs.downloaded, export_id))  # fmt: skip
+
+    # -- deleting scenes, segments and history (post-S13 X1) ---------------------------------------------
+
+    def _deletion(change: Callable[[], dict[str, Any]], status: int = 200) -> JSONResponse:
+        try:
+            return _json(change(), status)
+        except KeyError as exc:
+            detail = exc.args[0] if exc.args and isinstance(exc.args[0], str) else "no such scene, segment or entry"
+            return _json({"detail": detail}, 404)
+        except SubmissionRejected as exc:
+            return _json({"detail": str(exc)}, 409)
+        except RuntimeError:
+            raise HTTPException(503, "the scene runtime is not running") from None
+
+    def _export_epochs(view: Mapping[str, Any]) -> set[int] | None:
+        return None if view["kind"] == "all" else {*view["epochs"], *([view["epoch"]] if view["epoch"] else [])}
+
+    @app.get("/api/deletion")
+    def deletion_preview(kind: str, epoch: int | None = None, slot: int | None = None,
+                         revision: int | None = None) -> JSONResponse:  # fmt: skip
+        """What a delete would remove (counts, disk space, what is in use now); nothing changes."""
+
+        def preview() -> dict[str, Any]:
+            view = runtime().delete_preview(kind, epoch=epoch, slot=slot, revision=revision)
+            files, size = exports().epoch_files(_export_epochs(view))
+            return {**view, "exports": {"files": files, "bytes": size}, "files": view["files"] + files,
+                    "bytes": view["bytes"] + size}  # fmt: skip
+
+        return _deletion(preview)
+
+    def _delete(kind: str, body: DeleteBody, **target: int) -> JSONResponse:
+        if not body.confirm:
+            return _json({"detail": "a delete needs the page's confirmation"}, 422)
+
+        def run() -> dict[str, Any]:
+            report = runtime().delete(kind, **target)
+            files, size = exports().discard_epochs(_export_epochs(report))  # its scene changed: the export is stale
+            freed = report["freed"]
+            return {**report, "freed": {"files": freed["files"] + files, "bytes": freed["bytes"] + size}}
+
+        return _deletion(run)
+
+    @app.delete("/api/scenes")
+    def delete_all_scenes(body: DeleteBody) -> JSONResponse:
+        return _delete("all", body)
+
+    @app.delete("/api/scenes/{epoch}")
+    def delete_scene(epoch: int, body: DeleteBody) -> JSONResponse:
+        return _delete("scene", body, epoch=epoch)
+
+    @app.delete("/api/scenes/{epoch}/segments/{slot}")
+    def delete_segment(epoch: int, slot: int, body: DeleteBody) -> JSONResponse:
+        return _delete("segment", body, epoch=epoch, slot=slot)
+
+    @app.delete("/api/history/{revision}")
+    def delete_history_entry(revision: int, body: DeleteBody) -> JSONResponse:
+        return _delete("entry", body, revision=revision)
 
     # -- media -----------------------------------------------------------------------------
 

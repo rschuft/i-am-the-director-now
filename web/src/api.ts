@@ -960,7 +960,7 @@ export interface HistoryView {
 export interface ExportView {
   id: string;
   epoch: number;
-  state: "running" | "done" | "failed" | "downloaded" | "discarded";
+  state: "running" | "done" | "failed" | "downloaded" | "discarded" | "deleted"; // deleted: its scene changed (X1)
   segments: number;
   segment_revisions: (number | null)[];
   missing: MissingSegment[];
@@ -998,4 +998,73 @@ export function postExport(epoch: number): Promise<ExportView> {
 
 export function fetchExport(id: string): Promise<ExportView> {
   return call<ExportView>(`/api/exports/${encodeURIComponent(id)}`);
+}
+
+// --- deleting scenes, segments and history (post-S13 X1) ---------------------------------------------------
+
+/** What to delete: a scene, a segment (and every later one of its scene), a history entry or take, or every scene. */
+export type DeleteTarget =
+  | { kind: "scene"; epoch: number }
+  | { kind: "segment"; epoch: number; slot: number }
+  | { kind: "entry"; revision: number }
+  | { kind: "all" };
+
+interface DeleteCounts {
+  kind: "scene" | "segment" | "entry" | "take" | "all"; // the server's reading (an opening segment is its scene)
+  epoch: number | null;
+  epochs: number[];
+  target: number | null;
+  scenes: number;
+  revisions: number;
+  segments: number; // segments that played in the timeline
+  takes: number; // other takes of segments
+  entries: number; // history entries without media (failed, superseded)
+  files: number;
+  bytes: number;
+}
+
+export interface DeletePreview extends DeleteCounts {
+  live: boolean; // it touches the current scene
+  ends_scene: boolean; // the current scene goes: the app returns to "Add a starting image"
+  blocked: string | null; // why it cannot be deleted right now
+  in_use: { files: number; bytes: number }; // kept until playback, an export or a running job lets go
+  exports: { files: number; bytes: number };
+}
+
+export interface DeleteReport extends DeleteCounts {
+  ended_scene: boolean;
+  bundle_ids: string[]; // segments that left the timeline
+  head_bundle_id: string | null;
+  freed: { files: number; bytes: number };
+  deferred: { files: number; bytes: number };
+}
+
+function deleteQuery(target: DeleteTarget): string {
+  const params = new URLSearchParams({ kind: target.kind });
+  if (target.kind === "scene" || target.kind === "segment") params.set("epoch", String(target.epoch));
+  if (target.kind === "segment") params.set("slot", String(target.slot));
+  if (target.kind === "entry") params.set("revision", String(target.revision));
+  return params.toString();
+}
+
+export function fetchDeletePreview(target: DeleteTarget): Promise<DeletePreview> {
+  return call<DeletePreview>(`/api/deletion?${deleteQuery(target)}`);
+}
+
+function deletePath(target: DeleteTarget): string {
+  switch (target.kind) {
+    case "scene":
+      return `/api/scenes/${target.epoch}`;
+    case "segment":
+      return `/api/scenes/${target.epoch}/segments/${target.slot}`;
+    case "entry":
+      return `/api/history/${target.revision}`;
+    case "all":
+      return "/api/scenes";
+  }
+}
+
+export function deleteTarget(target: DeleteTarget): Promise<DeleteReport> {
+  // Sent only after the confirmation dialog: the server refuses a delete without ``confirm``.
+  return call<DeleteReport>(deletePath(target), { method: "DELETE", body: JSON.stringify({ confirm: true }), headers: JSON_HEADERS });
 }

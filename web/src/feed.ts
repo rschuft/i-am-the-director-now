@@ -29,6 +29,9 @@ export const EVENT_KINDS = [
   "direction.split",
   // Post-S13 W1: the GPU lane's early work started or ended (warming up, switching early, loading the image model).
   "gpu.worker",
+  // Post-S13 X1: scenes, segments or history entries were deleted (the player drops deleted segments; a deleted
+  // current scene returns the page to its start state).
+  "history.deleted",
 ] as const;
 
 const RETRY_MS = 2000;

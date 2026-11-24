@@ -87,6 +87,8 @@ export function exportText(view: ExportView): string {
       return `${scene} was downloaded; the temporary file was removed.`;
     case "discarded":
       return `The export of ${scene} was replaced; export it again to download it.`;
+    case "deleted":
+      return `The export of ${scene} was removed: the scene, or part of it, was deleted.`;
   }
 }
 

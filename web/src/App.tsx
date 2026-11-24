@@ -14,10 +14,14 @@ import {
   postSeed,
   putNextScene,
   putSceneHold,
+  type DeleteReport,
+  type DeleteTarget,
   type DraftReference,
   type SceneDetail,
   type StateSnapshot,
 } from "./api";
+import { DeleteContext, DeleteDialog } from "./Delete";
+import { touchedScenes } from "./deleteRules";
 import { directionHoldDefault, HOLD_LABEL, HOLD_TOOLTIP, holdUnavailableHint } from "./holdRules";
 import { useSceneFeed } from "./feed";
 import { OPEN_STATUSES, playbackSegment, statusFor, type Model, type Status } from "./model";
@@ -140,13 +144,15 @@ export function App() {
   const [seedOpen, setSeedOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [castOpen, setCastOpen] = useState(false);
+  const [deleting, setDeleting] = useState<DeleteTarget | null>(null); // post-S13 X1: the confirmation dialog
+  const [deletions, setDeletions] = useState(0); // bumped after each delete: the lists re-read
   const [directorOn, setDirectorOn] = useDirectorSwitch();
   const snapshot = model.snapshot;
   const status = statusFor(model);
   const hasScene = snapshot !== null && (snapshot.epoch_status === "initializing" || snapshot.epoch_status === "ready");
   const showSeed = !viewing && (seedOpen || (snapshot !== null && !hasScene));
   const shownEpoch = viewing ? viewing.scene.epoch : snapshot && snapshot.epoch > 0 ? snapshot.epoch : null;
-  const liveKey = snapshot ? `${snapshot.epoch}:${snapshot.segments.length}:${snapshot.epoch_status}` : "";
+  const liveKey = snapshot ? `${snapshot.epoch}:${snapshot.segments.length}:${snapshot.epoch_status}:${deletions}` : "";
 
   const setMode = useCallback(
     (mode: RepeatMode) => {
@@ -195,6 +201,22 @@ export function App() {
     [shownEpoch, playback, openScene],
   );
 
+  // Post-S13 X1: after a delete the lists re-read; an earlier scene on screen closes (deleted) or reloads (changed).
+  // The current scene's player follows the server's ``history.deleted`` event (model.ts).
+  const onDeleted = useCallback(
+    (report: DeleteReport) => {
+      setDeletions((n) => n + 1);
+      dispatch({ type: "resync" });
+      if (!viewing) return;
+      const { gone, changed, all } = touchedScenes(report);
+      const epoch = viewing.scene.epoch;
+      if (all || gone.has(epoch)) backToCurrent();
+      else if (changed.has(epoch)) void openScene(epoch);
+    },
+    [viewing, dispatch, backToCurrent, openScene],
+  );
+  const closeDelete = useCallback(() => setDeleting(null), []);
+
   const failedOpening = snapshot?.epoch_status === "failed";
   const previewNote = failedOpening
     ? "The opening could not be rendered. Add an image again."
@@ -203,6 +225,7 @@ export function App() {
       : "Describe what happens first: the scene starts from this image.";
 
   return (
+    <DeleteContext.Provider value={setDeleting}>
     <div className="app">
       <StatusBar
         status={status}
@@ -293,9 +316,12 @@ export function App() {
           onPlayFrom={playFrom}
           onOpenScene={(epoch) => void openScene(epoch)}
           onChanged={() => dispatch({ type: "resync" })}
+          refreshKey={deletions}
         />
       </main>
+      {deleting && <DeleteDialog target={deleting} onClose={closeDelete} onDeleted={onDeleted} />}
     </div>
+    </DeleteContext.Provider>
   );
 }
 

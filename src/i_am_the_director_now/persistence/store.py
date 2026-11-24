@@ -21,7 +21,9 @@ foreign keys on), migrated on open (:mod:`.migrations`). What it holds is small 
   post-S13 I6 a subject's bound identity LoRA id; since post-S13 L1a the cast actor a subject was filled from and
   its views, cast crops by kind) and the director's cached description of each reference image;
 * ``actors`` / ``actor_photos`` / ``crop_captions`` / ``lora_detections`` (post-S13 L1a) - the cast
-  (``persistence/cast.py``, its own writer) and the LoRA slot's header detections.
+  (``persistence/cast.py``, its own writer) and the LoRA slot's header detections;
+* ``deletions`` (post-S13 X1) - each delete the user confirmed, with id floors and whether it ended the live scene
+  (:meth:`SqliteSceneStore.plan_scenes` and the other plans; applied by :meth:`SqliteSceneStore.save_step`).
 
 Paths are stored relative to the managed media roots (``uploads/...``, ``published/...``);
 no image or video bytes, and no model context or KV cache, are ever stored.
@@ -43,6 +45,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import threading
 from collections.abc import Iterator, Mapping, Sequence
@@ -53,8 +56,14 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from i_am_the_director_now.domain.types import (
+    DELETE_ALL,
+    DELETE_ENTRY,
+    DELETE_SCENE,
+    DELETE_SEGMENT,
+    DELETE_TAKE,
     TERMINAL_PHASES,
     AnchorInfo,
+    Deletion,
     DirectionMode,
     EpochStart,
     EpochStatus,
@@ -82,6 +91,12 @@ from i_am_the_director_now.steering.scene_context import (
 DB_FILE_NAME = "state.sqlite3"
 SEED_PROMPT_PROVENANCE = "user_requested"
 _TERMINAL = tuple(str(p) for p in TERMINAL_PHASES)
+# Post-S13 X1: the note of a media asset the user deleted (its row is ``retiring`` until the reclaimer removed it).
+USER_DELETED_NOTE = "deleted by the user"
+_LIVE_ASSET_STATES = ("active", "published", "orphan")
+_SHEET_KEY_RE = re.compile(r"^[0-9a-f]{32}$")
+_SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+_CHUNK = 500  # SQL variables per statement
 
 
 def _utc_now() -> datetime:
@@ -152,7 +167,7 @@ class StoredState:
     max_epoch: int
     max_revision: int
     max_context_revision: int
-    session: SessionRow | None  # the latest epoch
+    session: SessionRow | None  # the live epoch (the latest, unless a delete ended it; post-S13 X1)
     unfinished: tuple[SessionRecord, ...]  # revisions not in a terminal phase (in flight at shutdown/crash)
     known_bundles: frozenset[str]  # bundle ids some scene record committed
 
@@ -169,6 +184,20 @@ class OrphanAsset:
 
 def _json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def _walk(value: Any, key: str) -> Iterator[Any]:
+    """Every value stored under ``key`` anywhere in a JSON value (post-S13 X1: sheet keys, image SHA-256)."""
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            for k, v in item.items():
+                if k == key:
+                    yield v
+                stack.append(v)
+        elif isinstance(item, list):
+            stack.extend(item)
 
 
 def _loads(text: str | None) -> Any:
@@ -332,10 +361,12 @@ class SqliteSceneStore:
     def save_step(self, step: Step) -> None:
         """Persist what one coordinator step changed, atomically (one transaction)."""
         if not (step.records or step.commit or step.epoch_start or step.epoch_status or step.references or step.takes
-                or step.take_published or step.context):  # fmt: skip
+                or step.take_published or step.context or step.deletion):  # fmt: skip
             return
         now = self._now()
         with self._transaction() as db:
+            if step.deletion is not None:  # post-S13 X1: before the head fallback it may commit
+                self._apply_deletion(db, step.deletion, now)
             if step.epoch_start is not None:
                 self._insert_epoch(db, step.epoch_start, now)
             for record in step.records:
@@ -353,8 +384,8 @@ class SqliteSceneStore:
                     " ON CONFLICT (slot) DO UPDATE SET revision = excluded.revision, updated_at = excluded.updated_at",
                     (slot, epoch, revision, now),
                 )
-            if step.epoch_status is not None:
-                epoch, status = step.epoch_status
+            if step.epoch_status is not None and step.epoch_status[1] is not EpochStatus.NONE:
+                epoch, status = step.epoch_status  # NONE: the live scene was deleted (no row is left to mark)
                 db.execute("UPDATE sessions SET status = ?, updated_at = ? WHERE epoch = ?", (str(status), now, epoch))
             if step.references is not None:
                 self._replace_references(db, *step.references, now)
@@ -625,6 +656,157 @@ class SqliteSceneStore:
             )
             return int(cursor.lastrowid)
 
+    # -- deleting history (post-S13 X1) ------------------------------------------------------------
+    #
+    # A plan is read here (what goes, from rows) and applied by :meth:`save_step` in ONE transaction with the step that
+    # carries it: the rows go, the media's asset rows become ``retiring`` (the reclaimer removes the files at once, or
+    # when the lease that keeps one ends; a crash leaves ``retiring`` rows that the startup run completes) and a
+    # ``deletions`` row records it. Cast, training, sheets, preferences, model launches and LoRA detections are never
+    # touched; the asset rows stay (as the journal and the id floors).
+
+    def plan_scenes(self, epochs: Sequence[int], kind: str = DELETE_SCENE) -> Deletion:
+        """Everything of the scenes ``epochs``: sessions, records, takes, contexts, reference links, media, the cached
+        descriptions and composed sheets nothing else uses. Raises KeyError for an unknown scene."""
+        wanted = tuple(sorted({int(e) for e in epochs}))
+        known = {row["epoch"] for row in self._query("SELECT epoch FROM sessions")}
+        unknown = [e for e in wanted if e not in known]
+        if unknown or (kind != DELETE_ALL and not wanted):
+            raise KeyError(f"no scene {unknown[0] if unknown else ''}".strip())
+        scope = set(wanted)
+        records = [r for r in self.records() if r.epoch in scope]
+        contexts = tuple(row["context_revision"] for row in self._query("SELECT epoch, context_revision FROM contexts")
+                         if row["epoch"] in scope)  # fmt: skip
+        assets = [row["id"] for row in self.assets() if row["epoch"] in scope and row["kind"] in ("bundle", "upload")
+                  and row["state"] in _LIVE_ASSET_STATES]  # fmt: skip
+        gone = {r.revision for r in records}
+        sheet_keys, shas = self._unshared(gone, scope)
+        return self._plan(kind, None if kind == DELETE_ALL else wanted[0], records, gone, contexts, assets,
+                          epochs=wanted, sheet_keys=sheet_keys, description_shas=shas)  # fmt: skip
+
+    def plan_segment(self, epoch: int, slot: int) -> Deletion:
+        """Segment ``slot`` of scene ``epoch`` and everything after it in the scene: every record whose slot is that
+        one or a later one (their takes, redos and history entries), their contexts and their media. Raises KeyError
+        when ``slot`` is not a published segment of the scene."""
+        if self.session(epoch) is None:
+            raise KeyError(f"no scene {epoch}")
+        records = list(self.records(epoch=epoch))
+        if slot not in self.segment_slots(epoch):
+            raise KeyError(f"segment {slot} is not part of scene {epoch}")
+        doomed = [r for r in records if r.slot_id >= slot]
+        gone = {r.revision for r in doomed}
+        contexts = tuple(row["context_revision"] for row in self._query(
+            "SELECT context_revision, anchor_revision FROM contexts WHERE epoch = ?", (epoch,))
+            if row["anchor_revision"] in gone)  # fmt: skip
+        sheet_keys, _ = self._unshared(gone, set())
+        return self._plan(DELETE_SEGMENT, epoch, doomed, gone, contexts, self._bundle_assets(doomed),
+                          slots=tuple(sorted({r.slot_id for r in doomed})), target=slot, sheet_keys=sheet_keys)  # fmt: skip
+
+    def plan_revision(self, revision: int) -> Deletion:
+        """One history entry (no published media: ``entry``) or one published take (``take``). The rules about what may
+        go (the active take, an opening, work in progress) are the runtime's; this only reads what it would remove."""
+        record = self.load_record(revision)
+        if record is None:
+            raise KeyError(f"no history entry {revision}")
+        published = record.status is Phase.PUBLISHED and bool(record.result.bundle_id)
+        latest = self._query("SELECT MAX(context_revision) AS c FROM contexts WHERE epoch = ?", (record.epoch,))
+        newest = latest[0]["c"] if latest else None
+        contexts = tuple(row["context_revision"] for row in self._query(
+            "SELECT context_revision FROM contexts WHERE epoch = ? AND anchor_revision = ?", (record.epoch, revision))
+            if row["context_revision"] != newest)  # fmt: skip
+        sheet_keys, _ = self._unshared({revision}, set())
+        return self._plan(DELETE_TAKE if published else DELETE_ENTRY, record.epoch, [record], {revision}, contexts,
+                          self._bundle_assets([record]), target=revision, sheet_keys=sheet_keys)  # fmt: skip
+
+    def segment_slots(self, epoch: int) -> list[int]:
+        """The scene's slots in order whose active take is published (its starting image's included)."""
+        active = self.active_takes(epoch)
+        found = [r.slot_id for r in self.records(epoch=epoch)
+                 if r.status is Phase.PUBLISHED and r.result.bundle_id and r.revision == active.get(r.slot_id, r.slot_id)]
+        return sorted(found)
+
+    def _bundle_assets(self, records: Sequence[SessionRecord]) -> list[str]:
+        ids = {f"bundle:{r.result.bundle_id}" for r in records if r.result.bundle_id}
+        return [row["id"] for row in self.assets() if row["id"] in ids and row["state"] in _LIVE_ASSET_STATES]
+
+    def _plan(self, kind: str, epoch: int | None, records: Sequence[SessionRecord], gone: set[int],
+              contexts: Sequence[int], assets: Sequence[str], **fields: Any) -> Deletion:  # fmt: skip
+        active = self.active_takes()
+        segments = takes = entries = 0
+        bundles: list[tuple[int, str]] = []
+        for r in records:
+            if r.status is Phase.PUBLISHED and r.result.bundle_id:
+                if r.kind is RevisionKind.LITERAL_ANCHOR:
+                    continue  # the starting image: not a segment
+                if r.revision == active.get(r.slot_id, r.slot_id):
+                    segments += 1
+                    bundles.append((r.slot_id, r.result.bundle_id))
+                else:
+                    takes += 1
+            elif r.status is not Phase.PUBLISHED:
+                entries += 1
+        return Deletion(kind, epoch, revisions=tuple(sorted(gone)), contexts=tuple(sorted(set(contexts))),
+                        assets=tuple(sorted(set(assets))), segments=segments, takes=takes, entries=entries,
+                        bundle_ids=tuple(b for _, b in sorted(bundles)), **fields)  # fmt: skip
+
+    def _unshared(self, gone: set[int], epochs: set[int]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """The composed reference sheets (cache keys) only the ``gone`` revisions used, and, for whole scenes, the
+        reference images (SHA-256 with a cached description) only those scenes used."""
+        gone_keys: set[str] = set()
+        kept_keys: set[str] = set()
+        gone_shas: set[str] = set()
+        kept_shas: set[str] = set()
+        for row in self._query("SELECT revision, epoch, recipe_json, references_json FROM scenes"):
+            mine = row["revision"] in gone
+            for sheet in _walk(_loads(row["recipe_json"]), "sheet"):
+                key = sheet.get("key") if isinstance(sheet, dict) else None
+                if isinstance(key, str) and _SHEET_KEY_RE.match(key):
+                    (gone_keys if mine else kept_keys).add(key)
+            if epochs:
+                found = {v for v in _walk(_loads(row["references_json"]), "sha256") if isinstance(v, str)}
+                (gone_shas if row["epoch"] in epochs else kept_shas).update(found)
+        shas: set[str] = set()
+        if epochs:
+            for row in self._query("SELECT epoch, sha256 FROM scene_references"):
+                (gone_shas if row["epoch"] in epochs else kept_shas).add(row["sha256"])
+            cached = {row["sha256"] for row in self._query("SELECT DISTINCT sha256 FROM reference_descriptions")}
+            shas = {s for s in gone_shas - kept_shas if _SHA_RE.match(s)} & cached
+        return tuple(sorted(gone_keys - kept_keys)), tuple(sorted(shas))
+
+    def _apply_deletion(self, db: sqlite3.Connection, d: Deletion, now: str) -> None:
+        """Remove what ``d`` names (inside :meth:`save_step`'s transaction; children before their parents)."""
+
+        def run(sql: str, values: Sequence[Any], *before: Any) -> int:
+            values, count = list(values), 0
+            for i in range(0, len(values), _CHUNK):
+                chunk = values[i : i + _CHUNK]
+                count += db.execute(sql.format(marks=", ".join("?" for _ in chunk)), (*before, *chunk)).rowcount
+            return count
+
+        epochs, contexts = list(d.epochs), list(d.contexts)
+        run("DELETE FROM facts WHERE context_revision IN ({marks})", contexts)
+        run("DELETE FROM facts WHERE context_revision IN (SELECT context_revision FROM contexts WHERE epoch IN ({marks}))",
+            epochs)  # fmt: skip
+        run("DELETE FROM contexts WHERE context_revision IN ({marks})", contexts)
+        run("DELETE FROM contexts WHERE epoch IN ({marks})", epochs)
+        run("DELETE FROM takes WHERE slot IN ({marks})", list(d.slots))
+        run("DELETE FROM takes WHERE epoch IN ({marks})", epochs)
+        run("DELETE FROM scene_references WHERE epoch IN ({marks})", epochs)
+        run("DELETE FROM scenes WHERE revision IN ({marks})", list(d.revisions))
+        run("DELETE FROM scenes WHERE epoch IN ({marks})", epochs)
+        run("DELETE FROM sessions WHERE epoch IN ({marks})", epochs)
+        retired = run("UPDATE assets SET state = 'retiring', note = ?, updated_at = ? WHERE id IN ({marks})"
+                      " AND state IN ('active', 'published', 'orphan')", list(d.assets), USER_DELETED_NOTE, now)  # fmt: skip
+        run("DELETE FROM reference_descriptions WHERE sha256 IN ({marks})", list(d.description_shas))
+        db.execute(
+            "INSERT INTO deletions (kind, epoch, target, max_epoch, max_revision, ended_live, revisions, assets, bytes,"
+            " deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (d.kind, d.epoch, d.target, max([*d.epochs, d.epoch or 0]) or None, max(d.revisions, default=None),
+             int(d.ends_live), len(d.revisions), retired, int(d.bytes), now),
+        )  # fmt: skip
+
+    def deletions(self) -> list[dict[str, Any]]:
+        return [dict(row) for row in self._query("SELECT * FROM deletions ORDER BY id")]
+
     # -- reads ---------------------------------------------------------------------------
 
     def last_model_launch(self) -> dict[str, Any] | None:
@@ -719,11 +901,23 @@ class SqliteSceneStore:
             model=_loads(row["model_json"]),
         )
 
+    def live_epoch(self) -> int | None:
+        """The epoch a restart resumes: the latest session, unless a delete ended the live scene after it (post-S13
+        X1: then no earlier scene becomes live again)."""
+        with self._lock:
+            latest = int(self._conn.execute("SELECT COALESCE(MAX(epoch), 0) FROM sessions").fetchone()[0])
+            ended = int(self._conn.execute(
+                "SELECT COALESCE(MAX(max_epoch), 0) FROM deletions WHERE ended_live = 1").fetchone()[0])  # fmt: skip
+        return latest if latest and latest > ended else None
+
     def load_state(self) -> StoredState:
         with self._lock:
             one = lambda sql: int(self._conn.execute(sql).fetchone()[0])  # noqa: E731
-            max_epoch = one("SELECT COALESCE(MAX(epoch), 0) FROM sessions")
-            max_revision = one("SELECT COALESCE(MAX(revision), 0) FROM scenes")
+            # Post-S13 X1: a deleted epoch or revision number is never used again (the deletions' id floors).
+            max_epoch = max(one("SELECT COALESCE(MAX(epoch), 0) FROM sessions"),
+                            one("SELECT COALESCE(MAX(max_epoch), 0) FROM deletions"))  # fmt: skip
+            max_revision = max(one("SELECT COALESCE(MAX(revision), 0) FROM scenes"),
+                               one("SELECT COALESCE(MAX(max_revision), 0) FROM deletions"))  # fmt: skip
             max_context = one("SELECT COALESCE(MAX(context_revision), 0) FROM contexts")
             marks = ", ".join("?" for _ in _TERMINAL)
             unfinished = tuple(
@@ -735,7 +929,8 @@ class SqliteSceneStore:
             known = frozenset(
                 row[0] for row in self._conn.execute("SELECT bundle_id FROM scenes WHERE bundle_id IS NOT NULL")
             )
-            session = self.session(max_epoch) if max_epoch else None
+            live = self.live_epoch()
+            session = self.session(live) if live else None
         return StoredState(max_epoch, max_revision, max_context, session, unfinished, known)
 
     def assets(self, state: str | None = None) -> list[dict[str, Any]]:

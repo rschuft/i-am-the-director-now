@@ -61,7 +61,11 @@ export type PlaybackInput =
   | { type: "pause"; paused: boolean }
   /** Play from this segment (``null``: from the first): the timeline starts over there (post-S13 D7). */
   | { type: "seek"; bundleId: string | null }
-  /** The server restarted (a new launch): forget everything, a ``sync`` follows. */
+  /** Post-S13 X1: these segments were deleted from the scene (its latest ones): they leave the timeline. The timeline
+   *  starts over at the segment on screen (something deleted may already be planned after it), or at the scene's new
+   *  last segment when the one on screen was deleted. */
+  | { type: "removed"; epoch: number; bundleIds: string[] }
+  /** The server restarted (a new launch), or the scene was deleted: forget everything (a ``sync`` may follow). */
   | { type: "reset" };
 
 export const MAX_FAILED = 64;
@@ -187,6 +191,24 @@ export function reducePlayback(state: PlaybackState, input: PlaybackInput): Play
       if (!target) return state;
       // A fresh media timeline that begins with ``target``; nothing earlier is pending any more.
       return { ...state, current: null, start: target.bundleId, unplayed: [], paused: false, generation: state.generation + 1 };
+    }
+    case "removed": {
+      if (input.epoch !== state.epoch) return state;
+      const gone = new Set(input.bundleIds);
+      if (!state.segments.some((s) => gone.has(s.bundleId))) return state;
+      const segments = state.segments.filter((s) => !gone.has(s.bundleId));
+      const last = segments.length > 0 ? segments[segments.length - 1].bundleId : null;
+      const from = state.current ?? state.start;
+      const start = from !== null && !gone.has(from) ? from : last;
+      return {
+        ...state,
+        segments,
+        current: null,
+        start,
+        unplayed: state.unplayed.filter((id) => !gone.has(id)),
+        failed: state.failed.filter((id) => !gone.has(id)),
+        generation: state.generation + 1,
+      };
     }
     case "reset":
       return { ...initialPlayback, mode: state.mode, generation: state.generation + 1 };

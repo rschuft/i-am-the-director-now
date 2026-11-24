@@ -1,5 +1,12 @@
 """SQL that turns a current database back into an older build's (tests of the numbered migrations)."""
 
+# Migration 17 (post-S13 X1: user deletes) undone; run it before undoing older migrations.
+UNDO_V17 = (
+    "DROP TABLE deletions",
+    "DELETE FROM schema_version WHERE version >= 17",
+    "PRAGMA user_version = 16",
+)
+
 # Migration 16 (post-S13 D6: parts of a direction) undone; run it before undoing older migrations.
 UNDO_V16 = (
     "ALTER TABLE scenes DROP COLUMN part_json",

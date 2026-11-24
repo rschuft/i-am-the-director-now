@@ -19,6 +19,8 @@ import {
   type SlotView,
   type StateSnapshot,
 } from "./api";
+import { DeleteButton } from "./Delete";
+import { entryDeleteAction } from "./deleteRules";
 import { directionHoldDefault, HOLD_LABEL, HOLD_TOOLTIP, holdNote, holdPill } from "./holdRules";
 import { errorSummary } from "./model";
 import { historyModelLine } from "./sceneModelRules";
@@ -104,15 +106,24 @@ export function ScenesPanel({ shownEpoch, refreshKey, onOpen }: ScenesPanelProps
                     {sceneLine(scene)}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  className={shown ? "secondary small active" : "secondary small"}
-                  data-testid={`scene-open-${scene.epoch}`}
-                  disabled={shown}
-                  onClick={() => onOpen(scene.epoch)}
-                >
-                  {shown ? "Showing" : scene.current ? "Back to it" : "Watch"}
-                </button>
+                <div className="scene-actions">
+                  <button
+                    type="button"
+                    className={shown ? "secondary small active" : "secondary small"}
+                    data-testid={`scene-open-${scene.epoch}`}
+                    disabled={shown}
+                    onClick={() => onOpen(scene.epoch)}
+                  >
+                    {shown ? "Showing" : scene.current ? "Back to it" : "Watch"}
+                  </button>
+                  <DeleteButton
+                    target={{ kind: "scene", epoch: scene.epoch }}
+                    label="Delete…"
+                    title={`Delete Scene ${scene.epoch}: its segments, history and files`}
+                    className="secondary small danger"
+                    testId={`scene-delete-${scene.epoch}`}
+                  />
+                </div>
               </li>
             );
           })}
@@ -424,6 +435,14 @@ function SegmentTakes({
               <span className="take-label" title={t.instruction ?? undefined}>
                 {takeLabel(t)} <span className="history-rev">#{t.revision}</span>
               </span>
+              {!t.active && (
+                <DeleteButton
+                  target={{ kind: "entry", revision: t.revision }}
+                  label="Delete"
+                  title="Delete this take (it does not play)"
+                  testId="take-delete"
+                />
+              )}
               {t.active ? (
                 <span className="pill pill-current">playing</span>
               ) : live && t.switchable ? (
@@ -495,6 +514,7 @@ function HistoryItem({
   const slot = activeSlotOf(r, slots);
   const take = takeOf(r, slots);
   const inactive = r.active_take === false || (take !== null && !take.active);
+  const remove = entryDeleteAction(r, slots); // post-S13 X1
   return (
     <li className={`history-item status-${r.status}`} data-revision={r.revision} data-status={r.status} data-epoch={r.epoch}
         data-take={take?.take ?? ""} data-playing={take ? String(take.active) : ""}>
@@ -540,6 +560,9 @@ function HistoryItem({
           </span>
         )}
         <span className="history-rev">#{r.revision}</span>
+        {remove && (
+          <DeleteButton target={remove.target} label={remove.label} title={remove.title} testId="history-delete" />
+        )}
       </div>
       {(partLabel(r) || lengthText(r.length)) && (
         <p className="field-note" data-testid="history-part">
@@ -614,6 +637,7 @@ interface HistoryPanelProps {
   onPlayFrom: (epoch: number, bundleId: string) => void;
   onOpenScene: (epoch: number) => void;
   onChanged?: () => void; // post-S13 R1: a redo was submitted or a take switched (re-read the state)
+  refreshKey?: number; // post-S13 X1: bumped after a delete (re-read the stored history)
 }
 
 export function HistoryPanel({
@@ -623,6 +647,7 @@ export function HistoryPanel({
   onPlayFrom,
   onOpenScene,
   onChanged = () => undefined,
+  refreshKey = 0,
 }: HistoryPanelProps) {
   const [open, setOpen] = useState(false);
   const [scope, setScope] = useState<Scope>("scene");
@@ -643,11 +668,15 @@ export function HistoryPanel({
   useEffect(() => {
     if (!open) return undefined;
     if (scope === "scene" && (shownEpoch === null || shownEpoch <= 0)) {
+      ++request.current; // a load still on its way (a scene just deleted) is no longer wanted
       setStored([]);
+      setError(null);
       return undefined;
     }
     if (scope === "scene" && viewing !== null && viewing.scene.epoch === shownEpoch) {
-      setStored(viewing.revisions); // an earlier scene does not change
+      ++request.current;
+      setStored(viewing.revisions); // an earlier scene does not change (a delete reloads it)
+      setError(null);
       return undefined;
     }
     const mine = ++request.current;
@@ -660,7 +689,7 @@ export function HistoryPanel({
       })
       .catch((err: unknown) => mine === request.current && setError(message(err)));
     return undefined;
-  }, [open, scope, shownEpoch, viewing, liveKey, takesKey]);
+  }, [open, scope, shownEpoch, viewing, liveKey, takesKey, refreshKey]);
 
   const sceneRecords =
     shownEpoch === null ? [] : shownEpoch === current ? mergeRevisions(stored ?? [], live, current) : (stored ?? []);

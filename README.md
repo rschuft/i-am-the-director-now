@@ -200,6 +200,29 @@ to the current scene; *Back to the current scene* returns). If the media cleanup
 removed some of an earlier scene's segments, the list and the scene say how many and which.
 *History* shows the scene on screen, or *All scenes* grouped by scene.
 
+**Delete scenes, segments and history.** Everything you made can be deleted from within the app, and every
+delete asks first: a dialog lists what goes (scenes, segments, other takes, history entries, export files) and the
+disk space it frees, and only *Delete* deletes (*Cancel* or Esc change nothing; it cannot be undone).
+
+- *Scenes* → *Delete…* on any scene. The current scene can be deleted only while nothing of it is queued or
+  rendering (the dialog says why not); deleting it ends it and the app returns to *Add a starting image*. After a
+  restart no earlier scene comes back as the current one: earlier scenes stay view only.
+- *History* → *Delete segment…* on a segment's playing take deletes **that segment and every later one** of its
+  scene (the next segment continues from its last frame, so a middle segment cannot go alone). The scene then
+  continues from the segment before, exactly as if the deleted ones had never been made: the next direction starts
+  from its last frame with the director context it had then. *Delete segment…* on the opening deletes the scene.
+- *History* → *Delete…* on an entry that holds no video (a failed, refused or replaced direction), and *Delete take…*
+  (or *Delete* in a segment's take list) on a take that does not play. The take that plays cannot go alone: delete
+  its segment instead.
+- *Settings* → *Scenes* → *Delete all scenes…* clears every scene, its history and exports in one go. It keeps the
+  cast (actors, photos, trained LoRAs, reference sheets), your settings and prompts, and the models.
+
+The deleted videos and images are removed from disk at once and free their space. A file that is in use at that
+moment (playing in a player, being exported, or read by a render that is running) is no longer shown or served and
+is removed as soon as it is let go. A delete is all-or-nothing: if the app stops in the middle, the next start
+finishes removing the files. Deletes only ever remove files in `.local\media\` (its scene media, end-frame stills,
+reference-sheet cache and export files); the cast, training and model folders and the configuration are never touched.
+
 **Redo a segment.** In *History*, every segment of the current scene has *Redo segment N* on the take that
 plays. The **latest** segment is made again freely: edit its direction (and its Preserve styling toggle, as for a
 new direction) and *Make a new take*; the new take starts exactly where the old one started and takes its place.
@@ -477,6 +500,8 @@ The page uses the loopback HTTP API (S07):
 | `PUT /api/scene/hold` | JSON `{"enabled": true}`: the current scene's Preserve styling switch (the end-frame hold; experimental; saved with the scene; `409` without a scene). `POST /api/scene` takes `"hold": true/false` (the direction's toggle; absent: the switch decides) and `POST /api/seed` a `hold` field (the new scene's switch). `GET /api/state` shows `hold` and, per revision, what its render did (`hold`: held, or not held and why). |
 | `PUT /api/settings/tone-hold` | JSON `{"enabled": true}`: switch Hold opening look (applies from the next segment; saved; no reload). `GET /api/settings` and `GET /api/state` show its state (`tone_hold`). |
 | `POST /api/playback` | Lease heartbeat/release for the media the player holds (kept across restarts until they expire). |
+| `GET /api/deletion` | `?kind=scene&epoch=N`, `kind=segment&epoch=N&slot=S` (the segment's first revision), `kind=entry&revision=R` (a history entry or take) or `kind=all`: what that delete would remove, without changing anything (counts, `files`, `bytes`, `in_use`, `exports`, `ends_scene`, and `blocked` with the reason when it cannot be done now). `404` for no such scene, segment or entry; `409` when it cannot be deleted. |
+| `DELETE /api/scenes/{epoch}`, `/api/scenes/{epoch}/segments/{slot}`, `/api/history/{revision}`, `/api/scenes` | JSON `{"confirm": true}` (required): delete a scene; a segment and every later one of its scene; a history entry without video or a take that does not play; every scene (keeps the cast, LoRAs, sheets, settings and models). Returns what went (`freed`, and `deferred`: files in use, removed when let go; `ended_scene` when the current scene ended). `404` / `409` with the reason, as above; `422` without the confirmation. |
 | `GET /media/{id}/{file}` | Published media and the normalized upload, with HTTP range requests; `action.fmp4` is a segment's action remuxed for the player's gapless timeline. |
 | `GET /api/scene-context`, `GET /api/director/context`, `GET /api/director/status` | Read-only diagnostics. |
 
@@ -652,7 +677,8 @@ when the app stopped is not replayed: it is marked interrupted in the history,
 and its request is never counted as something that happened.
 
 To start a new scene, upload a starting image: that begins a new scene and the
-previous one is no longer continued. Deleting `state.sqlite3` and its
+previous one is no longer continued. To forget scenes, delete them in the app (*Scenes*, *History*,
+or *Settings* → *Delete all scenes*): that also frees their files and keeps your preferences. Deleting `state.sqlite3` and its
 `-wal`/`-shm` files (with the app stopped) forgets all scenes and preferences; media already in `.local\media\`
 are left alone. Before a future version changes the database layout it saves a
 copy next to it (`state.sqlite3.v<N>-<time>.bak`).
@@ -673,8 +699,9 @@ Always kept:
   is showing or has preloaded, and those leases survive an app restart until they expire;
 - the inputs and the half-written output of the scene that is rendering now.
 
-Removed right away: leftovers of renders that were superseded, failed or interrupted, and
-media from earlier runs that no scene record refers to. Removed only when the ceiling is
+Removed right away: leftovers of renders that were superseded, failed or interrupted,
+media from earlier runs that no scene record refers to, and what you deleted (*Delete scenes,
+segments and history* above; what is in use goes as soon as it is let go). Removed only when the ceiling is
 reached: earlier scenes and earlier starting images, oldest first. Their directions stay in
 the history (what you typed and the prompt used), without the video. A clip that is open
 at that moment (for example while it is being sent to the browser) is skipped and removed
@@ -1040,6 +1067,10 @@ Measured on the target PC; none of them blocks the release. Details and numbers 
   text; *Restore original* in Settings takes the new default.
 - **Headless measurements.** The timings above come from headless Edge; a headed
   browser with other tabs and applications open was not measured.
+- **Deleting (X1) has a few edges.** A take whose last frame is the current scene's reference frame (the result of a
+  requested change of look) cannot be deleted while it is. Another browser tab that is *watching* an earlier scene
+  when it is deleted keeps showing what it already loaded until it is reloaded. A deleted file still held by a tab
+  that was closed without letting go is removed when that tab's lease runs out (within about 90 s).
 
 ## Future iterations (not in this release)
 
