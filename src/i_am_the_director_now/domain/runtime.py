@@ -232,6 +232,11 @@ DEFAULT_RENDER_TIMEOUT_S = 1800.0
 # it also split one single long action in two ("... leading it by its rope" / "the yak plods after her step by step").
 # Off, every direction is one segment whose length still follows its action.
 SPLIT_PREFERENCE_KEY = "split_directions"
+# Post-S13 P2: render steps the runtime itself reports as progress phases (the worker reports its own), so the header
+# names what runs between a render's start and the worker's first phase.
+PROMPT_PHASE = "encoding_prompt"  # the length prediction: the worker encodes the prompt, then the duration head
+END_STATE_PHASE = "end_state"  # the end-frame hold: the director writes the end state (CPU)
+END_STILL_PHASE = "end_still"  # ... and the image model makes the end still
 SPLIT_DEFAULT = False
 EVENT_LOG_LIMIT = 2048
 # The reclaimer also runs on this timer: browser leases expire and deferred (open-handle)
@@ -1498,8 +1503,10 @@ class SceneRuntime:
         except OSError:
             return None
 
-    def _end_hold_plan(self, job: Any, identity_active: bool) -> tuple[str | None, dict[str, Any]]:
-        """The end-frame hold of one render: the still to guide its last frame (None: released) and its record."""
+    def _end_hold_plan(self, job: Any, identity_active: bool,
+                       report: Callable[[str], None] | None = None) -> tuple[str | None, dict[str, Any]]:  # fmt: skip
+        """The end-frame hold of one render: the still to guide its last frame (None: released) and its record.
+        ``report`` (post-S13 P2): the progress phase of each step that runs (the end state, the still)."""
         from i_am_the_director_now.imagegen.still import StillFailed, StillJob, StillUnavailable
 
         with self._lock:
@@ -1534,6 +1541,8 @@ class SceneRuntime:
         if writer is None:
             return release(end_hold.NO_END_STATE, "the director cannot write end states")
         ref_json = reference.to_json()
+        if report is not None:
+            report(END_STATE_PHASE)
         written = writer(Path(reference.path), direction.action, family=getattr(model, "family", None))
         timings = {"end_state_ms": written.ms}
         said = {"end_state": written.text, "end_state_request_sha256": written.request_sha256, "reference": ref_json}
@@ -1549,6 +1558,8 @@ class SceneRuntime:
         clause = end_hold.end_state_clause(written.text)
         width, height = job.profile.width, job.profile.height
         started = self._clock()
+        if report is not None:
+            report(END_STILL_PHASE)
         try:
             work = self._hold_stills.work_dir(job.job_id)
             made = self.stills.make(StillJob(job.job_id, reference.path, clause, job.seed, width, height, work),
@@ -2571,6 +2582,10 @@ class SceneRuntime:
         predict = getattr(self.renderer, "predict_length", None)
         if predict is None:
             return chosen(fallback, "fallback", predicted_s=None, reason="this renderer cannot predict a length")
+        # Post-S13 P2: the prediction encodes the prompt on the worker (the text encoder, then the duration head); the
+        # render reuses that encoding. It is most of the time between a render's start and the worker's first phase
+        # (C2f: 10.2 of 10.1 s in an opening, 4.6 of 4.5 s in a direction), so the page names it.
+        self._progress_reporter(effect_id, job.job_id, "action")(Progress(job.job_id, PROMPT_PHASE))
         try:
             result = predict(LengthRequest(job.job_id, job.gpu_bundle_id, prompt, fps), timeout_s=self.render_timeout_s)
         except Exception as exc:  # noqa: BLE001 - the fallback length; the render goes on
@@ -2642,7 +2657,9 @@ class SceneRuntime:
                 common["tone_hold"] = ToneHold(looks.anchor)
             recipe_rec = {**recipe_rec, tones.RECORD_KEY: dict(looks.record)}
             # Post-S13 H1: the end-frame hold (its still made now, inside this GPU turn; the record either way).
-            end_still, hold_rec = self._end_hold_plan(job, identity_active=hold is not None)
+            reporter = self._progress_reporter(effect.effect_id, job.job_id, "action")
+            end_still, hold_rec = self._end_hold_plan(job, identity_active=hold is not None,
+                                                      report=lambda phase: reporter(Progress(job.job_id, phase)))
             recipe_rec[end_hold.RECORD_KEY] = hold_rec
             if end_still is not None:
                 common["end_still_path"] = end_still

@@ -52,13 +52,14 @@ function renderAt(phase: string, step: number | null = null, steps: number | nul
   return active("render", { render: "action", phase, step, steps }, n);
 }
 
-/** Every snapshot a direction goes through, in order, as the coordinator and the worker report it. */
+/** Every snapshot a direction goes through, in order, as the runtime, the coordinator and the worker report it. */
 function journey(rec: RevisionView, n = 2): StateSnapshot[] {
   const directing = { ...rec, status: "directing" };
   const rendering = { ...rec, status: "rendering" };
   const out: StateSnapshot[] = [];
   if (!(rec.direct || rec.direction_mode === "direct")) out.push(at(directing, null));
   out.push(at(rendering, active("render", null, n)));
+  out.push(at(rendering, renderAt("encoding_prompt", null, null, n))); // post-S13 P2: the length prediction
   out.push(at(rendering, active("render", { render: "action", phase: "length", step: null, steps: null, frames: 144 }, n)));
   out.push(at(rendering, renderAt("accepted", null, null, n)));
   out.push(at(rendering, renderAt("conditioning", null, null, n)));
@@ -83,10 +84,25 @@ function strictlyRising(values: number[]): boolean {
   return values.every((v, i) => i === 0 || v > values[i - 1]);
 }
 
-describe("progress bar (post-S13 P1: one bar)", () => {
+describe("progress bar (post-S13 P1: one bar; P2: measured shares)", () => {
   it("is absent when nothing runs (the status says Ready)", () => {
     expect(progressFor(null)).toBeNull();
     expect(progressFor(snapshot({ revisions: [revision(1, "literal_anchor", "published")] }))).toBeNull();
+  });
+
+  it("declares its shares from C2f's live measurement (they fill the whole bar)", () => {
+    expect(PHASE_SHARES).toEqual({
+      director: 0.25,
+      starting: 0.02,
+      prompt: 0.2,
+      conditioning: 0.03,
+      diffusion: 0.38,
+      decode: 0.07,
+      encode: 0.02,
+      finishing: 0.02,
+      publishing: 0.01,
+    });
+    expect(Object.values(PHASE_SHARES).reduce((a, b) => a + b, 0)).toBeCloseTo(1);
   });
 
   it("fills forward through every phase of a direction with the director on", () => {
@@ -95,8 +111,9 @@ describe("progress bar (post-S13 P1: one bar)", () => {
     expect(views.map((v) => v?.phase)).toEqual([
       "director",
       "starting",
-      "starting",
-      "starting",
+      "prompt",
+      "conditioning",
+      "conditioning",
       "conditioning",
       "diffusion",
       "diffusion",
@@ -115,28 +132,45 @@ describe("progress bar (post-S13 P1: one bar)", () => {
     const f = fills(views);
     expect(f[0]).toBe(0); // the director has written nothing yet
     expect(neverBackward(f)).toBe(true);
-    // Every phase change and every diffusion step moves the fill; the starting reports stay at its start, and the last
-    // step ends the diffusion share exactly where decoding starts.
-    expect(strictlyRising([f[0], f[1], f[4], ...f.slice(5, 13), f[14], f[15], f[16], f[17]])).toBe(true);
-    expect(f[13]).toBeCloseTo(f[14]);
+    // Every phase change and every diffusion step moves the fill; the length and accepted reports stay at the
+    // conditioning's start, and the last step ends the diffusion share exactly where decoding starts.
+    expect(strictlyRising([f[0], f[1], f[2], f[3], ...f.slice(6, 14), f[15], f[16], f[17], f[18]])).toBe(true);
+    expect([f[3], f[4], f[5]]).toEqual([f[3], f[3], f[3]]);
+    expect(f[14]).toBeCloseTo(f[15]);
     expect(f[1]).toBeCloseTo(PHASE_SHARES.director); // the director's share is done once the render starts
-    expect(f[17]).toBeCloseTo(1 - PHASE_SHARES.publishing); // publishing: all but its own share
+    expect(f[3] - f[2]).toBeCloseTo(PHASE_SHARES.prompt); // the prompt encoded: its share is done
+    expect(f[18]).toBeCloseTo(1 - PHASE_SHARES.publishing); // publishing: all but its own share
     // The diffusion steps fill the diffusion share step by step (the only real count).
-    expect(f[9] - f[5]).toBeCloseTo(PHASE_SHARES.diffusion * (4 / 8));
-    expect(views[9]?.title).toBe("Action · diffusion 4/8");
-    expect(views[9]?.counted).toBe(true);
-    expect(views[14]?.counted).toBe(false); // decoding: no count, a striped span for its share
-    expect(views[14]?.phaseEnd).toBeCloseTo((views[14]?.fill ?? 0) + PHASE_SHARES.decode);
+    expect(f[10] - f[6]).toBeCloseTo(PHASE_SHARES.diffusion * (4 / 8));
+    expect(views[10]?.title).toBe("Action · diffusion 4/8");
+    expect(views[10]?.counted).toBe(true);
+    expect(views[15]?.counted).toBe(false); // decoding: no count, a striped span for its share
+    expect(views[15]?.phaseEnd).toBeCloseTo((views[15]?.fill ?? 0) + PHASE_SHARES.decode);
     expect(views[0]?.title).toBe("Director · writing the prompt");
-    expect(views[2]?.title).toBe("Action · 6 s · length chosen");
-    expect(views[16]?.title).toBe("Finishing");
-    expect(views[17]?.title).toBe("Publishing");
+    expect(views[1]?.title).toBe("Action · starting");
+    expect(views[2]?.title).toBe("Action · encoding the prompt");
+    expect(views[2]?.phaseEnd).toBeCloseTo(f[3]); // its striped span is the prompt's share
+    expect(views[3]?.title).toBe("Action · 6 s · length chosen");
+    expect(views[17]?.title).toBe("Finishing");
+    expect(views[18]?.title).toBe("Publishing");
+  });
+
+  it("names the end-frame hold's steps at the render's start", () => {
+    const rec = revision(2, "continuation", "rendering");
+    const state = progressFor(at(rec, renderAt("end_state")));
+    const still = progressFor(at(rec, renderAt("end_still")));
+    expect(state?.title).toBe("Action · writing the end state");
+    expect(still?.title).toBe("Action · making the end still");
+    expect(state?.phase).toBe("starting");
+    expect(still?.fill).toBe(state?.fill);
+    expect(progressFor(at(rec, renderAt("encoding_prompt")))?.fill).toBeGreaterThan(still?.fill ?? 1);
   });
 
   it("fills forward with the director off, over the render's own phases only", () => {
     const rec = revision(2, "continuation", "rendering", { direction_mode: "direct", direct: true });
     expect(phasePlan(rec, "continuation")).toEqual([
       "starting",
+      "prompt",
       "conditioning",
       "diffusion",
       "decode",
@@ -149,10 +183,18 @@ describe("progress bar (post-S13 P1: one bar)", () => {
     expect(neverBackward(f)).toBe(true);
     const total = 1 - PHASE_SHARES.director;
     expect(f[f.length - 1]).toBeCloseTo((total - PHASE_SHARES.publishing) / total);
-    // Past the diffusion steps the fill keeps moving (decode, encode, finishing, publishing): the old bar sat on its
-    // first segment and showed no fill at all there.
+    expect(f[1]).toBeCloseTo(PHASE_SHARES.starting / total); // the prompt's encoding starts right away
+    // Past the diffusion steps the fill keeps moving (decode, encode, finishing, publishing).
     expect(strictlyRising(f.slice(-4))).toBe(true);
-    expect(f[f.length - 4]).toBeGreaterThan(0.6);
+    expect(f[f.length - 4]).toBeGreaterThan(0.8);
+  });
+
+  it("a render without a length prediction goes from starting to conditioning", () => {
+    const rec = revision(2, "continuation", "rendering");
+    const started = progressFor(at(rec, active("render", null)));
+    const accepted = progressFor(at(rec, renderAt("accepted")));
+    expect(accepted?.phase).toBe("conditioning");
+    expect(accepted?.fill).toBeCloseTo((started?.fill ?? 0) + PHASE_SHARES.starting + PHASE_SHARES.prompt);
   });
 
   it("moves through a split direction's parts as one bar, with the part in the label", () => {
@@ -167,7 +209,7 @@ describe("progress bar (post-S13 P1: one bar)", () => {
     expect(f[perPart]).toBeCloseTo(1 / 3); // part 2 starts where part 1 ends
     expect(f[2 * perPart]).toBeCloseTo(2 / 3);
     expect(new Set(views.map((v) => v?.direction)).size).toBe(1);
-    expect(views[perPart + 9]?.title).toBe("Action · diffusion 4/8 (part 2/3)");
+    expect(views[perPart + 10]?.title).toBe("Action · diffusion 4/8 (part 2/3)");
   });
 
   it("never goes backward on a late or repeated report", () => {
@@ -226,5 +268,23 @@ describe("progress events", () => {
     expect(m.refetch).toBe(refetch);
     m = reduceModel(m, ev(6, "revision.phase", { phase: "packaged" }));
     expect(m.refetch).toBe(refetch + 1);
+  });
+
+  it("keeps the segment's length on the live events after it (post-S13 P2: the parts contract's flake)", () => {
+    // The page read the state before the length was chosen; then only job.progress events arrive (no re-read).
+    let m: Model = reduceModel(initialModel, {
+      type: "snapshot",
+      snapshot: snapshot({ seq: 3, revisions: [revision(2, "continuation", "rendering")], rendering: { active: active("render"), pending_revision: null, director_busy: false } }),
+    });
+    m = reduceModel(m, ev(4, "job.progress", { stage: "render", render: "action", phase: "length", frames: 72 }));
+    expect(m.snapshot?.rendering.active?.progress?.frames).toBe(72);
+    expect(progressFor(m.snapshot)?.title).toBe("Action · 3 s · length chosen");
+    m = reduceModel(m, ev(5, "job.progress", { stage: "render", render: "action", phase: "diffusion", step: 2, steps: 11 }));
+    expect(progressFor(m.snapshot)?.title).toBe("Action · 3 s · diffusion 2/11"); // carried even without the field
+    m = reduceModel(m, ev(6, "job.progress", { stage: "render", render: "action", phase: "decode", frames: 72 }));
+    expect(m.snapshot?.rendering.active?.progress).toEqual({ render: "action", phase: "decode", step: null, steps: null, frames: 72 });
+    // Another job's progress never inherits it.
+    m = reduceModel(m, ev(7, "job.progress", { stage: "render", render: "action", phase: "conditioning" }, 3));
+    expect(m.snapshot?.rendering.active?.progress?.frames).toBeUndefined();
   });
 });

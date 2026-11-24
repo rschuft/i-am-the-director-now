@@ -671,7 +671,7 @@ def test_image_only_shows_the_still_until_the_first_direction_plays(edge, clips,
         _upload(page)
         expect(player).to_have_attribute("data-showing", "preview")
         expect(player.get_by_role("img", name="Starting image")).to_be_visible()
-        expect(status).to_contain_text("Initializing")
+        expect(status).to_contain_text("Preparing the starting image")  # post-S13 P2: what the opening does
         expect(page.locator("video")).to_be_hidden()
 
         # A direction before A0 is ready is accepted and shown as queued; nothing renders yet.

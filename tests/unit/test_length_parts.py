@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from i_am_the_director_now.domain.coordinator import Coordinator, CoordinatorConfig, SubmissionRejected
+import i_am_the_director_now.domain.runtime as runtime_mod
 from i_am_the_director_now.domain.runtime import SPLIT_DEFAULT, SceneRuntime, take_frames
 from i_am_the_director_now.domain.types import (
     DirectionFailed,
@@ -243,7 +244,9 @@ def test_each_segment_renders_its_predicted_length_or_the_10_s_fallback_with_the
             (q.job_id, q.prompt, q.model_bundle_id) for q in renderer.requests]  # fmt: skip
     assert take_frames(cont) == frames
     events = [e.data for e in rt.events_after(0) if e.kind == "job.progress" and e.revision == cont.revision]
-    assert events[0]["phase"] == "length" and events[0]["frames"] == frames
+    # Post-S13 P2: the prediction's own phase first (it encodes the prompt on the worker), then the chosen length.
+    assert events[0]["phase"] == runtime_mod.PROMPT_PHASE and "frames" not in events[0]
+    assert events[1]["phase"] == "length" and events[1]["frames"] == frames
 
 
 def test_a_renderer_that_cannot_predict_renders_the_fallback_and_says_why(scene) -> None:

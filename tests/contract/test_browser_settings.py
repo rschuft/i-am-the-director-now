@@ -214,16 +214,18 @@ def test_progress_bar_director_switch_settings_and_size(edge, clips, tmp_path) -
         _shot(page, "d-ui-03-progress-director")
         director_gate.set()
         _wait(cond[0])
-        expect(page.get_by_test_id("progress-label")).to_have_text("Action · conditioning")
+        # Post-S13 P2: the chosen length stays on the live events after it.
+        expect(page.get_by_test_id("progress-label")).to_have_text("Action · 4 s · conditioning")
         expect(page.get_by_test_id("progress")).to_have_attribute("data-phase", "conditioning")
-        expect(fill).to_have_attribute("style", "width: 12%;")  # director 10 % + starting 2 %
+        # Post-S13 P2 shares: director 25 % + starting 2 % + encoding the prompt 20 % (done once the length is chosen).
+        expect(fill).to_have_attribute("style", "width: 47%;")
         expect(bar.locator(".progress-current.indeterminate")).to_have_count(1)
         _shot(page, "d-ui-04-progress-conditioning")
         cond[1].set()
         _wait(step5[0])
-        expect(page.get_by_test_id("progress-label")).to_have_text("Action · diffusion 5/11")
-        expect(fill).to_have_attribute("style", "width: 42%;")  # 17 % + diffusion's 55 % x 5/11
-        expect(bar).to_have_attribute("aria-valuenow", "42")
+        expect(page.get_by_test_id("progress-label")).to_have_text("Action · 4 s · diffusion 5/11")
+        expect(fill).to_have_attribute("style", "width: 67.3%;")  # 50 % + diffusion's 38 % x 5/11
+        expect(bar).to_have_attribute("aria-valuenow", "67")
         expect(bar.locator(".progress-current")).to_have_count(0)  # a real count: no striped span
         # A second direction waits behind it: the bar shows the queue.
         player._direct(page, "she sits down")
@@ -231,9 +233,9 @@ def test_progress_bar_director_switch_settings_and_size(edge, clips, tmp_path) -
         _shot(page, "d-ui-05-progress-diffusion-5-of-11-queue")
         step5[1].set()
         _wait(encode[0])
-        expect(page.get_by_test_id("progress-label")).to_have_text("Action · encoding")
-        expect(fill).to_have_attribute("style", "width: 87%;")  # past diffusion and decoding: the bar kept moving
-        expect(bar).to_have_attribute("aria-valuenow", "87")
+        expect(page.get_by_test_id("progress-label")).to_have_text("Action · 4 s · encoding")
+        expect(fill).to_have_attribute("style", "width: 95%;")  # past diffusion and decoding: the bar kept moving
+        expect(bar).to_have_attribute("aria-valuenow", "95")
         _shot(page, "d-ui-06-progress-encoding")
         app.renderer.holds.clear()
         encode[1].set()

@@ -1,13 +1,15 @@
 // The header's progress bar for the current direction (pure; post-S13 D-ui; one bar since P1).
 //
-// A direction moves through phases: the director writes (CPU), the action renders (GPU: starting, conditioning,
-// diffusion, decode, encode), the segment is finished (packaged), the bundle publishes. The Owner (2026-11-24): "The
+// A direction moves through phases: the director writes (CPU), the action renders (starting; the prompt encoded on the
+// GPU worker while the duration head picks the length; then the worker's conditioning, diffusion, decode, encode), the
+// segment is finished (packaged), the bundle publishes. The Owner (2026-11-24): "The
 // three part bar for progress at the top never seems to progress past the first bar. Maybe just one progress bar would
 // suffice." The old bar had one segment per step and filled only the Action segment, only during diffusion; decode,
 // encode, finishing and publishing showed no fill, so it sat on its first segments, then cleared.
 //
-// One bar, filled by position in the known phase sequence: each phase has a fixed declared share (PHASE_SHARES,
-// roughly a warm render's proportions, never measured or timed live), the fill is the shares of the phases already
+// One bar, filled by position in the known phase sequence: each phase has a fixed declared share (PHASE_SHARES, from
+// C2f's live measurement on the target PC, 2026-11-24: an opening and a direction, director on, weighted to the
+// direction; never measured or timed by the page), the fill is the shares of the phases already
 // finished plus, inside diffusion only, the share times the worker's finished denoising steps (step of steps). A split
 // direction's parts divide the bar equally, so it moves through the whole direction. The fill moves only on real
 // events (a phase reported, a step finished), never on elapsed time; a phase without a count shows a striped span
@@ -18,6 +20,7 @@ import type { ActiveJob, RevisionView, StateSnapshot } from "./api";
 export type Phase =
   | "director"
   | "starting"
+  | "prompt"
   | "conditioning"
   | "diffusion"
   | "decode"
@@ -36,21 +39,27 @@ export interface ProgressView {
   waiting: number; // further directions waiting behind this one
 }
 
-/** Each phase's fixed share of a direction (declared, not measured): diffusion dominates a render. */
+/** Each phase's fixed share of a direction (post-S13 P2: declared from C2f's wall-time shares on the target PC,
+ * direction / opening: director 0.21 / 0.31, the prompt encoding 0.20 / 0.28, conditioning 0.03 / 0.015, diffusion
+ * 0.45 / 0.30, decode 0.08 / 0.05, encode 0.02 / 0.01, finishing 0.02 / 0.03, publishing 0 / 0). */
 export const PHASE_SHARES: Record<Phase, number> = {
-  director: 0.1,
+  director: 0.25,
   starting: 0.02,
-  conditioning: 0.05,
-  diffusion: 0.55,
-  decode: 0.15,
-  encode: 0.06,
-  finishing: 0.05,
-  publishing: 0.02,
+  prompt: 0.2,
+  conditioning: 0.03,
+  diffusion: 0.38,
+  decode: 0.07,
+  encode: 0.02,
+  finishing: 0.02,
+  publishing: 0.01,
 };
 
-const RENDER: Phase[] = ["starting", "conditioning", "diffusion", "decode", "encode"];
+const RENDER: Phase[] = ["starting", "prompt", "conditioning", "diffusion", "decode", "encode"];
 const OPEN = new Set(["received", "queued", "directing", "directed", "rendering", "packaged", "validated"]);
 const PHASE_TEXT: Record<string, string> = {
+  encoding_prompt: "encoding the prompt", // post-S13 P2: the length prediction encodes the prompt on the worker
+  end_state: "writing the end state", // post-S13 P2: the end-frame hold's director step
+  end_still: "making the end still", // post-S13 P2: ... and its image-model still
   length: "length chosen", // post-S13 D6: the segment's length was predicted (or fell back to 10 s)
   accepted: "starting",
   conditioning: "conditioning",
@@ -60,9 +69,12 @@ const PHASE_TEXT: Record<string, string> = {
   switching_model: "switching model…", // post-S13 I8: the worker restarts on the scene's bundle first
 };
 const RENDER_PHASES: Record<string, Phase> = {
-  length: "starting",
-  accepted: "starting",
   switching_model: "starting",
+  end_state: "starting",
+  end_still: "starting",
+  encoding_prompt: "prompt",
+  length: "conditioning", // reported once the prompt is encoded and the length chosen: the prompt's share is done
+  accepted: "conditioning", // the worker took the render
   conditioning: "conditioning",
   diffusion: "diffusion",
   decode: "decode",
@@ -72,6 +84,7 @@ const RENDER_PHASES: Record<string, Phase> = {
 const LABELS: Record<Phase, string> = {
   director: "Director",
   starting: "Action",
+  prompt: "Action",
   conditioning: "Action",
   diffusion: "Action",
   decode: "Action",
@@ -137,7 +150,9 @@ export function progressFor(snapshot: StateSnapshot | null): ProgressView | null
   const within = start + share * (detail.fraction ?? 0);
   // A split direction's parts divide the bar equally (part n of m covers its own n-th of it).
   const part = record?.part && record.part.count > 1 ? record.part : null;
-  const scale = (x: number) => (part ? (part.index - 1 + x) / part.count : x);
+  // Rounded to a millionth: the same point reached through different sums (the last diffusion step, decoding's
+  // start) must compare equal, never a float's width apart.
+  const scale = (x: number) => Math.round((part ? (part.index - 1 + x) / part.count : x) * 1e6) / 1e6;
   const label = detail.text ? `${LABELS[detail.phase]} · ${detail.text}` : LABELS[detail.phase];
   return {
     revision,

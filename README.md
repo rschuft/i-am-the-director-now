@@ -163,7 +163,7 @@ one large widescreen player with the direction box underneath:
    happens from this image"), the scene opens with that action starting from this exact
    image; the prompt cannot move the scene to another place or change its look.
 2. The image appears at once as a still labelled **Starting image** while the status
-   line says *Initializing*. The GPU worker loads at startup (about 25 s, see *Start*);
+   line says *Initializing* (then what the opening does, such as *Rendering the opening*). The GPU worker loads at startup (about 25 s, see *Start*);
    a scene started before it is ready waits for it.
 3. With a prompt, the opening segment renders and plays as soon as it is ready. With an
    image alone, the still stays up until your first direction's segment is ready.
@@ -245,14 +245,20 @@ plays). The video is copied, not re-encoded, when the segments allow it. Missing
 are left out and named. The file is temporary (*Download* it; it is then removed, and an
 undownloaded one is removed at the next start) and must stay under 2 GiB.
 
-The status line shows *Initializing*, *Rendering next segment* or *Ready*, plus errors.
-While a direction is worked on, **one progress bar** next to it fills as the direction
-moves through its phases: the director writing the prompt (CPU), the action render
-(starting, conditioning, diffusion, decoding, encoding), finishing and publishing. Each
-phase has a fixed share of the bar (diffusion the largest), and the fill moves only when a
-phase is reported or a denoising step finishes, never with the clock: inside diffusion it
-moves step by step (shown as "diffusion 5/11"), and a phase without a count shows its share
-as a striped span. A direction split into parts fills one bar across its parts ("part 2/3"
+The status line shows what the scene does: while it starts, *Directing the opening*,
+*Rendering the opening* or *Preparing the starting image* (*Initializing* only while
+nothing runs yet, such as the GPU worker still loading); then *Rendering next segment* or
+*Ready*, plus errors. While a direction is worked on, **one progress bar** next to it fills
+as the direction moves through its phases: the director writing the prompt (CPU), the
+action render (starting; *encoding the prompt*, which the GPU worker does while the
+duration head picks the segment's length; conditioning, diffusion, decoding, encoding),
+finishing and publishing. A held render also names its end-frame steps (*writing the end
+state*, *making the end still*). Each phase has a fixed share of the bar, declared from a
+live measurement of an opening and a direction on the target PC (C2f, 2026-11-24): the
+director 25 %, the prompt's encoding 20 %, diffusion 38 %, the rest small. The fill moves
+only when a phase is reported or a denoising step finishes, never with the clock: inside
+diffusion it moves step by step (shown as "diffusion 5/11"), and a phase without a count
+shows its share as a striped span. A direction split into parts fills one bar across its parts ("part 2/3"
 in the label), and the bar never goes backward. (It replaced the earlier bar of one segment
 per step, which never seemed to get past its first segment: the Owner's request of
 2026-11-24.) "+1 waiting" means another direction waits behind it. The bar clears to *Ready* when the scene publishes, fails or is

@@ -65,13 +65,18 @@ function applyEvent(snapshot: StateSnapshot, event: ServerEvent): StateSnapshot 
       // The worker's progress of the active job's render (phase, diffusion step of steps).
       if (event.revision === null || typeof event.data.phase !== "string") return snapshot;
       const d = event.data;
+      const current = snapshot.rendering.active;
+      // Post-S13 P2: the segment's chosen length (D6) rides on every event after it; before, this copy dropped it, so
+      // the label lost its "N s" until the next snapshot re-read (live, and the parts contract's flake).
+      const known = current?.revision === event.revision ? current.progress?.frames : undefined;
+      const frames = typeof d.frames === "number" ? d.frames : known;
       const progress = {
         render: typeof d.render === "string" ? d.render : "action",
         phase: d.phase as string,
         step: typeof d.step === "number" ? d.step : null,
         steps: typeof d.steps === "number" ? d.steps : null,
+        ...(frames !== undefined ? { frames } : {}),
       };
-      const current = snapshot.rendering.active;
       const stage = typeof d.stage === "string" ? d.stage : current?.stage ?? "render";
       const active =
         current && current.revision === event.revision
@@ -221,6 +226,18 @@ function status(label: string, tone: Tone, detail: string | null = null): Status
   return { label, tone, detail };
 }
 
+/** What the opening is doing while the scene initializes (post-S13 P2: the status said "Initializing" for the whole
+ * opening render). */
+function openingLabel(s: StateSnapshot): string {
+  const opening = s.revisions.find((r) => r.epoch === s.epoch && r.kind !== "continuation");
+  const active = s.rendering.active;
+  if (active && (opening === undefined || active.revision === opening.revision)) {
+    return active.kind === "literal_anchor" ? "Preparing the starting image" : "Rendering the opening";
+  }
+  if (opening?.status === "directing") return "Directing the opening";
+  return "Initializing";
+}
+
 export function statusFor(model: Model): Status {
   const s = model.snapshot;
   if (model.connection === "stopped") return status("The app stopped", "error", "Restart it, then reload this page.");
@@ -232,7 +249,7 @@ export function statusFor(model: Model): Status {
     const opening = s.revisions.find((r) => r.epoch === s.epoch && r.kind !== "continuation" && r.status === "failed");
     return status("The opening failed", "error", errorSummary(opening?.error ?? s.last_error) ?? "Add an image again.");
   }
-  if (s.epoch_status === "initializing") return status("Initializing", "busy", waiting);
+  if (s.epoch_status === "initializing") return status(openingLabel(s), "busy", waiting);
   const r = s.rendering;
   if (r.active !== null || r.pending_revision !== null || r.director_busy || queued > 0) {
     return status("Rendering next segment", "busy", queued > 1 ? waiting : null);

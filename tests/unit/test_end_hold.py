@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 import i_am_the_director_now.domain.end_hold as end_hold
+import i_am_the_director_now.domain.runtime as runtime_mod
 from i_am_the_director_now.domain.runtime import SceneRuntime, SubmissionRejected
 from i_am_the_director_now.domain.types import JobSpec, Phase, RenderProfile, RevisionKind, UploadRef
 from i_am_the_director_now.imagegen import detect
@@ -234,8 +235,16 @@ def test_a_held_scene_guides_each_render_and_an_unheld_direction_re_bases_the_re
     cont = hrig.request(second.revision)
     assert cont.end_guide.frame_idx == cont.frames - 1 and cont.reference is not None  # the D5c guide stays
 
+    # Post-S13 P2: a held render reports its two steps as progress phases before the render itself.
+    held_phases = [e.data.get("phase") for e in rt.events_after(0)
+                   if e.kind == "job.progress" and e.revision == second.revision]  # fmt: skip
+    assert held_phases[:2] == [runtime_mod.END_STATE_PHASE, runtime_mod.END_STILL_PHASE]
+
     unheld = hrig.published(rt.submit_instruction("stands up", hold=False))
     assert unheld.hold_requested is False and _hold(unheld)["held"] is False
+    unheld_phases = [e.data.get("phase") for e in rt.events_after(0)
+                   if e.kind == "job.progress" and e.revision == unheld.revision]  # fmt: skip
+    assert runtime_mod.END_STATE_PHASE not in unheld_phases and runtime_mod.END_STILL_PHASE not in unheld_phases
     assert _hold(unheld)["reason"] == end_hold.NOT_HELD and hrig.request(unheld.revision).end_guide is None
 
     rebased = hrig.published(rt.submit_instruction("waves", hold=True))

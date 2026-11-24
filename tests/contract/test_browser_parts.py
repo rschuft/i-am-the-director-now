@@ -39,9 +39,14 @@ class SplittingDirector(player.FakeDirector):
 
 
 class LengthClipRenderer(player.ClipRenderer):
-    """Answers every length request with the synthetic clips' own 3 s (72 frames), as the duration head would."""
+    """Answers every length request with the synthetic clips' own 3 s (72 frames), as the duration head would;
+    ``length_gate`` (post-S13 P2) holds the answer until the test releases it."""
+
+    length_gate: threading.Event | None = None
 
     def predict_length(self, request, *, timeout_s: float) -> LengthResult:
+        if self.length_gate is not None:
+            assert self.length_gate.wait(TIMEOUT)
         return LengthResult(request.job_id, player.CLIP_S, None, "ltx-2.5-duration-head@2ec71e4206ed", 5.0)
 
 
@@ -81,12 +86,19 @@ def test_a_split_direction_shows_its_parts_as_they_queue_render_and_play(edge, c
         player._upload(page)  # an image-only scene: A0 is the upload
         app.published(app.record(lambda r: r.kind == "literal_anchor").revision)
         app.renderer.gates["continuation"] = gate = threading.Event()
+        app.renderer.length_gate = length_gate = threading.Event()
         player._direct(page, TEXT)
         strip = page.get_by_test_id("parts")
         expect(strip.get_by_test_id("part")).to_have_count(3, timeout=UI_MS)
         expect(strip.get_by_test_id("part").nth(0)).to_have_attribute("data-state", "rendering", timeout=UI_MS)
         assert _chips(page) == [("1", "rendering"), ("2", "waiting"), ("3", "waiting")]
         expect(strip.locator(".part-beat")).to_have_text(list(BEATS))
+        # Post-S13 P2: the prompt is encoded while the length is chosen (the page has read the state by now); the
+        # length then arrives only as a live event, which must keep it (before, the page dropped it: this contract
+        # passed only when a state re-read happened to land after the length, and failed under load).
+        expect(page.get_by_test_id("progress-label")).to_have_text("Action · encoding the prompt (part 1/3)",
+                                                                   timeout=UI_MS)  # fmt: skip
+        length_gate.set()
         expect(page.get_by_test_id("progress-label")).to_contain_text("(part 1/3)", timeout=UI_MS)
         expect(page.get_by_test_id("progress-label")).to_contain_text("3 s", timeout=UI_MS)
         _shot(page, "parts-rendering")

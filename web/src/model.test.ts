@@ -89,6 +89,22 @@ describe("model reducer", () => {
     expect(statusFor(m).label).toBe("Rendering next segment");
   });
 
+  it("names what the opening does while the scene initializes (post-S13 P2)", () => {
+    const opening = (status: string, kind = "seeded_opening") => revision(1, kind, status, "she waves");
+    const state = (rec: RevisionView, active: StateSnapshot["rendering"]["active"] = null): Model => ({
+      ...loaded,
+      snapshot: snapshot({ epoch: 1, epoch_status: "initializing", revisions: [rec],
+        rendering: { active, pending_revision: null, director_busy: false } }),
+    });
+    expect(statusFor(state(opening("received"))).label).toBe("Initializing"); // nothing runs yet
+    expect(statusFor(state(opening("directing"))).label).toBe("Directing the opening");
+    const render = { revision: 1, stage: "render", kind: "seeded_opening", progress: null };
+    expect(statusFor(state(opening("rendering"), render)).label).toBe("Rendering the opening");
+    expect(statusFor(state(opening("rendering"), { ...render, stage: "package" })).label).toBe("Rendering the opening");
+    const anchor = { revision: 1, stage: "anchor", kind: "literal_anchor", progress: null };
+    expect(statusFor(state(opening("rendering", "literal_anchor"), anchor)).label).toBe("Preparing the starting image");
+  });
+
   it("ignores duplicate events and asks for a snapshot after every new one", () => {
     const m = apply(loaded, event(5, "director.prompt"));
     expect(m.refetch).toBe(loaded.refetch + 1);
