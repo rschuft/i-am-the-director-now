@@ -467,7 +467,15 @@ or fictional characters. The app detects and proposes; you only correct.
    blurred one) and the best full-body photo for the clothes and build, and scales each so the face is always the same
    size (one size for the face picture, another for the full-length one). Under each view you see the photos it was
    made from; **low detail source** means a small face had to be enlarged more than twice. **Photos…** lets you pick
-   other photos for that view (face, and outfit or none) and redo just that view. The prompt's words are files you
+   other photos for that view (face, and outfit or none) and redo just that view. **Photos for the views** (next to
+   the button): *Cut out (the person on plain grey)*, the default, or *Original photos*. Cut out, the app cuts the
+   person out of each chosen photo first (the same BiRefNet as the training's photo backgrounds, about 6 seconds) and
+   sends the image model the same photos at the same face size with nothing of the place they were taken; each view
+   says "from the photos cut out on grey". Without BiRefNet the original photos are used and the panel says why.
+   Measured (`dev\sheets_c2f\RESULTS.md`): cut-out sheets kept identity (mean S 0.603 vs 0.550), outfit, build, age
+   and skin tone as well or better, and no view showed the photos' scenery; but they keep the photos' outdoor light
+   (hard sun and shadows rather than a studio look), the face close-up comes out close to the portrait photo itself,
+   and sun-lit flyaway hairs can show as light strands on the grey. The prompt's words are files you
    can change: `config\guidance\tasks\sheet-views.md` (used for every view; its comment explains the `[outfit]` /
    `[pose]` lines and the `{face}` / `{outfit}` names) and `sheet-views.<view>.md` (what each view shows). To use your
    own, put a file with the same name in `.local\config\guidance\tasks\`; it is read at the next sheet job, and an
