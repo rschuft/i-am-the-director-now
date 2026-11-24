@@ -280,7 +280,7 @@ def test_every_release_reason_renders_unheld_and_is_recorded(tmp_path) -> None:
         rec, req = run(rig)
         assert rec["reason"] == end_hold.NO_IMAGE_MODEL and rec["detail"] == stills.ONLY_QWEN and req.end_guide is None
         for rec_reason in end_hold.REASONS:
-            assert end_hold.REASONS[rec_reason].startswith("Not held")
+            assert end_hold.REASONS[rec_reason].startswith("Styling not preserved")
     finally:
         rig.runtime.close()
     fallback = HoldRig(tmp_path / "b")

@@ -35,13 +35,17 @@ from typing import Any
 
 RECORD_KEY = "hold"
 SCENE_DEFAULT = False  # experimental: off until the Owner switches it on for a scene
-LABEL = "Hold"
+# User-facing name (Owner decision 2026-11-23): the UI calls the end-frame hold "Preserve styling".
+LABEL = "Preserve styling"
+TOOLTIP = ("Ends each segment on a frame matched to the scene's look, so lighting, faces and clothes don't drift. "
+           "Turn it off for a direction that should change them.")
 EXPERIMENTAL = True
 NOTE = (
-    "Experimental. Before each held direction the app makes an end picture of the scene (the starting image edited "
-    "into the direction's end pose by the image model) and the render is guided toward it, so the light, the face "
-    "and the framing stay put. A direction you render unheld lets its change through: later held directions keep "
-    "it. Costs about 3-4 s per direction once the image model is loaded (10-20 s more the first time)."
+    "Experimental. With Preserve styling on, the app makes an end picture of the scene before each direction (the "
+    "starting image edited into the direction's end pose by the image model) and the render is guided toward it, so "
+    "the light, the face and the framing stay put. A direction you render with it off lets its change through: later "
+    "directions with it on keep that change. Costs about 3-4 s per direction once the image model is loaded (about "
+    "20 s more the first time)."
 )
 
 # Release reasons (codes recorded in the recipe; the text is shown with the direction).
@@ -56,16 +60,16 @@ MEMORY = "memory"
 STILL_FAILED = "still_failed"
 PINNED_END = "pinned_end"  # post-S13 R1: a body redo keeps the old take's last frames
 REASONS = {
-    PINNED_END: "Not held: this redo keeps the segment's own end, so no end picture is needed.",
-    NOT_HELD: "Not held: the direction's hold was off.",
-    DIRECT_PROMPT: "Not held: a direct prompt (director off) has no end state.",
-    DIRECTOR_FALLBACK: "Not held: the director fell back to your words, so there is no end state.",
-    NO_END_STATE: "Not held: the director wrote no usable end state.",
-    IDENTITY_HOLD: "Not held: identity hold is on; the two holds are not combined yet.",
-    REFERENCE_UNVERIFIED: "Not held: the scene's hold reference image is missing or changed.",
-    NO_IMAGE_MODEL: "Not held: no hold-capable image model (FLUX.2 [klein]) is installed.",
-    MEMORY: "Not held: the image model does not fit in memory beside the render right now.",
-    STILL_FAILED: "Not held: making the end picture failed.",
+    PINNED_END: "Styling not preserved: this redo keeps the segment's own end, so no end picture is needed.",
+    NOT_HELD: "Styling not preserved: Preserve styling was off for this direction.",
+    DIRECT_PROMPT: "Styling not preserved: a direct prompt (director off) has no end state.",
+    DIRECTOR_FALLBACK: "Styling not preserved: the director fell back to your words, so there is no end state.",
+    NO_END_STATE: "Styling not preserved: the director wrote no usable end state.",
+    IDENTITY_HOLD: "Styling not preserved: identity hold is on; the two are not combined yet.",
+    REFERENCE_UNVERIFIED: "Styling not preserved: the scene's reference picture is missing or changed.",
+    NO_IMAGE_MODEL: "Styling not preserved: no image model that can preserve styling (FLUX.2 [klein]) is installed.",
+    MEMORY: "Styling not preserved: the image model does not fit in memory beside the render right now.",
+    STILL_FAILED: "Styling not preserved: making the end picture failed.",
 }
 
 # Reference sources.

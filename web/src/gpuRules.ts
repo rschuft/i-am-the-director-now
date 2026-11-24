@@ -13,7 +13,7 @@ export type GpuIndicatorKind = "warming_up" | "switching" | "loading_image_model
 const TEXT: Record<GpuIndicatorKind, string> = {
   warming_up: "Warming up the video model…",
   switching: "Switching the video model for the next scene…",
-  loading_image_model: "Loading the image model for the held scene…",
+  loading_image_model: "Loading the image model to preserve styling…",
 };
 
 export const INDICATOR_TITLE =

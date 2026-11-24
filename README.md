@@ -201,8 +201,8 @@ removed some of an earlier scene's segments, the list and the scene say how many
 *History* shows the scene on screen, or *All scenes* grouped by scene.
 
 **Redo a segment.** In *History*, every segment of the current scene has *Redo segment N* on the take that
-plays. The **latest** segment is made again freely: edit its direction (and its Hold toggle, as for a new
-direction) and *Make a new take*; the new take starts exactly where the old one started and takes its place.
+plays. The **latest** segment is made again freely: edit its direction (and its Preserve styling toggle, as for a
+new direction) and *Make a new take*; the new take starts exactly where the old one started and takes its place.
 An **earlier** segment keeps its start and its end: only its middle is made again, and its last second (25
 frames) is kept frame for frame, so the next segment still joins it exactly as before; the new action must end
 where the old one ended. This kind of redo is labelled **experimental**: the change into the kept last second
@@ -319,27 +319,31 @@ affect every render; binding only adds the trigger.
   (`docs\build-provenance.md`, T1): it kept the whole picture's brightness and colour at the opening
   look, but faces still darkened, on one scene much more than without it (it cannot tell a scene that
   really changed, such as a bright window coming into view, from drift).
-- **Hold** (experimental, **off by default**; on the direction bar, not in Settings): the scene's *Scene hold*
-  switch (also in the starting-image panel for a new scene) and each direction's own *Hold* toggle beside the
-  director switch, which starts from the scene's switch. Before a held direction renders, the director writes how the
-  scene looks when the action is done, the image model edits the starting image into that end picture (keeping its
+- **Preserve styling** (experimental, **off by default**; on the direction bar, not in Settings): the scene's
+  *Scene: preserve styling* switch (also in the starting-image panel for a new scene, as *Preserve styling*) and
+  each direction's own *Preserve styling* toggle beside the director switch, which starts from the scene's switch.
+  It ends each segment on a frame matched to the scene's look, so lighting, faces and clothes don't drift; turn it
+  off for a direction that should change them. Before such a direction renders, the director writes how the scene
+  looks when the action is done, the image model edits the starting image into that end picture (keeping its
   light, face and framing), and the render is guided toward it, so the light, the face and the framing stay put
-  over many segments. A direction you render unheld lets its change through: later held directions start their end
-  picture from where it ended. It needs FLUX.2 [klein] 4B in `.local\models\overrides\image\` (see *Make
-  reference sheet*); it shares the GPU with the video model only while it fits, and is unloaded when the scene
-  ends or the switch goes off. When it cannot hold (a direct prompt, the director fell back, identity hold is on,
-  no klein, not enough memory, the edit failed) the direction renders as usual and the history says why. About
-  3-4 s per direction once klein is loaded (measured), about 20 s more the first time (`docs\build-provenance.md`, H1).
-  Turning *Scene hold* on (or *Hold* in the starting-image panel) loads klein right away when the GPU is idle
-  (*Loading the image model for the held scene…*), so the first held direction does not wait for it. klein now
-  loads piece by piece and needs about 9 GiB of free RAM to start (it needed 15), so it fits beside the video
-  model with room to spare (`docs\build-provenance.md`, W1).
-- **Prompting guidance** (no switch): the director's request for the hold's end picture can be followed by short
+  over many segments. A direction you render with it off lets its change through: later directions with it on
+  start their end picture from where it ended. It needs FLUX.2 [klein] 4B in `.local\models\overrides\image\`
+  (see *Make reference sheet*); it shares the GPU with the video model only while it fits, and is unloaded when
+  the scene ends or the switch goes off. When styling cannot be preserved (a direct prompt, the director fell back,
+  identity hold is on, no klein, not enough memory, the edit failed) the direction renders as usual and the
+  history says why (*styling preserved* / *not preserved*). About 3-4 s per direction once klein is loaded
+  (measured), about 20 s more the first time (`docs\build-provenance.md`, H1). Turning the scene's switch on (or
+  *Preserve styling* in the starting-image panel) loads klein right away when the GPU is idle (*Loading the image
+  model to preserve styling…*), so the first such direction does not wait for it. klein now loads piece by piece
+  and needs about 9 GiB of free RAM to start (it needed 15), so it fits beside the video model with room to spare
+  (`docs\build-provenance.md`, W1). Internally (API, database, documents) the feature is still called the
+  end-frame *hold*.
+- **Prompting guidance** (no switch): the director's request for Preserve styling's end picture can be followed by short
   guides for the task and for the image model the app found (`config\guidance\tasks\`, `config\guidance\models\`;
-  sources cited in each file). They are measured before they are used: the hold's guides did not improve the end
+  sources cited in each file). They are measured before they are used: these guides did not improve the end
   pictures (`dev\guidance_pe\RESULTS.md`), so the request is unchanged. To try your own, put a file with the same
   name in `.local\config\guidance\tasks\` or `.local\config\guidance\models\` (for example
-  `models\flux2-klein.md`); it is used from the next held direction, an empty file switches that guide off, and
+  `models\flux2-klein.md`); it is used from the next direction with Preserve styling on, an empty file switches that guide off, and
   the app never changes these files.
 - **Prompts**: the director system prompt and the director's appearance-description request.
   Edit and *Save*; an edit applies from
@@ -469,8 +473,8 @@ The page uses the loopback HTTP API (S07):
 | `PUT /api/settings/prompts/{id}` | JSON `{"text": "..."}`: save an edit of `director_system` or `appearance_request` (applies from the next direction). |
 | `POST /api/settings/prompts/{id}/restore` | Back to the shipped text. |
 | `PUT /api/settings/identity-hold` | JSON `{"enabled": true}` (optionally `"mechanism": "ingredients"` or `"msr"`): switch Identity hold and/or choose its mechanism (applies from the next segment; Ingredients, and leaving a scene that uses it, from the next scene; saved). `409` with the reason when no usable mechanism is loaded. `GET /api/settings` and the `references` part of `GET /api/state` show its state (`identity_hold`). |
-| `PUT /api/next-scene` | JSON `{"preparing": true, "hold": false}`: the page opened (`true`) or closed the starting-image panel and its Hold choice; while it is open the idle GPU worker switches early to the next scene's model (and klein loads early for a held new scene). `GET /api/state` shows `gpu`: what the GPU does ahead (`indicator`: `warming_up`, `switching`, `loading_image_model` or none) and the worker's warm-up. |
-| `PUT /api/scene/hold` | JSON `{"enabled": true}`: the current scene's Hold switch (experimental; saved with the scene; `409` without a scene). `POST /api/scene` takes `"hold": true/false` (the direction's toggle; absent: the switch decides) and `POST /api/seed` a `hold` field (the new scene's switch). `GET /api/state` shows `hold` and, per revision, what its render did (`hold`: held, or not held and why). |
+| `PUT /api/next-scene` | JSON `{"preparing": true, "hold": false}`: the page opened (`true`) or closed the starting-image panel and its Preserve styling choice (`hold`); while it is open the idle GPU worker switches early to the next scene's model (and klein loads early for a held new scene). `GET /api/state` shows `gpu`: what the GPU does ahead (`indicator`: `warming_up`, `switching`, `loading_image_model` or none) and the worker's warm-up. |
+| `PUT /api/scene/hold` | JSON `{"enabled": true}`: the current scene's Preserve styling switch (the end-frame hold; experimental; saved with the scene; `409` without a scene). `POST /api/scene` takes `"hold": true/false` (the direction's toggle; absent: the switch decides) and `POST /api/seed` a `hold` field (the new scene's switch). `GET /api/state` shows `hold` and, per revision, what its render did (`hold`: held, or not held and why). |
 | `PUT /api/settings/tone-hold` | JSON `{"enabled": true}`: switch Hold opening look (applies from the next segment; saved; no reload). `GET /api/settings` and `GET /api/state` show its state (`tone_hold`). |
 | `POST /api/playback` | Lease heartbeat/release for the media the player holds (kept across restarts until they expire). |
 | `GET /media/{id}/{file}` | Published media and the normalized upload, with HTTP range requests; `action.fmp4` is a segment's action remuxed for the player's gapless timeline. |

@@ -19,7 +19,7 @@ import {
   type SlotView,
   type StateSnapshot,
 } from "./api";
-import { directionHoldDefault, holdNote, holdPill } from "./holdRules";
+import { directionHoldDefault, HOLD_LABEL, HOLD_TOOLTIP, holdNote, holdPill } from "./holdRules";
 import { errorSummary } from "./model";
 import { historyModelLine } from "./sceneModelRules";
 import { lengthText, partLabel } from "./partRules";
@@ -356,13 +356,15 @@ function RedoForm({
             aria-checked={hold}
             className={`director-switch hold-switch ${hold ? "on" : "off"}`}
             data-testid="redo-hold"
-            title="This take: guide the render toward an end picture (experimental), as for a new direction."
+            title={`This take. ${HOLD_TOOLTIP} (experimental)`}
             onClick={() => setHold(!hold)}
           >
             <span className="switch-track" aria-hidden="true">
               <span className="switch-thumb" />
             </span>
-            <span className="switch-label">Hold {hold ? "on" : "off"}</span>
+            <span className="switch-label">
+              {HOLD_LABEL} {hold ? "on" : "off"}
+            </span>
           </button>
         )}
         <button type="button" className="secondary small" onClick={onCancel}>

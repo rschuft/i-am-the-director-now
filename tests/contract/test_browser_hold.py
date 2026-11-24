@@ -5,10 +5,11 @@ through the REAL GPU worker process in its test-only fake mode (``test_browser_s
 held direction's request with its end-still guide is validated by the worker process itself. The director writes a
 fixed end state and the end-still maker is a fake that writes a real picture (no image model, no GPU).
 
-Checked: the new scene's "Hold" switch in the starting-image panel (off by default); the scene's switch and the
+Checked: the new scene's switch in the starting-image panel (off by default; the UI calls the hold "Preserve
+styling", with its one-line tooltip on every switch, Owner decision 2026-11-23); the scene's switch and the
 direction's toggle beside the director switch (the toggle defaults to the scene's switch and returns to it after each
 direction); a held direction's worker request ends with the guide at its last frame, an unheld one's does not; the
-history says "held" with the end state; the scene switch is persisted through the API (a page reload shows it).
+history says "styling preserved" with the end state; the scene switch is persisted through the API (a page reload shows it).
 
 Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves the screenshots.
 """
@@ -18,6 +19,8 @@ import importlib.util
 from pathlib import Path
 
 from PIL import Image
+
+import i_am_the_director_now.domain.end_hold as end_hold
 
 from i_am_the_director_now.domain.runtime import SceneRuntime
 from i_am_the_director_now.imagegen import still as stills
@@ -97,6 +100,8 @@ def test_hold_switches_reach_the_worker_and_the_history(edge, clips, tmp_path) -
         page.goto(app.base + "/")
         expect(page.get_by_test_id("status")).to_contain_text("Add a starting image")
         _checked(page, "seed-hold", False)  # off by default
+        expect(page.get_by_test_id("seed-hold")).to_have_text("Preserve styling off")
+        assert end_hold.TOOLTIP in page.get_by_test_id("seed-hold").get_attribute("title")
         page.get_by_test_id("seed-hold").click()
         _checked(page, "seed-hold", True)
         settings_mod._switch_settled(page, "seed-hold", True)
@@ -109,6 +114,11 @@ def test_hold_switches_reach_the_worker_and_the_history(edge, clips, tmp_path) -
         _checked(page, "scene-hold", True)
         _checked(page, "direction-hold", True)
         expect(page.get_by_test_id("scene-hold-row")).to_contain_text("experimental")
+        expect(page.get_by_test_id("direction-hold")).to_have_text("Preserve styling on")
+        expect(page.get_by_test_id("scene-hold")).to_have_text("Scene: preserve styling on")
+        for test_id in ("direction-hold", "scene-hold", "seed-hold"):
+            if page.get_by_test_id(test_id).count():
+                assert end_hold.TOOLTIP in page.get_by_test_id(test_id).get_attribute("title")
         toggle, submit = page.get_by_test_id("direction-hold"), page.get_by_test_id("direct-submit")
         t, b = toggle.bounding_box(), submit.bounding_box()
         assert abs((t["y"] + t["height"] / 2) - (b["y"] + b["height"] / 2)) < 2  # on the direction row
@@ -127,7 +137,8 @@ def test_hold_switches_reach_the_worker_and_the_history(edge, clips, tmp_path) -
         assert sent["frames"] == recipe.render_frames(prefix=False, output_frames=length["frames"])
         item = page.locator(f".history-item[data-revision='{held.revision}']")
         page.get_by_test_id("history").locator("summary").first.click()
-        expect(item.get_by_test_id("history-hold")).to_have_text("held")
+        expect(item.get_by_test_id("history-hold")).to_have_text("styling preserved")
+        expect(item.get_by_test_id("history-hold-note")).to_contain_text("Styling preserved toward:")
         expect(item.get_by_test_id("history-hold-note")).to_contain_text(END_STATE)
         player._shot(page, "h1-03-held-direction-in-history")
 

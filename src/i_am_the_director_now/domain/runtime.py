@@ -593,7 +593,7 @@ GPU_WARMING, GPU_SWITCHING, GPU_LOADING_IMAGE = "warming_up", "switching", "load
 GPU_LABELS = {
     GPU_WARMING: "Warming up the video model…",
     GPU_SWITCHING: "Switching the video model for the next scene…",
-    GPU_LOADING_IMAGE: "Loading the image model for the held scene…",
+    GPU_LOADING_IMAGE: "Loading the image model to preserve styling…",
 }
 
 
@@ -817,7 +817,7 @@ class SceneRuntime:
             except refs.ReferenceRejected as exc:
                 raise SubmissionRejected(str(exc)) from None
             if not isinstance(hold, bool):
-                raise SubmissionRejected("the scene's hold switch is on or off")
+                raise SubmissionRejected("the scene's Preserve styling switch is on or off")
             chosen = self._choose_scene_model()  # post-S13 I8: may check the official files (outside the lock)
             with self._lock:
                 switch = None
@@ -1002,7 +1002,7 @@ class SceneRuntime:
         self._check_open()
         self._check_renders()
         if hold is not None and not isinstance(hold, bool):
-            raise SubmissionRejected("a direction's hold is on or off")
+            raise SubmissionRejected("a direction's Preserve styling toggle is on or off")
         with self._lock:  # post-S13 D6: only a director that can split is asked to
             split = self._split and callable(getattr(self.director, "split_direction", None))
         step = self._deliver(InstructionSubmitted(text, self._clock(), direct, hold, split))
@@ -1042,7 +1042,7 @@ class SceneRuntime:
         self._check_open()
         self._check_renders()
         if hold is not None and not isinstance(hold, bool):
-            raise SubmissionRejected("a direction's hold is on or off")
+            raise SubmissionRejected("a direction's Preserve styling toggle is on or off")
         with self._lock:
             spec = self._redo_spec(int(slot))
             if spec.mode is RedoMode.BODY:
@@ -1423,10 +1423,10 @@ class SceneRuntime:
                 stills = {"available": False, "note": f"the image slot could not be read: {type(exc).__name__}"}
         available = bool(stills and stills.get("available"))
         return {
-            "label": end_hold.LABEL, "experimental": end_hold.EXPERIMENTAL, "enabled": enabled,
+            "label": end_hold.LABEL, "tooltip": end_hold.TOOLTIP, "experimental": end_hold.EXPERIMENTAL, "enabled": enabled,
             "epoch": epoch or None, "default": end_hold.SCENE_DEFAULT, "available": available,
             "note": end_hold.NOTE,
-            "model_note": (stills or {}).get("note") or "This launch has no image-edit backend: holds release.",
+            "model_note": (stills or {}).get("note") or "This launch has no image-edit backend: styling is not preserved.",
             "model": (stills or {}).get("model"), "resident": bool((stills or {}).get("resident")),
             "last": (stills or {}).get("last"),
         }  # fmt: skip
@@ -1435,7 +1435,7 @@ class SceneRuntime:
         """Switch the current scene's "Hold" (persisted with the scene; directions submitted without their own toggle
         follow it when they render). Off releases the image model."""
         if not isinstance(enabled, bool):
-            raise SubmissionRejected("the scene's hold switch is on or off")
+            raise SubmissionRejected("the scene's Preserve styling switch is on or off")
         with self._lock:
             self._check_open()
             epoch = self._coordinator.snapshot().epoch

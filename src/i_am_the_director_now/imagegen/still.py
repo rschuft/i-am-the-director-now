@@ -83,9 +83,9 @@ RESIDENT, UNLOAD = "resident", "unload"
 RESULT_MARK = "RESULT "
 LOG_NAME = "imagegen.log"
 JOB_TIMEOUT_S = 600.0  # a ceiling on one still (load included), not an estimate
-NO_KLEIN = "No hold-capable image model is installed: put FLUX.2 [klein] 4B in .local\\models\\overrides\\image\\<name>\\."
+NO_KLEIN = "No image model that can preserve styling is installed: put FLUX.2 [klein] 4B in .local\\models\\overrides\\image\\<name>\\."
 ONLY_QWEN = ("Only Qwen-Image-Edit is installed: it does not fit beside the LTX worker, and swapping it in is a later "
-             "slice. Install FLUX.2 [klein] 4B for holds.")  # fmt: skip
+             "slice. Install FLUX.2 [klein] 4B to preserve styling.")  # fmt: skip
 
 
 class StillUnavailable(Exception):

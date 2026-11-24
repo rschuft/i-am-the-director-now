@@ -18,7 +18,7 @@ import {
   type SceneDetail,
   type StateSnapshot,
 } from "./api";
-import { directionHoldDefault, holdUnavailableHint } from "./holdRules";
+import { directionHoldDefault, HOLD_LABEL, HOLD_TOOLTIP, holdUnavailableHint } from "./holdRules";
 import { useSceneFeed } from "./feed";
 import { OPEN_STATUSES, playbackSegment, statusFor, type Model, type Status } from "./model";
 import { heldMedia, Player, usePlayback, usePlaybackLeases, type PlaybackSegment, type RepeatMode } from "./playback";
@@ -571,9 +571,9 @@ function DirectionBar({
             on={holdOn}
             onChange={setHoldOn}
             testId="direction-hold"
-            label="Hold"
+            label={HOLD_LABEL}
             disabled={!enabled}
-            title="This direction: guide the render toward an end picture of the scene so light, face and framing stay put (experimental). Defaults to the scene's Hold."
+            title={`This direction. ${HOLD_TOOLTIP} Starts as the scene's switch (experimental).`}
           />
         )}
         <DirectorSwitch on={directorOn} onChange={onDirector} testId="director-switch" />
@@ -587,9 +587,9 @@ function DirectionBar({
             on={sceneHoldOn}
             onChange={(on) => void switchScene(on)}
             testId="scene-hold"
-            label="Scene hold"
+            label={`Scene: ${HOLD_LABEL.toLowerCase()}`}
             disabled={!enabled}
-            title={sceneHold.note}
+            title={`${HOLD_TOOLTIP}\n${sceneHold.note}`}
           />
           <span className="pill pill-experimental" title={sceneHold.note}>
             experimental
@@ -760,8 +760,8 @@ function SeedPanel({ replacing, directorOn, onDirector, onCancel, onStarted }: S
           on={hold}
           onChange={setHold}
           testId="seed-hold"
-          label="Hold"
-          title="Experimental: hold this scene's light, face and framing with an end picture before each direction (the scene's Hold switch)."
+          label={HOLD_LABEL}
+          title={`${HOLD_TOOLTIP} The new scene's switch (experimental).`}
         />
         <button type="submit" className="primary" disabled={!file || sending || draftProblem !== null} data-testid="seed-start">
           {sending ? "Uploading…" : "Start scene"}
