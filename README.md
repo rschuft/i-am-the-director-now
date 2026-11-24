@@ -439,7 +439,10 @@ or fictional characters. The app detects and proposes; you only correct.
    are trained (for *Mask*: each photo with the ignored part dimmed and tinted violet), while it trains and
    afterwards. Without the model the backgrounds are kept (unmasked) and the panel says why. Measured in
    `dev\train_c2c\RESULTS.md`: in scenes started from a picture none of the three replacing settings leaked a
-   training background, so *Keep* stays the default; `dev\train_c2d\` measures *Mask*.
+   training background, so *Keep* stays the default. `dev\train_c2d\RESULTS.md`: *Mask* trains and works as described,
+   but the trainer's own test sample still showed a trace of the photos' place (wooded hills through a window, where
+   *Keep* showed mountains) and too few of its test scenes had a face the identity check can read, so it did not pass
+   the rule set for making it the default; *Keep* stays the default.
 6. **Make reference sheet** (on this PC; nothing leaves it): renders a reference sheet of the actor from their
    photos with an image-edit model you install: a face close-up and front, three-quarter, side and back
    full-body views, each on a plain light-grey studio background, laid out with black gutters (the card style
