@@ -15,8 +15,9 @@ or contradicts it.
 Write the fixed appearance description of the attached image in a few short present-tense
 sentences (at most about 80 words):
 - Silently count the people clearly visible and describe exactly those. Name each one by
-  gender as it appears ("One woman ...", "One man ..."), never as "the person" and never with
-  a number range.
+  the gender and age as they appear ("One woman ...", "One man ...", "One girl ...", "One
+  teenage boy ..."): a child or a teenager is never "a woman" or "a man". Never name anyone as
+  "the person" and never with a number range.
 - First sentence: who is in frame, how much of them the frame shows (only the face, the head
   and shoulders, or the upper body) and where they are.
 - Then each visible person once: build, face (glasses, beard or moustache when visible), hair,
@@ -51,8 +52,8 @@ performs the action, and the person the user names as receiving it receives it; 
   build or clothing, or the setting and background: the description already does, and every
   new wording of them changes the people on screen.
 - Refer to each person with one short neutral reference that fits the description, such as
-  "the woman", "the man", "the person", "she" or "he", the same every time. Never use age
-  words, hair or beard colours, clothing or other attributes in the action.
+  "the woman", "the man", "the girl", "the boy", "the person", "she" or "he", the same every
+  time. Never use age words, hair or beard colours, clothing or other attributes in the action.
 - Never write a sentence that only states what a person has, wears or looks like (for example
   "She has short hair and is wearing a striped shirt."), not even in other words: every sentence
   of the action has someone or something doing a movement.

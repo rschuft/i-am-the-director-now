@@ -35,6 +35,7 @@ from i_am_the_director_now.settings import Settings
 from i_am_the_director_now.steering.director import (
     CAPTION_SYSTEM,
     CaptionResult,
+    caption_messages,
     caption_request_sha256,
     caption_with,
 )
@@ -471,13 +472,27 @@ def test_the_caption_request_and_guard(tmp_path) -> None:
     payload = transport.payloads[0]
     system = payload["messages"][0]["content"]
     assert system.startswith(CAPTION_SYSTEM) and "part of another person at the right edge" in system
-    assert "Reuse its words only for the lasting features" in system  # the earlier caption keeps the wording
+    assert "Reuse its words only for the subject and the lasting features" in system  # the earlier caption's wording
     assert "<short>" not in system  # user-derived text is defused
     user = payload["messages"][1]["content"]
     assert user[0]["type"] == "image_url" and user[0]["image_url"]["url"].startswith("data:image/png;base64,")
     assert "tools" not in payload and payload["max_tokens"] == 200
     refused = caption_with(_Transport("I'm sorry, I can't describe people."), "director@x", crop)
     assert refused.text is None and refused.failure == "guard: refusal"
+
+
+def test_captions_and_descriptions_name_the_subject_by_apparent_age() -> None:
+    """Post-S13 C2e (the Owner: "The director will say 'woman' even if the subject is young"): neither the caption
+    request nor the director's appearance description offers an adult noun as the only way to name someone."""
+    task = caption_messages("data:image/png;base64,AA", None)[0]["content"]
+    assert "A woman with ..." not in task  # the one example every draft used to copy
+    for word in ("A girl ...", "A teenage boy ...", "A young woman ...", "An older man ..."):
+        assert word in task
+    assert 'a child or a teenager is never "a woman" or "a man"' in task
+    system = (REPO / "config" / "director.system.default.md").read_text(encoding="utf-8")
+    section = system.split("## Appearance description mode", 1)[1].split("##", 1)[0]
+    assert '"One girl ..."' in section and 'a child or a teenager is never "a woman" or "a man"' in section
+    assert '"the girl", "the boy"' in system  # the action's short reference can follow such a description
 
 
 # --- scenes use the cast -----------------------------------------------------------------------------------------

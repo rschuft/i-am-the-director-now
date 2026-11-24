@@ -1148,13 +1148,18 @@ class Director:
 
 # A caption is training data for an identity LoRA (L1b prepends the actor's trigger), not a video prompt: its own
 # short system text (the editable director prompt is about LTX prompts) and one image-first user turn per crop.
+# Post-S13 C2e (the Owner: "The director will say 'woman' even if the subject is young"): the subject is named by the
+# apparent age and gender the photo shows; the only example used to be "A woman with ...", which every draft copied.
+# Not editable (no file under .local\config): the shipped text is always the one sent.
 CAPTION_SYSTEM = (
     "You write literal, accurate captions of photos for training an image model. You describe only what is "
     "visible and never name or identify anyone."
 )
 CAPTION_TASK = (
     "Write the training caption of this photo crop. The subject is the main person in the crop.\n"
-    "- One to three plain sentences, starting directly with the subject (for example \"A woman with ...\").\n"
+    "- One to three plain sentences, starting directly with the subject, named by the apparent age and gender the "
+    "photo shows (for example \"A girl ...\", \"A teenage boy ...\", \"A young woman ...\", \"An older man ...\"). "
+    "Never default to an adult word: a child or a teenager is never \"a woman\" or \"a man\".\n"
     "- First the subject's lasting features that are visible: apparent age range, hair colour and style, facial "
     "hair, glasses, build. Then clothing, expression, pose and framing (close-up, head and shoulders, half body or "
     "full body), then the lighting and the background.\n"
@@ -1164,8 +1169,8 @@ CAPTION_TASK = (
     "- No names, no guesses about who anyone is, nothing that is not visible, no preamble, no lists, no quotes."
 )
 CAPTION_CONTEXT = (
-    "Another caption of the same person reads: \"{previous}\". Reuse its words only for the lasting features "
-    "(age range, hair, facial hair, glasses) that are visible here. Describe the clothing, pose, framing, lighting, "
+    "Another caption of the same person reads: \"{previous}\". Reuse its words only for the subject and the lasting "
+    "features (age range, hair, facial hair, glasses), and only where this crop shows the same. Describe the clothing, pose, framing, lighting, "
     "background and any other person from this crop alone; do not copy them from that caption."
 )
 CAPTION_USER_TEXT = "Caption this crop."
