@@ -484,8 +484,9 @@ or fictional characters. The app detects and proposes; you only correct.
    (`dev\sheets_c2g\RESULTS.md`): the requested outfit appeared in every view of every test sheet with nothing of the
    old clothes left; a plain "red summer dress" changed its sleeves and length between views; the face matches the
    photos a little less than a blank sheet's; and the **face close-up comes out wider** (head to waist) than without an
-   outfit, which two wordings did not fix. In video, Ingredients kept the new outfit while the actor's trained LoRA
-   tinted it toward the photos' colour in 2 of 3 clips. The prompt's words are files you can change:
+   outfit, which two wordings and a two-step edit (a blank close-up, then only its neckline) did not fix. In video,
+   Ingredients kept the new outfit while the actor's trained LoRA tinted it toward the photos' colour in 2 of 3
+   clips. The prompt's words are files you can change:
    `config\guidance\tasks\sheet-views.md` (used for every view; its comment explains the `[outfit]` / `[pose]` /
    `[new-outfit]` / `[close-up]` lines and the `{face}` / `{outfit}` / `{new_outfit}` names) and
    `sheet-views.<view>.md` (what each view shows). To use your own, put a file with the same name in
