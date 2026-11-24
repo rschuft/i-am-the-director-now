@@ -42,7 +42,8 @@ LABELS = {
     GREY: "Plain grey studio background",
     VARIED: "Varied plain backgrounds",
 }
-# The default: decided by the post-S13 C2c measurement (dev/train_c2c/RESULTS.md).
+# The default: decided by the post-S13 C2c measurement (dev/train_c2c/RESULTS.md): no arm reduced the background
+# leakage of scenes (none leaked in 18 seeded openings), so keep stays the default and the option ships off.
 DEFAULT_MODE = KEEP
 PREFERENCE_KEY = "training_backgrounds"
 PREPARED_DIR = "prepared"
@@ -61,7 +62,7 @@ PALETTE = (  # VARIED: (name used in the caption, sRGB), one per photo in the tr
     ("off-white", (236, 232, 222)),
     ("muted teal", (92, 138, 138)),
 )
-NEED_VRAM_GIB = 6.0  # what the background step's process needs free on the GPU (C2c measured peak + margin)
+NEED_VRAM_GIB = 6.0  # what the background step's process needs free on the GPU (C2c: 2.9 GiB reserved, + margin)
 
 
 def normalized_mode(value: Any) -> str:
