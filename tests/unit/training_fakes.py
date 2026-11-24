@@ -117,7 +117,33 @@ def _sample(child: FakeChild, step: int) -> None:
     child.emit("sample", step=step, file=str(clip), media="video", s=1.5)
 
 
+def fake_backgrounds(child: FakeChild) -> None:
+    """The driver's ``backgrounds`` command (post-S13 C2c): each item's crop with its outer band painted in the
+    item's plain colour (a stand-in cut-out at the crop's size), the step's events."""
+    from PIL import Image, ImageDraw
+
+    items = child.config["items"]
+    child.emit("backgrounds_check", vram_free_gib=30.5, vram_total_gib=31.8, need_vram_gib=6.0)
+    child.emit("backgrounds_loaded", s=0.5, items=len(items))
+    for index, item in enumerate(items):
+        with Image.open(item["src"]) as opened:
+            image = opened.convert("RGB")
+        w, h = image.size
+        cut = Image.new("RGB", image.size, tuple(item["color"]))
+        mask = Image.new("L", image.size, 0)
+        ImageDraw.Draw(mask).ellipse((w // 4, h // 8, 3 * w // 4, h - 1), fill=255)
+        cut.paste(image, (0, 0), mask)
+        Path(item["dest"]).parent.mkdir(parents=True, exist_ok=True)
+        cut.save(item["dest"], format="PNG")
+        child.emit("matte", index=index + 1, total=len(items), photo_id=item["photo_id"], s=0.2, foreground=0.4)
+    child.emit("done", s=1.0, items=len(items))
+    child.exit(0)
+
+
 def train_ok(child: FakeChild) -> None:
+    if child.command == "backgrounds":
+        fake_backgrounds(child)
+        return
     if child.command == "preprocess":
         child.emit("handoff", phase="preprocess", vram_free_gib=30.5, vram_total_gib=31.8, host_avail_gib=40.0,
                    need_vram_gib=28.0, need_host_gib=9.0, ok=True)  # fmt: skip

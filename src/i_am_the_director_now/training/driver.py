@@ -4,7 +4,9 @@
 ``... preprocess <config.json> <events.jsonl>`` precomputes the stills' latents and caption embeddings (Lightricks'
 ``scripts/preprocess.py`` flow, in-process); ``... train <config.json> <events.jsonl>`` trains the LoRA
 (``LtxvTrainer``). Each is its own process, so every model of a phase is gone when it ends; the app runs them one
-after the other (``training/jobs.py``) and kills the process tree to cancel.
+after the other (``training/jobs.py``) and kills the process tree to cancel. Post-S13 C2c: ``... backgrounds
+<backgrounds.json> <events.jsonl>`` replaces the photos' backgrounds before the encoding (``training/backgrounds.py``,
+BiRefNet on the GPU; it imports nothing of the trainer).
 
 Progress goes to the events file, one JSON object per line (``phase``, ``step`` with the loss and step time,
 ``done``); the trainer's own console output (Rich) goes to the process's stdout/stderr, i.e. the job's log file.
@@ -444,11 +446,17 @@ def main(argv: list[str]) -> int:
         isolate_app_packages()
         print(PROBE_MARK + json.dumps(probe(), sort_keys=True), flush=True)
         return 0
-    if command not in ("preprocess", "train") or len(argv) != 3:
+    if command not in ("preprocess", "train", "backgrounds") or len(argv) != 3:
         print(f"unknown command {argv!r}", file=sys.stderr)
         return 2
     events = Events(Path(argv[2]))
     hidden = isolate_app_packages()
+    if command == "backgrounds":  # post-S13 C2c: the photos' backgrounds (training/backgrounds.py); no trainer import
+        from i_am_the_director_now.training.backgrounds import run_request
+
+        events.emit("start", command=command, hidden=hidden, pid=os.getpid())
+        run_request(Path(argv[1]), events)
+        return 0
     stub_wandb()
     patched = install_shims()
     events.emit("start", command=command, shims=patched, hidden=hidden, pid=os.getpid())

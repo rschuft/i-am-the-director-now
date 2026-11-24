@@ -76,6 +76,10 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          last job) and each actor's ``training_set`` (photos ready / needed). Post-S13 C2a:
                          each actor's ``training_result`` (the loss, the samples, the with/without pair of its
                          bound trained LoRA); ``GET /training/results/{lora}/{file}`` serves those samples.
+                         Post-S13 C2c: ``PUT /api/cast/training/backgrounds`` ``{"mode": "keep" | "grey" |
+                         "varied"}`` sets what trainings do with the photos' backgrounds (``training.backgrounds``);
+                         ``GET /training/jobs/{job}/prepared/{file}`` serves a job's prepared images (the photos
+                         as they were trained).
                          Post-S13 L1c: ``POST /api/cast/actors/{id}/sheet`` makes the actor's reference sheet
                          with the local image model (every view; one job at a time, never beside a training; 409
                          with the reason), ``POST .../sheet/views/{kind}/redo`` renders one view again
@@ -776,6 +780,13 @@ class SheetRedoBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     face: StrictStr | None = Field(default=None, max_length=64)
     outfit: StrictStr | None = Field(default=None, max_length=64)
+
+
+class BackgroundsBody(BaseModel):
+    """Post-S13 C2c: the training photos' background setting."""
+
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["keep", "grey", "varied"]
 
 
 class PhotoEdit(BaseModel):
@@ -1686,6 +1697,12 @@ def create_app(
             return _json({"detail": "no LoRA is training", **cast_body()}, 409)
         return _json(cast_body())
 
+    @app.put("/api/cast/training/backgrounds")
+    def set_training_backgrounds(body: BackgroundsBody) -> JSONResponse:
+        """Post-S13 C2c: what the next trainings do with the photos' backgrounds (a running job keeps its own)."""
+        training_runner().set_background_mode(body.mode)
+        return _json(cast_body())
+
     # -- reference sheets (post-S13 L1c) -------------------------------------------------------
 
     def sheet_runner() -> Any:
@@ -1815,6 +1832,19 @@ def create_app(
         media = "video/mp4" if path.suffix == ".mp4" else "image/png"
         return FileResponse(path, media_type=media, headers={"Cache-Control": MEDIA_CACHE_CONTROL,
                                                              "X-Content-Type-Options": "nosniff"})  # fmt: skip
+
+    @app.get("/training/jobs/{job_id}/prepared/{file_name}")
+    def training_prepared_file(job_id: str, file_name: str) -> Response:
+        """Post-S13 C2c: a training job's prepared image (only the files its prepared.json names)."""
+        runner = getattr(runtime(), "training", None)
+        if runner is None or not re.fullmatch(r"train_[0-9a-f]{16}", job_id) or \
+                not re.fullmatch(r"photo_[0-9a-f]{16}\.png", file_name):  # fmt: skip
+            raise HTTPException(404, "no such prepared image")
+        path = runner.prepared_file(job_id, file_name)
+        if path is None:
+            raise HTTPException(404, "no such prepared image")
+        return FileResponse(path, media_type="image/png", headers={"Cache-Control": MEDIA_CACHE_CONTROL,
+                                                                   "X-Content-Type-Options": "nosniff"})  # fmt: skip
 
     # -- preferences and playback ---------------------------------------------------------
 

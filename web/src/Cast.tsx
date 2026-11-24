@@ -9,6 +9,7 @@ import {
   ApiError,
   cancelSheet,
   cancelTraining,
+  setTrainingBackgrounds,
   createActor,
   deleteActor,
   editActor,
@@ -26,6 +27,7 @@ import {
   type CastPhoto,
   type CastView,
   type TrainingJob,
+  type PreparedImages,
   type TrainingResult,
 } from "./api";
 import {
@@ -48,6 +50,7 @@ import {
   initialPick,
   pickFace,
   pickOutfit,
+  preparedHeadline,
   sourceCaption,
   syncedCaption,
   type SourcePick,
@@ -484,6 +487,34 @@ function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
           {set.note}
         </p>
       )}
+      {training?.backgrounds && (
+        <label className="cast-backgrounds field-note" data-testid="actor-train-backgrounds">
+          Photo backgrounds{" "}
+          <select
+            value={training.backgrounds.mode}
+            data-testid="actor-train-backgrounds-mode"
+            disabled={busy || Boolean(running)}
+            title="What a training does with the photos' backgrounds: replaced backgrounds keep the LoRA from learning the places the photos were taken"
+            onChange={(e) => {
+              const mode = e.currentTarget.value;
+              void run(() => setTrainingBackgrounds(mode));
+            }}
+          >
+            {training.backgrounds.modes.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+                {m.id === training.backgrounds?.default ? " (default)" : ""}
+              </option>
+            ))}
+          </select>
+          {training.backgrounds.mode !== "keep" && !training.backgrounds.available && (
+            <span className="ref-warning" data-testid="actor-train-backgrounds-note">
+              {" "}
+              {training.backgrounds.note}
+            </span>
+          )}
+        </label>
+      )}
       {mine && (
         <div className="cast-training-progress" role="status" data-testid="actor-train-progress">
           <span data-testid="actor-train-status">{trainingProgressText(mine)}</span>
@@ -497,6 +528,8 @@ function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
           </span>
         </div>
       )}
+      {mine?.prepared && <PreparedView prepared={mine.prepared} when="now" />}
+      {!mine && !actor.training_result?.prepared && last?.prepared && <PreparedView prepared={last.prepared} when="last" />}
       {last && (
         <p className={last.state === "failed" ? "field-error" : "field-note"} data-testid="actor-train-result" data-state={last.state}>
           {last.state === "done" ? "" : `${last.label}: `}
@@ -504,6 +537,29 @@ function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
         </p>
       )}
       {!mine && actor.training_result && <TrainingResultView result={actor.training_result} />}
+    </div>
+  );
+}
+
+// --- the prepared training images (post-S13 C2c) -----------------------------------------------------
+
+function PreparedView({ prepared, when }: { prepared: PreparedImages; when: "now" | "last" | "result" }) {
+  const replaced = prepared.used !== "keep";
+  return (
+    <div className="cast-prepared" data-testid="train-prepared" data-used={prepared.used} data-mode={prepared.mode}>
+      <p className={replaced || !prepared.reason ? "field-note" : "ref-warning"} data-testid="train-prepared-head">
+        {preparedHeadline(prepared, when)}
+      </p>
+      {replaced && (
+        <div className="cast-prepared-grid">
+          {prepared.images.map((img) => (
+            <figure key={img.photo_id} data-testid="train-prepared-image" data-photo={img.photo_id}>
+              <img src={img.url} alt={`Prepared training image ${img.photo_id}`} loading="lazy" />
+              {img.background && <figcaption>{img.background}</figcaption>}
+            </figure>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -549,6 +605,7 @@ function TrainingResultView({ result }: { result: TrainingResult }) {
           {result.added_s !== null ? ` · the samples added ${Math.round(result.added_s)} s` : ""}
         </span>
       </div>
+      {result.prepared && <PreparedView prepared={result.prepared} when="result" />}
       {result.samples.length > 0 && (
         <div className="cast-samples" data-testid="train-samples">
           {result.samples.map((s) => (

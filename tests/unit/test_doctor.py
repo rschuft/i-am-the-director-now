@@ -28,7 +28,8 @@ from i_am_the_director_now.settings import Settings
 
 REPO = Path(__file__).resolve().parents[2]
 REVISION = {"director": "0314792d7f1f7e229411f620751375812bb9faf2", "ltx": "49b093a39c19169a8a81721dcc541e07e945232f",
-            "duration-head": "49b093a39c19169a8a81721dcc541e07e945232f"}  # post-S13 D6: optional
+            "duration-head": "49b093a39c19169a8a81721dcc541e07e945232f",  # post-S13 D6: optional
+            "birefnet": "e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4"}  # post-S13 C2c: optional
 
 
 class Runner:
@@ -60,7 +61,8 @@ def _ctx(root: Path, runner: Runner | None = None, **kw) -> Context:
     return Context(Settings(root), run=runner or Runner(), **kw)
 
 
-def _install_models(root: Path, installed=("director", "ltx", "duration-head"), lock_only=()) -> dict[str, list[Path]]:
+def _install_models(root: Path, installed=("director", "ltx", "duration-head", "birefnet"),
+                    lock_only=()) -> dict[str, list[Path]]:  # fmt: skip
     """Small stand-in files with a models.lock.json and a verified bundles.json."""
     lock = ModelLock({})
     entries, paths = {}, {}
@@ -109,7 +111,7 @@ def test_models_ok_by_size_and_deep_rehash_finds_a_changed_file(tmp_path) -> Non
     ctx = _ctx(root)
     checks = doctor.check_models(ctx)
     assert [(c.name, c.status) for c in checks] == [("models.director", OK), ("models.ltx", OK),
-                                                    ("models.duration-head", OK)]  # fmt: skip
+                                                    ("models.duration-head", OK), ("models.birefnet", OK)]  # fmt: skip
     assert "sizes match" in checks[1].detail
     data = paths["ltx"][2].read_bytes()
     paths["ltx"][2].write_bytes(bytes([data[0] ^ 1]) + data[1:])  # same size, different bytes
@@ -127,7 +129,7 @@ def test_missing_ltx_bundle_fails_with_license_and_login_fix_when_not_logged_in(
     ltx = next(s for s in states if s.name == "ltx")
     assert not ltx.installed and ltx.missing_bytes == sum(f.bytes for f in ModelLock.load(root / "models.lock.json")
                                                             .bundles["ltx"].files)  # fmt: skip
-    (director, ltx_check, _head) = doctor.check_models(ctx, states)
+    (director, ltx_check, _head, _birefnet) = doctor.check_models(ctx, states)
     assert director.status == OK
     assert ltx_check.status == FAIL and "not installed" in ltx_check.detail
     assert "huggingface.co/Lightricks/LTX-2.5" in ltx_check.fix and "hf.exe auth login" in ltx_check.fix
@@ -173,7 +175,8 @@ def test_preflight_prints_only_failures(tmp_path, capsys) -> None:
     _install_models(root, installed=())
     checks = doctor.run_preflight(_ctx(root, Runner({"hf.exe": CommandResult(0, "")}), port=_free_port()),
                                   lambda c: lines.append(c.line()))  # fmt: skip
-    assert [c.status for c in checks] == [FAIL, FAIL, WARN, OK]  # post-S13 D6: the duration head is optional
+    # Post-S13 D6 / C2c: the duration head and BiRefNet are optional (WARN).
+    assert [c.status for c in checks] == [FAIL, FAIL, WARN, WARN, OK]
     assert len(lines) == 2 and all(line.startswith("FAIL  models.") and "-Models" in line for line in lines)
 
 
@@ -469,3 +472,15 @@ def test_the_duration_head_is_optional_a_warn_naming_the_fallback_length(tmp_pat
     assert doctor.check_models(ctx)[2].status == OK
     deep = doctor.check_models(_ctx(root, deep=True))[2]
     assert deep.status == WARN and "SHA-256 differs" in deep.detail
+
+
+def test_birefnet_is_optional_a_warn_naming_the_kept_backgrounds(tmp_path) -> None:
+    """Post-S13 C2c: without BiRefNet a LoRA training keeps the photos' backgrounds: the doctor warns, never fails."""
+    root = _clone(tmp_path)
+    paths = _install_models(root, installed=("director", "ltx", "duration-head"))
+    check = doctor.check_models(_ctx(root))[3]
+    assert check.name == "models.birefnet" and check.status == WARN and check.fix.endswith("-Models")
+    assert "keep the photos' backgrounds" in check.detail and "missing" in check.detail
+    paths["birefnet"][0].parent.mkdir(parents=True, exist_ok=True)
+    paths["birefnet"][0].write_bytes(b"birefnet-0")  # the lock's bytes (no bundles.json entry needed)
+    assert doctor.check_models(_ctx(root))[3].status == OK

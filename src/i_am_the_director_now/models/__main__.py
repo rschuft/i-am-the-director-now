@@ -6,7 +6,9 @@ verifies bytes and SHA-256, updates ``models.lock.json`` and writes the read-onl
 (post-S13 L1a) is the Cast screen's pinned YuNet model (``models/face_detector.py``), fetched
 from the OpenCV Zoo into ``.local/models/downloaded/face-detector/``. ``duration-head`` (post-S13 D6) is the
 official LTX-2.5 duration head (``models/duration_head.py``, gated like LTX-2.5), into
-``.local/models/downloaded/duration-head/model_patches/``; it is optional: its failure is a warning only.
+``.local/models/downloaded/duration-head/model_patches/``; it is optional: its failure is a warning only. ``birefnet``
+(post-S13 C2c) is BiRefNet's weights (``models/birefnet.py``, MIT, ungated) for the LoRA training's background step,
+into ``.local/models/downloaded/birefnet/``; optional as well.
 Exit codes: 0 all verified, 3 a gated bundle needs license acceptance/login, 1 any other failure.
 """
 

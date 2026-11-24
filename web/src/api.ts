@@ -708,6 +708,26 @@ export interface TrainingResult {
   } | null;
   added_s: number | null; // the training time the samples added
   model: string; // the model the samples were rendered with
+  prepared?: PreparedImages | null; // post-S13 C2c: the images it trained on
+}
+
+/** Post-S13 C2c: what a training job did with the photos' backgrounds, and the images as they were trained. */
+export interface PreparedImages {
+  job_id: string;
+  mode: string; // the setting the job started with
+  used: string; // what it did: "keep" when the backgrounds stayed (see reason)
+  reason: string | null;
+  model: string | null;
+  s: number | null;
+  images: { photo_id: string; url: string; background: string | null }[];
+}
+
+export interface BackgroundsView {
+  mode: string;
+  default: string;
+  available: boolean;
+  note: string | null;
+  modes: { id: string; label: string }[];
 }
 
 /** Post-S13 L1c: one view of an actor's reference sheet. */
@@ -818,6 +838,7 @@ export interface TrainingJob {
   running: boolean;
   rendering_paused: boolean;
   finished_at?: string | null;
+  prepared?: PreparedImages | null; // post-S13 C2c
 }
 
 export interface TrainingView {
@@ -827,6 +848,7 @@ export interface TrainingView {
   min_photos: number;
   good_photos: number;
   paused_note: string | null;
+  backgrounds?: BackgroundsView; // post-S13 C2c
 }
 
 export interface CastView {
@@ -908,6 +930,11 @@ export function trainActor(actorId: string): Promise<CastView> {
 
 export function cancelTraining(): Promise<CastView> {
   return call<CastView>("/api/cast/training/cancel", { method: "POST", body: "{}", headers: JSON_HEADERS });
+}
+
+/** Post-S13 C2c: what the next trainings do with the photos' backgrounds. */
+export function setTrainingBackgrounds(mode: string): Promise<CastView> {
+  return call<CastView>("/api/cast/training/backgrounds", { method: "PUT", body: JSON.stringify({ mode }), headers: JSON_HEADERS });
 }
 
 /** Post-S13 L1c: make the actor's reference sheet (every view; the job runs in the background). */

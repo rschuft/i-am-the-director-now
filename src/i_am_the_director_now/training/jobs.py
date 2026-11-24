@@ -9,7 +9,9 @@ cropped and captioned photos copied into the job folder, the trainer's config wr
 refused, early GPU work finished, klein released and the GPU worker stopped: the RTX 5090 and ~30 GB of host RAM it
 holds are the trainer's now; the CPU director stays up, the trainer's host RAM is small, see the driver's block-wise
 load; post-S13 C2a: host RAM and VRAM measured before and after the stop and checked against what the trainer needs,
-``training/handoff.py``) -> ``preprocessing`` (latents and caption embeddings) -> ``loading`` (the quantized
+``training/handoff.py``) -> ``preprocessing`` (post-S13 C2c: first, when the background setting replaces them, the
+photos' backgrounds in their own GPU process, ``training/backgrounds.py``, kept with a recorded reason when that is
+not possible; then latents and caption embeddings) -> ``loading`` (the quantized
 transformer, block by block) -> ``training`` (step / total, loss, ETA; post-S13 C2a: a result sample at step 0 and every
 ``recipe.VALIDATION_EVERY`` steps) -> ``exporting`` (the last checkpoint with its metadata into
 ``training\\loras\\<actor id>-<n>``, atomically; then the LoRA detection must find an identity LoRA with the actor's
@@ -21,7 +23,9 @@ stopping) and ``failed`` (with a plain message) end a job from any state; render
 either way. A job found unfinished at startup was interrupted by the app stopping and is marked failed.
 
 Files: ``<state>\\training\\jobs\\<job id>\\`` holds the crops (``stills``), ``dataset.json``, ``config.json`` and the
-progress events; the precomputed latents and the checkpoints are removed when the job ends. The trainer's console
+progress events (post-S13 C2c: and ``prepared.json`` with, when backgrounds were replaced, ``prepared\\`` - the images
+as they were trained - and the step's request); the precomputed latents and the checkpoints are removed when the job
+ends, the whole folder when its actor is deleted. The trainer's console
 output goes to ``<logs>\\training.log`` (no captions or user photo paths are logged by the app).
 """
 
@@ -29,6 +33,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import subprocess
 import threading
@@ -42,7 +47,7 @@ from typing import Any, Protocol
 
 from i_am_the_director_now.childproc import ManagedChild, child_environment, crash_excerpt, describe_exit_code
 from i_am_the_director_now.persistence.training import TERMINAL, TrainingRows
-from i_am_the_director_now.training import dataset, export, recipe
+from i_am_the_director_now.training import backgrounds, dataset, export, recipe
 
 _log = logging.getLogger("i_am_the_director_now.training")
 
@@ -129,6 +134,11 @@ class _Live:
     sampling: int | None = None  # post-S13 C2a: the step whose result sample renders now
     samples: list[dict[str, Any]] = field(default_factory=list)  # post-S13 C2a: {step, file, s}
     validation_setup_s: float | None = None
+    # Post-S13 C2c: the photos' backgrounds step (inside "preprocessing"), its progress and what it made.
+    preparing_backgrounds: bool = False
+    matted: int = 0
+    matte_total: int = 0
+    prepared: dict[str, Any] | None = None
     child: ManagedChild | None = None
     cancel: threading.Event = field(default_factory=threading.Event)
     persisted: float = 0.0
@@ -156,6 +166,13 @@ def default_assets(settings: Any) -> Path:
     return verified_transformer(settings)
 
 
+def default_backgrounds_model(settings: Any) -> Any:
+    """The verified background-removal model (post-S13 C2c): ``models.birefnet.ModelState``."""
+    from i_am_the_director_now.models.birefnet import find_model
+
+    return find_model(settings)
+
+
 def default_detect(settings: Any, folder: Path) -> Any:
     """The LoRA detection of one exported folder, against the default transformer's keys (raises LoraRejected)."""
     from i_am_the_director_now.models.formats import read_safetensors_header
@@ -177,10 +194,13 @@ class TrainingRunner:
                  base_files: Callable[[Any], tuple[Path, Path]] = default_base_files,
                  detect: Callable[[Any, Path], Any] = default_detect,
                  measure: Callable[[], dict[str, Any]] | None = None,
+                 backgrounds_model: Callable[[Any], Any] = default_backgrounds_model,
                  steps: int | None = None, checkpoint_every: int | None = None,
                  poll_s: float = 0.5) -> None:  # fmt: skip
         self.settings = settings
+        self.store = store
         self.rows = TrainingRows(store)
+        self._backgrounds_model = backgrounds_model
         self.cast = cast
         self.host = host
         self._spawn = spawn
@@ -234,11 +254,147 @@ class TrainingRunner:
             return None if self._live is None else self._live.actor_id
 
     def actor_deleted(self, actor_id: str) -> None:
-        """An actor was deleted: its trained LoRAs are removed at the next app start (``training/export.py``)."""
+        """An actor was deleted: its trained LoRAs are removed at the next app start (``training/export.py``); post-S13
+        C2c: its jobs' folders (the copied crops and the prepared images) are removed now (none of its jobs runs)."""
         training_dir = Path(self.settings.training_dir)
         if export.earlier_loras(training_dir / "loras", actor_id) or \
                 export.earlier_loras(training_dir / export.RETIRED, actor_id):  # fmt: skip
             export.schedule_removal(training_dir, actor_id)
+        with self._lock:
+            running = None if self._live is None else self._live.job_id
+        for job in self.rows.jobs(actor_id, limit=10_000):
+            if job["job_id"] != running and JOB_ID.match(job["job_id"]):
+                shutil.rmtree(Path(self.settings.training_jobs_dir) / job["job_id"], ignore_errors=True)
+
+    # -- the photos' backgrounds (post-S13 C2c) ---------------------------------------------------------------
+
+    def background_mode(self) -> str:
+        """The background setting new trainings use (``training/backgrounds.py``)."""
+        return backgrounds.normalized_mode(self.store.load_preferences().get(backgrounds.PREFERENCE_KEY))
+
+    def set_background_mode(self, mode: str) -> dict[str, Any]:
+        if mode not in backgrounds.MODES:
+            raise TrainingRejected(f"the background setting is one of {', '.join(backgrounds.MODES)}")
+        self.store.save_preferences({backgrounds.PREFERENCE_KEY: mode})
+        return self.backgrounds_view()
+
+    def backgrounds_view(self) -> dict[str, Any]:
+        """The setting, its choices and whether the model is installed (its size only here; a job verifies the hash)."""
+        from i_am_the_director_now.models import birefnet
+
+        pin = birefnet.pinned(self.settings)
+        try:
+            size = birefnet.model_path(self.settings).stat().st_size
+        except OSError:
+            size = None
+        available = pin is not None and size == pin[0]
+        note = None if available else ("The background-removal model is not installed, so trainings keep the photos' "
+                                       "backgrounds; to install it, " + birefnet.FETCH_HINT + ".")  # fmt: skip
+        return {"mode": self.background_mode(), "default": backgrounds.DEFAULT_MODE, "available": available,
+                "note": note, "modes": [{"id": m, "label": backgrounds.LABELS[m]} for m in backgrounds.MODES]}  # fmt: skip
+
+    def _background_plan(self) -> dict[str, Any]:
+        """What this job does with the backgrounds: the setting, and the model when it replaces them."""
+        mode = self.background_mode()
+        plan: dict[str, Any] = {"mode": mode, "used": mode, "reason": None, "model": None, "model_id": None}
+        if mode == backgrounds.KEEP:
+            return plan
+        state = self._backgrounds_model(self.settings)
+        if state.path is None:
+            plan.update(used=backgrounds.KEEP, reason=state.reason)
+        else:
+            plan.update(model=state, model_id=state.id)
+        return plan
+
+    def _prepare_backgrounds(self, live: _Live, python: Path, paths: recipe.Paths, stills: list[dataset.Still],
+                             plan: dict[str, Any], summary: dict[str, Any]) -> dict[str, Any]:  # fmt: skip
+        """Run the backgrounds step when the plan replaces them; write ``prepared.json`` (and, when it worked, the
+        trainer's ``dataset.json`` over the prepared images with the caption rule); returns the set's summary."""
+        job_dir = paths.job_dir
+        record = {"schema": backgrounds.PREPARED_SCHEMA, "mode": plan["mode"], "used": plan["used"],
+                  "reason": plan["reason"], "model": plan["model_id"], "s": None, "images": []}  # fmt: skip
+        if plan["used"] != backgrounds.KEEP:
+            items = [{"photo_id": s.photo_id, "src": job_dir / dataset.STILLS_DIR / f"{s.photo_id}.png"} for s in stills]
+            request = backgrounds.request_for(job_dir, items, plan["used"], plan["model"].path, plan["model"].sha256)
+            request_file = job_dir / backgrounds.REQUEST_FILE
+            request_file.write_text(json.dumps(request, indent=1) + "\n", encoding="utf-8")
+            started = time.time()
+            live.preparing_backgrounds, live.matted, live.matte_total = True, 0, len(items)
+            self._persist(live, force=True)
+            try:
+                self._phase(live, python, "backgrounds", paths, config=request_file)
+                record["images"] = self._check_prepared(request, stills)
+            except _Cancelled:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the backgrounds are optional: kept, with the reason
+                if live.cancel.is_set():
+                    raise _Cancelled() from None
+                text = str(exc) if isinstance(exc, TrainingFailed) else f"{type(exc).__name__}: {exc}"
+                _log.warning("training job %s: the background step failed: %s", live.job_id, text.splitlines()[0][:300])
+                record.update(used=backgrounds.KEEP, reason=f"the background step failed: {text}"[:600], images=[])
+            finally:
+                live.preparing_backgrounds = False
+                record["s"] = round(time.time() - started, 1)
+        if record["used"] != backgrounds.KEEP:
+            rows = [(f"{backgrounds.PREPARED_DIR}/{s.photo_id}.png",
+                     backgrounds.training_caption(s.caption, record["used"], i)) for i, s in enumerate(stills)]  # fmt: skip
+            paths.dataset_file.write_text(json.dumps(recipe.dataset_rows(rows), indent=1, ensure_ascii=False) + "\n",
+                                          encoding="utf-8")  # fmt: skip
+            summary = {**summary, "set_sha256": dataset.set_digest(
+                [(img["sha256"], caption) for img, (_path, caption) in zip(record["images"], rows, strict=True)])}  # fmt: skip
+        (job_dir / backgrounds.PREPARED_FILE).write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
+        summary = {**summary, "backgrounds": {k: record[k] for k in ("mode", "used", "reason", "model", "s")}}
+        live.prepared = self.prepared_view(live.job_id)
+        self.rows.update(live.job_id, {"dataset_json": summary})
+        return summary
+
+    def _check_prepared(self, request: dict[str, Any], stills: list[dataset.Still]) -> list[dict[str, Any]]:
+        """Every prepared image exists and is a PNG at its crop's size; their records (file, SHA-256, background)."""
+        from PIL import Image
+
+        out = []
+        for item, still in zip(request["items"], stills, strict=True):
+            dest = Path(item["dest"])
+            try:
+                with Image.open(dest) as image:
+                    size, kind = image.size, image.format
+            except OSError:
+                raise TrainingFailed(f"the background step left no image for a photo ({dest.name})") from None
+            if kind != "PNG" or size != (still.width, still.height):
+                raise TrainingFailed(f"the background step made a {size[0]}x{size[1]} {kind}, not the crop's "
+                                     f"{still.width}x{still.height} PNG")  # fmt: skip
+            out.append({"photo_id": still.photo_id, "file": dest.name, "sha256": dataset._sha256(dest),
+                        "background": item["background"]})  # fmt: skip
+        return out
+
+    def prepared_view(self, job_id: str | None) -> dict[str, Any] | None:
+        """A job's background record with the prepared images' URLs (the cut-outs as they are trained), or None."""
+        record = self._prepared_record(job_id)
+        if record is None:
+            return None
+        url = f"/training/jobs/{job_id}/prepared/"
+        return {"job_id": job_id, "mode": record.get("mode"), "used": record.get("used"), "reason": record.get("reason"),
+                "model": record.get("model"), "s": record.get("s"),
+                "images": [{"photo_id": i["photo_id"], "url": url + i["file"], "background": i.get("background")}
+                           for i in record.get("images") or ()]}  # fmt: skip
+
+    def _prepared_record(self, job_id: str | None) -> dict[str, Any] | None:
+        if not job_id or not JOB_ID.match(job_id):
+            return None
+        try:
+            data = json.loads((Path(self.settings.training_jobs_dir) / job_id / backgrounds.PREPARED_FILE)
+                              .read_text(encoding="utf-8"))  # fmt: skip
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) and data.get("schema") == backgrounds.PREPARED_SCHEMA else None
+
+    def prepared_file(self, job_id: str, name: str) -> Path | None:
+        """A prepared image its job's record names (the file route), or None."""
+        record = self._prepared_record(job_id)
+        if record is None or name not in {i.get("file") for i in record.get("images") or ()}:
+            return None
+        path = Path(self.settings.training_jobs_dir) / job_id / backgrounds.PREPARED_DIR / name
+        return path if path.is_file() else None
 
     # -- commands ------------------------------------------------------------------------------
 
@@ -296,12 +452,16 @@ class TrainingRunner:
             per = sum(live.step_times) / len(live.step_times)
             eta = round(per * (live.total - live.step), 1)
         label = LABELS[live.state]
+        step, total = live.step, live.total
         if live.state == "training" and live.sampling is not None:
             label = SAMPLING_LABEL
+        if live.preparing_backgrounds:  # post-S13 C2c: inside "preprocessing", before the encoding
+            label, step, total = BACKGROUNDS_LABEL, live.matted, live.matte_total
         return {"job_id": live.job_id, "actor_id": live.actor_id, "state": live.state, "label": label,
-                "step": live.step, "total": live.total, "loss": live.loss, "eta_s": eta,
+                "step": step, "total": total, "loss": live.loss, "eta_s": eta,
                 "elapsed_s": round(time.time() - live.started, 1), "message": live.message, "lora_id": live.lora_id,
-                "running": live.state in ACTIVE, "rendering_paused": live.state in ACTIVE and live.state != "queued"}  # fmt: skip
+                "running": live.state in ACTIVE, "rendering_paused": live.state in ACTIVE and live.state != "queued",
+                "prepared": live.prepared}  # fmt: skip
 
     def view(self) -> dict[str, Any]:
         """The running job (or None) and each actor's last job, for the Cast screen."""
@@ -312,10 +472,11 @@ class TrainingRunner:
         last: dict[str, dict[str, Any]] = {}
         for job in self.rows.jobs(limit=200):
             if job["actor_id"] not in last:
-                last[job["actor_id"]] = _row_view(job)
+                last[job["actor_id"]] = {**_row_view(job), "prepared": self.prepared_view(job["job_id"])}
         if latest is not None:
             last[latest["actor_id"]] = latest
         return {"running": current, "last": last, "recipe": recipe.recipe_summary(self.steps),
+                "backgrounds": self.backgrounds_view(),
                 "min_photos": recipe.MIN_PHOTOS, "good_photos": recipe.GOOD_PHOTOS,
                 "paused_note": None if current is None else PAUSED_NOTE.format(name=current_name(live),
                                                                               minutes=minutes(self.steps))}  # fmt: skip
@@ -362,6 +523,7 @@ class TrainingRunner:
             except dataset.DatasetRejected as exc:
                 raise TrainingFailed(str(exc)) from None
             self.rows.update(live.job_id, {"dataset_json": summary})
+            plan = self._background_plan()  # post-S13 C2c: kept, or replaced after the hand-off
             paths = recipe.Paths(job_dir, Path(transformer), Path(encoder), Path(vae))
             config = recipe.trainer_config(paths, live.trigger, steps=self.steps, checkpoint_every=self.checkpoint_every)
             paths.config_file.write_text(json.dumps(config, indent=1) + "\n", encoding="utf-8")
@@ -372,6 +534,8 @@ class TrainingRunner:
             self._hand_off(live)
             self._check(live)
             self._set(live, "preprocessing", step=None)
+            summary = self._prepare_backgrounds(live, python, paths, stills, plan, summary)
+            self._check(live)
             self._phase(live, python, "preprocess", paths)
             self._set(live, "loading", step=None)
             done = self._phase(live, python, "train", paths)
@@ -454,12 +618,14 @@ class TrainingRunner:
                 "samples": [{k: v for k, v in s.items() if k != "file"} for s in live.samples],
                 "validation_setup_s": live.validation_setup_s, "samples_added_s": samples_added_s(live)}  # fmt: skip
 
-    def _phase(self, live: _Live, python: Path, command: str, paths: recipe.Paths) -> dict[str, Any]:
-        """Run one driver command to its end, following its events; returns the ``done`` event (train)."""
+    def _phase(self, live: _Live, python: Path, command: str, paths: recipe.Paths, *,
+               config: Path | None = None) -> dict[str, Any]:  # fmt: skip
+        """Run one driver command to its end, following its events; returns the ``done`` event (train). ``config``:
+        the command's input file (default: the trainer's config)."""
         env = child_environment(drop_names=("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX"),
                                 extra={"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"})  # fmt: skip
-        args = [str(python), "-I", "-m", "i_am_the_director_now.training.driver", command, str(paths.config_file),
-                str(paths.events_file)]  # fmt: skip
+        args = [str(python), "-I", "-m", "i_am_the_director_now.training.driver", command,
+                str(config or paths.config_file), str(paths.events_file)]  # fmt: skip
         Path(self.settings.logs_dir).mkdir(parents=True, exist_ok=True)
         offset = paths.events_file.stat().st_size if paths.events_file.exists() else 0
         self._check(live)
@@ -532,6 +698,8 @@ class TrainingRunner:
             live.sampling = None
             live.samples.append({"step": int(event.get("step") or 0), "file": str(event.get("file")),
                                  "s": float(event.get("s") or 0.0)})  # fmt: skip
+        elif kind == "matte":  # post-S13 C2c: one photo's background replaced
+            live.matted, live.matte_total = int(event.get("index") or 0), int(event.get("total") or live.matte_total)
         elif kind == "load":
             live.step, live.total = int(event.get("blocks", 0)), int(event.get("total", 0))
         elif kind == "phase" and event.get("phase") == "train":
@@ -612,6 +780,7 @@ class TrainingRunner:
             comparison = {**{k: v for k, v in comparison.items() if k not in ("with", "without")},
                           "without_url": url + comparison["without"], "with_url": url + comparison["with"]}  # fmt: skip
         return {"lora_id": lora_id, "job_id": result.get("job_id"), "steps": result.get("steps"),
+                "prepared": self.prepared_view(result.get("job_id")),  # post-S13 C2c: the images it trained on
                 "loss": loss[::stride], "samples": [{"step": s["step"], "url": url + s["file"]}
                                                     for s in result.get("samples") or ()],
                 "comparison": comparison, "added_s": result.get("added_s"), "model": result.get("model")}  # fmt: skip
@@ -623,6 +792,8 @@ class TrainingRunner:
 
 
 SAMPLING_LABEL = "Rendering a result sample"
+BACKGROUNDS_LABEL = "Removing the photos' backgrounds"  # post-S13 C2c
+JOB_ID = re.compile(r"^train_[0-9a-f]{16}$")
 RESULT_LOSS_POINTS = 300  # loss points the Cast's curve gets
 
 

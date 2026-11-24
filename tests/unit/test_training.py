@@ -432,7 +432,8 @@ def test_a_job_trains_exports_detects_binds_and_restarts_rendering(job_rig) -> N
     actor = rig.cast.actor_view(aid)
     assert actor["lora_id"] == f"{aid}-1" and actor["lora_training"] is False
     job_dir = rig.settings.training_jobs_dir / job["job_id"]
-    assert sorted(p.name for p in job_dir.iterdir()) == ["config.json", "dataset.json", "events.jsonl", "stills"]
+    assert sorted(p.name for p in job_dir.iterdir()) == ["config.json", "dataset.json", "events.jsonl", "prepared.json",
+                                                         "stills"]  # post-S13 C2c: the background record (kept)
     assert len(list((job_dir / "stills").iterdir())) == 9
     assert job["dataset"]["photos"] == 9 and job["stats"]["loss_first"] == 0.99
     assert job["stats"]["memory"]["max_vram_peak_gib"] == 30.1 and job["stats"]["step_s"] == 0.6

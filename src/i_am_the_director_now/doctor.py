@@ -411,6 +411,10 @@ def check_models(ctx: Context, states: Sequence[BundleState] | None = None) -> l
             checks.append(Check(name, WARN, f"LTX-2.5 duration head: {state.detail}; every segment renders the "
                                             "10 s fallback length", f"run {BOOTSTRAP} -Models"))  # fmt: skip
             continue
+        if state.name == "birefnet" and not state.installed:  # post-S13 C2c: optional, the backgrounds are kept
+            checks.append(Check(name, WARN, f"BiRefNet background removal: {state.detail}; LoRA trainings keep the "
+                                            "photos' backgrounds", f"run {BOOTSTRAP} -Models"))  # fmt: skip
+            continue
         if state.installed:
             checks.append(Check(name, OK, state.detail))
             continue

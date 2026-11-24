@@ -30,6 +30,18 @@ model cards' Hub metadata, read on 2026-11-17.
 | GPU LTX | `Lightricks/LTX-2.5` (gated) | LTX-2.x Community License Agreement, https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x |
 | LTX-2.5 duration head (optional, post-S13 D6) | `Lightricks/LTX-2.5` (gated) @ 49b093a39c19169a8a81721dcc541e07e945232f, `model_patches/ltx-2.5-duration-head-bf16.safetensors` (3,843,690 bytes, SHA-256 `2ec71e4206ed365d015f00c05a48caccfb0ee862986809d06ae376c09f5d9190`; fetched by `bootstrap.ps1 -Models` into `.local\models\downloaded\duration-head\`) | LTX-2.x Community License Agreement, https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x (Hub metadata `license: other`, `license_name: ltx-2.x-community-license-agreement`, read 2026-11-23; the file's own header carries the same agreement) |
 
+### Training background removal (fetched by `bootstrap.ps1 -Models`, never committed; post-S13 C2c)
+
+A LoRA training can cut the person out of each training photo and put them on a plain background
+(`training/backgrounds.py`). The segmentation is BiRefNet, optional (without it the backgrounds are kept), fetched by
+the app's own model path (`python -m i_am_the_director_now.models fetch`, bundle `birefnet`) into
+`.local\models\downloaded\birefnet\`, verified by size and SHA-256 (the Hub's LFS record; `models.lock.json`). Only
+the weights are fetched; the repository's own Python model code is never executed (see "Vendored source").
+
+| Model | Repository / file | License | Bytes | SHA-256 |
+|---|---|---|---|---|
+| BiRefNet (General, Swin-L, FP16) | `ZhengPeng7/BiRefNet` @ e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4, `model.safetensors` | MIT (model card `license: mit`, read 2026-11-24; copy: `docs/licenses/BiRefNet.LICENSE.txt`) | 444,473,596 | `9ab37426bf4de0567af6b5d21b16151357149139362e6e8992021b8ce356a154` |
+
 ### Cast face detector (fetched by `bootstrap.ps1 -Models`, never committed; post-S13 L1a)
 
 The Cast screen proposes subject boxes with YuNet, fetched by the app's own model path (`python -m
@@ -95,6 +107,21 @@ reproduced (post-S13 I5b): positions come from the pinned ltx-core `get_pixel_co
 centre crop and bilinear resize from torchvision `center_crop` (BSD-3-Clause) and torch `interpolate`. On 960
 size combinations the result equals the I5 version bit for bit in 956; the other 4 (a source exactly half a
 pixel off the target aspect) shift the crop by one pixel (evidence in `docs/build-provenance.md`, I5b).
+
+## Vendored source (post-S13 C2c)
+
+`src/i_am_the_director_now/vendored/birefnet.py` is a reviewed copy of the inference path of BiRefNet's model code,
+`birefnet.py` (91,896 bytes, git blob `8dea801e2b56facb8486ba351e6f91c3e664eb6d`, SHA-256
+`208771ae626f653d64128fbf2d6ac9f8e645c5cc5e286258a73ec3322bbfe5ef`) and `BiRefNet_config.py` (git blob
+`37c8ac58bec2f52dac34204978a7b61b69e3da76`) of `ZhengPeng7/BiRefNet` at e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4,
+MIT (Copyright (c) 2024 Peng Zheng and the BiRefNet contributors; its Swin Transformer backbone Copyright (c) 2021
+Microsoft, MIT). `vendored/foreground.py` is the blur-fusion foreground estimation of that revision's `handler.py`
+(git blob `a7125cb498ca55e30b3632caa474056dff1f59a5`; after Photoroom's fast-foreground-estimation, MIT). Licence:
+`docs/licenses/BiRefNet.LICENSE.txt`. Changes (listed in the module header): only the published General model's
+inference path is kept; transformers' model base classes, timm and kornia are not imported (no new package); every
+`eval()` became a direct reference; the unused backbones with their pretrained-weight downloads, the pretrained-backbone
+file loader, the refiners and the training branches are removed. On the pinned weights the vendored model's output is
+bit-identical to the reviewed upstream file's (CPU, FP32, a 512x512 input; C2c evidence).
 
 ## Python packages (direct dependencies)
 

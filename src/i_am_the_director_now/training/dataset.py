@@ -95,7 +95,12 @@ def write_dataset(stills: list[Still], job_dir: Path) -> dict[str, Any]:
     (Path(job_dir) / "dataset.json").write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     landscape = sum(1 for s in stills if s.width > s.height)
     return {"photos": len(stills), "landscape": landscape, "portrait": len(stills) - landscape,
-            "set_sha256": hashlib.sha256("\n".join(f"{s.sha256} {s.caption}" for s in stills).encode()).hexdigest()}  # fmt: skip
+            "set_sha256": set_digest([(s.sha256, s.caption) for s in stills])}  # fmt: skip
+
+
+def set_digest(items: list[tuple[str, str]]) -> str:
+    """The training set's hash: its images' SHA-256 and captions, in order (post-S13 C2c: also of prepared images)."""
+    return hashlib.sha256("\n".join(f"{sha} {caption}" for sha, caption in items).encode()).hexdigest()
 
 
 def _sha256(path: Path) -> str:

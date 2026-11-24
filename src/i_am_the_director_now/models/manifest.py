@@ -106,8 +106,21 @@ DURATION_HEAD = BundleSpec(
     optional=True,
 )
 
+# Post-S13 C2c: BiRefNet (ZhengPeng7/BiRefNet, MIT), the person segmentation of the LoRA training's background step
+# (``models/birefnet.py``, ``training/backgrounds.py``). Only the weights are fetched: the repository's own model code
+# is not executed; a reviewed copy is vendored (``vendored/birefnet.py``). Optional: without it a training keeps the
+# photos' backgrounds and records why.
+BIREFNET = BundleSpec(
+    name="birefnet",
+    label="birefnet",
+    repo_id="ZhengPeng7/BiRefNet",
+    revision="e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4",
+    files=("model.safetensors",),
+    optional=True,
+)
+
 # Processing order: the small, ungated director bundle first.
-BUNDLE_SPECS: dict[str, BundleSpec] = {spec.name: spec for spec in (DIRECTOR, LTX, DURATION_HEAD)}
+BUNDLE_SPECS: dict[str, BundleSpec] = {spec.name: spec for spec in (DIRECTOR, LTX, DURATION_HEAD, BIREFNET)}
 
 
 def bundle_id(label: str, revision: str) -> str:

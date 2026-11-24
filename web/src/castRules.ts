@@ -320,3 +320,15 @@ export function lossSummary(points: [number, number][], window: number): string 
   const trend = movingAverage(points, window);
   return `loss ${trend[0][1].toFixed(3)} → ${trend[trend.length - 1][1].toFixed(3)}`;
 }
+
+/** Post-S13 C2c: the headline of a training job's prepared images ("now": the running job, else a finished one). */
+export function preparedHeadline(
+  prepared: { used: string; reason: string | null; s: number | null; images: unknown[] },
+  when: "now" | "last" | "result",
+): string {
+  if (prepared.used === "keep") return `The photos' backgrounds were kept${prepared.reason ? `: ${prepared.reason}` : ""}`;
+  const n = prepared.images.length;
+  const where = prepared.used === "grey" ? "on a plain grey studio background" : prepared.used === "varied" ? "on varied plain backgrounds" : prepared.used;
+  const took = prepared.s !== null ? ` · prepared in ${Math.round(prepared.s)} s` : "";
+  return `${when === "now" ? "Training on" : "Trained on"} ${n} photo${n === 1 ? "" : "s"} ${where}${took}`;
+}

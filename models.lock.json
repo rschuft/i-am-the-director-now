@@ -79,6 +79,21 @@
           "verification": "verified"
         }
       ]
+    },
+    "birefnet": {
+      "bundle_id": "birefnet@e2bf8e4460fc",
+      "label": "birefnet",
+      "repository": "ZhengPeng7/BiRefNet",
+      "revision": "e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4",
+      "gated": false,
+      "files": [
+        {
+          "path": "model.safetensors",
+          "bytes": 444473596,
+          "sha256": "9ab37426bf4de0567af6b5d21b16151357149139362e6e8992021b8ce356a154",
+          "verification": "verified"
+        }
+      ]
     }
   }
 }

@@ -30,7 +30,8 @@ def test_the_app_never_imports_the_yardstick_and_opencv_only_for_the_cast() -> N
     when the cast first detects); the app still never imports the yardstick, and starting it imports neither."""
     texts = {p: p.read_text(encoding="utf-8") for p in (REPO / "src").rglob("*.py")}
     assert [p for p, t in texts.items() if "import identity_eval" in t or "from identity_eval" in t] == []
-    assert [p.name for p, t in texts.items() if "import cv2" in t] == ["faces.py"]
+    # Post-S13 C2c: also the training's background step (vendored/foreground.py), imported only in its child process.
+    assert sorted(p.name for p, t in texts.items() if "import cv2" in t) == ["faces.py", "foreground.py"]
     code = (
         "import sys, i_am_the_director_now.__main__, i_am_the_director_now.server.api, i_am_the_director_now.domain.runtime;"
         "print('cv2' in sys.modules, any(m.startswith('identity_eval') for m in sys.modules))"

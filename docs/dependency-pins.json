@@ -117,6 +117,16 @@
       "files": [
         "model_patches/ltx-2.5-duration-head-bf16.safetensors"
       ]
+    },
+    "birefnet": {
+      "repository": "ZhengPeng7/BiRefNet",
+      "revision": "e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4",
+      "gated": false,
+      "optional": true,
+      "note": "post-S13 C2c: BiRefNet General (Swin-L, 1024x1024, FP16), the person segmentation of the LoRA training's background step; 444,473,596 bytes, MIT; only the weights are fetched: the repository's model code is never executed (a reviewed copy of its inference path is vendored as src/i_am_the_director_now/vendored/birefnet.py; no new Python package); without it a training keeps the photos' backgrounds and records why",
+      "files": [
+        "model.safetensors"
+      ]
     }
   },
   "pending_artifact_identity": {
