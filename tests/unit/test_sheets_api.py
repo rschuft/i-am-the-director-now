@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import shutil
 import sys
 import threading
 import time
@@ -25,6 +26,8 @@ class SheetRig(TrainRig):
 
     def __init__(self, root: Path, *, models: bool = True) -> None:
         super().__init__(root)
+        # post-S13 C2b: the sheet prompts are the clone's shipped files (this rig's repo root is the test folder)
+        shutil.copytree(Path(__file__).resolve().parents[2] / "config" / "guidance", root / "config" / "guidance")
         self.slot = fakes.image_slot(root / "models") if models else root / "models" / "image"
         self.drivers: list = []
         self.gate: threading.Event | None = None
@@ -128,6 +131,31 @@ def test_redo_renders_one_view_again_and_makes_the_sheet_a_draft(tmp_path) -> No
         assert side["status"] == "proposed" and side["attempt"] == 1 and side["seed"] == recipe.seed_for("side", 1)
         assert not sheet["accepted"] and sheet["card"]["status"] == "draft"
         assert rig.drivers[-1].job["views"][0]["kind"] == "side" and len(rig.drivers[-1].job["views"]) == 1
+
+
+def test_a_redo_from_picked_photos_through_the_api_records_and_shows_them(tmp_path) -> None:
+    rig = SheetRig(tmp_path)
+    with _client(rig) as c:
+        assert c.get("/").status_code == 200
+        actor = _ready_actor(c, photos=3)
+        aid, photos = actor["actor_id"], [p["photo_id"] for p in actor["photos"]]
+        assert c.post(f"/api/cast/actors/{aid}/sheet").status_code == 202
+        view = _wait_sheet(c)
+        front = next(v for v in _actor(view, aid)["sheet"]["views"] if v["kind"] == "front")
+        assert front["sources_recorded"] and [s["role"] for s in front["sources"]] == ["face", "outfit"]  # every photo counts
+        assert all(s["url"] and not s["picked"] for s in front["sources"])
+        bad = c.post(f"/api/cast/actors/{aid}/sheet/views/front/redo", json={"face": "photo_ffffffffffffffff"})
+        assert bad.status_code == 409 and "cropped photos" in bad.json()["detail"]
+        assert c.post(f"/api/cast/actors/{aid}/sheet/views/front/redo", json={"outfit": photos[0]}).status_code == 422
+        assert c.post(f"/api/cast/actors/{aid}/sheet/views/front/redo", json={"face": photos[2], "x": 1}).status_code == 422
+        r = c.post(f"/api/cast/actors/{aid}/sheet/views/front/redo", json={"face": photos[2], "outfit": None})
+        assert r.status_code == 202, r.text
+        view = _wait_sheet(c)
+        (job_view,) = rig.drivers[-1].job["views"]
+        assert [(s["photo_id"], s["picked"]) for s in job_view["sources"]] == [(photos[2], True)]
+        front = next(v for v in _actor(view, aid)["sheet"]["views"] if v["kind"] == "front")
+        assert [(s["role"], s["photo_id"], s["picked"]) for s in front["sources"]] == [("face", photos[2], True)]
+        assert front["attempt"] == 1 and front["status"] == "proposed"
 
 
 def test_cancel_and_no_model_through_the_api(tmp_path) -> None:

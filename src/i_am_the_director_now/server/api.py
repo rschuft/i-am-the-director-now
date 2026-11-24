@@ -78,7 +78,8 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          bound trained LoRA); ``GET /training/results/{lora}/{file}`` serves those samples.
                          Post-S13 L1c: ``POST /api/cast/actors/{id}/sheet`` makes the actor's reference sheet
                          with the local image model (every view; one job at a time, never beside a training; 409
-                         with the reason), ``POST .../sheet/views/{kind}/redo`` renders one view again,
+                         with the reason), ``POST .../sheet/views/{kind}/redo`` renders one view again
+                         (post-S13 C2b: optionally from the photos the user picked, ``{"face", "outfit"}``),
                          ``POST .../sheet/views/{kind}/use`` uses it (all five used: the sheet is accepted),
                          ``POST .../sheet/use-all`` uses every view at once,
                          ``POST /api/cast/sheets/cancel`` cancels; ``GET /api/cast`` carries ``sheets`` (the job,
@@ -766,6 +767,15 @@ class BoxBody(BaseModel):
     box: dict[str, float] | None = None
     framing: Literal["head", "body"] | None = None
     orientation: Literal["landscape", "portrait"] | None = None
+
+
+class SheetRedoBody(BaseModel):
+    """Post-S13 C2b: a sheet view's redo. ``face``: the photo the view's face comes from (None: the app chooses both);
+    ``outfit``: the photo for its clothes and build (None: none)."""
+
+    model_config = ConfigDict(extra="forbid")
+    face: StrictStr | None = Field(default=None, max_length=64)
+    outfit: StrictStr | None = Field(default=None, max_length=64)
 
 
 class PhotoEdit(BaseModel):
@@ -1684,12 +1694,15 @@ def create_app(
             raise HTTPException(409, "reference sheets are not available in this runtime")
         return runner
 
-    def _start_sheet(actor_id: str, kinds: list[str] | None) -> JSONResponse:
+    def _start_sheet(actor_id: str, kinds: list[str] | None, picks: dict[str, Any] | None = None) -> JSONResponse:
         from i_am_the_director_now.imagegen.jobs import SheetRejected
 
         runner = sheet_runner()
         try:
-            runner.start(actor_id, kinds)
+            if picks:
+                runner.start(actor_id, kinds, picks)
+            else:
+                runner.start(actor_id, kinds)
         except KeyError:
             return _json({"detail": "no such actor in the cast"}, 404)
         except SheetRejected as exc:
@@ -1702,8 +1715,12 @@ def create_app(
         return _start_sheet(actor_id, None)
 
     @app.post("/api/cast/actors/{actor_id}/sheet/views/{kind}/redo")
-    def redo_sheet_view(actor_id: str, kind: str) -> JSONResponse:
-        return _start_sheet(actor_id, [kind])
+    def redo_sheet_view(actor_id: str, kind: str, body: SheetRedoBody | None = None) -> JSONResponse:
+        """Render one view again; with ``face`` (and ``outfit``) from the photos the user picked (post-S13 C2b)."""
+        if body is not None and body.face is None and body.outfit is not None:
+            raise HTTPException(422, "pick the photo for the face too")
+        picks = None if body is None or body.face is None else {kind: {"face": body.face, "outfit": body.outfit}}
+        return _start_sheet(actor_id, [kind], picks)
 
     @app.post("/api/cast/actors/{actor_id}/sheet/use-all")
     def use_all_sheet_views(actor_id: str) -> JSONResponse:

@@ -724,6 +724,25 @@ export interface SheetViewItem {
   height?: number;
   model?: string | null;
   seconds?: number | null;
+  sources?: SheetSource[]; // post-S13 C2b: the photos the view was made from
+  sources_recorded?: boolean; // false: made before C2b recorded them
+  low_detail?: boolean;
+  low_detail_note?: string | null;
+  prompt_files?: string[] | null;
+  prompt_errors?: string[];
+}
+
+/** Post-S13 C2b: one photo a sheet view was made from. */
+export interface SheetSource {
+  role: "face" | "outfit";
+  photo_id: string;
+  url: string | null; // the photo's crop, null when the photo was removed
+  removed: boolean;
+  view: string | null;
+  picked: boolean;
+  scale: number | null; // canvas pixels per photo pixel (> 1: enlarged)
+  face_px_photo: number | null;
+  low_detail: boolean;
 }
 
 /** Post-S13 L1c: an actor's reference sheet: its views, the composed card, whether every view is used. */
@@ -896,11 +915,12 @@ export function makeSheet(actorId: string): Promise<CastView> {
   return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/sheet`, { method: "POST", body: "{}", headers: JSON_HEADERS });
 }
 
-/** Post-S13 L1c: render one view of the actor's sheet again (a new seed). */
-export function redoSheetView(actorId: string, kind: string): Promise<CastView> {
+/** Post-S13 L1c: render one view of the actor's sheet again (a new seed); post-S13 C2b: optionally from the photos the
+ *  user picked (``face``, and ``outfit`` or null for none); without a pick the app chooses them. */
+export function redoSheetView(actorId: string, kind: string, pick?: { face: string; outfit: string | null }): Promise<CastView> {
   return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/sheet/views/${encodeURIComponent(kind)}/redo`, {
     method: "POST",
-    body: "{}",
+    body: pick ? JSON.stringify({ face: pick.face, outfit: pick.outfit }) : "{}",
     headers: JSON_HEADERS,
   });
 }

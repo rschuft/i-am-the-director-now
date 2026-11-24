@@ -1550,7 +1550,105 @@ button.secondary.small.danger {
 
 .cast-sheet-buttons {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
+}
+
+/* post-S13 C2b: the photos a view was made from, the low-detail flag and the photo picker */
+.cast-sheet-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: flex-start;
+}
+
+.cast-sheet-source {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  font-size: 11px;
+  color: var(--muted, #888);
+}
+
+.cast-sheet-view .cast-sheet-source img,
+.cast-sheet-source-gone {
+  width: 44px;
+  height: 44px;
+  object-fit: cover;
+  border-radius: 3px;
+  background: #d6d6d6;
+}
+
+.cast-sheet-source[data-low="1"] img {
+  outline: 2px solid #d9822b;
+  outline-offset: -2px;
+}
+
+.cast-sheet-source-gone {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  color: #555;
+}
+
+.cast-sheet-low {
+  align-self: flex-start;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: #d9822b;
+  color: #111;
+  font-size: 11px;
+}
+
+.cast-sheet-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.cast-sheet-pick-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.cast-sheet-pick-row > span {
+  width: 48px;
+  font-size: 12px;
+}
+
+.cast-sheet-pick {
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 4px;
+  background: none;
+  cursor: pointer;
+}
+
+.cast-sheet-pick img {
+  display: block;
+  width: 64px;
+  height: 64px;
+  object-fit: cover;
+  border-radius: 2px;
+}
+
+.cast-sheet-pick-none {
+  width: 68px;
+  height: 68px;
+  font-size: 12px;
+  color: inherit;
+  border-color: var(--line);
+}
+
+.cast-sheet-pick[aria-pressed="true"] {
+  border-color: var(--accent);
 }
 
 .cast-sheet-card {

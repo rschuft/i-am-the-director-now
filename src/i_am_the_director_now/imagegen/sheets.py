@@ -9,6 +9,10 @@
   card a draft again until the new view is used.
 * **Scenes.** Only an accepted card is used: References -> Add actor sends it as the subject's reference sheet for
   Ingredients (``cast/library.py`` ``SceneMaterial.sheet``).
+* **Sources (post-S13 C2b).** The job's candidates are all of the actor's cropped photos (:meth:`SheetLibrary.sources`:
+  the stored photo, its subject box and the face in it). Each view shows the photos it was made from (the crop's
+  thumbnail, the role, whether the user picked it, how much it was enlarged and the "low detail source" flag) from its
+  record; a photo removed since is shown as removed.
 
 Everything is kept beside the actor's photos (``<cast>\\<actor id>\\``), so deleting the actor removes it (the rows
 go with the actor's row). Nothing here logs a name or a path.
@@ -27,7 +31,8 @@ from typing import Any
 
 from PIL import Image
 
-from i_am_the_director_now.imagegen import recipe
+from i_am_the_director_now.cast import geometry as geo
+from i_am_the_director_now.imagegen import recipe, sources
 from i_am_the_director_now.imagegen import sheet as cards
 from i_am_the_director_now.persistence.cast import CastRows
 from i_am_the_director_now.persistence.sheets import SheetRows
@@ -65,14 +70,33 @@ class SheetLibrary:
             raise KeyError(actor_id)
         return self.root / actor_id
 
-    def crops(self, actor_id: str) -> list[tuple[str, Path]]:
+    def sources(self, actor_id: str) -> list[sources.SourcePhoto]:
+        """The actor's cropped photos, each with its stored photo, subject box and face (post-S13 C2b)."""
+        import json
+
         out = []
         for photo in self.cast_rows.photos(actor_id):
-            if photo["crop_file"]:
-                path = self.root / actor_id / photo["crop_file"]
-                if path.is_file():
-                    out.append((str(photo["view"] or "face"), path))
+            if not photo["crop_file"] or not photo["box_json"]:
+                continue
+            path = self.root / actor_id / photo["file"]
+            if not path.is_file() or not (self.root / actor_id / photo["crop_file"]).is_file():
+                continue
+            box = geo.Box.from_json(json.loads(photo["box_json"]))
+            out.append(sources.SourcePhoto(photo["photo_id"], int(photo["position"]), str(photo["view"] or geo.FACE),
+                                           path, box, sources.subject_face(photo["faces_json"], box)))  # fmt: skip
         return out
+
+    def _source_items(self, actor_id: str, record: dict[str, Any]) -> list[dict[str, Any]]:
+        photos = {p["photo_id"]: p for p in self.cast_rows.photos(actor_id)}
+        items = []
+        for used in record.get("sources") or []:
+            photo = photos.get(used.get("photo_id"))
+            url = f"/cast/{actor_id}/{photo['crop_file']}" if photo is not None and photo["crop_file"] else None
+            items.append({"role": used.get("role"), "photo_id": used.get("photo_id"), "url": url,
+                          "removed": photo is None, "view": used.get("view"), "picked": bool(used.get("picked")),
+                          "scale": used.get("scale"), "face_px_photo": used.get("face_px_photo"),
+                          "low_detail": bool(used.get("low_detail"))})  # fmt: skip
+        return items
 
     def attempts(self, actor_id: str) -> dict[str, int]:
         return {v["kind"]: int(v["attempt"]) for v in self.rows.views(actor_id)}
@@ -165,9 +189,15 @@ class SheetLibrary:
             item: dict[str, Any] = {"kind": kind, "label": recipe.VIEW_LABELS[kind], "made": v is not None}
             if v is not None:
                 record = v["record"] or {}
+                used = self._source_items(actor_id, record)
                 item.update({"url": f"/cast/{actor_id}/{v['file']}", "sha256": v["sha256"], "status": v["status"],
                              "seed": v["seed"], "attempt": v["attempt"], "width": v["width"], "height": v["height"],
-                             "model": (record.get("model") or {}).get("id"), "seconds": record.get("seconds")})  # fmt: skip
+                             "model": (record.get("model") or {}).get("id"), "seconds": record.get("seconds"),
+                             "sources": used, "sources_recorded": "sources" in record,
+                             "low_detail": any(u["low_detail"] for u in used),
+                             "low_detail_note": sources.LOW_DETAIL_NOTE if any(u["low_detail"] for u in used) else None,
+                             "prompt_files": record.get("prompt_files"),
+                             "prompt_errors": record.get("prompt_errors") or []})  # fmt: skip
             items.append(item)
         card = self.rows.sheet(actor_id)
         card_json = None

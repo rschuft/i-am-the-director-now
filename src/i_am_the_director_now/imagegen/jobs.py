@@ -4,8 +4,9 @@ One job at a time (and never beside a LoRA training: both need the GPU), in its 
 windowless child process (``childproc.ManagedChild``, kill-on-close job object) running ``imagegen/driver.py`` in
 the app's own ``.venv``. The states (in memory; the views it made are stored as they finish):
 
-``queued`` -> ``preparing`` (the installed image model chosen, ``imagegen/detect.py``; the actor's best crops and
-the pose guides copied into the job folder; each view planned, ``imagegen/recipe.py``) -> ``pausing`` (new renders
+``queued`` -> ``preparing`` (the installed image model chosen, ``imagegen/detect.py``; per view the actor's photos
+chosen and scaled into the job folder, ``imagegen/sources.py``, with the pose guides; the prompt files read,
+``imagegen/sheet_prompts.py``; each view planned, ``imagegen/recipe.py``) -> ``pausing`` (new renders
 refused, the LTX GPU worker stopped: the RTX 5090 is the image model's now) -> ``loading`` (the image model) ->
 ``rendering`` (view k of n, step s of t; each finished view is stored at once through the sheet store) ->
 ``restarting`` (the GPU worker started again) -> ``done``. ``cancelled`` (the user, or the app stopping) and
@@ -13,7 +14,10 @@ refused, the LTX GPU worker stopped: the RTX 5090 is the image model's now) -> `
 and the views stored before the end are kept.
 
 A job renders either every view ("Make reference sheet") or one view ("Redo"). A view's seed follows its attempt
-number (``recipe.seed_for``): a redo, or making the sheet again, gives each view a new seed.
+number (``recipe.seed_for``): a redo, or making the sheet again, gives each view a new seed. A redo may name the photos
+the view is made from (post-S13 C2b: the user's pick, ``{"face": photo id, "outfit": photo id or None}``); otherwise
+they are chosen (``sources.choose``). Each view records the photos it was made from, how each was scaled and whether
+one is a low-detail source.
 
 Files: ``<cast>\\<actor id>\\sheet-jobs\\<job id>\\`` (the inputs, ``job.json``, the progress events and the
 rendered PNGs) is removed when the job ends; the stored views live beside the actor's photos (``imagegen/sheets.py``).
@@ -35,7 +39,9 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from i_am_the_director_now.childproc import ManagedChild, child_environment, crash_excerpt, describe_exit_code
-from i_am_the_director_now.imagegen import detect, poses, recipe
+from PIL import Image
+
+from i_am_the_director_now.imagegen import detect, poses, recipe, sheet_prompts, sources
 
 _log = logging.getLogger("i_am_the_director_now.imagegen")
 
@@ -88,7 +94,7 @@ class SheetSink(Protocol):
     """Where the job's inputs come from and its views go (``imagegen/sheets.py``)."""
 
     def actor_name(self, actor_id: str) -> str: ...  # raises KeyError
-    def crops(self, actor_id: str) -> list[tuple[str, Path]]: ...  # (cast view kind, crop path) of the cropped photos
+    def sources(self, actor_id: str) -> list[sources.SourcePhoto]: ...  # the cropped photos (post-S13 C2b)
     def attempts(self, actor_id: str) -> dict[str, int]: ...  # the stored views' attempt numbers
     def save_view(self, actor_id: str, kind: str, png: Path, record: dict[str, Any]) -> None: ...
     def actor_folder(self, actor_id: str) -> Path: ...
@@ -100,6 +106,7 @@ class _Live:
     actor_id: str
     name: str  # shown to the user, never logged
     kinds: tuple[str, ...]
+    picks: dict[str, dict[str, str | None]] = field(default_factory=dict)  # view kind -> the user's source photos
     state: str = "queued"
     view_index: int | None = None
     view_kind: str | None = None
@@ -164,25 +171,36 @@ class SheetRunner:
 
     # -- commands ------------------------------------------------------------------------------
 
-    def start(self, actor_id: str, kinds: Sequence[str] | None = None) -> dict[str, Any]:
-        """Render ``kinds`` (default: every view) of ``actor_id`` (raises KeyError / :class:`SheetRejected`)."""
+    def start(self, actor_id: str, kinds: Sequence[str] | None = None,
+              picks: dict[str, dict[str, str | None]] | None = None) -> dict[str, Any]:  # fmt: skip
+        """Render ``kinds`` (default: every view) of ``actor_id`` (raises KeyError / :class:`SheetRejected`);
+        ``picks``: per view kind the user's source photos (``{"face": id, "outfit": id or None}``)."""
         kinds = tuple(recipe.VIEWS if kinds is None else kinds)
         if not kinds or any(k not in recipe.VIEWS for k in kinds) or len(set(kinds)) != len(kinds):
             raise SheetRejected(f"a view is one of {', '.join(recipe.VIEWS)}")
+        picks = dict(picks or {})
+        if any(k not in kinds for k in picks):
+            raise SheetRejected("source photos can be picked only for the view being made")
         with self._lock:
             if self._closed:
                 raise SheetRejected("the app is stopping")
             if self._live is not None:
                 raise SheetRejected("a reference sheet is being made already; one runs at a time")
             name = self.sink.actor_name(actor_id)
-            if not self.sink.crops(actor_id):
+            photos = self.sink.sources(actor_id)
+            if not photos:
                 raise SheetRejected("add a photo and choose its box first: the views are made from the actor's crops")
+            ids = {p.photo_id for p in photos}
+            for pick in picks.values():
+                face, outfit = pick.get(sources.FACE_ROLE), pick.get(sources.OUTFIT_ROLE)
+                if face not in ids or (outfit is not None and outfit not in ids):
+                    raise SheetRejected("pick the view's photos among the actor's cropped photos")
             if self.models().choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS) is None:
                 raise SheetRejected(NO_MODEL)
             busy = self.host.training_busy_reason()
             if busy:
                 raise SheetRejected(busy)
-            live = _Live(f"sheet_{uuid.uuid4().hex[:16]}", actor_id, name, kinds)
+            live = _Live(f"sheet_{uuid.uuid4().hex[:16]}", actor_id, name, kinds, picks)
             self._live = live
             self._thread = threading.Thread(target=self._run, args=(live,), name="reference-sheet", daemon=True)
             self._thread.start()
@@ -315,25 +333,40 @@ class SheetRunner:
         shutil.rmtree(job_dir, ignore_errors=True)
         inputs = job_dir / "inputs"
         inputs.mkdir(parents=True)
-        crops = self.sink.crops(live.actor_id)
-        chosen_crops = recipe.identity_images([(kind, str(path)) for kind, path in crops])
-        if not chosen_crops:
+        photos = self.sink.sources(live.actor_id)
+        if not photos:
             raise SheetFailed("the actor has no cropped photo")
-        identity = []
-        for n, path in enumerate(chosen_crops, 1):
-            copy = inputs / f"actor-{n}.png"
-            shutil.copyfile(path, copy)
-            identity.append(str(copy))
+        try:
+            templates = sheet_prompts.load(sheet_prompts.library_for(self.settings))
+        except sheet_prompts.SheetPromptError as exc:
+            raise SheetFailed(str(exc)) from None
+        quality: dict[tuple[str, str], sources.Quality] = {}
+        for photo in photos:
+            with Image.open(photo.photo) as image:
+                for canvas in sources.CANVAS:
+                    quality[(photo.photo_id, canvas)] = sources.measure(photo, canvas, image)
         guides = poses.write_guides(inputs, live.kinds)
         attempts = self.sink.attempts(live.actor_id)
         angle = lora is not None
+        prepared: dict[tuple[str, str], sources.Prepared] = {}
         views = []
         for kind in live.kinds:
+            try:
+                chosen = sources.choose(kind, photos, quality, live.picks.get(kind))
+            except sources.SourceRejected as exc:
+                raise SheetFailed(str(exc)) from None
+            identity, used = [], []
+            for item in chosen:
+                key = (item.photo.photo_id, item.canvas)
+                if key not in prepared:
+                    prepared[key] = sources.prepare(item.photo, item.canvas, inputs / f"src-{key[0]}-{key[1]}.png")
+                identity.append(str(prepared[key].path))
+                used.append(sources.record(item, prepared[key], quality[key]))
             attempt = attempts[kind] + 1 if kind in attempts else 0
             plan = recipe.plan_view(kind, model.family, identity, str(guides[kind]), angle_lora=angle, attempt=attempt,
-                                    fast_steps=fast_steps)  # fmt: skip
+                                    fast_steps=fast_steps, templates=templates)  # fmt: skip
             images = [*plan.identity, *([plan.guide] if plan.guide else [])]
-            views.append(plan.to_json() | {"images": images, "attempt": attempt,
+            views.append(plan.to_json() | {"images": images, "attempt": attempt, "sources": used,
                                            "output": str(job_dir / f"view-{kind}.png")})  # fmt: skip
         family = recipe.FAMILY_RECIPES[model.family]
         loras = []
@@ -344,7 +377,8 @@ class SheetRunner:
                               "alpha": item.alpha, "steps": item.steps, "sha256": item.sha256, "revision": item.revision})  # fmt: skip
         job = {"family": model.family, "model": model.to_json(), "loras": loras, "views": views,
                "scheduler": recipe.LIGHTNING_SCHEDULER if fast is not None else None,
-               "headroom_gib": HEADROOM_GIB, "recipe": recipe.recipe_summary(model.family, angle, fast_steps)}  # fmt: skip
+               "headroom_gib": HEADROOM_GIB, "recipe": recipe.recipe_summary(model.family, angle, fast_steps),
+               "prompts": templates.to_json()}  # fmt: skip
         (job_dir / "job.json").write_text(json.dumps(job, indent=1) + "\n", encoding="utf-8")
         return job
 
@@ -429,7 +463,10 @@ class SheetRunner:
                       "recipe": job["recipe"], "steps": plan["steps"], "true_cfg": plan["true_cfg"],
                       "guidance": plan["guidance"], "negative": plan["negative"], "width": plan["width"],
                       "height": plan["height"], "pose_guide": plan["guide"] is not None,
-                      "identity_inputs": len(plan["identity"]), "seconds": event.get("seconds"),
+                      "identity_inputs": len(plan["identity"]), "sources": plan.get("sources") or [],
+                      "picked": any(s.get("picked") for s in plan.get("sources") or []),
+                      "prompt_files": (job.get("prompts") or {}).get("files"),
+                      "prompt_errors": (job.get("prompts") or {}).get("errors"), "seconds": event.get("seconds"),
                       "vram_reserved_gib": event.get("vram_reserved_gib"), "load_s": live.load_s}  # fmt: skip
             self.sink.save_view(live.actor_id, view_kind, png, record)
             live.done_kinds.append(view_kind)

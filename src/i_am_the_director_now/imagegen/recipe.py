@@ -1,7 +1,8 @@
 """The reference sheet recipe (post-S13 L1c; stdlib only): the views, and one fixed recipe per model family.
 
-A sheet is five views of the actor, each rendered by the installed image-edit model from the actor's best crops
-(:func:`identity_images`) and a prompt, each on a plain light-grey studio background:
+A sheet is five views of the actor, each rendered by the installed image-edit model from the actor's photos chosen for
+that view (post-S13 C2b, ``imagegen/sources.py``: the best face photo, then the best outfit photo, each scaled to a
+fixed face size) and a prompt, each on a plain light-grey studio background:
 
 ======================  ===============================================================================
 ``face``                a face close-up (head and shoulders, facing the camera), the sheet's first panel
@@ -32,6 +33,10 @@ distillation"). The camera-angle LoRA, prompts, sizes and seeds are unchanged; b
 the app picks, when several are installed, is :data:`FAST_STEPS` (set by L2's predeclared rule; empty: full steps).
 
 Seeds: a view's first render uses ``BASE_SEED + its index``; each redo adds ``REDO_STRIDE`` (recorded with the view).
+
+**Prompts (post-S13 C2b).** The words are editable files, ``config/guidance/tasks/sheet-views.md`` (the template every
+view uses) and ``sheet-views.<view>.md`` (what each view shows), which the Owner can override
+(``imagegen/sheet_prompts.py``); the camera-angle LoRA's own words (:data:`ANGLE_PROMPTS`) come first when it is fused.
 """
 
 from __future__ import annotations
@@ -39,7 +44,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-RECIPE_ID = "iatdn-sheet-views-v1"
+from i_am_the_director_now.imagegen import sheet_prompts
+
+RECIPE_ID = "iatdn-sheet-views-v2"  # v2 (C2b): chosen and scaled source photos, the prompt from files
 FACE, FRONT, THREE_QUARTER, SIDE, BACK = "face", "front", "three_quarter", "side", "back"
 VIEWS = (FACE, FRONT, THREE_QUARTER, SIDE, BACK)  # sheet order: the face close-up first
 VIEW_LABELS = {FACE: "Face close-up", FRONT: "Front", THREE_QUARTER: "Three-quarter", SIDE: "Side", BACK: "Back"}
@@ -49,7 +56,7 @@ BODY_VIEWS = (FRONT, THREE_QUARTER, SIDE, BACK)
 SIZES = {FACE: (896, 1152), FRONT: (704, 1408), THREE_QUARTER: (704, 1408), SIDE: (704, 1408), BACK: (704, 1408)}
 BASE_SEED = 20261123
 REDO_STRIDE = 7919
-MAX_IDENTITY_IMAGES = 2  # the actor's crops sent per view: a head crop and, when there is one, a full-body crop
+MAX_IDENTITY_IMAGES = 2  # the actor's pictures sent per view: the face picture and the outfit picture (sources.py)
 BACKGROUND = (214, 214, 214)  # the studio grey the prompts ask for and the pose guides are drawn on
 # The family a sheet uses when several are installed, by L1c's selection rule as amended (addendum A1,
 # dev/cast_l1c/RESULTS.md): Qwen-Image-Edit with the camera-angle LoRA keeps the same garments, hair and colours in 4
@@ -70,15 +77,6 @@ LIGHTNING_SCHEDULER = {
     "use_dynamic_shifting": True, "use_exponential_sigmas": False, "use_karras_sigmas": False,
 }  # ln(3) = 1.0986...: ModelTC/Qwen-Image-Lightning generate_with_diffusers.py, verbatim  # fmt: skip
 
-_VIEW_TEXT = {
-    FACE: ("a close-up portrait of the head and shoulders, facing the camera and looking straight into the lens, "
-           "neutral expression"),
-    FRONT: "the whole body from head to feet, standing upright, facing the camera, arms relaxed at the sides",
-    THREE_QUARTER: ("the whole body from head to feet, standing upright, the body turned about 45 degrees away from "
-                    "the camera (a three-quarter view), arms relaxed"),
-    SIDE: "the whole body from head to feet, standing upright, seen exactly from the side (a profile view), arms relaxed",
-    BACK: "the whole body from head to feet, standing upright, seen from directly behind, arms relaxed",
-}  # fmt: skip
 # The camera-angle LoRA's own prompt per view (its card: "<sks> [azimuth] [elevation] [distance]").
 ANGLE_PROMPTS = {
     FACE: "<sks> front view eye-level shot close-up",
@@ -87,8 +85,6 @@ ANGLE_PROMPTS = {
     SIDE: "<sks> right side view eye-level shot wide shot",
     BACK: "<sks> back view eye-level shot wide shot",
 }
-_STUDIO = ("Plain light-grey seamless studio background, soft even studio lighting, sharp focus, photorealistic. Only "
-           "this one person in the picture, nothing else, no text.")  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -122,7 +118,7 @@ class ViewPlan:
     true_cfg: float | None
     guidance: float | None
     negative: str | None
-    identity: tuple[str, ...]  # the actor's crop files, in prompt order
+    identity: tuple[str, ...]  # the actor's pictures, in prompt order (the face picture, then the outfit picture)
     guide: str | None  # the pose guide file (last input) or None
 
     def to_json(self) -> dict[str, object]:
@@ -135,33 +131,22 @@ def seed_for(kind: str, attempt: int = 0) -> int:
     return (BASE_SEED + VIEWS.index(kind) + REDO_STRIDE * attempt) % 2**31
 
 
-def _names(word: str, first: int, count: int) -> str:
-    numbers = [f"{word} {first + i}" for i in range(count)]
-    return numbers[0] if count == 1 else " and ".join([", ".join(numbers[:-1]), numbers[-1]])
-
-
-def prompt_for(kind: str, family: str, identity_count: int, *, with_guide: bool, angle_lora: bool) -> str:
-    """The view's prompt (see the module)."""
-    word = FAMILY_RECIPES[family].picture_word
-    who = _names(word, 1, identity_count)
-    same = "the same person shown in " + who
-    parts = []
-    if angle_lora:
-        parts.append(ANGLE_PROMPTS[kind] + ".")
-    parts.append(f"A character reference photo of {same}: {_VIEW_TEXT[kind]}.")
-    parts.append(f"Keep exactly the same face, hair, skin tone, body shape and clothing as in {who}.")
-    if with_guide:
-        guide = f"{word} {identity_count + 1}"
-        parts.append(f"Match the pose, body direction and framing of the grey mannequin in {guide}; do not draw the "
-                     "mannequin itself.")  # fmt: skip
-    parts.append(_STUDIO)
-    return " ".join(parts)
+def prompt_for(kind: str, family: str, identity_count: int, *, with_guide: bool, angle_lora: bool,
+               templates: sheet_prompts.Templates | None = None) -> str:  # fmt: skip
+    """The view's prompt (see the module): ``templates`` (default: the shipped files) filled in for ``identity_count``
+    pictures of the actor (with two, the second is the outfit picture)."""
+    templates = templates or sheet_prompts.shipped()
+    return sheet_prompts.render(templates, kind, word=FAMILY_RECIPES[family].picture_word, pictures=identity_count,
+                                outfit=identity_count > 1, guide=with_guide,
+                                angle=ANGLE_PROMPTS[kind] if angle_lora else None)  # fmt: skip
 
 
 def plan_view(kind: str, family: str, identity: Sequence[str], guide: str, *, angle_lora: bool,
-              attempt: int = 0, fast_steps: int | None = None) -> ViewPlan:  # fmt: skip
-    """The render plan of one view for ``family`` (``identity``: the actor's crop files; ``guide``: its pose guide;
-    ``fast_steps``: a fast-sampling LoRA's step count, which replaces the steps and drops true CFG)."""
+              attempt: int = 0, fast_steps: int | None = None,
+              templates: sheet_prompts.Templates | None = None) -> ViewPlan:  # fmt: skip
+    """The render plan of one view for ``family`` (``identity``: the actor's pictures, the face picture first;
+    ``guide``: its pose guide; ``fast_steps``: a fast-sampling LoRA's step count, which replaces the steps and drops
+    true CFG; ``templates``: the sheet prompts, default the shipped files)."""
     if kind not in VIEWS:
         raise ValueError(f"a view is one of {', '.join(VIEWS)}")
     recipe = FAMILY_RECIPES[family]
@@ -170,25 +155,12 @@ def plan_view(kind: str, family: str, identity: Sequence[str], guide: str, *, an
         raise ValueError("a view needs at least one of the actor's crops")
     with_guide = recipe.guide_with_lora or not angle_lora
     width, height = SIZES[kind]
-    prompt = prompt_for(kind, family, len(images), with_guide=with_guide, angle_lora=angle_lora)
+    prompt = prompt_for(kind, family, len(images), with_guide=with_guide, angle_lora=angle_lora, templates=templates)
     steps, true_cfg, negative = recipe.steps, recipe.true_cfg, recipe.negative
     if fast_steps:
         steps, true_cfg, negative = fast_steps, (1.0 if recipe.true_cfg is not None else None), None
     return ViewPlan(kind, seed_for(kind, attempt), prompt, width, height, steps, true_cfg, recipe.guidance, negative,
                     images, guide if with_guide else None)  # fmt: skip
-
-
-def identity_images(crops: Sequence[tuple[str, str]]) -> list[str]:
-    """The crops a view is rendered from: the best head crop, then a full-body crop if any (``(view kind, path)``)."""
-    head_order = ("face", "three_quarter", "profile", "full")
-    heads = sorted((c for c in crops if c[0] in head_order), key=lambda c: head_order.index(c[0]))
-    chosen: list[str] = []
-    if heads:
-        chosen.append(heads[0][1])
-    body = next((path for kind, path in crops if kind == "full" and path not in chosen), None)
-    if body is not None:
-        chosen.append(body)
-    return chosen[:MAX_IDENTITY_IMAGES]
 
 
 def recipe_summary(family: str, angle_lora: bool, fast_steps: int | None = None) -> dict[str, object]:

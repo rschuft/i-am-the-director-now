@@ -237,6 +237,53 @@ export function sheetStatusText(
   return `${sheet.used} of ${sheet.total} views used · use every view to use the sheet.`;
 }
 
+// --- the photos a view is made from (post-S13 C2b) ---------------------------------------------------
+
+export interface SheetSourceLike {
+  role: string; // "face" | "outfit"
+  photo_id: string;
+  picked: boolean;
+  scale: number | null;
+  low_detail: boolean;
+  removed: boolean;
+}
+
+export const LOW_DETAIL_TEXT = "low detail source";
+
+/** "Face", "Outfit · picked", with how much the photo was scaled ("enlarged 2.4x" / "reduced to 0.5x"). */
+export function sourceCaption(s: SheetSourceLike): string {
+  const parts = [s.role === "outfit" ? "Outfit" : "Face"];
+  if (s.picked) parts.push("picked");
+  if (s.removed) parts.push("photo removed");
+  else if (s.scale !== null && s.scale > 1.05) parts.push(`enlarged ${s.scale.toFixed(1)}x`);
+  else if (s.scale !== null && s.scale < 0.95) parts.push(`reduced to ${s.scale.toFixed(2)}x`);
+  if (s.low_detail) parts.push(LOW_DETAIL_TEXT);
+  return parts.join(" · ");
+}
+
+export interface SourcePick {
+  face: string | null;
+  outfit: string | null;
+}
+
+/** The picker's starting choice: the photos the view was made from (when the actor still has them). */
+export function initialPick(sources: SheetSourceLike[] | undefined, photoIds: string[]): SourcePick {
+  const have = new Set(photoIds);
+  const face = sources?.find((s) => s.role === "face" && have.has(s.photo_id))?.photo_id ?? photoIds[0] ?? null;
+  const outfit = sources?.find((s) => s.role === "outfit" && have.has(s.photo_id) && s.photo_id !== face)?.photo_id ?? null;
+  return { face, outfit };
+}
+
+/** A face photo picks itself out of the outfit slot (one photo is never sent twice). */
+export function pickFace(pick: SourcePick, photoId: string): SourcePick {
+  return { face: photoId, outfit: pick.outfit === photoId ? null : pick.outfit };
+}
+
+/** An outfit photo (or none); the face photo cannot also be the outfit photo. */
+export function pickOutfit(pick: SourcePick, photoId: string | null): SourcePick {
+  return { face: pick.face, outfit: photoId !== null && photoId === pick.face ? null : photoId };
+}
+
 // --- layout and the training result (post-S13 C2a) ---------------------------------------------------
 
 /** The actor's photos newest first (the add tile sits before them, so a new photo appears beside it). */

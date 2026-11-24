@@ -13,6 +13,8 @@ page's CSS transitions and animations have settled).
 
 import importlib.util
 import os
+import re
+import shutil
 import sys
 import threading
 from pathlib import Path
@@ -49,6 +51,8 @@ fakes = _load("imagegen_fakes", REPO / "tests" / "unit" / "imagegen_fakes.py")
 class App(cast_contract.App):
     def __init__(self, root: Path, clips_: list[Path], *, models: bool, **kw) -> None:
         super().__init__(root, clips_, **kw)
+        # post-S13 C2b: the sheet prompts are the clone's shipped files (this app's repo root is the test folder)
+        shutil.copytree(REPO / "config" / "guidance", root / "config" / "guidance", dirs_exist_ok=True)
         self.slot = fakes.image_slot(root / "models") if models else root / "models" / "image"
         self.gate = threading.Event()
         self.gate.set()
@@ -143,3 +147,56 @@ def test_make_use_and_redo_a_reference_sheet(edge, clips, tmp_path) -> None:
         expect(page.get_by_test_id("sheet-card")).to_have_attribute("data-status", "draft")
         expect(page.get_by_test_id("sheet-status")).to_contain_text("4 of 5 views used")
         _shot(page, "l1c-06-side-redone")
+
+
+def test_each_view_shows_its_photos_and_a_view_can_be_redone_from_picked_photos(edge, clips, tmp_path) -> None:
+    """Post-S13 C2b: the photos a view was made from (face, outfit, the low-detail flag), Photos... to pick others, and
+    the redo from the picked photos."""
+    from PIL import Image
+
+    small = tmp_path / "small.png"
+    with Image.open(IMAGES / "portrait.jpg") as opened:
+        opened.convert("RGB").resize((160, round(160 * opened.height / opened.width))).save(small)
+    with App(tmp_path, clips, models=True) as app:
+        page = edge.new_page()
+        page.set_viewport_size({"width": 1400, "height": 1900})
+        page.goto(app.base + "/")
+        _actor_with_a_photo(page)
+        page.get_by_test_id("cast-photo-files").set_input_files(str(small))
+        expect(page.get_by_test_id("cast-crop")).to_have_count(2)
+        page.get_by_test_id("actor-make-sheet").click()
+        expect(page.get_by_test_id("actor-sheet-result")).to_have_attribute("data-state", "done")
+        face = page.locator('[data-testid="sheet-view"][data-kind="face"]')
+        sources = face.get_by_test_id("sheet-source")
+        expect(sources).to_have_count(2)  # both photos count: the better face, the other as the second picture
+        expect(sources.nth(0)).to_have_attribute("data-role", "face")
+        expect(sources.nth(1)).to_have_attribute("data-role", "outfit")
+        expect(sources.nth(0)).to_have_attribute("data-low", "0")  # the large portrait face, not the small photo's
+        expect(sources.nth(1)).to_have_attribute("data-low", "1")  # the small photo, enlarged: flagged
+        expect(face.get_by_test_id("sheet-low-detail")).to_have_text("low detail source")
+        _shot(page, "c2b-01-sources-shown")
+
+        small_id = sources.nth(1).get_attribute("data-photo")
+        face.get_by_test_id("sheet-pick").click()
+        picker = page.get_by_test_id("sheet-picker")
+        expect(picker).to_have_attribute("data-kind", "face")
+        expect(picker.get_by_test_id("pick-face")).to_have_count(2)
+        picker.locator(f'[data-testid="pick-face"][data-photo="{small_id}"]').click()
+        expect(picker.locator(f'[data-testid="pick-face"][data-photo="{small_id}"]')).to_have_attribute("aria-pressed", "true")
+        # The small photo was the outfit picture: as the face it leaves the outfit slot (one photo is never sent twice).
+        expect(picker.locator('[data-testid="pick-outfit"][data-photo=""]')).to_have_attribute("aria-pressed", "true")
+        expect(picker.locator(f'[data-testid="pick-outfit"][data-photo="{small_id}"]')).to_have_count(0)
+        picker.locator('[data-testid="pick-outfit"][data-photo=""]').click()  # no outfit picture
+        _shot(page, "c2b-02-picker")
+        picker.get_by_test_id("sheet-pick-redo").click()
+        expect(page.get_by_test_id("sheet-picker")).to_have_count(0)
+        expect(face.get_by_test_id("sheet-source")).to_have_count(1)
+        only = face.get_by_test_id("sheet-source")
+        expect(only).to_have_attribute("data-photo", small_id)
+        expect(only).to_have_attribute("data-low", "1")
+        expect(only).to_have_attribute("title", re.compile(r"^Face · picked · enlarged \d+\.\dx · low detail source$"))
+        expect(face.get_by_test_id("sheet-low-detail")).to_have_text("low detail source")
+        expect(face).to_have_attribute("data-status", "proposed")
+        front = page.locator('[data-testid="sheet-view"][data-kind="front"]')
+        expect(front.get_by_test_id("sheet-source")).to_have_count(2)  # the other views keep their photos
+        _shot(page, "c2b-03-redone-from-picked")

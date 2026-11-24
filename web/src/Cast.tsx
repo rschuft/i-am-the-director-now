@@ -45,7 +45,12 @@ import {
   sheetProgressText,
   sheetState,
   sheetStatusText,
+  initialPick,
+  pickFace,
+  pickOutfit,
+  sourceCaption,
   syncedCaption,
+  type SourcePick,
   trainingFraction,
   trainingProgressText,
   trainState,
@@ -570,6 +575,10 @@ function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
   const made = sheet?.views.some((v) => v.made) ?? false;
   const fraction = mine ? sheetFraction(mine) : null;
   const model = sheets?.model ?? null;
+  // Post-S13 C2b: the photos a view can be made from (the cropped ones, newest first, as in the grid).
+  const choices = newestFirst(actor.photos.filter((p) => p.crop !== null));
+  const [picking, setPicking] = useState<({ kind: string } & SourcePick) | null>(null);
+  const pickingView = picking ? sheet?.views.find((v) => v.kind === picking.kind) ?? null : null;
   return (
     <div
       className="cast-sheet"
@@ -639,6 +648,30 @@ function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
                 {v.label}
                 {v.status === "accepted" ? " · used" : v.made ? " · proposed" : ""}
               </figcaption>
+              {v.made && (
+                <div className="cast-sheet-sources" data-testid="sheet-sources">
+                  {(v.sources ?? []).map((s) => (
+                    <span
+                      key={`${s.role}-${s.photo_id}`}
+                      className="cast-sheet-source"
+                      data-testid="sheet-source"
+                      data-role={s.role}
+                      data-photo={s.photo_id}
+                      data-low={s.low_detail ? "1" : "0"}
+                      title={sourceCaption(s)}
+                    >
+                      {s.url ? <img src={s.url} alt={`${s.role} photo`} /> : <span className="cast-sheet-source-gone">removed</span>}
+                      <span>{s.role === "outfit" ? "Outfit" : "Face"}</span>
+                    </span>
+                  ))}
+                  {!v.sources_recorded && <span className="field-note">Photos not recorded</span>}
+                </div>
+              )}
+              {v.low_detail && (
+                <span className="cast-sheet-low" data-testid="sheet-low-detail">
+                  {v.low_detail_note ?? "low detail source"}
+                </span>
+              )}
               <span className="cast-sheet-buttons">
                 <button
                   type="button"
@@ -660,9 +693,95 @@ function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
                 >
                   {v.status === "accepted" ? "Used" : "Use"}
                 </button>
+                <button
+                  type="button"
+                  className={`secondary small ${picking?.kind === v.kind ? "active" : ""}`}
+                  data-testid="sheet-pick"
+                  disabled={busy || !gate.enabled || choices.length === 0}
+                  title="Choose the photos this view is made from, then redo it"
+                  onClick={() =>
+                    setPicking(
+                      picking?.kind === v.kind
+                        ? null
+                        : { kind: v.kind, ...initialPick(v.sources, choices.map((p) => p.photo_id)) },
+                    )
+                  }
+                >
+                  Photos…
+                </button>
               </span>
             </figure>
           ))}
+        </div>
+      )}
+      {picking && pickingView && (
+        <div className="cast-sheet-picker" data-testid="sheet-picker" data-kind={picking.kind}>
+          <p className="field-note">
+            Photos for the {pickingView.label.toLowerCase()} view: the face photo gives the face, hair and skin; the outfit photo the
+            clothes and build. Redo renders the view again from them.
+          </p>
+          <div className="cast-sheet-pick-row" role="group" aria-label="Face photo">
+            <span>Face</span>
+            {choices.map((p) => (
+              <button
+                key={p.photo_id}
+                type="button"
+                className="cast-sheet-pick"
+                data-testid="pick-face"
+                data-photo={p.photo_id}
+                aria-pressed={picking.face === p.photo_id}
+                onClick={() => setPicking({ ...picking, ...pickFace(picking, p.photo_id) })}
+              >
+                <img src={p.crop!.url} alt="photo" />
+              </button>
+            ))}
+          </div>
+          <div className="cast-sheet-pick-row" role="group" aria-label="Outfit photo">
+            <span>Outfit</span>
+            <button
+              type="button"
+              className="cast-sheet-pick cast-sheet-pick-none"
+              data-testid="pick-outfit"
+              data-photo=""
+              aria-pressed={picking.outfit === null}
+              onClick={() => setPicking({ ...picking, ...pickOutfit(picking, null) })}
+            >
+              None
+            </button>
+            {choices
+              .filter((p) => p.photo_id !== picking.face)
+              .map((p) => (
+                <button
+                  key={p.photo_id}
+                  type="button"
+                  className="cast-sheet-pick"
+                  data-testid="pick-outfit"
+                  data-photo={p.photo_id}
+                  aria-pressed={picking.outfit === p.photo_id}
+                  onClick={() => setPicking({ ...picking, ...pickOutfit(picking, p.photo_id) })}
+                >
+                  <img src={p.crop!.url} alt="photo" />
+                </button>
+              ))}
+          </div>
+          <div className="cast-training-head">
+            <button
+              type="button"
+              className="primary small"
+              data-testid="sheet-pick-redo"
+              disabled={busy || !gate.enabled || picking.face === null}
+              onClick={() => {
+                const chosen = picking;
+                setPicking(null);
+                void run(() => redoSheetView(actor.actor_id, chosen.kind, { face: chosen.face!, outfit: chosen.outfit }));
+              }}
+            >
+              Redo with these photos
+            </button>
+            <button type="button" className="secondary small" data-testid="sheet-pick-cancel" onClick={() => setPicking(null)}>
+              Cancel
+            </button>
+          </div>
         </div>
       )}
       {made && sheet && (

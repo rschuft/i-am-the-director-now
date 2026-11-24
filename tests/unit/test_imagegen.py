@@ -13,7 +13,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from i_am_the_director_now.imagegen import detect, jobs, poses, recipe
+from i_am_the_director_now.cast import geometry as geo
+from i_am_the_director_now.imagegen import detect, jobs, poses, recipe, sources
 from i_am_the_director_now.settings import Settings
 
 _spec = importlib.util.spec_from_file_location("imagegen_fakes", Path(__file__).with_name("imagegen_fakes.py"))
@@ -132,13 +133,6 @@ def test_without_the_lora_qwen_and_always_flux_send_the_pose_guide_last() -> Non
         recipe.plan_view("back", "flux2-klein", [], "pose.png", angle_lora=False)
 
 
-def test_identity_images_take_the_best_head_crop_and_a_full_body_crop() -> None:
-    crops = [("full", "body1"), ("profile", "side"), ("face", "face1"), ("face", "face2"), ("full", "body2")]
-    assert recipe.identity_images(crops) == ["face1", "body1"]
-    assert recipe.identity_images([("full", "only")]) == ["only"]
-    assert recipe.identity_images([("three_quarter", "tq")]) == ["tq"]
-
-
 def test_pose_guides_are_deterministic_at_the_view_sizes(tmp_path) -> None:
     first = poses.write_guides(tmp_path / "a")
     second = poses.write_guides(tmp_path / "b")
@@ -162,20 +156,21 @@ class Sink:
         self.saved: list[tuple[str, str, dict]] = []
         self.files: dict[str, bytes] = {}
         self.attempt: dict[str, int] = {}
-        self._crops = []
-        for n, kind in enumerate(["face", "full"][:crops]):
-            path = root / f"crop{n}.png"
+        self._sources = []
+        for n, kind in enumerate(["face", "full"][:crops]):  # post-S13 C2b: the stored photo, its box and its face
+            path = root / f"photo{n}.png"
             path.parent.mkdir(parents=True, exist_ok=True)
             Image.new("RGB", (448, 768), (100 + n, 80, 70)).save(path)
-            self._crops.append((kind, path))
+            face = geo.Face(174, 100, 100, 120, 0.95) if kind == "face" else geo.Face(204, 60, 40, 48, 0.93)
+            self._sources.append(sources.SourcePhoto(f"photo_{n:016x}", n, kind, path, geo.Box(0, 0, 448, 768), face))
 
     def actor_name(self, actor_id):
         if actor_id != "actor_0000000000000001":
             raise KeyError(actor_id)
         return "Ada"
 
-    def crops(self, actor_id):
-        return list(self._crops)
+    def sources(self, actor_id):
+        return list(self._sources)
 
     def attempts(self, actor_id):
         return dict(self.attempt)

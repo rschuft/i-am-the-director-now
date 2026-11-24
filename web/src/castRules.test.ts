@@ -11,6 +11,10 @@ import {
   orientationOf,
   rebucket,
   resizeBox,
+  initialPick,
+  pickFace,
+  pickOutfit,
+  sourceCaption,
   sheetFraction,
   sheetProgressText,
   sheetState,
@@ -182,5 +186,32 @@ describe("reference sheet rules", () => {
     expect(sheetStatusText({ used: 0, total: 5, accepted: false, card: null, views })).toMatch(/missing/);
     expect(sheetStatusText({ used: 3, total: 5, accepted: false, card: {}, views })).toBe("3 of 5 views used · use every view to use the sheet.");
     expect(sheetStatusText({ used: 5, total: 5, accepted: true, card: {}, views })).toMatch(/Add actor/);
+  });
+});
+
+describe("the photos a sheet view is made from (post-S13 C2b)", () => {
+  const face = { role: "face", photo_id: "p1", picked: false, scale: 2.6, low_detail: true, removed: false };
+  const outfit = { role: "outfit", photo_id: "p2", picked: true, scale: 0.5, low_detail: false, removed: false };
+
+  it("captions each source with its role, the pick, its scaling and the low-detail flag", () => {
+    expect(sourceCaption(face)).toBe("Face · enlarged 2.6x · low detail source");
+    expect(sourceCaption(outfit)).toBe("Outfit · picked · reduced to 0.50x");
+    expect(sourceCaption({ ...face, scale: 1.0, low_detail: false })).toBe("Face");
+    expect(sourceCaption({ ...outfit, removed: true })).toBe("Outfit · picked · photo removed");
+  });
+
+  it("starts the picker from the view's photos the actor still has", () => {
+    expect(initialPick([face, outfit], ["p1", "p2", "p3"])).toEqual({ face: "p1", outfit: "p2" });
+    expect(initialPick([face, outfit], ["p3", "p2"])).toEqual({ face: "p3", outfit: "p2" });
+    expect(initialPick(undefined, ["p3"])).toEqual({ face: "p3", outfit: null });
+    expect(initialPick([], [])).toEqual({ face: null, outfit: null });
+  });
+
+  it("never sends one photo twice", () => {
+    expect(pickFace({ face: "p1", outfit: "p2" }, "p2")).toEqual({ face: "p2", outfit: null });
+    expect(pickFace({ face: "p1", outfit: "p2" }, "p3")).toEqual({ face: "p3", outfit: "p2" });
+    expect(pickOutfit({ face: "p1", outfit: null }, "p1")).toEqual({ face: "p1", outfit: null });
+    expect(pickOutfit({ face: "p1", outfit: "p2" }, null)).toEqual({ face: "p1", outfit: null });
+    expect(pickOutfit({ face: "p1", outfit: null }, "p3")).toEqual({ face: "p1", outfit: "p3" });
   });
 });
