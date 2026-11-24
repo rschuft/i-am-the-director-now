@@ -82,6 +82,8 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          ``GET /training/jobs/{job}/prepared/{file}`` serves a job's prepared images (the photos
                          as they were trained).
                          Post-S13 L1c: ``POST /api/cast/actors/{id}/sheet`` makes the actor's reference sheet
+                         (post-S13 C2g: ``{"outfit": text}`` dresses every view in that outfit; blank keeps the
+                         photos' clothes; a redo keeps its view's outfit)
                          with the local image model (every view; one job at a time, never beside a training; 409
                          with the reason), ``POST .../sheet/views/{kind}/redo`` renders one view again
                          (post-S13 C2b: optionally from the photos the user picked, ``{"face", "outfit"}``),
@@ -772,6 +774,14 @@ class BoxBody(BaseModel):
     box: dict[str, float] | None = None
     framing: Literal["head", "body"] | None = None
     orientation: Literal["landscape", "portrait"] | None = None
+
+
+class SheetMakeBody(BaseModel):
+    """Post-S13 C2g: "Make reference sheet". ``outfit``: the outfit text every view is dressed in (blank or None: the
+    photos' clothes)."""
+
+    model_config = ConfigDict(extra="forbid")
+    outfit: StrictStr | None = Field(default=None, max_length=400)
 
 
 class SheetRedoBody(BaseModel):
@@ -1719,12 +1729,15 @@ def create_app(
             raise HTTPException(409, "reference sheets are not available in this runtime")
         return runner
 
-    def _start_sheet(actor_id: str, kinds: list[str] | None, picks: dict[str, Any] | None = None) -> JSONResponse:
+    def _start_sheet(actor_id: str, kinds: list[str] | None, picks: dict[str, Any] | None = None,
+                     outfit: str | None = None) -> JSONResponse:  # fmt: skip
         from i_am_the_director_now.imagegen.jobs import SheetRejected
 
         runner = sheet_runner()
         try:
-            if picks:
+            if kinds is None:  # a whole sheet: the outfit typed (post-S13 C2g)
+                runner.start(actor_id, kinds, outfit=outfit)
+            elif picks:  # a redo keeps its view's outfit
                 runner.start(actor_id, kinds, picks)
             else:
                 runner.start(actor_id, kinds)
@@ -1735,9 +1748,9 @@ def create_app(
         return _json(cast_body(), 202)
 
     @app.post("/api/cast/actors/{actor_id}/sheet")
-    def make_sheet(actor_id: str) -> JSONResponse:
-        """Make the actor's reference sheet: every view, in the background."""
-        return _start_sheet(actor_id, None)
+    def make_sheet(actor_id: str, body: SheetMakeBody | None = None) -> JSONResponse:
+        """Make the actor's reference sheet: every view, in the background (post-S13 C2g: in ``outfit``, if given)."""
+        return _start_sheet(actor_id, None, outfit=None if body is None else body.outfit)
 
     @app.post("/api/cast/actors/{actor_id}/sheet/views/{kind}/redo")
     def redo_sheet_view(actor_id: str, kind: str, body: SheetRedoBody | None = None) -> JSONResponse:

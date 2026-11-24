@@ -45,7 +45,11 @@ import {
   moveBox,
   orientationOf,
   resizeBox,
+  outfitProblem,
+  outfitToSend,
+  pickerOffersOutfit,
   sheetFraction,
+  sheetOutfitText,
   sheetProgressText,
   sheetSourcesNote,
   sheetState,
@@ -671,6 +675,12 @@ function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
   const choices = newestFirst(actor.photos.filter((p) => p.crop !== null));
   const [picking, setPicking] = useState<({ kind: string } & SourcePick) | null>(null);
   const pickingView = picking ? sheet?.views.find((v) => v.kind === picking.kind) ?? null : null;
+  // Post-S13 C2g: the Outfit box (offered by C2g's measurement); it starts with the sheet's own outfit.
+  const offer = sheets?.outfit ?? null;
+  const offered = Boolean(sheets?.available && offer?.offered);
+  const [outfit, setOutfit] = useState<string>(sheet?.outfit ?? "");
+  const outfitError = offered && offer ? outfitProblem(outfit, offer.max_chars) : null;
+  const pickOutfitPhoto = pickingView ? pickerOffersOutfit(pickingView.outfit, offer?.photo_with_text) : true;
   return (
     <div
       className="cast-sheet"
@@ -683,9 +693,9 @@ function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
           type="button"
           className="primary small"
           data-testid="actor-make-sheet"
-          disabled={busy || !gate.enabled}
+          disabled={busy || !gate.enabled || outfitError !== null}
           title="Render a reference sheet of this actor from their photos, here on this PC: a face close-up and front, three-quarter, side and back views"
-          onClick={() => void run(() => makeSheet(actor.actor_id))}
+          onClick={() => void run(() => makeSheet(actor.actor_id, offered ? outfitToSend(outfit) : null))}
         >
           {made ? "Make the sheet again" : "Make reference sheet"}
         </button>
@@ -702,6 +712,26 @@ function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
           </button>
         )}
       </div>
+      {offered && offer && (
+        <label className="cast-sheet-outfit field-note" data-testid="actor-sheet-outfit">
+          Outfit{" "}
+          <input
+            type="text"
+            value={outfit}
+            placeholder="(optional)"
+            data-testid="actor-sheet-outfit-text"
+            disabled={busy || Boolean(running)}
+            title="Dress every view in this outfit, e.g. black running jacket and grey leggings; blank keeps the clothes in the photos. Redo keeps each view's outfit."
+            onChange={(e) => setOutfit(e.currentTarget.value)}
+          />
+          {outfitError && (
+            <span className="field-error" data-testid="actor-sheet-outfit-error">
+              {" "}
+              {outfitError}
+            </span>
+          )}
+        </label>
+      )}
       {sheets?.available && sheets.sources && (
         <label className="cast-backgrounds field-note" data-testid="actor-sheet-sources">
           Photos for the views{" "}
@@ -762,7 +792,15 @@ function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
       {made && sheet && (
         <div className="cast-sheet-views">
           {sheet.views.map((v) => (
-            <figure key={v.kind} className="cast-sheet-view" data-testid="sheet-view" data-kind={v.kind} data-status={v.status ?? "missing"}>
+            <figure
+              key={v.kind}
+              className="cast-sheet-view"
+              data-testid="sheet-view"
+              data-kind={v.kind}
+              data-status={v.status ?? "missing"}
+              data-outfit={v.outfit ?? ""}
+              title={v.made ? (v.outfit ? `Outfit: ${v.outfit}` : "Outfit: as in the photos") : undefined}
+            >
               {v.url ? <img src={v.url} alt={v.label} /> : <div className="cast-sheet-missing">Not made</div>}
               <figcaption>
                 {v.label}
@@ -844,6 +882,7 @@ function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
           <p className="field-note">
             Photos for the {pickingView.label.toLowerCase()} view: the face photo gives the face, hair and skin; the outfit photo the
             clothes and build. Redo renders the view again from them.
+            {!pickOutfitPhoto && " This view is dressed in its outfit text, so it is made from the face photo alone."}
           </p>
           <div className="cast-sheet-pick-row" role="group" aria-label="Face photo">
             <span>Face</span>
@@ -861,6 +900,7 @@ function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
               </button>
             ))}
           </div>
+          {pickOutfitPhoto && (
           <div className="cast-sheet-pick-row" role="group" aria-label="Outfit photo">
             <span>Outfit</span>
             <button
@@ -889,6 +929,7 @@ function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
                 </button>
               ))}
           </div>
+          )}
           <div className="cast-training-head">
             <button
               type="button"
@@ -898,7 +939,9 @@ function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
               onClick={() => {
                 const chosen = picking;
                 setPicking(null);
-                void run(() => redoSheetView(actor.actor_id, chosen.kind, { face: chosen.face!, outfit: chosen.outfit }));
+                void run(() =>
+                  redoSheetView(actor.actor_id, chosen.kind, { face: chosen.face!, outfit: pickOutfitPhoto ? chosen.outfit : null }),
+                );
               }}
             >
               Redo with these photos
@@ -922,6 +965,11 @@ function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
             Use all
           </button>
         </div>
+      )}
+      {made && sheetOutfitText(sheet) && (
+        <p className="field-note" data-testid="actor-sheet-outfit-used" data-outfit={sheet?.outfit ?? ""}>
+          {sheetOutfitText(sheet)}
+        </p>
       )}
       {sheet?.card && (
         <figure className="cast-sheet-card" data-testid="sheet-card" data-status={sheet.card.status}>

@@ -14,6 +14,9 @@
   thumbnail, the role, whether the user picked it, how much it was enlarged and the "low detail source" flag) from its
   record; a photo removed since is shown as removed. Post-S13 C2f: and whether the photos were cut out
   (``sources_mode``; a view made before C2f was made from the photos as they are).
+* **Outfit (post-S13 C2g).** Each view records the outfit text it was made with (``outfit``; None: the photos'
+  clothes, as every view made before C2g); the sheet's ``outfit`` is the one all its made views share, and
+  ``outfit_mixed`` says when they differ (a view made again in another outfit).
 
 Everything is kept beside the actor's photos (``<cast>\\<actor id>\\``), so deleting the actor removes it (the rows
 go with the actor's row). Nothing here logs a name or a path.
@@ -102,6 +105,10 @@ class SheetLibrary:
 
     def attempts(self, actor_id: str) -> dict[str, int]:
         return {v["kind"]: int(v["attempt"]) for v in self.rows.views(actor_id)}
+
+    def outfits(self, actor_id: str) -> dict[str, str | None]:
+        """The outfit text each stored view was made with (post-S13 C2g; None: the photos' clothes)."""
+        return {v["kind"]: (v["record"] or {}).get("outfit") for v in self.rows.views(actor_id)}
 
     def save_view(self, actor_id: str, kind: str, png: Path, record: dict[str, Any]) -> None:
         if kind not in recipe.VIEWS:
@@ -201,15 +208,20 @@ class SheetLibrary:
                              "low_detail": any(u["low_detail"] for u in used),
                              "low_detail_note": sources.LOW_DETAIL_NOTE if any(u["low_detail"] for u in used) else None,
                              "prompt_files": record.get("prompt_files"),
-                             "prompt_errors": record.get("prompt_errors") or []})  # fmt: skip
+                             "prompt_errors": record.get("prompt_errors") or [],
+                             "outfit": record.get("outfit"),  # post-S13 C2g
+                             "outfit_photo_omitted": bool(record.get("outfit_photo_omitted"))})  # fmt: skip
             items.append(item)
         card = self.rows.sheet(actor_id)
         card_json = None
         if card is not None:
             card_json = {"url": f"/cast/{actor_id}/{card['file']}", "sha256": card["sha256"], "status": card["status"],
                          "width": card["width"], "height": card["height"]}  # fmt: skip
+        outfits = {(v["record"] or {}).get("outfit") for v in views.values()}
         return {"views": items, "card": card_json, "accepted": card is not None and card["status"] == "accepted",
-                "used": sum(1 for v in views.values() if v["status"] == "accepted"), "total": len(recipe.VIEWS)}  # fmt: skip
+                "used": sum(1 for v in views.values() if v["status"] == "accepted"), "total": len(recipe.VIEWS),
+                "outfit": next(iter(outfits)) if len(outfits) == 1 else None,
+                "outfit_mixed": len(outfits) > 1}  # fmt: skip
 
     def accepted_card(self, actor_id: str) -> tuple[Path, str] | None:
         """The actor's accepted card (path, SHA-256) when its file still matches, else None."""

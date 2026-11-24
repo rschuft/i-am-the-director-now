@@ -240,3 +240,47 @@ def test_the_photos_setting_makes_the_views_from_cut_out_photos(edge, clips, tmp
             "The background-removal model is not installed, so reference sheets use the original photos")
         _shot(page, "c2f-02-no-model-note")
 
+
+
+def test_an_outfit_text_dresses_every_view_and_a_redo_keeps_it(edge, clips, tmp_path) -> None:
+    """Post-S13 C2g: the optional Outfit box (placeholder "(optional)"); a text over the limit is refused before it is
+    sent; "Make reference sheet" dresses every view in the text, each view and the sheet show it; Redo keeps it; a
+    blank box makes the sheet again in the photos' clothes."""
+    outfit = "black running jacket and grey leggings"
+    with App(tmp_path, clips, models=True) as app:
+        page = edge.new_page()
+        page.set_viewport_size({"width": 1400, "height": 1900})
+        page.goto(app.base + "/")
+        _actor_with_a_photo(page)
+        box = page.get_by_test_id("actor-sheet-outfit-text")
+        expect(box).to_have_attribute("placeholder", "(optional)")
+        expect(box).to_have_value("")
+        make = page.get_by_test_id("actor-make-sheet")
+        box.fill("x" * 201)
+        expect(page.get_by_test_id("actor-sheet-outfit-error")).to_contain_text("201 characters; at most 200")
+        expect(make).to_be_disabled()
+        box.fill(f"  {outfit} ")
+        expect(page.get_by_test_id("actor-sheet-outfit-error")).to_have_count(0)
+        _shot(page, "c2g-01-outfit-box")
+        make.click()
+        expect(page.get_by_test_id("actor-sheet-result")).to_have_attribute("data-state", "done")
+        expect(page.get_by_test_id("actor-sheet-outfit-used")).to_have_text(f"Outfit: {outfit}")
+        for kind in ("face", "front", "three_quarter", "side", "back"):
+            expect(page.locator(f'[data-testid="sheet-view"][data-kind="{kind}"]')).to_have_attribute("data-outfit", outfit)
+        actor_id = app.runtime.cast.sheets.rows.store._query("SELECT actor_id FROM actors")[0]["actor_id"]
+        rows = app.runtime.cast.sheets.rows.views(actor_id)
+        assert len(rows) == 5 and all(f"Dress the person in {outfit}," in r["prompt"] for r in rows)
+        _shot(page, "c2g-02-dressed-views")
+        side = page.locator('[data-testid="sheet-view"][data-kind="side"]')
+        before = side.locator("img").first.get_attribute("src")
+        side.get_by_test_id("sheet-redo").click()
+        expect(side.locator("img").first).not_to_have_attribute("src", before)  # the redone view is stored
+        expect(page.get_by_test_id("actor-sheet-result")).to_have_attribute("data-state", "done")
+        expect(side).to_have_attribute("data-outfit", outfit)
+        row = next(r for r in app.runtime.cast.sheets.rows.views(actor_id) if r["kind"] == "side")
+        assert row["attempt"] == 1 and f"Dress the person in {outfit}," in row["prompt"]
+        box.fill("")
+        make.click()
+        expect(page.get_by_test_id("actor-sheet-outfit-used")).to_have_text("Outfit: as in the photos")
+        expect(side).to_have_attribute("data-outfit", "")
+        _shot(page, "c2g-03-blank-again")

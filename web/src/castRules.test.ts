@@ -12,7 +12,11 @@ import {
   rebucket,
   resizeBox,
   initialPick,
+  outfitProblem,
+  outfitToSend,
+  pickerOffersOutfit,
   pickFace,
+  sheetOutfitText,
   pickOutfit,
   sourceCaption,
   sheetFraction,
@@ -323,5 +327,39 @@ describe("the photos a sheet view is made from (post-S13 C2b)", () => {
     expect(pickOutfit({ face: "p1", outfit: null }, "p1")).toEqual({ face: "p1", outfit: null });
     expect(pickOutfit({ face: "p1", outfit: "p2" }, null)).toEqual({ face: "p1", outfit: null });
     expect(pickOutfit({ face: "p1", outfit: null }, "p3")).toEqual({ face: "p1", outfit: "p3" });
+  });
+});
+
+describe("the sheet's outfit (post-S13 C2g)", () => {
+  it("sends the Outfit box's text with its spaces collapsed, or null when blank", () => {
+    expect(outfitToSend("")).toBeNull();
+    expect(outfitToSend("   ")).toBeNull();
+    expect(outfitToSend("  black running jacket   and grey leggings ")).toBe("black running jacket and grey leggings");
+    expect(outfitToSend("a red\nsummer dress\t")).toBe("a red summer dress");
+  });
+
+  it("refuses a text over the limit before sending it", () => {
+    expect(outfitProblem("", 200)).toBeNull();
+    expect(outfitProblem("x".repeat(200), 200)).toBeNull();
+    expect(outfitProblem(`  ${"x".repeat(200)}  `, 200)).toBeNull();
+    expect(outfitProblem("x".repeat(201), 200)).toBe("The outfit is 201 characters; at most 200.");
+  });
+
+  it("says what the sheet's views were dressed in", () => {
+    const made = [{ made: true }];
+    expect(sheetOutfitText(undefined)).toBe("");
+    expect(sheetOutfitText({ outfit: "a red dress", views: [{ made: false }] })).toBe("");
+    expect(sheetOutfitText({ outfit: null, views: made })).toBe("Outfit: as in the photos");
+    expect(sheetOutfitText({ views: made })).toBe("Outfit: as in the photos"); // a sheet made before C2g
+    expect(sheetOutfitText({ outfit: "a red summer dress", views: made })).toBe("Outfit: a red summer dress");
+    expect(sheetOutfitText({ outfit: null, outfit_mixed: true, views: made })).toMatch(/different outfits/);
+  });
+
+  it("offers an outfit photo in the picker unless the view's outfit text leaves it out", () => {
+    expect(pickerOffersOutfit(null, false)).toBe(true);
+    expect(pickerOffersOutfit(undefined, undefined)).toBe(true);
+    expect(pickerOffersOutfit("a red dress", true)).toBe(true);
+    expect(pickerOffersOutfit("a red dress", undefined)).toBe(true);
+    expect(pickerOffersOutfit("a red dress", false)).toBe(false);
   });
 });

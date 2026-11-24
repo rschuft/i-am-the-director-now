@@ -2,13 +2,17 @@
 <!--
 How this file works (imagegen/sheet_prompts.py): it is the edit prompt of every reference sheet view. The lines below
 are joined with one space. A line that starts with [outfit] is used only when a separate outfit picture is sent,
-[no-outfit] only when not, [pose] only when a pose guide is sent last, [no-pose] only when not. Placeholders: {view}
-(the view's own file, tasks/sheet-views.<view>.md), {photos} (every picture of the actor), {face} (the face picture),
-{outfit} (the outfit picture, or the face picture when there is none), {guide} (the pose guide); they become the
-model's own names ("Picture 1" for Qwen-Image-Edit, "image 1" for FLUX.2 [klein]). With the camera-angle LoRA the app
-puts the LoRA's own words for the view first. Override: a file at the same path under <config dir>/guidance/.
+[no-outfit] only when not, [pose] only when a pose guide is sent last, [no-pose] only when not, [new-outfit] only when
+the sheet is made with an outfit text (the Outfit box, post-S13 C2g), [no-new-outfit] only when not. Placeholders:
+{view} (the view's own file, tasks/sheet-views.<view>.md), {photos} (every picture of the actor), {face} (the face
+picture), {outfit} (the outfit picture, or the face picture when there is none), {guide} (the pose guide), {new_outfit}
+(the outfit text as typed); the picture placeholders become the model's own names ("Picture 1" for Qwen-Image-Edit,
+"image 1" for FLUX.2 [klein]). With the camera-angle LoRA the app puts the LoRA's own words for the view first. Override: a file at the same path under <config dir>/guidance/; a sheet
+with an outfit text needs a {new_outfit} line in it (an override without one stops that sheet with a message).
 -->
 A character reference photo of the same person shown in {photos}: {view}.
-Keep exactly the same face, hair, skin tone, body shape and clothing as in {photos}.
+[no-new-outfit] Keep exactly the same face, hair, skin tone, body shape and clothing as in {photos}.
+[new-outfit] Keep exactly the same face, hair, skin tone, age and body shape as in {photos}.
+[new-outfit] Dress the person in {new_outfit}, replacing all the clothing seen in {photos}.
 [pose] Match the pose, body direction and framing of the grey mannequin in {guide}; do not draw the mannequin itself.
 Plain light-grey seamless studio background, soft even studio lighting, sharp focus, photorealistic. Only this one person in the picture, nothing else, no text.

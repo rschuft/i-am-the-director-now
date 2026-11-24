@@ -331,6 +331,34 @@ export function sheetStatusText(
   return `${sheet.used} of ${sheet.total} views used · use every view to use the sheet.`;
 }
 
+// --- the outfit (post-S13 C2g) ----------------------------------------------------------------------------
+
+/** What "Make reference sheet" sends from the Outfit box: the text (spaces collapsed), or null when blank. */
+export function outfitToSend(text: string): string | null {
+  const t = text.split(/\s+/).filter(Boolean).join(" ");
+  return t ? t : null;
+}
+
+/** Why the Outfit box's text cannot be sent (null: it can). */
+export function outfitProblem(text: string, maxChars: number): string | null {
+  const t = outfitToSend(text);
+  if (t !== null && t.length > maxChars) return `The outfit is ${t.length} characters; at most ${maxChars}.`;
+  return null;
+}
+
+/** The sheet's outfit line under its views: what the views were dressed in. */
+export function sheetOutfitText(sheet: { outfit?: string | null; outfit_mixed?: boolean; views: { made: boolean }[] } | undefined): string {
+  if (!sheet || !sheet.views.some((v) => v.made)) return "";
+  if (sheet.outfit_mixed) return "Outfit: the views were made in different outfits (see each view).";
+  return sheet.outfit ? `Outfit: ${sheet.outfit}` : "Outfit: as in the photos";
+}
+
+/** Whether a view's photo picker offers an outfit photo: not for a view dressed in an outfit text when the app leaves
+ *  the outfit photo out (C2g's rule). */
+export function pickerOffersOutfit(viewOutfit: string | null | undefined, photoWithText: boolean | undefined): boolean {
+  return !viewOutfit || photoWithText !== false;
+}
+
 // --- the photos a view is made from (post-S13 C2b) ---------------------------------------------------
 
 export interface SheetSourceLike {

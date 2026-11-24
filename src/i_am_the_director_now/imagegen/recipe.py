@@ -37,6 +37,10 @@ Seeds: a view's first render uses ``BASE_SEED + its index``; each redo adds ``RE
 **Prompts (post-S13 C2b).** The words are editable files, ``config/guidance/tasks/sheet-views.md`` (the template every
 view uses) and ``sheet-views.<view>.md`` (what each view shows), which the Owner can override
 (``imagegen/sheet_prompts.py``); the camera-angle LoRA's own words (:data:`ANGLE_PROMPTS`) come first when it is fused.
+
+**Outfit (post-S13 C2g).** A sheet may be made with an outfit text ("black running jacket and grey leggings"): the
+template's ``[new-outfit]`` lines dress every view in it, keeping the face, hair, skin tone, age and build; whether
+the outfit picture is still sent then is :data:`OUTFIT_PHOTO_WITH_TEXT`. Blank: the photos' clothes, as before.
 """
 
 from __future__ import annotations
@@ -57,6 +61,14 @@ SIZES = {FACE: (896, 1152), FRONT: (704, 1408), THREE_QUARTER: (704, 1408), SIDE
 BASE_SEED = 20261123
 REDO_STRIDE = 7919
 MAX_IDENTITY_IMAGES = 2  # the actor's pictures sent per view: the face picture and the outfit picture (sources.py)
+# Post-S13 C2g: the sheet panel's Outfit box. OUTFIT_OFFERED: the box is shown and an outfit text accepted (C2g's
+# gate passed: the requested outfit in 5 of 5 views on all 4 sheets, mean S 0.559 vs the blank sheet's 0.603 - 0.05;
+# dev/sheets_c2g/RESULTS.md). OUTFIT_PHOTO_WITH_TEXT: whether the outfit picture (the full-body photo of the photos'
+# clothes) is still sent beside the face picture with an outfit text; C2g's rule picked "sent" (both variants showed
+# the outfit in all 20 views with nothing of the olive t-shirt or khaki trousers; sent had the higher mean S, 0.559 vs
+# 0.523). Without an outfit text the outfit picture is always sent.
+OUTFIT_OFFERED = True
+OUTFIT_PHOTO_WITH_TEXT = True
 BACKGROUND = (214, 214, 214)  # the studio grey the prompts ask for and the pose guides are drawn on
 # The family a sheet uses when several are installed, by L1c's selection rule as amended (addendum A1,
 # dev/cast_l1c/RESULTS.md): Qwen-Image-Edit with the camera-angle LoRA keeps the same garments, hair and colours in 4
@@ -132,21 +144,23 @@ def seed_for(kind: str, attempt: int = 0) -> int:
 
 
 def prompt_for(kind: str, family: str, identity_count: int, *, with_guide: bool, angle_lora: bool,
-               templates: sheet_prompts.Templates | None = None) -> str:  # fmt: skip
+               templates: sheet_prompts.Templates | None = None, new_outfit: str | None = None) -> str:  # fmt: skip
     """The view's prompt (see the module): ``templates`` (default: the shipped files) filled in for ``identity_count``
-    pictures of the actor (with two, the second is the outfit picture)."""
+    pictures of the actor (with two, the second is the outfit picture); ``new_outfit`` (post-S13 C2g): the outfit
+    text the person is dressed in, None for the photos' clothes."""
     templates = templates or sheet_prompts.shipped()
     return sheet_prompts.render(templates, kind, word=FAMILY_RECIPES[family].picture_word, pictures=identity_count,
                                 outfit=identity_count > 1, guide=with_guide,
-                                angle=ANGLE_PROMPTS[kind] if angle_lora else None)  # fmt: skip
+                                angle=ANGLE_PROMPTS[kind] if angle_lora else None, new_outfit=new_outfit)  # fmt: skip
 
 
 def plan_view(kind: str, family: str, identity: Sequence[str], guide: str, *, angle_lora: bool,
               attempt: int = 0, fast_steps: int | None = None,
-              templates: sheet_prompts.Templates | None = None) -> ViewPlan:  # fmt: skip
+              templates: sheet_prompts.Templates | None = None, new_outfit: str | None = None) -> ViewPlan:  # fmt: skip
     """The render plan of one view for ``family`` (``identity``: the actor's pictures, the face picture first;
     ``guide``: its pose guide; ``fast_steps``: a fast-sampling LoRA's step count, which replaces the steps and drops
-    true CFG; ``templates``: the sheet prompts, default the shipped files)."""
+    true CFG; ``templates``: the sheet prompts, default the shipped files; ``new_outfit``: post-S13 C2g, the outfit
+    text, None for the photos' clothes)."""
     if kind not in VIEWS:
         raise ValueError(f"a view is one of {', '.join(VIEWS)}")
     recipe = FAMILY_RECIPES[family]
@@ -155,7 +169,8 @@ def plan_view(kind: str, family: str, identity: Sequence[str], guide: str, *, an
         raise ValueError("a view needs at least one of the actor's crops")
     with_guide = recipe.guide_with_lora or not angle_lora
     width, height = SIZES[kind]
-    prompt = prompt_for(kind, family, len(images), with_guide=with_guide, angle_lora=angle_lora, templates=templates)
+    prompt = prompt_for(kind, family, len(images), with_guide=with_guide, angle_lora=angle_lora, templates=templates,
+                        new_outfit=new_outfit)  # fmt: skip
     steps, true_cfg, negative = recipe.steps, recipe.true_cfg, recipe.negative
     if fast_steps:
         steps, true_cfg, negative = fast_steps, (1.0 if recipe.true_cfg is not None else None), None

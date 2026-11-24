@@ -22,6 +22,13 @@ the view is made from (post-S13 C2b: the user's pick, ``{"face": photo id, "outf
 they are chosen (``sources.choose``). Each view records the photos it was made from, how each was scaled and whether
 one is a low-detail source.
 
+**Outfit (post-S13 C2g).** "Make reference sheet" may carry an outfit text (``start(..., outfit=...)``, normalized by
+``sheet_prompts.outfit_text``): every view is dressed in it (the template's ``[new-outfit]`` lines) and records it;
+blank keeps the photos' clothes. A redo keeps the outfit its view was made with (:data:`SAME_OUTFIT`). With an outfit
+text the outfit picture is sent only when ``recipe.OUTFIT_PHOTO_WITH_TEXT`` says so (C2g's rule); otherwise each view
+gets the face picture alone and records that the outfit photo was left out. A template override without a
+``{new_outfit}`` line stops such a job while preparing (``sheet_prompts.NO_OUTFIT_LINE``).
+
 Files: ``<cast>\\<actor id>\\sheet-jobs\\<job id>\\`` (the inputs, ``job.json``, the progress events and the
 rendered PNGs) is removed when the job ends; the stored views live beside the actor's photos (``imagegen/sheets.py``).
 The driver's console output goes to ``<logs>\\imagegen.log`` (the app logs no names or photo paths).
@@ -73,6 +80,9 @@ NO_MODEL = ("No image model is installed. Put an image-edit model (a diffusers f
             "FLUX.2 [klein] 4B) in .local\\models\\overrides\\image\\<name>\\ and press Make reference sheet again.")  # fmt: skip
 
 
+SAME_OUTFIT = "same"  # post-S13 C2g: a redo keeps the outfit text its view was made with
+
+
 class SheetRejected(ValueError):
     """A sheet job cannot start (nothing changed); the message is user-facing."""
 
@@ -101,6 +111,7 @@ class SheetSink(Protocol):
     def actor_name(self, actor_id: str) -> str: ...  # raises KeyError
     def sources(self, actor_id: str) -> list[sources.SourcePhoto]: ...  # the cropped photos (post-S13 C2b)
     def attempts(self, actor_id: str) -> dict[str, int]: ...  # the stored views' attempt numbers
+    def outfits(self, actor_id: str) -> dict[str, str | None]: ...  # post-S13 C2g: the stored views' outfit texts
     def save_view(self, actor_id: str, kind: str, png: Path, record: dict[str, Any]) -> None: ...
     def actor_folder(self, actor_id: str) -> Path: ...
 
@@ -112,6 +123,7 @@ class _Live:
     name: str  # shown to the user, never logged
     kinds: tuple[str, ...]
     picks: dict[str, dict[str, str | None]] = field(default_factory=dict)  # view kind -> the user's source photos
+    outfit: str | None = None  # post-S13 C2g: the outfit text every view is dressed in (None: the photos' clothes)
     state: str = "queued"
     view_index: int | None = None
     view_kind: str | None = None
@@ -251,15 +263,33 @@ class SheetRunner:
     # -- commands ------------------------------------------------------------------------------
 
     def start(self, actor_id: str, kinds: Sequence[str] | None = None,
-              picks: dict[str, dict[str, str | None]] | None = None) -> dict[str, Any]:  # fmt: skip
+              picks: dict[str, dict[str, str | None]] | None = None,
+              outfit: str | None = SAME_OUTFIT) -> dict[str, Any]:  # fmt: skip
         """Render ``kinds`` (default: every view) of ``actor_id`` (raises KeyError / :class:`SheetRejected`);
-        ``picks``: per view kind the user's source photos (``{"face": id, "outfit": id or None}``)."""
+        ``picks``: per view kind the user's source photos (``{"face": id, "outfit": id or None}``); ``outfit``
+        (post-S13 C2g): the outfit text every view is dressed in, None or blank for the photos' clothes,
+        :data:`SAME_OUTFIT` (the default) for the outfit the views were made with (a whole new sheet: none)."""
+        whole = kinds is None
         kinds = tuple(recipe.VIEWS if kinds is None else kinds)
         if not kinds or any(k not in recipe.VIEWS for k in kinds) or len(set(kinds)) != len(kinds):
             raise SheetRejected(f"a view is one of {', '.join(recipe.VIEWS)}")
         picks = dict(picks or {})
         if any(k not in kinds for k in picks):
             raise SheetRejected("source photos can be picked only for the view being made")
+        if outfit == SAME_OUTFIT:
+            recorded = {} if whole else self._recorded_outfits(actor_id)
+            kept = {recorded.get(k) for k in kinds}
+            if len(kept) > 1:
+                raise SheetRejected("these views were made in different outfits; redo them one at a time")
+            outfit = kept.pop()
+        try:
+            outfit = sheet_prompts.outfit_text(outfit)
+        except sheet_prompts.OutfitRejected as exc:
+            raise SheetRejected(str(exc)) from None
+        if outfit and not recipe.OUTFIT_OFFERED:
+            raise SheetRejected("an outfit for the reference sheet is not offered in this version")
+        if outfit and not recipe.OUTFIT_PHOTO_WITH_TEXT and any(p.get(sources.OUTFIT_ROLE) for p in picks.values()):
+            raise SheetRejected("a view dressed in an outfit text is made without an outfit photo: pick only the face photo")
         with self._lock:
             if self._closed:
                 raise SheetRejected("the app is stopping")
@@ -279,12 +309,17 @@ class SheetRunner:
             busy = self.host.training_busy_reason()
             if busy:
                 raise SheetRejected(busy)
-            live = _Live(f"sheet_{uuid.uuid4().hex[:16]}", actor_id, name, kinds, picks)
+            live = _Live(f"sheet_{uuid.uuid4().hex[:16]}", actor_id, name, kinds, picks, outfit)
             self._live = live
             self._thread = threading.Thread(target=self._run, args=(live,), name="reference-sheet", daemon=True)
             self._thread.start()
             _log.info("sheet job %s started (%d view(s))", live.job_id, len(kinds))
             return self.job_view(live)
+
+    def _recorded_outfits(self, actor_id: str) -> dict[str, str | None]:
+        """The outfit text each stored view was made with (post-S13 C2g; a sink without them: none)."""
+        read = getattr(self.sink, "outfits", None)
+        return dict(read(actor_id)) if read is not None else {}
 
     def cancel(self) -> dict[str, Any] | None:
         with self._lock:
@@ -321,8 +356,14 @@ class SheetRunner:
                 "model": None if live.model is None else {k: live.model.get(k) for k in ("id", "family", "revision")},
                 "elapsed_s": round(time.time() - live.started, 1), "running": live.state in ACTIVE,
                 "rendering_paused": live.state in ACTIVE and live.state not in ("queued", "preparing"),
-                "cut_done": live.cut_done, "cut_total": live.cut_total,
+                "cut_done": live.cut_done, "cut_total": live.cut_total, "outfit": live.outfit,
                 "sources": None if plan is None else {k: plan[k] for k in ("asked", "used", "reason")}}  # fmt: skip
+
+    @staticmethod
+    def outfit_view() -> dict[str, Any]:
+        """Post-S13 C2g: the Outfit box: offered, the text's limit, whether the outfit photo is sent with a text."""
+        return {"offered": bool(recipe.OUTFIT_OFFERED), "max_chars": sheet_prompts.MAX_OUTFIT_CHARS,
+                "photo_with_text": bool(recipe.OUTFIT_PHOTO_WITH_TEXT)}  # fmt: skip
 
     def view(self) -> dict[str, Any]:
         """The running job (or None), each actor's last job this launch, and what the image slot holds."""
@@ -343,6 +384,7 @@ class SheetRunner:
         return {"running": current if current is not None and current["running"] else None, "last": last,
                 "model": model, "available": chosen is not None, "note": None if chosen is not None else NO_MODEL,
                 "rejected": [r.to_json() for r in found.rejected], "sources": self.sources_view(),
+                "outfit": self.outfit_view(),
                 "paused_note": None if current is None or not current["running"] else PAUSED_NOTE.format(name=live.name)}  # fmt: skip
 
     # -- the job -------------------------------------------------------------------------------
@@ -428,6 +470,9 @@ class SheetRunner:
             templates = sheet_prompts.load(sheet_prompts.library_for(self.settings))
         except sheet_prompts.SheetPromptError as exc:
             raise SheetFailed(str(exc)) from None
+        if live.outfit and not sheet_prompts.takes_outfit(templates):  # post-S13 C2g: e.g. an override from before
+            raise SheetFailed(sheet_prompts.NO_OUTFIT_LINE.format(file=templates.files[0]))
+        omit_outfit_photo = bool(live.outfit) and not recipe.OUTFIT_PHOTO_WITH_TEXT  # post-S13 C2g (the rule)
         quality: dict[tuple[str, str], sources.Quality] = {}
         for photo in photos:
             with Image.open(photo.photo) as image:
@@ -443,6 +488,9 @@ class SheetRunner:
                 chosen = sources.choose(kind, photos, quality, live.picks.get(kind))
             except sources.SourceRejected as exc:
                 raise SheetFailed(str(exc)) from None
+            omitted = omit_outfit_photo and any(item.role == sources.OUTFIT_ROLE for item in chosen)
+            if omit_outfit_photo:
+                chosen = [item for item in chosen if item.role != sources.OUTFIT_ROLE]
             identity, used = [], []
             for item in chosen:
                 key = (item.photo.photo_id, item.canvas)
@@ -453,9 +501,10 @@ class SheetRunner:
                 used.append(sources.record(item, prepared[key], quality[key]))
             attempt = attempts[kind] + 1 if kind in attempts else 0
             plan = recipe.plan_view(kind, model.family, identity, str(guides[kind]), angle_lora=angle, attempt=attempt,
-                                    fast_steps=fast_steps, templates=templates)  # fmt: skip
+                                    fast_steps=fast_steps, templates=templates, new_outfit=live.outfit)  # fmt: skip
             images = [*plan.identity, *([plan.guide] if plan.guide else [])]
             views.append(plan.to_json() | {"images": images, "attempt": attempt, "sources": used,
+                                           "outfit_photo_omitted": omitted,
                                            "output": str(job_dir / f"view-{kind}.png")})  # fmt: skip
         family = recipe.FAMILY_RECIPES[model.family]
         loras = []
@@ -467,7 +516,8 @@ class SheetRunner:
         job = {"family": model.family, "model": model.to_json(), "loras": loras, "views": views,
                "scheduler": recipe.LIGHTNING_SCHEDULER if fast is not None else None,
                "headroom_gib": HEADROOM_GIB, "recipe": recipe.recipe_summary(model.family, angle, fast_steps),
-               "prompts": templates.to_json(), "sources_setting": live.sources_plan["asked"]}  # fmt: skip
+               "prompts": templates.to_json(), "sources_setting": live.sources_plan["asked"],
+               "outfit": live.outfit}  # fmt: skip
         (job_dir / "job.json").write_text(json.dumps(job, indent=1) + "\n", encoding="utf-8")
         return job
 
@@ -608,6 +658,7 @@ class SheetRunner:
                           sources_mode=plan_sources.get("used", cutouts.ORIGINAL),
                           sources_reason=plan_sources.get("reason"), cutout_model=plan_sources.get("model"),
                           cutout_s=plan_sources.get("s"))  # fmt: skip
+            record.update(outfit=live.outfit, outfit_photo_omitted=bool(plan.get("outfit_photo_omitted")))  # post-S13 C2g
             self.sink.save_view(live.actor_id, view_kind, png, record)
             live.done_kinds.append(view_kind)
             if event.get("seconds") is not None:

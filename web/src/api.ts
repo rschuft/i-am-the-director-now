@@ -762,6 +762,8 @@ export interface SheetViewItem {
   prompt_errors?: string[];
   sources_mode?: string; // post-S13 C2f: "original" or "cutout" (what the view was made from)
   sources_reason?: string | null; // why the original photos were used although "cutout" was asked
+  outfit?: string | null; // post-S13 C2g: the outfit text the view was dressed in (null: the photos' clothes)
+  outfit_photo_omitted?: boolean; // post-S13 C2g: the outfit photo was left out because of the outfit text
 }
 
 /** Post-S13 C2b: one photo a sheet view was made from. */
@@ -784,6 +786,8 @@ export interface ActorSheet {
   accepted: boolean;
   used: number;
   total: number;
+  outfit?: string | null; // post-S13 C2g: the outfit text every made view shares (null: the photos' clothes, or mixed)
+  outfit_mixed?: boolean; // post-S13 C2g: the views were made in different outfits
 }
 
 /** Post-S13 L1c: one reference-sheet job (the running one, or an actor's last one this launch). */
@@ -807,6 +811,7 @@ export interface SheetJob {
   rendering_paused: boolean;
   cut_done?: number | null; // post-S13 C2f: photos cut out so far ("cutting")
   cut_total?: number | null;
+  outfit?: string | null; // post-S13 C2g: the outfit text the job dresses the views in
 }
 
 export interface SheetsView {
@@ -825,6 +830,15 @@ export interface SheetsView {
   rejected: { id: string; reason: string }[];
   paused_note: string | null;
   sources?: BackgroundsView; // post-S13 C2f: the photos as they are, or cut out (same shape as the training's)
+  outfit?: SheetOutfitOffer; // post-S13 C2g: whether the Outfit box is offered
+}
+
+/** Post-S13 C2g: the sheet's Outfit box: offered (C2g's measurement), the text's limit, whether the outfit photo is
+ *  still sent with an outfit text. */
+export interface SheetOutfitOffer {
+  offered: boolean;
+  max_chars: number;
+  photo_with_text: boolean;
 }
 
 /** Post-S13 L1b: whether an actor's photos can train a LoRA. */
@@ -952,9 +966,14 @@ export function setTrainingBackgrounds(mode: string): Promise<CastView> {
   return call<CastView>("/api/cast/training/backgrounds", { method: "PUT", body: JSON.stringify({ mode }), headers: JSON_HEADERS });
 }
 
-/** Post-S13 L1c: make the actor's reference sheet (every view; the job runs in the background). */
-export function makeSheet(actorId: string): Promise<CastView> {
-  return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/sheet`, { method: "POST", body: "{}", headers: JSON_HEADERS });
+/** Post-S13 L1c: make the actor's reference sheet (every view; the job runs in the background); post-S13 C2g: dressed
+ *  in ``outfit`` when given (null or blank: the photos' clothes). */
+export function makeSheet(actorId: string, outfit: string | null = null): Promise<CastView> {
+  return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/sheet`, {
+    method: "POST",
+    body: outfit === null ? "{}" : JSON.stringify({ outfit }),
+    headers: JSON_HEADERS,
+  });
 }
 
 /** Post-S13 L1c: render one view of the actor's sheet again (a new seed); post-S13 C2b: optionally from the photos the

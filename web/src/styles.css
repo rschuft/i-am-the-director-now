@@ -1488,6 +1488,19 @@ button.secondary.small.danger {
   background: #000;
 }
 
+/* --- the reference sheet's Outfit box (post-S13 C2g) ------------------------------------------------ */
+
+.cast-sheet-outfit {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+.cast-sheet-outfit input {
+  flex: 1 1 16rem;
+  max-width: 28rem;
+}
+
 /* --- the prepared training images (post-S13 C2c) -------------------------------------------------- */
 
 .cast-backgrounds select {
