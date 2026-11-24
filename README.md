@@ -165,11 +165,12 @@ one large widescreen player with the direction box underneath:
    a direction while the scene is still initializing; it waits as *queued*. While the
    next segment renders, the scene keeps playing. When the new segment is ready it joins
    the scene: it plays right after the segment before it, without a gap.
-5. **Several actions in one direction** ("she stands, walks to the window, then waves") are
-   split by the director into **parts**, one segment each, up to four. A strip under the
-   direction box shows the parts as they queue, render and play, each with its length. A new
-   direction replaces the parts that have not started rendering. *Settings* turns splitting
-   off; a prompt sent with the director off is always one segment.
+5. **Several actions in one direction** ("she stands, walks to the window, then waves"): with
+   *Split directions into parts* on in *Settings* (off by default), the director splits them
+   into **parts**, one segment each, up to four. A strip under the direction box shows the
+   parts as they queue, render and play, each with its length. A new direction replaces the
+   parts that have not started rendering. A prompt sent with the director off is always one
+   segment.
 6. **Each segment is as long as its action**, 2 to 10 seconds: the LTX-2.5 duration head
    predicts the length from the segment's prompt (a quick nod is short, crossing a room is
    longer). Without the duration head, or when its prediction fails, a segment is 10 s long
@@ -268,9 +269,10 @@ affect every render; binding only adds the trigger.
   of one scene has the same size); the new size starts with the next image you add. Larger is
   sharper (skin, hair and fabric detail), not more stable: faces drift at the large sizes as
   much as at 768×448, so the default stays 768×448 (see *Known limitations*).
-- **Split directions into parts** (on/off, **on by default**): the director splits a direction
+- **Split directions into parts** (on/off, **off by default**): the director splits a direction
   with several actions into up to four parts, one segment each (see *Using the player*). Off:
-  every direction is one segment (its length still follows its action).
+  every direction is one segment (its length still follows its action). It is off by default
+  because the director sometimes also splits a single long action in two (measured, D6).
 - **Identity hold** (on/off, **off by default**): with an identity-hold model installed (the Licon MSR
   reference adapter, or the experimental IC-LoRA Ingredients reference sheet, see *Your own LoRAs*), every new segment
   is also conditioned on the references. With both installed, Settings lets you choose which; with
@@ -952,7 +954,12 @@ Measured on the target PC; none of them blocks the release. Details and numbers 
   for a camera move ("the camera pulls back to show the room") now gets that move instead
   of a held frame; the video model does not always render it, and the next direction can
   push in again.
-- **Short single actions stretched to 12 s can overshoot.** A seed prompt such as
+- **A segment's length is a prediction (D6).** The duration head chose 2.3-3 s for quick actions and fit 12 of
+  14 measured parts, but slow or travelling actions ("very slowly ... across the whole table", "walks to the
+  window") came out at about 6 s and were cut off before they finished; the next direction can carry on. Without
+  the duration head every segment is 10 s. With *Split directions into parts* on, the director sometimes splits a
+  single long action in two (why it is off by default).
+- **Short single actions stretched to 12 s can overshoot.** (Before D6, when every segment was 12 s.) A seed prompt such as
   "slowly turns his head" has been seen to keep turning until the face is out of view,
   which leaves a weak first frame (A0) for the next direction (R1). Describe a movement
   that ends in a held pose ("turns toward the window, then holds still").
@@ -1053,6 +1060,6 @@ Landed:
   action's tail; one gapless playback timeline with Repeat scene / Repeat segment; the whole current
   scene is kept.
 - **D6** Segment length and parts: each segment is 2-10 s long, its length predicted by the official LTX-2.5
-  duration head from its prompt (10 s when it cannot be); a direction with several actions is split by the
-  director into up to four parts, one segment each, queued and played in order (Settings: *Split directions
-  into parts*).
+  duration head from its prompt (10 s when it cannot be); with *Split directions into parts* on (Settings, off
+  by default) a direction with several actions is split by the director into up to four parts, one segment
+  each, queued and played in order.

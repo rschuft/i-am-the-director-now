@@ -609,7 +609,10 @@ def test_the_split_setting_and_each_revisions_length_are_served(client, rig) -> 
     """Post-S13 D6: ``split`` in the state and the settings, ``PUT /api/settings/split-directions`` (strict bool), and
     every rendered revision's ``length`` and ``frames`` (this rig pins the pre-D6 12 s length)."""
     state = client.get("/api/state").json()
-    assert state["split"]["enabled"] is True and state["split"]["max_parts"] == 4 and state["queued_revisions"] == []
+    assert state["split"]["enabled"] is False and state["split"]["max_parts"] == 4 and state["queued_revisions"] == []
+    assert state["split"]["default"] is False  # D6's predeclared rule: off by default
+    on = client.put("/api/settings/split-directions", json={"enabled": True})
+    assert on.status_code == 200 and on.json()["split"]["enabled"] is True
     assert state["split"]["lengths"] == {"min_s": 2.0, "max_s": 10.0, "fallback_s": 10.0}
     off = client.put("/api/settings/split-directions", json={"enabled": False})
     assert off.status_code == 200 and off.json()["split"]["enabled"] is False

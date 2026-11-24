@@ -56,6 +56,7 @@ class PartsApp(player.App):
         runtime = super()._factory(settings)
         runtime.director = SplittingDirector()  # the same id and prompt as the fake it replaces; nothing directed yet
         runtime.prompts = PromptCatalog.built_in(player.REPO / "config" / "director.system.default.md")  # Settings
+        runtime.set_split_directions(True)  # off by default (D6); the Owner turns it on in Settings
         return runtime
 
 

@@ -219,11 +219,12 @@ __all__ = [
 ]
 
 DEFAULT_RENDER_TIMEOUT_S = 1800.0
-# Post-S13 D6: split director-on directions into parts unless the Owner turns it off. On by default: it is what a
-# multi-beat direction asks for (each beat gets a segment of its own length); a single-beat direction stays exactly
-# the direction it was, and the split request runs on the CPU director while the previous part still renders.
+# Post-S13 D6: split director-on directions into parts when the Owner turns it on. OFF by default, by D6's predeclared
+# rule (dev/length_d6/RESULTS.md): on the target PC the director split both multi-beat directions into their beats, but
+# it also split one single long action in two ("... leading it by its rope" / "the yak plods after her step by step").
+# Off, every direction is one segment whose length still follows its action.
 SPLIT_PREFERENCE_KEY = "split_directions"
-SPLIT_DEFAULT = True
+SPLIT_DEFAULT = False
 EVENT_LOG_LIMIT = 2048
 # The reclaimer also runs on this timer: browser leases expire and deferred (open-handle)
 # removals are retried even when no publish happens. Each run scans a bounded tree (ms).

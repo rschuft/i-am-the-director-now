@@ -572,7 +572,7 @@ class SplittingDirector(FakeDirector):
         return splitting.SplitResult(self.beats, None, 5.0, self.bundle_id, "cd" * 32, len(self.beats))
 
 
-def test_the_split_setting_defaults_on_persists_and_applies_from_the_next_direction(tmp_path) -> None:
+def test_the_split_setting_defaults_off_persists_and_applies_from_the_next_direction(tmp_path) -> None:
     director = SplittingDirector(BEATS)
     image = tmp_path / "table.png"
     image.write_bytes(b"\x89PNG\r\n\x1a\npixels")
@@ -580,8 +580,12 @@ def test_the_split_setting_defaults_on_persists_and_applies_from_the_next_direct
     rt = SceneRuntime(director=director, renderer=renderer, media=FakeMedia(tmp_path / "media"),
                       gpu_bundle_id="ltx25-distilled@0123456789ab")  # fmt: skip
     try:
-        assert SPLIT_DEFAULT is True and rt.split_view()["enabled"] is True and rt.split_view()["max_parts"] == 4
+        # Off by default (D6's predeclared rule); a direction is then one part and the director is not asked to split.
+        assert SPLIT_DEFAULT is False and rt.split_view()["enabled"] is False and rt.split_view()["max_parts"] == 4
         rt.wait_for_revision(rt.submit_seed(image), TIMEOUT)
+        single = rt.wait_for_revision(rt.submit_instruction("she sits, then stands"), TIMEOUT)
+        assert single.part is None and director.splits == []
+        assert rt.set_split_directions(True)["enabled"] is True
         first = rt.submit_instruction(TEXT)
         last = rt.wait_until(lambda s: len([r for r in s.records if r.part]) == 3, TIMEOUT)
         parts = sorted((r for r in last.records if r.part), key=lambda r: r.revision)
