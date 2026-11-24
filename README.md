@@ -181,6 +181,19 @@ to the current scene; *Back to the current scene* returns). If the media cleanup
 removed some of an earlier scene's segments, the list and the scene say how many and which.
 *History* shows the scene on screen, or *All scenes* grouped by scene.
 
+**Redo a segment.** In *History*, every segment of the current scene has *Redo segment N* on the take that
+plays. The **latest** segment is made again freely: edit its direction (and its Hold toggle, as for a new
+direction) and *Make a new take*; the new take starts exactly where the old one started and takes its place.
+An **earlier** segment keeps its start and its end: only its middle is made again, and its last second (25
+frames) is kept frame for frame, so the next segment still joins it exactly as before; the new action must end
+where the old one ended. This kind of redo is labelled **experimental**: the change into the kept last second
+can show as a small step in sharpness or contrast (measured, see *Known limitations*). Every take is kept: the
+segment's take list shows *Take 1*, *Take 2*, ... and *Use this take* switches back (an earlier segment only to a take that ends on the same frame). The player,
+the segment buttons and *Export scene* use the takes that play. Redo is offered for the current scene only; an
+earlier scene shows its takes but stays view only. A redo waits for nothing: the latest segment cannot be redone
+while a segment renders (a queued direction is replaced by the redo), an earlier one while a direction is queued
+or rendering; the button says why. A redo that fails leaves the segment as it was.
+
 **Export scene.** *Export scene* in the player bar joins the scene on screen into one MP4,
 exactly as the player shows it: every frame of every segment, the same seamless joins, the
 report says how many frames (it is checked: the file holds exactly the frames the player
@@ -400,6 +413,8 @@ The page uses the loopback HTTP API (S07):
 | `/api/references` | The current scene's reference images: `GET`; `POST` multipart `image`, `label`, `role` (`subject` or `background`) adds one; `PATCH /api/references/{id}` JSON `{"label", "role"}`; `PUT /api/references/{id}/image` multipart `image` replaces the image; `DELETE /api/references/{id}`; `PUT /api/references/order` JSON `{"order": [ids]}`. `POST /api/seed` also takes up to five `reference` images with a `references` JSON part `[{"label": "Anna", "role": "subject"}]`. A change applies from the next segment. |
 | `/api/cast` | The cast: `GET` (actors, photos, boxes, crops, captions, caption progress); `POST /api/cast/actors` `{"name"}`; `PATCH /api/cast/actors/{id}` `{"name", "trigger", "lora", "lora_training"}`; `DELETE` it; `POST /api/cast/actors/{id}/photos` multipart `image`; `PUT /api/cast/photos/{id}/box` `{"face": n}` or `{"box": {x, y, w, h}}`, plus `framing` (`head`/`body`) and `orientation` (`landscape`/`portrait`); `PATCH /api/cast/photos/{id}` `{"caption", "view"}`; `POST .../caption` drafts again; `DELETE` a photo. `GET /cast/{actor}/{file}` serves a photo or crop. `POST /api/references/actor` `{"actor"}` fills a subject of the current scene; `POST /api/seed` takes a `cast` part (a JSON list of actor ids). `POST /api/cast/actors/{id}/train` trains the actor's identity LoRA (202; 409 with the reason when it cannot start); `POST /api/cast/training/cancel` cancels it; `GET /api/cast` carries `training` (the running job, each actor's last job) and each actor's `training_set`; `GET /api/state` carries `renders_paused` while a LoRA trains. Reference sheets: `POST /api/cast/actors/{id}/sheet` makes every view (202; 409 with the reason, e.g. no image model), `POST .../sheet/views/{kind}/redo` renders one view again, `POST .../sheet/views/{kind}/use` uses it (`POST .../sheet/use-all`: every view), `POST /api/cast/sheets/cancel` cancels; `GET /api/cast` carries `sheets` (the job, the image model) and each actor's `sheet` (views, card). |
 | `POST /api/scene` | JSON `{"instruction": "...", "direct": false}`: the next direction (kept verbatim, at most 2000 characters; `"direct": true` = director off, sent as typed). Returns its `revision`. Sent before the scene's opening is committed, it waits. |
+| `POST /api/scene/redo` | JSON `{"slot": <the segment's first revision>, "instruction": "...", "direct": false, "hold": null}`: a new take of that segment of the current scene (the latest: a free new take; an earlier one: start and end kept). `202` with `revision` and `mode` (`latest` or `body`); `404` for no such segment; `409` with the reason when it cannot be made now. `GET /api/state` lists each segment's `takes`. |
+| `PUT /api/scene/takes/{slot}` | JSON `{"revision": n}`: play that take of the segment (`409` when it cannot switch now, or for an earlier segment's take that ends elsewhere). |
 | `GET /api/state` | The scene's segments in order, the current action and anchor media URLs, preview, rendering status, recent directions, preferences, the startup recovery report, the read-only model selection (`diagnostics.models`) and media storage (`diagnostics.media`). |
 | `GET /api/events` | Server-sent events of every state change, resumable with `Last-Event-ID` (or `?after=<seq>` from the state). |
 | `PATCH /api/preferences` | The render size for the next new scene: `{"width": 768, "height": 448, "fps": 24}` (576x320, 768x448, 1024x576, 1280x704 or 1536x896 at 24 FPS). Saved and restored at the next launch; a running scene keeps its size. |
@@ -598,8 +613,8 @@ and at startup. It never decides by age alone; it looks at what is in use.
 
 Always kept:
 
-- **every segment of the current scene**, however much it adds up to, so that *Repeat scene*
-  never loses its beginning. A current scene above the ceiling stays complete; the status
+- **every segment of the current scene**, with every take of it (*Redo*), however much it adds up to, so that
+  *Repeat scene* never loses its beginning and *Use this take* can always switch back. A current scene above the ceiling stays complete; the status
   line and the log say so;
 - the current starting image;
 - whatever the player is holding: the player renews a short lease (30 s) on the clips it
@@ -886,6 +901,11 @@ copy edited before this change lacks them, so use *Restore original* to take the
 Measured on the target PC; none of them blocks the release. Details and numbers are in
 `docs\build-provenance.md`.
 
+- **Redoing an earlier segment (experimental) can show its splice.** The kept last second is the old take's own
+  frames, exactly, so the next segment still joins it without any change; but the new middle meets those frames with a
+  small step in sharpness and contrast (in one of the two measured scenes it was the largest frame-to-frame change of
+  the segment; pose and framing continue). Such a redo also takes about a third longer than a new direction. Redoing
+  the latest segment has no such seam.
 - **The camera is steadier, not locked.** Every direction continues from the frames that
   played just before it (the end of the previous segment), not from one still, so the framing and
   the motion carry across the cut: in the stability test the black-and-white close-up

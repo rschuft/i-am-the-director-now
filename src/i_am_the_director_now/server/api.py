@@ -23,6 +23,9 @@ that runtime; this process never imports torch and never renders. Routes (archit
 ``POST /api/scene``      JSON ``{"instruction": "...", "direct": false}``: a continuation (kept
                          verbatim; ``direct``: sent to LTX as typed, no director); 202 with its
                          revision. Queued, not started, before A0 is ready.
+``POST /api/scene/redo``  (post-S13 R1) JSON ``{"slot", "instruction", "direct", "hold"}``: a new take of a
+                         segment of the current scene (the latest: free; an earlier one: both ends pinned);
+                         ``PUT /api/scene/takes/{slot}`` JSON ``{"revision"}`` switches its active take.
 ``GET /api/state``       Snapshot: the scene's segments (every published action in order, with
                          its fragmented-MP4 stream), the head bundle's URLs, preview, phase,
                          pending work, recent directions, preferences and the startup recovery
