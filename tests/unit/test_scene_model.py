@@ -216,6 +216,23 @@ def test_ingredients_scenes_render_on_the_official_bundle_chosen_at_scene_start(
     assert site.renderer.switches[-1] == (HOLD_SHEET, HOLD_MSR)  # MSR -> plain is the client's own switch, as before
 
 
+def test_an_official_bundle_equal_to_the_default_never_restarts_the_worker(tmp_path) -> None:  # noqa: ANN001
+    """Since the official transformer is every scene's default (Owner decision 2026-11-23) an Ingredients bundle is
+    the default's files plus the fused reference-sheet LoRA; when the two ids are equal nothing switches."""
+    same = Site(tmp_path, bundles={False: GPU, "msr": HOLD_MSR, "ingredients": GPU})
+    rt = same.start()
+    try:
+        first = same.published(rt.submit_seed(same.image, SEED))
+        _ingredients(rt)
+        second = same.published(rt.submit_seed(same.image, SEED))
+        assert same.request(second.revision).model_bundle_id == GPU == same.request(first.revision).model_bundle_id
+        assert same.renderer.switches == [] and "model_switch" not in second.recipe
+        phases = [e.data.get("phase") for e in rt.events_after(0) if e.kind == "job.progress"]
+        assert scene_models.SWITCHING_PHASE not in phases
+    finally:
+        rt.close()
+
+
 def test_a_refused_scene_start_keeps_the_current_scenes_bundle(site: Site) -> None:
     from i_am_the_director_now.domain.runtime import SubmissionRejected
 

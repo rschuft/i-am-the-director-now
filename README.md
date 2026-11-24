@@ -287,17 +287,20 @@ affect every render; binding only adds the trigger.
   pass the identity test (`docs\build-provenance.md`, I5 and I5b): it keeps the opening face closer
   for a few segments, but faces still drift, darken and age.
   **Ingredients scenes use the official video model.** A scene that starts with Identity hold on through
-  Ingredients renders on Lightricks' official LTX transformer, even when you installed your own transformer
-  in `.local\models\overrides\transformer\` (Ingredients works only on the official one; with a replaced
-  transformer the sheet's face panel was pasted into the picture). Your other replacements, such as a text
-  encoder, stay in use; every other scene keeps your models exactly as before. The model is chosen when the
+  Ingredients renders on Lightricks' official LTX transformer, even when you chose your own transformer
+  (`IATDN_USE_TRANSFORMER_OVERRIDE=1`, see *Replacing models*; Ingredients works only on the official one: with
+  a replaced transformer the sheet's face panel was pasted into the picture). Since 2026-11-23 every scene renders
+  on the official transformer by default, so an Ingredients scene's model differs from the others' only by the
+  fused Ingredients LoRA (it still restarts the video model once, below). Your other replacements, such as a text
+  encoder, stay in use. The model is chosen when the
   scene starts and never changes inside it: choosing Ingredients during a scene applies from the **next
   scene** (Settings says so), and an Ingredients scene keeps it until it ends, its redos and takes included.
   The first segment of a scene on the other model shows **Action · switching model…** while the video model
   is swapped: the swap takes about 10 s, and that segment's render then loads the model too (about
-  80 s on the official transformer, about 74 s back on yours, like the first segment after
-  the app starts; measured on this PC at 768×448). If the official transformer is
-  missing or does not verify, the scene starts on your models with Ingredients off and says why under the
+  80 s on the official transformer with the Ingredients LoRA, and a reload again when the next scene leaves
+  Ingredients, like the first segment after the app starts; measured on this PC at 768×448). If the official
+  transformer is missing or does not verify, the scene starts on the default models with Ingredients off and
+  says why under the
   direction bar. The history names each scene's model (`name@hash`) on its first entry.
 - **Hold opening look** (on/off, **off by default**): every new segment's overall brightness and
   colour are pulled back toward the scene's opening look (the starting image), by one small, bounded,
@@ -679,12 +682,27 @@ changed.
 | Slot folder | Put exactly | Must match |
 |---|---|---|
 | `director\` | `model.gguf` + `mmproj.gguf` (+ optional `manifest.toml`) | A Gemma 4 E2B-compatible multimodal GGUF (fine-tune or other quantization) and its matching vision projector |
-| `transformer\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 22B distilled transformer, in one of the weight formats below |
+| `transformer\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 22B distilled transformer, in one of the weight formats below. **Used only when you ask for it** (below) |
 | `text_encoder\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 Gemma text encoder with projection, in one of the weight formats below |
 | `video_vae\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 video VAE |
 | `audio_vae\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 audio VAE |
 | `spatial_upscaler\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 x2 latent spatial upscaler |
 | `lora\<name>\` | one `.safetensors` + `manifest.toml` per LoRA folder (up to 3 folders) | A LoRA for the LTX-2.5 transformer (see *LoRAs* below) |
+
+**The video transformer: the official one by default.** Since 2026-11-23 every scene renders on Lightricks'
+official LTX-2.5 transformer (`.local\models\downloaded\ltx\`), even when `overrides\transformer\` holds your
+own. Your file stays where it is, untouched, and is not read; `diagnostics.models` and `scripts\doctor.ps1`
+list the slot as `disabled` with the reason. **Use my transformer override:** set
+`IATDN_USE_TRANSFORMER_OVERRIDE=1` before starting the app (unset, empty or `0` is the default; another value
+stops the start), for example
+
+```powershell
+$env:IATDN_USE_TRANSFORMER_OVERRIDE = '1'; pwsh -NoProfile -File scripts\start.ps1
+Remove-Item Env:IATDN_USE_TRANSFORMER_OVERRIDE   # back to the official transformer in this console
+```
+
+Every other slot (the text encoder, the VAEs, the upscaler, the director, LoRAs) is used as soon as it holds a
+valid file, as before.
 
 At startup each non-empty slot is checked without loading any weights:
 
@@ -805,7 +823,7 @@ notes = "..."                        # free text
   use with the switch on. Measured with one photo per person it **copied the sheet's layout into the video**
   instead of using it as a reference (`docs\build-provenance.md`, I7), so it is off by default and never chosen
   automatically when the adapter is installed; it waits for multi-view cast sheets. Its bundle is built on the
-  **official** transformer, whatever is in `overrides\transformer\` (I8, see *Identity hold*).
+  **official** transformer, even with `IATDN_USE_TRANSFORMER_OVERRIDE=1` (I8, see *Identity hold*).
 - **Checks at startup (from the file header, no weights read):** every pair is
   complete, **every** target is a weight of the LTX-2.5 transformer (nothing is
   silently dropped), and the factor shapes fit those weights. `base_model` is

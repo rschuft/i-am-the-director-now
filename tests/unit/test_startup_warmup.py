@@ -136,6 +136,14 @@ def test_main_refuses_an_unknown_disable_overrides_value(monkeypatch, recorder, 
     assert "IATDN_DISABLE_OVERRIDES='directr'" in caplog.text and recorder.warm_up == []
 
 
+def test_main_refuses_an_unknown_transformer_override_value(monkeypatch, recorder, caplog) -> None:
+    monkeypatch.setenv("IATDN_USE_TRANSFORMER_OVERRIDE", "remix")
+    monkeypatch.setattr(entry.AppServer, "run", lambda self: pytest.fail("the app must not start"))
+    with caplog.at_level(logging.ERROR, logger="i_am_the_director_now"):
+        assert entry.main([]) == 2
+    assert "IATDN_USE_TRANSFORMER_OVERRIDE='remix'" in caplog.text and recorder.warm_up == []
+
+
 def test_main_refuses_an_unusable_state_root_before_anything_starts(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(entry, "configure_logging", lambda: None)
     monkeypatch.setattr(entry, "rotate_logs", lambda paths: pytest.fail("logs rotated"))

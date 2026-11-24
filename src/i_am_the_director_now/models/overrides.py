@@ -47,6 +47,12 @@ default (``.local\\models\\downloaded``, never modified). An empty or absent slo
   those; unset, empty, ``0`` or ``false`` is normal behaviour, anything else a startup error. An
   ignored slot is reported ``disabled`` and its files are neither hashed nor opened: the bundle
   id is exactly the one of an empty slot.
+* The ``transformer`` slot is opt-in (the Owner's decision of 2026-11-23: the official LTX transformer
+  is the default video transformer for every scene). Its override is adopted only when the launch
+  sets ``IATDN_USE_TRANSFORMER_OVERRIDE=1`` ("use my transformer override",
+  :func:`transformer_override_opted_in`); otherwise the slot is reported ``disabled`` with
+  :data:`NOT_OPTED_IN_REASON`, never hashed or opened, and the bundle uses the downloaded
+  transformer. Every other slot (the text encoder included) is adopted as before.
 * ``manifest.toml`` is optional provenance. It is validated when present (unknown keys, a wrong
   family/format or another recipe id reject the slot) and can never make a structurally
   different file acceptable.
@@ -117,6 +123,13 @@ DISABLE_ENV = "IATDN_DISABLE_OVERRIDES"
 DISABLED_REASON = f"disabled by {DISABLE_ENV}"
 _DISABLE_ALL = ("1", "true", "all")
 _DISABLE_NONE = ("", "0", "false")
+# Post-S13 (Owner decision 2026-11-23): the transformer override is used only when the launch opts in.
+TRANSFORMER_OPT_IN_ENV = "IATDN_USE_TRANSFORMER_OVERRIDE"
+OPT_IN_SLOT = "transformer"
+NOT_OPTED_IN_REASON = ("not used: the official LTX transformer is the default; to use my transformer override, set "
+                       f"{TRANSFORMER_OPT_IN_ENV}=1 before starting the app")  # fmt: skip
+OFFICIAL_REASON = "not used in this bundle: it renders on the official LTX transformer (Ingredients)"
+_ON, _OFF = ("1", "true", "yes", "on"), ("", "0", "false", "no", "off")
 DEFAULT, OVERRIDE = "default", "override"
 
 HASH_CACHE_SCHEMA = "i-am-the-director-now.model-hashes.v1"
@@ -173,6 +186,25 @@ def disabled_slots(environ: Any = None) -> frozenset[str]:
             f"0, false or empty (none), or a comma-separated list of slots: {', '.join(SLOTS)}"
         )
     return frozenset(names)
+
+
+def transformer_override_opted_in(environ: Any = None) -> bool:
+    """Whether this launch uses the ``transformer`` slot's override (``IATDN_USE_TRANSFORMER_OVERRIDE``; default:
+    ``os.environ``). Unset, empty, ``0``/``false``/``no``/``off``: no (the official transformer); ``1``/``true``/``yes``/
+    ``on``: yes. Anything else raises :class:`OverrideSettingError` (a startup error, never ignored)."""
+    raw = (os.environ if environ is None else environ).get(TRANSFORMER_OPT_IN_ENV, "")
+    value = raw.strip().lower()
+    if value in _ON:
+        return True
+    if value in _OFF:
+        return False
+    raise OverrideSettingError(f"{TRANSFORMER_OPT_IN_ENV}={raw!r}: use 1 (use my transformer override) or 0 / empty "
+                               "(the official transformer, the default)")  # fmt: skip
+
+
+def opt_in_setting(opted_in: bool) -> str:
+    """The canonical ``IATDN_USE_TRANSFORMER_OVERRIDE`` value for a child process."""
+    return "1" if opted_in else "0"
 
 
 def disabled_setting(slots: frozenset[str]) -> str:
@@ -611,23 +643,25 @@ def _override_identity(
     return FileIdentity(role, OVERRIDE, ref, path, os.stat(path).st_size, hashes.sha256(path), descriptor, fmt)
 
 
-def _disabled_report(root: Path, slot: str) -> SlotReport | None:
-    """The report of a slot ignored by ``IATDN_DISABLE_OVERRIDES``: its entry names only (nothing is
-    opened or hashed); ``None`` when the slot is empty anyway."""
+def _disabled_report(root: Path, slot: str, reason: str = DISABLED_REASON) -> SlotReport | None:
+    """The report of a slot this launch ignores (``IATDN_DISABLE_OVERRIDES``, or ``reason``): its entry names only
+    (nothing is opened or hashed); ``None`` when the slot is empty anyway."""
     names = _names(root / slot)
-    return SlotReport(slot, DISABLED, names, DISABLED_REASON) if names else None
+    return SlotReport(slot, DISABLED, names, reason) if names else None
 
 
 def select_ltx_overrides(
-    root: Path, defaults: dict[str, Path], hashes: HashCache, disabled: frozenset[str] = frozenset()
+    root: Path, defaults: dict[str, Path], hashes: HashCache, disabled: frozenset[str] = frozenset(),
+    reasons: dict[str, str] | None = None,
 ) -> tuple[dict[str, FileIdentity], tuple[SlotReport, ...]]:
-    """Adopted LTX overrides by role, and a report for every non-empty LTX slot (LoRAs: :func:`select_lora_slot`)."""
+    """Adopted LTX overrides by role, and a report for every non-empty LTX slot (LoRAs: :func:`select_lora_slot`).
+    ``reasons``: why a slot in ``disabled`` is ignored, when not ``IATDN_DISABLE_OVERRIDES``."""
     headers = {slot: _lazy(read_safetensors_header, defaults[role]) for slot, role in LTX_SLOTS.items()}
     adopted: dict[str, FileIdentity] = {}
     reports: list[SlotReport] = []
     for slot, role in LTX_SLOTS.items():
         if slot in disabled:
-            if (report := _disabled_report(root, slot)) is not None:
+            if (report := _disabled_report(root, slot, (reasons or {}).get(slot, DISABLED_REASON))) is not None:
                 reports.append(report)
             continue
         try:

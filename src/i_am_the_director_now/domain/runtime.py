@@ -2385,6 +2385,17 @@ class HoldOptions:
                 "hold_bundles": self.hold_bundles, "official_note": self.official_note}  # fmt: skip
 
 
+def with_selection_env(worker_config: Any, disabled: frozenset[str], opted_in: bool) -> Any:
+    """``worker_config`` with the launch's model-selection switches in its environment (S11
+    ``IATDN_DISABLE_OVERRIDES``; the Owner's 2026-11-23 ``IATDN_USE_TRANSFORMER_OVERRIDE``), replacing any given, so the
+    worker's own re-selection adopts exactly the launch's bundle."""
+    from i_am_the_director_now.models.overrides import DISABLE_ENV, TRANSFORMER_OPT_IN_ENV, disabled_setting, opt_in_setting
+
+    kept = tuple((k, v) for k, v in worker_config.extra_env if k not in (DISABLE_ENV, TRANSFORMER_OPT_IN_ENV))
+    return dataclasses.replace(worker_config, extra_env=(
+        *kept, (DISABLE_ENV, disabled_setting(disabled)), (TRANSFORMER_OPT_IN_ENV, opt_in_setting(opted_in))))
+
+
 def identity_hold_options(settings: Any, gpu: Any, disabled: frozenset[str]) -> HoldOptions:
     """Identity hold's mechanisms and bundles for a launch whose plain LTX bundle is ``gpu``.
 
@@ -2507,7 +2518,7 @@ def start_scene_runtime(
         pinned_bundle_probe,
     )
     from i_am_the_director_now.media.ffmpeg import FFmpegTools
-    from i_am_the_director_now.models.overrides import DISABLE_ENV, disabled_setting, disabled_slots
+    from i_am_the_director_now.models.overrides import disabled_slots, transformer_override_opted_in
     from i_am_the_director_now.models.resolver import BundleUnavailableError, launch_report, select_bundle
     from i_am_the_director_now.steering.director import start_director_service
     from i_am_the_director_now.steering.prompts import PromptCatalog
@@ -2515,15 +2526,17 @@ def start_scene_runtime(
     # Model overrides are read here, once per launch (S11): every worker generation of this launch
     # gets the same pinned bundle id, and the director is selected (with its fallback) at its start.
     # IATDN_DISABLE_OVERRIDES is parsed once too (an unknown value raises OverrideSettingError) and
-    # handed to the worker explicitly, so its own re-selection ignores exactly the same slots.
+    # handed to the worker explicitly, so its own re-selection ignores exactly the same slots. So is the transformer
+    # override's opt-in (IATDN_USE_TRANSFORMER_OVERRIDE, off by default: the official transformer for every scene).
     disabled = disabled_slots()
+    opted_in = transformer_override_opted_in()
     from i_am_the_director_now.training import export as trained_loras
 
     removed = trained_loras.purge_scheduled(settings.training_dir)  # post-S13 L1b: deleted actors' LoRAs, before selection
     if removed:
         _startup_log.info("removed %d trained LoRA folder(s) of deleted actors", len(removed))
     try:
-        gpu = select_bundle(settings, "ltx", disabled=disabled)
+        gpu = select_bundle(settings, "ltx", disabled=disabled, transformer_override=opted_in)
     except (BundleUnavailableError, ValueError, OSError) as exc:
         raise WorkerUnavailable(BUNDLE_MISSING_MESSAGE) from exc
     hold = identity_hold_options(settings, gpu, disabled)
@@ -2537,8 +2550,7 @@ def start_scene_runtime(
         # its default (the pre-D-ui first-use copy of the director prompt) as unedited.
         prompts = PromptCatalog.for_settings(settings)
         worker_config = worker_config or default_worker_config(settings)
-        worker_env = tuple((k, v) for k, v in worker_config.extra_env if k != DISABLE_ENV)
-        worker_config = dataclasses.replace(worker_config, extra_env=(*worker_env, (DISABLE_ENV, disabled_setting(disabled))))
+        worker_config = with_selection_env(worker_config, disabled, opted_in)
         client = GpuWorkerClient(worker_config, bundle_probe=pinned_bundle_probe(gpu.bundle_id), variants=hold.variants)
         service = start_director_service(settings, disabled=disabled, catalog=prompts)
     except BaseException:
@@ -2548,7 +2560,7 @@ def start_scene_runtime(
 
     def reselect() -> GpuSelection:
         """Post-S13 L1b: the models selected again (a trained LoRA was added), as at launch."""
-        again = select_bundle(settings, "ltx", disabled=disabled)
+        again = select_bundle(settings, "ltx", disabled=disabled, transformer_override=opted_in)
         options = identity_hold_options(settings, again, disabled)
         record_lora_detections(store, again)
         report = launch_report(service.selection, again, settings, director_fallback=service.fallback_reason)
