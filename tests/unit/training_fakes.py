@@ -123,7 +123,8 @@ def fake_backgrounds(child: FakeChild, tiny: tuple[int, ...] = (), after=None) -
     """The driver's ``backgrounds`` command (post-S13 C2c): each item's crop with its outer band painted in the
     item's plain colour (a stand-in cut-out at the crop's size), the step's events. Post-S13 C2d, ``mask``: the same
     ellipse as the person's probability through the real loss-mask rule (``tiny``: those items' person is a small
-    dot, below the coverage guard), the overlays and the masks file; ``after(child)`` runs before the exit."""
+    dot, below the coverage guard), the overlays and the masks file (post-S13 C2e: and the person cut out for the
+    describer, the real ``masked_outputs``); ``after(child)`` runs before the exit."""
     import numpy as np
     from PIL import Image, ImageDraw
 
@@ -143,10 +144,10 @@ def fake_backgrounds(child: FakeChild, tiny: tuple[int, ...] = (), after=None) -
         ImageDraw.Draw(mask).ellipse(box, fill=255)
         Path(item["dest"]).parent.mkdir(parents=True, exist_ok=True)
         if masking:
-            record = backgrounds.loss_mask_record(np.asarray(mask, dtype=np.float32) / 255.0)
-            out = image if record["guarded"] else Image.fromarray(backgrounds.mask_overlay(np.asarray(image),
-                                                                                            record["rows"]))  # fmt: skip
-            out.save(item["dest"], format="PNG")
+            record, out, person = backgrounds.masked_outputs(np.asarray(image), np.asarray(mask, np.float32) / 255.0)
+            Image.fromarray(out).save(item["dest"], format="PNG")
+            if item.get("person"):
+                Image.fromarray(person).save(item["person"], format="PNG")
             masks.append({"photo_id": item["photo_id"], "media": item["media"], "width": w, "height": h, **record})
         else:
             cut = Image.new("RGB", image.size, tuple(item["color"]))

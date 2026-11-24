@@ -12,7 +12,8 @@ load; post-S13 C2a: host RAM and VRAM measured before and after the stop and che
 ``training/handoff.py``) -> ``preprocessing`` (post-S13 C2c: first, when the background setting replaces them, the
 photos' backgrounds in their own GPU process, ``training/backgrounds.py``, kept with a recorded reason when that is
 not possible; post-S13 C2d: or, for ``mask``, the same process makes each crop's loss mask, which the ``train`` step
-gets; then latents and caption embeddings) -> ``loading`` (the quantized
+gets; post-S13 C2e: then, when the backgrounds were replaced or masked, the CPU director describes what is trained
+(:meth:`TrainingRunner._describe_trained`); then latents and caption embeddings) -> ``loading`` (the quantized
 transformer, block by block) -> ``training`` (step / total, loss, ETA; post-S13 C2a: a result sample at step 0 and every
 ``recipe.VALIDATION_EVERY`` steps) -> ``exporting`` (the last checkpoint with its metadata into
 ``training\\loras\\<actor id>-<n>``, atomically; then the LoRA detection must find an identity LoRA with the actor's
@@ -140,6 +141,8 @@ class _Live:
     matted: int = 0
     matte_total: int = 0
     masking: bool = False  # post-S13 C2d: the step makes loss masks
+    describing: bool = False  # post-S13 C2e: the director describes what is trained
+    described: int = 0
     prepared: dict[str, Any] | None = None
     child: ManagedChild | None = None
     cancel: threading.Event = field(default_factory=threading.Event)
@@ -348,20 +351,100 @@ class TrainingRunner:
             finally:
                 live.preparing_backgrounds = False
                 record["s"] = round(time.time() - started, 1)
+        captions = self._describe_trained(live, stills, record, request if plan["used"] != backgrounds.KEEP else None)
+        if captions is not None:
+            record["captions"] = captions["record"]
         if backgrounds.replaces(record["used"]):
-            rows = [(f"{backgrounds.PREPARED_DIR}/{s.photo_id}.png",
-                     backgrounds.training_caption(s.caption, record["used"], i)) for i, s in enumerate(stills)]  # fmt: skip
+            texts = captions["texts"] if captions is not None else [
+                backgrounds.training_caption(s.caption, record["used"], i) for i, s in enumerate(stills)]  # fmt: skip
+            rows = [(f"{backgrounds.PREPARED_DIR}/{s.photo_id}.png", text)
+                    for s, text in zip(stills, texts, strict=True)]  # fmt: skip
             paths.dataset_file.write_text(json.dumps(recipe.dataset_rows(rows), indent=1, ensure_ascii=False) + "\n",
                                           encoding="utf-8")  # fmt: skip
             summary = {**summary, "set_sha256": dataset.set_digest(
                 [(img["sha256"], caption) for img, (_path, caption) in zip(record["images"], rows, strict=True)])}  # fmt: skip
+        elif record["used"] == backgrounds.MASK and captions is not None:  # post-S13 C2e: the crops, new captions
+            rows = [(f"{dataset.STILLS_DIR}/{s.photo_id}.png", text) for s, text in zip(stills, captions["texts"],
+                                                                                         strict=True)]  # fmt: skip
+            paths.dataset_file.write_text(json.dumps(recipe.dataset_rows(rows), indent=1, ensure_ascii=False) + "\n",
+                                          encoding="utf-8")  # fmt: skip
+            summary = {**summary, "set_sha256": dataset.set_digest(
+                [(s.sha256, text) for s, text in zip(stills, captions["texts"], strict=True)])}  # fmt: skip
         (job_dir / backgrounds.PREPARED_FILE).write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
         summary = {**summary, "backgrounds": {k: record[k] for k in ("mode", "used", "reason", "model", "s")}}
+        if "captions" in record:  # post-S13 C2e: what the captions describe, and why
+            summary["backgrounds"]["captions"] = {k: v for k, v in record["captions"].items() if k != "images"}
         if record.get("loss_masks"):  # post-S13 C2d
             summary["backgrounds"]["loss_masks"] = record["loss_masks"]
         live.prepared = self.prepared_view(live.job_id)
         self.rows.update(live.job_id, {"dataset_json": summary})
         return summary
+
+    def _describe_trained(self, live: _Live, stills: list[dataset.Still], record: dict[str, Any],
+                          request: dict[str, Any] | None) -> dict[str, Any] | None:  # fmt: skip
+        """Post-S13 C2e: the captions of what the trainer learns, described by the CPU director (see
+        ``training/backgrounds.py``): ``grey`` / ``varied``: each prepared image; ``mask``: each crop's person cut out
+        onto a plain background. Returns None for ``keep`` by choice (today's captions); else ``texts`` (the trainer's
+        captions, without the trigger, in the set's order) and ``record`` (what each caption describes, and why).
+
+        A caption the user wrote, a photo the director could not describe, and every photo of a job whose backgrounds
+        were kept (no model, a failed step) or without a director get today's caption (with the caption rule of the
+        mode used), and the record says why."""
+        used = record["used"]
+        if record["mode"] == backgrounds.KEEP:
+            return None
+        todays = [backgrounds.training_caption(s.caption, used, i) if backgrounds.replaces(used) else s.caption
+                  for i, s in enumerate(stills)]  # fmt: skip
+        source = "person" if used == backgrounds.MASK else "prepared"
+        if used == backgrounds.KEEP:
+            return {"texts": todays, "record": {
+                "source": "crop", "described": 0, "kept": len(stills),
+                "reason": "the backgrounds were kept, so the captions describe the crops as they are"}}  # fmt: skip
+        captioner = getattr(self.cast, "captioner", None)
+        if captioner is None:
+            return {"texts": todays, "record": {
+                "source": "crop", "described": 0, "kept": len(stills),
+                "reason": "the director is not running, so the captions describe the crops as they are"}}  # fmt: skip
+        assert request is not None
+        texts: list[str] = []
+        images: list[dict[str, Any]] = []
+        previous: str | None = None
+        started = time.time()
+        live.describing, live.described = True, 0
+        self._persist(live, force=True)
+        try:
+            for index, (still, item) in enumerate(zip(stills, request["items"], strict=True)):
+                if live.cancel.is_set():
+                    raise _Cancelled()
+                why = None
+                text = ""
+                image = Path(item["person"] if used == backgrounds.MASK else item["dest"])
+                if still.origin == "edited":
+                    why = "the user's caption"
+                elif not image.is_file():
+                    why = "the background step left no image to describe"
+                else:
+                    try:
+                        result = captioner.caption_image(image, previous, note=backgrounds.caption_note(used, index))
+                        description, failure = result.text, result.failure
+                    except Exception as exc:  # noqa: BLE001 - one photo keeps its caption; the job goes on
+                        description, failure = None, type(exc).__name__
+                    if description:
+                        text = backgrounds.described_caption(description, used, index)
+                        why = None if text else "the description said nothing about the person"
+                        previous = previous or (description if text else None)
+                    else:
+                        why = f"the director could not describe it ({failure})"[:200]
+                texts.append(text if why is None else todays[index])
+                images.append({"photo_id": still.photo_id, "described": why is None, "reason": why})
+                live.described = index + 1
+        finally:
+            live.describing = False
+        described = sum(1 for i in images if i["described"])
+        _log.info("training job %s: %d of %d captions describe what is trained", live.job_id, described, len(stills))
+        return {"texts": texts, "record": {"source": source, "described": described, "kept": len(stills) - described,
+                                           "reason": None, "s": round(time.time() - started, 1),
+                                           "images": images}}  # fmt: skip
 
     def _check_prepared(self, request: dict[str, Any], stills: list[dataset.Still]) -> list[dict[str, Any]]:
         """Every prepared image exists and is a PNG at its crop's size; their records (file, SHA-256, background)."""
@@ -514,6 +597,8 @@ class TrainingRunner:
             label = SAMPLING_LABEL
         if live.preparing_backgrounds:  # post-S13 C2c: inside "preprocessing", before the encoding
             label, step, total = MASKS_LABEL if live.masking else BACKGROUNDS_LABEL, live.matted, live.matte_total
+        elif live.describing:  # post-S13 C2e: after the backgrounds, before the encoding
+            label, step, total = DESCRIBING_LABEL, live.described, live.matte_total
         return {"job_id": live.job_id, "actor_id": live.actor_id, "state": live.state, "label": label,
                 "step": step, "total": total, "loss": live.loss, "eta_s": eta,
                 "elapsed_s": round(time.time() - live.started, 1), "message": live.message, "lora_id": live.lora_id,
@@ -854,6 +939,7 @@ class TrainingRunner:
 SAMPLING_LABEL = "Rendering a result sample"
 BACKGROUNDS_LABEL = "Removing the photos' backgrounds"  # post-S13 C2c
 MASKS_LABEL = "Finding the person in each photo"  # post-S13 C2d: the loss masks
+DESCRIBING_LABEL = "Describing what is trained"  # post-S13 C2e: the captions of the prepared images
 JOB_ID = re.compile(r"^train_[0-9a-f]{16}$")
 RESULT_LOSS_POINTS = 300  # loss points the Cast's curve gets
 

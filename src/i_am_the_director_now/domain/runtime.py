@@ -364,9 +364,10 @@ class ServiceDirector:
         ``family``: the image-edit model family that edits the still (its prompting guide, post-S13 PE)."""
         return self.service.director.end_state(image, action, family=family)
 
-    def caption_image(self, image: Path, previous: str | None = None) -> Any:
-        """A cast crop's training caption (post-S13 L1a), drafted by the resident director."""
-        return self.service.director.caption_image(image, previous)
+    def caption_image(self, image: Path, previous: str | None = None, *, note: str | None = None) -> Any:
+        """A cast crop's training caption (post-S13 L1a), drafted by the resident director; ``note`` (post-S13 C2e):
+        what the image is when a training job describes the image it trains."""
+        return self.service.director.caption_image(image, previous, note=note)
 
     def caption_key(self) -> tuple[str, str]:
         """``(director id, caption request SHA-256)``: with the crop's SHA-256, a caption draft's cache key."""

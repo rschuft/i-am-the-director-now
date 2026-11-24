@@ -926,11 +926,12 @@ class Director:
         return self._resolve(MODE_CONTINUATION, instruction, messages, source, timeout_s, described, started,
                              lighting_requested=changes_lighting(instruction))
 
-    def caption_image(self, image: Path, previous: str | None = None, *,
+    def caption_image(self, image: Path, previous: str | None = None, *, note: str | None = None,
                       timeout_s: float | None = None) -> CaptionResult:  # fmt: skip
         """A training caption of a cast crop (post-S13 L1a): what is visible only; ``previous`` keeps the wording of
-        the same actor's lasting features consistent. One request; nothing is cached here."""
-        return caption_with(self._transport, self.bundle_id, image, previous,
+        the same actor's lasting features consistent; ``note`` (post-S13 C2e): what the image is when a training job
+        describes what it trains. One request; nothing is cached here."""
+        return caption_with(self._transport, self.bundle_id, image, previous, note=note,
                             timeout_s=CAPTION_TIMEOUT_S if timeout_s is None else timeout_s, clock=self._clock)
 
     def split_direction(self, text: str, *, timeout_s: float | None = None) -> Any:
@@ -1190,13 +1191,22 @@ class CaptionResult:
     request_sha256: str
 
 
-def caption_request_sha256() -> str:
-    """The caption request revision (its system text and task), part of a draft's cache key."""
-    return hashlib.sha256(f"{CAPTION_SYSTEM}\n\n{CAPTION_TASK}".encode("utf-8")).hexdigest()
+def _caption_task(note: str | None) -> str:
+    return CAPTION_TASK if not note else f"{CAPTION_TASK}\n\n{note}"
 
 
-def caption_messages(image_url: str, previous: str | None) -> list[dict]:
-    task = CAPTION_TASK if not previous else f"{CAPTION_TASK}\n\n{CAPTION_CONTEXT.format(previous=previous)}"
+def caption_request_sha256(note: str | None = None) -> str:
+    """The caption request revision (its system text and task; post-S13 C2e: with the note about what the image is,
+    when there is one), part of a draft's cache key."""
+    return hashlib.sha256(f"{CAPTION_SYSTEM}\n\n{_caption_task(note)}".encode("utf-8")).hexdigest()
+
+
+def caption_messages(image_url: str, previous: str | None, note: str | None = None) -> list[dict]:
+    """The caption request; ``note`` (post-S13 C2e): what the image is when it is not the crop as it is (a training
+    job's prepared image or a masked crop's person, ``training/backgrounds.caption_note``)."""
+    task = _caption_task(note)
+    if previous:
+        task = f"{task}\n\n{CAPTION_CONTEXT.format(previous=previous)}"
     return build_messages(CAPTION_SYSTEM, task, image_url, "Task", CAPTION_USER_TEXT)
 
 
@@ -1206,15 +1216,18 @@ def guard_caption(content: str, finish_reason: str | None = None) -> str:
 
 
 def caption_with(transport: ChatTransport, director_id: str, image: Path, previous: str | None = None, *,
-                 timeout_s: float = CAPTION_TIMEOUT_S, clock: Any = time.perf_counter) -> CaptionResult:  # fmt: skip
-    """Draft one caption of ``image`` through the director's chat ``transport`` (one request)."""
-    request = caption_request_sha256()
+                 note: str | None = None, timeout_s: float = CAPTION_TIMEOUT_S,
+                 clock: Any = time.perf_counter) -> CaptionResult:  # fmt: skip
+    """Draft one caption of ``image`` through the director's chat ``transport`` (one request; ``note``: see
+    :func:`caption_messages`)."""
+    request = caption_request_sha256(note)
     started = clock()
     failure = None
     try:
         data, mime = read_image(image)
         previous = neutralize_markup(previous)[:MAX_CAPTION_CHARS] if previous else None
-        payload = build_payload(director_id, caption_messages(image_data_url(data, mime), previous), CAPTION_MAX_TOKENS)
+        messages = caption_messages(image_data_url(data, mime), previous, note)
+        payload = build_payload(director_id, messages, CAPTION_MAX_TOKENS)
         reply = transport.chat(payload, timeout_s)
         text = guard_caption(reply.content, reply.finish_reason)
         return CaptionResult(text, None, round((clock() - started) * 1000.0, 1), director_id, request)

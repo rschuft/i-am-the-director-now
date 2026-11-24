@@ -133,7 +133,8 @@ def test_the_mode_its_label_and_what_it_leaves_unchanged() -> None:
     assert request["mode"] == "mask" and request["masks_file"] == str(Path("J") / backgrounds.LOSS_MASKS_FILE)
     assert request["rule"] == {"block_px": 32, "dilate_px": 8, "token_coverage": 0.10, "min_fraction": 0.05}
     assert request["items"] == [{"photo_id": "p1", "src": str(Path("J/stills/p1.png")),
-                                 "dest": str(Path("J") / "prepared" / "p1.png"), "media": "stills/p1.png"}]  # fmt: skip
+                                 "dest": str(Path("J") / "prepared" / "p1.png"), "media": "stills/p1.png",
+                                 "person": str(Path("J") / "prepared" / "p1.person.png")}]  # fmt: skip
 
 
 def test_the_masks_file_round_trips_and_is_checked(tmp_path) -> None:

@@ -34,6 +34,7 @@ class Still:
     caption: str
     width: int
     height: int
+    origin: str | None = None  # the Cast caption's origin: "drafted" by the director or "edited" (post-S13 C2e)
 
 
 def usable(photo: dict[str, Any]) -> bool:
@@ -69,7 +70,7 @@ def stills_of(photos: list[dict[str, Any]], folder: Path) -> list[Still]:
         if not crop.is_file() or _sha256(crop) != p["crop_sha256"]:
             continue  # changed or gone since: not part of this set
         out.append(Still(p["photo_id"], crop, p["crop_sha256"], " ".join(p["caption"].split()),
-                         int(p["crop_width"]), int(p["crop_height"])))  # fmt: skip
+                         int(p["crop_width"]), int(p["crop_height"]), p.get("caption_origin")))  # fmt: skip
     return out
 
 
