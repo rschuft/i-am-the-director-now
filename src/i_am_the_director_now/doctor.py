@@ -407,14 +407,14 @@ def check_models(ctx: Context, states: Sequence[BundleState] | None = None) -> l
     checks = []
     for state in states if states is not None else bundle_states(ctx):
         name = f"models.{state.name}"
+        if state.name == "duration-head" and not state.installed:  # post-S13 D6: optional, the 10 s fallback
+            checks.append(Check(name, WARN, f"LTX-2.5 duration head: {state.detail}; every segment renders the "
+                                            "10 s fallback length", f"run {BOOTSTRAP} -Models"))  # fmt: skip
+            continue
         if state.installed:
             checks.append(Check(name, OK, state.detail))
             continue
         fix = f"run {BOOTSTRAP} -Models"
-        if state.name == "duration-head":  # post-S13 D6: optional; without it every segment is 10 s long
-            checks.append(Check(name, WARN, f"LTX-2.5 duration head: {state.detail}; every segment renders the "
-                                            "10 s fallback length", fix))  # fmt: skip
-            continue
         if state.name == "ltx" and not ctx.hf_logged_in():
             fix = (f"accept the license at {LTX_LICENSE_URL}, run {HF_LOGIN}, then {BOOTSTRAP} -Models "
                    "(about 71 GB)")  # fmt: skip
