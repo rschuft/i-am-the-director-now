@@ -478,13 +478,16 @@ or fictional characters. The app detects and proposes; you only correct.
    and sun-lit flyaway hairs can show as light strands on the grey. **Outfit** (optional, next to the button): leave it
    blank to keep the clothes in the photos, or type an outfit such as `black running jacket and grey leggings` to
    dress every view in it (the face, hair, skin tone, age and build are kept); the sheet and each view say which
-   outfit they were made in, and **Redo** keeps the view's outfit. Measured (`dev\sheets_c2g\RESULTS.md`): the
-   requested outfit appeared in every view of every test sheet with nothing of the old clothes left, but garments you
-   do not name are left to the model (a dress changed its sleeves and length between views; the photos' hiking boots
-   stayed), the face matches the photos a little less than a blank sheet's, and in video Ingredients kept the new
-   outfit while the actor's trained LoRA tinted it toward the photos' colour in 2 of 3 clips. The prompt's words are
-   files you can change: `config\guidance\tasks\sheet-views.md` (used for every view; its comment explains the
-   `[outfit]` / `[pose]` / `[new-outfit]` lines and the `{face}` / `{outfit}` / `{new_outfit}` names) and
+   outfit they were made in, and **Redo** keeps the view's outfit. With an outfit the views are made from the face
+   photo alone (the full-body photo would bring its own clothes back, e.g. hiking boots), so they are faster too.
+   Be specific (colour, sleeves, length): anything you leave unnamed can differ between the views. Measured
+   (`dev\sheets_c2g\RESULTS.md`): the requested outfit appeared in every view of every test sheet with nothing of the
+   old clothes left; a plain "red summer dress" changed its sleeves and length between views; the face matches the
+   photos a little less than a blank sheet's; and the **face close-up comes out wider** (head to waist) than without an
+   outfit, which two wordings did not fix. In video, Ingredients kept the new outfit while the actor's trained LoRA
+   tinted it toward the photos' colour in 2 of 3 clips. The prompt's words are files you can change:
+   `config\guidance\tasks\sheet-views.md` (used for every view; its comment explains the `[outfit]` / `[pose]` /
+   `[new-outfit]` / `[close-up]` lines and the `{face}` / `{outfit}` / `{new_outfit}` names) and
    `sheet-views.<view>.md` (what each view shows). To use your own, put a file with the same name in
    `.local\config\guidance\tasks\`; it is read at the next sheet job, and an unusable one is reported with the view and
    not used. A copy of `sheet-views.md` made before the Outfit box has no `{new_outfit}` line: a sheet with an outfit
