@@ -16,8 +16,12 @@ file, one JSON object per line (``phase``, ``load``, ``view``, ``step``, ``view_
 **Memory.** The RTX 5090's 32 GiB and this machine's ~61 GiB of RAM decide how a family loads (measured in L1c,
 ``dev/cast_l1c/RESULTS.md``); torch is capped at the GPU's total minus ``headroom_gib`` so that much VRAM stays free.
 
-* **flux2-klein** (4B transformer 7.2 GiB + Qwen3-4B text encoder 7.0 GiB, BF16): the whole pipeline on the GPU,
-  loaded straight to it (``device_map="cuda"``), as the card runs it.
+* **flux2-klein** (4B transformer 7.2 GiB + Qwen3-4B text encoder 7.0 GiB, BF16): the whole pipeline on the GPU, as
+  the card runs it. Post-S13 W1: the transformer and the text encoder are built empty and filled tensor by tensor from
+  their safetensors files by positional reads (:func:`load_positional`: nothing is mapped, so host RAM holds one tensor
+  at a time instead of a whole mapped file; HR measured the mapped load lowering available RAM by up to 8.3 GiB),
+  straight onto the GPU in BF16, then handed to the pipeline; the VAE, tokenizer and scheduler load as before. A
+  single-file transformer (another naming) still loads through ``from_single_file``.
 * **qwen-image-edit** (20B transformer 38 GiB BF16 + Qwen2.5-VL-7B text encoder 15.4 GiB): neither fits beside the
   other, and the transformer alone does not fit at BF16. So, in two phases in this process: (1) the text encoder and
   the VAE on the GPU encode every view's prompt with its input pictures (the pipeline's own ``encode_prompt``), then
@@ -157,6 +161,81 @@ def load_transformer_fp8(transformer_cls: Any, config_dir: Path, files: list[Pat
     return model
 
 
+def load_positional(model: Any, files: list[Path], *, dtype: Any, events: Events, part: str,
+                    prefixes: tuple[str, ...] = (), device: str = "cuda") -> list[str]:  # fmt: skip
+    """Fill the empty (meta) ``model`` tensor by tensor from ``files`` onto ``device`` in ``dtype`` (post-S13 W1).
+
+    Positional reads (``PositionalSafeOpen``: the header plus one ``readinto`` per tensor, nothing mapped), so the
+    host holds one tensor at a time. Every tensor in the files must belong to the model (else ``ValueError``); returns
+    the parameters and persistent buffers the files did not fill (tied weights are tied afterwards by the caller)."""
+    from accelerate.utils import set_module_tensor_to_device
+
+    from i_am_the_director_now.inference.ltx_adapter import PositionalSafeOpen
+
+    wanted = {name for name, _ in model.named_parameters()} | {
+        name for name, _ in model.named_buffers() if not _non_persistent(model, name)}  # fmt: skip
+    loaded: set[str] = set()
+    readers = [PositionalSafeOpen(f) for f in files]
+    total = sum(len(r.keys()) for r in readers)
+    done = 0
+    for reader in readers:
+        for key in reader.keys():
+            name = _strip(key, prefixes)
+            done += 1
+            if name not in wanted:
+                raise ValueError(f"{part}: the file has a tensor the model does not: {name}")
+            tensor = reader.get_tensor(key)
+            set_module_tensor_to_device(model, name, device, value=tensor.to(device, dtype=dtype), dtype=dtype)
+            loaded.add(name)
+            del tensor
+            if done % 100 == 0 or done == total:
+                events.emit("load", part=part, done=done, total=total, **memory())
+    missing = sorted(wanted - loaded)
+    return missing
+
+
+def _non_persistent(model: Any, name: str) -> bool:
+    module_name, _, buffer = name.rpartition(".")
+    module = model.get_submodule(module_name) if module_name else model
+    return buffer in getattr(module, "_non_persistent_buffers_set", set())
+
+
+def klein_transformer(folder: Path, events: Events) -> Any:
+    """klein's diffusers transformer, positionally filled (see the module)."""
+    import torch
+    from accelerate import init_empty_weights
+    from diffusers import Flux2Transformer2DModel
+
+    config = Flux2Transformer2DModel.load_config(str(folder / "transformer"))
+    with init_empty_weights():
+        model = Flux2Transformer2DModel.from_config(config)
+    missing = load_positional(model, sorted((folder / "transformer").glob("*.safetensors")), dtype=torch.bfloat16,
+                              events=events, part="transformer")  # fmt: skip
+    if missing:
+        raise ValueError(f"the transformer files lack {len(missing)} tensors (e.g. {missing[0]})")
+    model.to("cuda")  # non-persistent buffers built at init
+    return model.eval()
+
+
+def klein_text_encoder(folder: Path, events: Events) -> Any:
+    """klein's Qwen3 text encoder, positionally filled (see the module); its tied output head is tied after."""
+    import torch
+    from accelerate import init_empty_weights
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    config = AutoConfig.from_pretrained(str(folder / "text_encoder"))
+    with init_empty_weights():
+        model = AutoModelForCausalLM.from_config(config, dtype=torch.bfloat16)
+    missing = load_positional(model, sorted((folder / "text_encoder").glob("*.safetensors")), dtype=torch.bfloat16,
+                              events=events, part="text_encoder")  # fmt: skip
+    model.tie_weights()  # the output head shares the filled input embedding (tie_word_embeddings)
+    still = [name for name, p in model.named_parameters(remove_duplicate=False) if p.is_meta]
+    if still:
+        raise ValueError(f"the text encoder files lack {len(still)} tensors (e.g. {still[0]}; files lack {missing[:1]})")
+    model.to("cuda")  # non-persistent buffers (rotary) built at init
+    return model.eval()
+
+
 def _by_dtype(model: Any) -> dict[Any, list[Any]]:
     out: dict[Any, list[Any]] = {}
     for p in model.parameters():
@@ -254,11 +333,16 @@ class Flux2Klein:
         bf16 = torch.bfloat16
         events.emit("phase", phase="pipeline", **memory())
         extra: dict[str, Any] = {}
+        if job.get("loras"):
+            raise ValueError("the flux2-klein recipe uses no LoRA")
         if model["layout"] == "single-file":
             extra["transformer"] = Flux2Transformer2DModel.from_single_file(model["path"], config=str(folder),
                                                                             subfolder="transformer", torch_dtype=bf16)  # fmt: skip
-        if job.get("loras"):
-            raise ValueError("the flux2-klein recipe uses no LoRA")
+        else:
+            extra["transformer"] = klein_transformer(folder, events)
+            events.emit("loaded", part="transformer", **memory())
+        extra["text_encoder"] = klein_text_encoder(folder, events)
+        events.emit("loaded", part="text_encoder", **memory())
         pipe = Flux2KleinPipeline.from_pretrained(str(folder), torch_dtype=bf16, device_map="cuda", **extra)
         pipe.set_progress_bar_config(disable=True)
         self.pipe = pipe

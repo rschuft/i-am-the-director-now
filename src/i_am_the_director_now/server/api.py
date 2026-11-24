@@ -51,6 +51,12 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          (the direction's toggle; absent: the switch decides) and ``POST /api/seed`` a ``hold``
                          field (the new scene's switch). ``GET /api/state`` ``hold``: the switch and the image
                          model; each revision's ``hold``: what its render did (held, or released and why).
+``PUT /api/next-scene``  ``{"preparing": bool, "hold": bool}`` (post-S13 W1): the page opened (``preparing``) or
+                         closed the starting-image panel and its Hold choice: while it is open the idle GPU worker
+                         switches early to the next scene's bundle (and klein loads early for a held new scene);
+                         closed without starting, the current scene's bundle again. ``GET /api/state`` ``gpu``: what
+                         the GPU lane does ahead (``indicator``: warming_up | switching | loading_image_model | null,
+                         its words, the worker's warm-up and the last early action).
 ``POST /api/playback``   Browser lease heartbeat/release (:mod:`..media.leases`), journaled
                          in SQLite by the runtime; the S12 reclaimer never retires leased media.
 ``GET /media/{id}/{file}`` Published bundle files (manifest-listed names only) and the
@@ -682,6 +688,12 @@ class HoldBody(BaseModel):
     enabled: StrictBool
 
 
+class NextSceneBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    preparing: StrictBool
+    hold: StrictBool = False
+
+
 class PromptBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(max_length=64_000)
@@ -862,6 +874,12 @@ def identity_hold_view(rt: Any) -> dict[str, Any]:
     """The runtime's identity-hold view (post-S13 I5); a runtime without one has no adapter."""
     view = getattr(rt, "identity_hold_view", None)
     return dict(_NO_HOLD) if view is None else view()
+
+
+def gpu_view(rt: Any) -> dict[str, Any] | None:
+    """The GPU lane's early work as the page shows it (post-S13 W1); None for a runtime without it."""
+    view = getattr(rt, "gpu_view", None)
+    return None if view is None else view()
 
 
 def scene_hold_view(rt: Any) -> dict[str, Any] | None:
@@ -1411,6 +1429,7 @@ def create_app(
                 "split": split_view(rt),  # post-S13 D6: whether directions are split into parts
                 "queued_revisions": list(snap.queued_revisions),  # post-S13 D6: the direction's later parts
                 "hold": scene_hold_view(rt),  # post-S13 H1: the scene's "Hold" switch and the image model
+                "gpu": gpu_view(rt),  # post-S13 W1: warming up, switching early, loading the image model early
                 # Post-S13 L1b: why new segments are refused now (an actor's LoRA trains), or None.
                 "renders_paused": getattr(rt, "renders_paused", None),
                 "segments": _segments(rt, lib, snap),
@@ -1837,6 +1856,22 @@ def create_app(
         except RuntimeError:
             raise HTTPException(503, "the scene runtime is not running") from None
         return _json({"hold": view})
+
+    @app.put("/api/next-scene")
+    def put_next_scene(body: NextSceneBody) -> JSONResponse:
+        rt = runtime()
+        prepare = getattr(rt, "prepare_next_scene", None)
+        if prepare is None:
+            return _json({"gpu": None})
+        with preferences_lock:
+            size = (preferences["width"], preferences["height"])  # the size the next new scene renders at
+        try:
+            view = prepare(body.preparing, hold=body.hold, size=size)
+        except SubmissionRejected as exc:
+            return _json({"detail": str(exc), "gpu": gpu_view(rt)}, 409)
+        except RuntimeError:
+            raise HTTPException(503, "the scene runtime is not running") from None
+        return _json({"gpu": view})
 
     @app.put("/api/settings/tone-hold")
     def put_tone_hold(body: ToneHoldBody) -> JSONResponse:

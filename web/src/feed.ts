@@ -27,6 +27,8 @@ export const EVENT_KINDS = [
   "take.selected",
   // Post-S13 D6: a direction was split into parts (the page re-reads so the parts strip shows them at once).
   "direction.split",
+  // Post-S13 W1: the GPU lane's early work started or ended (warming up, switching early, loading the image model).
+  "gpu.worker",
 ] as const;
 
 const RETRY_MS = 2000;

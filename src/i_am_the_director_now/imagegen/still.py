@@ -23,6 +23,10 @@ switch is on and that free memory, minus an LTX render's measured need at the sc
 still leaves the headroom; otherwise the child exits after each still (``unload``). It is released when the scene
 ends, the hold switch goes off, rendering is paused for a reference sheet or a training, and when the app stops.
 Every still's choice and figures are returned for the render's recipe record.
+
+**Preload** (post-S13 W1, :meth:`KleinStills.preload`): when a scene's Hold switch turns on while the GPU is idle, the
+runtime loads klein early with the same checks and the same residency rule, but no edit (a job without views), so the
+first held direction finds it resident.
 """
 
 from __future__ import annotations
@@ -154,7 +158,7 @@ class StillJob:
 
 @dataclass
 class StillOutcome:
-    output: Path  # the raw edit (klein's size)
+    output: Path | None  # the raw edit (klein's size); None for a preload (post-S13 W1)
     residency: str  # RESIDENT | UNLOAD
     seconds: float | None  # the edit itself
     load_s: float  # 0 when klein was already resident
@@ -281,63 +285,92 @@ class KleinStills:
         if model is None:
             raise StillUnavailable(end_hold.NO_IMAGE_MODEL, note)
         with self._lock:
-            started = time.perf_counter()
-            loaded = self._alive()
-            if self._child is not None and not loaded:
-                self._stop("the image model had exited")
-            avail = self._host_available()
-            need = HOST_FLOOR_GIB + (0.0 if loaded else KLEIN_HOST_LOAD_GIB)
-            figures: dict[str, Any] = {"host_avail_gib": None if avail is None else round(avail, 2),
-                                       "host_need_gib": need, "was_resident": loaded}  # fmt: skip
-            if avail is not None and avail < need:
-                raise StillUnavailable(end_hold.MEMORY, f"host RAM: {avail:.1f} GiB available, {need:.1f} GiB needed",
-                                       figures)  # fmt: skip
-            job.work_dir.mkdir(parents=True, exist_ok=True)
             output = job.work_dir / "edit.png"
-            body = {"family": FAMILY, "model": model.to_json(), "loras": [], "scheduler": None,
-                    "views": [plan(job.reference, job.clause, job.seed, job.width, job.height, str(output))],
-                    "fit": {"headroom_gib": HEADROOM_GIB, "load_peak_gib": KLEIN_LOAD_PEAK_GIB},
-                    "recipe": recipe_summary()}  # fmt: skip
-            path = job.work_dir / "job.json"
-            path.write_text(json.dumps(body, indent=1) + "\n", encoding="utf-8")
-            if not loaded:
-                self._start()
-            try:
-                self._child.stdin.write((str(path) + "\n").encode("utf-8"))
-                self._child.stdin.flush()
-                result = self._result()
-            except Exception as exc:
-                self._stop("the still job failed")
-                if isinstance(exc, StillFailed):
-                    raise
-                raise StillFailed(f"{type(exc).__name__}: {exc}"[:500]) from None
-            figures.update({k: result.get(k) for k in ("free_gib_before", "total_gib", "cap_gib", "idle")
-                            if result.get(k) is not None})  # fmt: skip
-            if result.get("no_fit"):
-                self._stop("it does not fit on the device")
-                raise StillUnavailable(end_hold.MEMORY, f"VRAM: {result.get('free_gib_before')} GiB free, klein needs "
-                                       f"{KLEIN_LOAD_PEAK_GIB} + {HEADROOM_GIB} GiB headroom", figures)  # fmt: skip
-            if not result.get("ok"):
-                self._stop("the still job failed")
-                raise StillFailed(str(result.get("error") or "the image model reported no image")[:500])
-            idle_free = (result.get("idle") or {}).get("free_gib")
-            need_render = ltx_render_gib(job.width, job.height)
-            fits = idle_free is not None and float(idle_free) - need_render >= HEADROOM_GIB
-            figures["ltx_render_gib"] = need_render
-            figures["resident_headroom_gib"] = None if idle_free is None else round(float(idle_free) - need_render, 2)
-            residency = RESIDENT if keep_resident and fits else UNLOAD
-            if residency == UNLOAD:
-                self._stop("unload after each still" if not keep_resident or fits else
-                           "klein and an LTX render do not both fit: unloaded after the still")  # fmt: skip
-            outcome = StillOutcome(output, residency, result.get("seconds"), float(result.get("load_s") or 0.0),
-                                   round(time.perf_counter() - started, 2),
-                                   {k: model.to_json().get(k) for k in ("id", "family", "revision", "layout")},
-                                   figures)  # fmt: skip
-            self.last = {"residency": residency, "wall_s": outcome.wall_s, "load_s": outcome.load_s,
-                         "seconds": outcome.seconds, **figures}  # fmt: skip
+            view = plan(job.reference, job.clause, job.seed, job.width, job.height, str(output))
+            outcome = self._run(model, [view], job.width, job.height, job.work_dir, keep_resident)
+            outcome.output = output
             if not output.is_file():
                 raise StillFailed("the image model reported a still but wrote none")
             return outcome
+
+    def preload(self, width: int, height: int, work_dir: Path) -> StillOutcome:
+        """Load klein now without an edit (post-S13 W1: a scene's Hold switch turned on while the GPU is idle), with
+        the same memory checks and residency rule as a still for a scene of ``width`` x ``height``; it stays resident
+        only when that rule allows. Already resident: nothing to do. Raises :class:`StillUnavailable` /
+        :class:`StillFailed`."""
+        from i_am_the_director_now.domain import end_hold
+
+        model, note = self.model()
+        if model is None:
+            raise StillUnavailable(end_hold.NO_IMAGE_MODEL, note)
+        with self._lock:
+            if self._alive():
+                return StillOutcome(None, RESIDENT, None, 0.0, 0.0,
+                                    {k: model.to_json().get(k) for k in ("id", "family", "revision", "layout")},
+                                    {"was_resident": True})  # fmt: skip
+            outcome = self._run(model, [], width, height, work_dir, True)
+            self.last = {**(self.last or {}), "preload": True}
+            return outcome
+
+    def _run(self, model: detect.ImageModel, views: list[dict[str, Any]], width: int, height: int, work_dir: Path,
+             keep_resident: bool) -> StillOutcome:  # fmt: skip
+        """One driver job (its views; none for a preload) under the memory checks and the residency rule; call with
+        the lock held."""
+        from i_am_the_director_now.domain import end_hold
+
+        started = time.perf_counter()
+        loaded = self._alive()
+        if self._child is not None and not loaded:
+            self._stop("the image model had exited")
+        avail = self._host_available()
+        need = HOST_FLOOR_GIB + (0.0 if loaded else KLEIN_HOST_LOAD_GIB)
+        figures: dict[str, Any] = {"host_avail_gib": None if avail is None else round(avail, 2),
+                                   "host_need_gib": need, "was_resident": loaded}  # fmt: skip
+        if avail is not None and avail < need:
+            raise StillUnavailable(end_hold.MEMORY, f"host RAM: {avail:.1f} GiB available, {need:.1f} GiB needed",
+                                   figures)  # fmt: skip
+        work_dir.mkdir(parents=True, exist_ok=True)
+        body = {"family": FAMILY, "model": model.to_json(), "loras": [], "scheduler": None, "views": views,
+                "fit": {"headroom_gib": HEADROOM_GIB, "load_peak_gib": KLEIN_LOAD_PEAK_GIB},
+                "recipe": recipe_summary()}  # fmt: skip
+        path = work_dir / "job.json"
+        path.write_text(json.dumps(body, indent=1) + "\n", encoding="utf-8")
+        if not loaded:
+            self._start()
+        try:
+            self._child.stdin.write((str(path) + "\n").encode("utf-8"))
+            self._child.stdin.flush()
+            result = self._result()
+        except Exception as exc:
+            self._stop("the still job failed")
+            if isinstance(exc, StillFailed):
+                raise
+            raise StillFailed(f"{type(exc).__name__}: {exc}"[:500]) from None
+        figures.update({k: result.get(k) for k in ("free_gib_before", "total_gib", "cap_gib", "idle")
+                        if result.get(k) is not None})  # fmt: skip
+        if result.get("no_fit"):
+            self._stop("it does not fit on the device")
+            raise StillUnavailable(end_hold.MEMORY, f"VRAM: {result.get('free_gib_before')} GiB free, klein needs "
+                                   f"{KLEIN_LOAD_PEAK_GIB} + {HEADROOM_GIB} GiB headroom", figures)  # fmt: skip
+        if not result.get("ok"):
+            self._stop("the still job failed")
+            raise StillFailed(str(result.get("error") or "the image model reported no image")[:500])
+        idle_free = (result.get("idle") or {}).get("free_gib")
+        need_render = ltx_render_gib(width, height)
+        fits = idle_free is not None and float(idle_free) - need_render >= HEADROOM_GIB
+        figures["ltx_render_gib"] = need_render
+        figures["resident_headroom_gib"] = None if idle_free is None else round(float(idle_free) - need_render, 2)
+        residency = RESIDENT if keep_resident and fits else UNLOAD
+        if residency == UNLOAD:
+            self._stop("unload after each still" if not keep_resident or fits else
+                       "klein and an LTX render do not both fit: unloaded after the still")  # fmt: skip
+        outcome = StillOutcome(None, residency, result.get("seconds"), float(result.get("load_s") or 0.0),
+                               round(time.perf_counter() - started, 2),
+                               {k: model.to_json().get(k) for k in ("id", "family", "revision", "layout")},
+                               figures)  # fmt: skip
+        self.last = {"residency": residency, "wall_s": outcome.wall_s, "load_s": outcome.load_s,
+                     "seconds": outcome.seconds, **figures}  # fmt: skip
+        return outcome
 
     def close(self) -> None:
         self.release("the app is stopping")

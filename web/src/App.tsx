@@ -12,6 +12,7 @@ import {
   fetchScene,
   postScene,
   postSeed,
+  putNextScene,
   putSceneHold,
   type DraftReference,
   type SceneDetail,
@@ -26,6 +27,7 @@ import { partsActive, partsOf, type PartsView } from "./partRules";
 import { ExportControl, HistoryPanel, ScenesPanel, ViewingBanner } from "./Scenes";
 import { progressFor, type ProgressView } from "./progress";
 import { sceneModelNotice } from "./sceneModelRules";
+import { gpuIndicator, INDICATOR_TITLE, nextSceneIntent } from "./gpuRules";
 import { CastScreen } from "./Cast";
 import { DraftActors, DraftReferences, ReferencePanel } from "./References";
 import { setProblem, triggerHint } from "./referenceRules";
@@ -317,6 +319,7 @@ function StatusBar({ status, progress, snapshot, onSettings, onCast }: StatusBar
         {status.detail && <span className="status-detail">{status.detail}</span>}
       </span>
       {progress && <RenderProgress view={progress} />}
+      <GpuIndicator snapshot={snapshot} />
       <Resolution snapshot={snapshot} />
       <button type="button" className="settings-button" data-testid="cast-open" onClick={onCast}>
         Cast
@@ -329,6 +332,18 @@ function StatusBar({ status, progress, snapshot, onSettings, onCast }: StatusBar
 }
 
 /** The current scene's render size (read-only; the size for the next scene is chosen in Settings). */
+// Post-S13 W1: the GPU lane works ahead of the next render (warming up, switching early, loading the image model).
+function GpuIndicator({ snapshot }: { snapshot: StateSnapshot | null }) {
+  const shown = gpuIndicator(snapshot?.gpu);
+  if (!shown) return null;
+  return (
+    <span className="gpu-indicator" data-testid="gpu-indicator" data-kind={shown.kind} role="status" title={INDICATOR_TITLE}>
+      <span className="dot" aria-hidden="true" />
+      {shown.text}
+    </span>
+  );
+}
+
 function Resolution({ snapshot }: { snapshot: StateSnapshot | null }) {
   if (!snapshot) return <span className="resolution" />;
   const hasScene = snapshot.epoch_status !== "none" && snapshot.scene_size;
@@ -658,6 +673,20 @@ function SeedPanel({ replacing, directorOn, onDirector, onCancel, onStarted }: S
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const draftProblem = drafts.length > 0 ? setProblem(drafts) : null;
+
+  // Post-S13 W1: while this panel is open the GPU prepares the next scene (its bundle; the image model when Hold is
+  // on); closed, it prepares the current scene again. Display-only intent: a failure changes nothing on the page.
+  useEffect(() => {
+    const intent = nextSceneIntent(true, hold);
+    void putNextScene(intent.preparing, intent.hold).catch(() => undefined);
+  }, [hold]);
+  useEffect(
+    () => () => {
+      const intent = nextSceneIntent(false, false);
+      void putNextScene(intent.preparing, intent.hold).catch(() => undefined);
+    },
+    [],
+  );
 
   const start = async (event: FormEvent) => {
     event.preventDefault();

@@ -150,6 +150,7 @@ from i_am_the_director_now.domain.types import (
     DiscardStaging,
     Effect,
     GpuBundleRequested,
+    GpuWorkerObserved,
     IdentityLora,
     InstructionSubmitted,
     JobFailed,
@@ -557,6 +558,10 @@ class _Lane:
     def put(self, effect: Effect) -> None:
         self._queue.put(effect)
 
+    def pending(self) -> bool:
+        """True while an item waits (not the one running)."""
+        return not self._queue.empty()
+
     def stop(self) -> None:
         self._queue.put(_STOP)
 
@@ -577,6 +582,19 @@ class _Lane:
 class _JobState:
     request: RenderRequest | None = None
     complete: Complete | None = None
+
+
+class _PrepareGpu:
+    """Post-S13 W1: a GPU-lane item that does the outstanding early work (:meth:`SceneRuntime._run_prepare`)."""
+
+
+# Post-S13 W1: what the page shows while the GPU lane works ahead (``gpu.indicator``), and its words.
+GPU_WARMING, GPU_SWITCHING, GPU_LOADING_IMAGE = "warming_up", "switching", "loading_image_model"
+GPU_LABELS = {
+    GPU_WARMING: "Warming up the video model…",
+    GPU_SWITCHING: "Switching the video model for the next scene…",
+    GPU_LOADING_IMAGE: "Loading the image model for the held scene…",
+}
 
 
 class SceneRuntime:
@@ -726,8 +744,21 @@ class SceneRuntime:
         self.lease_reconciliation = {**pruned, "restored_browser": live}
         self.gc_startup = self._collect("startup", startup=True)
 
+        # Post-S13 W1: the GPU lane's early work. ``_prepare_bundle``: (bundle id, why) the idle worker should serve
+        # before the next render needs it (a scene that will use another bundle); ``_prepare_klein``: (width, height,
+        # why) to load the image model for while the GPU is idle (a Hold switch turned on). Each is done once, on the
+        # GPU lane, when nothing blocks it (:meth:`_prepare_blockers`), and replaced by a newer intent.
+        self._prepare_bundle: tuple[str, str] | None = None
+        self._prepare_klein: tuple[int, int, str] | None = None
+        self._prepare_queued = False
+        self._gpu_activity: str | None = None  # GPU_SWITCHING / GPU_LOADING_IMAGE while the lane does it
+        self._gpu_indicator: str | None = None  # the last indicator the page was told about
+        self.prepared: list[dict[str, Any]] = []  # the early actions of this launch and their outcome (diagnostics)
+        self._next_scene_hold = False  # the seed panel's Hold choice while it is open (klein for the next scene)
         self._director_lane = _Lane("director", self._run_director, self._fault, self._effect_done)
         self._gpu_lane = _Lane("gpu", self._run_gpu, self._fault, self._effect_done)
+        if hasattr(renderer, "observer"):
+            renderer.observer = self._worker_changed  # the worker's warm-up reports
         self._gc_stop = threading.Event()
         self._gc_thread: threading.Thread | None = None
         if gc_interval_s:
@@ -811,7 +842,13 @@ class SceneRuntime:
                              [r.path for r in images])  # fmt: skip
             raise
         assert step.revision is not None
-        self._release_stills("the scene ended (a new starting image)")
+        with self._lock:  # post-S13 W1: the next scene started; its render switches (I8) and holds as before
+            preloaded_for_it = hold and self._next_scene_hold  # klein loaded early for this held scene stays
+            self._next_scene_hold = False
+            self._prepare_bundle = None
+            self._prepare_klein = None
+        if not preloaded_for_it:
+            self._release_stills("the scene ended (a new starting image)")
         return step.revision
 
     # -- scene references (post-S13 I4) ------------------------------------------------
@@ -1368,6 +1405,7 @@ class SceneRuntime:
                 if enabled and mechanism is not None:
                     reason += f" ({mechanism})"
                 self._deliver(GpuBundleRequested(target, reason, self._clock()))
+            self._intend(bundle=self._settings_intent())  # post-S13 W1: switch early for what changed
         return self.identity_hold_view()
 
     # -- end-frame hold (post-S13 H1) ----------------------------------------------------------------
@@ -1405,7 +1443,12 @@ class SceneRuntime:
                 raise SubmissionRejected("no scene yet: add a starting image first")
             self._scene_hold = enabled
         if not enabled:
+            with self._lock:
+                self._prepare_klein = None
             self._release_stills("holds were switched off")
+        else:
+            profile = self._coordinator.snapshot().profile
+            self._intend(klein=(profile.width, profile.height, "the scene's Hold switch turned on"))  # post-S13 W1
         return self.hold_view()
 
     def _release_stills(self, reason: str) -> None:
@@ -1767,6 +1810,247 @@ class SceneRuntime:
     def _effect_done(self, effect: Effect) -> None:
         with self._lock:
             self._effect_inputs.pop(getattr(effect, "effect_id", -1), None)
+        self._maybe_prepare()  # post-S13 W1: early work waits for the GPU to become idle
+
+    # -- early GPU work (post-S13 W1) ------------------------------------------------------------------------------
+
+    def _next_scene_bundle(self) -> str:
+        """The bundle a scene started now would render on (I8's choice; the official files are checked)."""
+        return self._choose_scene_model().bundle_id
+
+    def _settings_intent(self) -> tuple[str, str] | None:
+        """After an identity-hold change: the bundle the next render will need, i.e. the next scene's when the change
+        applies to the next scene (Ingredients), else the current scene's (MSR: from the next segment)."""
+        if self.hold_bundles is None:
+            return None
+        view = self.identity_hold_view()
+        if view.get("applies_to") == "the next scene" or not self._coordinator.snapshot().epoch:
+            return self._next_scene_bundle(), "identity hold changed for the next scene"
+        return self._scene_target(), "identity hold changed from the next segment"
+
+    def prepare_next_scene(self, preparing: bool, *, hold: bool = False, size: tuple[int, int] | None = None
+                           ) -> dict[str, Any]:  # fmt: skip
+        """The page opened (``preparing``) or closed the starting-image panel: while it is open the idle worker serves
+        the next scene's bundle (and klein loads when its Hold choice is on); closed without starting, the current
+        scene's bundle again (and a klein loaded only for the next scene is released). Returns :meth:`gpu_view`."""
+        self._check_open()
+        if not isinstance(preparing, bool) or not isinstance(hold, bool):
+            raise SubmissionRejected("preparing and hold are on or off")
+        snap = self._coordinator.snapshot()
+        if size is None:
+            size = (snap.profile.width, snap.profile.height)
+        width, height = recipe.check_size(*size)
+        with self._lock:
+            was_for_next = self._next_scene_hold
+            self._next_scene_hold = preparing and hold
+            scene_hold = self._scene_hold and bool(snap.epoch)
+        if was_for_next and not (preparing and hold) and not scene_hold:  # a klein loaded only for the next scene
+            with self._lock:
+                self._prepare_klein = None
+            self._release_stills("the new scene's Hold choice was withdrawn")
+        if preparing:
+            bundle = (self._next_scene_bundle(), "the starting-image panel is open") if self.hold_bundles else None
+            self._intend(bundle=bundle, klein=(width, height, "the new scene's Hold choice is on") if hold else None)
+        else:
+            bundle = None
+            if self.hold_bundles is not None and snap.epoch:
+                bundle = (self._scene_target(), "the starting-image panel closed")
+            self._intend(bundle=bundle)
+        return self.gpu_view()
+
+    def _intend(self, *, bundle: tuple[str, str] | None = None, klein: tuple[int, int, str] | None = None) -> None:
+        """Record early work (a newer intent replaces an older one) and start it when nothing blocks it."""
+        with self._lock:
+            if self._closed:
+                return
+            if bundle is not None:
+                self._prepare_bundle = bundle
+            if klein is not None:
+                self._prepare_klein = klein
+        self._maybe_prepare()
+
+    def _prepare_blockers(self) -> tuple[str | None, str | None]:
+        """Why the outstanding bundle switch and klein preload cannot run now (None: it can, or there is none).
+
+        Never while a GPU transaction runs or other GPU work waits, nor while renders are paused. A switch runs while
+        nothing renders; to another bundle than the one new work of the current scene uses, only while nothing of it
+        is in flight (never under a scene that is still rendering); never while a worker is still starting. klein
+        loads only beside a ready worker that is not warming up, after any outstanding switch."""
+        with self._lock:
+            if self._closed:
+                return "closed", "closed"
+            bundle, klein, paused = self._prepare_bundle, self._prepare_klein, self._renders_paused
+            snap = self._coordinator.snapshot()
+        if paused:
+            return "paused", "paused"
+        if snap.active is not None or self._gpu_lane.pending():
+            return "busy", "busy"
+        status = getattr(self.renderer, "status", None)
+        state = status().state if status is not None else None
+        why_bundle = None
+        if bundle is None:
+            why_bundle = "none"
+        elif state == "starting":
+            why_bundle = "starting"
+        elif bundle[0] != snap.gpu_bundle_id and (snap.pending_revision is not None or snap.director_busy
+                                                  or snap.queued_revisions):
+            why_bundle = "the scene is rendering"
+        why_klein = None
+        if klein is None:
+            why_klein = "none"
+        elif bundle is not None:
+            why_klein = "a switch comes first"
+        else:
+            serving = getattr(self.renderer, "serving", lambda: None)()
+            warming = getattr(self.renderer, "warming", lambda: False)()
+            if serving is None or state == "starting":
+                why_klein = "no ready worker"
+            elif warming:
+                why_klein = "the worker is warming up"
+        return why_bundle, why_klein
+
+    def _maybe_prepare(self) -> None:
+        why_bundle, why_klein = self._prepare_blockers()
+        if why_bundle is not None and why_klein is not None:
+            return
+        with self._lock:
+            if self._prepare_queued or self._closed:
+                return
+            self._prepare_queued = True
+        self._gpu_lane.put(_PrepareGpu())
+
+    def _run_prepare(self) -> None:
+        """On the GPU lane: the bundle switch, then klein, each if nothing blocks it (else it waits for a trigger)."""
+        with self._lock:
+            self._prepare_queued = False
+        why_bundle, why_klein = self._prepare_blockers()
+        if why_bundle is None:
+            with self._lock:
+                target, reason = self._prepare_bundle  # type: ignore[misc]
+                self._prepare_bundle = None
+            self._prepare_switch(target, reason)
+            return  # klein waits for the new worker's warm-up (its report triggers the next round)
+        if why_klein is None:
+            with self._lock:
+                width, height, reason = self._prepare_klein  # type: ignore[misc]
+                self._prepare_klein = None
+            self._prepare_still(width, height, reason)
+
+    def _prepare_switch(self, target: str, reason: str) -> None:
+        serving = getattr(self.renderer, "serving", lambda: None)()
+        switch = getattr(self.renderer, "switch_to", None)
+        official = None if self.hold_bundles is None else self.hold_bundles.get(refs.MECHANISM_INGREDIENTS)
+        if serving is None or serving == target or switch is None or official not in (serving, target):
+            # Nothing to switch: a worker that is not running starts with the next render, as before, and every other
+            # switch (MSR's identity hold, from the next segment) stays the GPU client's own, inside its render (I5b).
+            return
+        row: dict[str, Any] = {"kind": "switch", "from": serving, "to": target, "reason": reason, "at": time.time()}
+        started = self._clock()
+        self._set_activity(GPU_SWITCHING)
+        try:
+            if serving is not None:
+                self._release_stills("the video model is switching")  # klein out before the worker restarts (H1)
+            switch(target)
+            row["ms"] = self._elapsed(started)
+        except Exception as exc:  # noqa: BLE001 - the next render switches (or starts) the worker itself
+            row["error"] = clip_error(f"{type(exc).__name__}: {exc}")
+            _startup_log.warning("early GPU bundle switch failed (the next render switches): %s", row["error"])
+        finally:
+            self._set_activity(None)
+        with self._lock:
+            self.prepared.append(row)
+        _startup_log.info("early GPU bundle switch %s -> %s (%s): %s", serving, target, reason,
+                          row.get("error") or f"{row.get('ms')} ms")  # fmt: skip
+
+    def _prepare_still(self, width: int, height: int, reason: str) -> None:
+        from i_am_the_director_now.imagegen.still import StillUnavailable
+
+        if self.stills is None or self._klein_excluded():
+            return
+        model, _ = self.stills.model()
+        if model is None:
+            return
+        row: dict[str, Any] = {"kind": "klein", "reason": reason, "size": [width, height], "at": time.time()}
+        job_id = f"preload_{uuid.uuid4().hex[:12]}"
+        started = self._clock()
+        self._set_activity(GPU_LOADING_IMAGE)
+        try:
+            made = self.stills.preload(width, height, self._hold_stills.work_dir(job_id))
+            row.update(residency=made.residency, load_s=made.load_s, figures=made.figures, ms=self._elapsed(started))
+        except StillUnavailable as exc:
+            row.update(released=exc.code, detail=str(exc), figures=exc.figures)
+        except Exception as exc:  # noqa: BLE001 - the held direction loads it itself (or releases the hold)
+            row["error"] = clip_error(f"{type(exc).__name__}: {exc}")
+        finally:
+            self._hold_stills.discard_work(job_id)
+            self._set_activity(None)
+        with self._lock:
+            self.prepared.append(row)
+        _startup_log.info("early image-model load (%s): %s", reason,
+                          row.get("error") or row.get("released") or row.get("residency"))  # fmt: skip
+
+    def _klein_excluded(self) -> bool:
+        """True when the scene klein would load for cannot hold (identity hold active: the holds exclude each other)."""
+        with self._lock:
+            for_next = self._next_scene_hold
+            enabled = self._identity_hold
+            model = self._scene_model
+        mechanism = self._mechanism() if enabled else None
+        if for_next:  # the next scene: Ingredients (its own bundle) or MSR would be active
+            return mechanism is not None
+        return (model is not None and model.ingredients) or mechanism == refs.MECHANISM_MSR
+
+    def _set_activity(self, activity: str | None) -> None:
+        with self._lock:
+            self._gpu_activity = activity
+        self._gpu_changed()
+
+    def _worker_changed(self) -> None:
+        """The GPU client's observer (its reader thread): a warm-up report arrived."""
+        self._gpu_changed()
+        self._maybe_prepare()
+
+    def _gpu_indicator_now(self) -> str | None:
+        with self._lock:
+            activity = self._gpu_activity
+        if activity is not None:
+            return activity
+        warming = getattr(self.renderer, "warming", None)
+        return GPU_WARMING if warming is not None and warming() else None
+
+    def _gpu_changed(self) -> None:
+        """Tell the page when the indicator changes (``gpu.worker``: it re-reads the state)."""
+        indicator = self._gpu_indicator_now()
+        with self._lock:
+            if indicator == self._gpu_indicator or self._closed:
+                return
+            self._gpu_indicator = indicator
+        try:
+            self._deliver(GpuWorkerObserved(indicator or "ready", self._clock()))
+        except Exception as exc:  # noqa: BLE001 - display only
+            self._fault(f"gpu indicator: {type(exc).__name__}: {exc}"[:1000])
+
+    def wait_prepared(self, timeout_s: float) -> None:
+        """Block until no early GPU work is queued or running and no bundle switch is outstanding (tests, harnesses)."""
+        with self._changed:
+            ok = self._changed.wait_for(lambda: self._closed or (not self._prepare_queued and self._gpu_activity is None
+                                                                  and self._prepare_bundle is None), timeout_s)  # fmt: skip
+        if not ok:
+            raise TimeoutError(f"early GPU work still outstanding after {timeout_s:g}s: {self.gpu_view()}")
+
+    def gpu_view(self) -> dict[str, Any]:
+        """What the page shows of the GPU lane's early work (post-S13 W1): ``indicator`` (warming_up | switching |
+        loading_image_model | None) and its words, the running worker's warm-up and bundle, and the last early action."""
+        indicator = self._gpu_indicator_now()
+        view = getattr(self.renderer, "warm_up_view", None)
+        warm = view() if view is not None else None
+        with self._lock:
+            last = self.prepared[-1] if self.prepared else None
+            outstanding = {"bundle": None if self._prepare_bundle is None else self._prepare_bundle[0],
+                           "klein": self._prepare_klein is not None}  # fmt: skip
+        return {"indicator": indicator, "label": GPU_LABELS.get(indicator) if indicator else None,
+                "warm_up": warm, "serving": getattr(self.renderer, "serving", lambda: None)(),
+                "outstanding": outstanding, "last": last}  # fmt: skip
 
     # -- lifecycle ------------------------------------------------------------------
 
@@ -2085,6 +2369,13 @@ class SceneRuntime:
         return report
 
     def _run_gpu(self, effect: Effect) -> None:
+        if isinstance(effect, _PrepareGpu):  # post-S13 W1: early work, not a coordinator effect
+            try:
+                self._run_prepare()
+            finally:
+                with self._changed:
+                    self._changed.notify_all()  # wait_prepared
+            return
         started = self._clock()
         stage = {RenderAction: "render", PackageAction: "package", StageAnchor: "anchor"}[type(effect)]
         try:
@@ -2506,7 +2797,8 @@ def start_scene_runtime(
     """Start the resident CPU director and wire it with the GPU worker.
 
     Without ``warm_up`` the GPU worker starts lazily on the first job; with it (the app's
-    launch) the worker starts at once in the background (:func:`warm_gpu_worker`). Scene memory is ``settings.state_db_file``
+    launch) the worker starts at once in the background (:func:`warm_gpu_worker`) and, post-S13 W1, every worker
+    generation warms itself right after ``ready`` (``WorkerConfig.warm_up``). Scene memory is ``settings.state_db_file``
     (``.local\\data\\state.sqlite3``) unless ``store`` is given; the runtime restores its last
     committed scene from it.
     """
@@ -2549,7 +2841,7 @@ def start_scene_runtime(
         # The editable prompts (post-S13 D-ui); opening them adopts an edit file that only repeats
         # its default (the pre-D-ui first-use copy of the director prompt) as unedited.
         prompts = PromptCatalog.for_settings(settings)
-        worker_config = worker_config or default_worker_config(settings)
+        worker_config = worker_config or default_worker_config(settings, warm_up=warm_up)
         worker_config = with_selection_env(worker_config, disabled, opted_in)
         client = GpuWorkerClient(worker_config, bundle_probe=pinned_bundle_probe(gpu.bundle_id), variants=hold.variants)
         service = start_director_service(settings, disabled=disabled, catalog=prompts)

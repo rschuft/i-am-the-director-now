@@ -130,6 +130,7 @@ def site(tmp_path):  # noqa: ANN001, ANN201
 
 def _ingredients(rt: SceneRuntime, on: bool = True) -> None:
     rt.set_identity_hold(on, "ingredients")
+    rt.wait_prepared(TIMEOUT)  # post-S13 W1: an early switch for the next scene finishes before the test goes on
 
 
 # --- the model record --------------------------------------------------------------------------------------------
@@ -185,13 +186,15 @@ def test_ingredients_scenes_render_on_the_official_bundle_chosen_at_scene_start(
     assert rt.identity_hold_view()["applies_to"] == "the next scene"
     waited = site.published(rt.submit_instruction("pours the wine"))
     assert site.request(waited.revision).model_bundle_id == GPU and site.request(waited.revision).reference_sheet is None
-    assert waited.recipe["reason"] == scene_models.NEXT_SCENE and site.renderer.switches == []
+    # Post-S13 W1: the idle worker switched early for the next scene; this scene's direction switched it back.
+    assert waited.recipe["reason"] == scene_models.NEXT_SCENE and site.renderer.switches == [(GPU, HOLD_SHEET), (HOLD_SHEET, GPU)]
+    assert waited.recipe["model_switch"]["from"] == HOLD_SHEET and rt.prepared[-1]["to"] == HOLD_SHEET
 
     second = site.published(rt.submit_seed(site.image, SEED))  # a new scene: Ingredients, on the official bundle
     opening = site.request(second.revision)
     assert opening.model_bundle_id == HOLD_SHEET and opening.reference_sheet is not None
     assert second.recipe["reference_mode"] == "ingredients" and second.gpu_bundle_id == HOLD_SHEET
-    assert site.renderer.switches == [(GPU, HOLD_SHEET)]  # once, before the opening's render
+    assert site.renderer.switches[2:] == [(GPU, HOLD_SHEET)]  # once, before the opening's render
     assert second.recipe["model_switch"]["from"] == GPU and second.recipe["model_switch"]["to"] == HOLD_SHEET
     phases = [e.data.get("phase") for e in rt.events_after(0) if e.kind == "job.progress" and e.revision == second.revision]
     assert phases[:1] == [scene_models.SWITCHING_PHASE]
@@ -200,16 +203,21 @@ def test_ingredients_scenes_render_on_the_official_bundle_chosen_at_scene_start(
     assert site.session_model(first.epoch).model == scene_models.DEFAULT
 
     rt.set_identity_hold(False)  # inside an Ingredients scene: it keeps Ingredients until it ends
+    rt.wait_prepared(TIMEOUT)
     assert rt.identity_hold_view()["applies_to"] == "the next scene"
     kept = site.published(rt.submit_instruction("smiles"))
     assert site.request(kept.revision).model_bundle_id == HOLD_SHEET and kept.recipe["reference_mode"] == "ingredients"
     rt.set_identity_hold(True, "msr")
+    rt.wait_prepared(TIMEOUT)
     kept2 = site.published(rt.submit_instruction("nods"))
     assert site.request(kept2.revision).model_bundle_id == HOLD_SHEET and site.request(kept2.revision).reference_adapter is None
 
     third = site.published(rt.submit_seed(site.image, SEED))  # the next scene follows the preference (MSR)
     assert site.request(third.revision).model_bundle_id == HOLD_MSR and third.recipe["reference_mode"] == "msr"
-    assert site.renderer.switches == [(GPU, HOLD_SHEET), (HOLD_SHEET, HOLD_MSR)]
+    # Post-S13 W1: each identity-hold change inside the idle Ingredients scene switched the worker early for the next
+    # scene (to the default, then to MSR's bundle) and the scene's next direction switched it back.
+    assert site.renderer.switches[2:] == [(GPU, HOLD_SHEET), (HOLD_SHEET, GPU), (GPU, HOLD_SHEET),
+                                          (HOLD_SHEET, HOLD_MSR), (HOLD_MSR, HOLD_SHEET), (HOLD_SHEET, HOLD_MSR)]
     rt.set_identity_hold(False)
     fourth = site.published(rt.submit_seed(site.image, SEED))
     assert site.request(fourth.revision).model_bundle_id == GPU
@@ -265,7 +273,7 @@ def test_an_official_bundle_that_does_not_verify_releases_ingredients_and_the_sc
         model = site.session_model(opening.epoch)
     finally:
         rt.close()
-    assert asked == [HOLD_SHEET]
+    assert asked == [HOLD_SHEET, HOLD_SHEET]  # post-S13 W1: the early intent checks too, then the scene start
     assert model == scene_models.released(GPU, scene_models.CHANGED) and not model.ingredients
     for record in (opening, cont):
         request = site.request(record.revision)
@@ -309,20 +317,25 @@ def test_the_image_model_is_released_before_the_switch_and_returns_for_held_defa
     rt = site.start()
     held = site.published(rt.submit_seed(site.image, SEED, hold=True))  # a held default scene: klein makes a still
     assert held.recipe[end_hold.RECORD_KEY]["held"] is True
-    _ingredients(rt)
+    site.log.clear()
+    _ingredients(rt)  # post-S13 W1: the idle worker switches early for the next scene
+    switch = site.log.index(("switch", HOLD_SHEET))
+    assert ("release", "the video model is switching") in site.log[:switch]  # klein out before the restart
     site.log.clear()
     ingredients = site.published(rt.submit_seed(site.image, SEED, hold=True))
     assert ingredients.recipe[end_hold.RECORD_KEY]["held"] is False
     assert ingredients.recipe[end_hold.RECORD_KEY]["reason"] == end_hold.IDENTITY_HOLD  # the holds exclude each other
-    switch = site.log.index(("switch", HOLD_SHEET))
-    assert ("release", "the video model is switching") in site.log[:switch]  # klein out before the restart
-    assert not any(kind == "still" for kind, _ in site.log)  # and not loaded for the Ingredients scene
+    assert not any(kind in ("still", "switch") for kind, _ in site.log)  # klein not loaded; the worker already switched
+    site.log.clear()
     rt.set_identity_hold(False)
+    rt.wait_prepared(TIMEOUT)  # early again: back to the default bundle for the next scene, klein released first
+    kinds = [kind for kind, _ in site.log]
+    assert kinds.index("release") < kinds.index("switch") and ("switch", GPU) in site.log
     site.log.clear()
     back = site.published(rt.submit_seed(site.image, SEED, hold=True))  # default again: klein returns
     assert back.recipe[end_hold.RECORD_KEY]["held"] is True
     kinds = [kind for kind, _ in site.log]
-    assert kinds.index("release") < kinds.index("switch") < kinds.index("still") < kinds.index("render")
+    assert "switch" not in kinds and kinds.index("still") < kinds.index("render")
     assert site.request(back.revision).model_bundle_id == GPU
 
 
@@ -332,6 +345,7 @@ def test_a_redo_and_a_take_switch_in_an_ingredients_scene_use_its_bundle(site: S
     site.published(rt.submit_seed(site.image, SEED))
     first = site.published(rt.submit_instruction("pours the wine"))
     rt.set_identity_hold(False)  # the preference changes; the scene does not
+    rt.wait_prepared(TIMEOUT)
     redo = site.published(rt.submit_redo(first.revision, "pours the wine slowly"))
     request = site.request(redo.revision)
     assert request.model_bundle_id == HOLD_SHEET and request.reference_sheet is not None
@@ -339,8 +353,10 @@ def test_a_redo_and_a_take_switch_in_an_ingredients_scene_use_its_bundle(site: S
     rt.select_take(first.revision, first.revision)
     after = site.published(rt.submit_instruction("smiles"))
     assert site.request(after.revision).model_bundle_id == HOLD_SHEET
-    # Ingredients was on before the scene's first render, so the worker started on its bundle: no switch at all.
-    assert site.renderer.switches == [] and {r.model_bundle_id for r in site.renderer.requests} == {HOLD_SHEET}
+    # Ingredients was on before the scene's first render, so the worker started on its bundle. Post-S13 W1: switching
+    # identity hold off for the next scene switched the idle worker early; the redo switched it back.
+    assert site.renderer.switches == [(HOLD_SHEET, GPU), (GPU, HOLD_SHEET)]
+    assert {r.model_bundle_id for r in site.renderer.requests} == {HOLD_SHEET}
 
 
 def test_a_restarted_ingredients_scene_keeps_its_bundle(tmp_path) -> None:  # noqa: ANN001

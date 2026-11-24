@@ -261,6 +261,7 @@ export interface StateSnapshot {
   hold?: SceneHold | null; // post-S13 H1: the end-frame hold's scene switch
   renders_paused?: string | null; // post-S13 L1b: new segments wait while an actor's LoRA trains
   scene_model?: SceneModelView | null; // post-S13 I8: this scene's GPU bundle (official for Ingredients)
+  gpu?: GpuView | null; // post-S13 W1: what the GPU lane does ahead (warming up, switching or loading early)
   segments: SegmentView[]; // every playable segment of the scene, oldest first
   takes?: SlotView[]; // post-S13 R1: each segment's takes
   redo?: RedoInfo; // post-S13 R1: the redo notes
@@ -541,6 +542,25 @@ export interface SettingsView {
 }
 
 /** The current scene's "Hold" switch (post-S13 H1). */
+/** The GPU lane's early work (post-S13 W1): the indicator the status bar shows, the worker's warm-up, the last action. */
+export interface GpuView {
+  indicator: "warming_up" | "switching" | "loading_image_model" | null;
+  label: string | null;
+  warm_up: { state: string; ms: number | null; parts: Record<string, number> | null; detail: string | null } | null;
+  serving: string | null;
+  outstanding: { bundle: string | null; klein: boolean };
+  last: Record<string, unknown> | null;
+}
+
+/** The starting-image panel opened or closed, with its Hold choice (post-S13 W1: the GPU prepares the next scene). */
+export function putNextScene(preparing: boolean, hold: boolean): Promise<{ gpu: GpuView | null }> {
+  return call<{ gpu: GpuView | null }>("/api/next-scene", {
+    method: "PUT",
+    body: JSON.stringify({ preparing, hold }),
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
 export function putSceneHold(enabled: boolean): Promise<{ hold: SceneHold }> {
   return call<{ hold: SceneHold }>("/api/scene/hold", {
     method: "PUT",

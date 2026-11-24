@@ -509,3 +509,71 @@ def test_a_length_request_is_answered_by_the_resident_worker_and_a_render_of_tha
     assert none.seconds is None and "no duration head" in none.failure
     status = harness.client.status()
     assert status.generation == 1 and status.restarts == 0  # one resident worker throughout
+
+
+# --- post-S13 W1: the worker warms itself right after ready -----------------------------------------------------
+
+
+def _warm_harness(tmp_path, spec: str) -> "Harness":
+    from i_am_the_director_now.inference.fake_pipeline import FAKE_WARM_ENV
+
+    return Harness(tmp_path, env=((FAKE_WARM_ENV, spec),), warm_up=True)
+
+
+def _wait_warm(h: "Harness", states: tuple[str, ...]) -> dict:
+    """The client's view once the worker reported one of ``states`` (its observer is the signal)."""
+    seen = threading.Event()
+    h.client.observer = lambda: seen.set() if (h.client.warm_up_view() or {}).get("state") in states else None
+    if (h.client.warm_up_view() or {}).get("state") not in states:
+        assert seen.wait(30.0), h.client.warm_up_view()
+    return h.client.warm_up_view()
+
+
+def test_a_started_worker_warms_itself_and_reports_it(tmp_path) -> None:
+    h = _warm_harness(tmp_path, "3x20")
+    try:
+        h.client.start()
+        h.track()
+        view = _wait_warm(h, ("done",))
+        assert view["generation"] == 1 and view["bundle_id"] == FAKE_BUNDLE and sorted(view["parts"]) == [
+            "part1", "part2", "part3"]  # fmt: skip
+        assert h.client.status().warm_up["state"] == "done" and not h.client.warming()
+        done = h.render(h.request("seeded_opening"))  # the protocol is unchanged after a warm-up
+        assert done.jobs_completed == 1
+    finally:
+        h.client.stop()
+        assert _gone(h.pids)
+    assert h.client.warm_up_view() is None  # the worker is gone: no warm-up to show
+
+
+def test_a_render_sent_mid_warm_up_preempts_it_within_the_bound(tmp_path) -> None:
+    h = _warm_harness(tmp_path, "1x600000")  # one ten-minute step: only the render's arrival ends it
+    try:
+        h.client.start()
+        h.track()
+        assert _wait_warm(h, ("running",))["state"] == "running" and h.client.warming()
+        started = time.perf_counter()
+        done = h.render(h.request("seeded_opening"), timeout_s=30.0)
+        took = time.perf_counter() - started
+        view = h.client.warm_up_view()
+        assert view["state"] == "preempted" and view["waited_ms"] < recipe.WARM_UP_MAX_WAIT_S * 1000.0, view
+        assert done.jobs_completed == 1 and took < recipe.WARM_UP_MAX_WAIT_S + 5.0
+        assert h.client.status().generation == 1 and h.client.status().restarts == 0
+    finally:
+        h.client.stop()
+        assert _gone(h.pids)
+
+
+def test_stop_during_a_warm_up_ends_the_worker_cleanly(tmp_path) -> None:
+    h = _warm_harness(tmp_path, "1x600000")
+    try:
+        h.client.start()
+        h.track()
+        _wait_warm(h, ("running",))
+        started = time.perf_counter()
+        h.client.stop()  # shutdown arrives mid-warm-up: the warm-up yields and the worker exits on its own
+        assert time.perf_counter() - started < 10.0
+        assert h.client.status().last_exit_code == 0
+    finally:
+        h.client.stop()
+        assert _gone(h.pids)

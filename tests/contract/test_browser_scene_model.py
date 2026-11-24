@@ -9,7 +9,8 @@ Checked: a default scene renders on the default bundle with no notice; with Ingr
 render shows "switching model…" in the progress bar while the worker switches, then renders on the official bundle
 (the worker process itself received the reference sheet) and the scene says it renders on the official transformer;
 the history names the scene's bundle on its opening; when the official transformer does not verify, the next scene
-starts on the default model and says why.
+starts on the default model and says why. Post-S13 W1: choosing Ingredients switches the idle worker early for the next
+scene, so the "switching model…" step is seen when a direction in the current default scene switches it back.
 
 Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves the screenshots.
 """
@@ -104,13 +105,11 @@ def test_an_ingredients_scene_switches_the_model_with_a_notice_and_records_it(ed
         expect(page.get_by_test_id("scene-model")).to_have_count(0)
         assert app.renderer.client.serving() == player.GPU and app.renderer.switched == []
 
-        # Ingredients chosen: it waits for the next scene, whose first render switches the worker first.
+        # Ingredients chosen: it waits for the next scene. Post-S13 W1: the idle worker switches early for it, so a
+        # direction in this default scene switches it back inside its render ("switching model…").
         app.runtime.set_identity_hold(True, "ingredients")
-        _new_scene(page)
-        epoch = app.record(lambda r: r.kind == "literal_anchor" and r.epoch == 2).epoch
-        app.published(app.record(lambda r: r.epoch == epoch).revision)
-        expect(page.get_by_test_id("scene-model")).to_have_attribute("data-model", "official")
-        expect(page.get_by_test_id("scene-model")).to_have_text(scene_models.OFFICIAL_NOTE)
+        app.runtime.wait_prepared(TIMEOUT)
+        assert app.renderer.client.serving() == OFFICIAL and len(app.renderer.switched) == 1
         app.renderer.gate = (threading.Event(), threading.Event())
         player._direct(page, "smiles at the camera")
         assert app.renderer.gate[0].wait(TIMEOUT)  # the GPU lane is in the switch now
@@ -118,10 +117,22 @@ def test_an_ingredients_scene_switches_the_model_with_a_notice_and_records_it(ed
         page.evaluate("window.scrollTo(0, 0)")  # the progress bar is in the header
         player._shot(page, "i8-01-switching-model")
         app.renderer.gate[1].set()
-        held = app.record(lambda r: r.instruction == "smiles at the camera")
+        back = app.record(lambda r: r.instruction == "smiles at the camera")
+        app.published(back.revision)
+        app.renderer.gate = None
+        assert app.renderer.client.serving() == player.GPU and app.renderer.worker_requests[-1]["model_bundle_id"] == player.GPU
+
+        # The next scene: on the official bundle (switched early when its panel opened, or by its first render).
+        _new_scene(page)
+        epoch = app.record(lambda r: r.kind == "literal_anchor" and r.epoch == 2).epoch
+        app.published(app.record(lambda r: r.epoch == epoch).revision)
+        expect(page.get_by_test_id("scene-model")).to_have_attribute("data-model", "official")
+        expect(page.get_by_test_id("scene-model")).to_have_text(scene_models.OFFICIAL_NOTE)
+        player._direct(page, "nods slowly")
+        held = app.record(lambda r: r.instruction == "nods slowly")
         app.published(held.revision)
-        (old, new), = app.renderer.switched
-        assert old != new and app.renderer.client.serving() == OFFICIAL
+        assert len(app.renderer.switched) == 3 and app.renderer.client.serving() == OFFICIAL
+        assert all(old != new for old, new in app.renderer.switched)
         sent = app.renderer.worker_requests[-1]  # what the worker process itself received
         assert sent["model_bundle_id"] == OFFICIAL and sent["reference_sheet"]["lora"]["id"] == SHEET.id
         expect(page.get_by_test_id("status")).to_contain_text("Ready")

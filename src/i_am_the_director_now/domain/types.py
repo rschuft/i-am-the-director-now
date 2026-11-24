@@ -419,6 +419,16 @@ class RenderProgress:
 
 
 @dataclass(frozen=True)
+class GpuWorkerObserved:
+    """The GPU lane's state as the page shows it changed (post-S13 W1: warming up, switching the model early, loading
+    the image model early, ready). Display only: the coordinator records nothing and emits ``gpu.worker`` so the page
+    re-reads the state."""
+
+    state: str
+    at: float | None = None
+
+
+@dataclass(frozen=True)
 class DirectorPromptObserved:
     """The driver saw the active director system prompt revision (it may have been edited)."""
 

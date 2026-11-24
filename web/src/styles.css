@@ -184,6 +184,28 @@ input {
   padding: 0 8px;
 }
 
+/* Post-S13 W1: the GPU lane works ahead of the next render (quiet: a direction sent now goes first). */
+.gpu-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.gpu-indicator .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--busy);
+  animation: pulse 1.4s ease-in-out infinite;
+  flex: none;
+}
+
 .resolution {
   margin-left: auto;
   color: var(--muted);

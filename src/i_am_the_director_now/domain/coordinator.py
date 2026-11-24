@@ -109,6 +109,7 @@ from i_am_the_director_now.domain.types import (
     EpochStart,
     EpochStatus,
     GpuBundleRequested,
+    GpuWorkerObserved,
     IdentityLora,
     InstructionSubmitted,
     JobFailed,
@@ -433,6 +434,7 @@ class Coordinator:
             TakeSelected: self._on_take,
             ReferencesChanged: self._on_references,
             GpuBundleRequested: self._on_bundle_requested,
+            GpuWorkerObserved: self._on_worker_observed,
             DirectorPromptObserved: self._on_prompt,
             RenderProgress: self._on_progress,
             DirectionResolved: self._on_direction_resolved,
@@ -883,6 +885,12 @@ class Coordinator:
             self._loras = {lora.id: lora for lora in ev.identity_loras}
         self._emit("gpu.bundle_requested", None, bundle_id=ev.bundle_id, reason=ev.reason)
         self._apply_bundle()
+
+    def _on_worker_observed(self, ev: GpuWorkerObserved) -> None:
+        """Post-S13 W1: display only (the page re-reads the GPU lane's state); nothing is recorded."""
+        if not isinstance(ev.state, str) or not ev.state:
+            raise SubmissionRejected("a GPU worker state is required")
+        self._emit("gpu.worker", None, state=ev.state)
 
     def _apply_bundle(self) -> None:
         """Switch to the requested GPU bundle when no transaction is active (none renders with two bundles)."""
