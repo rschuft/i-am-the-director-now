@@ -7,7 +7,10 @@ the app's own ``.venv``. The states (in memory; the views it made are stored as 
 ``queued`` -> ``preparing`` (the installed image model chosen, ``imagegen/detect.py``; per view the actor's photos
 chosen and scaled into the job folder, ``imagegen/sources.py``, with the pose guides; the prompt files read,
 ``imagegen/sheet_prompts.py``; each view planned, ``imagegen/recipe.py``) -> ``pausing`` (new renders
-refused, the LTX GPU worker stopped: the RTX 5090 is the image model's now) -> ``loading`` (the image model) ->
+refused, the LTX GPU worker stopped: the RTX 5090 is the image model's now) -> ``cutting`` (post-S13 C2f, only with
+the sheet setting ``cutout``: the chosen photos cut out onto the studio grey and the pictures prepared again from
+them, ``imagegen/cutouts.py``; without the model or when the step fails the original photos stay, and the result
+says so) -> ``loading`` (the image model) ->
 ``rendering`` (view k of n, step s of t; each finished view is stored at once through the sheet store) ->
 ``restarting`` (the GPU worker started again) -> ``done``. ``cancelled`` (the user, or the app stopping) and
 ``failed`` (with a plain message) end a job from any state; rendering is resumed and the worker restarted either way,
@@ -41,17 +44,19 @@ from typing import Any, Protocol
 from i_am_the_director_now.childproc import ManagedChild, child_environment, crash_excerpt, describe_exit_code
 from PIL import Image
 
-from i_am_the_director_now.imagegen import detect, poses, recipe, sheet_prompts, sources
+from i_am_the_director_now.imagegen import cutouts, detect, poses, recipe, sheet_prompts, sources
 
 _log = logging.getLogger("i_am_the_director_now.imagegen")
 
-STATES = ("queued", "preparing", "pausing", "loading", "rendering", "restarting", "done", "failed", "cancelled")
+STATES = ("queued", "preparing", "pausing", "cutting", "loading", "rendering", "restarting", "done", "failed",
+          "cancelled")  # fmt: skip
 TERMINAL = ("done", "failed", "cancelled")
 ACTIVE = tuple(s for s in STATES if s not in TERMINAL)
 LABELS = {
     "queued": "Queued",
     "preparing": "Preparing",
     "pausing": "Pausing rendering",
+    "cutting": "Cutting out the photos",  # post-S13 C2f
     "loading": "Loading the image model",
     "rendering": "Rendering the views",
     "restarting": "Restarting rendering",
@@ -121,19 +126,54 @@ class _Live:
     load_s: float | None = None
     child: Any = None
     cancel: threading.Event = field(default_factory=threading.Event)
+    # Post-S13 C2f: the photos as they are or cut out: what was asked, used and why (recorded with every view) ...
+    sources_plan: dict[str, Any] | None = None
+    cut_model: Any = None  # ... the verified BiRefNet when cutting out
+    prepared_items: list[tuple[sources.SourcePhoto, str, Path]] = field(default_factory=list)  # (photo, canvas, file)
+    cut_done: int | None = None
+    cut_total: int | None = None
 
 
 def default_python(settings: Any) -> Path:
     return Path(settings.venv_dir) / "Scripts" / "python.exe"
 
 
+def default_cutout_model(settings: Any) -> Any:
+    """The verified background-removal model (post-S13 C2f): ``models.birefnet.ModelState``."""
+    from i_am_the_director_now.models.birefnet import find_model
+
+    return find_model(settings)
+
+
+def default_cutout_installed(settings: Any) -> bool:
+    """Whether BiRefNet looks installed (its pinned size; a job verifies the hash): the panel's note (post-S13 C2f)."""
+    from i_am_the_director_now.models import birefnet
+
+    pin = birefnet.pinned(settings)
+    try:
+        size = birefnet.model_path(settings).stat().st_size
+    except OSError:
+        return False
+    return pin is not None and size == pin[0]
+
+
 class SheetRunner:
+    """``store``: where the sheet setting (post-S13 C2f, ``cutouts.PREFERENCE_KEY``) is kept (the scene store's
+    preferences); without one (test rigs) it lives in memory. ``cutout_model``: the verified BiRefNet, or why not;
+    ``cutout_installed``: whether it looks installed (cheap, for the panel)."""
+
     def __init__(self, settings: Any, sink: SheetSink, host: SheetHost, *, spawn: Callable[..., Any] = ManagedChild,
                  scan: Callable[[Any], detect.ImageModels] | None = None, python: Path | None = None,
-                 poll_s: float = 0.5) -> None:  # fmt: skip
+                 poll_s: float = 0.5, store: Any = None,
+                 cutout_model: Callable[[Any], Any] = default_cutout_model,
+                 cutout_installed: Callable[[Any], bool] = default_cutout_installed) -> None:  # fmt: skip
         self.settings = settings
         self.sink = sink
         self.host = host
+        self._store = store
+        self._preferences: dict[str, Any] = {}  # without a store
+        self._cutout_model = cutout_model
+        self._cutout_installed = cutout_installed
         self._spawn = spawn
         self._scan = scan or (lambda s: detect.scan(Path(s.models_overrides_dir) / detect.IMAGE_SLOT))
         self._python = python
@@ -168,6 +208,45 @@ class SheetRunner:
 
     def models(self) -> detect.ImageModels:
         return self._scan(self.settings)
+
+    # -- the photos as they are or cut out (post-S13 C2f) ------------------------------------------------------
+
+    def sources_mode(self) -> str:
+        """The sheet setting new jobs use (``imagegen/cutouts.py``)."""
+        stored = self._store.load_preferences() if self._store is not None else self._preferences
+        return cutouts.normalized_mode(stored.get(cutouts.PREFERENCE_KEY))
+
+    def set_sources_mode(self, mode: str) -> dict[str, Any]:
+        if mode not in cutouts.MODES:
+            raise SheetRejected(f"the photos setting is one of {', '.join(cutouts.MODES)}")
+        if self._store is not None:
+            self._store.save_preferences({cutouts.PREFERENCE_KEY: mode})
+        else:
+            self._preferences[cutouts.PREFERENCE_KEY] = mode
+        return self.sources_view()
+
+    def sources_view(self) -> dict[str, Any]:
+        """The setting, its choices and whether the model is installed (its size only here; a job verifies the hash)."""
+        from i_am_the_director_now.models.birefnet import FETCH_HINT
+
+        available = self._cutout_installed(self.settings)
+        note = None if available else ("The background-removal model is not installed, so reference sheets use the "
+                                       f"original photos; to install it, {FETCH_HINT}.")  # fmt: skip
+        return {"mode": self.sources_mode(), "default": cutouts.DEFAULT_MODE, "available": available, "note": note,
+                "modes": [{"id": m, "label": cutouts.LABELS[m]} for m in cutouts.MODES]}  # fmt: skip
+
+    def _sources_plan(self, live: _Live) -> dict[str, Any]:
+        """What this job sends the image model: the photos as they are, or cut out when the model verifies."""
+        mode = self.sources_mode()
+        plan: dict[str, Any] = {"asked": mode, "used": mode, "reason": None, "model": None, "s": None}
+        if mode == cutouts.CUTOUT:
+            state = self._cutout_model(self.settings)
+            if state.path is None:
+                plan.update(used=cutouts.ORIGINAL, reason=state.reason)
+            else:
+                live.cut_model = state
+                plan["model"] = state.id
+        return plan
 
     # -- commands ------------------------------------------------------------------------------
 
@@ -234,13 +313,16 @@ class SheetRunner:
         if live.state == "rendering" and live.view_index is not None:
             within = (live.step or 0) / live.steps if live.steps else 0.0
             fraction = round(min(1.0, (live.view_index + within) / len(live.kinds)), 3)
+        plan = live.sources_plan
         return {"job_id": live.job_id, "actor_id": live.actor_id, "state": live.state, "label": LABELS[live.state],
                 "kinds": list(live.kinds), "view_index": live.view_index, "view_kind": live.view_kind,
                 "view_label": recipe.VIEW_LABELS.get(live.view_kind or ""), "step": live.step, "steps": live.steps,
                 "done": list(live.done_kinds), "fraction": fraction, "message": live.message,
                 "model": None if live.model is None else {k: live.model.get(k) for k in ("id", "family", "revision")},
                 "elapsed_s": round(time.time() - live.started, 1), "running": live.state in ACTIVE,
-                "rendering_paused": live.state in ACTIVE and live.state not in ("queued", "preparing")}  # fmt: skip
+                "rendering_paused": live.state in ACTIVE and live.state not in ("queued", "preparing"),
+                "cut_done": live.cut_done, "cut_total": live.cut_total,
+                "sources": None if plan is None else {k: plan[k] for k in ("asked", "used", "reason")}}  # fmt: skip
 
     def view(self) -> dict[str, Any]:
         """The running job (or None), each actor's last job this launch, and what the image slot holds."""
@@ -260,7 +342,7 @@ class SheetRunner:
                      "fast": None if chosen.fast is None else {"id": chosen.fast.id, "steps": chosen.fast.steps}}  # fmt: skip
         return {"running": current if current is not None and current["running"] else None, "last": last,
                 "model": model, "available": chosen is not None, "note": None if chosen is not None else NO_MODEL,
-                "rejected": [r.to_json() for r in found.rejected],
+                "rejected": [r.to_json() for r in found.rejected], "sources": self.sources_view(),
                 "paused_note": None if current is None or not current["running"] else PAUSED_NOTE.format(name=live.name)}  # fmt: skip
 
     # -- the job -------------------------------------------------------------------------------
@@ -288,12 +370,17 @@ class SheetRunner:
             paused = True
             self.host.stop_renderer()
             self._check(live)
+            self._cut_out(live, job_dir)  # post-S13 C2f: only with the setting "cutout"
+            self._check(live)
             self._set(live, "loading")
             self._render(live, job, job_dir)
             missing = [k for k in live.kinds if k not in live.done_kinds]
             if missing:
                 raise SheetFailed(f"the render ended without the {', '.join(missing)} view(s); see logs\\{LOG_NAME}")
             outcome = ("done", f"{len(live.done_kinds)} view(s) made with {live.model['id']}: use each, or redo it.")  # type: ignore[index]
+            plan = live.sources_plan or {}
+            if plan.get("asked") == cutouts.CUTOUT and plan.get("used") != cutouts.CUTOUT:
+                outcome = ("done", f"{outcome[1]} The original photos were used: {plan.get('reason')}.")
         except _Cancelled:
             outcome = ("cancelled", live.message or "Cancelled.")
         except Exception as exc:  # noqa: BLE001 - every failure ends the job with a plain message
@@ -330,6 +417,7 @@ class SheetRunner:
         model, lora, fast = chosen.model, chosen.angle, chosen.fast
         fast_steps = None if fast is None else fast.steps
         live.model = model.to_json()
+        live.sources_plan = self._sources_plan(live)  # post-S13 C2f
         shutil.rmtree(job_dir, ignore_errors=True)
         inputs = job_dir / "inputs"
         inputs.mkdir(parents=True)
@@ -360,6 +448,7 @@ class SheetRunner:
                 key = (item.photo.photo_id, item.canvas)
                 if key not in prepared:
                     prepared[key] = sources.prepare(item.photo, item.canvas, inputs / f"src-{key[0]}-{key[1]}.png")
+                    live.prepared_items.append((item.photo, item.canvas, prepared[key].path))
                 identity.append(str(prepared[key].path))
                 used.append(sources.record(item, prepared[key], quality[key]))
             attempt = attempts[kind] + 1 if kind in attempts else 0
@@ -378,37 +467,83 @@ class SheetRunner:
         job = {"family": model.family, "model": model.to_json(), "loras": loras, "views": views,
                "scheduler": recipe.LIGHTNING_SCHEDULER if fast is not None else None,
                "headroom_gib": HEADROOM_GIB, "recipe": recipe.recipe_summary(model.family, angle, fast_steps),
-               "prompts": templates.to_json()}  # fmt: skip
+               "prompts": templates.to_json(), "sources_setting": live.sources_plan["asked"]}  # fmt: skip
         (job_dir / "job.json").write_text(json.dumps(job, indent=1) + "\n", encoding="utf-8")
         return job
 
+    def _cut_out(self, live: _Live, job_dir: Path) -> None:
+        """Post-S13 C2f: with the setting ``cutout`` (and a verified model), each chosen photo's subject box cut out
+        onto the studio grey by the driver's ``cutout`` command and every picture prepared again from the cut photo
+        (the same geometry: only the pixels around the person change). When the step fails, the pictures of the
+        original photos are written again and the plan records why."""
+        plan = live.sources_plan
+        if plan is None or plan["used"] != cutouts.CUTOUT:
+            return
+        photos = list({photo.photo_id: photo for photo, _canvas, _dest in live.prepared_items}.values())
+        started = time.perf_counter()
+        self._set(live, "cutting", cut_done=0, cut_total=len(photos))
+        try:
+            items = cutouts.write_inputs(job_dir / cutouts.CUT_DIR, photos)
+            request = cutouts.request_for(items, live.cut_model.path, live.cut_model.sha256)
+            request_file = job_dir / cutouts.REQUEST_FILE
+            request_file.write_text(json.dumps(request, indent=1) + "\n", encoding="utf-8")
+            self._child(live, "cutout", request_file, job_dir / cutouts.EVENTS_FILE,
+                        lambda event: self._on_cut_event(live, event), "the cut-out step")  # fmt: skip
+            cut = {photo.photo_id: cutouts.cut_photo(photo, Path(item["dest"])) for photo, item in zip(photos, items)}
+            for photo, canvas, dest in live.prepared_items:
+                sources.prepare(photo, canvas, dest, image=cut[photo.photo_id])
+        except _Cancelled:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the cut-outs are optional: the original photos, with the reason
+            if live.cancel.is_set():
+                raise _Cancelled() from None
+            text = str(exc) if isinstance(exc, SheetFailed) else f"{type(exc).__name__}: {exc}"
+            _log.warning("sheet job %s: the cut-out step failed: %s", live.job_id, text.splitlines()[0][:300])
+            for photo, canvas, dest in live.prepared_items:
+                sources.prepare(photo, canvas, dest)
+            plan.update(used=cutouts.ORIGINAL, reason=f"the cut-out step failed: {text}"[:600])
+        finally:
+            plan["s"] = round(time.perf_counter() - started, 1)
+
+    def _on_cut_event(self, live: _Live, event: dict[str, Any]) -> None:
+        if event.get("event") == "matte":
+            live.cut_done = int(event.get("index") or 0)
+        for key in ("vram_peak_gib", "vram_reserved_gib"):
+            if key in event:
+                live.memory[f"max_cut_{key}"] = max(live.memory.get(f"max_cut_{key}", 0.0), float(event[key]))
+
     def _render(self, live: _Live, job: dict[str, Any], job_dir: Path) -> None:
+        plans = {v["kind"]: v for v in job["views"]}
+        self._child(live, "render", job_dir / "job.json", job_dir / "events.jsonl",
+                    lambda event: self._on_event(live, event, job, plans), "the image model")  # fmt: skip
+
+    def _child(self, live: _Live, command: str, request: Path, events: Path, handle: Callable[[dict[str, Any]], None],
+               what: str) -> None:  # fmt: skip
+        """One driver command in its windowless child, to its end, its events handed to ``handle``; raises
+        :class:`SheetFailed` (``what`` stopped) unless it exits 0, ``_Cancelled`` when the job is cancelled."""
         python = self._python or default_python(self.settings)
-        events = job_dir / "events.jsonl"
         env = child_environment(drop_names=("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX"),
                                 extra={"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"})  # fmt: skip
-        args = [str(python), "-I", "-m", "i_am_the_director_now.imagegen.driver", "render", str(job_dir / "job.json"),
-                str(events)]  # fmt: skip
+        args = [str(python), "-I", "-m", "i_am_the_director_now.imagegen.driver", command, str(request), str(events)]
         Path(self.settings.logs_dir).mkdir(parents=True, exist_ok=True)
         self._check(live)
-        child = self._spawn(args, env=env, cwd=job_dir, log_file=Path(self.settings.logs_dir) / LOG_NAME)
+        child = self._spawn(args, env=env, cwd=request.parent, log_file=Path(self.settings.logs_dir) / LOG_NAME)
         live.child = child
         offset = 0
-        plans = {v["kind"]: v for v in job["views"]}
         try:
             while True:
                 try:
                     code = child.wait(self.poll_s)
                 except subprocess.TimeoutExpired:
                     code = None
-                offset = self._follow(live, events, offset, job, plans)
+                offset = self._follow(events, offset, handle)
                 if code is not None:
                     break
                 if live.cancel.is_set():
                     child.terminate_tree()
                     raise _Cancelled()
             child.drain(5.0)
-            self._follow(live, events, offset, job, plans)
+            self._follow(events, offset, handle)
         finally:
             live.child = None
         self._check(live)
@@ -416,10 +551,10 @@ class SheetRunner:
             excerpt = crash_excerpt(child.output.lines()).strip().splitlines()
             reason = next((line.strip() for line in reversed(excerpt) if line.strip() and not line.startswith(" ")),
                           "no output")  # fmt: skip
-            raise SheetFailed(f"the image model stopped (exit {describe_exit_code(code)}): {reason[:400]}; "
+            raise SheetFailed(f"{what} stopped (exit {describe_exit_code(code)}): {reason[:400]}; "
                               f"see logs\\{LOG_NAME}")  # fmt: skip
 
-    def _follow(self, live: _Live, events: Path, offset: int, job: dict[str, Any], plans: dict[str, Any]) -> int:
+    def _follow(self, events: Path, offset: int, handle: Callable[[dict[str, Any]], None]) -> int:
         try:
             with open(events, "rb") as fh:
                 fh.seek(offset)
@@ -434,7 +569,7 @@ class SheetRunner:
                 event = json.loads(raw)
             except ValueError:
                 continue
-            self._on_event(live, event, job, plans)
+            handle(event)
         return offset + end + 1
 
     def _on_event(self, live: _Live, event: dict[str, Any], job: dict[str, Any], plans: dict[str, Any]) -> None:
@@ -468,6 +603,11 @@ class SheetRunner:
                       "prompt_files": (job.get("prompts") or {}).get("files"),
                       "prompt_errors": (job.get("prompts") or {}).get("errors"), "seconds": event.get("seconds"),
                       "vram_reserved_gib": event.get("vram_reserved_gib"), "load_s": live.load_s}  # fmt: skip
+            plan_sources = live.sources_plan or {}
+            record.update(sources_setting=plan_sources.get("asked", cutouts.ORIGINAL),  # post-S13 C2f
+                          sources_mode=plan_sources.get("used", cutouts.ORIGINAL),
+                          sources_reason=plan_sources.get("reason"), cutout_model=plan_sources.get("model"),
+                          cutout_s=plan_sources.get("s"))  # fmt: skip
             self.sink.save_view(live.actor_id, view_kind, png, record)
             live.done_kinds.append(view_kind)
             if event.get("seconds") is not None:

@@ -760,6 +760,8 @@ export interface SheetViewItem {
   low_detail_note?: string | null;
   prompt_files?: string[] | null;
   prompt_errors?: string[];
+  sources_mode?: string; // post-S13 C2f: "original" or "cutout" (what the view was made from)
+  sources_reason?: string | null; // why the original photos were used although "cutout" was asked
 }
 
 /** Post-S13 C2b: one photo a sheet view was made from. */
@@ -803,6 +805,8 @@ export interface SheetJob {
   elapsed_s: number | null;
   running: boolean;
   rendering_paused: boolean;
+  cut_done?: number | null; // post-S13 C2f: photos cut out so far ("cutting")
+  cut_total?: number | null;
 }
 
 export interface SheetsView {
@@ -820,6 +824,7 @@ export interface SheetsView {
   note: string | null;
   rejected: { id: string; reason: string }[];
   paused_note: string | null;
+  sources?: BackgroundsView; // post-S13 C2f: the photos as they are, or cut out (same shape as the training's)
 }
 
 /** Post-S13 L1b: whether an actor's photos can train a LoRA. */
@@ -974,6 +979,11 @@ export function useSheetView(actorId: string, kind: string): Promise<CastView> {
 /** Post-S13 L1c: use every view of the actor's sheet at once (the sheet is accepted when all five exist). */
 export function useAllSheetViews(actorId: string): Promise<CastView> {
   return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/sheet/use-all`, { method: "POST", body: "{}", headers: JSON_HEADERS });
+}
+
+/** Post-S13 C2f: whether the next reference sheets are made from the photos as they are or cut out. */
+export function setSheetSources(mode: string): Promise<CastView> {
+  return call<CastView>("/api/cast/sheets/sources", { method: "PUT", body: JSON.stringify({ mode }), headers: JSON_HEADERS });
 }
 
 export function cancelSheet(): Promise<CastView> {

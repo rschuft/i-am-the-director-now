@@ -3,6 +3,8 @@
 ``python -I -m i_am_the_director_now.imagegen.driver probe`` imports diffusers and prints one JSON line of versions.
 ``... render <job.json> <events.jsonl>`` loads the job's image-edit model, renders each of the job's views
 (``recipe.ViewPlan`` JSON) to its PNG and ends; the app kills the process tree to cancel.
+``... cutout <request.json> <events.jsonl>`` (post-S13 C2f) cuts the job's photos out onto the studio grey with
+BiRefNet (``imagegen/cutouts.py``, the training's background step) and ends, before ``render`` starts.
 ``... serve`` (post-S13 H1, the end-frame hold's end stills, ``imagegen/still.py``) reads one job file path per stdin
 line (``EXIT`` ends it), renders its views as ``render`` does, keeps the model loaded between jobs and answers each
 job with one ``RESULT <json>`` stdout line (everything else it prints goes to stderr, the log). Before the first load
@@ -477,8 +479,13 @@ def main(argv: list[str]) -> int:
     if len(argv) == 4 and argv[1] == "render":
         render(Path(argv[2]), Events(Path(argv[3])))
         return 0
-    print("usage: python -I -m i_am_the_director_now.imagegen.driver probe | render <job.json> <events.jsonl> | serve",
-          file=sys.stderr)  # fmt: skip
+    if len(argv) == 4 and argv[1] == "cutout":  # post-S13 C2f: the sheet's photos cut out (imagegen/cutouts.py)
+        from i_am_the_director_now.imagegen import cutouts
+
+        cutouts.run(Path(argv[2]), Events(Path(argv[3])))
+        return 0
+    print("usage: python -I -m i_am_the_director_now.imagegen.driver probe | render <job.json> <events.jsonl> | "
+          "cutout <request.json> <events.jsonl> | serve", file=sys.stderr)  # fmt: skip
     return 2
 
 

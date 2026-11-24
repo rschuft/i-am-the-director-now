@@ -17,6 +17,7 @@ import {
   sourceCaption,
   sheetFraction,
   sheetProgressText,
+  sheetSourcesNote,
   sheetState,
   sheetStatusText,
   syncedCaption,
@@ -262,6 +263,16 @@ describe("reference sheet rules", () => {
     expect(sheetProgressText({ ...job, state: "loading", label: "Loading the image model" })).toBe("Loading the image model");
     expect(sheetFraction(job)).toBe(0.25);
     expect(sheetFraction({ ...job, state: "loading" })).toBeNull();
+    const cutting = { ...job, state: "cutting", label: "Cutting out the photos", cut_done: 1, cut_total: 2 };
+    expect(sheetProgressText(cutting)).toBe("Cutting out the photos · 1 of 2 photos"); // post-S13 C2f
+    expect(sheetFraction(cutting)).toBeNull();
+  });
+
+  it("says when a view was made from cut-out photos, or why not (post-S13 C2f)", () => {
+    expect(sheetSourcesNote("cutout", null)).toBe("from the photos cut out on grey");
+    expect(sheetSourcesNote("original", "the model is not installed")).toBe("from the original photos: the model is not installed");
+    expect(sheetSourcesNote("original", null)).toBeNull();
+    expect(sheetSourcesNote(undefined, undefined)).toBeNull();
   });
 
   it("enables Make only with a model, a crop and a free GPU", () => {

@@ -12,7 +12,8 @@
 * **Sources (post-S13 C2b).** The job's candidates are all of the actor's cropped photos (:meth:`SheetLibrary.sources`:
   the stored photo, its subject box and the face in it). Each view shows the photos it was made from (the crop's
   thumbnail, the role, whether the user picked it, how much it was enlarged and the "low detail source" flag) from its
-  record; a photo removed since is shown as removed.
+  record; a photo removed since is shown as removed. Post-S13 C2f: and whether the photos were cut out
+  (``sources_mode``; a view made before C2f was made from the photos as they are).
 
 Everything is kept beside the actor's photos (``<cast>\\<actor id>\\``), so deleting the actor removes it (the rows
 go with the actor's row). Nothing here logs a name or a path.
@@ -195,6 +196,8 @@ class SheetLibrary:
                              "seed": v["seed"], "attempt": v["attempt"], "width": v["width"], "height": v["height"],
                              "model": (record.get("model") or {}).get("id"), "seconds": record.get("seconds"),
                              "sources": used, "sources_recorded": "sources" in record,
+                             "sources_mode": record.get("sources_mode", "original"),  # post-S13 C2f
+                             "sources_reason": record.get("sources_reason"),
                              "low_detail": any(u["low_detail"] for u in used),
                              "low_detail_note": sources.LOW_DETAIL_NOTE if any(u["low_detail"] for u in used) else None,
                              "prompt_files": record.get("prompt_files"),

@@ -3092,7 +3092,7 @@ def start_scene_runtime(
         from i_am_the_director_now.imagegen.sheets import SheetLibrary
 
         cast.sheets = SheetLibrary(cast.root, store)  # post-S13 L1c: actors' reference sheets
-        runtime.sheets = SheetRunner(settings, cast.sheets, runtime)
+        runtime.sheets = SheetRunner(settings, cast.sheets, runtime, store=store)  # post-S13 C2f: its setting
         from i_am_the_director_now.imagegen.still import KleinStills
 
         runtime.stills = KleinStills(settings)  # post-S13 H1: the end-frame hold's end stills

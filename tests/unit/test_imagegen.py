@@ -194,7 +194,8 @@ def _runner(tmp_path, *, script=fakes.renders_all, gate=None, host=None, sink=No
                               "models_overrides_dir": slot.parent})()  # fmt: skip
     sink = sink or Sink(tmp_path / "cast")
     host = host or fakes.Host()
-    runner = jobs.SheetRunner(settings, sink, host, spawn=fakes.spawner(script, gate, seen), poll_s=0.01)
+    runner = jobs.SheetRunner(settings, sink, host, spawn=fakes.spawner(script, gate, seen), poll_s=0.01,
+                              cutout_installed=fakes.no_cutout_model)  # fmt: skip
     return runner, sink, host
 
 

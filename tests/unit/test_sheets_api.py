@@ -44,7 +44,7 @@ class SheetRig(TrainRig):
             return proc
 
         runtime.sheets = jobs.SheetRunner(settings, library, runtime, spawn=spawn, scan=lambda s: detect.scan(self.slot),
-                                          poll_s=0.01)  # fmt: skip
+                                          poll_s=0.01, store=runtime.store)  # fmt: skip
         return runtime
 
 
@@ -111,6 +111,29 @@ def test_make_use_and_the_accepted_sheet_through_the_api(tmp_path) -> None:
         r = c.post("/api/references/actor", json={"actor": aid})
         assert r.status_code == 200, r.text
         assert r.json()["slots"][0]["views"] == ["sheet"]
+
+
+def test_the_sheet_photos_setting_through_the_api(tmp_path) -> None:
+    """Post-S13 C2f: original or cut out, stored in the preferences; without BiRefNet the panel says what happens."""
+    rig = SheetRig(tmp_path)
+    with _client(rig) as c:
+        assert c.get("/").status_code == 200
+        sources = c.get("/api/cast").json()["sheets"]["sources"]
+        assert sources["mode"] == "original" == sources["default"] and not sources["available"]
+        assert "use the original photos" in sources["note"]
+        r = c.put("/api/cast/sheets/sources", json={"mode": "cutout"})
+        assert r.status_code == 200, r.text
+        assert r.json()["sheets"]["sources"]["mode"] == "cutout"
+        assert rig.runtime.store.load_preferences()["sheet_sources"] == "cutout"
+        assert c.put("/api/cast/sheets/sources", json={"mode": "grey"}).status_code == 422
+        assert c.put("/api/cast/sheets/sources", json={"mode": "cutout", "x": 1}).status_code == 422
+        aid = _ready_actor(c, photos=1)["actor_id"]  # without the model the job uses the photos as they are
+        assert c.post(f"/api/cast/actors/{aid}/sheet/views/face/redo").status_code == 202
+        view = _wait_sheet(c)
+        assert "The original photos were used: " in view["sheets"]["last"][aid]["message"]
+        face = _actor(view, aid)["sheet"]["views"][0]
+        assert face["sources_mode"] == "original" and face["sources_reason"]
+        assert [d.args[-3] for d in rig.drivers] == ["render"]
 
 
 def test_redo_renders_one_view_again_and_makes_the_sheet_a_draft(tmp_path) -> None:

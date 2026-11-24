@@ -790,6 +790,13 @@ class BackgroundsBody(BaseModel):
     mode: Literal["keep", "grey", "varied", "mask"]  # post-S13 C2d: mask
 
 
+class SheetSourcesBody(BaseModel):
+    """Post-S13 C2f: the reference sheet's photos as they are, or cut out."""
+
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["original", "cutout"]
+
+
 class PhotoEdit(BaseModel):
     model_config = ConfigDict(extra="forbid")
     caption: StrictStr | None = Field(default=None, max_length=4000)
@@ -1764,6 +1771,13 @@ def create_app(
             return _json({"detail": "no such actor in the cast"}, 404)
         except SheetChangeRejected as exc:
             return _json({"detail": str(exc), **cast_body()}, 409)
+        return _json(cast_body())
+
+    @app.put("/api/cast/sheets/sources")
+    def set_sheet_sources(body: SheetSourcesBody) -> JSONResponse:
+        """Post-S13 C2f: whether the next reference sheets are made from the photos as they are or cut out (a running
+        job keeps its own)."""
+        sheet_runner().set_sources_mode(body.mode)
         return _json(cast_body())
 
     @app.post("/api/cast/sheets/cancel")

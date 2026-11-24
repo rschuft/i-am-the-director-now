@@ -10,6 +10,7 @@ import {
   cancelSheet,
   cancelTraining,
   setTrainingBackgrounds,
+  setSheetSources,
   createActor,
   deleteActor,
   editActor,
@@ -46,6 +47,7 @@ import {
   resizeBox,
   sheetFraction,
   sheetProgressText,
+  sheetSourcesNote,
   sheetState,
   sheetStatusText,
   initialPick,
@@ -700,6 +702,34 @@ function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
           </button>
         )}
       </div>
+      {sheets?.available && sheets.sources && (
+        <label className="cast-backgrounds field-note" data-testid="actor-sheet-sources">
+          Photos for the views{" "}
+          <select
+            value={sheets.sources.mode}
+            data-testid="actor-sheet-sources-mode"
+            disabled={busy || Boolean(running)}
+            title="What the image model gets: the photos as they are, or the person cut out on a plain grey (the same photos, the same face size), so the photo's place does not come along"
+            onChange={(e) => {
+              const mode = e.currentTarget.value;
+              void run(() => setSheetSources(mode));
+            }}
+          >
+            {sheets.sources.modes.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+                {m.id === sheets.sources?.default ? " (default)" : ""}
+              </option>
+            ))}
+          </select>
+          {sheets.sources.mode !== "original" && !sheets.sources.available && (
+            <span className="ref-warning" data-testid="actor-sheet-sources-note">
+              {" "}
+              {sheets.sources.note}
+            </span>
+          )}
+        </label>
+      )}
       {sheets && !sheets.available && sheets.note && (
         <p className="field-note" data-testid="actor-sheet-no-model">
           {sheets.note}
@@ -755,6 +785,11 @@ function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
                     </span>
                   ))}
                   {!v.sources_recorded && <span className="field-note">Photos not recorded</span>}
+                  {sheetSourcesNote(v.sources_mode, v.sources_reason) && (
+                    <span className="field-note" data-testid="sheet-sources-mode" data-mode={v.sources_mode}>
+                      {sheetSourcesNote(v.sources_mode, v.sources_reason)}
+                    </span>
+                  )}
                 </div>
               )}
               {v.low_detail && (

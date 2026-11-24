@@ -56,6 +56,7 @@ class App(cast_contract.App):
         self.slot = fakes.image_slot(root / "models") if models else root / "models" / "image"
         self.gate = threading.Event()
         self.gate.set()
+        self.cutout_installed = True  # post-S13 C2f: BiRefNet (the fake driver's cutout command)
 
     def _factory(self, settings: Settings) -> SceneRuntime:
         store = SqliteSceneStore.open(self.cast_root.parent / "state.sqlite3", MediaRoots.of(self.media, self.cast_root))
@@ -65,10 +66,12 @@ class App(cast_contract.App):
         cast.sheets = SheetLibrary(self.cast_root, store)
 
         def spawn(args, **kw):
-            return fakes.FakeDriver(args, script=fakes.renders_all, gate=self.gate, **kw)
+            return fakes.FakeDriver(args, script=fakes.by_command(), gate=self.gate, **kw)
 
         self.runtime.sheets = jobs.SheetRunner(settings, cast.sheets, self.runtime, spawn=spawn,
-                                               scan=lambda s: detect.scan(self.slot), poll_s=0.02)  # fmt: skip
+                                               scan=lambda s: detect.scan(self.slot), poll_s=0.02, store=store,
+                                               cutout_model=lambda s: fakes.CUTOUT_MODEL,
+                                               cutout_installed=lambda s: self.cutout_installed)  # fmt: skip
         return self.runtime
 
 
@@ -204,3 +207,34 @@ def test_each_view_shows_its_photos_and_a_view_can_be_redone_from_picked_photos(
         front = page.locator('[data-testid="sheet-view"][data-kind="front"]')
         expect(front.get_by_test_id("sheet-source")).to_have_count(2)  # the other views keep their photos
         _shot(page, "c2b-03-redone-from-picked")
+
+
+def test_the_photos_setting_makes_the_views_from_cut_out_photos(edge, clips, tmp_path) -> None:
+    """Post-S13 C2f: "Photos for the views" (original by default, or cut out on grey), stored; a sheet made with it
+    says so on each view; without BiRefNet the panel says the original photos are used."""
+    with App(tmp_path, clips, models=True) as app:
+        page = edge.new_page()
+        page.set_viewport_size({"width": 1400, "height": 1900})
+        page.goto(app.base + "/")
+        _actor_with_a_photo(page)
+        mode = page.get_by_test_id("actor-sheet-sources-mode")
+        expect(mode).to_have_value("original")
+        expect(mode.locator("option:checked")).to_have_text("Original photos (default)")
+        expect(page.get_by_test_id("actor-sheet-sources-note")).to_have_count(0)
+        mode.select_option("cutout")
+        expect(mode).to_have_value("cutout")
+        page.get_by_test_id("actor-make-sheet").click()
+        expect(page.get_by_test_id("actor-sheet-result")).to_have_attribute("data-state", "done")
+        front = page.locator('[data-testid="sheet-view"][data-kind="front"]')
+        expect(front.get_by_test_id("sheet-sources-mode")).to_have_text("from the photos cut out on grey")
+        expect(front.get_by_test_id("sheet-sources-mode")).to_have_attribute("data-mode", "cutout")
+        _shot(page, "c2f-01-cut-out-views")
+        assert app.runtime.store.load_preferences()["sheet_sources"] == "cutout"  # stored with the preferences
+        app.cutout_installed = False
+        mode.select_option("original")  # the next view of the cast (this choice's answer) ...
+        expect(page.get_by_test_id("actor-sheet-sources-note")).to_have_count(0)  # ... no note for the originals
+        mode.select_option("cutout")
+        expect(page.get_by_test_id("actor-sheet-sources-note")).to_contain_text(
+            "The background-removal model is not installed, so reference sheets use the original photos")
+        _shot(page, "c2f-02-no-model-note")
+

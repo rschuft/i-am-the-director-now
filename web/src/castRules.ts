@@ -282,11 +282,15 @@ interface SheetJobLike {
   steps: number | null;
   running: boolean;
   fraction: number | null;
+  cut_done?: number | null; // post-S13 C2f
+  cut_total?: number | null;
 }
 
-/** The running sheet job's one-line progress: the phase, then the view and step while rendering. */
+/** The running sheet job's one-line progress: the phase, then the view and step while rendering (post-S13 C2f: the
+ * photos cut out while cutting). */
 export function sheetProgressText(job: SheetJobLike): string {
   const parts = [job.label];
+  if (job.state === "cutting" && job.cut_total) parts.push(`${job.cut_done ?? 0} of ${job.cut_total} photos`);
   if (job.state === "rendering" && job.view_index !== null) {
     parts.push(`${job.view_label ?? "view"} (${job.view_index + 1} of ${job.kinds.length})`);
     if (job.step !== null && job.steps) parts.push(`step ${job.step} of ${job.steps}`);
@@ -339,6 +343,13 @@ export interface SheetSourceLike {
 }
 
 export const LOW_DETAIL_TEXT = "low detail source";
+
+/** Post-S13 C2f: what a view's pictures were made from, when it is not simply the photos as they are. */
+export function sheetSourcesNote(mode: string | undefined, reason: string | null | undefined): string | null {
+  if (mode === "cutout") return "from the photos cut out on grey";
+  if (reason) return `from the original photos: ${reason}`;
+  return null;
+}
 
 /** "Face", "Outfit · picked", with how much the photo was scaled ("enlarged 2.4x" / "reduced to 0.5x"). */
 export function sourceCaption(s: SheetSourceLike): string {

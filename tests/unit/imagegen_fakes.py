@@ -216,6 +216,32 @@ def fails_after_first(proc: FakeDriver) -> None:
     proc.exit(1)
 
 
+def cuts_out(proc: FakeDriver) -> None:
+    """The ``cutout`` command (post-S13 C2f) as the real one ends: each item's box on its plain colour, but for the
+    "person", the middle third of the box."""
+    items = proc.job["items"]
+    for index, item in enumerate(items):
+        with Image.open(item["src"]) as opened:
+            box = opened.convert("RGB")
+        out = Image.new("RGB", box.size, tuple(item["color"]))
+        keep = (round(box.width / 3), 0, round(2 * box.width / 3), box.height)
+        out.paste(box.crop(keep), keep[:2])
+        out.save(item["dest"], format="PNG")
+        proc.emit("matte", index=index + 1, total=len(items), photo_id=item["photo_id"], s=0.1, foreground=0.3,
+                  vram_peak_gib=2.5, vram_reserved_gib=2.9)  # fmt: skip
+    proc.emit("done", s=0.5, items=len(items))
+    proc.exit(0)
+
+
+def by_command(render=None, cut=None):
+    """A driver script for both of the sheet driver's commands: ``cutout`` (post-S13 C2f) and ``render``."""
+
+    def script(proc: FakeDriver) -> None:
+        (cut or cuts_out)(proc) if proc.args[-3] == "cutout" else (render or renders_all)(proc)
+
+    return script
+
+
 def spawner(script=renders_all, gate=None, seen: list | None = None):
     def spawn(args, *, env, cwd, log_file):
         proc = FakeDriver(args, env=env, cwd=cwd, log_file=log_file, script=script, gate=gate)
@@ -224,6 +250,15 @@ def spawner(script=renders_all, gate=None, seen: list | None = None):
         return proc
 
     return spawn
+
+
+CUTOUT_MODEL = SimpleNamespace(path=Path("birefnet/model.safetensors"), reason=None, sha256="ab" * 32,
+                                id="birefnet@abababababab")  # fmt: skip
+
+
+def no_cutout_model(settings) -> bool:
+    """The sheet runner's ``cutout_installed`` for rigs whose settings name no models (post-S13 C2f)."""
+    return False
 
 
 class Host:
