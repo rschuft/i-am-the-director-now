@@ -205,6 +205,11 @@ class Settings:
         return self.default_guidance_dir / "requests" / "hold-end-still.md"
 
     @property
+    def default_split_prompt(self) -> Path:
+        """The direction split request (post-S13 D6, ``steering/split.py``; shipped default, not edited under .local)."""
+        return self.repo_root / "config" / "director.split.default.md"
+
+    @property
     def default_guidance_dir(self) -> Path:
         """The shipped director guidance by task and by model (post-S13 PE, ``steering/guidance.py``)."""
         return self.repo_root / "config" / "guidance"

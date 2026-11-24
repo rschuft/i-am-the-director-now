@@ -1,5 +1,12 @@
 """SQL that turns a current database back into an older build's (tests of the numbered migrations)."""
 
+# Migration 16 (post-S13 D6: parts of a direction) undone; run it before undoing older migrations.
+UNDO_V16 = (
+    "ALTER TABLE scenes DROP COLUMN part_json",
+    "DELETE FROM schema_version WHERE version >= 16",
+    "PRAGMA user_version = 15",
+)
+
 # Migration 15 (post-S13 I8: the GPU bundle each scene renders on) undone; run it before undoing older migrations.
 UNDO_V15 = (
     "ALTER TABLE sessions DROP COLUMN model_json",

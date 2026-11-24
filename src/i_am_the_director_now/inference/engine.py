@@ -91,7 +91,19 @@ class Engine(Protocol):
 
     def render(self, request: RenderRequest, output_dir: Path, progress: ProgressFn) -> RenderResult: ...
 
+    def predict_length(self, prompt: str, fps: int) -> LengthPrediction: ...
+
     def close(self) -> None: ...
+
+
+@dataclass(frozen=True)
+class LengthPrediction:
+    """Post-S13 D6: the duration head's raw prediction for one prompt (``seconds``), or why there is none."""
+
+    seconds: float | None
+    failure: str | None
+    head: str | None  # the head file's identity, name@sha256[:12] (None: no head loaded)
+    ms: float = 0.0
 
 
 # --- process counters (Windows; zeros elsewhere) ------------------------------------------

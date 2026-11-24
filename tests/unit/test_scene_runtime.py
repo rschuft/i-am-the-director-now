@@ -32,6 +32,7 @@ from i_am_the_director_now.steering.prompt_loader import PromptLoader
 from i_am_the_director_now.steering.scene_context import SceneBeat
 
 GPU = "ltx25-distilled@0123456789ab"
+LEGACY = recipe.SEGMENT_FRAMES  # post-S13 D6: these scenes pin the pre-D6 length (tests/unit/test_length_parts.py covers D6)
 DIRECTOR = "gemma4-e2b-qat@abcdef012345"
 PROMPT_1, PROMPT_2 = hashlib.sha256(b"p1").hexdigest(), hashlib.sha256(b"p2").hexdigest()
 SEED = "he smiles and slowly turns his head toward the window"
@@ -179,7 +180,7 @@ def rig(tmp_path):
     for name in ("portrait", "table", "kitchen"):
         (images / f"{name}.png").write_bytes(f"pixels of {name}".encode())
     director, renderer, media = FakeDirector(), FakeRenderer(), FakeMedia(tmp_path / "media")
-    runtime = SceneRuntime(director=director, renderer=renderer, media=media, gpu_bundle_id=GPU)
+    runtime = SceneRuntime(director=director, renderer=renderer, media=media, gpu_bundle_id=GPU, fixed_length=LEGACY)
     yield runtime, director, renderer, media, images
     runtime.close()
     assert not runtime._director_lane.thread.is_alive() and not runtime._gpu_lane.thread.is_alive()
@@ -344,7 +345,7 @@ def test_a_render_that_keeps_the_prefix_frames_is_not_published(rig) -> None:
     renderer.ignore_prefix = True
     ra = runtime.submit_instruction("set the table")
     record = runtime.wait_for_revision(ra, TIMEOUT)
-    assert record.status is Phase.FAILED and "render profile" in record.error
+    assert record.status is Phase.FAILED and "not a valid segment length" in record.error  # 313 frames kept
     assert runtime.snapshot().head_anchor == head
 
 
@@ -379,7 +380,8 @@ def test_a_new_launch_never_reuses_ids_already_in_the_media_tree(tmp_path) -> No
     (media.published_root / "not-a-job-id").mkdir()
     image = tmp_path / "table.png"
     image.write_bytes(b"pixels of table")
-    runtime = SceneRuntime(director=FakeDirector(), renderer=FakeRenderer(), media=media, gpu_bundle_id=GPU)
+    runtime = SceneRuntime(director=FakeDirector(), renderer=FakeRenderer(), media=media, gpu_bundle_id=GPU,
+                           fixed_length=LEGACY)  # fmt: skip
     try:
         revision = runtime.submit_seed(image)
         record = runtime.wait_for_revision(revision, TIMEOUT)
@@ -519,7 +521,7 @@ class Site:
         self.director = self.director_cls(self.root / "prompts") if self.composing else FakeDirector()
         store = store_cls.open(self.db, MediaRoots.of(self.media))
         return SceneRuntime(director=self.director, renderer=self.renderer, media=self.media, gpu_bundle_id=GPU,
-                            store=store)  # fmt: skip
+                            store=store, fixed_length=LEGACY)  # fmt: skip
 
 
 def _published(runtime: SceneRuntime, revision: int):

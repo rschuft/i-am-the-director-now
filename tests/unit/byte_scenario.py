@@ -10,6 +10,7 @@ scenes on a launch with both identity-hold LoRAs installed: identity hold off; M
 
 from __future__ import annotations
 
+import inspect
 import json
 import uuid
 from pathlib import Path
@@ -23,6 +24,8 @@ from i_am_the_director_now.models.reference_sheet import ReferenceSheetInfo
 
 from .test_scene_runtime import GPU, PNG_MAGIC, SEED, TIMEOUT, FakeDirector, FakeMedia, FakeRenderer
 
+# Post-S13 D6: the scenes render the pre-D6 12 s length (on a tree that has the parameter), so the bytes compare.
+LEGACY = {"fixed_length": 288} if "fixed_length" in inspect.signature(SceneRuntime).parameters else {}
 HOLD_MSR = "ltx25-distilled@feedfacecafe"
 HOLD_SHEET = "ltx25-distilled@5ee7c0ffee00"
 ADAPTER = ReferenceAdapterInfo(
@@ -43,7 +46,8 @@ def build(root: Path, renderer: Any = None, **kwargs: Any) -> tuple[SceneRuntime
     image = root / "table.png"
     image.write_bytes(PNG_MAGIC + b"pixels of a table")
     rt = SceneRuntime(director=FakeDirector(), renderer=renderer, media=media, gpu_bundle_id=GPU,
-                      reference_adapter=ADAPTER, reference_sheet=SHEET, hold_bundles=dict(BUNDLES), **kwargs)  # fmt: skip
+                      reference_adapter=ADAPTER, reference_sheet=SHEET, hold_bundles=dict(BUNDLES),
+                      **{**LEGACY, **kwargs})  # fmt: skip
     return rt, renderer, image
 
 

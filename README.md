@@ -4,7 +4,9 @@ A local, continuously steerable video director for Windows. An uploaded image is
 the opening scene; an optional seed prompt describes the action it opens with
 (it cannot move the scene to a different place or change its look; the pinned
 model always starts from the image as uploaded). Short follow-up directions
-add 12-second segments that continue exactly where the last one ended, so a scene
+add segments of 2-10 seconds (each as long as its action) that continue exactly
+where the last one ended; a direction with several actions becomes several
+segments, played in order. A scene
 grows into one continuous movie, one prompt at a time. A small CPU visual
 director (Gemma 4 E2B QAT, via llama.cpp) interprets scene intent, while the
 official LTX-2.5 pipeline renders synchronized video and audio on the GPU.
@@ -93,7 +95,10 @@ the LTX-2.5 bundle (`Lightricks/LTX-2.5`, ~71 GB) at the revisions in
 `models.lock.json`, verifies every file's size and SHA-256, and writes
 `.local\models\bundles.json`. It also fetches the Cast's face detector (YuNet from the OpenCV
 Zoo, 232 KB, MIT) into `.local\models\downloaded\face-detector\`, checked against its pinned
-SHA-256. The bundles are independent: if the gated LTX
+SHA-256, and the official LTX-2.5 duration head (3.8 MB, `Lightricks/LTX-2.5`
+`model_patches/ltx-2.5-duration-head-bf16.safetensors`, the same gated repository and licence as LTX-2.5)
+into `.local\models\downloaded\duration-head\`, which sets each segment's length. Both are optional:
+without the duration head every segment is 10 s long (`doctor.ps1` warns). The bundles are independent: if the gated LTX
 download is refused, bootstrap prints one actionable message and exits with code
 3 while the director bundle still completes. Fix access and re-run; finished
 files are not downloaded again.
@@ -101,7 +106,7 @@ files are not downloaded again.
 The same step without bootstrap:
 
 ```powershell
-.venv\Scripts\python.exe -I -m i_am_the_director_now.models fetch [--bundle director|ltx|face-detector]
+.venv\Scripts\python.exe -I -m i_am_the_director_now.models fetch [--bundle director|ltx|duration-head|face-detector]
 ```
 
 ## Start
@@ -160,6 +165,15 @@ one large widescreen player with the direction box underneath:
    a direction while the scene is still initializing; it waits as *queued*. While the
    next segment renders, the scene keeps playing. When the new segment is ready it joins
    the scene: it plays right after the segment before it, without a gap.
+5. **Several actions in one direction** ("she stands, walks to the window, then waves") are
+   split by the director into **parts**, one segment each, up to four. A strip under the
+   direction box shows the parts as they queue, render and play, each with its length. A new
+   direction replaces the parts that have not started rendering. *Settings* turns splitting
+   off; a prompt sent with the director off is always one segment.
+6. **Each segment is as long as its action**, 2 to 10 seconds: the LTX-2.5 duration head
+   predicts the length from the segment's prompt (a quick nod is short, crossing a room is
+   longer). Without the duration head, or when its prediction fails, a segment is 10 s long
+   and the history says why. The progress line and the history show each segment's length.
 
 **Repeat scene / Repeat segment.** The toggle under the picture says what happens at the end.
 *Repeat scene* (the default) goes back to the first segment and plays the whole scene again,
@@ -247,12 +261,16 @@ affect every render; binding only adds the trigger.
 
 - **Render size** for the **next new scene**: 576×320 (a 12 s segment renders in about
   18 s), 768×448 (the default, about 27 s), 1024×576 (about 42 s), 1280×704 (about 64 s) or
-  1536×896 (about 110 s), measured on this PC with the GPU worker warm. Video memory stays far
+  1536×896 (about 110 s), measured on this PC with the GPU worker warm (Settings shows these
+  scaled to a 10 s part; a shorter part renders faster). Video memory stays far
   below the card's 32 GB at every size (at most about 12.5 GB reserved at 1536×896) and the
   computer's RAM use does not grow with the size. A running scene keeps its size (every segment
   of one scene has the same size); the new size starts with the next image you add. Larger is
   sharper (skin, hair and fabric detail), not more stable: faces drift at the large sizes as
   much as at 768×448, so the default stays 768×448 (see *Known limitations*).
+- **Split directions into parts** (on/off, **on by default**): the director splits a direction
+  with several actions into up to four parts, one segment each (see *Using the player*). Off:
+  every direction is one segment (its length still follows its action).
 - **Identity hold** (on/off, **off by default**): with an identity-hold model installed (the Licon MSR
   reference adapter, or the experimental IC-LoRA Ingredients reference sheet, see *Your own LoRAs*), every new segment
   is also conditioned on the references. With both installed, Settings lets you choose which; with
@@ -398,7 +416,8 @@ Measured on the target PC (RTX 5090, 64 GB RAM) at the default 768×448
 | A direction, from Enter until its segment is ready | about 35 s (director, then a render of about 27 s) |
 | The first direction after a restart or after a GPU worker failure | about 90 s (the GPU worker starts and loads the model again) |
 
-- **Every segment is 12 seconds** (288 frames at 24 FPS), with sound. A new segment continues
+- **Every segment is 2-10 seconds** (48-240 frames at 24 FPS; segments made before this
+  version are 12 s), as long as its action, with sound. A new segment continues
   from the last second of the one before it: that second is rendered again as the start of
   the clip and then cut, so the first picture of the new segment is the one right after the
   last picture of the previous segment.
@@ -1033,3 +1052,7 @@ Landed:
 - **E** Seamless segments: the idle loop is gone; 12 s segments at 768×448 that continue from the last
   action's tail; one gapless playback timeline with Repeat scene / Repeat segment; the whole current
   scene is kept.
+- **D6** Segment length and parts: each segment is 2-10 s long, its length predicted by the official LTX-2.5
+  duration head from its prompt (10 s when it cannot be); a direction with several actions is split by the
+  director into up to four parts, one segment each, queued and played in order (Settings: *Split directions
+  into parts*).

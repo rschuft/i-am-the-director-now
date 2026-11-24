@@ -121,7 +121,10 @@ def test_hold_switches_reach_the_worker_and_the_history(edge, clips, tmp_path) -
         sent = [r for r in app.renderer.worker_requests if r["mode"] == "continuation"][-1]
         last = sent["conditioning"][-1]
         assert (last["binding"], last["frame_idx"], last["strength"]) == ("guide", sent["frames"] - 1, 1.0)
-        assert sent["frames"] == recipe.OPENING_RENDER_FRAMES and last["path"].endswith("end-still.png")
+        # Post-S13 D6: the fake worker's duration head chose the length; the guide sits on that render's last frame.
+        length = app.runtime.wait_for_revision(held.revision, player.TIMEOUT).recipe["length"]
+        assert length["source"] == "duration-head" and last["path"].endswith("end-still.png")
+        assert sent["frames"] == recipe.render_frames(prefix=False, output_frames=length["frames"])
         item = page.locator(f".history-item[data-revision='{held.revision}']")
         page.get_by_test_id("history").locator("summary").first.click()
         expect(item.get_by_test_id("history-hold")).to_have_text("held")

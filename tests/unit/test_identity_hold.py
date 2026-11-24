@@ -240,7 +240,7 @@ def test_identity_hold_is_off_by_default_and_changes_nothing(arig: AdapterRig) -
     first, cont = arig.renderer.requests[-2:]
     assert first.reference_adapter is None and cont.reference_adapter is None and cont.reference is not None
     # Post-S13 T1: every recipe also records the tone hold (its own record; tests/unit/test_tone_hold.py).
-    assert {k: v for k, v in record.recipe.items() if k not in ("tone_hold", "hold")} == {
+    assert {k: v for k, v in record.recipe.items() if k not in ("tone_hold", "hold", "length")} == {
         "reference_mode": "none", "identity_hold": False, "adapter_available": True}  # fmt: skip
     assert set(record.recipe["tone_hold"]) >= {"enabled", "action"}
     assert second.recipe["reference_mode"] == "guide" and second.conditioning["reference"]["mode"] == "guide"
@@ -329,7 +329,8 @@ class HoldRig(AdapterRig):
         prompts = PromptCatalog.open(settings.config_dir, REPO / "config" / "director.system.default.md")
         self.runtime = SceneRuntime(director=self.director, renderer=self.renderer, media=self.media, gpu_bundle_id=GPU,
                                     store=store, prompts=prompts, reference_adapter=INFO,
-                                    hold_bundles={False: GPU, True: HOLD})  # fmt: skip
+                                    hold_bundles={False: GPU, True: HOLD},
+                                    fixed_length=recipe.SEGMENT_FRAMES)  # fmt: skip
         return self.runtime
 
 

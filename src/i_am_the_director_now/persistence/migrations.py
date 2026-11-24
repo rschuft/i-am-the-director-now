@@ -517,6 +517,15 @@ _V14 = (
 
 _V15 = ("ALTER TABLE sessions ADD COLUMN model_json TEXT",)
 
+# --- migration 16: parts of a direction (post-S13 D6) ---------------------------------------------------------------
+#
+# ``scenes.part_json``: the direction part a revision is (``SessionRecord.part``: the direction's first revision, its
+# 1-based index and the part count, the user's words of the whole direction and, on the first part, how the director
+# split it); NULL: a direction that was not split (splitting off, a direct prompt, a seed prompt, a redo, or a revision
+# of an earlier build). Each part's own length is its ``settings_json`` frames and ``recipe_json["length"]``.
+
+_V16 = ("ALTER TABLE scenes ADD COLUMN part_json TEXT",)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
     Migration(2, "model bundle selection per launch", _V2),
@@ -533,6 +542,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(13, "the end-frame hold: the scene's switch and each direction's toggle", _V13),
     Migration(14, "takes of a segment: a redo's slot and how it was made, the active take per slot", _V14),
     Migration(15, "the GPU bundle each scene renders on (Ingredients scenes on the official transformer)", _V15),
+    Migration(16, "parts of a direction: each part's direction, index and count, and how it was split", _V16),
 )
 SCHEMA_VERSION = MIGRATIONS[-1].version
 

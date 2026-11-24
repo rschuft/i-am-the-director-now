@@ -31,6 +31,8 @@ from i_am_the_director_now.inference import protocol
 from i_am_the_director_now.inference.protocol import (
     Complete,
     ErrorMessage,
+    LengthRequest,
+    LengthResult,
     Progress,
     ProtocolError,
     Ready,
@@ -399,26 +401,8 @@ class GpuWorkerClient:
         if not self._job_lock.acquire(blocking=False):
             raise WorkerBusy("a GPU job is already running")
         try:
-            switch = False
-            if request.model_bundle_id in self._variants:
-                with self._lock:
-                    running = self._ready.model_bundle_id if self._alive() and self._ready is not None else None
-                    self._target = request.model_bundle_id
-                if running is not None and running != request.model_bundle_id:
-                    # Post-S13 I5b: another variant (identity hold switched): the running worker finished its last
-                    # job (this lock), so it is shut down cleanly and a worker for the requested bundle starts.
-                    log.info("GPU worker switching bundle %s -> %s before %s", running, request.model_bundle_id,
-                             request.job_id)  # fmt: skip
-                    self.stop()
-                    self.switches += 1
-                    switch = True
-            self.start(switch=switch)
+            child, ready, reader = self._worker_for(request.model_bundle_id, request.job_id)
             with self._lock:
-                child, ready, reader = self._child, self._ready, self._reader
-                if child is None or ready is None or reader is None:
-                    raise WorkerUnavailable("GPU worker stopped before the job was sent")
-                if request.model_bundle_id != ready.model_bundle_id:
-                    raise WorkerError(f"request bundle {request.model_bundle_id} != worker {ready.model_bundle_id}")
                 self._state, self._last_job_id = "busy", request.job_id
             try:
                 child.stdin.write(protocol.encode(request))
@@ -444,6 +428,68 @@ class GpuWorkerClient:
                     continue
                 if isinstance(item, Complete) and item.job_id == request.job_id:
                     return self._completed(request, ready, item)
+                if isinstance(item, ErrorMessage) and item.job_id == request.job_id:
+                    self._failed(item)
+                self._crashed(request, f"unexpected {type(item).__name__} for another job", kill=True)
+        finally:
+            self._job_lock.release()
+
+    def _worker_for(self, bundle_id: str, job_id: str) -> tuple[ManagedChild, Ready, _Reader]:
+        """The ready worker serving ``bundle_id`` (started, or switched to another variant first); call with the job
+        lock held."""
+        switch = False
+        if bundle_id in self._variants:
+            with self._lock:
+                running = self._ready.model_bundle_id if self._alive() and self._ready is not None else None
+                self._target = bundle_id
+            if running is not None and running != bundle_id:
+                # Post-S13 I5b: another variant (identity hold switched): the running worker finished its last
+                # job (the job lock), so it is shut down cleanly and a worker for the requested bundle starts.
+                log.info("GPU worker switching bundle %s -> %s before %s", running, bundle_id, job_id)
+                self.stop()
+                self.switches += 1
+                switch = True
+        self.start(switch=switch)
+        with self._lock:
+            child, ready, reader = self._child, self._ready, self._reader
+            if child is None or ready is None or reader is None:
+                raise WorkerUnavailable("GPU worker stopped before the job was sent")
+            if bundle_id != ready.model_bundle_id:
+                raise WorkerError(f"request bundle {bundle_id} != worker {ready.model_bundle_id}")
+        return child, ready, reader
+
+    def predict_length(self, request: LengthRequest, *, timeout_s: float) -> LengthResult:
+        """Post-S13 D6: the worker's duration-head prediction for one prompt (one ``length`` exchange, under the job
+        lock, on the worker that will render it). A crash or timeout is handled as for a render."""
+        if not self._job_lock.acquire(blocking=False):
+            raise WorkerBusy("a GPU job is already running")
+        try:
+            child, ready, reader = self._worker_for(request.model_bundle_id, request.job_id)
+            with self._lock:
+                self._state, self._last_job_id = "busy", request.job_id
+            try:
+                child.stdin.write(protocol.encode(request))
+                child.stdin.flush()
+            except OSError:
+                self._crashed(request, "stdin closed")
+            deadline = time.monotonic() + timeout_s
+            while True:
+                item = self._next(reader, deadline)
+                if item is None:
+                    with self._lock:
+                        self._kill()
+                        self._state = "crashed"
+                        self._last_error = self._message = (f"length {request.job_id} exceeded {timeout_s:g}s; "
+                                                            "worker terminated")  # fmt: skip
+                    raise WorkerTimeout(self._message)
+                if item is _EOF:
+                    self._crashed(request, "worker exited")
+                if isinstance(item, ProtocolError):
+                    self._crashed(request, f"protocol violation: {item}", kill=True)
+                if isinstance(item, LengthResult) and item.job_id == request.job_id:
+                    with self._lock:
+                        self._state, self._message = "ready", f"length of {request.job_id}"
+                    return item
                 if isinstance(item, ErrorMessage) and item.job_id == request.job_id:
                     self._failed(item)
                 self._crashed(request, f"unexpected {type(item).__name__} for another job", kill=True)
@@ -479,7 +525,7 @@ class GpuWorkerClient:
                 self._state, self._message = "ready", f"job failed: {error.code}"
         raise WorkerJobError(error)
 
-    def _crashed(self, request: RenderRequest, why: str, *, kill: bool = False) -> None:
+    def _crashed(self, request: RenderRequest | LengthRequest, why: str, *, kill: bool = False) -> None:
         """Record a crash or protocol break, make sure the worker tree is gone, and raise.
 
         The raised message carries the worker's own crash report (its Python traceback, fatal

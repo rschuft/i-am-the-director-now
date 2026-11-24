@@ -22,6 +22,7 @@ import {
 import { directionHoldDefault, holdNote, holdPill } from "./holdRules";
 import { errorSummary } from "./model";
 import { historyModelLine } from "./sceneModelRules";
+import { lengthText, partLabel } from "./partRules";
 import { activeSlotOf, bodyNote, redoBlocked, redoKind, switchNote, takeLabel, takeOf } from "./takeRules";
 import {
   exportActive,
@@ -538,6 +539,20 @@ function HistoryItem({
         )}
         <span className="history-rev">#{r.revision}</span>
       </div>
+      {(partLabel(r) || lengthText(r.length)) && (
+        <p className="field-note" data-testid="history-part">
+          {partLabel(r) && <span title={r.part?.text ? `“${r.part.text}”` : undefined}>{partLabel(r)} of a direction</span>}
+          {partLabel(r) && lengthText(r.length) && " · "}
+          {lengthText(r.length) && (
+            <span title={r.length?.reason ?? undefined}>
+              {lengthText(r.length)}
+              {r.length?.source === "duration-head" && typeof r.length.predicted_s === "number"
+                ? ` (predicted ${r.length.predicted_s.toFixed(1)} s)`
+                : ""}
+            </span>
+          )}
+        </p>
+      )}
       {r.instruction !== null ? (
         <p className="history-instruction">“{r.instruction}”</p>
       ) : (

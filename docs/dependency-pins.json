@@ -107,6 +107,16 @@
         "gemma-4-E2B-it-UD-Q4_K_XL.gguf",
         "mmproj-F16.gguf"
       ]
+    },
+    "duration-head": {
+      "repository": "Lightricks/LTX-2.5",
+      "revision": "49b093a39c19169a8a81721dcc541e07e945232f",
+      "gated": true,
+      "optional": true,
+      "note": "post-S13 D6: the official LTX-2.5 duration head (upstream ltx_core.duration_head), 3,843,690 bytes, LTX-2.x Community License; without it every segment renders the 10 s fallback length",
+      "files": [
+        "model_patches/ltx-2.5-duration-head-bf16.safetensors"
+      ]
     }
   },
   "pending_artifact_identity": {

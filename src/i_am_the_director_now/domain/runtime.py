@@ -85,6 +85,15 @@ with Ingredients released and the reason recorded (``sessions.model_json``) and 
 another bundle the GPU lane releases the image-edit model and switches the worker (``switch_to``: stop, then start on
 the scene's bundle; never two LTX workers), reporting the ``switching_model`` progress phase.
 
+Segment length and parts (post-S13 D6): inside a render's GPU turn, before the request is built, the runtime asks the
+worker for the duration head's prediction for the exact prompt it will render (``predict_length``; the render then
+reuses the prompt's encoding) and snaps it to a recipe length (``recipe.snap_length``); without a head, or when the
+prediction fails, the segment renders ``recipe.LENGTH_FALLBACK_FRAMES`` and ``recipe_json["length"]`` says why. A body
+redo keeps its take's length. ``fixed_length`` (tests and harnesses) renders every new segment at one length. A
+server-side preference (``preferences`` key ``split_directions``, default :data:`SPLIT_DEFAULT`,
+:meth:`SceneRuntime.set_split_directions`) makes each director-on direction a split request first
+(``Director.split_direction``); the coordinator makes the beats parts (see ``domain/coordinator.py``).
+
 Scene memory (S10) is SQLite (:class:`~..persistence.store.SqliteSceneStore`): every step's
 changes are saved in one transaction inside the same critical section, so a publish (the
 rename) is followed by its commit before any other event is handled. On construction,
@@ -136,6 +145,7 @@ from i_am_the_director_now.domain.types import (
     TakeSelected,
     DirectionFailed,
     DirectionResolved,
+    DirectionSplit,
     DirectorPromptObserved,
     DiscardStaging,
     Effect,
@@ -159,6 +169,7 @@ from i_am_the_director_now.domain.types import (
     SessionRecord,
     StageAnchor,
     StartContinuationDirection,
+    StartDirectionSplit,
     StartOpeningDirection,
     StateEvent,
     Step,
@@ -167,6 +178,7 @@ from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.media import reference_sheet as sheets
 from i_am_the_director_now.inference.protocol import (
     Complete,
+    LengthRequest,
     PinnedTail,
     Progress,
     ReferenceAdapterRef,
@@ -189,6 +201,7 @@ from i_am_the_director_now.persistence.recovery import RecoveryReport, ids_after
 from i_am_the_director_now.persistence.store import MediaRoots, SessionRow, SqliteSceneStore
 from i_am_the_director_now.steering.director import AnchorRef, DescriptionKey, DirectorReference, DirectorResult
 from i_am_the_director_now.steering.scene_context import APPEARANCE_REQUESTED, SceneContext
+from i_am_the_director_now.steering.split import MAX_DIRECTION_PARTS, SplitResult
 
 __all__ = [
     "DirectorPort",
@@ -206,6 +219,11 @@ __all__ = [
 ]
 
 DEFAULT_RENDER_TIMEOUT_S = 1800.0
+# Post-S13 D6: split director-on directions into parts unless the Owner turns it off. On by default: it is what a
+# multi-beat direction asks for (each beat gets a segment of its own length); a single-beat direction stays exactly
+# the direction it was, and the split request runs on the CPU director while the previous part still renders.
+SPLIT_PREFERENCE_KEY = "split_directions"
+SPLIT_DEFAULT = True
 EVENT_LOG_LIMIT = 2048
 # The reclaimer also runs on this timer: browser leases expire and deferred (open-handle)
 # removals are retried even when no publish happens. Each run scans a bounded tree (ms).
@@ -328,6 +346,10 @@ class ServiceDirector:
     ) -> DirectorResult:
         return self.service.director.resolve_direction(anchor, instruction, context, prompt_sha, **references)
 
+    def split_direction(self, text: str) -> SplitResult:
+        """A direction's ordered beats (post-S13 D6), by the resident director."""
+        return self.service.director.split_direction(text)
+
     def end_state(self, image: Path, action: str, family: str | None = None) -> Any:
         """The end state of ``action`` from ``image`` (post-S13 H1: the end-frame hold), by the resident director;
         ``family``: the image-edit model family that edits the still (its prompting guide, post-S13 PE)."""
@@ -409,14 +431,22 @@ class FFmpegMedia:
         if Path(staging_dir).resolve().is_relative_to(self.staging_root.resolve()):
             shutil.rmtree(staging_dir, ignore_errors=True)
 
-    def redo_tail_problem(self, action: Path) -> str | None:
-        """Post-S13 R1: why a published take's last frames cannot be kept by a body redo (None: they can)."""
+    def redo_tail_problem(self, action: Path, frames: int = recipe.SEGMENT_FRAMES) -> str | None:
+        """Post-S13 R1: why a published take's last frames cannot be kept by a body redo (None: they can);
+        ``frames``: the take's length (post-S13 D6)."""
         from i_am_the_director_now.media.redo import tail_keyframe_problem
 
-        return tail_keyframe_problem(self.tools, action, self.staging_root)
+        return tail_keyframe_problem(self.tools, action, self.staging_root, frames=frames)
 
 
 MAX_JOB_ERROR_CHARS = 4000
+
+
+def take_frames(record: SessionRecord) -> int:
+    """A published take's length (post-S13 D6: its record's ``render_profile.frames``; a take made before D6 has the
+    fixed 288)."""
+    frames = record.render_profile.frames
+    return frames if frames in recipe.SEGMENT_LENGTHS else recipe.SEGMENT_FRAMES
 
 
 def clip_error(text: str, limit: int = MAX_JOB_ERROR_CHARS) -> str:
@@ -576,8 +606,11 @@ class SceneRuntime:
         stills: Any = None,
         official_check: Callable[[str], str | None] | None = None,
         official_note: str | None = None,
+        fixed_length: int | None = None,
     ) -> None:
         self.director = director
+        # Post-S13 D6: every new segment at this published length (tests and harnesses; None: the duration head).
+        self.fixed_length = None if fixed_length is None else recipe.check_segment_frames(fixed_length)
         # Post-S13 H1: the end-still maker (imagegen.still.KleinStills, or a test fake); None: holds always release.
         self.stills = stills
         self.renderer = renderer
@@ -626,6 +659,8 @@ class SceneRuntime:
         self._hold_mechanism = stored if stored in refs.HOLD_MECHANISMS else None
         stored = stored_preferences.get(tones.PREFERENCE_KEY)  # post-S13 T1: hold opening look
         self._tone_hold = stored if isinstance(stored, bool) else tones.DEFAULT
+        stored = stored_preferences.get(SPLIT_PREFERENCE_KEY)  # post-S13 D6: split directions into parts
+        self._split = stored if isinstance(stored, bool) else SPLIT_DEFAULT
         # The GPU bundle per identity-hold state: False = off (the launch bundle), "msr" / "ingredients" = that
         # mechanism's bundle (True is accepted for "msr", the I5b form).
         self.hold_bundles = None if hold_bundles is None else {
@@ -655,7 +690,8 @@ class SceneRuntime:
                               prompt_sha256=self._prompt_sha, profile=profile, first_epoch=recovery.first_epoch,
                               first_revision=recovery.first_revision,
                               first_context_revision=recovery.first_context_revision, sizes=recipe.SIZES,
-                              identity_loras=self.identity_loras),
+                              identity_loras=self.identity_loras, segment_lengths=recipe.SEGMENT_LENGTHS,
+                              max_parts=MAX_DIRECTION_PARTS),
             recovery.restored,
         )  # fmt: skip
         self._directions: dict[int, DirectorResult] = {}
@@ -929,9 +965,32 @@ class SceneRuntime:
         self._check_renders()
         if hold is not None and not isinstance(hold, bool):
             raise SubmissionRejected("a direction's hold is on or off")
-        step = self._deliver(InstructionSubmitted(text, self._clock(), direct, hold))
+        with self._lock:  # post-S13 D6: only a director that can split is asked to
+            split = self._split and callable(getattr(self.director, "split_direction", None))
+        step = self._deliver(InstructionSubmitted(text, self._clock(), direct, hold, split))
         assert step.revision is not None
         return step.revision
+
+    # -- parts of a direction (post-S13 D6) -------------------------------------------------------------------
+
+    def split_view(self) -> dict[str, Any]:
+        """The "Split directions into parts" setting (post-S13 D6)."""
+        with self._lock:
+            enabled = self._split
+        return {"enabled": enabled, "default": SPLIT_DEFAULT, "max_parts": MAX_DIRECTION_PARTS,
+                "lengths": {"min_s": recipe.LENGTH_MIN_FRAMES / recipe.FPS, "max_s": recipe.LENGTH_MAX_FRAMES / recipe.FPS,
+                            "fallback_s": recipe.LENGTH_FALLBACK_FRAMES / recipe.FPS}}  # fmt: skip
+
+    def set_split_directions(self, enabled: bool) -> dict[str, Any]:
+        """Split later directions into parts (or not); a direction already submitted keeps how it was made."""
+        if not isinstance(enabled, bool):
+            raise SubmissionRejected("splitting is on or off")
+        with self._lock:
+            self._split = enabled
+            preferences = dict(self.store.load_preferences())
+            preferences[SPLIT_PREFERENCE_KEY] = enabled
+            self.store.save_preferences(preferences)
+        return self.split_view()
 
     # -- redo a segment (post-S13 R1) -----------------------------------------------------------------------
 
@@ -1050,11 +1109,14 @@ class SceneRuntime:
             return RedoSpec(RedoMode.LATEST, **common)
         end = self._committed_anchor(take)
         tail = os.path.realpath(Path(self.media.published_root) / take.result.bundle_id / "action.mp4")
+        frames = take_frames(take)  # post-S13 D6: the take's own length (288 for a take made before D6)
         check = getattr(self.media, "redo_tail_problem", None)
-        problem = None if check is None else check(Path(tail))
+        problem = None if check is None else (check(Path(tail)) if frames == recipe.SEGMENT_FRAMES
+                                              else check(Path(tail), frames))  # fmt: skip
         if problem is not None:
             raise SubmissionRejected(problem)
-        return RedoSpec(RedoMode.BODY, **common, end_anchor=end, tail_path=tail, tail_frames=recipe.REDO_TAIL_FRAMES)
+        return RedoSpec(RedoMode.BODY, **common, end_anchor=end, tail_path=tail, tail_frames=recipe.REDO_TAIL_FRAMES,
+                        frames=frames)  # fmt: skip
 
     # -- observation ----------------------------------------------------------------
 
@@ -1928,6 +1990,9 @@ class SceneRuntime:
     # -- effect execution -----------------------------------------------------------
 
     def _run_director(self, effect: Effect) -> None:
+        if isinstance(effect, StartDirectionSplit):
+            self._run_split(effect)
+            return
         at_start = self._clock()
         try:
             # Post-S13 I4: the reference keywords only when the revision has references (or must describe its
@@ -1956,16 +2021,63 @@ class SceneRuntime:
             proposal = dataclasses.replace(proposal, director_ms=round((self._clock() - at_start) * 1000.0, 1))
         self._deliver(DirectionResolved(effect.effect_id, proposal, self._clock()))
 
+    def _run_split(self, effect: StartDirectionSplit) -> None:
+        """Post-S13 D6: the direction's beats (a director without the request, or any failure: one beat)."""
+        split = getattr(self.director, "split_direction", None)
+        try:
+            if split is None:
+                result = SplitResult((effect.text,), "this director cannot split directions", 0.0,
+                                     self.director.bundle_id, None)  # fmt: skip
+            else:
+                result = split(effect.text)
+        except Exception as exc:  # noqa: BLE001 - the direction stays whole
+            self._deliver(DirectionFailed(effect.effect_id, f"split: {type(exc).__name__}: {exc}"[:500], self._clock()))
+            return
+        self._deliver(DirectionSplit(effect.effect_id, tuple(result.beats), result.record(), self._clock()))
+
     def _staging_dir(self, job_id: str) -> Path:
         return self.media.staging_root / job_id
 
-    def _progress_reporter(self, effect_id: int, job_id: str, render: str) -> Callable[[Progress], None]:
-        """Hands the worker's progress of one render to the coordinator (``job.progress``)."""
+    def _segment_length(self, effect_id: int, job: Any, prompt: str) -> tuple[int, dict[str, Any]]:
+        """Post-S13 D6: the published length of this render and its record (``recipe_json["length"]``)."""
+        fps = job.profile.fps
+        redo = job.redo
 
-        def report(progress: Progress) -> None:
+        def chosen(frames: int, source: str, **extra: Any) -> tuple[int, dict[str, Any]]:
+            return frames, {"frames": frames, "seconds": round(frames / fps, 3), "source": source, **extra}
+
+        if redo is not None and redo.mode is RedoMode.BODY:
+            return chosen(redo.frames or recipe.SEGMENT_FRAMES, "take",
+                          reason="a body redo keeps its take's length")  # fmt: skip
+        if self.fixed_length is not None:
+            return chosen(self.fixed_length, "fixed", reason="a fixed length (test or harness)")
+        fallback = recipe.LENGTH_FALLBACK_FRAMES
+        predict = getattr(self.renderer, "predict_length", None)
+        if predict is None:
+            return chosen(fallback, "fallback", predicted_s=None, reason="this renderer cannot predict a length")
+        try:
+            result = predict(LengthRequest(job.job_id, job.gpu_bundle_id, prompt, fps), timeout_s=self.render_timeout_s)
+        except Exception as exc:  # noqa: BLE001 - the fallback length; the render goes on
+            return chosen(fallback, "fallback", predicted_s=None,
+                          reason=f"the prediction failed: {type(exc).__name__}: {exc}"[:500])  # fmt: skip
+        if result.seconds is None:
+            return chosen(fallback, "fallback", predicted_s=None, reason=result.failure, head=result.head,
+                          ms=round(result.ms, 1))  # fmt: skip
+        try:
+            frames = recipe.snap_length(result.seconds, fps)
+        except ValueError as exc:
+            return chosen(fallback, "fallback", predicted_s=None, reason=str(exc), head=result.head)
+        return chosen(frames, "duration-head", predicted_s=round(result.seconds, 3), head=result.head,
+                      ms=round(result.ms, 1))  # fmt: skip
+
+    def _progress_reporter(self, effect_id: int, job_id: str, render: str) -> Callable[..., None]:
+        """Hands the worker's progress of one render to the coordinator (``job.progress``); post-S13 D6 the runtime
+        also reports the chosen length (``phase="length"``, ``frames``)."""
+
+        def report(progress: Progress, *, phase: str | None = None, frames: int | None = None) -> None:
             try:
-                self._deliver(RenderProgress(effect_id, job_id, render, progress.phase, progress.step, progress.steps,
-                                             self._clock()))  # fmt: skip
+                self._deliver(RenderProgress(effect_id, job_id, render, phase or progress.phase, progress.step,
+                                             progress.steps, self._clock(), frames))  # fmt: skip
             except Exception as exc:  # noqa: BLE001 - progress is display only; a defect never fails the render
                 self._fault(f"progress: {type(exc).__name__}: {exc}"[:1000])
 
@@ -2011,14 +2123,21 @@ class SceneRuntime:
             recipe_rec[end_hold.RECORD_KEY] = hold_rec
             if end_still is not None:
                 common["end_still_path"] = end_still
+            # Post-S13 D6: the segment's length, predicted for the exact prompt this request renders.
+            frames, length_rec = self._segment_length(effect.effect_id, job, common.get("prompt", job.prompt))
+            recipe_rec["length"] = length_rec
+            common["output_frames"] = frames
+            self._progress_reporter(effect.effect_id, job.job_id, "action")(Progress(job.job_id, "accepted"),
+                                                                            phase="length", frames=frames)  # fmt: skip
             redo = job.redo
             if redo is not None and redo.mode is RedoMode.BODY:
                 # Post-S13 R1: the old take's last frames guide the render's end and are kept bit for bit.
                 assert redo.tail_path is not None
-                common["tail"] = PinnedTail(os.path.realpath(redo.tail_path), recipe.REDO_TAIL_START,
+                start = recipe.redo_tail_start(frames)
+                common["tail"] = PinnedTail(os.path.realpath(redo.tail_path), start,
                                             recipe.REDO_TAIL_FRAMES, recipe.REDO_TAIL_STRENGTH)  # fmt: skip
                 recipe_rec["redo"] = {"mode": str(redo.mode), "slot": redo.slot, "replaces": redo.replaces,
-                                      "tail_frames": recipe.REDO_TAIL_FRAMES, "tail_start": recipe.REDO_TAIL_START,
+                                      "tail_frames": recipe.REDO_TAIL_FRAMES, "tail_start": start,
                                       "tail_strength": recipe.REDO_TAIL_STRENGTH}  # fmt: skip
             elif redo is not None:
                 recipe_rec["redo"] = {"mode": str(redo.mode), "slot": redo.slot, "replaces": redo.replaces}
@@ -2073,8 +2192,8 @@ class SceneRuntime:
                 recipe_rec["redo"]["splice"] = complete.splice
             if switched is not None:  # post-S13 I8: recorded only when the worker switched bundles for this render
                 recipe_rec["model_switch"] = switched
-            # The job's profile holds the published length (recipe.SEGMENT_FRAMES); the render itself
-            # is longer by the motion prefix (or by the frame an opening drops).
+            # The outcome's profile holds the published length (post-S13 D6: this segment's own); the render
+            # itself is longer by the motion prefix (or by the frame an opening drops).
             outcome = RenderOutcome(
                 complete.job_id, complete.revision, complete.mode, complete.model_bundle_id,
                 RenderProfile(complete.width, complete.height, complete.fps, complete.frames),

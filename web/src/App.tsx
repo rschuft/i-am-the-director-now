@@ -21,6 +21,8 @@ import { directionHoldDefault, holdUnavailableHint } from "./holdRules";
 import { useSceneFeed } from "./feed";
 import { OPEN_STATUSES, playbackSegment, statusFor, type Model, type Status } from "./model";
 import { heldMedia, Player, usePlayback, usePlaybackLeases, type PlaybackSegment, type RepeatMode } from "./playback";
+import { currentSegment } from "./playback/machine";
+import { partsActive, partsOf, type PartsView } from "./partRules";
 import { ExportControl, HistoryPanel, ScenesPanel, ViewingBanner } from "./Scenes";
 import { progressFor, type ProgressView } from "./progress";
 import { sceneModelNotice } from "./sceneModelRules";
@@ -254,6 +256,9 @@ export function App() {
           }
           onHoldChanged={() => dispatch({ type: "resync" })}
         />
+        {hasScene && !viewing && (
+          <PartsStrip view={partsOf(snapshot, currentSegment(live.state)?.revision ?? null)} />
+        )}
         {hasScene && !viewing && snapshot?.references && (
           <ReferencePanel view={snapshot.references} onChanged={() => dispatch({ type: "resync" })} />
         )}
@@ -374,6 +379,56 @@ function RenderProgress({ view }: { view: ProgressView }) {
         </span>
       )}
     </span>
+  );
+}
+
+// --- parts of a direction (post-S13 D6) ----------------------------------------------------------
+
+const PART_STATE_TEXT: Record<string, string> = {
+  waiting: "queued",
+  directing: "directing",
+  rendering: "rendering",
+  published: "ready",
+  playing: "playing",
+  superseded: "replaced",
+  failed: "failed",
+};
+
+/** The current direction's parts as they queue, render and play (one chip per part, in order). */
+function PartsStrip({ view }: { view: PartsView | null }) {
+  if (!view || !partsActive(view)) return null;
+  return (
+    <section className="parts" data-testid="parts" data-direction={view.direction} aria-label="Parts of this direction">
+      <span className="parts-label muted" title={view.text}>
+        Parts
+      </span>
+      <ol className="parts-list">
+        {view.parts.map((p) => (
+          <li
+            key={p.revision}
+            className={`part part-${p.state}`}
+            data-testid="part"
+            data-revision={p.revision}
+            data-index={p.index}
+            data-state={p.state}
+            title={p.title}
+          >
+            <span className="part-index">
+              {p.index}/{p.count}
+            </span>
+            <span className="part-beat">{p.beat}</span>
+            {p.length && (
+              <span className="part-length" data-testid="part-length">
+                {p.length}
+              </span>
+            )}
+            <span className="part-state" data-testid="part-state">
+              {PART_STATE_TEXT[p.state] ?? p.state}
+            </span>
+          </li>
+        ))}
+      </ol>
+    </section>
   );
 }
 

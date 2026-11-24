@@ -44,7 +44,7 @@ from i_am_the_director_now.steering.llama_server import ChatReply
 from i_am_the_director_now.steering.prompt_loader import PromptLoader
 from i_am_the_director_now.steering.prompts import SPECS, PromptCatalog
 
-from .schema_undo import UNDO_V13, UNDO_V14, UNDO_V15
+from .schema_undo import UNDO_V13, UNDO_V14, UNDO_V15, UNDO_V16
 from .test_scene_runtime import GPU, PNG_MAGIC, SEED, TIMEOUT, FakeDirector, FakeMedia, FakeRenderer
 
 REPO = Path(__file__).resolve().parents[2]
@@ -132,7 +132,7 @@ class HoldRig:
     def start(self) -> SceneRuntime:
         store = None if self.db is None else SqliteSceneStore.open(self.db, MediaRoots.of(self.media))
         self.runtime = SceneRuntime(director=self.director, renderer=self.renderer, media=self.media, gpu_bundle_id=GPU,
-                                    store=store, stills=self.stills)  # fmt: skip
+                                    store=store, stills=self.stills, fixed_length=recipe.SEGMENT_FRAMES)  # fmt: skip
         return self.runtime
 
     def published(self, revision: int):  # noqa: ANN201
@@ -363,14 +363,14 @@ def test_migration_13_adds_the_hold_columns_and_earlier_scenes_are_off(tmp_path)
     rt = rig.start()
     opening = rig.published(rt.submit_seed(rig.image, SEED, hold=True))
     rt.close()
-    assert SCHEMA_VERSION == 15
+    assert SCHEMA_VERSION == 16
     conn = sqlite3.connect(rig.db, isolation_level=None)
-    for statement in (*UNDO_V15, *UNDO_V14, *UNDO_V13):
+    for statement in (*UNDO_V16, *UNDO_V15, *UNDO_V14, *UNDO_V13):
         conn.execute(statement)
     conn.close()
     store = SqliteSceneStore.open(rig.db, MediaRoots.of(rig.media))
     try:
-        assert store.migration.from_version == 12 and store.migration.applied == (13, 14, 15)
+        assert store.migration.from_version == 12 and store.migration.applied == (13, 14, 15, 16)
         assert store.session(opening.epoch).hold is False  # a scene of an earlier build: off
         assert store.load_record(opening.revision).hold_requested is None
     finally:

@@ -64,6 +64,19 @@ What it owns:
   render refuses it); an earlier one keeps its start and its last frames (``RedoMode.BODY``: its package must end on the
   segment's anchor, byte for byte; the head stays). :class:`TakeSelected` switches a slot's active take back (the latest
   segment freely, an earlier one only between takes with the same anchor). A failed or superseded redo changes nothing.
+* **Parts of a direction** (post-S13 D6). With splitting on (``InstructionSubmitted.split``), a direction is first
+  split by the director into its ordered beats (:class:`StartDirectionSplit`, a text-only request that does not need
+  the anchor, so it runs while an earlier render is still in progress). Each beat is one PART: its own revision (its
+  own segment slot, directed, rendered, published, redone and held like any direction; its ``instruction`` is the
+  beat, the requested action of that part, and ``part`` records the direction's own words). The first part keeps the
+  direction's revision; the others take new revisions in order and wait behind it (``queued_revisions``): one part is
+  pending at a time, and the next one is directed against the previous part's published result. A new direction (or a
+  latest redo, or a new starting image) supersedes every part that has not started rendering; a part that fails
+  supersedes the parts after it. A direction the split leaves whole (one beat, or a failed split) is exactly the
+  direction it always was. At most ``CoordinatorConfig.max_parts`` parts (extra beats join the last part).
+* **Segment length** (post-S13 D6). A render's outcome reports its own published length, which must be one of
+  ``CoordinatorConfig.segment_lengths`` (and, for a body redo, the old take's length); the revision's record carries it
+  (``render_profile.frames``). The scene profile keeps the scene's size and rate.
 * **Render progress and prompt revisions** (post-S13 D-ui). The worker's progress of the active
   job's render is kept on the active job and emitted as ``job.progress`` (no record changes). Each
   record lists the fingerprint of every built-in prompt it used (``prompts``).
@@ -89,6 +102,7 @@ from i_am_the_director_now.domain.types import (
     DirectionFailed,
     DirectionMode,
     DirectionResolved,
+    DirectionSplit,
     DirectorPromptObserved,
     DiscardStaging,
     Effect,
@@ -121,6 +135,7 @@ from i_am_the_director_now.domain.types import (
     SessionRecord,
     StageAnchor,
     StartContinuationDirection,
+    StartDirectionSplit,
     StartOpeningDirection,
     StateEvent,
     Step,
@@ -167,6 +182,10 @@ class CoordinatorConfig:
     sizes: tuple[tuple[int, int], ...] = ()
     # Post-S13 I6: the identity LoRAs this launch loaded (fused into every render): what a subject can be bound to.
     identity_loras: tuple[IdentityLora, ...] = ()
+    # Post-S13 D6: the published lengths a render may report (the runtime passes recipe.SEGMENT_LENGTHS; empty: any),
+    # and the most parts one direction is split into (the runtime passes steering.split.MAX_DIRECTION_PARTS).
+    segment_lengths: tuple[int, ...] = ()
+    max_parts: int = 1
 
 
 def anchor_id_for(revision: int) -> str:
@@ -239,6 +258,8 @@ class _Revision:
     slot: int | None = None  # post-S13 R1: a redo's segment slot (None: its own slot)
     redo: dict[str, Any] | None = None  # post-S13 R1: how the redo was made (RedoSpec.record())
     redo_spec: RedoSpec | None = None  # post-S13 R1: what a live redo re-renders (not persisted)
+    part: dict[str, Any] | None = None  # post-S13 D6: the direction part it is (SessionRecord.part)
+    split_wanted: bool = False  # post-S13 D6: the direction is split into parts before it is directed (not persisted)
 
     def record(self) -> SessionRecord:
         return SessionRecord(
@@ -270,6 +291,7 @@ class _Revision:
             hold_requested=self.hold_requested,
             slot=self.slot,
             redo=self.redo,
+            part=self.part,
         )
 
     @classmethod
@@ -284,7 +306,7 @@ class _Revision:
             job_id=r.job_id, result=r.result, error=r.error, timings=dict(r.timings_ms),
             appearance=r.appearance, appearance_origin=r.appearance_origin, conditioning=r.conditioning,
             direct=r.direction_mode is DirectionMode.DIRECT, prompts=dict(r.prompts or {}), references=r.references,
-            recipe=r.recipe, hold_requested=r.hold_requested, slot=r.slot, redo=r.redo,
+            recipe=r.recipe, hold_requested=r.hold_requested, slot=r.slot, redo=r.redo, part=r.part,
         )  # fmt: skip
 
 
@@ -332,6 +354,7 @@ class Coordinator:
         self._context = SceneContext(epoch=self._epoch)
         self._opening: int | None = None  # the epoch's seed revision until it is published
         self._pending: int | None = None  # at most one instruction not yet on the GPU
+        self._queue: list[int] = []  # post-S13 D6: the pending direction's later parts, in order
         self._director: _DirectorCall | None = None
         self._active: _Active | None = None
         self._revisions: dict[int, _Revision] = {}
@@ -414,6 +437,7 @@ class Coordinator:
             RenderProgress: self._on_progress,
             DirectionResolved: self._on_direction_resolved,
             DirectionFailed: self._on_direction_failed,
+            DirectionSplit: self._on_direction_split,
             ActionRendered: self._on_rendered,
             ActionPackaged: self._on_packaged,
             AnchorStaged: self._on_anchor_staged,
@@ -465,6 +489,7 @@ class Coordinator:
             references=self._references,
             takes=tuple(sorted((s, r) for s, r in self._takes.items() if s != r)),
             head_slot=self._head_slot,
+            queued_revisions=tuple(self._queue),
         )
 
     # -- bookkeeping -------------------------------------------------------------------
@@ -506,7 +531,7 @@ class Coordinator:
         )  # fmt: skip
 
     def _prune(self) -> None:
-        live = {self._opening, self._pending, self._head_revision}
+        live = {self._opening, self._pending, self._head_revision, *self._queue}
         if self._director is not None:
             live.add(self._director.revision)
         if self._active is not None:
@@ -521,6 +546,10 @@ class Coordinator:
         self._set_phase(rec, Phase.FAILED, stage=stage, error=error)
         if rec.revision == self._pending:
             self._pending = None
+        if rec.part is not None and rec.part.get("count", 1) > 1:
+            # Post-S13 D6: the direction's later parts would continue an action that did not happen.
+            self._supersede_parts(f"part {rec.part.get('index')} of this direction failed",
+                                  direction=rec.part.get("direction"))  # fmt: skip
         if rec.revision == self._opening:
             # The opening could not be committed: there is no A0 to continue from.
             self._opening = None
@@ -609,12 +638,34 @@ class Coordinator:
             rec.references = {**rec.references, "triggers": hint}
         self._set_phase(rec, Phase.DIRECTED, direction_mode=str(DirectionMode.DIRECT))
 
+    def _supersede_parts(self, reason: str, *, direction: int | None = None) -> None:
+        """Supersede the pending revision and the queued parts behind it (post-S13 D6); with ``direction``, only
+        that direction's parts that have not started rendering."""
+        for revision in [self._pending, *self._queue]:
+            rec = self._rev(revision)
+            if rec is None or rec.phase in TERMINAL_PHASES:
+                continue
+            if direction is not None and (rec.part or {}).get("direction") != direction:
+                continue
+            self._set_phase(rec, Phase.SUPERSEDED, reason=reason)
+        self._queue = [r for r in self._queue if (rec := self._rev(r)) is not None and rec.phase not in TERMINAL_PHASES]
+        pending = self._rev(self._pending)
+        if pending is not None and pending.phase in TERMINAL_PHASES:
+            self._pending = None
+        if self._pending is None and self._queue:
+            self._pending = self._queue.pop(0)
+
+    def _promote_next_part(self) -> None:
+        """The pending revision went to the GPU: the direction's next part, if any, becomes pending (post-S13 D6)."""
+        self._pending = self._queue.pop(0) if self._queue else None
+
     def _supersede_epoch(self, reason: str) -> None:
-        for revision in (self._opening, self._pending):
+        for revision in (self._opening, self._pending, *self._queue):
             rec = self._rev(revision)
             if rec is not None and rec.phase not in TERMINAL_PHASES:
                 self._set_phase(rec, Phase.SUPERSEDED, reason=reason)
         self._opening = self._pending = None
+        self._queue = []
         if self._director is not None:
             self._director.stale = True
         if self._active is not None and not self._active.stale:
@@ -634,14 +685,15 @@ class Coordinator:
         if len(text) > MAX_TEXT_CHARS:
             raise SubmissionRejected(f"the instruction is longer than {MAX_TEXT_CHARS} characters")
         revision = self._take_revision()
-        previous = self._rev(self._pending)
-        if previous is not None and previous.phase not in TERMINAL_PHASES:
-            # Newest replaces the pending (unrendered) one; the active render is untouched.
-            self._set_phase(previous, Phase.SUPERSEDED, reason=f"replaced by revision {revision}")
+        # Newest replaces the pending (unrendered) one and, post-S13 D6, every queued part of an earlier direction;
+        # the active render is untouched.
+        self._supersede_parts(f"replaced by revision {revision}")
+        self._pending, self._queue = None, []
         rec = _Revision(
             revision, self._epoch, RevisionKind.CONTINUATION, text, Phase.RECEIVED, self._profile, ev.at
         )
         rec.hold_requested = None if ev.hold is None else bool(ev.hold)  # post-S13 H1
+        rec.split_wanted = bool(ev.split) and not ev.direct and self.config.max_parts > 1  # post-S13 D6
         self._revisions[revision] = rec
         self._take_references(rec)
         self._set_phase(rec, Phase.RECEIVED)
@@ -652,6 +704,8 @@ class Coordinator:
             waiting = "director" if self._active is None else "active render"
         if ev.direct and waiting == "director":
             waiting = "GPU"
+        if rec.split_wanted:
+            waiting = "director (parts)"
         self._set_phase(rec, Phase.QUEUED, waiting_for=waiting)
         if ev.direct:
             self._resolve_direct(rec)
@@ -707,9 +761,8 @@ class Coordinator:
                 raise SubmissionRejected("a direction is queued or being made: redo an earlier segment after it is "
                                          "published")  # fmt: skip
         revision = self._take_revision()
-        previous = self._rev(self._pending)
-        if previous is not None and previous.phase not in TERMINAL_PHASES:
-            self._set_phase(previous, Phase.SUPERSEDED, reason=f"replaced by redo revision {revision}")
+        self._supersede_parts(f"replaced by redo revision {revision}")
+        self._pending, self._queue = None, []
         kind = RevisionKind.SEEDED_OPENING if spec.base is None else RevisionKind.CONTINUATION
         rec = _Revision(revision, self._epoch, kind, text, Phase.RECEIVED, self._profile, ev.at)
         rec.slot, rec.redo, rec.redo_spec = spec.slot, spec.record(), spec
@@ -851,7 +904,10 @@ class Coordinator:
         active = self._active
         if active is None or active.effect_id != ev.effect_id or active.job.job_id != ev.job_id or active.stale:
             return
-        progress = {"render": ev.render, "phase": ev.phase, "step": ev.step, "steps": ev.steps}
+        progress: dict[str, Any] = {"render": ev.render, "phase": ev.phase, "step": ev.step, "steps": ev.steps}
+        frames = ev.frames if ev.frames is not None else (active.progress or {}).get("frames")
+        if frames is not None:  # post-S13 D6: the segment's chosen length, once known
+            progress["frames"] = frames
         active.progress = progress
         self._emit("job.progress", active.job.revision, epoch=active.job.epoch, job_id=active.job.job_id,
                    stage=active.stage, **progress)  # fmt: skip
@@ -913,7 +969,57 @@ class Coordinator:
     def _on_direction_failed(self, ev: DirectionFailed) -> None:
         rec = self._director_outcome(ev)
         if rec is not None:
+            if rec.split_wanted:  # post-S13 D6: a failed split leaves the direction whole
+                self._on_split(rec, (rec.instruction or "",), {"failure": ev.error}, ev.at)
+                return
             self._fail(rec, "director", ev.error)
+
+    def _on_direction_split(self, ev: DirectionSplit) -> None:
+        rec = self._director_outcome(ev)
+        if rec is not None:
+            self._on_split(rec, ev.beats, ev.record, ev.at)
+
+    def _on_split(self, rec: _Revision, beats: tuple[str, ...], record: dict[str, Any], at: float | None) -> None:
+        """Post-S13 D6: the direction becomes its parts. One beat (or none, or a failed split): the direction stays
+        whole and goes on exactly as it always did (its instruction stays the user's words)."""
+        assert rec.instruction is not None
+        rec.split_wanted = False
+        clean = [b.strip() for b in beats if isinstance(b, str) and b.strip()]
+        limit = max(1, self.config.max_parts)
+        if len(clean) > limit:  # extra beats join the last part: no requested action is dropped
+            clean = [*clean[: limit - 1], ", then ".join(clean[limit - 1:])]
+        if any(len(b) > MAX_TEXT_CHARS for b in clean):
+            clean, record = [], {**record, "failure": "a beat is longer than the instruction limit"}
+        count = len(clean) if len(clean) > 1 else 1
+        split = {**record, "count": count}
+        if isinstance(record.get("ms"), (int, float)):
+            rec.timings["split_ms"] = float(record["ms"])
+        if record.get("prompt_sha256"):
+            rec.prompts["direction_split"] = str(record["prompt_sha256"])
+        text = rec.instruction
+        rec.part = {"direction": rec.revision, "index": 1, "count": count, "split": split}
+        revisions = [rec.revision]
+        if count > 1:
+            rec.part["text"] = text
+            rec.instruction = clean[0]
+            for index, beat in enumerate(clean[1:], 2):
+                part = _Revision(self._take_revision(), rec.epoch, RevisionKind.CONTINUATION, beat, Phase.RECEIVED,
+                                 rec.profile, rec.received_at)  # fmt: skip
+                part.hold_requested = rec.hold_requested  # the direction's hold toggle covers all its parts
+                part.part = {"direction": rec.revision, "index": index, "count": count, "text": text}
+                self._revisions[part.revision] = part
+                self._take_references(part)
+                self._set_phase(part, Phase.RECEIVED, part=index, parts=count, direction=rec.revision)
+                self._set_phase(part, Phase.QUEUED, waiting_for="earlier part")
+                self._queue.append(part.revision)
+                revisions.append(part.revision)
+        self._emit("direction.split", rec.revision, parts=count, revisions=revisions,
+                   failure=record.get("failure"))  # fmt: skip
+        active = self._active
+        waiting = "active render" if active is not None and not active.stale else "director"
+        if self._status is EpochStatus.INITIALIZING:
+            waiting = "scene opening"
+        self._set_phase(rec, Phase.QUEUED, waiting_for=waiting, part=1, parts=count)
 
     def _drop_proposal(self, rec: _Revision, reason: str) -> None:
         rec.proposal = None
@@ -967,6 +1073,14 @@ class Coordinator:
             )
             return True
         rec = self._rev(self._pending)
+        if rec is not None and rec.phase is Phase.QUEUED and rec.split_wanted:
+            # Post-S13 D6: the split reads the words only, so it runs while a render is in progress.
+            assert rec.instruction is not None
+            eid = self._effect_id()
+            self._director = _DirectorCall(eid, rec.revision, self._epoch)
+            self._set_phase(rec, Phase.DIRECTING, step="split")
+            self._effects.append(StartDirectionSplit(eid, self._epoch, rec.revision, rec.instruction))
+            return True
         if rec is None or rec.phase is not Phase.QUEUED or self._head_anchor is None:
             return False  # nothing to direct, or A0 is not committed yet (seeded opening)
         active = self._active
@@ -1096,7 +1210,7 @@ class Coordinator:
             assert head is not None and rec.resolved_prompt is not None
             job = self._job(rec, "continuation", rec.resolved_prompt, head.path, head.sha256, head.anchor_id,
                             self._reference, self._reference_note)  # fmt: skip
-            self._pending = None
+            self._promote_next_part()
             return self._start_render(rec, job)
         assert rec.proposal is not None and self._head_anchor is not None
         verdict = self._obsolete_continuation(rec.proposal)
@@ -1112,7 +1226,7 @@ class Coordinator:
         assert rec.resolved_prompt is not None
         job = self._job(rec, "continuation", rec.resolved_prompt, head.path, head.sha256, head.anchor_id, reference,
                         note)  # fmt: skip
-        self._pending = None
+        self._promote_next_part()
         return self._start_render(rec, job)
 
     def _dispatch_redo(self, rec: _Revision, spec: RedoSpec) -> bool:
@@ -1184,8 +1298,14 @@ class Coordinator:
             problems.append(f"mode {out.mode} != {job.render_mode}")
         if out.model_bundle_id != job.gpu_bundle_id or job.gpu_bundle_id != self._gpu_bundle:
             problems.append(f"model bundle {out.model_bundle_id} is not the active {self._gpu_bundle}")
-        if out.profile != job.profile or job.profile != self._profile:
+        size = lambda p: (p.width, p.height, p.fps)  # noqa: E731 - post-S13 D6: the length is per segment
+        if size(out.profile) != size(job.profile) or size(job.profile) != size(self._profile):
             problems.append(f"render profile {out.profile} is not the scene's {self._profile}")
+        lengths = self.config.segment_lengths
+        if lengths and out.profile.frames not in lengths:
+            problems.append(f"a {out.profile.frames}-frame segment is not a valid segment length")
+        if job.redo is not None and job.redo.frames is not None and out.profile.frames != job.redo.frames:
+            problems.append(f"a body redo of a {job.redo.frames}-frame take rendered {out.profile.frames} frames")
         if out.conditioning_sha256 != job.conditioning_sha256:
             problems.append("the conditioning image changed during dispatch")
         if job.redo is not None:
@@ -1221,6 +1341,7 @@ class Coordinator:
         if problems:
             self._reject(active, rec, "render", "stale or mismatched render result: " + "; ".join(problems))
             return
+        rec.profile = ev.outcome.profile  # post-S13 D6: the record carries the segment's own length
         self._next_stage(active, "package")
         self._effects.append(PackageAction(active.effect_id, active.job))
 

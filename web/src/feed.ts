@@ -25,6 +25,8 @@ export const EVENT_KINDS = [
   "gpu.bundle",
   // Post-S13 R1: a segment's active take was switched (the player swaps it in place; the history re-reads).
   "take.selected",
+  // Post-S13 D6: a direction was split into parts (the page re-reads so the parts strip shows them at once).
+  "direction.split",
 ] as const;
 
 const RETRY_MS = 2000;

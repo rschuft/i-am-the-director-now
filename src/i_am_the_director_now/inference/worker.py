@@ -2,8 +2,8 @@
 
 Lifecycle: claim stdout for the protocol (any stray library output is redirected to
 stderr), verify the model bundle, initialize CUDA and build the pinned DistilledPipeline
-once, emit ``ready``, then serve ``render`` requests from stdin strictly one at a time until
-``shutdown`` or end of input. Logs go to stderr only.
+once, emit ``ready``, then serve ``render`` and ``length`` (post-S13 D6) requests from stdin strictly one
+at a time until ``shutdown`` or end of input. Logs go to stderr only.
 
 Exit codes: 0 clean shutdown, 2 startup failure (bundle/device), 4 fatal CUDA failure; a native
 crash exits with its NTSTATUS (the client reports it in hex) after faulthandler's stack dump.
@@ -34,6 +34,8 @@ from i_am_the_director_now.inference.fake_pipeline import FAKE_ENV, FAKE_STARTUP
 from i_am_the_director_now.inference.protocol import (
     Complete,
     ErrorMessage,
+    LengthRequest,
+    LengthResult,
     ProtocolError,
     Progress,
     Ready,
@@ -190,7 +192,18 @@ def load_engine(bundle_id: str) -> Engine:
     bundle = verify_ltx_bundle(bundle_id)
     from i_am_the_director_now.inference.ltx_adapter import LtxAdapter  # the only torch/LTX import path
 
-    return LtxAdapter.load(bundle)
+    return LtxAdapter.load(bundle, duration_head=find_duration_head())
+
+
+def find_duration_head():
+    """Post-S13 D6: the verified duration head (optional; ``HeadState.path`` None says why there is none)."""
+    from i_am_the_director_now.models.duration_head import HeadState, find_head
+    from i_am_the_director_now.settings import load_settings
+
+    try:
+        return find_head(load_settings())
+    except Exception as exc:  # noqa: BLE001 - the head is optional: the app renders the fallback length
+        return HeadState(None, f"the duration head could not be checked: {type(exc).__name__}: {exc}"[:300])
 
 
 class Worker:
@@ -239,6 +252,9 @@ class Worker:
             if isinstance(message, ShutdownRequest):
                 log.info("shutdown requested")
                 return EXIT_OK
+            if isinstance(message, LengthRequest):
+                self.length(message)
+                continue
             code = self.run(message)
             if code is not None:
                 return code
@@ -312,6 +328,34 @@ class Worker:
             )
         )
         return None
+
+    def length(self, request: LengthRequest) -> None:
+        """Post-S13 D6: the duration head's prediction for one prompt; never fails the worker (a failure is the
+        answer's ``failure``, and the app then uses the fallback length)."""
+        started = time.perf_counter()
+        try:
+            if request.model_bundle_id != self.engine.model_bundle_id:
+                raise BadRequest(
+                    f"request is for bundle {request.model_bundle_id}; this worker holds {self.engine.model_bundle_id}"
+                )
+            predict = getattr(self.engine, "predict_length", None)
+            if predict is None:
+                prediction = None
+                failure, head = "this engine has no duration head", None
+            else:
+                prediction = predict(request.prompt, request.fps)
+                failure, head = prediction.failure, prediction.head
+            seconds = None if prediction is None else prediction.seconds
+            if seconds is not None and (seconds != seconds or seconds < 0 or seconds == float("inf")):
+                seconds, failure = None, f"the duration head predicted {seconds!r}"
+        except Exception as exc:  # noqa: BLE001 - the answer says why; the worker survives
+            log.exception("length %s failed", request.job_id)
+            seconds, failure, head = None, f"{type(exc).__name__}: {exc}"[:500], None
+        ms = round((time.perf_counter() - started) * 1000.0, 3)
+        log.info("length %s: %s in %.0f ms (%s)", request.job_id,
+                 f"{seconds:.3f} s" if seconds is not None else f"none ({failure})", ms, head)  # fmt: skip
+        self.out.send(LengthResult(request.job_id, seconds, None if seconds is not None else failure or "unknown",
+                                   head, ms))  # fmt: skip
 
     def _progress(self, job_id: str, phase: str, step: int | None = None, steps: int | None = None) -> None:
         if phase not in protocol.PHASES:

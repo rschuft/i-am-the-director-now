@@ -235,6 +235,9 @@ class RedoSpec:
     end_anchor: AnchorInfo | None = None
     tail_path: str | None = None
     tail_frames: int = 0  # how many of the old take's last frames a body redo keeps (recipe.REDO_TAIL_FRAMES)
+    # Post-S13 D6: the old take's published length (a body redo renders exactly it; 288 for a pre-D6 take); None: a
+    # latest redo, whose length is chosen like a new segment's.
+    frames: int | None = None
 
     def record(self) -> dict[str, Any]:
         """The ``redo`` part of the new take's session record (ids and hashes, no paths)."""
@@ -246,6 +249,8 @@ class RedoSpec:
         if self.end_anchor is not None:
             out["end"] = {"anchor_id": self.end_anchor.anchor_id, "sha256": self.end_anchor.sha256,
                           "kept_frames": self.tail_frames}  # fmt: skip
+            if self.frames is not None:  # post-S13 D6: the segment length the take keeps
+                out["end"]["segment_frames"] = self.frames
         return out
 
 
@@ -333,6 +338,9 @@ class InstructionSubmitted:
     at: float | None = None
     direct: bool = False  # post-S13 D-ui: the text is the LTX prompt as typed (no director)
     hold: bool | None = None  # post-S13 H1: the direction's hold toggle (None: the scene's switch decides)
+    # Post-S13 D6: split the direction into its beats first (the "Split directions into parts" setting); a direct
+    # prompt is never split.
+    split: bool = False
 
 
 @dataclass(frozen=True)
@@ -407,6 +415,7 @@ class RenderProgress:
     step: int | None = None
     steps: int | None = None
     at: float | None = None
+    frames: int | None = None  # post-S13 D6: the segment's chosen length, once known (phase "length")
 
 
 @dataclass(frozen=True)
@@ -428,6 +437,17 @@ class DirectionResolved:
 class DirectionFailed:
     effect_id: int
     error: str
+    at: float | None = None
+
+
+@dataclass(frozen=True)
+class DirectionSplit:
+    """Post-S13 D6: the director split a direction into its ordered beats (``beats``; one beat: not split, or the
+    split failed and the direction stays whole). ``record``: how (``steering/split.py`` ``SplitResult.record()``)."""
+
+    effect_id: int
+    beats: tuple[str, ...]
+    record: dict[str, Any]
     at: float | None = None
 
 
@@ -487,6 +507,7 @@ InputEvent = (
     | RenderProgress
     | DirectionResolved
     | DirectionFailed
+    | DirectionSplit
     | ActionRendered
     | ActionPackaged
     | AnchorStaged
@@ -528,6 +549,18 @@ class StartContinuationDirection:
     # every reference after the scene's appearance had been composed from them; None otherwise.
     starting_image: str | None = None
     lane: ClassVar[Lane] = Lane.DIRECTOR
+
+
+@dataclass(frozen=True)
+class StartDirectionSplit:
+    """Post-S13 D6: split a direction into its ordered beats (the director's text-only split request)."""
+
+    effect_id: int
+    epoch: int
+    revision: int
+    text: str
+    lane: ClassVar[Lane] = Lane.DIRECTOR
+    references: tuple[ReferenceImage, ...] = ()  # none: the split reads the words only
 
 
 @dataclass(frozen=True)
@@ -575,6 +608,7 @@ class DiscardStaging:
 Effect = (
     StartOpeningDirection
     | StartContinuationDirection
+    | StartDirectionSplit
     | RenderAction
     | PackageAction
     | StageAnchor
@@ -654,6 +688,10 @@ class SessionRecord:
     # (None: the revision is its own slot) and ``redo`` how it was made (RedoSpec.record()).
     slot: int | None = None
     redo: dict[str, Any] | None = None
+    # Post-S13 D6: the direction part this revision is: {"direction": the direction's first revision, "index": k,
+    # "count": n, "text": the user's words of the whole direction (n > 1), "split": how it was split (part 1)}; None:
+    # a direction that was not split (splitting off, a direct prompt, a seed prompt, a redo, or an earlier build's).
+    part: dict[str, Any] | None = None
 
     @property
     def slot_id(self) -> int:
@@ -706,6 +744,7 @@ class SceneSnapshot:
     # Post-S13 R1: the scene's active take per slot where it is not the slot's first take, and the head's slot.
     takes: tuple[tuple[int, int], ...] = ()
     head_slot: int | None = None
+    queued_revisions: tuple[int, ...] = ()  # post-S13 D6: the direction's later parts behind ``pending_revision``
 
     def record(self, revision: int) -> SessionRecord | None:
         return next((r for r in self.records if r.revision == revision), None)
@@ -734,6 +773,7 @@ class SceneSnapshot:
             "references": [r.to_json() for r in self.references],
             "takes": {str(slot): revision for slot, revision in self.takes},
             "head_slot": self.head_slot,
+            "queued_revisions": list(self.queued_revisions),
         }
 
 

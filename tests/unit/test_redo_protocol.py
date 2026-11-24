@@ -67,11 +67,17 @@ def test_without_a_tail_the_request_is_byte_for_byte_the_earlier_one() -> None:
     assert b'"tail"' not in plain and decode_server_message(plain).tail is None
 
 
-@pytest.mark.parametrize("over", [dict(frames=24), dict(start_frame=262), dict(strength=0.9),
+@pytest.mark.parametrize("over", [dict(frames=24), dict(strength=0.9),
                                   dict(path=r"D:\media\published\x\anchor.png")])  # fmt: skip
 def test_the_tail_is_recipe_locked(over) -> None:
     with pytest.raises(ProtocolError):
         tail(**over)
+
+
+def test_the_tail_starts_at_its_segments_own_last_25_frames() -> None:
+    # Post-S13 D6: the start is the segment length's own (288 - 25 = 263 for this pre-D6 request).
+    with pytest.raises(ProtocolError, match="starts at frame 263"):
+        request(tail=tail(start_frame=262))
 
 
 def test_a_pinned_tail_is_not_combined_with_the_end_frame_hold() -> None:

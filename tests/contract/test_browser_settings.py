@@ -101,6 +101,10 @@ class FakeWorkerRenderer:
         Path(done.media_path).unlink()
         return dataclasses.replace(done, media_path=os.path.realpath(clip), media_format=MEDIA_FORMAT_MP4)
 
+    def predict_length(self, request, *, timeout_s: float):
+        """Post-S13 D6: the fake worker process answers the length request (its fake duration head)."""
+        return self.client.predict_length(request, timeout_s=timeout_s)
+
     def hold(self, mode: str, phase: str, step: int | None = None) -> tuple[threading.Event, threading.Event]:
         gate = (threading.Event(), threading.Event())
         self.holds[(mode, phase, step)] = gate
@@ -297,7 +301,8 @@ def test_progress_bar_director_switch_settings_and_size(edge, clips, tmp_path) -
         opening = app.record(lambda r: r.kind == "seeded_opening")
         app.published(opening.revision)
         sent = [r for r in app.renderer.worker_requests if r["mode"] == "seeded_opening"][-1]
-        assert (sent["width"], sent["height"], sent["frames"]) == (1024, 576, 289)
+        # Post-S13 D6: the fake worker's duration head (1.5 s + 0.3 s per word: 4.5 s -> 112 frames) chose the length.
+        assert (sent["width"], sent["height"], sent["frames"]) == (1024, 576, 112 + 1)
         assert sent["prompt"] == "He smiles and slowly turns his head toward the window."  # director off: as typed
         expect(page.get_by_test_id("resolution")).to_have_text("1024×576 · 24 FPS")
         _shot(page, "d-ui-11-new-scene-1024")

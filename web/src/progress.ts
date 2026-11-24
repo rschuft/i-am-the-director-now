@@ -26,6 +26,7 @@ export interface ProgressView {
 
 const OPEN = new Set(["received", "queued", "directing", "directed", "rendering", "packaged", "validated"]);
 const PHASE_TEXT: Record<string, string> = {
+  length: "length chosen", // post-S13 D6: the segment's length was predicted (or fell back to 10 s)
   accepted: "starting",
   conditioning: "conditioning",
   diffusion: "diffusion",
@@ -48,14 +49,22 @@ const LABELS: Record<ProgressStep["key"], string> = {
   publish: "Publishing",
 };
 
+/** "6.0 s · " for a known segment length (post-S13 D6: each segment has its own), else "". */
+export function segmentSeconds(frames: number | undefined, fps = 24): string {
+  if (!frames || !(frames > 0)) return "";
+  const s = frames / fps;
+  return `${s % 1 === 0 ? s.toFixed(0) : s.toFixed(1)} s · `;
+}
+
 function renderDetail(active: ActiveJob): { text: string; fraction: number | null } {
   const p = active.progress;
   if (!p) return { text: "starting", fraction: null };
   const phase = PHASE_TEXT[p.phase] ?? p.phase;
+  const length = segmentSeconds(p.frames);
   if (p.phase === "diffusion" && p.step !== null && p.steps !== null && p.steps > 0) {
-    return { text: `${phase} ${p.step}/${p.steps}`, fraction: Math.min(1, Math.max(0, p.step / p.steps)) };
+    return { text: `${length}${phase} ${p.step}/${p.steps}`, fraction: Math.min(1, Math.max(0, p.step / p.steps)) };
   }
-  return { text: phase, fraction: null };
+  return { text: `${length}${phase}`, fraction: null };
 }
 
 /** The progress of the direction being worked on now, or null when nothing runs (the status says Ready). */
@@ -97,7 +106,8 @@ export function progressFor(snapshot: StateSnapshot | null): ProgressView | null
     state: at < 0 || i > at ? "pending" : i < at ? "done" : "active",
     fraction: i === at ? detail.fraction : i < at ? 1 : 0,
   }));
-  const title = detail.text ? `${LABELS[current]} · ${detail.text}` : LABELS[current];
+  const part = record?.part && record.part.count > 1 ? ` (part ${record.part.index}/${record.part.count})` : "";
+  const title = (detail.text ? `${LABELS[current]} · ${detail.text}` : LABELS[current]) + part;
   const waiting = open.filter((rec) => rec.revision !== revision).length;
   return { revision, title, steps, waiting };
 }

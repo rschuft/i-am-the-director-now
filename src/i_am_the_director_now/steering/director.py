@@ -828,8 +828,11 @@ class Director:
         descriptions: DescriptionCache | None = None,
         end_state: PromptLoader | None = None,
         guidance: GuideLibrary | None = None,
+        split: Any = None,
     ) -> None:
         self._transport = transport
+        # The direction split request (post-S13 D6, steering/split.py SplitRequest; None: directions are never split).
+        self._split = split
         # The end-state request (post-S13 H1; None: this director writes no end states).
         self._end_state = end_state
         # Prompting guidance by task and model (post-S13 PE; None: requests without guides).
@@ -929,6 +932,20 @@ class Director:
         the same actor's lasting features consistent. One request; nothing is cached here."""
         return caption_with(self._transport, self.bundle_id, image, previous,
                             timeout_s=CAPTION_TIMEOUT_S if timeout_s is None else timeout_s, clock=self._clock)
+
+    def split_direction(self, text: str, *, timeout_s: float | None = None) -> Any:
+        """Post-S13 D6: the direction's ordered beats (``steering/split.py`` SplitResult); without a split request,
+        or on any failure, one beat: the direction as typed."""
+        from i_am_the_director_now.steering import split as splitting
+
+        direction = _user_text(text, "direction")
+        if self._split is None:
+            return splitting.SplitResult((direction,), "this director has no split request", 0.0, self.bundle_id, None)
+        return splitting.split_with(
+            self._transport, self.bundle_id, self._split, neutralize_markup(direction), build_payload=build_payload,
+            timeout_s=splitting.SPLIT_TIMEOUT_S if timeout_s is None else timeout_s, clock=self._clock,
+            errors=(LlamaRequestTimeout, LlamaServerError, DirectorInputError),
+        )  # fmt: skip
 
     def end_state(self, image: Path, action: str, *, family: str | None = None,
                   timeout_s: float | None = None) -> EndStateResult:  # fmt: skip
@@ -1365,6 +1382,12 @@ def start_director_service(
         # Post-S13 PE: its guides (shipped where adopted; the Owner's overrides under <config>\guidance).
         if getattr(settings, "default_guidance_dir", None) is not None:
             director_options.setdefault("guidance", GuideLibrary.for_settings(settings))
+    # Post-S13 D6: the direction split request (shipped default, never an edit file under .local\config).
+    split_default = getattr(settings, "default_split_prompt", None)
+    if split_default is not None and Path(split_default).is_file():
+        from i_am_the_director_now.steering.split import SplitRequest
+
+        director_options.setdefault("split", SplitRequest.load(Path(split_default)))
     exe = server_exe or resolve_llama_server(settings)
     fallback_reason = None
     try:

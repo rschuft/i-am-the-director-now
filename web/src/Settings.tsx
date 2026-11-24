@@ -10,15 +10,18 @@ import {
   patchPreferences,
   putIdentityHold,
   putPrompt,
+  putSplitDirections,
   putToneHold,
   restorePrompt,
   type IdentityHold,
   type Profile,
   type PromptSetting,
   type SettingsView,
+  type SplitSetting,
   type StateSnapshot,
   type ToneHold,
 } from "./api";
+import { splitNote } from "./partRules";
 import { IDENTITY_HOLD_CAVEAT, choosableMechanisms, identityHoldNote } from "./referenceRules";
 import { NEXT_SCENE_NOTE } from "./sceneModelRules";
 import { toneHoldCaveat, toneHoldNote } from "./toneRules";
@@ -89,6 +92,9 @@ export function SettingsDialog({ snapshot, onClose, onToneHold }: SettingsDialog
           <>
             <SizeSection settings={settings} snapshot={snapshot} onChanged={(next) => setSettings({ ...settings, size: { ...settings.size, next } })} />
             <IdentityHoldSection hold={settings.identity_hold ?? null} onChanged={(hold) => setSettings({ ...settings, identity_hold: hold })} />
+            {settings.split && (
+              <SplitSection split={settings.split} onChanged={(split) => setSettings({ ...settings, split })} />
+            )}
             {settings.tone_hold && (
               <ToneHoldSection
                 hold={settings.tone_hold}
@@ -163,15 +169,15 @@ function SizeSection({
               />
               <span className="size-name">{sizeLabel(p)}</span>
               <span className="size-time muted">
-                action ~{p.action_s} s{p.default ? " · default" : ""}
+                ~{p.action_s_per_10s ?? p.action_s} s per 10 s part{p.default ? " · default" : ""}
               </span>
             </label>
           );
         })}
       </div>
       <p className="field-note">
-        Applies to the next new scene; a running scene keeps its size. Times are measured warm renders of one 12 s
-        segment on this PC.
+        Applies to the next new scene; a running scene keeps its size. Times are estimates for one 10 s part, scaled
+        from measured warm renders of a 12 s segment on this PC (a shorter part renders faster).
         {scene && (
           <>
             {" "}
@@ -269,6 +275,50 @@ function IdentityHoldSection({ hold, onChanged }: { hold: IdentityHold | null; o
           {hold?.caveat || IDENTITY_HOLD_CAVEAT}
         </p>
       )}
+      {error && <p className="field-error">{error}</p>}
+    </section>
+  );
+}
+
+/** "Split directions into parts" (post-S13 D6): the director splits a direction into its beats, one segment each. */
+function SplitSection({ split, onChanged }: { split: SplitSetting; onChanged: (s: SplitSetting) => void }) {
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const on = split.enabled;
+
+  const toggle = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      const result = await putSplitDirections(!on);
+      onChanged(result.split);
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section className="settings-section" data-testid="settings-split">
+      <h3>Parts of a direction</h3>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        disabled={saving}
+        className={`director-switch ${on ? "on" : "off"}`}
+        data-testid="split-switch"
+        onClick={() => void toggle()}
+      >
+        <span className="switch-track" aria-hidden="true">
+          <span className="switch-thumb" />
+        </span>
+        <span className="switch-label">Split directions into parts {on ? "on" : "off"}</span>
+      </button>
+      <p className="field-note" data-testid="split-note">
+        {splitNote(split)} Applies from the next direction; a prompt sent with the director off is always one part.
+      </p>
       {error && <p className="field-error">{error}</p>}
     </section>
   );

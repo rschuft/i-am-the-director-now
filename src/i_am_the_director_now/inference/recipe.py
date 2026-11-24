@@ -54,10 +54,48 @@ MEASURED_ACTION_S: dict[tuple[int, int], float] = {
 # segment starts on the frame that truly follows the previous segment's last frame. A segment with
 # no motion prefix (a seeded opening, or the first continuation of an image-only scene) renders the
 # nearest valid grid length above 12 s, 289 frames, and drops its last decoded frame.
-SEGMENT_FRAMES = 288  # published frames of every new segment: exactly 12.000 s at 24 FPS
-OPENING_RENDER_FRAMES = 289  # 8 * 36 + 1: a segment without a motion prefix
+SEGMENT_FRAMES = 288  # the PRE-D6 fixed length (12.000 s at 24 FPS): every segment made before D6 has it
+OPENING_RENDER_FRAMES = 289  # 8 * 36 + 1: a 288-frame segment without a motion prefix
 CONTINUATION_RENDER_FRAMES = 313  # 8 * 39 + 1: 24 prefix frames + the anchor + 288 new frames
 ACTION_MODES = ("seeded_opening", "continuation")
+
+# --- Segment length (post-S13 D6) ---------------------------------------------------------------------------
+# Owner decision (2026-11-18): a segment's length follows its action, 2-10 s, 10 s when it cannot be predicted. The
+# length is predicted per part (one segment) by the official LTX-2.5 duration head (``ltx_core.duration_head``, the
+# optional ``duration-head`` model bundle) from the part's encoded LTX prompt, and snapped to the nearest valid
+# published length in [LENGTH_MIN_FRAMES, LENGTH_MAX_FRAMES]. Valid published lengths are multiples of
+# LENGTH_STEP_FRAMES: a render must sit on the causal grid 8k + 1, and it is the published frames + 1 (the frame an
+# opening drops) or + MOTION_PREFIX_FRAMES + 1 (the prefix and the anchor a continuation drops), both 8k + 1 exactly
+# when the published length is 8k. 288 frames (12 s) stays valid only for segments made before D6 (a body redo keeps
+# its take's length). Basis: docs/architecture.html "Segment length and parts (D6)".
+LENGTH_STEP_FRAMES = 8
+LENGTH_MIN_FRAMES = 48  # 2 s
+LENGTH_MAX_FRAMES = 240  # 10 s
+LENGTH_FALLBACK_FRAMES = 240  # 10 s: the head is not installed, or its prediction failed (the reason is recorded)
+LENGTHS: tuple[int, ...] = tuple(range(LENGTH_MIN_FRAMES, LENGTH_MAX_FRAMES + 1, LENGTH_STEP_FRAMES))
+SEGMENT_LENGTHS: tuple[int, ...] = (*LENGTHS, SEGMENT_FRAMES)  # every published length a request may carry
+LENGTH_HEAD = "ltx-2.5-duration-head"  # the upstream head the prediction comes from (recorded per segment)
+
+
+def check_segment_frames(frames: int) -> int:
+    """``frames`` if it is a valid published segment length (:data:`SEGMENT_LENGTHS`), else ``ValueError``."""
+    if isinstance(frames, bool) or not isinstance(frames, int) or frames not in SEGMENT_LENGTHS:
+        raise ValueError(f"a segment publishes {LENGTH_MIN_FRAMES}..{LENGTH_MAX_FRAMES} frames in steps of "
+                         f"{LENGTH_STEP_FRAMES} (or the pre-D6 {SEGMENT_FRAMES}), got {frames!r}")
+    return frames
+
+
+def snap_length(seconds: float, fps: int = FPS) -> int:
+    """The valid published length (:data:`LENGTHS`) nearest to ``seconds`` (clamped to 2..10 s; ties round up)."""
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or seconds != seconds or seconds < 0:
+        raise ValueError(f"a predicted length is a non-negative number of seconds, got {seconds!r}")
+    steps = int(seconds * fps / LENGTH_STEP_FRAMES + 0.5) if seconds != float("inf") else LENGTH_MAX_FRAMES
+    return min(LENGTH_MAX_FRAMES, max(LENGTH_MIN_FRAMES, steps * LENGTH_STEP_FRAMES))
+
+
+def redo_tail_start(output_frames: int) -> int:
+    """The first frame a body redo keeps of a segment of ``output_frames`` (and where every render codes an IDR)."""
+    return check_segment_frames(output_frames) - REDO_TAIL_FRAMES
 
 # Stage 1 as upstream derives it (width // 2, height // 2); recorded, never requested.
 STAGE1_WIDTH = WIDTH // 2
@@ -147,7 +185,8 @@ def hold_guide_frame_idx(frames: int) -> int:
 # Basis: docs/build-provenance.md "Redo a segment (post-S13 R1)".
 REDO_TAIL_FRAMES = MOTION_PREFIX_FRAMES + 1  # 25: the motion prefix's 24 frames + its anchor
 REDO_TAIL_STRENGTH = 1.0  # H1's guide strength (clean keyframe tokens)
-REDO_TAIL_START = SEGMENT_FRAMES - REDO_TAIL_FRAMES  # 263: the first kept frame, and every segment's forced keyframe
+# 263: the first kept frame of a pre-D6 (288-frame) segment; post-S13 D6 every length has its own (redo_tail_start).
+REDO_TAIL_START = SEGMENT_FRAMES - REDO_TAIL_FRAMES
 # The body's audio crosses into the old take's audio over this long (raised cosine) at the splice.
 REDO_AUDIO_CROSSFADE_S = AUDIO_EDGE_FADE_S
 # Post-measurement switch (docs/build-provenance.md): the body redo of an earlier segment is offered as experimental
@@ -165,7 +204,10 @@ def redo_tail_frame_indices(render_frames: int, prefix_frames: int | None) -> tu
     frames), or ``None`` for a render without one (published frame ``i`` is render frame ``i``).
     """
     lead = 0 if prefix_frames is None else prefix_frames + 1
-    first = lead + REDO_TAIL_START
+    output = render_frames - (lead if prefix_frames is not None else 1)  # the published frames (post-S13 D6)
+    if output not in SEGMENT_LENGTHS:
+        raise ValueError(f"a {render_frames}-frame render does not publish a valid segment length")
+    first = lead + output - REDO_TAIL_FRAMES
     if first + REDO_TAIL_FRAMES > render_frames:
         raise ValueError(f"a {render_frames}-frame render has no room for the {REDO_TAIL_FRAMES}-frame pinned tail")
     return tuple(range(first, first + REDO_TAIL_FRAMES))
@@ -286,31 +328,45 @@ def check_size(width: int, height: int) -> tuple[int, int]:
     return width, height
 
 
-def render_frames(*, prefix: bool) -> int:
-    """How many frames a segment renders: with a motion prefix, or without one."""
-    return CONTINUATION_RENDER_FRAMES if prefix else OPENING_RENDER_FRAMES
+def render_frames(*, prefix: bool, output_frames: int = SEGMENT_FRAMES, prefix_frames: int = MOTION_PREFIX_FRAMES) -> int:
+    """How many frames a segment of ``output_frames`` published frames renders: with a motion prefix (its frames and
+    the anchor are dropped), or without one (the last decoded frame is dropped). Post-S13 D6: per segment."""
+    check_segment_frames(output_frames)
+    return output_frames + (prefix_frames + 1 if prefix else 1)
 
 
-def profile_for(mode: str, width: int = WIDTH, height: int = HEIGHT, *, prefix: bool = False) -> tuple[int, int, int, int]:
-    """The locked (width, height, fps, render frames) of a segment at a supported size."""
+def output_frames_of(render: int, *, prefix: bool, prefix_frames: int = MOTION_PREFIX_FRAMES) -> int:
+    """The published frames of a ``render``-frame render (the inverse of :func:`render_frames`)."""
+    return render - (prefix_frames + 1 if prefix else 1)
+
+
+def profile_for(mode: str, width: int = WIDTH, height: int = HEIGHT, *, prefix: bool = False,
+                output_frames: int = SEGMENT_FRAMES,
+                prefix_frames: int = MOTION_PREFIX_FRAMES) -> tuple[int, int, int, int]:  # fmt: skip
+    """The locked (width, height, fps, render frames) of a segment of ``output_frames`` at a supported size."""
     check_size(width, height)
     if mode not in ACTION_MODES:
         raise ValueError(f"unknown render mode {mode!r}")
     if prefix and mode != "continuation":
         raise ValueError(f"only a continuation carries a motion prefix, not {mode}")
-    return (width, height, FPS, render_frames(prefix=prefix))
+    return (width, height, FPS, render_frames(prefix=prefix, output_frames=output_frames, prefix_frames=prefix_frames))
 
 
-def assert_profile(mode: str, width: int, height: int, fps: int, frames: int, *, prefix: bool = False) -> None:
-    """The size must be one of :data:`SIZES`; FPS and frame count are locked per mode and prefix."""
+def assert_profile(mode: str, width: int, height: int, fps: int, frames: int, *, prefix: bool = False,
+                   prefix_frames: int = MOTION_PREFIX_FRAMES) -> None:
+    """The size must be one of :data:`SIZES`; FPS is locked; the render must publish a valid segment length
+    (post-S13 D6: :data:`SEGMENT_LENGTHS`, so the render length is 8k + 1 for the mode and prefix)."""
     check_size(width, height)
-    expected = profile_for(mode, width, height, prefix=prefix)
-    if (width, height, fps, frames) != expected:
-        w, h, f, n = expected
+    valid = isinstance(frames, int) and not isinstance(frames, bool)
+    output = output_frames_of(frames, prefix=prefix, prefix_frames=prefix_frames) if valid else -1
+    if output not in SEGMENT_LENGTHS or fps != FPS:
         raise ValueError(
-            f"unsupported {mode} render profile {width}x{height} {fps} FPS {frames} frames; "
-            f"the locked recipe is {w}x{h} {f} FPS {n} frames"
+            f"unsupported {mode} render profile {width}x{height} {fps} FPS {frames} frames; the locked recipe is "
+            f"{FPS} FPS and a render that publishes {LENGTH_MIN_FRAMES}..{LENGTH_MAX_FRAMES} frames in steps of "
+            f"{LENGTH_STEP_FRAMES} (or {SEGMENT_FRAMES}) after dropping "
+            f"{prefix_frames + 1 if prefix else 1} frame(s)"
         )
+    profile_for(mode, width, height, prefix=prefix, output_frames=output, prefix_frames=prefix_frames)
 
 
 def check_motion_prefix_frames(frames: int, render_frames: int) -> None:

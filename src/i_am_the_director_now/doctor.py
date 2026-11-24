@@ -382,6 +382,12 @@ def bundle_states(ctx: Context) -> list[BundleState]:
                 missing_bytes += f.bytes
                 problems.append(f"{f.path} SHA-256 differs from models.lock.json")
         total = sum(f.bytes for f in locked.files)
+        if BUNDLE_SPECS[name].optional:
+            # Post-S13 D6: an optional bundle is used when its files match the lock (the app verifies them itself).
+            how = "SHA-256 re-verified" if ctx.deep else "sizes match models.lock.json"
+            states.append(BundleState(name, not problems, "; ".join(problems[:2]) if problems else
+                                      f"{locked.bundle_id}, {len(locked.files)} file(s), {how}", missing_bytes))
+            continue
         if entry is None:
             detail = "not installed" if missing_bytes else "files present but not verified (no bundles.json entry)"
             states.append(BundleState(name, False, detail, missing_bytes))
@@ -405,6 +411,10 @@ def check_models(ctx: Context, states: Sequence[BundleState] | None = None) -> l
             checks.append(Check(name, OK, state.detail))
             continue
         fix = f"run {BOOTSTRAP} -Models"
+        if state.name == "duration-head":  # post-S13 D6: optional; without it every segment is 10 s long
+            checks.append(Check(name, WARN, f"LTX-2.5 duration head: {state.detail}; every segment renders the "
+                                            "10 s fallback length", fix))  # fmt: skip
+            continue
         if state.name == "ltx" and not ctx.hf_logged_in():
             fix = (f"accept the license at {LTX_LICENSE_URL}, run {HF_LOGIN}, then {BOOTSTRAP} -Models "
                    "(about 71 GB)")  # fmt: skip

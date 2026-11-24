@@ -64,6 +64,21 @@
           "verification": "verified"
         }
       ]
+    },
+    "duration-head": {
+      "bundle_id": "ltx25-duration-head@49b093a39c19",
+      "label": "ltx25-duration-head",
+      "repository": "Lightricks/LTX-2.5",
+      "revision": "49b093a39c19169a8a81721dcc541e07e945232f",
+      "gated": true,
+      "files": [
+        {
+          "path": "model_patches/ltx-2.5-duration-head-bf16.safetensors",
+          "bytes": 3843690,
+          "sha256": "2ec71e4206ed365d015f00c05a48caccfb0ee862986809d06ae376c09f5d9190",
+          "verification": "verified"
+        }
+      ]
     }
   }
 }

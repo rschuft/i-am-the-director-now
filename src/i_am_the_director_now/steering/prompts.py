@@ -17,6 +17,8 @@ reference user turns   CPU director: describe one reference image by its role (I
                        (:data:`~.director.DESCRIBE_TEXT`), and the labels note
 user-turn labels       CPU director: "Seed prompt (the user's exact words)", "Direction"   no
 scene context labels   CPU director: requested / observed provenance labels                no
+direction split        CPU director: split a direction into its beats (post-S13 D6,        no
+                       ``config/director.split.default.md``, ``steering/split.py``)
 =====================  ==================================================================  ==========
 
 The non-editable texts are contracts with code, not style: the task texts switch the system

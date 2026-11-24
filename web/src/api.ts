@@ -46,6 +46,37 @@ export interface RevisionView {
   redo?: RedoRecord | null; // post-S13 R1: how a redo made this take (null: not a redo)
   gpu_bundle_id?: string | null; // post-S13 I8: the GPU bundle it rendered with (name@hash)
   scene_model?: SceneModelView | null; // post-S13 I8: its scene's bundle choice (null: an earlier build's scene)
+  part?: PartRecord | null; // post-S13 D6: the direction part it is (null: the direction was not split)
+  length?: LengthView | null; // post-S13 D6: its segment length (null: no render yet, or a 12 s pre-D6 segment)
+  frames?: number | null; // post-S13 D6: its published frames
+}
+
+/** The direction part a revision is (post-S13 D6). */
+export interface PartRecord {
+  direction: number; // the direction's first revision
+  index: number; // 1-based
+  count: number;
+  text?: string; // the user's words of the whole direction (count > 1)
+  split?: { ms?: number; failure?: string | null; beats?: number; merged?: number; count?: number } | null;
+}
+
+/** A segment's length (post-S13 D6): predicted by the duration head and snapped, or the 10 s fallback and why. */
+export interface LengthView {
+  frames: number;
+  seconds: number;
+  source: "duration-head" | "fallback" | "take" | "fixed" | string;
+  predicted_s?: number | null;
+  reason?: string | null;
+  head?: string | null;
+  ms?: number;
+}
+
+/** "Split directions into parts" (post-S13 D6). */
+export interface SplitSetting {
+  enabled: boolean;
+  default?: boolean;
+  max_parts: number;
+  lengths?: { min_s: number; max_s: number; fallback_s: number };
 }
 
 /** The GPU bundle a scene renders on, chosen when it starts (post-S13 I8). */
@@ -195,15 +226,17 @@ export interface Profile {
   height: number;
   fps: number;
   action_s?: number; // measured warm action render time on the target PC
+  action_s_per_10s?: number; // post-S13 D6: that time scaled to a 10 s part (an estimate)
   default?: boolean;
 }
 
 /** The GPU worker's latest progress of the active job's render. */
 export interface RenderProgressView {
   render: string;
-  phase: string; // accepted | conditioning | diffusion | decode | encode
+  phase: string; // length | accepted | conditioning | diffusion | decode | encode
   step: number | null;
   steps: number | null;
+  frames?: number; // post-S13 D6: the segment's chosen length, once known
 }
 
 export interface ActiveJob {
@@ -223,6 +256,8 @@ export interface StateSnapshot {
   preview: PreviewView | null;
   references?: ReferencesView;
   tone_hold?: ToneHold | null; // post-S13 T1: hold opening look (the direction hint reads it)
+  split?: SplitSetting | null; // post-S13 D6: whether directions are split into parts
+  queued_revisions?: number[]; // post-S13 D6: the direction's later parts behind the pending one
   hold?: SceneHold | null; // post-S13 H1: the end-frame hold's scene switch
   renders_paused?: string | null; // post-S13 L1b: new segments wait while an actor's LoRA trains
   scene_model?: SceneModelView | null; // post-S13 I8: this scene's GPU bundle (official for Ingredients)
@@ -502,11 +537,20 @@ export interface SettingsView {
   prompts_apply_to: string;
   identity_hold?: IdentityHold;
   tone_hold?: ToneHold | null;
+  split?: SplitSetting | null;
 }
 
 /** The current scene's "Hold" switch (post-S13 H1). */
 export function putSceneHold(enabled: boolean): Promise<{ hold: SceneHold }> {
   return call<{ hold: SceneHold }>("/api/scene/hold", {
+    method: "PUT",
+    body: JSON.stringify({ enabled }),
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+export function putSplitDirections(enabled: boolean): Promise<{ split: SplitSetting }> {
+  return call<{ split: SplitSetting }>("/api/settings/split-directions", {
     method: "PUT",
     body: JSON.stringify({ enabled }),
     headers: { "Content-Type": "application/json" },

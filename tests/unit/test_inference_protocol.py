@@ -85,14 +85,19 @@ def test_mode_constructors_lock_the_upstream_bindings() -> None:
         assert decode_server_message(encode(request)) == request
 
 
-def test_each_mode_accepts_only_its_own_frame_count() -> None:
-    with pytest.raises(ProtocolError, match="289 frames"):
-        RenderRequest.continuation(anchor_path=ANCHOR, frames=49, **_common())
-    with pytest.raises(ProtocolError, match="289 frames"):
+def test_each_mode_accepts_only_a_render_that_publishes_a_valid_length() -> None:
+    # Post-S13 D6: the render is the published length (48..240 in steps of 8, or the pre-D6 288) + 1, or + 25 with a
+    # motion prefix; anything else is refused.
+    assert RenderRequest.continuation(anchor_path=ANCHOR, frames=49, **_common()).output_frames == 48
+    for frames in (50, 45, 41, 313, 297, 265 + 1):
+        with pytest.raises(ProtocolError, match="frames"):
+            RenderRequest.continuation(anchor_path=ANCHOR, frames=frames, **_common())
+    with pytest.raises(ProtocolError, match="313 frames"):
         RenderRequest.seeded_opening(image_path=UPLOAD, frames=313, **_common())
     prefix = MotionPrefix(ACTION, 263, 24, recipe.MOTION_PREFIX_STRENGTH)
-    with pytest.raises(ProtocolError, match="313 frames"):
+    with pytest.raises(ProtocolError, match="289 frames"):
         RenderRequest.continuation(anchor_path=ANCHOR, prefix=prefix, frames=289, **_common())
+    assert RenderRequest.continuation(anchor_path=ANCHOR, prefix=prefix, frames=73, **_common()).output_frames == 48
 
 
 @pytest.mark.parametrize(
@@ -208,8 +213,8 @@ def test_motion_prefix_shape_is_recipe_locked() -> None:
                {"path": "relative\\action.mp4"}, {"start_frame": -1}, {"frames": True}):  # fmt: skip
         with pytest.raises(ProtocolError):
             cont(**kw)
-    for frames in (8, 32, 48):
-        assert cont(frames=frames).output_frames == 313 - frames - 1
+    for frames in (8, 32, 48):  # post-S13 D6: the render grows with the prefix; the published length stays 288
+        assert (cont(frames=frames).frames, cont(frames=frames).output_frames) == (288 + frames + 1, 288)
     prefix = MotionPrefix(ACTION, 263, 24, 1.0)
     opening = RenderRequest.seeded_opening(image_path=UPLOAD, **_common())
     with pytest.raises(ProtocolError, match="only a continuation"):

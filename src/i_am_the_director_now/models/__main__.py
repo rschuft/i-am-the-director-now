@@ -4,8 +4,10 @@ Downloads only the named files of each bundle into ``.local/models/downloaded/<b
 verifies bytes and SHA-256, updates ``models.lock.json`` and writes the read-only
 ``.local/models/bundles.json``. Bundles are processed independently. ``face-detector``
 (post-S13 L1a) is the Cast screen's pinned YuNet model (``models/face_detector.py``), fetched
-from the OpenCV Zoo into ``.local/models/downloaded/face-detector/``. Exit codes: 0 all
-verified, 3 a gated bundle needs license acceptance/login, 1 any other failure.
+from the OpenCV Zoo into ``.local/models/downloaded/face-detector/``. ``duration-head`` (post-S13 D6) is the
+official LTX-2.5 duration head (``models/duration_head.py``, gated like LTX-2.5), into
+``.local/models/downloaded/duration-head/model_patches/``; it is optional: its failure is a warning only.
+Exit codes: 0 all verified, 3 a gated bundle needs license acceptance/login, 1 any other failure.
 """
 
 from __future__ import annotations

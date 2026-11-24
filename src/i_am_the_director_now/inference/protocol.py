@@ -1,7 +1,7 @@
 """Versioned server <-> GPU-worker protocol: newline-delimited JSON, one persistent child.
 
-Server -> worker (stdin): ``render`` and ``shutdown``.
-Worker -> server (stdout): ``ready``, ``progress``, ``complete`` and ``error``. Logs go to
+Server -> worker (stdin): ``render``, ``length`` (post-S13 D6) and ``shutdown``.
+Worker -> server (stdout): ``ready``, ``progress``, ``complete``, ``length_result`` (post-S13 D6) and ``error``. Logs go to
 stderr only; stdout carries nothing but these lines.
 
 Only small metadata crosses the pipe: prompts, ids, numbers and local file paths. Media
@@ -10,10 +10,12 @@ strictly: unknown or missing fields, wrong types (``bool`` is not an ``int``), u
 paths and recipe violations are rejected with :class:`ProtocolError`.
 
 Request ``width``/``height`` are FINAL decoded pixels; upstream derives the half-size stage
-1 itself. Each mode has one locked profile per size (``recipe.profile_for``): a segment renders
-289 frames, or 313 frames with a motion prefix, at 24 FPS and one of ``recipe.SIZES`` (768x448 by
-default; a scene's renders all share its size), and always publishes ``recipe.SEGMENT_FRAMES`` (288
-frames, 12 s). Conditioning images are upstream ``ImageConditioningInput`` values: ``binding``
+1 itself. Each mode has one locked profile per size and segment length (``recipe.profile_for``): a
+segment renders its published length + 1 frames, or + 25 with a motion prefix, at 24 FPS and one of
+``recipe.SIZES`` (768x448 by default; a scene's renders all share its size). Post-S13 D6 the published
+length is per segment, one of ``recipe.SEGMENT_LENGTHS`` (48..240 frames in steps of 8, 2-10 s, chosen by
+the app from a ``length`` prediction; 288 frames only for a segment made before D6, whose request is the
+one it always was: 289 or 313 render frames). Conditioning images are upstream ``ImageConditioningInput`` values: ``binding``
 ``replace`` (``ImageReplace``, a latent-start pixel frame) or ``guide`` (``ImageGuide``,
 any pixel frame), each at a recipe-locked strength:
 
@@ -457,9 +459,8 @@ class PinnedTail:
             raise ProtocolError(f"pinned tail must be one of {_VIDEO_SUFFIXES}: {self.path!r}")
         for key in ("start_frame", "frames"):
             _int({key: getattr(self, key)}, key, low=0)
-        if (self.start_frame, self.frames) != (recipe.REDO_TAIL_START, recipe.REDO_TAIL_FRAMES):
-            raise ProtocolError(f"a pinned tail is the last {recipe.REDO_TAIL_FRAMES} frames from frame "
-                                f"{recipe.REDO_TAIL_START}, got {self.frames} from {self.start_frame}")
+        if self.frames != recipe.REDO_TAIL_FRAMES:  # post-S13 D6: its start depends on the segment's length
+            raise ProtocolError(f"a pinned tail is the last {recipe.REDO_TAIL_FRAMES} frames, got {self.frames}")
         if isinstance(self.strength, bool) or not isinstance(self.strength, (int, float)):
             raise ProtocolError("pinned tail strength must be a number")
         if float(self.strength) != recipe.REDO_TAIL_STRENGTH:
@@ -556,7 +557,9 @@ class RenderRequest:
             _int({key: getattr(self, key)}, key, low=1)
         try:
             recipe.assert_profile(self.mode, self.width, self.height, self.fps, self.frames,
-                                  prefix=self.prefix is not None)  # fmt: skip
+                                  prefix=self.prefix is not None,
+                                  prefix_frames=recipe.MOTION_PREFIX_FRAMES if self.prefix is None else
+                                  self.prefix.frames if isinstance(self.prefix, MotionPrefix) else recipe.MOTION_PREFIX_FRAMES)  # fmt: skip
         except ValueError as exc:
             raise ProtocolError(str(exc)) from None
         _int({"seed": self.seed}, "seed", low=0, high=_MAX_SEED)
@@ -615,8 +618,10 @@ class RenderRequest:
                 raise ProtocolError("tail must be a PinnedTail")
             if self.end_guide is not None:
                 raise ProtocolError("a pinned tail already fixes the end: it is not combined with the end-frame hold")
-            if self.output_frames != recipe.SEGMENT_FRAMES:
-                raise ProtocolError(f"a pinned tail needs a {recipe.SEGMENT_FRAMES}-frame segment")
+            start = recipe.redo_tail_start(self.output_frames)  # post-S13 D6: the segment's own last frames
+            if self.tail.start_frame != start:
+                raise ProtocolError(f"a {self.output_frames}-frame segment's pinned tail starts at frame {start}, "
+                                    f"got {self.tail.start_frame}")
             try:
                 self.tail_frame_indices
             except ValueError as exc:
@@ -666,7 +671,8 @@ class RenderRequest:
         if reference_path is not None:
             cond += (Conditioning(reference_path, recipe.REFERENCE_GUIDE_FRAME_IDX, "guide",
                                   recipe.REFERENCE_GUIDE_STRENGTH),)  # fmt: skip
-        profile = _profile_defaults("continuation", kw, prefix=prefix is not None)
+        profile = _profile_defaults("continuation", kw, prefix=prefix is not None,
+                                    prefix_frames=recipe.MOTION_PREFIX_FRAMES if prefix is None else prefix.frames)
         return cls(mode="continuation", conditioning=cond + _end_guide(end_still_path, profile["frames"]),
                    prefix=prefix, **profile)  # fmt: skip
 
@@ -751,16 +757,96 @@ def _end_guide(path: str | None, frames: int) -> tuple[Conditioning, ...]:
     return (Conditioning(path, recipe.hold_guide_frame_idx(frames), "guide", recipe.HOLD_GUIDE_STRENGTH),)
 
 
-def _profile_defaults(mode: str, kw: dict[str, Any], *, prefix: bool = False) -> dict[str, Any]:
-    """The mode's locked profile at the requested size (default size when none is given)."""
+def _profile_defaults(mode: str, kw: dict[str, Any], *, prefix: bool = False,
+                      prefix_frames: int = recipe.MOTION_PREFIX_FRAMES) -> dict[str, Any]:
+    """The mode's locked profile at the requested size (default size when none is given) for a segment of
+    ``kw["output_frames"]`` published frames (post-S13 D6; default the pre-D6 ``recipe.SEGMENT_FRAMES``)."""
     size = (kw.get("width", recipe.WIDTH), kw.get("height", recipe.HEIGHT))
+    output = kw.pop("output_frames", recipe.SEGMENT_FRAMES)
     try:
-        width, height, fps, frames = recipe.profile_for(mode, *size, prefix=prefix)
+        width, height, fps, frames = recipe.profile_for(mode, *size, prefix=prefix, output_frames=output,
+                                                        prefix_frames=prefix_frames)  # fmt: skip
     except ValueError as exc:
         raise ProtocolError(str(exc)) from None
     out = {"width": width, "height": height, "fps": fps, "frames": frames}
     out.update(kw)
     return out
+
+
+@dataclass(frozen=True)
+class LengthRequest:
+    """Post-S13 D6: predict a segment's length from its LTX ``prompt`` (``type`` ``length``).
+
+    The worker encodes the prompt exactly as a render of it would (the prompt-encoding cache then serves the render)
+    and runs the official LTX-2.5 duration head on the encoding. It answers :class:`LengthResult`: the head's raw
+    prediction in seconds, or why there is none (the app then uses ``recipe.LENGTH_FALLBACK_FRAMES``). ``job_id``
+    names the render it is for; nothing is written.
+    """
+
+    job_id: str
+    model_bundle_id: str
+    prompt: str
+    fps: int
+    type: str = field(default="length", init=False)
+
+    KEYS: ClassVar[tuple[str, ...]] = ("protocol", "type", "job_id", "model_bundle_id", "prompt", "fps")
+
+    def __post_init__(self) -> None:
+        _job_id(self.job_id)
+        _bundle_id(self.model_bundle_id)
+        checked_prompt(self.prompt)
+        _int({"fps": self.fps}, "fps", low=1)
+
+    def to_json(self) -> dict[str, Any]:
+        return {"protocol": PROTOCOL_VERSION, "type": "length", "job_id": self.job_id,
+                "model_bundle_id": self.model_bundle_id, "prompt": self.prompt, "fps": self.fps}  # fmt: skip
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> LengthRequest:
+        _exact_keys(data, cls.KEYS, "length")
+        return cls(_job_id(data["job_id"]), _bundle_id(data["model_bundle_id"]), checked_prompt(data["prompt"]),
+                   _int(data, "fps", low=1))  # fmt: skip
+
+
+@dataclass(frozen=True)
+class LengthResult:
+    """Post-S13 D6: the answer to :class:`LengthRequest` (``type`` ``length_result``).
+
+    ``seconds``: the duration head's raw prediction (unclamped, unsnapped), or ``None`` with ``failure`` saying why
+    (no head installed, or the prediction failed). ``head``: the head file's identity (``name@sha256[:12]``) when one
+    is loaded. ``ms``: the prediction's time, prompt encoding included.
+    """
+
+    job_id: str
+    seconds: float | None
+    failure: str | None
+    head: str | None
+    ms: float
+    type: str = field(default="length_result", init=False)
+
+    KEYS: ClassVar[tuple[str, ...]] = ("protocol", "type", "job_id", "seconds", "failure", "head", "ms")
+
+    def __post_init__(self) -> None:
+        _job_id(self.job_id)
+        if (self.seconds is None) == (self.failure is None):
+            raise ProtocolError("a length result carries seconds or a failure, not both")
+        if self.seconds is not None:
+            _float({"seconds": self.seconds}, "seconds")
+        if self.failure is not None:
+            _str({"failure": self.failure}, "failure", max_chars=MAX_MESSAGE_CHARS)
+        if self.head is not None:
+            _str({"head": self.head}, "head", max_chars=200)
+        _float({"ms": self.ms}, "ms")
+
+    def to_json(self) -> dict[str, Any]:
+        return {"protocol": PROTOCOL_VERSION, "type": "length_result", "job_id": self.job_id, "seconds": self.seconds,
+                "failure": self.failure, "head": self.head, "ms": self.ms}  # fmt: skip
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> LengthResult:
+        _exact_keys(data, cls.KEYS, "length_result")
+        return cls(_job_id(data["job_id"]), None if data["seconds"] is None else _float(data, "seconds"),
+                   data["failure"], data["head"], _float(data, "ms"))  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -1020,11 +1106,12 @@ class ErrorMessage:
         )
 
 
-ServerMessage = RenderRequest | ShutdownRequest
-WorkerMessage = Ready | Progress | Complete | ErrorMessage
+ServerMessage = RenderRequest | LengthRequest | ShutdownRequest
+WorkerMessage = Ready | Progress | Complete | LengthResult | ErrorMessage
 
-_SERVER_TYPES: dict[str, Any] = {"render": RenderRequest, "shutdown": ShutdownRequest}
-_WORKER_TYPES: dict[str, Any] = {"ready": Ready, "progress": Progress, "complete": Complete, "error": ErrorMessage}
+_SERVER_TYPES: dict[str, Any] = {"render": RenderRequest, "length": LengthRequest, "shutdown": ShutdownRequest}
+_WORKER_TYPES: dict[str, Any] = {"ready": Ready, "progress": Progress, "complete": Complete,
+                                 "length_result": LengthResult, "error": ErrorMessage}  # fmt: skip
 
 
 # --- framing -----------------------------------------------------------------------------

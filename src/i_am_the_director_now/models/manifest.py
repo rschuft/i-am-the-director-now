@@ -50,6 +50,9 @@ class BundleSpec:
     revision: str | None  # pinned full commit, or None: resolve once, then the lock pins it
     files: tuple[str, ...]
     gated: bool = False
+    # Post-S13 D6: an optional bundle is fetched like the others, but the app runs without it (a documented fallback);
+    # the doctor reports it as a WARN, never a FAIL.
+    optional: bool = False
 
     def __post_init__(self) -> None:
         if self.revision is not None and not COMMIT_RE.match(self.revision):
@@ -89,8 +92,22 @@ LTX = BundleSpec(
     gated=True,
 )
 
+# Post-S13 D6: the official LTX-2.5 duration head (upstream ``ltx_core.duration_head``), a 3.8 MB model patch of the
+# LTX bundle's own revision that predicts a segment's length from its encoded prompt. Optional: without it every
+# segment renders the fallback length (``recipe.LENGTH_FALLBACK_FRAMES``) and records why. Its own bundle (not a sixth
+# LTX file) so that the LTX bundle, its identity and every scene's bundle id stay exactly as they were.
+DURATION_HEAD = BundleSpec(
+    name="duration-head",
+    label="ltx25-duration-head",
+    repo_id="Lightricks/LTX-2.5",
+    revision="49b093a39c19169a8a81721dcc541e07e945232f",
+    files=("model_patches/ltx-2.5-duration-head-bf16.safetensors",),
+    gated=True,
+    optional=True,
+)
+
 # Processing order: the small, ungated director bundle first.
-BUNDLE_SPECS: dict[str, BundleSpec] = {spec.name: spec for spec in (DIRECTOR, LTX)}
+BUNDLE_SPECS: dict[str, BundleSpec] = {spec.name: spec for spec in (DIRECTOR, LTX, DURATION_HEAD)}
 
 
 def bundle_id(label: str, revision: str) -> str:

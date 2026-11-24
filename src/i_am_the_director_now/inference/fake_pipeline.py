@@ -12,6 +12,9 @@ finishes). ``IATDN_GPU_WORKER_FAKE_STARTUP`` = ``hang`` | ``fail`` exercises sta
 ``IATDN_GPU_WORKER_FAKE_ADAPTER`` = ``<id>@<sha256>`` makes the fake hold that reference adapter (post-S13
 I5), so a request with ``reference_adapter`` passes the worker's check; its output JSON echoes the request.
 ``IATDN_GPU_WORKER_FAKE_SHEET`` = ``<id>@<sha256>`` likewise makes it hold that reference-sheet LoRA (post-S13 I7).
+Post-S13 D6: a ``length`` request is answered without a model: :func:`fake_seconds` of the prompt (deterministic:
+1.5 s plus 0.3 s per word), ``[fake:nolength]`` in the prompt answers that no duration head is installed and
+``[fake:lengthfail]`` that the prediction failed.
 """
 
 from __future__ import annotations
@@ -23,7 +26,14 @@ import time
 from pathlib import Path
 
 from i_am_the_director_now.inference import recipe
-from i_am_the_director_now.inference.engine import FatalDevice, ProgressFn, RenderOOM, RenderResult, StartupFailure
+from i_am_the_director_now.inference.engine import (
+    FatalDevice,
+    LengthPrediction,
+    ProgressFn,
+    RenderOOM,
+    RenderResult,
+    StartupFailure,
+)
 from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_FAKE, RenderRequest
 
 FAKE_ENV = "IATDN_GPU_WORKER_FAKE"
@@ -32,6 +42,12 @@ FAKE_ADAPTER_ENV = "IATDN_GPU_WORKER_FAKE_ADAPTER"
 FAKE_SHEET_ENV = "IATDN_GPU_WORKER_FAKE_SHEET"
 FAKE_OUTPUT_NAME = "fake-render.json"
 FAKE_DIFFUSION_STEPS = 11  # 8 stage-1 + 3 stage-2 steps, the real distilled schedule
+FAKE_HEAD = "fake-duration-head@000000000000"
+
+
+def fake_seconds(prompt: str) -> float:
+    """The fake duration head (post-S13 D6): 1.5 s plus 0.3 s per word of the prompt."""
+    return round(1.5 + 0.3 * len(prompt.split()), 3)
 
 
 class FakeUncaught(BaseException):
@@ -112,6 +128,13 @@ class FakePipeline:
             # Post-S13 R1: nothing to splice; the report says so and names the frames it was given.
             splice=None if request.tail is None else {"fake": True, "guides": list(request.tail_frame_indices)},
         )
+
+    def predict_length(self, prompt: str, fps: int) -> LengthPrediction:
+        if "[fake:nolength]" in prompt:
+            return LengthPrediction(None, "no duration head is installed (fake)", None)
+        if "[fake:lengthfail]" in prompt:
+            return LengthPrediction(None, "RuntimeError: fake prediction failure", FAKE_HEAD)
+        return LengthPrediction(fake_seconds(prompt), None, FAKE_HEAD)
 
     def close(self) -> None:
         return None

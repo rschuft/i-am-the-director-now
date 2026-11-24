@@ -1731,3 +1731,72 @@ a.primary.small {
   border-color: var(--line);
   color: var(--muted);
 }
+
+/* Parts of a direction (post-S13 D6): one chip per part, in order, as they queue, render and play. */
+.parts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 0;
+  min-width: 0;
+}
+
+.parts-label {
+  flex: none;
+  font-size: 13px;
+}
+
+.parts-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.part {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 320px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel-2);
+  padding: 1px 10px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.part-index,
+.part-length,
+.part-state {
+  flex: none;
+  color: var(--muted);
+}
+
+.part-beat {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.part-rendering,
+.part-directing {
+  border-color: var(--busy);
+}
+
+.part-playing {
+  border-color: var(--ok);
+}
+
+.part-playing .part-state {
+  color: var(--ok);
+}
+
+.part-superseded,
+.part-failed {
+  opacity: 0.55;
+  text-decoration: line-through;
+}

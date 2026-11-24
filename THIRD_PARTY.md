@@ -28,6 +28,7 @@ model cards' Hub metadata, read on 2026-11-17.
 |---|---|---|
 | CPU director | `unsloth/gemma-4-E2B-it-GGUF` (base `google/gemma-4-E2B-it`) | apache-2.0; license link https://ai.google.dev/gemma/docs/gemma_4_license |
 | GPU LTX | `Lightricks/LTX-2.5` (gated) | LTX-2.x Community License Agreement, https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x |
+| LTX-2.5 duration head (optional, post-S13 D6) | `Lightricks/LTX-2.5` (gated) @ 49b093a39c19169a8a81721dcc541e07e945232f, `model_patches/ltx-2.5-duration-head-bf16.safetensors` (3,843,690 bytes, SHA-256 `2ec71e4206ed365d015f00c05a48caccfb0ee862986809d06ae376c09f5d9190`; fetched by `bootstrap.ps1 -Models` into `.local\models\downloaded\duration-head\`) | LTX-2.x Community License Agreement, https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x (Hub metadata `license: other`, `license_name: ltx-2.x-community-license-agreement`, read 2026-11-23; the file's own header carries the same agreement) |
 
 ### Cast face detector (fetched by `bootstrap.ps1 -Models`, never committed; post-S13 L1a)
 

@@ -486,3 +486,26 @@ def test_a_bundle_variant_switch_restarts_the_worker_between_jobs(tmp_path) -> N
         h.track()
         h.client.stop()
         assert _gone(h.pids)
+
+
+def test_a_length_request_is_answered_by_the_resident_worker_and_a_render_of_that_length_follows(harness) -> None:
+    """Post-S13 D6: ``length`` crosses the pipe on the worker that renders next; the fake head answers 1.5 s + 0.3 s
+    per word, ``[fake:nolength]`` that no head is installed; a render of the chosen length publishes exactly it."""
+    from i_am_the_director_now.inference.fake_pipeline import FAKE_HEAD, fake_seconds
+    from i_am_the_director_now.inference.protocol import LengthRequest
+
+    prompt = "The person stands up and walks to the window."
+    answer = harness.client.predict_length(LengthRequest("job_0001", FAKE_BUNDLE, prompt, 24), timeout_s=30.0)
+    harness.track()
+    assert (answer.job_id, answer.seconds, answer.failure, answer.head) == ("job_0001", fake_seconds(prompt), None,
+                                                                           FAKE_HEAD)  # fmt: skip
+    frames = recipe.snap_length(answer.seconds)
+    assert frames == 104  # 4.2 s = 100.8 frames -> the nearest multiple of 8
+    request = dataclasses.replace(harness.request(prompt=prompt), frames=recipe.render_frames(prefix=False,
+                                                                                               output_frames=frames))
+    done = harness.render(request)
+    assert (done.frames, round(done.duration_s, 3)) == (104, 4.333)
+    none = harness.client.predict_length(LengthRequest("job_0003", FAKE_BUNDLE, "x [fake:nolength]", 24), timeout_s=30.0)
+    assert none.seconds is None and "no duration head" in none.failure
+    status = harness.client.status()
+    assert status.generation == 1 and status.restarts == 0  # one resident worker throughout

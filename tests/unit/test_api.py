@@ -205,7 +205,8 @@ class Rig:
         # The editable prompts under this rig's own .local/config (the tracked default director prompt).
         prompts = PromptCatalog.open(settings.config_dir, REPO / "config" / "director.system.default.md")
         self.runtime = SceneRuntime(director=self.director, renderer=self.renderer, media=self.media,
-                                    gpu_bundle_id=GPU, store=store, prompts=prompts, **extra)  # fmt: skip
+                                    gpu_bundle_id=GPU, store=store, prompts=prompts,
+                                    **{"fixed_length": recipe.SEGMENT_FRAMES, **extra})  # fmt: skip
         return self.runtime
 
     def app(self, **kwargs):
@@ -462,14 +463,19 @@ def test_preferences_accept_only_the_validated_profiles(client) -> None:
     assert state["preferences"] == {"width": 768, "height": 448, "fps": 24}  # a new scene's default, no stored choice
     assert state["profiles"] == [
         {"width": 576, "height": 320, "fps": 24, "action_frames": 288, "action_s": recipe.MEASURED_ACTION_S[(576, 320)],
+         "action_s_per_10s": round(recipe.MEASURED_ACTION_S[(576, 320)] * 265 / 313),
          "default": False},
         {"width": 768, "height": 448, "fps": 24, "action_frames": 288, "action_s": recipe.MEASURED_ACTION_S[(768, 448)],
+         "action_s_per_10s": round(recipe.MEASURED_ACTION_S[(768, 448)] * 265 / 313),
          "default": True},
         {"width": 1024, "height": 576, "fps": 24, "action_frames": 288, "action_s": recipe.MEASURED_ACTION_S[(1024, 576)],
+         "action_s_per_10s": round(recipe.MEASURED_ACTION_S[(1024, 576)] * 265 / 313),
          "default": False},
         {"width": 1280, "height": 704, "fps": 24, "action_frames": 288, "action_s": recipe.MEASURED_ACTION_S[(1280, 704)],
+         "action_s_per_10s": round(recipe.MEASURED_ACTION_S[(1280, 704)] * 265 / 313),
          "default": False},
         {"width": 1536, "height": 896, "fps": 24, "action_frames": 288, "action_s": recipe.MEASURED_ACTION_S[(1536, 896)],
+         "action_s_per_10s": round(recipe.MEASURED_ACTION_S[(1536, 896)] * 265 / 313),
          "default": False},
     ]  # fmt: skip
     ok = client.patch("/api/preferences", json={"width": 768, "height": 448, "fps": 24})
@@ -584,18 +590,37 @@ def test_render_progress_reaches_the_state_and_the_event_log(client, rig) -> Non
     cont = client.post("/api/scene", json={"instruction": "she waves"}).json()
     rt = rig.runtime
     snap = rt.wait_until(lambda s: s.active is not None and (s.active.progress or {}).get("step") == 3, TIMEOUT)
-    assert snap.active.progress == {"render": "action", "phase": "diffusion", "step": 3, "steps": 11}
+    assert snap.active.progress == {"render": "action", "phase": "diffusion", "step": 3, "steps": 11, "frames": 288}
     active = client.get("/api/state").json()["rendering"]["active"]
     assert active["revision"] == cont["revision"] and active["stage"] == "render"
-    assert active["progress"] == {"render": "action", "phase": "diffusion", "step": 3, "steps": 11}
+    assert active["progress"] == {"render": "action", "phase": "diffusion", "step": 3, "steps": 11, "frames": 288}
     gate.set()
     rig.wait_published(cont["revision"])
     kinds = [(e.kind, e.data.get("phase"), e.data.get("step"), e.data.get("stage")) for e in rt.events_after(0)
              if e.kind in ("job.progress", "job.stage") and e.revision == cont["revision"]]  # fmt: skip
-    assert kinds == [("job.progress", "accepted", None, "render"), ("job.progress", "diffusion", None, "render"),
+    assert kinds == [("job.progress", "length", None, "render"),  # post-S13 D6: the chosen length first
+                     ("job.progress", "accepted", None, "render"), ("job.progress", "diffusion", None, "render"),
                      ("job.progress", "diffusion", 3, "render"), ("job.stage", None, None, "package"),
                      ("job.stage", None, None, "publish")]  # fmt: skip
     assert client.get("/api/state").json()["rendering"]["active"] is None  # cleared on publish
+
+
+def test_the_split_setting_and_each_revisions_length_are_served(client, rig) -> None:
+    """Post-S13 D6: ``split`` in the state and the settings, ``PUT /api/settings/split-directions`` (strict bool), and
+    every rendered revision's ``length`` and ``frames`` (this rig pins the pre-D6 12 s length)."""
+    state = client.get("/api/state").json()
+    assert state["split"]["enabled"] is True and state["split"]["max_parts"] == 4 and state["queued_revisions"] == []
+    assert state["split"]["lengths"] == {"min_s": 2.0, "max_s": 10.0, "fallback_s": 10.0}
+    off = client.put("/api/settings/split-directions", json={"enabled": False})
+    assert off.status_code == 200 and off.json()["split"]["enabled"] is False
+    assert client.get("/api/settings").json()["split"]["enabled"] is False
+    for bad in ({"enabled": "no"}, {"enabled": 1}, {}, {"enabled": True, "x": 1}):
+        assert client.put("/api/settings/split-directions", json=bad).status_code == 422
+    seed = _seed(client, prompt=SEED).json()
+    rig.wait_published(seed["revision"])
+    view = next(r for r in client.get("/api/state").json()["revisions"] if r["revision"] == seed["revision"])
+    assert view["part"] is None and view["frames"] == 288
+    assert view["length"] == {"frames": 288, "seconds": 12.0, "source": "fixed", "reason": "a fixed length (test or harness)"}
 
 
 def test_settings_list_edit_restore_and_record_prompt_fingerprints(client, rig) -> None:

@@ -42,6 +42,10 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          reference adapter is loaded.
 ``PUT /api/settings/tone-hold`` ``{"enabled": bool}``: hold opening look (post-S13 T1), persisted, applied
                          from the next segment (no reload).
+``PUT /api/settings/split-directions`` ``{"enabled": bool}``: split director-on directions into parts (post-S13
+                         D6), persisted, applied from the next direction. ``GET /api/state`` ``split`` and every
+                         revision's ``part`` (the direction it belongs to, its index and count) and ``length``
+                         (its predicted and chosen length, or why it fell back to 10 s).
 ``PUT /api/scene/hold``  ``{"enabled": bool}``: the current scene's "Hold" switch (post-S13 H1, experimental,
                          off by default; persisted with the scene). ``POST /api/scene`` may carry ``"hold"``
                          (the direction's toggle; absent: the switch decides) and ``POST /api/seed`` a ``hold``
@@ -191,7 +195,9 @@ NO_STORE = {"Cache-Control": "no-store"}
 
 # The validated render profiles, one per size (post-S13 D-ui; R1 had exactly one). A preference is
 # one of these, never free-form; ``action_s`` is the measured warm action render time on the target
-# PC (recipe.MEASURED_ACTION_S, docs/build-provenance.md D5d).
+# PC (recipe.MEASURED_ACTION_S, docs/build-provenance.md D5d), for a ``action_frames`` (12 s) segment.
+# Post-S13 D6: segments are 2-10 s long; ``action_s_per_10s`` scales that time to a 10 s part by its frame count
+# (an estimate the page labels as such; the real time of each part is in its record).
 PROFILES: tuple[dict[str, Any], ...] = tuple(
     {
         "width": w,
@@ -199,6 +205,8 @@ PROFILES: tuple[dict[str, Any], ...] = tuple(
         "fps": recipe.FPS,
         "action_frames": recipe.SEGMENT_FRAMES,
         "action_s": recipe.MEASURED_ACTION_S[(w, h)],
+        "action_s_per_10s": round(recipe.MEASURED_ACTION_S[(w, h)] * recipe.render_frames(
+            prefix=True, output_frames=recipe.LENGTH_FALLBACK_FRAMES) / recipe.CONTINUATION_RENDER_FRAMES),
         "default": (w, h) == recipe.DEFAULT_SIZE,
     }
     for w, h in recipe.SIZES
@@ -697,6 +705,11 @@ class ToneHoldBody(BaseModel):
     enabled: StrictBool
 
 
+class SplitBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: StrictBool
+
+
 class ReferenceEdit(BaseModel):
     model_config = ConfigDict(extra="forbid")
     label: str | None = Field(default=None, max_length=200)
@@ -794,6 +807,10 @@ def _revision_view(record: SessionRecord, library: MediaLibrary, *, light: bool 
         # Post-S13 I8: the GPU bundle this revision rendered with (name@hash), and its scene's bundle choice.
         "gpu_bundle_id": record.gpu_bundle_id,
         "scene_model": scene_model,
+        # Post-S13 D6: the direction part it is (None: not split) and its segment length (None: none yet / pre-D6).
+        "part": record.part,
+        "length": length_view(record),
+        "frames": record.render_profile.frames if record.recipe and "length" in record.recipe else None,
     }
 
 
@@ -857,6 +874,22 @@ def tone_hold_view(rt: Any) -> dict[str, Any] | None:
     """The runtime's hold-opening-look switch (post-S13 T1); None for a runtime without one."""
     view = getattr(rt, "tone_hold_view", None)
     return None if view is None else view()
+
+
+def split_view(rt: Any) -> dict[str, Any] | None:
+    """The runtime's "Split directions into parts" setting (post-S13 D6); None for a runtime without one."""
+    view = getattr(rt, "split_view", None)
+    return None if view is None else view()
+
+
+def length_view(record: SessionRecord) -> dict[str, Any] | None:
+    """A revision's segment length (post-S13 D6, its ``recipe["length"]``: predicted, chosen, source, why it fell
+    back); None: no render yet, or a segment made before D6 (12 s)."""
+    length = (record.recipe or {}).get("length")
+    if not isinstance(length, dict):
+        return None
+    keys = ("frames", "seconds", "source", "predicted_s", "reason", "head", "ms")
+    return {k: length.get(k) for k in keys if k in length}
 
 
 def identity_loras(rt: Any) -> tuple[IdentityLora, ...]:
@@ -1375,6 +1408,8 @@ def create_app(
                 "preview": lib.upload_view(snap.preview),
                 "references": references_view(snap, lib, identity_hold_view(rt), identity_loras(rt)),
                 "tone_hold": tone_hold_view(rt),  # post-S13 T1: the direction hint (director off) reads it
+                "split": split_view(rt),  # post-S13 D6: whether directions are split into parts
+                "queued_revisions": list(snap.queued_revisions),  # post-S13 D6: the direction's later parts
                 "hold": scene_hold_view(rt),  # post-S13 H1: the scene's "Hold" switch and the image model
                 # Post-S13 L1b: why new segments are refused now (an actor's LoRA trains), or None.
                 "renders_paused": getattr(rt, "renders_paused", None),
@@ -1772,6 +1807,7 @@ def create_app(
             "prompts_apply_to": "the next direction",
             "identity_hold": identity_hold_view(rt),
             "tone_hold": tone_hold_view(rt),
+            "split": split_view(rt),
         })  # fmt: skip
 
     @app.put("/api/settings/identity-hold")
@@ -1815,6 +1851,20 @@ def create_app(
         except RuntimeError:
             raise HTTPException(503, "the scene runtime is not running") from None
         return _json({"tone_hold": view})
+
+    @app.put("/api/settings/split-directions")
+    def put_split_directions(body: SplitBody) -> JSONResponse:
+        rt = runtime()
+        setter = getattr(rt, "set_split_directions", None)
+        if setter is None:
+            return _json({"detail": "splitting directions is not available in this runtime"}, 409)
+        try:
+            view = setter(body.enabled)
+        except SubmissionRejected as exc:
+            return _json({"detail": str(exc), "split": split_view(rt)}, 409)
+        except RuntimeError:
+            raise HTTPException(503, "the scene runtime is not running") from None
+        return _json({"split": view})
 
     def _changed_prompt(prompt_id: str, change: Callable[[Any], Any]) -> JSONResponse:
         rt = runtime()

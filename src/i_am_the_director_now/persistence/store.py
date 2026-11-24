@@ -186,7 +186,7 @@ _RECORD_COLUMNS = (
     "gpu_bundle_id", "cpu_director_id", "director_prompt_sha256", "context_revision", "settings_json",
     "boundary_anchor_id", "boundary_anchor_sha256", "job_id", "bundle_id", "action_id", "idle_id", "anchor_id",
     "anchor_sha256", "idle_source", "error", "timings_json", "appearance", "appearance_origin", "conditioning_json",
-    "prompts_json", "references_json", "recipe_json", "hold_requested", "slot", "redo_json",
+    "prompts_json", "references_json", "recipe_json", "hold_requested", "slot", "redo_json", "part_json",
 )  # fmt: skip
 # Post-S13 R1: a revision's segment slot, and whether it is its slot's active take (no ``takes`` row: the slot's
 # own revision is). SQL fragments over ``scenes s LEFT JOIN takes t ON t.slot = <SLOT>``.
@@ -205,7 +205,7 @@ def _record_values(r: SessionRecord) -> tuple[Any, ...]:
         r.appearance_origin, None if r.conditioning is None else _json(r.conditioning),
         None if not r.prompts else _json(r.prompts), None if r.references is None else _json(r.references),
         None if r.recipe is None else _json(r.recipe), None if r.hold_requested is None else int(r.hold_requested),
-        r.slot, None if r.redo is None else _json(r.redo),
+        r.slot, None if r.redo is None else _json(r.redo), None if r.part is None else _json(r.part),
     )  # fmt: skip
 
 
@@ -240,6 +240,7 @@ def _record_from_row(row: sqlite3.Row) -> SessionRecord:
         hold_requested=None if row["hold_requested"] is None else bool(row["hold_requested"]),
         slot=row["slot"],
         redo=None if row["redo_json"] is None else json.loads(row["redo_json"]),
+        part=None if row["part_json"] is None else json.loads(row["part_json"]),
     )
 
 

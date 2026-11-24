@@ -20,6 +20,7 @@ import i_am_the_director_now.domain.end_hold as end_hold
 import i_am_the_director_now.domain.scene_model as scene_models
 from i_am_the_director_now.domain.runtime import SceneRuntime, official_problem
 from i_am_the_director_now.domain.types import Phase
+from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 
 from . import byte_scenario
@@ -104,7 +105,7 @@ class Site:
         self.runtime = SceneRuntime(director=self.director, renderer=self.renderer, media=self.media, gpu_bundle_id=GPU,
                                     store=store, reference_adapter=ADAPTER, reference_sheet=SHEET,
                                     hold_bundles=dict(self.bundles), stills=self.stills, official_check=self.check,
-                                    official_note=self.official_note)  # fmt: skip
+                                    official_note=self.official_note, fixed_length=recipe.SEGMENT_FRAMES)  # fmt: skip
         return self.runtime
 
     def published(self, revision: int):  # noqa: ANN201

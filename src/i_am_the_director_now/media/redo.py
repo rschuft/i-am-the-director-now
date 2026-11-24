@@ -2,7 +2,8 @@
 
 A body redo keeps the old take's last ``recipe.REDO_TAIL_FRAMES`` frames as its own coded packets
 (``inference/redo_splice.py``), which needs a keyframe exactly where they begin
-(``recipe.REDO_TAIL_START``). Every take this build renders has one; a take of an earlier build may not, and is
+(``recipe.redo_tail_start(frames)``: 263 for a 288-frame segment, post-S13 D6 its own length - 25). Every take
+this build renders has one; a take of an earlier build may not, and is
 then redone only while it is the scene's latest segment. :func:`tail_keyframe_problem` reads the packet flags of a
 published action with ffprobe (no decode) before a body redo is accepted.
 """
@@ -23,11 +24,18 @@ LEGACY_TAKE = ("this segment was made before redo support (it has no keyframe wh
 
 
 def tail_keyframe_problem(tools: FFmpegTools, action: Path, report_dir: Path, *,
-                          start: int = recipe.REDO_TAIL_START,
+                          start: int | None = None,
                           frames: int = recipe.SEGMENT_FRAMES) -> str | None:  # fmt: skip
-    """``None`` when ``action`` holds ``frames`` video packets and the one shown at ``start`` is a keyframe; else
-    why its tail cannot be kept. The ffprobe report is written to ``report_dir`` (never next to a published file)
-    and removed."""
+    """``None`` when ``action`` holds ``frames`` video packets and the one shown at ``start`` (default: the segment
+    length's own ``recipe.redo_tail_start``, post-S13 D6) is a keyframe; else why its tail cannot be kept."""
+    if start is None:
+        start = recipe.redo_tail_start(frames)
+    return _tail_keyframe_problem(tools, action, report_dir, start, frames)
+
+
+def _tail_keyframe_problem(tools: FFmpegTools, action: Path, report_dir: Path, start: int, frames: int) -> str | None:
+    """See :func:`tail_keyframe_problem`. The ffprobe report is written to ``report_dir`` (never next to a
+    published file) and removed."""
     report = Path(report_dir) / f".redo-probe-{os.getpid()}-{time.perf_counter_ns()}.json"
     try:
         run_tool(

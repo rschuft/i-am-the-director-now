@@ -70,11 +70,15 @@ Bound upstream API (LTX-2 f0f2f860 / ltx-pipelines 1.6.2, see ``recipe.py`` for 
 * Hold opening look (post-S13 T1): a request with ``tone_hold`` has its kept frames held to the scene's anchor
   look before the encode (``inference/tone_hold.py``: one global tone/colour map per frame, smoothly weighted
   from the first frame to the last, bounded); without it the frames are encoded as decoded.
-* Redo a segment (post-S13 R1, ``inference/redo_splice.py``): every 288-frame segment is encoded with an IDR at
-  published frame ``recipe.REDO_TAIL_START``. A request with ``tail`` (a body redo) also passes the old take's last
+* Redo a segment (post-S13 R1, ``inference/redo_splice.py``): every segment is encoded with an IDR at
+  published frame ``recipe.redo_tail_start(frames)`` (its length - 25; 263 for a 288-frame segment). A request with ``tail`` (a body redo) also passes the old take's last
   frames as upstream ``ImageConditioningInput.guide`` items at their own render frames; after the encode its frames
   from that keyframe on are replaced by the old take's packets (verified by decoding) and its audio from there on
   by the old take's audio (a short crossfade).
+* Segment length (post-S13 D6): :meth:`LtxAdapter.predict_length` runs the official duration head (upstream
+  ``ltx_core.duration_head``, built with upstream's loader beside the pipeline, which itself keeps
+  ``duration_head_path=None``) on the prompt encoder's output for one prompt; the app snaps the seconds to a
+  recipe length and sends an explicit frame count, so a render of a given length is the render it always was.
 * Prompt-encoding cache (S05.1): upstream has no precomputed-embeddings input on
   ``DistilledPipeline.__call__``; ``_prepare_run`` calls its ``prompt_encoder`` block
   (``distilled.py:284-290``) and uses only the returned ``EmbeddingsProcessorOutput``. The
@@ -128,6 +132,7 @@ from PIL import Image
 from i_am_the_director_now.inference import ingredients, lora_fuse, msr, recipe, redo_splice, tone_hold, weight_decode
 from i_am_the_director_now.inference.engine import (
     FatalDevice,
+    LengthPrediction,
     ProgressFn,
     RenderOOM,
     RenderResult,
@@ -907,6 +912,10 @@ class LtxAdapter:
         self.reference_adapter: msr.MsrAdapter | None = None
         # Post-S13 I7: the reference-sheet IC-LoRA fused into this bundle (identity hold, Ingredients), or None.
         self.reference_sheet_lora: ReferenceSheetInfo | None = None
+        # Post-S13 D6: the official duration head (upstream DurationHead on the device), its identity, or why none.
+        self.duration_head: Any = None
+        self.duration_head_id: str | None = None
+        self.duration_head_note: str = "no duration head was given to this worker"
         self._phases: _Phases | None = None
         current = lambda: self._phases  # noqa: E731
         p = pipeline
@@ -932,8 +941,11 @@ class LtxAdapter:
         return None if lora is None else (lora.id, lora.sha256)
 
     @classmethod
-    def load(cls, bundle: Any) -> LtxAdapter:
-        """Initialize CUDA once and build the official pipeline from the verified bundle files."""
+    def load(cls, bundle: Any, duration_head: Any = None) -> LtxAdapter:
+        """Initialize CUDA once and build the official pipeline from the verified bundle files.
+
+        ``duration_head`` (post-S13 D6): the verified duration head (``models.duration_head.HeadState``), or ``None``.
+        It is built here with upstream's own loader, beside the pipeline (never part of it, nor of the bundle id)."""
         started = time.perf_counter()
         if not torch.cuda.is_available():
             raise StartupFailure("CUDA is not available to the GPU worker", code="CUDA_UNAVAILABLE")
@@ -953,7 +965,7 @@ class LtxAdapter:
             text_encoder_path=files[TEXT_ENCODER],
             video_vae_path=files[VIDEO_VAE],
             audio_vae_path=files[AUDIO_VAE],
-            duration_head_path=None,  # every request carries an explicit frame count
+            duration_head_path=None,  # every request carries an explicit frame count (D6: predicted beforehand)
         )
         log.info(
             "building DistilledPipeline on %s (%s, %.1f GiB): quantization=%s offload=%s text-encoder offload=%s "
@@ -1016,10 +1028,68 @@ class LtxAdapter:
                      recipe.INGREDIENTS_REFERENCE_FRAMES or "the whole render")  # fmt: skip
         elif any(lora.kind == "reference-sheet" for lora in loras):
             log.warning("reference-sheet LoRA not usable for identity hold: %s", sheet_note)
+        adapter.attach_duration_head(duration_head, device, pipeline.dtype)
         adapter.load_ms = (time.perf_counter() - started) * 1000.0
         log.info("pipeline ready in %.0f ms (weights load on first use, then stay in RAM)", adapter.load_ms)
         log.info("mem ready: %s", memory_line(device, registry))
         return adapter
+
+    def attach_duration_head(self, state: Any, device: torch.device, dtype: torch.dtype) -> None:
+        """Build the official duration head (post-S13 D6) exactly as upstream ``DurationPredictor.from_checkpoint``
+        does (its key ops, configurator and ``SimpleBuilder``), on the device; a missing or unusable head is only
+        noted (every length request then answers why, and the app renders the fallback length)."""
+        path = getattr(state, "path", None)
+        if path is None:
+            self.duration_head_note = getattr(state, "reason", None) or self.duration_head_note
+            log.info("no duration head: %s", self.duration_head_note)
+            return
+        try:
+            from ltx_core.duration_head import DURATION_HEAD_KEY_OPS, DurationHeadConfigurator
+            from ltx_core.loader.mapping import build_mapping
+            from ltx_core.loader.simple_builder import SimpleBuilder
+
+            mapping = build_mapping((Path(path),), (DURATION_HEAD_KEY_OPS,))
+            if not mapping.tensor_mapping.destination_metadata:
+                raise ValueError("the file holds no DurationHead weights")
+            head = SimpleBuilder(DurationHeadConfigurator, (Path(path),), (DURATION_HEAD_KEY_OPS,))
+            self.duration_head = head.build(device=device, dtype=dtype).eval()
+            self.duration_head_id = state.id
+            self.duration_head_note = ""
+            log.info("duration head %s loaded on %s", self.duration_head_id, device)
+        except Exception as exc:  # noqa: BLE001 - a broken head only disables the prediction
+            self.duration_head = None
+            self.duration_head_note = f"the duration head could not be loaded: {type(exc).__name__}: {exc}"[:500]
+            log.exception("duration head not usable")
+
+    def predict_length(self, prompt: str, fps: int) -> LengthPrediction:
+        """Post-S13 D6: the duration head's raw prediction (seconds) for ``prompt``.
+
+        The prompt is encoded through the same cached ``prompt_encoder`` block a render uses (non-enhanced, so the key
+        is the prompt alone): the render of the same prompt that follows reuses the encoding (a cache hit). The head
+        reads the video and audio connector outputs (upstream ``resolve_num_frames``); its raw seconds are returned
+        unclamped: the app snaps them to the recipe's lengths."""
+        started = time.perf_counter()
+        if self.duration_head is None:
+            return LengthPrediction(None, self.duration_head_note or "no duration head is loaded", None)
+        try:
+            with torch.inference_mode():
+                (ctx,) = self.prompt_cache([prompt], enhance_first_prompt=False)
+                seconds_t = self.duration_head(ctx.video_encoding, ctx.audio_encoding)
+                if tuple(seconds_t.shape) != (1,):
+                    raise ValueError(f"the head returned shape {tuple(seconds_t.shape)}")
+                seconds = float(seconds_t.float().item())
+                del ctx, seconds_t
+        except torch.cuda.OutOfMemoryError as exc:
+            return LengthPrediction(None, f"CUDA out of memory: {exc}"[:500], self.duration_head_id,
+                                    (time.perf_counter() - started) * 1000.0)  # fmt: skip
+        except Exception as exc:  # noqa: BLE001 - the answer says why; the app falls back
+            log.exception("duration prediction failed")
+            return LengthPrediction(None, f"{type(exc).__name__}: {exc}"[:500], self.duration_head_id,
+                                    (time.perf_counter() - started) * 1000.0)  # fmt: skip
+        finally:
+            gc.collect()
+            torch.cuda.empty_cache()
+        return LengthPrediction(seconds, None, self.duration_head_id, (time.perf_counter() - started) * 1000.0)
 
     def render(self, request: RenderRequest, output_dir: Path, progress: ProgressFn) -> RenderResult:
         images = [to_image_input(item) for item in request.conditioning]
@@ -1155,7 +1225,7 @@ class LtxAdapter:
         has_audio = audio is not None and audio.waveform.numel() > 0
         # Post-S13 E: the prefix and the anchor reproduce frames that already played; the output
         # starts on the frame after the anchor. Without a prefix the render's last frame is dropped:
-        # every new segment publishes exactly recipe.SEGMENT_FRAMES.
+        # every new segment publishes exactly its chosen length (request.output_frames, post-S13 D6).
         dropped = request.frames - request.output_frames
         lead = dropped if request.prefix is not None else 0
         residual = None
@@ -1183,8 +1253,9 @@ class LtxAdapter:
                 audio = redo_splice.splice_audio(audio, Path(request.tail.path), request.tail.start_frame / request.fps,
                                                  recipe.REDO_AUDIO_CROSSFADE_S)  # fmt: skip
         partial, media = output_dir / _PARTIAL_NAME, output_dir / MEDIA_NAME
-        # Post-S13 R1: every segment codes a keyframe where a later body redo's kept tail would begin.
-        keyframe = recipe.REDO_TAIL_START if frames == recipe.SEGMENT_FRAMES else None
+        # Post-S13 R1: every segment codes a keyframe where a later body redo's kept tail would begin (post-S13 D6:
+        # its own length's, recipe.redo_tail_start; 263 for a 288-frame segment, as before).
+        keyframe = recipe.redo_tail_start(frames) if frames in recipe.SEGMENT_LENGTHS else None
         with phases.timed("encode"), redo_splice.keyframe_at(keyframe):
             encode_video(
                 iter(batches),

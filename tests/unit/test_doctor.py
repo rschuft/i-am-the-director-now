@@ -27,7 +27,8 @@ from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
 from i_am_the_director_now.settings import Settings
 
 REPO = Path(__file__).resolve().parents[2]
-REVISION = {"director": "0314792d7f1f7e229411f620751375812bb9faf2", "ltx": "49b093a39c19169a8a81721dcc541e07e945232f"}
+REVISION = {"director": "0314792d7f1f7e229411f620751375812bb9faf2", "ltx": "49b093a39c19169a8a81721dcc541e07e945232f",
+            "duration-head": "49b093a39c19169a8a81721dcc541e07e945232f"}  # post-S13 D6: optional
 
 
 class Runner:
@@ -59,7 +60,7 @@ def _ctx(root: Path, runner: Runner | None = None, **kw) -> Context:
     return Context(Settings(root), run=runner or Runner(), **kw)
 
 
-def _install_models(root: Path, installed=("director", "ltx"), lock_only=()) -> dict[str, list[Path]]:
+def _install_models(root: Path, installed=("director", "ltx", "duration-head"), lock_only=()) -> dict[str, list[Path]]:
     """Small stand-in files with a models.lock.json and a verified bundles.json."""
     lock = ModelLock({})
     entries, paths = {}, {}
@@ -107,7 +108,8 @@ def test_models_ok_by_size_and_deep_rehash_finds_a_changed_file(tmp_path) -> Non
     paths = _install_models(root)
     ctx = _ctx(root)
     checks = doctor.check_models(ctx)
-    assert [(c.name, c.status) for c in checks] == [("models.director", OK), ("models.ltx", OK)]
+    assert [(c.name, c.status) for c in checks] == [("models.director", OK), ("models.ltx", OK),
+                                                    ("models.duration-head", OK)]  # fmt: skip
     assert "sizes match" in checks[1].detail
     data = paths["ltx"][2].read_bytes()
     paths["ltx"][2].write_bytes(bytes([data[0] ^ 1]) + data[1:])  # same size, different bytes
@@ -125,7 +127,7 @@ def test_missing_ltx_bundle_fails_with_license_and_login_fix_when_not_logged_in(
     ltx = next(s for s in states if s.name == "ltx")
     assert not ltx.installed and ltx.missing_bytes == sum(f.bytes for f in ModelLock.load(root / "models.lock.json")
                                                             .bundles["ltx"].files)  # fmt: skip
-    (director, ltx_check) = doctor.check_models(ctx, states)
+    (director, ltx_check, _head) = doctor.check_models(ctx, states)
     assert director.status == OK
     assert ltx_check.status == FAIL and "not installed" in ltx_check.detail
     assert "huggingface.co/Lightricks/LTX-2.5" in ltx_check.fix and "hf.exe auth login" in ltx_check.fix
@@ -171,7 +173,7 @@ def test_preflight_prints_only_failures(tmp_path, capsys) -> None:
     _install_models(root, installed=())
     checks = doctor.run_preflight(_ctx(root, Runner({"hf.exe": CommandResult(0, "")}), port=_free_port()),
                                   lambda c: lines.append(c.line()))  # fmt: skip
-    assert [c.status for c in checks] == [FAIL, FAIL, OK]
+    assert [c.status for c in checks] == [FAIL, FAIL, WARN, OK]  # post-S13 D6: the duration head is optional
     assert len(lines) == 2 and all(line.startswith("FAIL  models.") and "-Models" in line for line in lines)
 
 
@@ -449,3 +451,21 @@ def test_main_honours_the_state_root_and_refuses_an_unusable_one(tmp_path, monke
     monkeypatch.setenv("IATDN_STATE_ROOT", str(tmp_path / "clone" / ".local"))
     assert doctor.main(flag) == 1 and len(seen) == 1  # no check ran: start.ps1 stops before the app
     assert "FAIL  state-root:" in capsys.readouterr().out
+
+
+def test_the_duration_head_is_optional_a_warn_naming_the_fallback_length(tmp_path) -> None:
+    """Post-S13 D6: without the duration head (or with one that does not match the lock) the app renders the 10 s
+    fallback length: the doctor warns, it never fails, and it needs no bundles.json entry."""
+    root = _clone(tmp_path)
+    paths = _install_models(root, installed=("director", "ltx"), lock_only=())
+    ctx = _ctx(root)
+    head = doctor.check_models(ctx)[2]
+    assert head.name == "models.duration-head" and head.status == WARN
+    assert "10 s fallback length" in head.detail and "missing" in head.detail and head.fix.endswith("-Models")
+    paths["duration-head"][0].parent.mkdir(parents=True, exist_ok=True)
+    paths["duration-head"][0].write_bytes(b"duration-head-0")  # the lock's bytes, but no bundles.json entry
+    assert doctor.check_models(ctx)[2].status == OK
+    paths["duration-head"][0].write_bytes(b"duration-head-X")  # same size, other bytes: only --deep sees it
+    assert doctor.check_models(ctx)[2].status == OK
+    deep = doctor.check_models(_ctx(root, deep=True))[2]
+    assert deep.status == WARN and "SHA-256 differs" in deep.detail

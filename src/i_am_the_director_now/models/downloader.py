@@ -314,7 +314,8 @@ def run_fetch(
     error: Callable[[str], None] = print,
     disk_free: Callable[[Path], int] = lambda p: shutil.disk_usage(p).free,
 ) -> int:
-    """Fetch and verify each bundle independently; a failing bundle never blocks another."""
+    """Fetch and verify each bundle independently; a failing bundle never blocks another. An optional bundle's
+    failure (post-S13 D6: the duration head) is reported as a warning and does not change the exit code."""
     lock = ModelLock.load(lock_path)
     manifest = read_bundle_manifest(manifest_path)
     codes: list[int] = []
@@ -326,6 +327,9 @@ def run_fetch(
             )
         except ModelAssetError as exc:
             manifest.pop(spec.name, None)
+            if spec.optional:  # post-S13 D6: reported, but the app runs without it (its documented fallback)
+                error(f"[models] {spec.name}: WARNING (optional, the app runs without it): {exc}")
+                continue
             error(f"[models] {spec.name}: ERROR: {exc}")
             codes.append(exc.exit_code)
             continue

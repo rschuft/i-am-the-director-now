@@ -191,9 +191,11 @@ export interface Status {
 export const OPEN_STATUSES = new Set(["received", "queued", "directing", "directed", "rendering", "packaged", "validated"]);
 
 export function queuedDirections(snapshot: StateSnapshot): number {
-  return snapshot.revisions.filter(
+  // Post-S13 D6: the parts of one split direction count as one direction (the parts strip shows them).
+  const open = snapshot.revisions.filter(
     (r) => r.epoch === snapshot.epoch && r.kind === "continuation" && OPEN_STATUSES.has(r.status),
-  ).length;
+  );
+  return new Set(open.map((r) => r.part?.direction ?? r.revision)).size;
 }
 
 // A stored error can carry a diagnostic tail (a crashed GPU worker's last log lines): the status line
