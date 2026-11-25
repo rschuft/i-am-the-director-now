@@ -109,6 +109,27 @@ def klein_lora(root: Path, name: str = "t2i", file: str = "style_klein4b") -> Pa
     return folder
 
 
+OUTPAINT_LFS_SHA = "9623927f2471613e0c9d7810da3c39f0b277a448193b223ea3cee67d5750974a"
+
+
+def outpaint_lora(root: Path, name: str = "outpaint", file: str = "flux-outpaint-lora", readme: str | None = None) -> Path:
+    """Post-S13 F3: fal's green-border outpainting LoRA for FLUX.2 [klein] as its repository ships it (PEFT's
+    ``base_model.model.`` prefix on the original FLUX.2 names, ``lora_A`` / ``lora_B``, F32, no alpha, no metadata),
+    with the Hugging Face download record; no README unless ``readme`` (the system download keeps none)."""
+    folder = root / name
+    tensors = {}
+    for module, out in (("double_blocks.0.img_attn.qkv", 24), ("single_blocks.0.linear1", 40), ("txt_in", 8)):
+        tensors[f"base_model.model.{module}.lora_A.weight"] = ("F32", (2, 8))
+        tensors[f"base_model.model.{module}.lora_B.weight"] = ("F32", (out, 2))
+    write_safetensors(folder / f"{file}.safetensors", tensors, None)
+    record = folder / ".cache" / "huggingface" / "download" / f"{file}.safetensors.metadata"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(f"b11770ac6a3cf9325dcf81742c12b1c4e257880f\n{OUTPAINT_LFS_SHA}\n1795639027.5\n", encoding="utf-8")
+    if readme is not None:
+        (folder / "README.md").write_text(readme, encoding="utf-8")
+    return folder
+
+
 LIGHTNING_README ="---\nlicense: apache-2.0\ntags:\n- distillation\n- LoRA\nbase_model:\n- Qwen/Qwen-Image-Edit-2511\n---\n# x\n"
 LIGHTNING_FILES = ("Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16", "Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16")
 

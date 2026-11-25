@@ -26,7 +26,9 @@ override folders and flagged "move to <new path>".
     ``imagegen/recipe.py``), or a **fast-sampling** (step-distilled) LoRA with its step count: from its header
     metadata where present (``steps`` / ``num_inference_steps`` / ``distill_steps``), else by the file-name rule
     :data:`FAST_NAME` (post-S13 L2): the name contains Lightning, Turbo, Hyper or LCM **and** ``<N>steps`` /
-    ``<N>-step`` gives N. Any other LoRA is reported and not used. A LoRA folder may hold several LoRA files (each is
+    ``<N>-step`` gives N; or (post-S13 F3) an **outpaint** LoRA, by its card's tags (``outpainting``) or, without a
+    card, its file name (:data:`OUTPAINT_NAME`), applied only by Fit's outpaint path, never by a switch. Any other
+    LoRA is reported and used only where it is switched on. A LoRA folder may hold several LoRA files (each is
     one LoRA, its id ``<folder>/<file stem>``).
 
 * ``image-model.toml`` (optional) overrides what was detected: ``family``, ``kind`` (``model`` | ``lora``),
@@ -65,6 +67,13 @@ MODEL_PREFIXES = ("model.diffusion_model.", "diffusion_model.")
 LORA_PREFIXES = ("transformer.", "diffusion_model.", "base_model.model.")
 DIFFUSERS, SINGLE_FILE = "diffusers", "single-file"
 CAMERA_ANGLES, FAST_SAMPLING, OTHER_ROLE = "camera-angles", "fast-sampling", "other"
+# Post-S13 F3: a green-border outpainting LoRA (fal's flux-2-klein-4B-outpaint-lora): applied by Fit's outpaint path
+# only, automatically, never by a switch (:func:`default_use`, :meth:`ImageModels.use_on`). Its role from its model
+# card's tags (``outpainting``) or, without a card, its file name (:data:`OUTPAINT_NAME`: the system download keeps
+# the repository's file name, ``flux-outpaint-lora.safetensors``, and no README).
+OUTPAINT = "outpaint"
+OUTPAINT_NAME = re.compile(r"(?i)outpaint")
+OUTPAINT_TAGS = frozenset({"outpainting", "outpaint"})
 # The file-name rule for a step-distilled LoRA without step metadata (post-S13 L2, predeclared in
 # dev/cast_l2/PREDECLARED.md): a distillation word, and the step count before "step(s)".
 FAST_NAME = re.compile(r"(?i)(lightning|turbo|hyper|lcm)")
@@ -229,10 +238,11 @@ class Chosen:
     extra: tuple[ImageLora, ...] = ()  # post-S13 U5: LoRAs of no known role that are on (L8: for ``use``)
     use: str = SHEETS  # post-S13 L8: the use the LoRAs were chosen for
     skipped: tuple[tuple[str, str], ...] = ()  # post-S13 L8: (id, why) of every LoRA of the model not used
+    outpaint: ImageLora | None = None  # post-S13 F3: Fit's outpaint LoRA (start_jobs.choose_for only)
 
     @property
     def applied(self) -> tuple[ImageLora, ...]:
-        return tuple(x for x in (self.angle, self.fast, *self.extra) if x is not None)
+        return tuple(x for x in (self.angle, self.fast, *self.extra, self.outpaint) if x is not None)
 
 
 @dataclass(frozen=True)
@@ -288,8 +298,9 @@ class ImageModels:
 
     def use_on(self, picks: Mapping[str, str] | None, lora: ImageLora, use: str) -> bool:
         """Whether ``lora`` is on for ``use``: never where its family cannot serve the use; else the Owner's switch
-        (:meth:`switched`), else :func:`default_use`."""
-        if serves(lora.family, use) is not None:
+        (:meth:`switched`), else :func:`default_use`. Post-S13 F3: an outpaint LoRA is never on by a switch (Fit's
+        outpaint path applies it itself, :func:`outpaint_loras`)."""
+        if serves(lora.family, use) is not None or lora.role == OUTPAINT:
             return False
         switched, _ = self.switched(picks, lora, use)
         return default_use(lora, use)[0] if switched is None else switched
@@ -299,6 +310,8 @@ class ImageModels:
         cannot = serves(lora.family, use)
         if cannot is not None:
             return cannot
+        if lora.role == OUTPAINT:
+            return default_use(lora, use)[1]
         switched, how = self.switched(picks, lora, use)
         label = USE_LABELS[use]
         if how == "set":
@@ -312,6 +325,11 @@ class ImageModels:
         with)."""
         names = {model.id.lower(), (model.pairs or "").lower()} - {""}
         return [x for x in self.loras if x.family == model.family and x.base.lower() in names]
+
+    def outpaint_loras(self, model: ImageModel) -> list[ImageLora]:
+        """The outpaint LoRAs of ``model`` (post-S13 F3) in "first found" order: override first, then name order."""
+        found = [x for x in self.loras_of(model) if x.role == OUTPAINT]
+        return sorted(found, key=lambda x: (x.source != layout.OVERRIDE, x.id.lower(), x.id))
 
     def lora_candidates(self, family: str, role: str, fast_steps: Iterable[int] = (),
                         picks: Mapping[str, str] | None = None, model: ImageModel | None = None,
@@ -387,7 +405,7 @@ class ImageModels:
         return Chosen(model, chosen[CAMERA_ANGLES], chosen[FAST_SAMPLING], tuple(notes), extra, use, tuple(skipped))
 
 
-ROLE_WORDS = {CAMERA_ANGLES: "camera-angle", FAST_SAMPLING: "fast-sampling", OTHER_ROLE: "other"}
+ROLE_WORDS = {CAMERA_ANGLES: "camera-angle", FAST_SAMPLING: "fast-sampling", OTHER_ROLE: "other", OUTPAINT: "outpaint"}
 
 
 def switch_key(lora: ImageLora) -> str:
@@ -416,7 +434,10 @@ def default_use(lora: ImageLora, use: str) -> tuple[bool, str]:
     * no known role, a system LoRA: off everywhere until switched on (post-S13 L6's rule);
     * camera-angle: the reference sheets' views only (it turns the view; Fit keeps the photo's);
     * fast-sampling: where the recipe used it before L8, the reference sheets and Fit (Lightning-8 with Qwen); the
-      steps follow the LoRA actually applied (``recipe.sampling``)."""
+      steps follow the LoRA actually applied (``recipe.sampling``);
+    * outpaint (post-S13 F3): off for every use and never switched; Fit's outpaint path applies it itself."""
+    if lora.role == OUTPAINT:
+        return False, OUTPAINT_WHY
     if lora.role == OTHER_ROLE:
         if lora.source != layout.OVERRIDE:
             return False, "a system LoRA of no known role"
@@ -625,8 +646,12 @@ def fast_steps_of(file: Path, metadata: Mapping[str, str]) -> tuple[int | None, 
     return None, ""
 
 
+OUTPAINT_WHY = "applied automatically by Fit's outpaint only (green borders), never by a switch"
+
+
 def card_role(folder: Path) -> str:
-    """A LoRA's role from its model card's YAML front matter tags (``README.md``), else :data:`OTHER_ROLE`."""
+    """A LoRA's role from its model card's YAML front matter tags (``README.md``): camera-angle, or (post-S13 F3)
+    outpaint; else :data:`OTHER_ROLE`."""
     for name in ("README.md", "readme.md"):
         path = folder / name
         if not path.is_file():
@@ -639,7 +664,9 @@ def card_role(folder: Path) -> str:
             return OTHER_ROLE
         front = text.split("---", 2)[1] if text.count("---") >= 2 else ""
         tags = {line.strip()[2:].strip().lower() for line in front.splitlines() if line.strip().startswith("- ")}
-        return CAMERA_ANGLES if tags & {"camera-angles", "multi-angle", "multiple-angles"} else OTHER_ROLE
+        if tags & {"camera-angles", "multi-angle", "multiple-angles"}:
+            return CAMERA_ANGLES
+        return OUTPAINT if tags & OUTPAINT_TAGS else OTHER_ROLE
     return OTHER_ROLE
 
 
@@ -673,6 +700,8 @@ def detect_single(folder: Path, file: Path, manifest: Mapping[str, Any], many: i
         if "steps" in manifest:
             steps, source = int(manifest["steps"]), MANIFEST_NAME
         role = manifest.get("role") or (FAST_SAMPLING if steps else card_role(folder))
+        if role == OTHER_ROLE and "role" not in manifest and OUTPAINT_NAME.search(file.stem):
+            role = OUTPAINT  # post-S13 F3: no card (the system download has none), the file name says outpaint
         how = f"LoRA tensors (rank {rank}) targeting {FAMILIES[family].label} modules; role {role}"
         if role == FAST_SAMPLING:
             how += f", {steps} steps (from the {source})"

@@ -204,7 +204,15 @@ QWEN_LIGHTNING = BundleSpec(
            "Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors", "README.md"), optional=True,
     target="image/qwen-image-edit-2511/lora/lightning", on_request=True,
 )  # fmt: skip
-IMAGE_SPECS = (FLUX2_KLEIN, QWEN_IMAGE_EDIT, QWEN_MULTIPLE_ANGLES, QWEN_LIGHTNING)
+# Post-S13 F3 (Owner-approved 2026-11-25, Apache-2.0): fal's green-border outpainting LoRA for FLUX.2 [klein] 4B, Fit's
+# outpaint path (``imagegen/start_jobs.py``). Only the weights file: the repository's README is a plain Git file (no
+# LFS SHA-256 to verify it by). Its role (outpaint) is read from its file name (``imagegen/detect.py`` OUTPAINT_NAME).
+FLUX2_KLEIN_OUTPAINT = BundleSpec(
+    name="flux2-klein-4b-outpaint", label="flux2-klein-4b-outpaint", repo_id="fal/flux-2-klein-4B-outpaint-lora",
+    revision="b11770ac6a3cf9325dcf81742c12b1c4e257880f", files=("flux-outpaint-lora.safetensors",), optional=True,
+    target="image/flux2-klein-4b/lora/outpaint", on_request=True,
+)  # fmt: skip
+IMAGE_SPECS = (FLUX2_KLEIN, QWEN_IMAGE_EDIT, QWEN_MULTIPLE_ANGLES, QWEN_LIGHTNING, FLUX2_KLEIN_OUTPAINT)
 
 # Post-S13 L7: the system video model's LoRAs the maintainers fetched (Owner-approved, THIRD_PARTY.md), recorded as the
 # app's own in downloaded/video/ltx-2.5/lora/<name>/: Ingredients (I7, reference sheet) and Licon MSR V2 (I5, reference

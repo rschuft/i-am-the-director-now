@@ -33,6 +33,13 @@ centred, the same Lanczos filter), darkened by :data:`BLURRED_DARKEN` so that th
 blurred with a Gaussian of :func:`blurred_sigma` (PIL's ``GaussianBlur``: three box passes, no ringing; darkened
 first, so the blur also smooths the darkening's rounding). The edge between the photo and its sides is hard, by intent.
 
+**Fit's outpaint with the green-border LoRA** (post-S13 F3; ``start_jobs`` ``fit_green``): the photo on a canvas whose
+margins are pure green (``recipe.OUTPAINT_FILL``), :func:`green_canvas`, at :func:`green_size` (at most one megapixel,
+multiples of 16, so that FLUX.2 [klein] takes the canvas as its reference without resizing it and its output lines up
+with it). Margins wider than the LoRA was trained on can be grown in passes (:func:`outpaint_passes`: each pass's
+margins at most ``max_margin`` of its canvas along the free axis; pass k + 1's inner picture is pass k's output). The
+composite is the blend band's (:func:`composite` with ``band``).
+
 **Generate**: the model's picture at the edit size, scaled to cover the scene and cut in the middle
 (:func:`generated`; the edit size has the scene's shape within the rounding to multiples of 16).
 
@@ -42,6 +49,8 @@ PIL and numpy only (no torch); nothing here logs a name or a path.
 from __future__ import annotations
 
 import hashlib
+import math
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -332,6 +341,89 @@ def _band_composite(model_out: Image.Image, original: Image.Image, fit: FitBox,
     info = {"band_px": band, "ramp": RAMP, "sides": [s for s, _ in band_sides(fit)],
             "edge_difference": None if not diffs else round(float(np.mean(diffs)), 2)}  # fmt: skip
     return Image.fromarray(pixels, "RGB"), info
+
+
+GREEN_AREA = 1024 * 1024  # FLUX.2 [klein] resizes a reference picture above this area (Flux2KleinPipeline)
+GREEN_MULTIPLE = 16  # the pipeline's own multiple (vae_scale_factor * 2)
+
+
+def green_size(width: int, height: int) -> tuple[int, int]:
+    """The outpaint canvas for a region of ``width x height`` scene pixels (post-S13 F3): its shape, scaled to at most
+    :data:`GREEN_AREA` pixels, each side rounded DOWN to a multiple of 16 (never resized by the pipeline)."""
+    scale = math.sqrt(GREEN_AREA / (width * height))
+    return (max(GREEN_MULTIPLE, math.floor(width * scale / GREEN_MULTIPLE) * GREEN_MULTIPLE),
+            max(GREEN_MULTIPLE, math.floor(height * scale / GREEN_MULTIPLE) * GREEN_MULTIPLE))  # fmt: skip
+
+
+@dataclass(frozen=True)
+class OutpaintPass:
+    """One outpaint pass (post-S13 F3), in scene pixels: the region it paints (``outer``) around the picture it keeps
+    (``inner``: the photo's box, or the previous pass's region), both (left, top, right, bottom)."""
+
+    outer: tuple[int, int, int, int]
+    inner: tuple[int, int, int, int]
+
+    @property
+    def canvas(self) -> tuple[int, int]:
+        left, top, right, bottom = self.outer
+        return green_size(right - left, bottom - top)
+
+    def canvas_box(self) -> tuple[int, int, int, int]:
+        """The inner picture's box on this pass's canvas."""
+        (ol, ot, orr, ob), (il, it, ir, ib) = self.outer, self.inner
+        cw, ch = self.canvas
+        sx, sy = cw / (orr - ol), ch / (ob - ot)
+        return round((il - ol) * sx), round((it - ot) * sy), round((ir - ol) * sx), round((ib - ot) * sy)
+
+    def margin_fraction(self) -> float:
+        """The wider margin of this pass as a fraction of its region along the free axis."""
+        (ol, ot, orr, ob), (il, it, ir, ib) = self.outer, self.inner
+        if (ol, orr) != (il, ir):
+            return max(il - ol, orr - ir) / (orr - ol)
+        return max(it - ot, ob - ib) / (ob - ot)
+
+    def record(self) -> dict[str, Any]:
+        return {"outer": list(self.outer), "inner": list(self.inner), "canvas": list(self.canvas),
+                "canvas_box": list(self.canvas_box()), "margin_fraction": round(self.margin_fraction(), 4)}  # fmt: skip
+
+
+def outpaint_passes(fit: FitBox, max_margin: float | None = None) -> list[OutpaintPass]:
+    """The passes of a Fit's outpaint (post-S13 F3): one pass from the photo's box to the scene (``max_margin`` None),
+    or, while the margins would be wider than ``max_margin`` of the region along the free axis, an intermediate region
+    centred in the scene, ``floor(inner / (1 - 2 * max_margin))`` wide (so its margins are at most ``max_margin``),
+    until the scene's own margins are at most ``max_margin``."""
+    if fit.exact:
+        raise ValueError("an exact fit has no margins to paint")
+    if max_margin is not None and not 0 < max_margin < 0.5:
+        raise ValueError("max_margin is between 0 and 0.5")
+    total = fit.width if fit.axis == "x" else fit.height
+    inner = fit.box()
+    passes: list[OutpaintPass] = []
+    while True:
+        size = inner[2] - inner[0] if fit.axis == "x" else inner[3] - inner[1]
+        nxt = total
+        if max_margin is not None and (total - size) / 2 > max_margin * total:
+            nxt = min(total, math.floor(size / (1 - 2 * max_margin)))
+        if nxt <= size:
+            nxt = total
+        start = (total - nxt) // 2
+        outer = (start, 0, start + nxt, fit.height) if fit.axis == "x" else (0, start, fit.width, start + nxt)
+        passes.append(OutpaintPass(outer, inner))
+        if nxt == total:
+            return passes
+        inner = outer
+
+
+def green_canvas(source: Image.Image, size: tuple[int, int], box: tuple[int, int, int, int],
+                 fill: tuple[int, int, int] = (0, 255, 0)) -> Image.Image:  # fmt: skip
+    """An outpaint pass's input (post-S13 F3): ``size``, plain ``fill`` (pure green), ``source`` scaled (Lanczos) into
+    ``box`` (left, top, right, bottom)."""
+    left, top, right, bottom = box
+    if left < 0 or top < 0 or right > size[0] or bottom > size[1] or right <= left or bottom <= top:
+        raise ValueError("the box is not inside the canvas")
+    canvas = Image.new("RGB", size, tuple(fill))
+    canvas.paste(source.convert("RGB").resize((right - left, bottom - top), Image.Resampling.LANCZOS), (left, top))
+    return canvas
 
 
 def generated(model_out: Image.Image, width: int, height: int) -> Image.Image:

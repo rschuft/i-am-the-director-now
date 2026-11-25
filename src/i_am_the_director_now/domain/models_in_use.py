@@ -60,7 +60,8 @@ class PickRejected(ValueError):
 
 LTX_SWITCH = f"{picks_module.LORA_ON_PREFIX}{layout.LTX_BASE}:"  # an image LoRA's switch names its model (L6)
 ROLE_NAMES = {"reference-sheet": "Ingredients", "reference-adapter": "MSR", "identity": "actor identity",
-              "camera-angles": "camera-angle", "fast-sampling": "fast-sampling", "other": "other"}  # fmt: skip
+              "camera-angles": "camera-angle", "fast-sampling": "fast-sampling", "other": "other",
+              "outpaint": "outpaint"}  # fmt: skip
 
 
 def is_video_key(key: str) -> bool:
@@ -184,6 +185,8 @@ def switch_keys(ctx: ModelsContext) -> set[str]:
         if s.slot.startswith("lora/") and s.kind is not None:
             keys.add(LTX_SWITCH + s.slot.rsplit("/", 1)[1])
     for x in detect.installed(ctx.settings).loras:
+        if x.role == detect.OUTPAINT:  # post-S13 F3: applied by Fit's outpaint itself, never switched
+            continue
         keys.update(detect.use_key(x, use) for use in detect.USES if detect.serves(x.family, use) is None)
     return keys
 
@@ -221,6 +224,11 @@ def set_pick(ctx: ModelsContext, key: str, choice: str | None) -> dict[str, str]
             if key.startswith(picks_module.LORA_ON_PREFIX) and not key.startswith(LTX_SWITCH):
                 raise PickRejected("an image LoRA is switched per use: lora-use:<model>:<name>:<use> "
                                    "(sheets, generate, fit, stills)")  # fmt: skip
+            from i_am_the_director_now.imagegen import detect
+
+            if any(key in {detect.use_key(x, u) for u in detect.USES} | {detect.switch_key(x)}
+                   for x in detect.installed(ctx.settings).loras if x.role == detect.OUTPAINT):  # fmt: skip
+                raise PickRejected("an outpaint LoRA has no switch: Fit's outpaint applies it itself (post-S13 F3)")
             prefix = picks_module.LORA_USE_PREFIX if key.startswith(picks_module.LORA_USE_PREFIX) else \
                 picks_module.LORA_ON_PREFIX  # fmt: skip
             raise PickRejected(f"there is no LoRA {key[len(prefix):]!r} to switch")
@@ -604,6 +612,9 @@ def image_lora_components(found: Any, per_use: Mapping[str, Any], picks: Mapping
     out = []
     for x in sorted(found.loras, key=lambda x: (x.family, x.base.lower(), x.role, x.source != layout.OVERRIDE,
                                                 x.id.lower(), x.id)):  # fmt: skip
+        if x.role == detect.OUTPAINT:  # post-S13 F3: no switches (see outpaint_component)
+            out.append(outpaint_component(x, per_use))
+            continue
         if x.strength is not None:
             strength = float(x.strength)
         elif x.role == detect.CAMERA_ANGLES:
@@ -631,6 +642,30 @@ def image_lora_components(found: Any, per_use: Mapping[str, Any], picks: Mapping
         component["uses"] = uses
         out.append(component)
     return out
+
+
+def outpaint_component(x: Any, per_use: Mapping[str, Any]) -> dict[str, Any]:
+    """An outpaint LoRA (post-S13 F3, ``detect.OUTPAINT``): shown without per-use switches, so that it cannot be turned
+    on for another use or off for Fit by accident. Fit's outpaint applies it itself when its path is the green-border
+    one (``start_jobs.FIT_GREEN``); it is never fused into a reference sheet, Generate or a hold still."""
+    from i_am_the_director_now.imagegen import detect, recipe, start_jobs
+
+    fit = per_use.get(detect.FIT)
+    in_use = fit is not None and fit.outpaint is not None and (fit.outpaint.base, fit.outpaint.id) == (x.base, x.id)
+    if in_use:
+        note = "Fit's outpaint applies it automatically (green borders); never used by sheets, Generate or hold stills"
+    elif not start_jobs.FIT_GREEN:
+        note = ("not used: Fit's outpaint stays on its earlier path (the green-border path did not pass its "
+                "measurement); never used by sheets, Generate or hold stills")  # fmt: skip
+    else:
+        note = "not used now: Fit's outpaint uses another FLUX.2 [klein] model's outpaint LoRA"
+    strength = float(x.strength) if x.strength is not None else recipe.OUTPAINT_LORA_STRENGTH
+    label = f"Outpaint LoRA {x.id} of {x.base} ({detect.FAMILIES[x.family].label})"
+    component = _component(detect.switch_key(x), label, x.where + ("\\" + Path(x.path).name if "/" in x.id else ""),
+                           x.source, state="in use" if in_use else "off", loaded=None, move_to=x.move_to,
+                           role=ROLE_NAMES.get(x.role, x.role), strength=strength, notes=[note])  # fmt: skip
+    component["uses"] = []
+    return component
 
 
 def _image_picker(key: str, options: list[tuple[str, str]], picks: Mapping[str, str], in_effect: str) -> dict | None:

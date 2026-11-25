@@ -231,6 +231,17 @@
         "README.md"
       ]
     },
+    "flux2-klein-4b-outpaint": {
+      "repository": "fal/flux-2-klein-4B-outpaint-lora",
+      "revision": "b11770ac6a3cf9325dcf81742c12b1c4e257880f",
+      "gated": false,
+      "optional": true,
+      "target": "downloaded/image/flux2-klein-4b/lora/outpaint",
+      "note": "post-S13 F3: fal's green-border outpainting LoRA for FLUX.2 [klein] 4B (Owner-approved 2026-11-25), Apache-2.0; Fit's outpaint path (role outpaint, applied by that path only, never switched); a system LoRA folder in .local/models/downloaded/image/flux2-klein-4b/lora/outpaint/; fetched only on request; the repository's README is a plain Git file and is not fetched",
+      "files": [
+        "flux-outpaint-lora.safetensors"
+      ]
+    },
     "ic-lora-ingredients": {
       "repository": "Lightricks/LTX-2.5-22b-IC-LoRA-Ingredients",
       "revision": "5f83f6f7e5e6cd6eadfade02a57f03b9212d6434",

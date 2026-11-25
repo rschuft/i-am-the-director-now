@@ -6,7 +6,10 @@
 image's jobs (``imagegen/start_jobs.py``) use the same command: Fit sends one picture (the photo on a canvas with empty
 margins), Generate none or the actors' pictures; a view without pictures is text-to-image (FLUX.2 [klein] only).
 Post-S13 S1b: a job with ``inpaint`` (Fit) renders each view's one picture through the family's diffusers inpainting
-pipeline with the view's ``mask`` (255 = paint) and ``strength``.
+pipeline with the view's ``mask`` (255 = paint) and ``strength``. Post-S13 F3: a view with ``canvas`` (Fit's outpaint
+with the green-border LoRA) has its one picture built here just before it renders (:func:`prepare_view`): ``source``
+(the photo, or an earlier view's output: a later pass) scaled into ``box`` on a ``size`` canvas of ``fill`` green
+(``start_compose.green_canvas``), saved to ``save``.
 ``... cutout <request.json> <events.jsonl>`` (post-S13 C2f) cuts the job's photos out onto the studio grey with
 BiRefNet (``imagegen/cutouts.py``, the training's background step) and ends, before ``render`` starts.
 ``... serve`` (post-S13 H1, the end-frame hold's end stills, ``imagegen/still.py``) reads one job file path per stdin
@@ -525,6 +528,26 @@ class Flux2Klein:
 RUNNERS = {"qwen-image-edit": QwenEdit, "flux2-klein": Flux2Klein}
 
 
+def prepare_view(view: dict[str, Any]) -> dict[str, Any]:
+    """The view to render (post-S13 F3): a view with ``canvas`` gets its one picture built now (an earlier view of the
+    same job may have made its source); any other view as it is."""
+    spec = view.get("canvas")
+    if not spec:
+        return view
+    from PIL import Image
+
+    from i_am_the_director_now.imagegen.start_compose import green_canvas
+
+    with Image.open(spec["source"]) as opened:
+        canvas = green_canvas(opened.convert("RGB"), (int(spec["size"][0]), int(spec["size"][1])),
+                              tuple(int(v) for v in spec["box"]), tuple(int(v) for v in spec["fill"]))  # fmt: skip
+    save = Path(spec["save"])
+    tmp = save.with_name(save.name + ".tmp")
+    canvas.save(tmp, format="PNG")
+    tmp.replace(save)
+    return {**view, "images": [str(save)]}
+
+
 def render(job_path: Path, events: Events) -> None:
     import torch
 
@@ -544,7 +567,7 @@ def render(job_path: Path, events: Events) -> None:
             events.emit("step", view_kind=kind, step=step + 1, total=int(view["steps"]))
             return kwargs
 
-        image = runner.render(view, on_step)
+        image = runner.render(prepare_view(view), on_step)
         out = Path(view["output"])
         tmp = out.with_name(out.name + ".tmp")
         image.save(tmp, format="PNG")
@@ -562,7 +585,7 @@ def _render_views(runner: Any, job: dict[str, Any], events: Events) -> dict[str,
         torch.cuda.reset_peak_memory_stats()
         t0 = time.perf_counter()
         events.emit("view", index=index, total=len(job["views"]), view_kind=view["kind"])
-        image = runner.render(view, lambda _p, _s, _t, kwargs: kwargs)
+        image = runner.render(prepare_view(view), lambda _p, _s, _t, kwargs: kwargs)
         out = Path(view["output"])
         tmp = out.with_name(out.name + ".tmp")
         image.save(tmp, format="PNG")

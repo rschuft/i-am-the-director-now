@@ -109,6 +109,18 @@ CANVAS, PHOTO = "canvas", "photo"
 PROMPT_PICTURES = (CANVAS, PHOTO)
 FIT_PROMPT_PICTURE = CANVAS
 FIT_BLEND_PX = start_compose.BLEND_PX  # post-S13 F1b part C: the blend band (canvas pixels; 0 = S1's hard edge)
+# Post-S13 F3: Fit's outpaint with fal's green-border outpainting LoRA for FLUX.2 [klein] (``detect.OUTPAINT``,
+# ``recipe.OUTPAINT_*``): the photo on a pure-green canvas (``start_compose.green_canvas``), the klein edit pipeline with
+# the LoRA fused at the card's scale, its instance prompt, the family's steps; margins wider than
+# FIT_GREEN_MAX_MARGIN grown in passes (``start_compose.outpaint_passes``; None: one pass); the blend-band composite
+# (FIT_GREEN_BLEND_PX canvas pixels). FIT_GREEN: whether Fit's outpaint takes this path when the LoRA and its klein
+# model are installed (else S1's edit path, unchanged); set by F3's predeclared measurement (dev/start_s1/PREDECLARED.md,
+# addendum F3). A runner can switch it on (``fit_green``), as the measurement does.
+FIT_GREEN = False
+FIT_GREEN_MAX_MARGIN: float | None = None
+FIT_GREEN_BLEND_PX = 64
+GREEN_FAMILY = "flux2-klein"
+_UNSET: Any = object()
 T2I_FAMILIES = detect.USE_FAMILIES[detect.GENERATE]  # the families whose driver makes a picture from text alone
 BASE_SEED = 20261124
 REDO_STRIDE = 7919
@@ -208,12 +220,38 @@ class Result:
                 "sha256": r.get("sha256")}  # fmt: skip
 
 
-def choose_for(found: detect.ImageModels, mode: str, picks: dict[str, str]) -> tuple[detect.Chosen | None, list[str],
-                                                                                   str | None]:  # fmt: skip
+def green_choice(found: detect.ImageModels, picks: dict[str, str]) -> detect.Chosen | None:
+    """What Fit's green-border outpaint uses (post-S13 F3), or None when no FLUX.2 [klein] model with an outpaint LoRA is
+    installed: the Owner's picked image model when it is such a klein model, else the first found; its LoRAs that are
+    on for Fit (``detect.default_use``: by default none of the look-changing ones) and its first outpaint LoRA."""
+    able = [m for m in found.ranked_models((GREEN_FAMILY,)) if m.family == GREEN_FAMILY and found.outpaint_loras(m)]
+    if not able:
+        return None
+    wanted = picks.get(detect.IMAGE_MODEL_PICK)
+    model = next((m for m in able if m.id == wanted), able[0])
+    chosen = found.choose((GREEN_FAMILY,), recipe.FAST_STEPS, {**picks, detect.IMAGE_MODEL_PICK: model.id}, detect.FIT)
+    if chosen is None or chosen.model.id != model.id:
+        return None
+    lora = found.outpaint_loras(model)[0]
+    notes = list(chosen.notes)
+    if wanted is not None and wanted != model.id:
+        notes.append(f"Fit's outpaint uses {model.id} with its outpaint LoRA {lora.id} (the picked image model "
+                     f"{wanted} has none)")  # fmt: skip
+    skipped = tuple((i, w) for i, w in chosen.skipped if i != lora.id)
+    return replace(chosen, outpaint=lora, notes=tuple(notes), skipped=skipped)
+
+
+def choose_for(found: detect.ImageModels, mode: str, picks: dict[str, str],
+               green: bool | None = None) -> tuple[detect.Chosen | None, list[str], str | None]:  # fmt: skip
     """(what ``mode`` uses, notes, why nothing) of the installed image models under the Owner's picks (see the
-    module; post-S13 L8: also for Settings > Models, which shows what each use takes)."""
+    module; post-S13 L8: also for Settings > Models, which shows what each use takes). ``green`` (post-S13 F3, default
+    :data:`FIT_GREEN`): Fit's outpaint takes the green-border LoRA path when it is installed (:func:`green_choice`)."""
     notes: list[str] = []
     if mode == FIT:
+        if FIT_GREEN if green is None else green:
+            chosen = green_choice(found, picks)
+            if chosen is not None:
+                return chosen, list(chosen.notes), None
         chosen = found.choose(FIT_FAMILIES, recipe.FAST_STEPS, picks, detect.FIT)
         return chosen, list(chosen.notes) if chosen else [], None if chosen else NO_IMAGE_MODEL
     if mode != GENERATE:
@@ -242,8 +280,17 @@ class StartImageRunner:
                  python: Path | None = None, poll_s: float = 0.5, store: Any = None,
                  cutout_model: Callable[[Any], Any] = jobs.default_cutout_model,
                  fit_inpaint: bool | None = None, fit_fill: str | None = None,
-                 fit_prompt_picture: str | None = None, fit_blend_px: int | None = None) -> None:  # fmt: skip
+                 fit_prompt_picture: str | None = None, fit_blend_px: int | None = None,
+                 fit_green: bool | None = None, fit_green_max_margin: Any = _UNSET,
+                 fit_green_blend_px: int | None = None) -> None:  # fmt: skip
         self.settings = settings
+        self.fit_green = FIT_GREEN if fit_green is None else bool(fit_green)
+        self.fit_green_max_margin = FIT_GREEN_MAX_MARGIN if fit_green_max_margin is _UNSET else fit_green_max_margin
+        if self.fit_green_max_margin is not None and not 0 < float(self.fit_green_max_margin) < 0.5:
+            raise ValueError("the outpaint's largest margin per pass is between 0 and 0.5")
+        self.fit_green_blend_px = FIT_GREEN_BLEND_PX if fit_green_blend_px is None else int(fit_green_blend_px)
+        if self.fit_green_blend_px < 0:
+            raise ValueError("the blend band is not negative")
         self.fit_inpaint = FIT_INPAINT if fit_inpaint is None else bool(fit_inpaint)
         self.fit_fill = FIT_FILL if fit_fill is None else fit_fill
         if self.fit_fill not in start_compose.MARGIN_FILLS:
@@ -321,7 +368,7 @@ class StartImageRunner:
 
     def choose(self, mode: str) -> tuple[detect.Chosen | None, list[str], str | None]:
         """(what ``mode`` uses, notes, why nothing) under the Owner's picks (see the module)."""
-        return choose_for(self._scan(self.settings), mode, jobs.image_picks(self._stored()))
+        return choose_for(self._scan(self.settings), mode, jobs.image_picks(self._stored()), self.fit_green)
 
     def _choices(self) -> dict[str, dict[str, Any]]:
         """Per model-using choice (Fit's outpaint, Generate): available or why not, the model, the notes."""
@@ -643,7 +690,14 @@ class StartImageRunner:
         images: list[str] = []
         names: list[str] = []
         inpaint: dict[str, Any] | None = None
-        if live.mode == FIT:
+        green = live.mode == FIT and chosen.outpaint is not None  # post-S13 F3: the green-border LoRA path
+        passes: list[start_compose.OutpaintPass] = []
+        if green:
+            assert live.fit is not None
+            template = None
+            prompt = recipe.OUTPAINT_PROMPT
+            passes = start_compose.outpaint_passes(live.fit, self.fit_green_max_margin)
+        elif live.mode == FIT:
             assert live.fit is not None
             template = start_prompts.load(library, start_prompts.FIT_TASK)
             with Image.open(live.folder / SOURCE_FILE) as opened:
@@ -680,25 +734,49 @@ class StartImageRunner:
                 "output": str(live.folder / f"model-{live.mode}.png")}  # fmt: skip
         if inpaint is not None:
             view.update(inpaint)
-        job = {"family": model.family, "model": model.to_json(), "loras": loras, "views": [view],
+        views = [view]
+        if green:  # one view per pass; each pass's canvas is built by the driver from the photo or the previous output
+            views, previous = [], str(live.folder / SOURCE_FILE)
+            for index, step in enumerate(passes):
+                last = index == len(passes) - 1
+                cw, ch = step.canvas
+                views.append({**view, "kind": f"{live.mode}-pass{index + 1}" if len(passes) > 1 else live.mode,
+                              "width": cw, "height": ch, "images": [], "negative": None,
+                              "canvas": {"source": previous, "size": [cw, ch], "box": list(step.canvas_box()),
+                                         "fill": list(recipe.OUTPAINT_FILL),
+                                         "save": str(live.folder / f"canvas-{index + 1}.png")},
+                              "output": str(live.folder / (f"model-{live.mode}.png" if last else
+                                                           f"model-{live.mode}-pass{index + 1}.png"))})  # fmt: skip
+                previous = views[-1]["output"]
+            live.steps = steps * len(passes)
+        job = {"family": model.family, "model": model.to_json(), "loras": loras, "views": views,
                "inpaint": inpaint is not None,
                "scheduler": sample["scheduler"], "scheduler_from": sample["scheduler_from"],
                "headroom_gib": jobs.HEADROOM_GIB, "use": chosen.use, "loras_skipped": recipe.skipped_record(chosen),
                "recipe": {"id": RECIPE_ID, "mode": live.mode, "family": model.family, "steps": steps,
                           "true_cfg": true_cfg, "guidance": fam.guidance, "sampling_source": sample["source"]},
-               "prompts": template.to_json(), "selection_notes": list(notes)}  # fmt: skip
+               "prompts": None if template is None else template.to_json(), "selection_notes": list(notes)}  # fmt: skip
         (live.folder / "job.json").write_text(json.dumps(job, indent=1) + "\n", encoding="utf-8")
-        live.steps = steps
+        live.steps = steps * len(views)
         live.record.update({
             "mode": live.mode, "reason": live.mode, "recipe": RECIPE_ID, "exact": False,
             "model": {k: model.to_json().get(k) for k in ("id", "family", "layout", "revision", "pipeline")},
             "loras": recipe.lora_record(loras), "use": chosen.use, "loras_skipped": recipe.skipped_record(chosen),
             "scheduler_from": sample["scheduler_from"], "sampling_source": sample["source"],
-            "seed": seed, "attempt": live.attempt, "prompt": prompt, "prompt_files": template.to_json()["files"],
-            "prompt_errors": list(template.errors), "steps": steps, "true_cfg": true_cfg, "guidance": fam.guidance,
+            "seed": seed, "attempt": live.attempt, "prompt": prompt,
+            "prompt_files": None if template is None else template.to_json()["files"],
+            "prompt_errors": [] if template is None else list(template.errors), "steps": steps, "true_cfg": true_cfg,
+            "guidance": fam.guidance,
             "negative": negative, "edit_size": [ew, eh], "selection_notes": list(notes),
         })  # fmt: skip
-        if live.mode == FIT:
+        if green:
+            assert live.fit is not None
+            live.record.update(live.fit.record(), fit_mode=OUTPAINT, source_sha256=live.source_sha256, fit_path="green",
+                               outpaint={"fill": list(recipe.OUTPAINT_FILL), "max_margin": self.fit_green_max_margin,
+                                         "passes": [p.record() for p in passes], "source": recipe.OUTPAINT_SOURCE,
+                                         "lora_strength": recipe.OUTPAINT_LORA_STRENGTH},
+                               edit_size=list(passes[-1].canvas))  # fmt: skip
+        elif live.mode == FIT:
             assert live.fit is not None
             live.record.update(live.fit.record(), fit_mode=OUTPAINT)
             grey = self.fit_fill == start_compose.GREY
@@ -809,7 +887,7 @@ class StartImageRunner:
 
     def _compose(self, live: _Live, job: dict[str, Any]) -> Path:
         started = time.perf_counter()
-        out = Path(job["views"][0]["output"])
+        out = Path(job["views"][-1]["output"])  # post-S13 F3: the last pass's
         if not out.is_file():
             raise jobs.SheetFailed("the image model reported a picture but wrote none")
         width, height = live.size
@@ -819,11 +897,14 @@ class StartImageRunner:
             assert live.fit is not None
             with Image.open(live.folder / SOURCE_FILE) as opened:
                 original = start_compose.original_pixels(opened.convert("RGB"), live.fit)
-            band = start_compose.band_px(live.fit, edit_size(width, height), self.fit_blend_px)
+            green = live.record.get("fit_path") == "green"
+            blend = self.fit_green_blend_px if green else self.fit_blend_px
+            canvas = (made.width, made.height) if green else edit_size(width, height)
+            band = start_compose.band_px(live.fit, canvas, blend)
             final, seam = start_compose.composite(made, original, live.fit, band=band)
             live.record["seam"] = seam
-            if self.fit_blend_px:  # post-S13 F1b part C (a record without a band is as before)
-                live.record["blend"] = {"canvas_px": self.fit_blend_px, "scene_px": band, "ramp": start_compose.RAMP}
+            if blend:  # post-S13 F1b part C / F3 (a record without a band is as before)
+                live.record["blend"] = {"canvas_px": blend, "scene_px": band, "ramp": start_compose.RAMP}
         else:
             final = start_compose.generated(made, width, height)
         live.record["model_output_size"] = [made.width, made.height]

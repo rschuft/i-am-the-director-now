@@ -132,6 +132,17 @@ FAST_SOURCE = ("ModelTC/Qwen-Image-Lightning generate_with_diffusers.py: the LoR
 # Post-S13 U5 (moved here from jobs.py in L8): a LoRA of no known role that is on is fused at full strength (its
 # image-model.toml strength when it gives one).
 EXTRA_LORA_STRENGTH = 1.0
+# Post-S13 F3: Fit's outpaint LoRA (fal/flux-2-klein-4B-outpaint-lora, ``detect.OUTPAINT``), as its model card runs it
+# (README.md at b11770ac, read 2026-11-25): the photo on a canvas whose margins are pure green #00FF00 (5-25 % of each
+# side in training), the plain FLUX.2 [klein] edit pipeline with that canvas as the one reference picture, its
+# instance prompt and the LoRA at scale 1.1. The card names no steps or guidance (its fal endpoint is klein BASE); on
+# the installed step-distilled klein the family's own recipe applies (4 steps, guidance 1.0: FAMILY_RECIPES).
+OUTPAINT_PROMPT = "Fill the green spaces according to the image"
+OUTPAINT_LORA_STRENGTH = 1.1
+OUTPAINT_FILL = (0, 255, 0)
+OUTPAINT_SOURCE = ("fal/flux-2-klein-4B-outpaint-lora model card (README.md, b11770ac): green #00FF00 borders, the "
+                   "prompt 'Fill the green spaces according to the image', LoRA scale 1.1; steps and guidance are the "
+                   "installed distilled klein's own (4, 1.0)")  # fmt: skip
 
 
 def sampling(family: str, fast_steps: int | None = None) -> dict[str, Any]:
@@ -150,12 +161,14 @@ def sampling(family: str, fast_steps: int | None = None) -> dict[str, Any]:
 def job_loras(chosen: Any) -> list[dict[str, object]]:
     """The driver job's LoRAs of a ``detect.Chosen`` (post-S13 L8: one place for the sheets, the starting images and
     the hold stills): its camera-angle LoRA at the family's strength, its fast-sampling LoRA at
-    :data:`FAST_LORA_STRENGTH`, its LoRAs of no known role at :data:`EXTRA_LORA_STRENGTH` (an ``image-model.toml``
-    strength wins), each with the use it was chosen for."""
+    :data:`FAST_LORA_STRENGTH`, its LoRAs of no known role at :data:`EXTRA_LORA_STRENGTH`, its outpaint LoRA (post-S13
+    F3, Fit's outpaint path) at :data:`OUTPAINT_LORA_STRENGTH` (an ``image-model.toml`` strength wins), each with the use
+    it was chosen for."""
     family = FAMILY_RECIPES[chosen.model.family]
     out: list[dict[str, object]] = []
     for item, role_strength in ((chosen.angle, family.lora_strength), (chosen.fast, FAST_LORA_STRENGTH),
-                                *((x, EXTRA_LORA_STRENGTH) for x in chosen.extra)):  # fmt: skip
+                                *((x, EXTRA_LORA_STRENGTH) for x in chosen.extra),
+                                (getattr(chosen, "outpaint", None), OUTPAINT_LORA_STRENGTH)):  # fmt: skip
         if item is not None:
             strength = item.strength if item.strength is not None else role_strength
             out.append({"id": item.id, "role": item.role, "path": item.path, "strength": strength, "alpha": item.alpha,
