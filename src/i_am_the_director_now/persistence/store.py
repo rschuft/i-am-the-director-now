@@ -158,6 +158,7 @@ class SessionRow:
     size: tuple[int, int] | None = None  # the scene's render size; None: the 576x320 of pre-D-ui scenes
     hold: bool = False  # the scene's "Hold" switch (post-S13 H1; an earlier build's scene: off)
     model: dict[str, Any] | None = None  # the scene's GPU bundle choice (post-S13 I8, scene_model.SceneModel JSON)
+    framing: dict[str, Any] | None = None  # post-S13 U4: where its starting image was cut (None: centred, pre-U4)
 
 
 @dataclass(frozen=True)
@@ -628,6 +629,13 @@ class SqliteSceneStore:
                                  (_json(dict(model)), self._now(), int(epoch))).rowcount  # fmt: skip
         return changed == 1
 
+    def set_scene_framing(self, epoch: int, framing: Mapping[str, Any]) -> bool:
+        """Where the scene's starting image was cut (post-S13 U4); False when there is no such epoch."""
+        with self._transaction() as db:
+            changed = db.execute("UPDATE sessions SET framing_json = ?, updated_at = ? WHERE epoch = ?",
+                                 (_json(dict(framing)), self._now(), int(epoch))).rowcount  # fmt: skip
+        return changed == 1
+
     def save_preferences(self, preferences: Mapping[str, Any]) -> None:
         with self._transaction() as db:
             db.executemany(
@@ -899,6 +907,7 @@ class SqliteSceneStore:
             size=None if row["render_width"] is None else (row["render_width"], row["render_height"]),
             hold=bool(row["hold"]),
             model=_loads(row["model_json"]),
+            framing=_loads(row["framing_json"]),
         )
 
     def live_epoch(self) -> int | None:

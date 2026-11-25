@@ -1,5 +1,12 @@
 """SQL that turns a current database back into an older build's (tests of the numbered migrations)."""
 
+# Migration 18 (post-S13 U4: where the starting image was cut) undone; run it before undoing older migrations.
+UNDO_V18 = (
+    "ALTER TABLE sessions DROP COLUMN framing_json",
+    "DELETE FROM schema_version WHERE version >= 18",
+    "PRAGMA user_version = 17",
+)
+
 # Migration 17 (post-S13 X1: user deletes) undone; run it before undoing older migrations.
 UNDO_V17 = (
     "DROP TABLE deletions",

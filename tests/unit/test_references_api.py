@@ -29,7 +29,7 @@ from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.server import api
 from i_am_the_director_now.steering.director import references_sha256
 
-from .schema_undo import UNDO_V10, UNDO_V11, UNDO_V12, UNDO_V13, UNDO_V14, UNDO_V15, UNDO_V16, UNDO_V17
+from .schema_undo import UNDO_V18, UNDO_V10, UNDO_V11, UNDO_V12, UNDO_V13, UNDO_V14, UNDO_V15, UNDO_V16, UNDO_V17
 from .test_api import ACTION_BYTES, BASE, GPU, SEED, TIMEOUT, FakeDirector, Rig, _jpeg, _seed
 
 LABELS = ("Anna", "Kitchen", "Ben", "Carla", "Dora", "Emil")
@@ -453,7 +453,7 @@ def _as_schema_6(db: Path) -> None:
     try:
         assert conn.execute("SELECT COUNT(*) FROM scene_references").fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM reference_descriptions").fetchone()[0] == 0
-        for statement in (*UNDO_V17, *UNDO_V16, *UNDO_V15, *UNDO_V14, *UNDO_V13, *UNDO_V12, *UNDO_V11, *UNDO_V10, "DROP TABLE scene_references", "DROP TABLE reference_descriptions",
+        for statement in (*UNDO_V18, *UNDO_V17, *UNDO_V16, *UNDO_V15, *UNDO_V14, *UNDO_V13, *UNDO_V12, *UNDO_V11, *UNDO_V10, "DROP TABLE scene_references", "DROP TABLE reference_descriptions",
                           "ALTER TABLE scenes DROP COLUMN references_json",
                           "ALTER TABLE contexts DROP COLUMN references_sha256",
                           "ALTER TABLE scenes DROP COLUMN recipe_json",

@@ -1,5 +1,7 @@
 // Loopback API client (same origin; the HttpOnly launch-token cookie is sent automatically).
 
+import type { FrameBox, FrameProposal } from "./framingRules";
+
 export interface MediaView {
   bundle_id: string;
   kind: string;
@@ -354,6 +356,7 @@ export function postSeed(
   references: DraftReference[] = [],
   cast: string[] = [],
   hold = false,
+  frame: FrameBox | null = null,
 ): Promise<SeedAccepted> {
   const form = new FormData();
   form.append("image", image, image.name || "image");
@@ -365,11 +368,19 @@ export function postSeed(
   }
   if (cast.length > 0) form.append("cast", JSON.stringify(cast)); // post-S13 L1a: actors after the references
   if (hold) form.append("hold", "true"); // post-S13 H1: the new scene's "Hold" switch
+  if (frame) form.append("frame", JSON.stringify(frame)); // post-S13 U4: the crop window the Owner moved
   return call<SeedAccepted>("/api/seed", {
     method: "POST",
     body: form,
     headers: { "Idempotency-Key": idempotencyKey() },
   });
+}
+
+/** Post-S13 U4: where the server would cut ``image`` for the next scene (around its faces, else centred). */
+export function proposeFrame(image: File): Promise<FrameProposal> {
+  const form = new FormData();
+  form.append("image", image, image.name || "image");
+  return call<FrameProposal>("/api/seed/frame", { method: "POST", body: form });
 }
 
 export interface SceneAccepted {

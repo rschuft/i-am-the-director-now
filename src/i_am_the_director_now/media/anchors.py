@@ -15,7 +15,9 @@ Two sources produce an anchor:
   handles only the three rotations - embedded ICC profile converted to sRGB, RGB), then
   fitted with upstream's conditioning geometry, ``resize_and_center_crop``:
   scale to COVER the canvas (``ceil(src * max(H/src_h, W/src_w))``) and center-crop
-  (``(new - target) // 2``). No padding is ever invented. Because the anchor is already
+  (``(new - target) // 2``). No padding is ever invented. Post-S13 U4: the starting image's cut may
+  slide along the overflowing axis instead (``framing``: around its faces, or where the Owner dragged it,
+  ``media/framing.py``); the scale, size and pixels-only PNG are unchanged. Because the anchor is already
   576x320, upstream's own resize of it at the final stage is an identity. The resampling
   filter is antialiased Lanczos (upstream's bilinear tensor interpolation has no
   antialiasing, which would alias a large photo; geometry is identical).
@@ -42,6 +44,7 @@ from typing import Any
 from PIL import Image, ImageCms, ImageOps, UnidentifiedImageError
 
 from i_am_the_director_now.inference import recipe
+from i_am_the_director_now.media import framing as framings
 from i_am_the_director_now.media.ffmpeg import DEFAULT_TIMEOUT_S, FFmpegTools, ffmpeg_args, probe, run_tool
 
 ANCHOR_SUFFIX = ".png"
@@ -225,19 +228,52 @@ def normalize_upload(
     *,
     width: int = recipe.WIDTH,
     height: int = recipe.HEIGHT,
+    framing: framings.Framing | None = None,
 ) -> AnchorImage:
     """Decode an uploaded still and write it as a canonical ``width x height`` anchor PNG.
 
     The upload guard of :func:`_decoded_upload` applies. Metadata never survives: the output is
-    rebuilt from pixels.
+    rebuilt from pixels. ``framing`` (post-S13 U4): where the cut lies (made for this image and size);
+    None: upstream's centred cut, as before.
     """
     started = time.perf_counter()
     image = _decoded_upload(source)
     (new_w, new_h), box = _cover_crop_box(image.width, image.height, width, height)
+    if framing is not None:
+        if (framing.src_w, framing.src_h, framing.width, framing.height) != (image.width, image.height, width, height):
+            raise AnchorError(f"the framing is for a {framing.src_w}x{framing.src_h} image at {framing.width}x"
+                              f"{framing.height}, not {image.width}x{image.height} at {width}x{height}")
+        if not 0 <= framing.offset <= framing.limit:
+            raise AnchorError(f"the framing offset {framing.offset} is outside 0..{framing.limit}")
+        box = framing.crop_box()
     fitted = image.resize((new_w, new_h), Image.Resampling.LANCZOS).crop(box)
     sha, out_bytes = _write_png_once(fitted.tobytes(), (width, height), dest)
     elapsed = (time.perf_counter() - started) * 1000.0
     return AnchorImage(Path(dest), sha, width, height, out_bytes, "upload", None, elapsed)
+
+
+def frame_upload(source: Path, width: int, height: int, *, detector: Any = None,
+                 frame: dict[str, Any] | None = None) -> tuple[framings.Framing, list[Any]]:  # fmt: skip
+    """Where an upload is cut for a ``width x height`` scene (post-S13 U4), and the faces found (largest first).
+
+    ``frame``: the window the Owner dragged (checked: ``framing.FramingRejected``); else around the faces
+    ``detector`` (``cast/faces.FaceDetector``; None: not installed) finds, else centred. The upload guard
+    applies (AnchorError). A detector that fails leaves the centred cut, saying why.
+    """
+    image = _decoded_upload(source)
+    if frame is not None:
+        return framings.user_framing(image.width, image.height, width, height, frame), []
+    if detector is None:
+        return framings.centre_framing(image.width, image.height, width, height, note="no face detector is installed"), []
+    try:
+        faces = list(detector.detect(image))
+    except Exception as exc:  # noqa: BLE001 - the centred cut still works
+        note = f"face detection failed: {type(exc).__name__}"
+        return framings.centre_framing(image.width, image.height, width, height, note=note), []
+    found = framings.face_framing(image.width, image.height, width, height, [(f.x, f.y, f.w, f.h) for f in faces])
+    if not faces:
+        found = framings.centre_framing(image.width, image.height, width, height, note="no face was found")
+    return found, faces
 
 
 def normalize_reference(source: Path, dest: Path, *, max_side: int = MAX_REFERENCE_SIDE) -> AnchorImage:

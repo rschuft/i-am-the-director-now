@@ -137,8 +137,8 @@ class BundleMedia:
             d.mkdir(parents=True)
         self.anchor_gate: threading.Event | None = None  # holds an image-only opening while it stages
 
-    def normalize_upload(self, source, dest, *, width=576, height=320):
-        image = anchors.normalize_upload(Path(source), Path(dest), width=width, height=height)
+    def normalize_upload(self, source, dest, *, width=576, height=320, framing=None):
+        image = anchors.normalize_upload(Path(source), Path(dest), width=width, height=height, framing=framing)
         return NormalizedUpload(image.path, image.sha256)
 
     def normalize_reference(self, source, dest):  # post-S13 I4: the real reference normalization

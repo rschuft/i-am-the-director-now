@@ -174,8 +174,8 @@ class ClipMedia:
         # revision -> (reached, release): holds that revision's publication (a delayed producer)
         self.publish_gates: dict[int, tuple[threading.Event, threading.Event]] = {}
 
-    def normalize_upload(self, source, dest, *, width=768, height=448):
-        image = anchors.normalize_upload(Path(source), Path(dest), width=width, height=height)
+    def normalize_upload(self, source, dest, *, width=768, height=448, framing=None):
+        image = anchors.normalize_upload(Path(source), Path(dest), width=width, height=height, framing=framing)
         return NormalizedUpload(image.path, image.sha256)
 
     def package(self, request, result, direction):

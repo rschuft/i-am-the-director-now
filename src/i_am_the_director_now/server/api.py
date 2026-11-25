@@ -12,8 +12,11 @@ that runtime; this process never imports torch and never renders. Routes (archit
 ``POST /api/seed``       Multipart ``image`` (+ optional ``seed_prompt``; blank = literal
                          anchor; + optional ``direct`` ``true``: the seed prompt goes to LTX as
                          typed; + up to five ``reference`` images with a ``references`` JSON part
-                         ``[{"label", "role"}]``, post-S13 I4). Starts a new scene epoch at the
+                         ``[{"label", "role"}]``, post-S13 I4; + an optional ``frame`` JSON part, the
+                         dragged crop window ``{x, y, w, h}``, post-S13 U4). Starts a new scene epoch at the
                          size preference; 202.
+``POST /api/seed/frame``  Multipart ``image``: where it would be cut for the next scene (around its
+                         faces, else centred; post-S13 U4): the window, the faces, why. Nothing is kept.
 ``/api/references``      The current scene's reference images (post-S13 I4): ``GET`` the set;
                          ``POST`` multipart ``image`` + ``label`` + ``role`` adds one;
                          ``PATCH /{id}`` JSON ``{"label", "role"}``; ``PUT /{id}/image`` multipart
@@ -113,6 +116,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -235,7 +239,7 @@ _CAST_PHOTO_RE = re.compile(r"^/api/cast/actors/actor_[0-9a-f]{16}/photos$")
 def body_limit(path: str) -> int:
     if path == "/api/seed":
         return SEED_BODY_LIMIT
-    if _REFERENCE_IMAGE_RE.match(path) or _CAST_PHOTO_RE.match(path):
+    if _REFERENCE_IMAGE_RE.match(path) or _CAST_PHOTO_RE.match(path) or path == "/api/seed/frame":  # one image
         return REFERENCE_BODY_LIMIT
     return PROMPT_BODY_LIMIT if _SETTINGS_PROMPT_RE.match(path) else JSON_BODY_LIMIT
 
@@ -620,13 +624,29 @@ def _flag(fields: dict[str, bytes], name: str) -> bool | None:
     return flag in (b"true", b"1")
 
 
+def _frame_part(raw: bytes | None) -> dict[str, float] | None:
+    """The ``frame`` part of a seed form (post-S13 U4): ``{"x", "y", "w", "h"}``, the dragged crop window in the
+    image's pixels (checked against the image by the runtime); absent: the app places it."""
+    if raw is None:
+        return None
+    try:
+        frame = json.loads(_text_field(raw, "frame part"))
+    except json.JSONDecodeError:
+        frame = None
+    if not (isinstance(frame, dict) and set(frame) == {"x", "y", "w", "h"} and all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in frame.values())):  # fmt: skip
+        raise HTTPException(422, "'frame' must be a JSON object {x, y, w, h} of numbers")
+    return {k: float(v) for k, v in frame.items()}
+
+
 async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool, list[FormReference], list[str]]:
     """Fields ``image`` (required), ``seed_prompt``, ``direct`` (``true``/``false``: the director switch,
     default on = not direct) and, post-S13 I4, up to five ``reference`` images with one ``references``
-    part (a JSON list of ``{"label", "role"}`` in the same order); post-S13 L1a a ``cast`` part (actor ids)."""
+    part (a JSON list of ``{"label", "role"}`` in the same order); post-S13 L1a a ``cast`` part (actor ids);
+    post-S13 U4 a ``frame`` part (the dragged crop window, :func:`_frame_part`)."""
     parts = await read_multipart(request, files={"image": 1, "reference": MAX_REFERENCES},
-                                 fields=("seed_prompt", "direct", "references", "cast", "hold"), route="POST /api/seed",
-                                 limit=SEED_BODY_LIMIT)  # fmt: skip
+                                 fields=("seed_prompt", "direct", "references", "cast", "hold", "frame"),
+                                 route="POST /api/seed", limit=SEED_BODY_LIMIT)  # fmt: skip
     fields = {name: data for name, data in parts if name != "reference"}
     images = [data for name, data in parts if name == "reference"]
     image = fields.get("image")
@@ -648,6 +668,7 @@ async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool, lis
         raise HTTPException(422, "a reference image is empty")
     references = [FormReference(data, m["label"], m.get("role", "subject")) for data, m in zip(images, meta)]
     request.state.seed_hold = _flag(fields, "hold")  # post-S13 H1: the new scene's "Hold" switch (absent: off)
+    request.state.seed_frame = _frame_part(fields.get("frame"))  # post-S13 U4: the dragged crop window
     return image, prompt, direct, references, _cast_part(fields.get("cast"))
 
 
@@ -1160,6 +1181,8 @@ def scene_summary(lib: MediaLibrary, row: Any, started_at: str, records: Sequenc
         "preview": preview,
         # Post-S13 I8: the GPU bundle the scene was given when it started (None: an earlier build's scene).
         "model": scene_models.view(scene_models.SceneModel.from_json(getattr(row, "model", None))),
+        # Post-S13 U4: where its starting image was cut and why (None: an earlier build's scene, centred).
+        "framing": getattr(row, "framing", None),
     }
 
 
@@ -1316,7 +1339,8 @@ def create_app(
         return rt.media.uploads_root / f"incoming_{uuid.uuid4().hex}.bin"
 
     def submit_seed(image: bytes, prompt: str | None, direct: bool, references: list[FormReference],
-                    actors: list[str] | None = None, hold: bool | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
+                    actors: list[str] | None = None, hold: bool | None = None,
+                    frame: dict[str, float] | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
         rt = runtime()
         incoming = _incoming(rt)
         received = [(_incoming(rt), ref) for ref in references]
@@ -1333,6 +1357,8 @@ def create_app(
                 extra["actors"] = actors
             if hold is not None:
                 extra["hold"] = hold
+            if frame is not None:
+                extra["frame"] = frame
             revision = rt.submit_seed(incoming, prompt, size=size, direct=direct, **extra)
         except AnchorError as exc:
             return 422, {"detail": f"unusable image: {exc}"}
@@ -1362,16 +1388,45 @@ def create_app(
         key = _idempotency_key(request)
         runtime()
         image, prompt, direct, references, actors = await read_seed_form(request)
-        hold = request.state.seed_hold
+        hold, frame = request.state.seed_hold, request.state.seed_frame
         fingerprint = _fingerprint(image, b"-" if prompt is None else b"+" + prompt.encode("utf-8"),
                                    b"direct" if direct else b"director",
                                    *(part for r in references for part in (r.image, r.label.encode(), r.role.encode())),
-                                   *(a.encode() for a in actors), *([] if hold is None else [b"hold=%d" % hold]))  # fmt: skip
+                                   *(a.encode() for a in actors), *([] if hold is None else [b"hold=%d" % hold]),
+                                   *([] if frame is None else [json.dumps(frame, sort_keys=True).encode()]))  # fmt: skip
         status, body, replayed = await run_in_threadpool(
             idempotency.run, "seed", key, fingerprint,
-            lambda: submit_seed(image, prompt, direct, references, actors, hold),
+            lambda: submit_seed(image, prompt, direct, references, actors, hold, frame),
         )
         return _json(body, status, {"Idempotent-Replayed": "true"} if replayed else None)
+
+    def propose_frame(image: bytes) -> tuple[int, dict[str, Any]]:
+        rt = runtime()
+        incoming = _incoming(rt)
+        with preferences_lock:
+            size = (preferences["width"], preferences["height"])  # the size the next new scene renders at
+        try:
+            incoming.write_bytes(image)
+            return 200, rt.propose_frame(incoming, size)
+        except AnchorError as exc:
+            return 422, {"detail": f"unusable image: {exc}"}
+        except SubmissionRejected as exc:
+            return 422, {"detail": str(exc)}
+        finally:
+            incoming.unlink(missing_ok=True)
+
+    @app.post("/api/seed/frame")
+    async def seed_frame(request: Request) -> JSONResponse:
+        """Post-S13 U4: where a starting image would be cut (around its faces, else centred) before the scene starts:
+        the window in the image's pixels, the image and scene sizes, the faces found and why. Nothing is kept."""
+        runtime()
+        parts = dict(await read_multipart(request, files={"image": 1}, fields=(), route="POST /api/seed/frame",
+                                          limit=REFERENCE_BODY_LIMIT))  # fmt: skip
+        image = parts.get("image")
+        if not image:
+            raise HTTPException(422, "an 'image' file is required")
+        status, body = await run_in_threadpool(propose_frame, image)
+        return _json(body, status)
 
     def submit_scene(text: str, direct: bool, hold: bool | None = None) -> tuple[int, dict[str, Any]]:
         rt = runtime()

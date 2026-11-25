@@ -305,7 +305,10 @@ class MediaPort(Protocol):
     staging_root: Path
     published_root: Path
 
-    def normalize_upload(self, source: Path, dest: Path, *, width: int, height: int) -> NormalizedUpload: ...
+    def normalize_upload(self, source: Path, dest: Path, *, width: int, height: int) -> NormalizedUpload:
+        """Cut the starting image to ``width x height``; post-S13 U4 also takes ``framing=`` (``media/framing.py``),
+        passed only when the cut is not the centred one."""
+        ...
 
     def normalize_reference(self, source: Path, dest: Path) -> NormalizedUpload:
         """Store a reference image (post-S13 I4): no metadata, long side at most 2048, never cropped."""
@@ -396,10 +399,11 @@ class FFmpegMedia:
         shutil.rmtree(Path(media_root) / REMUX_DIR, ignore_errors=True)  # what a stopped app left half-written
         self.timeout_s = DEFAULT_TIMEOUT_S if timeout_s is None else timeout_s
 
-    def normalize_upload(self, source: Path, dest: Path, *, width: int, height: int) -> NormalizedUpload:
+    def normalize_upload(self, source: Path, dest: Path, *, width: int, height: int,
+                         framing: Any = None) -> NormalizedUpload:  # fmt: skip
         from i_am_the_director_now.media.anchors import normalize_upload
 
-        image = normalize_upload(source, dest, width=width, height=height)
+        image = normalize_upload(source, dest, width=width, height=height, framing=framing)
         return NormalizedUpload(image.path, image.sha256)
 
     def normalize_reference(self, source: Path, dest: Path) -> NormalizedUpload:
@@ -793,8 +797,12 @@ class SceneRuntime:
         references: Sequence[ReferenceUpload] = (),
         actors: Sequence[str] = (),
         hold: bool = end_hold.SCENE_DEFAULT,
+        frame: Mapping[str, Any] | None = None,
     ) -> int:
         """Normalize a starting image and open a new scene epoch; return its revision.
+
+        ``frame`` (post-S13 U4): the crop window the Owner dragged (``{x, y, w, h}`` in the image's pixels; checked,
+        ``SubmissionRejected``); without it the cut is placed around the image's faces (:meth:`propose_frame`).
 
         Image only -> literal anchor; image + non-blank seed prompt -> seeded opening. ``size``: the
         new scene's render size (one of ``recipe.SIZES``; default the recipe default): the upload is
@@ -820,7 +828,9 @@ class SceneRuntime:
         except (TypeError, ValueError) as exc:
             raise SubmissionRejected(str(exc)) from None
         dest = self.media.uploads_root / f"upload_{uuid.uuid4().hex[:16]}.png"  # see UPLOAD_ID_RE
-        upload = self.media.normalize_upload(Path(image), dest, width=width, height=height)
+        framing = self._framing(Path(image), width, height, frame)
+        extra = {} if framing is None or (framing.reason == "center" and framing.centred) else {"framing": framing}
+        upload = self.media.normalize_upload(Path(image), dest, width=width, height=height, **extra)
         images: list[ReferenceImage] = []
         try:
             for item in references:
@@ -850,6 +860,8 @@ class SceneRuntime:
                 self._scene_hold = hold
                 epoch = self._coordinator.snapshot().epoch
                 self.store.set_scene_model(epoch, chosen.to_json())
+                if framing is not None:  # post-S13 U4: where the starting image was cut, and why
+                    self.store.set_scene_framing(epoch, framing.record())
                 self._scene_model = chosen
         except (AnchorError, SubmissionRejected, KeyError):
             # Nothing was accepted: the images normalized for this submission are not kept.
@@ -865,6 +877,44 @@ class SceneRuntime:
         if not preloaded_for_it:
             self._release_stills("the scene ended (a new starting image)")
         return step.revision
+
+    # -- the starting image's crop (post-S13 U4) --------------------------------------------
+
+    def _face_detector(self) -> Any:
+        """The Cast's face detector (built on first use), or None (no cast, or no detector installed)."""
+        detector = getattr(self.cast, "detector", None)
+        return detector() if callable(detector) else None
+
+    def _framing(self, image: Path, width: int, height: int, frame: Mapping[str, Any] | None) -> Any:
+        """Where the starting image is cut (``media/framing.py``); None: no cast and no dragged window (a runtime
+        without a cast cuts at the centre, as before U4, and records nothing)."""
+        from i_am_the_director_now.media.anchors import frame_upload
+        from i_am_the_director_now.media.framing import FramingRejected
+
+        if frame is None and self.cast is None:
+            return None
+        try:
+            framing, _ = frame_upload(image, width, height, detector=None if frame is not None else self._face_detector(),
+                                      frame=None if frame is None else dict(frame))  # fmt: skip
+        except FramingRejected as exc:
+            raise SubmissionRejected(str(exc)) from None
+        return framing
+
+    def propose_frame(self, image: Path, size: tuple[int, int] | None = None) -> dict[str, Any]:
+        """The crop the starting-image panel shows before the scene starts (``POST /api/seed/frame``): the window
+        around the faces (else centred) in the image's pixels, the faces found and the scene size. Raises
+        AnchorError for an unusable image and SubmissionRejected for an unsupported size."""
+        from i_am_the_director_now.media.anchors import frame_upload
+
+        if size is None:
+            size = (self._coordinator.config.profile.width, self._coordinator.config.profile.height)
+        try:
+            width, height = recipe.check_size(*size)
+        except (TypeError, ValueError) as exc:
+            raise SubmissionRejected(str(exc)) from None
+        framing, faces = frame_upload(Path(image), width, height, detector=self._face_detector())
+        return {**framing.record(), "faces": [{"x": round(f.x, 1), "y": round(f.y, 1), "w": round(f.w, 1),
+                                               "h": round(f.h, 1)} for f in faces]}  # fmt: skip
 
     # -- scene references (post-S13 I4) ------------------------------------------------
 

@@ -38,6 +38,8 @@ import { DraftActors, DraftReferences, ReferencePanel } from "./References";
 import { setProblem, triggerHint } from "./referenceRules";
 import { toneDirectHint } from "./toneRules";
 import { SettingsDialog } from "./Settings";
+import { SeedFrame } from "./SeedFrame";
+import type { FrameBox } from "./framingRules";
 
 const MAX_TEXT = 2000;
 
@@ -724,6 +726,7 @@ interface SeedPanelProps {
 function SeedPanel({ chooseRef, replacing, directorOn, onDirector, onCancel, onStarted }: SeedPanelProps) {
   const fileInput = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
+  const [frame, setFrame] = useState<FrameBox | null>(null); // post-S13 U4: the crop window the Owner moved
   const [prompt, setPrompt] = useState("");
   const [drafts, setDrafts] = useState<DraftReference[]>([]);
   const [cast, setCast] = useState<string[]>([]);
@@ -758,7 +761,7 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, onCancel, onS
     try {
       const seedPrompt = prompt.trim() ? prompt : null;
       const direct = seedPrompt !== null && !directorOn; // as set at the moment of submitting
-      const accepted = await postSeed(file, prompt, direct, drafts, cast, hold);
+      const accepted = await postSeed(file, prompt, direct, drafts, cast, hold, frame);
       setFile(null);
       setHold(false);
       setPrompt("");
@@ -789,6 +792,7 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, onCancel, onS
         </button>
         <span className="seed-file">{file ? file.name : "No image chosen"}</span>
       </div>
+      {file && <SeedFrame file={file} onFrame={setFrame} />}
       <textarea
         className="seed-prompt"
         data-testid="seed-prompt"

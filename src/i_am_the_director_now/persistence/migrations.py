@@ -551,6 +551,14 @@ _V17 = (
     )""",
 )
 
+# --- migration 18: where the starting image was cut (post-S13 U4) -----------------------------------------------------
+#
+# ``sessions.framing_json``: the crop of the scene's starting image (``media/framing.py`` ``Framing.record``: the window
+# in the image's pixels, its axis and offset, and why it lies there: ``faces`` | ``center`` | ``user``); NULL: a scene of
+# an earlier build (upstream's centred cut).
+
+_V18 = ("ALTER TABLE sessions ADD COLUMN framing_json TEXT",)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
     Migration(2, "model bundle selection per launch", _V2),
@@ -569,6 +577,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(15, "the GPU bundle each scene renders on (Ingredients scenes on the official transformer)", _V15),
     Migration(16, "parts of a direction: each part's direction, index and count, and how it was split", _V16),
     Migration(17, "user deletes of scenes, segments and history: what went, id floors, the live scene ended", _V17),
+    Migration(18, "where each scene's starting image was cut: the window and why (faces, centre or dragged)", _V18),
 )
 SCHEMA_VERSION = MIGRATIONS[-1].version
 
