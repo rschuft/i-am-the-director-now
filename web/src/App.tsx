@@ -6,7 +6,7 @@
 // playback state; the live scene keeps receiving its segments meanwhile), the history shows this scene or
 // every scene, and the player bar exports the scene on screen.
 
-import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from "react";
 import {
   ApiError,
   fetchScene,
@@ -143,6 +143,9 @@ export function App() {
   const playback = viewing ? archive : live;
   usePlaybackLeases(heldMedia(playback.state));
   const [seedOpen, setSeedOpen] = useState(false);
+  // Post-S13 U2: every press of an "Add image" button shows the panel: in view, the focus on its "Choose image".
+  const [seedReveal, setSeedReveal] = useState(0);
+  const seedChoose = useRef<HTMLButtonElement>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [castOpen, setCastOpen] = useState(false);
   const [deleting, setDeleting] = useState<DeleteTarget | null>(null); // post-S13 X1: the confirmation dialog
@@ -162,6 +165,17 @@ export function App() {
   const lastProgress = useRef<ProgressView | null>(null);
   const progress = advance(lastProgress.current, progressFor(snapshot));
   if (progress) lastProgress.current = progress;
+  const revealSeed = useCallback(() => {
+    setSeedOpen(true);
+    setSeedReveal((n) => n + 1);
+  }, []);
+  useEffect(() => {
+    const choose = seedChoose.current;
+    if (seedReveal === 0 || !choose) return;
+    const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    choose.form?.scrollIntoView({ block: "nearest", behavior: still ? "auto" : "smooth" });
+    choose.focus({ preventScroll: true });
+  }, [seedReveal]);
   const liveKey = snapshot ? `${snapshot.epoch}:${snapshot.segments.length}:${snapshot.epoch_status}:${deletions}` : "";
 
   const setMode = useCallback(
@@ -275,7 +289,7 @@ export function App() {
           empty={
             <div className="empty">
               <p>Add a starting image to open the scene.</p>
-              <button type="button" className="primary" onClick={() => setSeedOpen(true)}>
+              <button type="button" className="primary" onClick={revealSeed} disabled={viewing !== null}>
                 Add image
               </button>
             </div>
@@ -286,7 +300,7 @@ export function App() {
           enabled={hasScene && !viewing}
           viewOnly={viewing !== null}
           seedOpen={showSeed}
-          onToggleSeed={() => setSeedOpen((open) => !open)}
+          onToggleSeed={() => (showSeed && hasScene ? setSeedOpen(false) : revealSeed())} // without a scene it stays open
           directorOn={directorOn}
           onDirector={setDirectorOn}
           onSubmitted={(revision, epoch, recordStatus, instruction, direct) =>
@@ -302,6 +316,7 @@ export function App() {
         )}
         {showSeed && (
           <SeedPanel
+            chooseRef={seedChoose}
             replacing={hasScene}
             directorOn={directorOn}
             onDirector={setDirectorOn}
@@ -604,6 +619,7 @@ function DirectionBar({
           onClick={onToggleSeed}
           aria-expanded={seedOpen}
           disabled={viewOnly}
+          data-testid="seed-toggle"
         >
           Add image
         </button>
@@ -697,6 +713,7 @@ interface Started {
 }
 
 interface SeedPanelProps {
+  chooseRef: RefObject<HTMLButtonElement | null>; // post-S13 U2: the "Add image" buttons bring the panel into view
   replacing: boolean;
   directorOn: boolean;
   onDirector: (on: boolean) => void;
@@ -704,7 +721,7 @@ interface SeedPanelProps {
   onStarted: (accepted: Started) => void;
 }
 
-function SeedPanel({ replacing, directorOn, onDirector, onCancel, onStarted }: SeedPanelProps) {
+function SeedPanel({ chooseRef, replacing, directorOn, onDirector, onCancel, onStarted }: SeedPanelProps) {
   const fileInput = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [prompt, setPrompt] = useState("");
@@ -767,7 +784,7 @@ function SeedPanel({ replacing, directorOn, onDirector, onCancel, onStarted }: S
           className="visually-hidden"
           onChange={(e) => setFile(e.target.files?.[0] ?? null)}
         />
-        <button type="button" className="secondary" onClick={() => fileInput.current?.click()}>
+        <button ref={chooseRef} type="button" className="secondary" onClick={() => fileInput.current?.click()}>
           {file ? "Change image" : "Choose image"}
         </button>
         <span className="seed-file">{file ? file.name : "No image chosen"}</span>
