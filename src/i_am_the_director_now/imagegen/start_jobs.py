@@ -12,7 +12,9 @@ to image where there's no starting upload at all, it just generates."
   darkened, blurred copy of the photo, made at once on the CPU (no model, no GPU, no job thread:
   ``start_compose.blurred_sides``); :data:`OUTPAINT` (experimental, :data:`FIT_CAVEAT`) the installed image-edit model
   paints them, and the photo's original pixels are put back over its box with a narrow seam blend inside the margins
-  only (``imagegen/start_compose.py``; S1's method, unchanged). The Owner's last choice is a preference
+  only (``imagegen/start_compose.py``; S1's method, unchanged); post-S13 F3b, when FLUX.2 [klein] and its outpaint LoRA
+  are installed, the green-border path instead (:data:`FIT_GREEN`, :func:`green_choice`: the green canvas, the LoRA,
+  the output matched to the photo, the blend band). The Owner's last choice is a preference
   (:data:`FIT_MODE_PREFERENCE_KEY`); a request that names none gets :data:`BLURRED`. A photo of the scene's own shape
   needs no margins: it is done at once without the model (an exact fit), in either mode.
 * **Generate** (:data:`GENERATE`): the Owner's words become the starting image (a text-to-image family,
@@ -81,9 +83,11 @@ RECIPE_ID = "iatdn-start-image-v1"
 # + implausible margins, dev/start_s1/RESULTS.md): Qwen-Image-Edit 7 of 8 against FLUX.2 [klein]'s 8 of 8 (klein
 # left the grey bands unpainted in 4 of 4). Neither passed Fit's test: FIT_CAVEAT says so in the panel.
 FIT_FAMILIES = ("qwen-image-edit", "flux2-klein")
-# Post-S13 F2: how Fit fills the margins (see the module). Outpaint did not pass its predeclared tests (S1, S1b, F1,
-# F1b, and F3's green-border LoRA path: 3 seams of 6 with either pass plan, against 6 of 6 for this path):
-# it stays offered as the experimental choice, marked with its result (FIT_CAVEAT).
+# Post-S13 F2: how Fit fills the margins (see the module). S1's outpaint path did not pass its predeclared tests (S1,
+# S1b, F1, F1b; 6 of 6 seams again in F3): it is offered, as the experimental choice marked with its result
+# (FIT_CAVEAT), when the green-border LoRA path is not installed. Post-S13 F3b: the green-border path with the tone
+# match passed (no seam in 6 of 6, RESULTS.md section F3b) and is Fit's outpaint when installed (GREEN_CAVEAT: still
+# experimental, measured on six pictures); blurred sides stays the default.
 BLURRED, OUTPAINT = "blurred", "outpaint"
 FIT_MODES = (BLURRED, OUTPAINT)
 DEFAULT_FIT_MODE = BLURRED
@@ -93,6 +97,9 @@ FIT_CAVEAT = ("Experimental: in its tests the edge between the photo and the pai
               "with either image model (6 of 6 again in a later test), also when the model repainted only the sides "
               "(the photo's own pixels were kept exactly), and no later variant passed, a dedicated outpainting LoRA "
               "included (3 of 6). Blurred sides is the reliable option.")  # fmt: skip
+GREEN_CAVEAT = ("Experimental: FLUX.2 [klein] with its outpainting LoRA paints the sides and the picture is matched to "
+                "your photo's colours; in its test no edge showed in 6 of 6 pictures (three photos, two seeds each), "
+                "a small test. Blurred sides is the reliable option.")  # fmt: skip
 # Generate with actors passed S1b's test with the reworded prompt file (the actor once in 4 of 4, identity S >= T in
 # 4 of 4; dev/start_s1/RESULTS.md, section S1b): no caveat (None; the panel shows one only when this names one).
 ACTORS_CAVEAT: str | None = None
@@ -119,12 +126,14 @@ FIT_BLEND_PX = start_compose.BLEND_PX  # post-S13 F1b part C: the blend band (ca
 # model are installed (else S1's edit path, unchanged); set by F3's predeclared measurement (dev/start_s1/PREDECLARED.md,
 # addendum F3). A runner can switch it on (``fit_green``), as the measurement does. F3's result (RESULTS.md, section
 # F3): no arm passed (a visible seam in 3 of 6 pictures with one pass and with passes of at most 25 %; the LoRA
-# re-tones the photo, so the restored photo shows as a sky-tone column), so it stays off.
-FIT_GREEN = False
+# re-tones the photo, so the restored photo shows as a sky-tone column). F3b (RESULTS.md, section F3b): with the
+# output matched to the photo first (FIT_GREEN_TONE "global", the winner; "lowfreq" passed too) one pass showed no
+# seam in 6 of 6: the green path is on, one pass (the stepped path is not used).
+FIT_GREEN = True
 FIT_GREEN_MAX_MARGIN: float | None = None
 # Post-S13 F3b: the model's output matched to the photo before it is restored (``start_compose.tone_match``: None,
 # "global" or "lowfreq"); set by F3b's predeclared rule (dev/start_s1/PREDECLARED.md, addendum F3b).
-FIT_GREEN_TONE: str | None = None
+FIT_GREEN_TONE: str | None = start_compose.GLOBAL
 FIT_GREEN_BLEND_PX = 64
 GREEN_FAMILY = "flux2-klein"
 _UNSET: Any = object()
@@ -392,7 +401,8 @@ class StartImageRunner:
             if chosen is not None:
                 m = chosen.model
                 model = {"id": m.id, "family": m.family, "label": detect.FAMILIES[m.family].label}
-            out[mode] = {"available": chosen is not None, "note": why, "model": model, "notes": notes}
+            out[mode] = {"available": chosen is not None, "note": why, "model": model, "notes": notes,
+                         "green": chosen is not None and chosen.outpaint is not None}  # post-S13 F3b: Fit's path
         return out
 
     def modes_view(self, choices: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
@@ -410,7 +420,8 @@ class StartImageRunner:
         choices = choices if choices is not None else self._choices()
         return [{"id": BLURRED, "label": FIT_MODE_LABELS[BLURRED], "available": True, "note": None, "model": None,
                  "notes": [], "caveat": None},
-                {"id": OUTPAINT, "label": FIT_MODE_LABELS[OUTPAINT], **choices[FIT], "caveat": FIT_CAVEAT}]  # fmt: skip
+                {"id": OUTPAINT, "label": FIT_MODE_LABELS[OUTPAINT], **choices[FIT],
+                 "caveat": GREEN_CAVEAT if choices[FIT].get("green") else FIT_CAVEAT}]  # fmt: skip
 
     def fit_mode(self) -> str:
         """The Owner's last Fit mode (post-S13 F2; :data:`DEFAULT_FIT_MODE` when none is stored or it is unknown)."""

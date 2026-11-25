@@ -246,7 +246,8 @@ def _green_runner(tmp_path, found, *, max_margin=None, prefs=None, seen=None, gr
     return start_jobs.StartImageRunner(
         _settings(tmp_path), fakes.Host(), root=tmp_path / "media" / "start-images", actors=None,
         spawn=fakes.spawner(paints_green, seen=seen), scan=lambda s: found, poll_s=0.01, store=Store(prefs),
-        cutout_model=lambda s: fakes.NO_CUTOUT_MODEL, fit_green=green, fit_green_max_margin=max_margin)  # fmt: skip
+        cutout_model=lambda s: fakes.NO_CUTOUT_MODEL, fit_green=green, fit_green_max_margin=max_margin,
+        fit_green_tone=None)  # fmt: skip  (F3: no tone match)
 
 
 def _done(runner, timeout=10.0) -> dict:
@@ -311,14 +312,32 @@ def test_fits_outpaint_on_the_green_path_fuses_only_the_outpaint_lora_and_blends
     assert (first[:, :l] == GREEN).all() and (first[:, r:] == GREEN).all() and not (first[:, l:r] == GREEN).all(axis=2).any()
 
 
-def test_fits_outpaint_stays_on_todays_path_until_the_green_path_is_adopted(tmp_path) -> None:
+def test_by_f3bs_rule_fits_outpaint_is_the_green_path_in_one_pass_with_the_global_tone_match(tmp_path) -> None:
+    assert (start_jobs.FIT_GREEN, start_jobs.FIT_GREEN_MAX_MARGIN, start_jobs.FIT_GREEN_TONE) == (True, None, "global")
+    assert start_jobs.DEFAULT_FIT_MODE == start_jobs.BLURRED  # blurred sides stays the default
     seen = []
-    found = installed(tmp_path)
-    runner = _green_runner(tmp_path, found, seen=seen, green=None)
-    assert runner.fit_green is start_jobs.FIT_GREEN
-    if start_jobs.FIT_GREEN:
-        pytest.skip("the green path is Fit's outpaint (F3's rule)")
-    runner._spawn = fakes.spawner(fakes.paints_start, seen=seen)
+    runner = start_jobs.StartImageRunner(
+        _settings(tmp_path), fakes.Host(), root=tmp_path / "media" / "start-images", actors=None,
+        spawn=fakes.spawner(paints_green, seen=seen), scan=lambda s: installed(tmp_path), poll_s=0.01,
+        store=Store(None), cutout_model=lambda s: fakes.NO_CUTOUT_MODEL)  # fmt: skip
+    outpaint = {m["id"]: m for m in runner.view()["fit_modes"]}[start_jobs.OUTPAINT]
+    assert outpaint["model"]["id"] == KLEIN and outpaint["green"] is True and outpaint["caveat"] == start_jobs.GREEN_CAVEAT
+    assert outpaint["label"] == "Outpaint (experimental)" and "Blurred sides is the reliable option" in outpaint["caveat"]
+    runner.start(start_jobs.FIT, size=SIZE, fit_mode=start_jobs.OUTPAINT, image=_photo(tmp_path / "tall.png"))
+    view = _done(runner)
+    _, record = runner.take(view["result"]["job_id"], SIZE)
+    assert record["fit_path"] == "green" and record["tone"]["mode"] == "global" and len(seen[0].job["views"]) == 1
+    assert [x["id"] for x in seen[0].job["loras"]] == ["outpaint"]
+
+
+def test_without_the_outpaint_lora_fits_outpaint_is_todays_path_with_its_own_caveat(tmp_path) -> None:
+    seen = []
+    runner = start_jobs.StartImageRunner(
+        _settings(tmp_path), fakes.Host(), root=tmp_path / "media" / "start-images", actors=None,
+        spawn=fakes.spawner(fakes.paints_start, seen=seen), scan=lambda s: installed(tmp_path, outpaint=False),
+        poll_s=0.01, store=Store(None), cutout_model=lambda s: fakes.NO_CUTOUT_MODEL)  # fmt: skip
+    outpaint = {m["id"]: m for m in runner.view()["fit_modes"]}[start_jobs.OUTPAINT]
+    assert outpaint["model"]["id"] == QWEN and outpaint["green"] is False and outpaint["caveat"] == start_jobs.FIT_CAVEAT
     runner.start(start_jobs.FIT, size=SIZE, fit_mode=start_jobs.OUTPAINT, image=_photo(tmp_path / "tall.png"))
     _done(runner)
     job = seen[0].job

@@ -180,11 +180,14 @@ one large widescreen player with the direction box underneath:
        the same photo, zoomed to cover the scene and slightly darkened (to 0.8 of its brightness)
        so the photo reads as the subject. No image model and no GPU: the picture is there at
        once, and rendering is never paused.
-     - **Outpaint (experimental)**: the installed image model paints the empty sides to continue
-       the scene; only a narrow band of the painted sides next to the photo is blended. *Fill
-       again* paints it again with a new seed. It uses your image-model pick in *Settings* →
-       *Models*, else the first one found: Qwen-Image-Edit first (chosen by the measurement in
-       `dev/start_s1/`), then FLUX.2 [klein]. Its tests showed the edge (see *Measured* below).
+     - **Outpaint (experimental)**: an image model paints the empty sides to continue the scene;
+       *Fill again* paints it again with a new seed. With FLUX.2 [klein] and its outpaint LoRA
+       installed (`models fetch --bundle flux2-klein-4b` and `--bundle flux2-klein-4b-outpaint`), the
+       photo goes on a green canvas, klein with that LoRA paints the green (about 14 s), the whole
+       picture is matched to your photo's colours, and the photo's own pixels are put back with a
+       narrow blended band (post-S13 F3b: no edge in 6 of 6 test pictures). Without that LoRA it uses
+       your image-model pick in *Settings* → *Models*, else Qwen-Image-Edit, then FLUX.2 [klein], on
+       the earlier path, whose tests showed the edge (see *Measured* below).
 
      The panel shows the result before *Start scene*, and *Fill* goes back to the cut. A photo
      that already has the scene's shape needs nothing filled.
@@ -221,9 +224,12 @@ one large widescreen player with the direction box underneath:
    installed in `.local\models\downloaded\image\flux2-klein-4b\lora\outpaint\`). It painted every side
    plausibly, in about 14 s a picture, but the photo's edge still showed in 3 of 6 pictures (a column
    of a slightly different sky tone: the LoRA re-tones the photo, and the photo's own pixels are put
-   back), with one pass and with passes of at most 25 % alike, so it did not pass and Fit's outpaint is
-   unchanged (the first path showed the edge in 6 of 6 in the same test). That LoRA is never used
-   anywhere else: *Settings* → *Models* lists it as Fit's outpaint LoRA, without switches.
+   back), with one pass and with passes of at most 25 % alike, so it did not pass (the first path showed
+   the edge in 6 of 6 in the same test). **F3b** matched the LoRA's picture to the photo's colours
+   before putting the photo back (one gain and offset per colour, fitted on the photo's area): no edge in
+   6 of 6, so this is now Fit's outpaint when the LoRA is installed, still marked experimental (a small
+   test), and blurred sides stays the default. That LoRA is never used anywhere else: *Settings* →
+   *Models* lists it as Fit's outpaint LoRA, without switches.
 2. The image appears at once as a still labelled **Starting image** while the status
    line says *Initializing* (then what the opening does, such as *Rendering the opening*). The GPU worker loads at startup (about 25 s, see *Start*);
    a scene started before it is ready waits for it.
