@@ -10,6 +10,7 @@ export interface StartModeView {
   note: string | null; // why not, when unavailable
   model: { id: string; family: string; label: string } | null;
   notes: string[]; // what the Owner's picks changed
+  caveat?: string | null; // a mode that did not pass its measured test (still offered, experimental)
 }
 
 export interface StartJobView {
@@ -55,6 +56,14 @@ export interface StartView {
   paused_note: string | null;
   max_actors: number;
   max_text_chars: number;
+  actors_caveat?: string | null; // Generate with actors did not pass its measured test
+}
+
+/** The experimental note a mode shows (its measured result), or null. */
+export function caveatFor(view: StartView | null, mode: StartMode, actors: number): string | null {
+  const own = view?.modes.find((m) => m.id === mode)?.caveat ?? null;
+  if (own) return own;
+  return mode === "generate" && actors > 0 ? (view?.actors_caveat ?? null) : null;
 }
 
 export const MODE_HELP: Record<StartMode, string> = {

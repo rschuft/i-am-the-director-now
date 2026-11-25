@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { cancelStartImage, fetchStartImage, postStartImage } from "./api";
 import {
+  caveatFor,
   inputKey,
   jobLine,
   makeLabel,
@@ -141,6 +142,11 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult }
         <p className="field-note" data-testid="start-actors">
           The {cast.length === 1 ? "actor" : `${cast.length} actors`} picked below {cast.length === 1 ? "goes" : "go"} to the image
           model as reference pictures.
+        </p>
+      )}
+      {caveatFor(view, mode, cast.length) && (
+        <p className="field-note start-caveat" data-testid="start-caveat">
+          {caveatFor(view, mode, cast.length)}
         </p>
       )}
       {mode === "fit" && !file && <p className="field-note">Choose a photo: all of it is kept, and the image model paints the sides.</p>}

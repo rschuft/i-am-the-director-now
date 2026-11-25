@@ -241,7 +241,7 @@ def test_the_prompts_come_from_the_guidance_files_and_an_override_replaces_them(
 
 def test_fit_runs_the_image_model_on_the_canvas_and_puts_the_original_pixels_back(tmp_path) -> None:
     seen = []
-    runner, host = _runner(tmp_path, seen=seen)
+    runner, host = _runner(tmp_path, seen=seen, slot_kw={"qwen": False})  # klein only (Qwen goes first: S1's rule)
     photo = _photo(tmp_path / "tall.png")
     started = runner.start(start_jobs.FIT, size=SIZE, image=photo)
     assert started["state"] == "queued" and started["running"] and started["seed"] == start_jobs.seed_for("fit", 0)
@@ -274,6 +274,19 @@ def test_fit_runs_the_image_model_on_the_canvas_and_puts_the_original_pixels_bac
     assert not (path.parent / "inputs").exists()  # working files go; the result stays until used
 
 
+def test_fit_prefers_qwen_by_the_measurement_and_says_it_is_experimental(tmp_path) -> None:
+    seen = []
+    runner, _ = _runner(tmp_path, seen=seen)  # both installed, no pick
+    view = runner.view()
+    fit = next(m for m in view["modes"] if m["id"] == "fit")
+    assert fit["model"]["id"] == "qwen-image-edit-2511" and fit["caveat"] == start_jobs.FIT_CAVEAT
+    assert next(m for m in view["modes"] if m["id"] == "generate")["caveat"] is None
+    assert view["actors_caveat"] == start_jobs.ACTORS_CAVEAT
+    runner.start(start_jobs.FIT, size=SIZE, image=_photo(tmp_path / "tall.png"))
+    _wait(runner)
+    assert seen[0].job["family"] == "qwen-image-edit"
+
+
 def test_fill_again_uses_the_next_seed_and_replaces_the_previous_result(tmp_path) -> None:
     seen = []
     runner, _ = _runner(tmp_path, seen=seen)
@@ -301,13 +314,15 @@ def test_with_only_qwen_fit_uses_its_words_steps_and_fast_lora_but_never_the_cam
 
 def test_the_owners_image_model_pick_chooses_the_fit_model(tmp_path) -> None:
     seen = []
-    prefs = {picks.PREFERENCE_KEY: {picks.IMAGE_MODEL: "qwen-image-edit-2511"}}
+    prefs = {picks.PREFERENCE_KEY: {picks.IMAGE_MODEL: "flux2-klein-4b"}}
     runner, _ = _runner(tmp_path, seen=seen, prefs=prefs)
     fit = next(m for m in runner.view()["modes"] if m["id"] == "fit")
-    assert fit["available"] and fit["model"]["id"] == "qwen-image-edit-2511"
+    assert fit["available"] and fit["model"]["id"] == "flux2-klein-4b"
     runner.start(start_jobs.FIT, size=SIZE, image=_photo(tmp_path / "tall.png"))
     _wait(runner)
-    assert seen[0].job["family"] == "qwen-image-edit"
+    assert seen[0].job["family"] == "flux2-klein"
+    qwen = {picks.PREFERENCE_KEY: {picks.IMAGE_MODEL: "qwen-image-edit-2511"}}
+    runner, _ = _runner(tmp_path / "qwen", seen=seen, prefs=qwen)
     generate = next(m for m in runner.view()["modes"] if m["id"] == "generate")
     assert generate["available"] and generate["model"]["id"] == "flux2-klein-4b"  # Qwen cannot make one from words
     assert "only edits pictures" in generate["notes"][0]
@@ -532,7 +547,7 @@ def test_start_scene_from_a_fit_result_records_it_and_the_first_frame_is_the_com
     assert session.framing["mode"] == "fit" and session.framing["box"] == result["box"]
     assert session.framing["seed"] == result["seed"] and session.framing["prompt"] == result["prompt"]
     scene = next(s for s in client.get("/api/scenes").json()["scenes"] if s["epoch"] == response.json()["epoch"])
-    assert scene["start"]["mode"] == "fit" and scene["start"]["model"] == "flux2-klein-4b"
+    assert scene["start"]["mode"] == "fit" and scene["start"]["model"] == "qwen-image-edit-2511"
     assert client.get(result["url"]).status_code == 404  # used: removed
     again = client.post("/api/seed", files=mp(start_image=result["job_id"]))
     assert again.status_code == 409 and "not here any more" in again.json()["detail"]

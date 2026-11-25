@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canStart, inputKey, jobLine, makeLabel, modeChoices, nextAttempt, resultFor, shouldPoll, type StartJobView, type StartResultView, type StartView } from "./startRules";
+import { canStart, caveatFor, inputKey, jobLine, makeLabel, modeChoices, nextAttempt, resultFor, shouldPoll, type StartJobView, type StartResultView, type StartView } from "./startRules";
 
 // Post-S13 S1: three ways to begin a scene (Fill, Fit, Generate).
 const result = (over: Partial<StartResultView> = {}): StartResultView => ({
@@ -91,6 +91,15 @@ describe("the starting image's three ways to begin (post-S13 S1)", () => {
     expect(canStart("fit", file, null, false)).toBe(false);
     expect(canStart("fit", file, result(), false)).toBe(true);
     expect(canStart("generate", null, result({ mode: "generate" }), true)).toBe(false); // a job runs
+  });
+
+  it("marks what did not pass its measured test", () => {
+    const v = view({ actors_caveat: "Experimental with actors" });
+    v.modes[1].caveat = "Experimental: seams";
+    expect(caveatFor(v, "fit", 0)).toBe("Experimental: seams");
+    expect(caveatFor(v, "generate", 0)).toBeNull();
+    expect(caveatFor(v, "generate", 1)).toBe("Experimental with actors");
+    expect(caveatFor(null, "fit", 0)).toBeNull();
   });
 
   it("says what the job does and polls while it runs", () => {

@@ -69,10 +69,16 @@ MODES = (FILL, FIT, GENERATE)
 JOB_MODES = (FIT, GENERATE)
 MODE_LABELS = {FILL: "Fill", FIT: "Fit", GENERATE: "Generate"}
 RECIPE_ID = "iatdn-start-image-v1"
-# Fit's family order when the Owner picked no image model. PROVISIONAL (S1): FLUX.2 [klein] first, the faster family
-# (L1c: ~3 s a picture against Qwen-Image-Edit's ~115 s), until the predeclared measurement
-# (dev/start_s1/PREDECLARED.md) chooses by visible seams and implausible margins, ties to the faster one.
-FIT_FAMILIES = ("flux2-klein", "qwen-image-edit")
+# Fit's family order when the Owner picked no image model: by the predeclared measurement's rule (fewer visible seams
+# + implausible margins, dev/start_s1/RESULTS.md): Qwen-Image-Edit 7 of 8 against FLUX.2 [klein]'s 8 of 8 (klein
+# left the grey bands unpainted in 4 of 4). Neither passed Fit's test: FIT_CAVEAT says so in the panel.
+FIT_FAMILIES = ("qwen-image-edit", "flux2-klein")
+# What did not pass its predeclared test stays offered, marked with its result, until the Owner decides (S1).
+FIT_CAVEAT = ("Experimental: in its test the edge between the photo and the painted sides showed in 4 of 4 pictures "
+              "with either image model (the photo's own pixels were kept exactly).")  # fmt: skip
+ACTORS_CAVEAT = ("Experimental with actors: in its test the actor's face matched in 2 of 4 pictures and the actor "
+                 "appeared more than once in every picture.")  # fmt: skip
+CAVEATS = {FIT: FIT_CAVEAT}
 T2I_FAMILIES = ("flux2-klein",)  # the families whose driver makes a picture from text alone
 BASE_SEED = 20261124
 REDO_STRIDE = 7919
@@ -276,7 +282,7 @@ class StartImageRunner:
                 m = chosen.model
                 model = {"id": m.id, "family": m.family, "label": detect.FAMILIES[m.family].label}
             out.append({"id": mode, "label": MODE_LABELS[mode], "available": chosen is not None, "note": why,
-                        "model": model, "notes": notes})  # fmt: skip
+                        "model": model, "notes": notes, "caveat": CAVEATS.get(mode)})  # fmt: skip
         return out
 
     # -- views ---------------------------------------------------------------------------------
@@ -303,7 +309,8 @@ class StartImageRunner:
         return {"modes": self.modes_view(), "running": current if current and current["running"] else None,
                 "last": current or last, "result": None if result is None else result.view(),
                 "paused_note": PAUSED_NOTE if current and current["rendering_paused"] else None,
-                "max_actors": MAX_ACTORS, "max_text_chars": start_prompts.MAX_TEXT_CHARS}  # fmt: skip
+                "max_actors": MAX_ACTORS, "max_text_chars": start_prompts.MAX_TEXT_CHARS,
+                "actors_caveat": ACTORS_CAVEAT}  # fmt: skip
 
     def result_file(self, job_id: str) -> Path | None:
         with self._lock:

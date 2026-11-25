@@ -101,6 +101,7 @@ def test_fit_shows_the_picture_fills_again_and_starts_from_the_composite(edge, c
         expect(page.get_by_test_id("start-mode-fit")).to_be_enabled()
         page.get_by_test_id("start-mode-fit").click()
         expect(page.get_by_test_id("start-mode-help")).to_contain_text("the image model paints the empty sides")
+        expect(page.get_by_test_id("start-caveat")).to_contain_text("Experimental: in its test the edge")
         expect(page.get_by_test_id("seed-start")).to_be_disabled()
         page.get_by_test_id("seed-file").set_input_files(str(photo))
 
@@ -150,7 +151,7 @@ def test_fit_shows_the_picture_fills_again_and_starts_from_the_composite(edge, c
             assert a0.crop(fit.box()).tobytes() == original.tobytes()
         framing = app.runtime.store.session(opening.epoch).framing
         assert framing["mode"] == "fit" and framing["box"] == {"x": fit.x, "y": 0, "w": fit.w, "h": 448}
-        assert framing["seed"] == result["seed"] and framing["model"]["id"] == "flux2-klein-4b"
+        assert framing["seed"] == result["seed"] and framing["model"]["id"] == "qwen-image-edit-2511"  # S1's rule
         expect(page.get_by_test_id("seed-panel")).to_have_count(0)  # the panel closed with the scene started
         page.close()
 
@@ -174,6 +175,7 @@ def test_generate_with_an_actor_again_and_start(edge, clips, tmp_path) -> None: 
         page.get_by_test_id("start-text").fill("A woman reading on a wooden pier at dawn, mist on the lake.")
         page.get_by_test_id("seed-actor").click()
         expect(page.get_by_test_id("start-actors")).to_contain_text("The actor picked below goes to the image model")
+        expect(page.get_by_test_id("start-caveat")).to_contain_text("Experimental with actors")
         expect(make).to_have_text("Generate")
         make.click()
         preview = page.get_by_test_id("start-preview")

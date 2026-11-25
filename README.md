@@ -180,7 +180,7 @@ one large widescreen player with the direction box underneath:
      shows the result before *Start scene*; *Fill again* paints it again with a new seed, and
      *Fill* goes back to the cut. A photo that already has the scene's shape needs nothing
      painted. Fit uses your image-model pick in *Settings* → *Models*, else the first one
-     found (FLUX.2 [klein] first, until the measurement in `dev/start_s1/` decides).
+     found: Qwen-Image-Edit first (chosen by the measurement in `dev/start_s1/`), then FLUX.2 [klein].
    - **Generate**: no photo at all: describe the starting image in words and press *Generate*;
      FLUX.2 [klein] makes it (at about one megapixel, scaled down to the scene's size). Actors
      you pick in the panel's **Cast** row go to the model as reference pictures (each actor's best
@@ -202,7 +202,8 @@ one large widescreen player with the direction box underneath:
    sides showed in 4 of 4 pictures with either model (FLUX.2 [klein] mostly left the grey sides as they
    were; Qwen-Image-Edit painted them, plausibly in 1 of 4, about 64 s a picture). **Generate with an
    actor** did not either: the identity measure passed in 2 of 4 pictures, and the actor appeared more
-   than once in every picture. Both stay offered, marked experimental, until the Owner decides.
+   than once in every picture. Both stay offered, marked experimental in the panel with these results,
+   until the Owner decides.
 2. The image appears at once as a still labelled **Starting image** while the status
    line says *Initializing* (then what the opening does, such as *Rendering the opening*). The GPU worker loads at startup (about 25 s, see *Start*);
    a scene started before it is ready waits for it.
