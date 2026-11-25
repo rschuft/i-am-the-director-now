@@ -82,15 +82,17 @@ RECIPE_ID = "iatdn-start-image-v1"
 # left the grey bands unpainted in 4 of 4). Neither passed Fit's test: FIT_CAVEAT says so in the panel.
 FIT_FAMILIES = ("qwen-image-edit", "flux2-klein")
 # Post-S13 F2: how Fit fills the margins (see the module). Outpaint did not pass its predeclared tests (S1, S1b, F1,
-# F1b): it stays offered as the experimental choice, marked with its result (FIT_CAVEAT).
+# F1b, and F3's green-border LoRA path: 3 seams of 6 with either pass plan, against 6 of 6 for this path):
+# it stays offered as the experimental choice, marked with its result (FIT_CAVEAT).
 BLURRED, OUTPAINT = "blurred", "outpaint"
 FIT_MODES = (BLURRED, OUTPAINT)
 DEFAULT_FIT_MODE = BLURRED
 FIT_MODE_LABELS = {BLURRED: "Blurred sides", OUTPAINT: "Outpaint (experimental)"}
 FIT_MODE_PREFERENCE_KEY = "start_fit_mode"
 FIT_CAVEAT = ("Experimental: in its tests the edge between the photo and the painted sides showed in 4 of 4 pictures "
-              "with either image model, also when the model repainted only the sides (the photo's own pixels were "
-              "kept exactly), and no later variant passed. Blurred sides is the reliable option.")  # fmt: skip
+              "with either image model (6 of 6 again in a later test), also when the model repainted only the sides "
+              "(the photo's own pixels were kept exactly), and no later variant passed, a dedicated outpainting LoRA "
+              "included (3 of 6). Blurred sides is the reliable option.")  # fmt: skip
 # Generate with actors passed S1b's test with the reworded prompt file (the actor once in 4 of 4, identity S >= T in
 # 4 of 4; dev/start_s1/RESULTS.md, section S1b): no caveat (None; the panel shows one only when this names one).
 ACTORS_CAVEAT: str | None = None
@@ -115,7 +117,9 @@ FIT_BLEND_PX = start_compose.BLEND_PX  # post-S13 F1b part C: the blend band (ca
 # FIT_GREEN_MAX_MARGIN grown in passes (``start_compose.outpaint_passes``; None: one pass); the blend-band composite
 # (FIT_GREEN_BLEND_PX canvas pixels). FIT_GREEN: whether Fit's outpaint takes this path when the LoRA and its klein
 # model are installed (else S1's edit path, unchanged); set by F3's predeclared measurement (dev/start_s1/PREDECLARED.md,
-# addendum F3). A runner can switch it on (``fit_green``), as the measurement does.
+# addendum F3). A runner can switch it on (``fit_green``), as the measurement does. F3's result (RESULTS.md, section
+# F3): no arm passed (a visible seam in 3 of 6 pictures with one pass and with passes of at most 25 %; the LoRA
+# re-tones the photo, so the restored photo shows as a sky-tone column), so it stays off.
 FIT_GREEN = False
 FIT_GREEN_MAX_MARGIN: float | None = None
 FIT_GREEN_BLEND_PX = 64

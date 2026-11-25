@@ -216,7 +216,14 @@ one large widescreen player with the direction box underneath:
    the sides through an inpainting pipeline (S1b: grey or blurred sides with klein, more copies of the
    person with Qwen-Image-Edit), and no later variant passed (F1, F1b). The Owner decided (2026-11-25):
    Fit defaults to blurred sides, and the outpaint stays offered on its first path, marked
-   experimental in the panel with these results.
+   experimental in the panel with these results. **F3** (2026-11-25) tried a model trained for exactly
+   this: fal's green-border outpainting LoRA for FLUX.2 [klein] (`flux-2-klein-4B-outpaint-lora`,
+   installed in `.local\models\downloaded\image\flux2-klein-4b\lora\outpaint\`). It painted every side
+   plausibly, in about 14 s a picture, but the photo's edge still showed in 3 of 6 pictures (a column
+   of a slightly different sky tone: the LoRA re-tones the photo, and the photo's own pixels are put
+   back), with one pass and with passes of at most 25 % alike, so it did not pass and Fit's outpaint is
+   unchanged (the first path showed the edge in 6 of 6 in the same test). That LoRA is never used
+   anywhere else: *Settings* → *Models* lists it as Fit's outpaint LoRA, without switches.
 2. The image appears at once as a still labelled **Starting image** while the status
    line says *Initializing* (then what the opening does, such as *Rendering the opening*). The GPU worker loads at startup (about 25 s, see *Start*);
    a scene started before it is ready waits for it.
@@ -529,7 +536,8 @@ or fictional characters. The app detects and proposes; you only correct.
    full-body views, each on a plain light-grey studio background, laid out with black gutters (the card style
    Lightricks' Ingredients IC-LoRA reads). The image-edit models are not part of the default download: the app's own
    are fetched on request (`python -m i_am_the_director_now.models fetch --bundle qwen-image-edit-2511`, likewise
-   `flux2-klein-4b`, `qwen-image-edit-2511-multiple-angles`, `qwen-image-edit-2511-lightning`) into
+   `flux2-klein-4b`, `qwen-image-edit-2511-multiple-angles`, `qwen-image-edit-2511-lightning`,
+   `flux2-klein-4b-outpaint`) into
    `.local\models\downloaded\image\<name>\`, a model's LoRAs inside it in `lora\<name>\`; one you install yourself goes
    in `.local\models\overrides\image\<name>\` (a diffusers folder such as `Qwen/Qwen-Image-Edit-2511`, or
    `black-forest-labs/FLUX.2-klein-4B`, much faster but less consistent) and its LoRAs in
