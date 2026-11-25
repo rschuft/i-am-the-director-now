@@ -441,11 +441,13 @@ def test_the_worker_selects_the_official_bundle_for_the_ingredients_variant(monk
     from i_am_the_director_now.models import resolver
 
     made = []
-    monkeypatch.setattr("i_am_the_director_now.settings.load_settings", lambda: SimpleNamespace())
+    # The worker also logs where each part lies (post-S13 L7: ``layout.models_root`` reads the overrides folder).
+    settings = SimpleNamespace(models_overrides_dir=Path("models") / "overrides")
+    monkeypatch.setattr("i_am_the_director_now.settings.load_settings", lambda: settings)
     monkeypatch.setattr(resolver, "select_ingredients_bundle",
-                        lambda settings: made.append("official") or SimpleNamespace(bundle_id="b@1", identity=()))  # fmt: skip
+                        lambda settings: made.append("official") or SimpleNamespace(bundle_id="b@1", identity=(), model=None))  # fmt: skip
     monkeypatch.setattr(resolver, "select_bundle",
-                        lambda settings, name, **kw: made.append(kw) or SimpleNamespace(bundle_id="b@2", identity=()))  # fmt: skip
+                        lambda settings, name, **kw: made.append(kw) or SimpleNamespace(bundle_id="b@2", identity=(), model=None))  # fmt: skip
     monkeypatch.setenv(worker.REFERENCE_ADAPTER_ENV, worker.HOLD_ENV_INGREDIENTS)
     assert worker.verify_ltx_bundle("b@1").bundle_id == "b@1"
     monkeypatch.setenv(worker.REFERENCE_ADAPTER_ENV, worker.HOLD_ENV_MSR)
