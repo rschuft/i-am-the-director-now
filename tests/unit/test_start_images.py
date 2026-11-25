@@ -579,3 +579,20 @@ def test_a_runtime_without_the_image_jobs_offers_fill_only(tmp_path) -> None:
                                                                            ("generate", False)]
         refused = client.post("/api/seed/start-image", files=mp(mode="generate", text="a lake"))
         assert refused.status_code == 409 and "not made in this runtime" in refused.json()["detail"]
+
+
+def test_an_actor_with_a_full_body_photo_sends_the_face_picture(tmp_path) -> None:
+    """Regression (S1's GPU run): an actor with a full-body photo among the crops failed while preparing (the full-body
+    candidate's body-canvas quality was not measured)."""
+    seen = []
+    runner, _ = _runner(tmp_path, seen=seen, script=paints_seen)
+    body = tmp_path / "cast" / "body.png"
+    Image.new("RGB", (448, 768), (90, 90, 90)).save(body)
+    runner.actors.photos[ACTOR].append(sources.SourcePhoto("photo_00000000000000b0", 1, geo.FULL, body,
+                                                           geo.Box(0, 0, 448, 768), geo.Face(204, 60, 40, 48, 0.93)))
+    runner.start(start_jobs.GENERATE, size=SIZE, text="Ada on a pier.", actors=[ACTOR])
+    _wait(runner)
+    assert runner.view()["last"]["state"] == "done", runner.view()["last"]["message"]
+    assert seen[0].sizes == [sources.CANVAS[sources.CLOSE]]
+    _, record = runner.take(runner.view()["result"]["job_id"], SIZE)
+    assert [a["role"] for a in record["actors"]] == ["face"]

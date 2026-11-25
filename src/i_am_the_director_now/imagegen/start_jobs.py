@@ -597,9 +597,10 @@ class StartImageRunner:
         if not photos:
             raise StartRejected("an actor has no cropped photo")
         quality = {}
-        for photo in photos:
+        for photo in photos:  # every canvas, as the sheet measures them (choose also weighs a full-body photo's)
             with Image.open(photo.photo) as image:
-                quality[(photo.photo_id, sources.CLOSE)] = sources.measure(photo, sources.CLOSE, image)
+                for canvas in sources.CANVAS:
+                    quality[(photo.photo_id, canvas)] = sources.measure(photo, canvas, image)
         first = sources.choose(recipe.FACE, photos, quality)[0]
         prepared = sources.prepare(first.photo, sources.CLOSE, dest)
         return first.photo, dest, sources.record(first, prepared, quality[(first.photo.photo_id, sources.CLOSE)])
