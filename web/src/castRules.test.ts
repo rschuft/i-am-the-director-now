@@ -27,7 +27,9 @@ import {
   syncedCaption,
   trainingCaption,
   trainingFraction,
+  trainingProgressParts,
   trainingProgressText,
+  HEALTH_TEXT,
   trainState,
   castPickerNote,
   loraStatusText,
@@ -203,10 +205,40 @@ describe("cast texts", () => {
 // --- post-S13 L1b: training and the caption fix --------------------------------------------------
 
 describe("actor LoRA training", () => {
-  const job = { state: "training", label: "Training", step: 300, total: 1500, loss: 0.41234, eta_s: 744, running: true };
+  const job = {
+    state: "training",
+    label: "Training",
+    step: 300,
+    total: 1500,
+    loss: 0.41234,
+    health: "normal" as const,
+    eta_s: 744,
+    running: true,
+  };
 
-  it("says what the job does, with steps, loss and the time left", () => {
-    expect(trainingProgressText(job)).toBe("Training · step 300 of 1500 · loss 0.412 · about 12 min left");
+  it("says what the job does, with steps, the health hint and the time left (post-S13 T2: no loss number)", () => {
+    expect(trainingProgressText(job)).toBe("Training · step 300 of 1500 · Learning normally · about 12 min left");
+    expect(trainingProgressText({ ...job, step: 40, health: "early" })).toBe(
+      "Training · step 40 of 1500 · Early stage training · about 12 min left",
+    );
+    expect(trainingProgressText({ ...job, health: "wrong" })).toBe(
+      "Training · step 300 of 1500 · Something's wrong, consider stopping · about 12 min left",
+    );
+    expect(trainingProgressText({ ...job, health: null })).toBe("Training · step 300 of 1500 · about 12 min left");
+    expect(trainingProgressText({ ...job, health: undefined, eta_s: null })).toBe("Training · step 300 of 1500");
+    for (const health of ["early", "normal", "wrong"] as const) {
+      expect(trainingProgressText({ ...job, health })).not.toMatch(/loss|0\.41/);
+      expect(HEALTH_TEXT[health].title).toMatch(/^[A-Z][^.]*\.$/); // one plain sentence, no number
+      expect(HEALTH_TEXT[health].title).not.toMatch(/[0-9]/);
+    }
+    expect(trainingProgressParts({ ...job, health: "wrong" })).toEqual({
+      before: "Training · step 300 of 1500",
+      health: "wrong",
+      after: "about 12 min left",
+    });
+    // The hint belongs to the training steps only; an unknown state from a newer server shows nothing.
+    expect(trainingProgressParts({ ...job, state: "exporting", label: "Saving the LoRA", health: "normal" }).health).toBeNull();
+    expect(trainingProgressParts({ ...job, health: "great" as never }).health).toBeNull();
     expect(trainingProgressText({ ...job, state: "loading", label: "Loading the model", step: 16, total: 48, eta_s: null })).toBe(
       "Loading the model · block 16 of 48",
     );

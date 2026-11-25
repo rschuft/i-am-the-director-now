@@ -63,7 +63,8 @@ import {
   syncedCaption,
   type SourcePick,
   trainingFraction,
-  trainingProgressText,
+  trainingProgressParts,
+  HEALTH_TEXT,
   trainState,
   loraStatusText,
   loraUseText,
@@ -569,9 +570,9 @@ function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
       )}
       {mine && (
         <div className="cast-training-progress" role="status" data-testid="actor-train-progress">
-          <span data-testid="actor-train-status">{trainingProgressText(mine)}</span>
+          <TrainingStatus job={mine} />
           {fraction !== null && (
-            <span className="cast-training-bar" aria-hidden="true">
+            <span className={mine.health === "wrong" ? "cast-training-bar is-wrong" : "cast-training-bar"} aria-hidden="true">
               <span style={{ width: `${Math.round(fraction * 100)}%` }} />
             </span>
           )}
@@ -590,6 +591,29 @@ function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
       )}
       {!mine && actor.training_result && <TrainingResultView result={actor.training_result} />}
     </div>
+  );
+}
+
+/** The training's progress line; the health hint (post-S13 T2) has the tooltip, and "wrong" is styled as a warning. */
+function TrainingStatus({ job }: { job: TrainingJob }) {
+  const { before, health, after } = trainingProgressParts(job);
+  return (
+    <span data-testid="actor-train-status" data-health={health ?? undefined}>
+      {before}
+      {health && (
+        <>
+          {" · "}
+          <span
+            className={`cast-training-health is-${health}`}
+            data-testid="actor-train-health"
+            title={HEALTH_TEXT[health].title}
+          >
+            {HEALTH_TEXT[health].text}
+          </span>
+        </>
+      )}
+      {after && ` · ${after}`}
+    </span>
   );
 }
 

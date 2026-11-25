@@ -14,15 +14,16 @@ photos' backgrounds in their own GPU process, ``training/backgrounds.py``, kept 
 not possible; post-S13 C2d: or, for ``mask``, the same process makes each crop's loss mask, which the ``train`` step
 gets; post-S13 C2e: then, when the backgrounds were replaced or masked, the CPU director describes what is trained
 (:meth:`TrainingRunner._describe_trained`); then latents and caption embeddings) -> ``loading`` (the quantized
-transformer, block by block) -> ``training`` (step / total, loss, ETA; post-S13 C2a: a result sample at step 0 and every
-``recipe.VALIDATION_EVERY`` steps) -> ``exporting`` (the last checkpoint with its metadata into
-``training\\loras\\<actor id>-<n>``, atomically; then the LoRA detection must find an identity LoRA with the actor's
-trigger; post-S13 C2a: the loss curve and the samples into ``training\\results\\<lora id>``) -> ``restarting`` (the
-models re-selected with the new LoRA, the GPU worker started again and warmed, the LoRA bound to the actor) ->
-``done``. No worker start, warm-up, bundle switch or klein load happens between ``pausing`` and ``restarting``: renders
-and the runtime's early GPU work are paused, and the warm-up runs with the restart. ``cancelled`` (the user, or the app
-stopping) and ``failed`` (with a plain message) end a job from any state; rendering is resumed and the worker restarted
-either way. A job found unfinished at startup was interrupted by the app stopping and is marked failed.
+transformer, block by block) -> ``training`` (step / total, loss, ETA; post-S13 T2: the health hint of
+``training/health.py`` from the run's loss history, which the progress line shows instead of the loss; post-S13 C2a: a
+result sample at step 0 and every ``recipe.VALIDATION_EVERY`` steps) -> ``exporting`` (the last checkpoint with its
+metadata into ``training\\loras\\<actor id>-<n>``, atomically; then the LoRA detection must find an identity LoRA
+with the actor's trigger; post-S13 C2a: the loss curve and the samples into ``training\\results\\<lora id>``) ->
+``restarting`` (the models re-selected with the new LoRA, the GPU worker started again and warmed, the LoRA bound to
+the actor) -> ``done``. No worker start, warm-up, bundle switch or klein load happens between ``pausing`` and
+``restarting``: renders and the runtime's early GPU work are paused, and the warm-up runs with the restart.
+``cancelled`` (the user, or the app stopping) and ``failed`` (with a plain message) end a job from any state;
+rendering is resumed and the worker restarted either way. A job found unfinished at startup was interrupted by the app stopping and is marked failed.
 
 Files: ``<state>\\training\\jobs\\<job id>\\`` holds the crops (``stills``), ``dataset.json``, ``config.json`` and the
 progress events (post-S13 C2c: and ``prepared.json`` with, when backgrounds were replaced, ``prepared\\`` - the images
@@ -35,6 +36,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import shutil
 import subprocess
@@ -49,7 +51,7 @@ from typing import Any, Protocol
 
 from i_am_the_director_now.childproc import ManagedChild, child_environment, crash_excerpt, describe_exit_code
 from i_am_the_director_now.persistence.training import TERMINAL, TrainingRows
-from i_am_the_director_now.training import backgrounds, dataset, export, recipe
+from i_am_the_director_now.training import backgrounds, dataset, export, health, recipe
 
 _log = logging.getLogger("i_am_the_director_now.training")
 
@@ -128,7 +130,8 @@ class _Live:
     lora_id: str | None = None
     started: float = field(default_factory=time.time)
     step_times: deque[float] = field(default_factory=lambda: deque(maxlen=50))
-    losses: list[tuple[int, float]] = field(default_factory=list)
+    losses: list[tuple[int, float]] = field(default_factory=list)  # finite losses only (JSON-safe)
+    tracker: health.HealthTracker | None = None  # post-S13 T2: the health hint, fed every step's loss
     memory: dict[str, float] = field(default_factory=dict)
     phases: dict[str, float] = field(default_factory=dict)  # state -> seconds spent
     phase_started: float = field(default_factory=time.time)
@@ -601,7 +604,7 @@ class TrainingRunner:
         elif live.describing:  # post-S13 C2e: after the backgrounds, before the encoding
             label, step, total = DESCRIBING_LABEL, live.described, live.matte_total
         return {"job_id": live.job_id, "actor_id": live.actor_id, "state": live.state, "label": label,
-                "step": step, "total": total, "loss": live.loss, "eta_s": eta,
+                "step": step, "total": total, "loss": live.loss, "health": training_health(live), "eta_s": eta,
                 "elapsed_s": round(time.time() - live.started, 1), "message": live.message, "lora_id": live.lora_id,
                 "running": live.state in ACTIVE, "rendering_paused": live.state in ACTIVE and live.state != "queued",
                 "prepared": live.prepared}  # fmt: skip
@@ -850,11 +853,19 @@ class TrainingRunner:
             live.step, live.total = int(event.get("blocks", 0)), int(event.get("total", 0))
         elif kind == "phase" and event.get("phase") == "train":
             self._set(live, "training", step=0, total=int(event.get("total") or self.steps))
+            live.tracker = health.HealthTracker(live.total)
         elif kind == "step":
             live.step, live.total = int(event["step"]), int(event.get("total") or live.total or self.steps)
             if event.get("loss") is not None:
-                live.loss = round(float(event["loss"]), 5)
-                live.losses.append((live.step, live.loss))
+                value = float(event["loss"])
+                if live.tracker is None:
+                    live.tracker = health.HealthTracker(live.total)
+                live.tracker.add(live.step, value)  # post-S13 T2: NaN / inf included (the hint says "wrong")
+                if math.isfinite(value):
+                    live.loss = round(value, 5)
+                    live.losses.append((live.step, live.loss))
+                else:  # post-S13 T2: no JSON view, record or result can carry it
+                    live.loss = None
             if event.get("step_s") is not None:
                 live.step_times.append(float(event["step_s"]))
         elif kind == "done":
@@ -922,7 +933,7 @@ class TrainingRunner:
         if result is None:
             return None
         url = f"/training/results/{lora_id}/"
-        loss = result.get("loss") or []
+        loss = [p for p in result.get("loss") or [] if _finite(p[1]) is not None]  # post-S13 T2: JSON-safe
         stride = max(1, len(loss) // RESULT_LOSS_POINTS)
         comparison = result.get("comparison")
         if comparison:
@@ -961,13 +972,26 @@ def minutes(steps: int) -> int:
     return max(5, round((steps * recipe.MEASURED_STEP_S + recipe.MEASURED_OVERHEAD_S) / 60))
 
 
+def _finite(value: Any) -> float | None:
+    """``value`` when it is a finite number, else None (post-S13 T2: a NaN or infinite loss recorded before T2 must
+    not break the JSON views)."""
+    return value if isinstance(value, (int, float)) and math.isfinite(value) else None
+
+
+def training_health(live: _Live) -> str | None:
+    """The training's health hint (post-S13 T2, ``training/health.py``) while it trains; None in other states."""
+    if live.state != "training":
+        return None
+    return health.EARLY if live.tracker is None else live.tracker.state
+
+
 def current_name(live: _Live | None) -> str:
     return live.name if live is not None else "an actor"
 
 
 def _row_view(job: dict[str, Any]) -> dict[str, Any]:
     return {"job_id": job["job_id"], "actor_id": job["actor_id"], "state": job["state"], "label": LABELS[job["state"]],
-            "step": job["step"], "total": job["total"], "loss": job["loss"], "eta_s": None, "elapsed_s": None,
-            "message": job["message"], "lora_id": job["lora_id"], "running": job["state"] in ACTIVE,
+            "step": job["step"], "total": job["total"], "loss": _finite(job["loss"]), "health": None, "eta_s": None,
+            "elapsed_s": None, "message": job["message"], "lora_id": job["lora_id"], "running": job["state"] in ACTIVE,
             "rendering_paused": False, "finished_at": job["finished_at"]}  # fmt: skip
 

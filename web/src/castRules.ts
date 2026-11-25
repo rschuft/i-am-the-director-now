@@ -226,25 +226,47 @@ export function durationText(seconds: number | null): string | null {
   return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`;
 }
 
+/** Post-S13 T2: the training's health state, judged by the job from the run's loss history (training/health.py). */
+export type TrainingHealth = "early" | "normal" | "wrong";
+
 export interface TrainingJobLike {
   state: string;
   label: string;
   step: number | null;
   total: number | null;
-  loss: number | null;
+  loss: number | null; // kept in the API; not shown on the progress line (post-S13 T2)
+  health?: TrainingHealth | null; // post-S13 T2: only while it trains
   eta_s: number | null;
   running: boolean;
 }
 
-/** The progress line of a training job: "Training · step 300 of 1500 · loss 0.412 · about 12 min left". */
-export function trainingProgressText(job: TrainingJobLike): string {
-  const parts = [job.label];
-  if (job.state === "training" && job.step !== null && job.total) parts.push(`step ${job.step} of ${job.total}`);
-  if (job.state === "loading" && job.step !== null && job.total) parts.push(`block ${job.step} of ${job.total}`);
-  if (job.state === "training" && job.loss !== null) parts.push(`loss ${job.loss.toFixed(3)}`);
+/** Post-S13 T2 (the Owner's decision of 2026-11-25): the hint the progress line shows instead of the loss, and the
+ * one plain sentence of its tooltip. */
+export const HEALTH_TEXT: Record<TrainingHealth, { text: string; title: string }> = {
+  early: { text: "Early stage training", title: "It is too early in the training to tell how well it is learning." },
+  normal: { text: "Learning normally", title: "The training's error is steady or falling, as it should be." },
+  wrong: {
+    text: "Something's wrong, consider stopping",
+    title: "The training's error has climbed and stayed up, or broken, so this LoRA is unlikely to turn out well.",
+  },
+};
+
+/** The progress line in three parts: before the health hint, the hint (null: none), after it (post-S13 T2). */
+export function trainingProgressParts(job: TrainingJobLike): { before: string; health: TrainingHealth | null; after: string } {
+  const before = [job.label];
+  if (job.state === "training" && job.step !== null && job.total) before.push(`step ${job.step} of ${job.total}`);
+  if (job.state === "loading" && job.step !== null && job.total) before.push(`block ${job.step} of ${job.total}`);
+  const health = job.state === "training" && job.health && job.health in HEALTH_TEXT ? job.health : null;
   const eta = durationText(job.eta_s);
-  if (job.state === "training" && eta) parts.push(`about ${eta} left`);
-  return parts.join(" · ");
+  const after = job.state === "training" && eta ? `about ${eta} left` : "";
+  return { before: before.join(" · "), health, after };
+}
+
+/** The progress line of a training job: "Training · step 300 of 1500 · Learning normally · about 12 min left"
+ * (post-S13 T2: the health hint where the loss was). */
+export function trainingProgressText(job: TrainingJobLike): string {
+  const { before, health, after } = trainingProgressParts(job);
+  return [before, health ? HEALTH_TEXT[health].text : "", after].filter((part) => part !== "").join(" · ");
 }
 
 /** The fraction a job's progress bar shows (training steps; other running phases show no bar). */

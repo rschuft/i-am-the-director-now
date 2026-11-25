@@ -1013,7 +1013,8 @@ export interface TrainingJob {
   label: string;
   step: number | null;
   total: number | null;
-  loss: number | null;
+  loss: number | null; // the last step's loss (not shown on the progress line since post-S13 T2)
+  health?: "early" | "normal" | "wrong" | null; // post-S13 T2: the health hint while it trains (training/health.py)
   eta_s: number | null;
   elapsed_s: number | null;
   message: string | null;

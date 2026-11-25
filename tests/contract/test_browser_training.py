@@ -4,7 +4,8 @@ The real app (runtime, coordinator, store, cast library, training job runner, AP
 browser fakes of ``test_browser_player.py``, a canned captioner and the fake trainer process of
 ``tests/unit/test_training.py`` (it writes the driver's progress events and a small checkpoint; nothing trains).
 Covers: "Train LoRA" disabled below 8 ready photos and enabled with a warning below 15; pressing it: progress
-(phase, step of total, loss, time left, the bar), "rendering is paused" and Cancel; the main page refusing a new
+(phase, step of total, the health hint - post-S13 T2: early, then "something's wrong" after a NaN loss - time
+left, the bar), "rendering is paused" and Cancel; the main page refusing a new
 scene with the pause note; the job's end: "Bound: <id>", the LoRA select bound, the new LoRA loaded; and the two L1a
 fixes: a full-body crop is 448x768 (the bucket switch is disabled for it) and a caption being typed is not replaced
 when its draft arrives.
@@ -52,13 +53,18 @@ training_fakes = _load("training_fakes", REPO / "tests" / "unit" / "training_fak
 
 
 class Trainer:
-    """The fake driver processes; ``hold`` stops the training at step 3 of 6 until released."""
+    """The fake driver processes; ``hold`` stops the training at step 3 of 6 until released; post-S13 T2: the loss of
+    step ``nan_at`` is NaN (the driver writes it as the trainer reports it), and ``hold_nan`` stops there."""
 
     def __init__(self, fakes) -> None:
         self.fakes = fakes
         self.hold = threading.Event()
         self.hold.set()
         self.at_step = threading.Event()
+        self.nan_at: int | None = None
+        self.hold_nan = threading.Event()
+        self.hold_nan.set()
+        self.at_nan = threading.Event()
 
     def script(self, child) -> None:
         if child.command == "preprocess":
@@ -69,10 +75,14 @@ class Trainer:
         child.emit("phase", phase="train", total=total)
         self.fakes._sample(child, 0)  # post-S13 C2a: the result samples (step 0 = the base model) ...
         for step in range(1, total + 1):
-            child.emit("step", step=step, total=total, loss=round(0.62 - step * 0.03, 3), step_s=0.6)
+            loss = float("nan") if step == self.nan_at else round(0.62 - step * 0.03, 3)
+            child.emit("step", step=step, total=total, loss=loss, step_s=0.6)
             if step == 3:
                 self.at_step.set()
                 assert self.hold.wait(player.TIMEOUT)
+            if step == self.nan_at:
+                self.at_nan.set()
+                assert self.hold_nan.wait(player.TIMEOUT)
         self.fakes._sample(child, total)  # ... and the last step (the LoRA)
         out = Path(child.config["output_dir"]) / "checkpoints" / f"step_{total:05d}" / "weights.safetensors"
         self.fakes.write_safetensors(out, self.fakes.lora_tensors())
@@ -185,12 +195,18 @@ def test_train_an_actor_lora(edge, clips, tmp_path) -> None:
         page.evaluate("window.scrollTo(0, 0)")
         shots(page, "l1b-01-ready-to-train")
 
-        # Train: progress, the pause, Cancel offered.
+        # Train: progress, the pause, Cancel offered. Post-S13 T2: the health hint instead of the loss (6 steps: early).
         app.trainer.hold.clear()
+        app.trainer.nan_at = 4
+        app.trainer.hold_nan.clear()
         train.click()
         assert app.trainer.at_step.wait(player.TIMEOUT)
         status = page.get_by_test_id("actor-train-status")
-        expect(status).to_contain_text("Training · step 3 of 6 · loss 0.530")
+        expect(status).to_contain_text("Training · step 3 of 6 · Early stage training · about ")
+        expect(status).not_to_contain_text("loss")
+        expect(status).to_have_attribute("data-health", "early")
+        expect(page.get_by_test_id("actor-train-health")).to_have_attribute(
+            "title", "It is too early in the training to tell how well it is learning.")
         expect(page.get_by_test_id("actor-train-paused")).to_contain_text("Rendering is paused while Ada's LoRA trains")
         expect(page.get_by_test_id("actor-train-cancel")).to_be_visible()
         expect(page.get_by_test_id("cast-actor")).to_contain_text("training…")
@@ -207,9 +223,25 @@ def test_train_an_actor_lora(edge, clips, tmp_path) -> None:
         expect(page.get_by_test_id("renders-paused")).to_contain_text("Ada's LoRA trains")
         shots(page, "l1b-04-rendering-paused")
 
-        # The end: bound, loaded, rendering back.
+        # Post-S13 T2: step 4's loss is NaN: "Something's wrong, consider stopping", styled as a warning (the hint
+        # and the bar in the error colour), with its one-sentence tooltip; the API still answers (no NaN in JSON).
         app.trainer.hold.set()
+        assert app.trainer.at_nan.wait(player.TIMEOUT)
         page.get_by_test_id("cast-open").click()
+        expect(status).to_contain_text("Training · step 4 of 6 · Something's wrong, consider stopping · about ")
+        expect(status).not_to_contain_text("loss")
+        expect(status).to_have_attribute("data-health", "wrong")
+        hint = page.get_by_test_id("actor-train-health")
+        expect(hint).to_have_class("cast-training-health is-wrong")
+        expect(hint).to_have_css("color", "rgb(255, 107, 107)")
+        expect(hint).to_have_attribute(
+            "title", "The training's error has climbed and stayed up, or broken, so this LoRA is unlikely to turn out well.")
+        expect(page.locator(".cast-training-bar.is-wrong > span")).to_have_css("background-color", "rgb(255, 107, 107)")
+        page.evaluate("window.scrollTo(0, 0)")
+        shots(page, "t2-01-training-something-wrong")
+
+        # The end: bound, loaded, rendering back.
+        app.trainer.hold_nan.set()
         result = page.get_by_test_id("actor-train-result")
         expect(result).to_have_attribute("data-state", "done")
         aid = app.runtime.cast.rows.actors()[0]["actor_id"]

@@ -516,7 +516,14 @@ or fictional characters. The app detects and proposes; you only correct.
    with different angles, expressions and framings, hold the identity better), press *Train LoRA*. The app trains an
    identity LoRA of the actor with Lightricks' LTX trainer, then binds it to the actor; scenes with the actor use it
    from the next segment. The panel shows what it does (encoding the photos, loading the model, *Training · step 300
-   of 1500 · loss 0.412 · about 12 min left*), and *Cancel* stops it. While it trains, **rendering is paused**: the
+   of 1500 · Learning normally · about 12 min left*), and *Cancel* stops it. Instead of the raw loss, the progress
+   line shows how the training is going (the Owner's decision of 2026-11-25): *Early stage training* (the first 100
+   steps or tenth of the run, too early to judge), *Learning normally* (the smoothed loss is steady or falling), or,
+   in red, *Something's wrong, consider stopping* (the smoothed loss climbed to 1.5 times its early level and stayed
+   there, or a loss was NaN, infinite or huge); hover the hint for one plain sentence. The hint is careful: the
+   normal step-to-step bounce never reads as wrong (the exact rule: `docs\architecture.html`, "Progress hint"). The
+   loss curve of the finished training stays in *What the training learned*. While it trains, **rendering is
+   paused**: the
    graphics card is the trainer's (the video model and the end-picture model are unloaded first, and the training
    starts only when the memory it needs is free; nothing is loaded or warmed up on the GPU until it ends), a new
    scene or direction is refused with that note, and the GPU worker starts again (and warms up) when it ends

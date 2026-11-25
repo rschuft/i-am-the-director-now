@@ -1512,6 +1512,20 @@ button.secondary.small.danger {
   transition: width 0.4s ease;
 }
 
+/* Post-S13 T2: the health hint on the progress line; "Something's wrong" is a warning. */
+.cast-training-health {
+  cursor: help;
+}
+
+.cast-training-health.is-wrong {
+  color: var(--error);
+  font-weight: 600;
+}
+
+.cast-training-bar.is-wrong > span {
+  background: var(--error);
+}
+
 /* --- the training result (post-S13 C2a) ------------------------------------------------------------ */
 
 .cast-train-result {
