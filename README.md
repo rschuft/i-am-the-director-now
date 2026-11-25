@@ -379,7 +379,9 @@ opening look), **Models** (models in use, the pickers and the LoRA switches), **
 and **Storage** (delete all scenes). Use the arrow keys (and Home / End) on the tabs; the window opens on the tab
 you used last (remembered by this browser), and a link such as the actor card's *Settings → Identity and look →
 Identity hold* (or `http://127.0.0.1:8765/#settings/identity`) opens Settings on that tab. In a narrow window the
-tabs wrap onto a second line. The sections:
+tabs wrap onto a second line. The **Models** tab has a sub-tab per model group (Video, Language, Image, Helper models:
+whatever groups the app reports), with the same keys, remembered the same way, and links such as
+`#settings/models/image`. The sections:
 
 - **Render size** for the **next new scene**: 576×320 (a 12 s segment renders in about
   18 s), 768×448 (the default, about 27 s), 1024×576 (about 42 s), 1280×704 (about 64 s) or
@@ -960,7 +962,14 @@ written; a LoRA is offered only for a video model of the family it was trained o
 image-edit models and their LoRAs, the duration head, BiRefNet and the face detector. For each: the file or folder
 (relative to the clone), its source (*override*, *system (downloaded)*, *default (downloaded)*, *LoRA*, *trained*), whether
 the running GPU worker (or director) has it **loaded**, what is **planned** when that differs (a pick waiting for the
-next scene), and every refusal or fallback reason. The same is served at `GET /api/settings/models`.
+next scene), and every refusal or fallback reason. The same is served at `GET /api/settings/models`. Since
+2026-11-25 (the Owner's request: "the models section is huge and needs to be broken down a bit") it shows one group at a
+time (a sub-tab each; a group with something that needs attention, such as a refusal, a fallen-back pick, a missing
+model or a pending switch, is marked with **!**). Each row shows the name, the source, the state, whether it is loaded
+and its dropdown; paths, parts, notes and "move to" wait behind the row's **Details**, while a refusal, a fallen-back
+pick or a missing model stays visible. A model's LoRAs are listed under it, one line each with their switches. The
+rules for choosing and the old-layout / not-used lists are collapsed under **How models are chosen** (a short line
+above says when there is something in them).
 
 **Picking among several.** When a slot holds more than one candidate - several checkpoints in one override slot,
 several director pairs (each in its own `director\<name>\` folder), several image-edit models, several LoRAs of one

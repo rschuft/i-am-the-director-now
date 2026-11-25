@@ -1,6 +1,7 @@
 // The Settings window's tabs (post-S13 S1 addition, the Owner's request of 2026-11-24: "The settings modal could
 // benefit from tab navigation for the conceptual groupings of concerns."). Pure: the tabs and what each holds, the
-// remembered tab (this browser), the arrow keys, and the deep links ("#settings/<tab>") other texts point to.
+// remembered tab (this browser), the arrow keys, and the deep links ("#settings/<tab>") other texts point to. Since
+// post-S13 U1 a link can also name a place inside a tab ("#settings/models/<group>": a model group's sub-tab).
 
 export type SettingsTab = "general" | "identity" | "models" | "prompts" | "storage";
 
@@ -59,16 +60,30 @@ export function nextTab(current: SettingsTab, key: string): SettingsTab | null {
   return null;
 }
 
-/** A deep link's target: ``#settings`` (open, the remembered tab: "") or ``#settings/<tab>``; null: not a link. */
+/** A deep link's target: ``#settings`` (open, the remembered tab: "") or ``#settings/<tab>[/<place>]``; null: not a
+ * link. */
 export function tabFromHash(hash: string): SettingsTab | "" | null {
   if (hash === HASH_PREFIX || hash === `${HASH_PREFIX}/`) return "";
   if (!hash.startsWith(`${HASH_PREFIX}/`)) return null;
-  const tab = hash.slice(HASH_PREFIX.length + 1);
+  const tab = hash.slice(HASH_PREFIX.length + 1).split("/")[0];
   return isTab(tab) ? tab : "";
 }
 
-export function settingsHash(tab: SettingsTab): string {
-  return `${HASH_PREFIX}/${tab}`;
+/** The place inside the tab a deep link names (post-S13 U1: ``#settings/models/<group>`` -> the group id); null when
+ * the link names none (or no tab). */
+export function placeFromHash(hash: string): string | null {
+  if (!tabFromHash(hash)) return null;
+  const rest = hash.slice(HASH_PREFIX.length + 1).split("/").slice(1).join("/");
+  if (!rest) return null;
+  try {
+    return decodeURIComponent(rest);
+  } catch {
+    return rest;
+  }
+}
+
+export function settingsHash(tab: SettingsTab, place?: string): string {
+  return place ? `${HASH_PREFIX}/${tab}/${encodeURIComponent(place)}` : `${HASH_PREFIX}/${tab}`;
 }
 
 /** How texts elsewhere name a place in Settings: "Settings → Identity and look → Identity hold". */

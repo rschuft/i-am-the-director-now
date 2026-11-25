@@ -65,7 +65,8 @@ describe("models in use (post-S13 U5)", () => {
     expect(sourceLabel("default")).toBe("default (downloaded)");
     expect(sourceLabel("override")).toBe("override");
     expect(loadedLabel(component)).toBe("loaded");
-    expect(loadedLabel({ ...component, loaded: false, loaded_path: ".local\\x" })).toBe("not loaded yet (loaded now: .local\\x)");
+    expect(loadedLabel({ ...component, loaded: false, loaded_path: ".local\\x" })).toBe("not loaded yet"); // U1: path in Details
+    expect(loadedLabel({ ...component, loaded: false })).toBe("not loaded");
     expect(loadedLabel({ ...component, loaded: null })).toBe("");
   });
 

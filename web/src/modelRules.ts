@@ -18,10 +18,11 @@ export function sourceLabel(source: string): string {
   return SOURCE_LABELS[source] ?? source;
 }
 
-/** Whether the running process has this file: "loaded", "not loaded: <what is>", or "" when unknown. */
+/** Whether the running process has this file: "loaded", "not loaded yet" (another file is loaded; post-S13 U1: its
+ * path is in the row's details), "not loaded", or "" when unknown. */
 export function loadedLabel(c: ModelComponent): string {
   if (c.loaded === true) return "loaded";
-  if (c.loaded === false) return c.loaded_path ? `not loaded yet (loaded now: ${c.loaded_path})` : "not loaded";
+  if (c.loaded === false) return c.loaded_path ? "not loaded yet" : "not loaded";
   return "";
 }
 

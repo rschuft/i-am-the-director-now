@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_TAB, SETTINGS_TABS, TAB_STORAGE_KEY, nextTab, rememberTab, rememberedTab, settingsHash, settingsPath, tabFromHash } from "./settingsTabs";
+import {
+  DEFAULT_TAB,
+  SETTINGS_TABS,
+  TAB_STORAGE_KEY,
+  nextTab,
+  placeFromHash,
+  rememberTab,
+  rememberedTab,
+  settingsHash,
+  settingsPath,
+  tabFromHash,
+} from "./settingsTabs";
 
 // The Settings window's tabs (the Owner's request of 2026-11-24).
 describe("the Settings tabs", () => {
@@ -57,6 +68,18 @@ describe("the Settings tabs", () => {
     expect(tabFromHash("#scene")).toBeNull();
     expect(tabFromHash("")).toBeNull();
     expect(settingsHash("models")).toBe("#settings/models");
+    // post-S13 U1: a place inside a tab (the Models tab's group)
+    expect(tabFromHash("#settings/models/image")).toBe("models");
+    expect(placeFromHash("#settings/models/image")).toBe("image");
+    expect(placeFromHash("#settings/models")).toBeNull();
+    expect(placeFromHash("#settings/models/")).toBeNull();
+    expect(placeFromHash("#settings")).toBeNull();
+    expect(placeFromHash("#settings/unknown/image")).toBeNull();
+    expect(placeFromHash("#scene/models/image")).toBeNull();
+    expect(placeFromHash("#settings/models/a%20b")).toBe("a b");
+    expect(placeFromHash("#settings/models/%E0%A4%A")).toBe("%E0%A4%A"); // not decodable: as written
+    expect(settingsHash("models", "director")).toBe("#settings/models/director");
+    expect(placeFromHash(settingsHash("models", "a b"))).toBe("a b");
     expect(settingsPath("identity", "Identity hold")).toBe("Settings → Identity and look → Identity hold");
     expect(settingsPath("models")).toBe("Settings → Models");
   });

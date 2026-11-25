@@ -2,7 +2,8 @@
 // I5), hold opening look (post-S13 T1), the models in use with their pickers (post-S13 U5) and the editable
 // built-in prompts, each with "Restore original". Since the Owner's request of 2026-11-24 ("tab navigation for the
 // conceptual groupings of concerns") its sections sit on tabs (settingsTabs.ts): General, Identity and look, Models,
-// Prompts, Storage; the last tab is remembered in this browser and "#settings/<tab>" links open a tab.
+// Prompts, Storage; the last tab is remembered in this browser and "#settings/<tab>" links open a tab. Post-S13 U1:
+// the Models tab has a sub-tab per model group ("#settings/models/<group>" links open one; ModelsInUse.tsx).
 // Everything is read and written through the local API; a prompt edit applies at the next direction,
 // identity hold and hold opening look at the next segment, a size at the next new scene.
 
@@ -47,6 +48,7 @@ interface SettingsDialogProps {
   onClose: () => void;
   onToneHold?: () => void; // the switch changed (the page refreshes its direction hint)
   tab?: SettingsTab | null; // a deep link's tab (null: the tab this viewer last opened)
+  place?: string | null; // post-S13 U1: a deep link's place inside its tab (the Models tab: a model group's id)
 }
 
 function browserStorage(): Storage | null {
@@ -57,7 +59,7 @@ function browserStorage(): Storage | null {
   }
 }
 
-export function SettingsDialog({ snapshot, onClose, onToneHold, tab: linked = null }: SettingsDialogProps) {
+export function SettingsDialog({ snapshot, onClose, onToneHold, tab: linked = null, place = null }: SettingsDialogProps) {
   const [settings, setSettings] = useState<SettingsView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<SettingsTab>(() => linked ?? rememberedTab(browserStorage()));
@@ -171,7 +173,7 @@ export function SettingsDialog({ snapshot, onClose, onToneHold, tab: linked = nu
               )}
             </>
           )}
-          {tab === "models" && <ModelsInUseSection />}
+          {tab === "models" && <ModelsInUseSection group={linked === "models" ? place : null} />}
           {settings && tab === "prompts" && (
             <section className="settings-section" data-testid="settings-prompts">
               <h3>Prompts</h3>

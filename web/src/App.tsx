@@ -39,7 +39,7 @@ import { setProblem, triggerHint } from "./referenceRules";
 import { toneDirectHint } from "./toneRules";
 import { SettingsDialog } from "./Settings";
 import { SeedFrame } from "./SeedFrame";
-import { tabFromHash, type SettingsTab } from "./settingsTabs";
+import { placeFromHash, tabFromHash, type SettingsTab } from "./settingsTabs";
 import { FitModes, StartImage, StartModes, useStartView } from "./StartImage";
 import { canStart, MODE_HELP, type StartMode, type StartResultView } from "./startRules";
 import type { FrameBox } from "./framingRules";
@@ -153,11 +153,13 @@ export function App() {
   const seedChoose = useRef<HTMLButtonElement>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null); // a deep link's tab ("#settings/<tab>")
+  const [settingsPlace, setSettingsPlace] = useState<string | null>(null); // post-S13 U1: "#settings/models/<group>"
   useEffect(() => {
     const follow = () => {
       const target = tabFromHash(window.location.hash);
       if (target === null) return;
       setSettingsTab(target || null);
+      setSettingsPlace(placeFromHash(window.location.hash));
       setSettingsOpen(true);
     };
     follow();
@@ -167,6 +169,7 @@ export function App() {
   const closeSettings = useCallback(() => {
     setSettingsOpen(false);
     setSettingsTab(null);
+    setSettingsPlace(null);
     if (tabFromHash(window.location.hash) !== null) {
       window.history.replaceState(null, "", window.location.pathname + window.location.search); // the link is used
     }
@@ -297,6 +300,7 @@ export function App() {
         <SettingsDialog
           snapshot={snapshot}
           tab={settingsTab}
+          place={settingsPlace}
           onClose={closeSettings}
           onToneHold={() => dispatch({ type: "resync" })}
         />

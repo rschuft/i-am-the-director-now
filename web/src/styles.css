@@ -2334,3 +2334,115 @@ button.link.danger-link {
   cursor: not-allowed;
   opacity: 0.5;
 }
+
+/* Post-S13 U1: Settings > Models broken down: a sub-tab per model group, compact rows with a "Details" disclosure,
+   each model's LoRAs under it, the group-wide notes collapsed. */
+.models-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 4px;
+}
+.models-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--muted);
+  padding: 3px 12px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.models-tab.on {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.models-tab:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+.models-attention {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--error);
+  color: var(--bg);
+  font-size: 11px;
+  font-weight: 700;
+}
+.models-group-status {
+  margin: 6px 0 4px;
+}
+.models-warning {
+  color: var(--accent);
+  margin: 2px 0;
+}
+.models-more > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  width: max-content;
+}
+.models-more > summary:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+.models-more[open] > summary {
+  color: var(--text);
+}
+.models-more-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 4px 0 2px 14px;
+}
+.models-about {
+  margin: 2px 0 4px;
+}
+.models-about > summary {
+  font-size: 13px;
+}
+.models-picker select {
+  max-width: 100%;
+}
+.models-head .models-picker {
+  margin-left: auto;
+}
+.pill-in-use {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+.models-loras {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0 0 0 14px;
+  border-left: 2px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.models-lora {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+}
+.models-lora .models-lora-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.models-attention-notes .field-error {
+  margin: 0;
+}
+.models-sub-title {
+  margin: 10px 0 4px;
+  font-size: 13px;
+}
+.models-attention-notes {
+  list-style: none;
+  padding-left: 0;
+}

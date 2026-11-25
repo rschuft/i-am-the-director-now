@@ -2,9 +2,29 @@
 // folder it comes from (relative to the clone), its source, whether the running process has it loaded, the pickers
 // for slots with several candidates, LoRA on/off switches, and every refusal, fallback and "move to" note. Post-S13 L7:
 // sections Video / Image / Language, each model with its parts and each part's source and path.
+// Post-S13 U1 (the Owner's request of 2026-11-25: "the models section is huge and needs to be broken down a bit"): a
+// sub-tab per model group the API returns (remembered in this browser; "#settings/models/<group>" links), compact rows
+// (name, source, state, picker; anything that needs attention) with the rest behind a per-row "Details" disclosure,
+// each model's LoRAs under it, and the group-wide notes in a collapsed "How models are chosen" (modelGroups.ts).
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ApiError, fetchModels, putModelPick, type ModelComponent, type ModelGroup, type ModelsView } from "./api";
+import {
+  activeGroup,
+  arrangeGroup,
+  attentionLines,
+  detailNotes,
+  groupHint,
+  groupIds,
+  groupLabel,
+  groupNeedsAttention,
+  hasDetails,
+  loraName,
+  nextGroup,
+  notesWarnings,
+  rememberGroup,
+  rememberedGroup,
+} from "./modelGroups";
 import {
   loadedLabel,
   loraDetails,
@@ -23,11 +43,27 @@ function message(err: unknown): string {
   return String(err);
 }
 
-export function ModelsInUseSection() {
+function browserStorage(): Storage | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+type OnPick = (key: string, choice: string | null) => void;
+
+export function ModelsInUseSection({ group: linked = null }: { group?: string | null }) {
   const [view, setView] = useState<ModelsView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [wanted, setWanted] = useState<string | null>(() => linked ?? rememberedGroup(browserStorage()));
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  useEffect(() => {
+    if (linked) setWanted(linked); // a link followed while the window is open
+  }, [linked]);
 
   useEffect(() => {
     let live = true;
@@ -39,6 +75,12 @@ export function ModelsInUseSection() {
       live = false;
     };
   }, []);
+
+  const ids = groupIds(view);
+  const active = activeGroup(ids, wanted);
+  useEffect(() => {
+    if (active) rememberGroup(browserStorage(), active);
+  }, [active]);
 
   const pick = async (key: string, choice: string | null) => {
     setSaving(true);
@@ -53,6 +95,16 @@ export function ModelsInUseSection() {
     }
   };
 
+  const onGroupKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    const next = nextGroup(ids, active, event.key);
+    if (!next) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setWanted(next);
+    tabRefs.current[next]?.focus();
+  };
+
+  const shown = view?.groups.find((g) => g.id === active) ?? null;
   return (
     <section className="settings-section" data-testid="settings-models">
       <h3>Models in use</h3>
@@ -60,31 +112,58 @@ export function ModelsInUseSection() {
       {!loading && !view && !error && <p className="field-note">Not available in this runtime.</p>}
       {view && (
         <>
-          <p className="field-note" data-testid="models-order">
-            {view.order}
-          </p>
-          {view.moves.length > 0 && (
-            <div className="models-moves" data-testid="models-moves">
-              <strong>In the old folder layout (used as before):</strong>
-              <ul>
-                {view.moves.map((m) => (
-                  <li key={m.from}>
-                    <code>{m.from}</code> → move to <code>{m.to}</code>
-                  </li>
-                ))}
-              </ul>
+          <ModelsNotes view={view} />
+          <div
+            className="models-tabs"
+            role="tablist"
+            aria-label="Model groups"
+            data-testid="models-groups"
+            onKeyDown={onGroupKey}
+          >
+            {view.groups.map((g) => {
+              const on = g.id === active;
+              const attention = groupNeedsAttention(g);
+              const hint = groupHint(g);
+              return (
+                <button
+                  key={g.id}
+                  ref={(el) => {
+                    tabRefs.current[g.id] = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  id={`models-tab-${g.id}`}
+                  aria-selected={on}
+                  aria-controls={`models-panel-${g.id}`}
+                  tabIndex={on ? 0 : -1}
+                  className={`models-tab ${on ? "on" : ""}`}
+                  data-testid={`models-tab-${g.id}`}
+                  data-group={g.id}
+                  data-attention={attention ? "true" : undefined}
+                  title={[hint, attention ? "something here needs your attention" : null].filter(Boolean).join(" · ") || undefined}
+                  onClick={() => setWanted(g.id)}
+                >
+                  {groupLabel(g)}
+                  {attention && (
+                    <span className="models-attention" aria-hidden="true">
+                      !
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          {shown && (
+            <div
+              className="models-panel"
+              role="tabpanel"
+              id={`models-panel-${shown.id}`}
+              aria-labelledby={`models-tab-${shown.id}`}
+              data-testid="models-panel"
+              data-group={shown.id}
+            >
+              <ModelGroupView key={shown.id} group={shown} saving={saving} onPick={pick} />
             </div>
-          )}
-          {view.disabled.length > 0 && (
-            <p className="field-note">Ignored by IATDN_DISABLE_OVERRIDES: {view.disabled.join(", ")}.</p>
-          )}
-          {view.groups.map((g) => (
-            <ModelGroupView key={g.id} group={g} saving={saving} onPick={pick} />
-          ))}
-          {view.unassigned.length > 0 && (
-            <p className="field-note">
-              Not used: {view.unassigned.map((u) => `${u.slot}: ${u.reason ?? ""}`).join("; ")}
-            </p>
           )}
         </>
       )}
@@ -93,155 +172,295 @@ export function ModelsInUseSection() {
   );
 }
 
-function ModelGroupView({
-  group,
-  saving,
-  onPick,
-}: {
-  group: ModelGroup;
-  saving: boolean;
-  onPick: (key: string, choice: string | null) => void;
-}) {
+/** The group-wide texts: a short warning line for old-layout folders and unused entries, the lists and the rules in a
+ * collapsed "How models are chosen". */
+function ModelsNotes({ view }: { view: ModelsView }) {
+  const warnings = notesWarnings(view);
   return (
-    <div className="models-group" data-testid={`models-group-${group.id}`}>
-      <h4>{group.title}</h4>
-      {group.applies_to && <p className="field-note">A change applies at {group.applies_to}.</p>}
-      {group.bundle && (
-        <p className={`field-note ${group.bundle.pending ? "models-pending" : ""}`} data-testid={`models-bundle-${group.id}`}>
-          {group.bundle.note}
+    <div className="models-notes-top">
+      {warnings.map((w) => (
+        <p key={w} className="field-note models-warning" data-testid="models-warning">
+          {w}
         </p>
-      )}
-      <ul className="models-list">
-        {group.components.map((c) => (
-          <ModelRow key={c.id} c={c} saving={saving} onPick={onPick} />
-        ))}
-      </ul>
+      ))}
+      <details className="models-more models-about" data-testid="models-about">
+        <summary>How models are chosen</summary>
+        <p className="field-note" data-testid="models-order">
+          {view.order}
+        </p>
+        {view.disabled.length > 0 && (
+          <p className="field-note" data-testid="models-disabled">
+            Ignored by IATDN_DISABLE_OVERRIDES: {view.disabled.join(", ")}.
+          </p>
+        )}
+        {view.moves.length > 0 && (
+          <div className="models-moves" data-testid="models-moves">
+            <strong>In the old folder layout (used as before):</strong>
+            <ul>
+              {view.moves.map((m) => (
+                <li key={m.from}>
+                  <code>{m.from}</code> → move to <code>{m.to}</code>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {view.unassigned.length > 0 && (
+          <p className="field-note" data-testid="models-unassigned">
+            Not used: {view.unassigned.map((u) => `${u.slot}: ${u.reason ?? ""}`).join("; ")}
+          </p>
+        )}
+      </details>
     </div>
   );
 }
 
-function ModelRow({
-  c,
-  saving,
-  onPick,
-}: {
-  c: ModelComponent;
-  saving: boolean;
-  onPick: (key: string, choice: string | null) => void;
-}) {
-  const loaded = loadedLabel(c);
-  const details = loraDetails(c);
-  const fallback = c.picker ? pickerFallback(c.picker) : null;
+function ModelGroupView({ group, saving, onPick }: { group: ModelGroup; saving: boolean; onPick: OnPick }) {
+  const layout = arrangeGroup(group);
+  const hint = groupHint(group);
   return (
-    <li className={`models-row state-${c.state.replace(/\s+/g, "-")}`} data-testid={`model-${c.id}`}>
-      <div className="models-head">
-        <strong>{c.label}</strong>
-        <span className="pill" data-testid={`model-${c.id}-source`}>
-          {sourceLabel(c.source)}
-        </span>
-        {c.state !== "in use" && <span className="pill pill-edited">{c.state}</span>}
-        {loaded && <span className="muted">{loaded}</span>}
-      </div>
-      {c.path && (
-        <code className="models-path" data-testid={`model-${c.id}-path`}>
-          {c.path}
-        </code>
+    <div className="models-group" data-testid={`models-group-${group.id}`}>
+      {(hint || group.applies_to || group.bundle) && (
+        <p className="field-note models-group-status">
+          {hint && <span>{hint.charAt(0).toUpperCase() + hint.slice(1)}. </span>}
+          {group.applies_to && <span>A change applies at {group.applies_to}. </span>}
+          {group.bundle && (
+            <span className={group.bundle.pending ? "models-pending" : ""} data-testid={`models-bundle-${group.id}`}>
+              {group.bundle.note}
+            </span>
+          )}
+        </p>
       )}
-      {details && <span className="muted models-details">{details}</span>}
-      {c.parts && c.parts.length > 0 && (
-        <ul className="models-parts" data-testid={`model-${c.id}-parts`}>
-          {c.parts.map((p) => (
-            <li key={p.name} data-testid={`model-${c.id}-part-${p.name}`}>
-              <span className="muted">{p.name}</span> <span className="pill">{sourceLabel(p.source)}</span>{" "}
-              <code className="models-path">{p.path}</code>
-            </li>
-          ))}
-        </ul>
-      )}
-      {c.picker && (
-        <label className="models-picker">
-          <span className="muted">Use: </span>
-          <select
-            data-testid={`model-${c.id}-picker`}
-            value={c.picker.selected ?? ""}
-            disabled={saving}
-            onChange={(e) => onPick(c.picker!.key, e.target.value === "" ? null : e.target.value)}
-          >
-            {pickerChoices(c.picker).map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
+      <ul className="models-list">
+        {layout.rows.map((r) => (
+          <ModelRow key={r.component.id} c={r.component} loras={r.loras} saving={saving} onPick={onPick} />
+        ))}
+      </ul>
+      {layout.loose.length > 0 && (
+        <div className="models-loose" data-testid={`models-group-${group.id}-loose`}>
+          <h4 className="models-sub-title">LoRAs of a model not shown here</h4>
+          <ul className="models-loras">
+            {layout.loose.map((l) => (
+              <LoraRow key={l.id} c={l} name={l.label} saving={saving} onPick={onPick} />
             ))}
-          </select>
-          <span className="muted"> (applies at {c.picker.applies_to})</span>
-        </label>
+          </ul>
+        </div>
       )}
+    </div>
+  );
+}
+
+function Picker({ c, saving, onPick }: { c: ModelComponent; saving: boolean; onPick: OnPick }) {
+  if (!c.picker) return null;
+  const picker = c.picker;
+  return (
+    <label className="models-picker">
+      <span className="muted">Use: </span>
+      <select
+        data-testid={`model-${c.id}-picker`}
+        value={picker.selected ?? ""}
+        disabled={saving}
+        title={`A change applies at ${picker.applies_to}.`}
+        onChange={(e) => onPick(picker.key, e.target.value === "" ? null : e.target.value)}
+      >
+        {pickerChoices(picker).map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+/** What needs the Owner's attention: a pick that fell back, a refusal, a missing model. Never behind the disclosure. */
+function Attention({ c }: { c: ModelComponent }) {
+  const fallback = c.picker ? pickerFallback(c.picker) : null;
+  const lines = attentionLines(c);
+  return (
+    <>
       {fallback && (
         <p className="field-error" data-testid={`model-${c.id}-fallback`}>
           {fallback}
         </p>
       )}
-      {c.switch && (
-        <button
-          type="button"
-          role="switch"
-          aria-checked={c.switch.on}
-          disabled={saving}
-          className={`director-switch small ${c.switch.on ? "on" : "off"}`}
-          data-testid={`model-${c.id}-switch`}
-          onClick={() => onPick(c.switch!.key, c.switch!.on ? "off" : "on")}
-        >
-          <span className="switch-track" aria-hidden="true">
-            <span className="switch-thumb" />
-          </span>
-          <span className="switch-label">
-            {switchLabel(c)} · applies at {c.switch.applies_to}
-          </span>
-        </button>
-      )}
-      {c.uses && c.uses.length > 0 && (
-        <div className="lora-uses" data-testid={`model-${c.id}-uses`}>
-          <span className="muted">Use for: </span>
-          {c.uses.map((u) => (
-            <button
-              key={u.use}
-              type="button"
-              role="switch"
-              aria-checked={u.on}
-              disabled={saving || !u.available}
-              title={useTitle(u)}
-              className={`use-switch ${u.on ? "on" : "off"}${u.in_use ? " in-use" : ""}`}
-              data-testid={`model-${c.id}-use-${u.use}`}
-              onClick={() => onPick(u.key, u.on ? "off" : "on")}
-            >
-              {u.label}: {useStateLabel(u)}
-            </button>
-          ))}
-        </div>
-      )}
-      {c.uses && useNotes(c.uses).length > 0 && (
-        <ul className="models-notes" data-testid={`model-${c.id}-use-notes`}>
-          {useNotes(c.uses).map((n) => (
-            <li key={n} className="field-note">
+      {lines.length > 0 && (
+        <ul className="models-notes models-attention-notes" data-testid={`model-${c.id}-attention`}>
+          {lines.map((n, i) => (
+            <li key={i} className="field-error">
               {n}
             </li>
           ))}
         </ul>
       )}
-      {c.move_to && (
-        <p className="field-note" data-testid={`model-${c.id}-move`}>
-          Move to <code>{c.move_to}</code>
-        </p>
+    </>
+  );
+}
+
+/** The per-row "Details": paths, parts, the loaded file when it differs, LoRA details, notes, the move. */
+function Details({ c }: { c: ModelComponent }) {
+  if (!hasDetails(c)) return null;
+  const details = loraDetails(c);
+  const notes = detailNotes(c);
+  const uses = c.uses ? useNotes(c.uses) : [];
+  return (
+    <details className="models-more" data-testid={`model-${c.id}-details`}>
+      <summary>Details</summary>
+      <div className="models-more-body">
+        {c.path && (
+          <code className="models-path" data-testid={`model-${c.id}-path`}>
+            {c.path}
+          </code>
+        )}
+        {c.loaded_path && (
+          <span className="muted" data-testid={`model-${c.id}-loaded-now`}>
+            Loaded now: <code className="models-path">{c.loaded_path}</code>
+          </span>
+        )}
+        {details && <span className="muted models-details">{details}</span>}
+        {c.parts && c.parts.length > 0 && (
+          <ul className="models-parts" data-testid={`model-${c.id}-parts`}>
+            {c.parts.map((p) => (
+              <li key={p.name} data-testid={`model-${c.id}-part-${p.name}`}>
+                <span className="muted">{p.name}</span> <span className="pill">{sourceLabel(p.source)}</span>{" "}
+                <code className="models-path">{p.path}</code>
+              </li>
+            ))}
+          </ul>
+        )}
+        {c.picker && <span className="muted">A pick applies at {c.picker.applies_to}.</span>}
+        {uses.length > 0 && (
+          <ul className="models-notes" data-testid={`model-${c.id}-use-notes`}>
+            {uses.map((n) => (
+              <li key={n} className="field-note">
+                {n}
+              </li>
+            ))}
+          </ul>
+        )}
+        {c.move_to && (
+          <p className="field-note" data-testid={`model-${c.id}-move`}>
+            Move to <code>{c.move_to}</code>
+          </p>
+        )}
+        {notes.length > 0 && (
+          <ul className="models-notes" data-testid={`model-${c.id}-notes`}>
+            {notes.map((n, i) => (
+              <li key={i} className="field-note">
+                {n}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </details>
+  );
+}
+
+function StatePills({ c }: { c: ModelComponent }) {
+  const loaded = loadedLabel(c);
+  return (
+    <>
+      <span className="pill" data-testid={`model-${c.id}-source`}>
+        {sourceLabel(c.source)}
+      </span>
+      <span
+        className={`pill models-state ${c.state === "in use" ? "pill-in-use" : "pill-edited"}`}
+        data-testid={`model-${c.id}-state`}
+      >
+        {c.state}
+      </span>
+      {loaded && (
+        <span className="muted" data-testid={`model-${c.id}-loaded`}>
+          {loaded}
+        </span>
       )}
-      {c.notes.length > 0 && (
-        <ul className="models-notes" data-testid={`model-${c.id}-notes`}>
-          {c.notes.map((n, i) => (
-            <li key={i} className="field-note">
-              {n}
-            </li>
+    </>
+  );
+}
+
+function ModelRow({
+  c,
+  loras,
+  saving,
+  onPick,
+}: {
+  c: ModelComponent;
+  loras: ModelComponent[];
+  saving: boolean;
+  onPick: OnPick;
+}) {
+  return (
+    <li className={`models-row state-${c.state.replace(/\s+/g, "-")}`} data-testid={`model-${c.id}`}>
+      <div className="models-head">
+        <strong>{c.label}</strong>
+        <StatePills c={c} />
+        <Picker c={c} saving={saving} onPick={onPick} />
+      </div>
+      <Attention c={c} />
+      <Details c={c} />
+      {loras.length > 0 && (
+        <ul className="models-loras" data-testid={`model-${c.id}-loras`} aria-label={`LoRAs of ${c.label}`}>
+          {loras.map((l) => (
+            <LoraRow key={l.id} c={l} name={loraName(l)} saving={saving} onPick={onPick} />
           ))}
         </ul>
       )}
+    </li>
+  );
+}
+
+/** A LoRA under its model, on one line: its name, source, state, its picker, its switch or its switches per use. */
+function LoraRow({ c, name, saving, onPick }: { c: ModelComponent; name: string; saving: boolean; onPick: OnPick }) {
+  return (
+    <li className={`models-lora state-${c.state.replace(/\s+/g, "-")}`} data-testid={`model-${c.id}`}>
+      <div className="models-head">
+        <span className="models-lora-name" title={c.label}>
+          {name}
+        </span>
+        <StatePills c={c} />
+        <Picker c={c} saving={saving} onPick={onPick} />
+        {c.switch && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={c.switch.on}
+            disabled={saving}
+            className={`director-switch small ${c.switch.on ? "on" : "off"}`}
+            data-testid={`model-${c.id}-switch`}
+            title={`A change applies at ${c.switch.applies_to}.`}
+            onClick={() => onPick(c.switch!.key, c.switch!.on ? "off" : "on")}
+          >
+            <span className="switch-track" aria-hidden="true">
+              <span className="switch-thumb" />
+            </span>
+            <span className="switch-label">
+              {switchLabel(c)} · applies at {c.switch.applies_to}
+            </span>
+          </button>
+        )}
+        {c.uses && c.uses.length > 0 && (
+          <span className="lora-uses" data-testid={`model-${c.id}-uses`}>
+            {c.uses.map((u) => (
+              <button
+                key={u.use}
+                type="button"
+                role="switch"
+                aria-checked={u.on}
+                disabled={saving || !u.available}
+                title={useTitle(u)}
+                className={`use-switch ${u.on ? "on" : "off"}${u.in_use ? " in-use" : ""}`}
+                data-testid={`model-${c.id}-use-${u.use}`}
+                onClick={() => onPick(u.key, u.on ? "off" : "on")}
+              >
+                {u.label}: {useStateLabel(u)}
+              </button>
+            ))}
+          </span>
+        )}
+      </div>
+      <Attention c={c} />
+      <Details c={c} />
     </li>
   );
 }
