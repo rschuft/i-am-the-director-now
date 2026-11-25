@@ -4,7 +4,7 @@
 // subject can be bound to one identity LoRA the launch loaded (its trigger joins that person's description).
 // Post-S13 L1a: a subject can be filled from a cast actor (its crops, name, views and LoRA).
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   addActorReference,
   addReference,
@@ -20,6 +20,7 @@ import {
 } from "./api";
 import {
   canAdd,
+  draftKey,
   labelProblem,
   loraOptionText,
   MAX_LABEL_CHARS,
@@ -440,8 +441,6 @@ interface DraftProps {
 
 export function DraftReferences({ drafts, onChange }: DraftProps) {
   const input = useRef<HTMLInputElement>(null);
-  const urls = useMemo(() => drafts.map((d) => URL.createObjectURL(d.file)), [drafts]);
-  useEffect(() => () => urls.forEach((u) => URL.revokeObjectURL(u)), [urls]);
   const update = (index: number, patch: Partial<DraftReference>) =>
     onChange(drafts.map((d, i) => (i === index ? { ...d, ...patch } : d)));
 
@@ -461,9 +460,9 @@ export function DraftReferences({ drafts, onChange }: DraftProps) {
             const others = drafts.filter((_, j) => j !== index);
             const problem = draft.label ? labelProblem(draft.label, others.map((o) => o.label)) : null;
             return (
-              <li key={urls[index]} className="ref-item" data-testid="draft-item" data-slot={index + 1}>
+              <li key={draftKey(draft.file)} className="ref-item" data-testid="draft-item" data-slot={index + 1}>
                 <span className="ref-thumb">
-                  <img src={urls[index]} alt="" />
+                  <DraftThumb file={draft.file} />
                   <span className="ref-slot">{index + 1}</span>
                 </span>
                 <span className="ref-fields">
@@ -536,4 +535,16 @@ export function DraftReferences({ drafts, onChange }: DraftProps) {
       )}
     </div>
   );
+}
+
+// Post-S13 U2: one object URL per draft image, made when its row mounts and revoked when the row goes (or the
+// panel closes); typing a label, moving the row or changing its role keeps it.
+function DraftThumb({ file }: { file: File }) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    const made = URL.createObjectURL(file);
+    setUrl(made);
+    return () => URL.revokeObjectURL(made);
+  }, [file]);
+  return url ? <img src={url} alt="" /> : null;
 }

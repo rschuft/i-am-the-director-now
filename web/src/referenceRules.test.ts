@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   USE_NOTE,
   canAdd,
+  draftKey,
   identityHoldNote,
   choosableMechanisms,
   labelProblem,
@@ -77,5 +78,19 @@ describe("reference set rules", () => {
     expect(choosableMechanisms(both).map((m) => m.id)).toEqual(["ingredients", "msr"]);
     expect(choosableMechanisms([{ id: "ingredients", available: false }, { id: "msr", available: true }])).toEqual([]);
     expect(choosableMechanisms(null)).toEqual([]);
+  });
+});
+
+describe("draft reference keys (post-S13 U2)", () => {
+  it("keeps one key per file object across edits, moves and removals", () => {
+    const a = new File(["a"], "a.png");
+    const b = new File(["a"], "a.png"); // the same name and bytes, chosen again: another draft
+    const drafts = [{ file: a, label: "" }, { file: b, label: "" }];
+    const keys = drafts.map((d) => draftKey(d.file));
+    expect(new Set(keys).size).toBe(2);
+    const typed = drafts.map((d, i) => (i === 0 ? { ...d, label: "B" } : d)); // a label keystroke: a new list
+    expect(typed.map((d) => draftKey(d.file))).toEqual(keys);
+    expect(moved(typed, 1, -1).map((d) => draftKey(d.file))).toEqual([keys[1], keys[0]]);
+    expect(typed.filter((d) => d.file !== a).map((d) => draftKey(d.file))).toEqual([keys[1]]);
   });
 });

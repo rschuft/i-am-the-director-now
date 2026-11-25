@@ -151,3 +151,19 @@ export function triggerHint(slots: BindableSlot[]): string | null {
   const list = bound.map((b) => `${b.label}: “${b.trigger}”`).join(" · ");
   return `Director off: sent exactly as typed, so type the triggers yourself: ${list}. ${LORA_EFFECT_NOTE}`;
 }
+
+// Post-S13 U2: a draft reference's React key. The image's File object is the draft's identity (each file chosen is
+// a new object), so its row keeps its key, its label input and its thumbnail while the drafts list changes around it.
+const draftKeys = new WeakMap<object, string>();
+let nextDraftKey = 0;
+
+/** A key that stays the same for the same file object and differs between file objects. */
+export function draftKey(file: object): string {
+  let key = draftKeys.get(file);
+  if (key === undefined) {
+    nextDraftKey += 1;
+    key = `draft-${nextDraftKey}`;
+    draftKeys.set(file, key);
+  }
+  return key;
+}
