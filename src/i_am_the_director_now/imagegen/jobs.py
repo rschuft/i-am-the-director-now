@@ -77,7 +77,11 @@ LOG_NAME = "imagegen.log"
 JOBS_DIR = "sheet-jobs"
 HEADROOM_GIB = 2.0  # VRAM the driver leaves free (torch's cap), so at least 1.5 GiB stays free
 NO_MODEL = ("No image model is installed. Put an image-edit model (a diffusers folder such as Qwen-Image-Edit-2511 or "
-            "FLUX.2 [klein] 4B) in .local\\models\\overrides\\image\\<name>\\ and press Make reference sheet again.")  # fmt: skip
+            "FLUX.2 [klein] 4B) in .local\\models\\image\\<name>\\ and press Make reference sheet again.")  # fmt: skip
+# Post-S13 U5: a LoRA of no known role switched on by hand is fused at full strength (its image-model.toml strength
+# when it gives one); only the Qwen-Image-Edit recipe takes LoRAs (the FLUX.2 [klein] driver refuses any).
+EXTRA_LORA_STRENGTH = 1.0
+EXTRA_LORA_FAMILIES = ("qwen-image-edit",)
 
 
 SAME_OUTFIT = "same"  # post-S13 C2g: a redo keeps the outfit text its view was made with
@@ -187,7 +191,7 @@ class SheetRunner:
         self._cutout_model = cutout_model
         self._cutout_installed = cutout_installed
         self._spawn = spawn
-        self._scan = scan or (lambda s: detect.scan(Path(s.models_overrides_dir) / detect.IMAGE_SLOT))
+        self._scan = scan or detect.installed  # post-S13 U5: image\, lora\<base>\ and the old overrides\image\ 
         self._python = python
         self.poll_s = poll_s
         self._lock = threading.RLock()
@@ -220,6 +224,18 @@ class SheetRunner:
 
     def models(self) -> detect.ImageModels:
         return self._scan(self.settings)
+
+    def picks(self) -> dict[str, str]:
+        """The Owner's image-model and image-LoRA picks (post-S13 U5; read at each job, so a pick applies at the next
+        reference sheet)."""
+        from i_am_the_director_now.models import picks
+
+        stored = self._store.load_preferences() if self._store is not None else self._preferences
+        from i_am_the_director_now.models import layout
+
+        switch = tuple(f"{picks.LORA_ON_PREFIX}{base}:" for base in layout.IMAGE_BASES)
+        return picks.subset(picks.normalized(stored.get(picks.PREFERENCE_KEY)),
+                            lambda k: k == picks.IMAGE_MODEL or k.startswith((picks.IMAGE_LORA_PREFIX, *switch)))
 
     # -- the photos as they are or cut out (post-S13 C2f) ------------------------------------------------------
 
@@ -304,7 +320,7 @@ class SheetRunner:
                 face, outfit = pick.get(sources.FACE_ROLE), pick.get(sources.OUTFIT_ROLE)
                 if face not in ids or (outfit is not None and outfit not in ids):
                     raise SheetRejected("pick the view's photos among the actor's cropped photos")
-            if self.models().choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS) is None:
+            if self.models().choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS, self.picks()) is None:
                 raise SheetRejected(NO_MODEL)
             busy = self.host.training_busy_reason()
             if busy:
@@ -374,13 +390,14 @@ class SheetRunner:
         if current is not None:
             last[current["actor_id"]] = current
         found = self.models()
-        chosen = found.choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS)
+        chosen = found.choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS, self.picks())
         model = None
         if chosen is not None:
             m = chosen.model
             model = {"id": m.id, "family": m.family, "label": detect.FAMILIES[m.family].label, "revision": m.revision,
                      "lora": None if chosen.angle is None else chosen.angle.id,
-                     "fast": None if chosen.fast is None else {"id": chosen.fast.id, "steps": chosen.fast.steps}}  # fmt: skip
+                     "fast": None if chosen.fast is None else {"id": chosen.fast.id, "steps": chosen.fast.steps},
+                     "notes": list(chosen.notes)}  # fmt: skip
         return {"running": current if current is not None and current["running"] else None, "last": last,
                 "model": model, "available": chosen is not None, "note": None if chosen is not None else NO_MODEL,
                 "rejected": [r.to_json() for r in found.rejected], "sources": self.sources_view(),
@@ -453,10 +470,16 @@ class SheetRunner:
                     self._live = None
 
     def _prepare(self, live: _Live, job_dir: Path) -> dict[str, Any]:
-        chosen = self.models().choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS)
+        chosen = self.models().choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS, self.picks())
         if chosen is None:
             raise SheetFailed(NO_MODEL)
         model, lora, fast = chosen.model, chosen.angle, chosen.fast
+        chosen_notes = list(chosen.notes)  # post-S13 U5: a pick that fell back is recorded with the job
+        extra = list(chosen.extra)  # post-S13 U5: LoRAs of no known role switched on by hand
+        if extra and model.family not in EXTRA_LORA_FAMILIES:
+            chosen_notes.append(f"{', '.join(x.id for x in extra)}: the {detect.FAMILIES[model.family].label} recipe "
+                                "takes no LoRA, so it is not used")  # fmt: skip
+            extra = []
         fast_steps = None if fast is None else fast.steps
         live.model = model.to_json()
         live.sources_plan = self._sources_plan(live)  # post-S13 C2f
@@ -508,7 +531,8 @@ class SheetRunner:
                                            "output": str(job_dir / f"view-{kind}.png")})  # fmt: skip
         family = recipe.FAMILY_RECIPES[model.family]
         loras = []
-        for item, role_strength in ((lora, family.lora_strength), (fast, recipe.FAST_LORA_STRENGTH)):
+        for item, role_strength in ((lora, family.lora_strength), (fast, recipe.FAST_LORA_STRENGTH),
+                                    *((x, EXTRA_LORA_STRENGTH) for x in extra)):  # fmt: skip
             if item is not None:
                 strength = item.strength if item.strength is not None else role_strength
                 loras.append({"id": item.id, "role": item.role, "path": item.path, "strength": strength,
@@ -517,7 +541,7 @@ class SheetRunner:
                "scheduler": recipe.LIGHTNING_SCHEDULER if fast is not None else None,
                "headroom_gib": HEADROOM_GIB, "recipe": recipe.recipe_summary(model.family, angle, fast_steps),
                "prompts": templates.to_json(), "sources_setting": live.sources_plan["asked"],
-               "outfit": live.outfit}  # fmt: skip
+               "outfit": live.outfit, "selection_notes": list(chosen_notes)}  # fmt: skip
         (job_dir / "job.json").write_text(json.dumps(job, indent=1) + "\n", encoding="utf-8")
         return job
 

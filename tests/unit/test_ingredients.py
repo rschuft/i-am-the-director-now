@@ -447,9 +447,11 @@ def test_identity_hold_options_withhold_an_unmeasured_mechanism(monkeypatch, tmp
     monkeypatch.setattr(recipe, "INGREDIENTS_OFFERED", True)
     offered = rt_mod.identity_hold_options(None, gpu, frozenset())
     assert offered.sheet is SHEET and offered.hold_bundles == {False: GPU, "ingredients": HOLD_SHEET}
-    assert offered.variants == {GPU: (("IATDN_REFERENCE_ADAPTER", "0"),), HOLD_SHEET: (("IATDN_REFERENCE_ADAPTER", "ingredients"),)}
+    picks = ("IATDN_MODEL_PICKS", "{}")  # post-S13 U5: each variant's worker selects with the app's video picks
+    assert offered.variants == {GPU: (("IATDN_REFERENCE_ADAPTER", "0"), picks),
+                                HOLD_SHEET: (("IATDN_REFERENCE_ADAPTER", "ingredients"), picks)}  # fmt: skip
     # Post-S13 I8: the reference-sheet bundle is the official transformer's (resolver.select_ingredients_bundle).
-    assert calls == [{"disabled": frozenset(), "reference_sheet": True, "official_transformer": True}]
+    assert calls == [{"disabled": frozenset(), "reference_sheet": True, "official_transformer": True, "picks": {}}]
 
 
 def test_choosing_ingredients_mid_scene_waits_for_the_next_scene(tmp_path: Path) -> None:

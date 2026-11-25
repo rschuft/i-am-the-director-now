@@ -12,6 +12,7 @@ the same bundle id.
 from __future__ import annotations
 
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -19,8 +20,12 @@ from typing import Any
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.models.formats import read_safetensors_header
 from i_am_the_director_now.models.manifest import BUNDLE_SPECS, read_bundle_manifest
+from i_am_the_director_now.models import layout
+from i_am_the_director_now.models import picks as picks_module
 from i_am_the_director_now.models.overrides import (
     DEFAULT,
+    DIRECTOR_SLOT,
+    LTX_SLOTS,
     disabled_slots,
     FileIdentity,
     HashCache,
@@ -102,6 +107,7 @@ def _default_identities(settings: Settings, name: str, base: ResolvedBundle) -> 
 def select_bundle(
     settings: Settings, name: str, *, use_overrides: bool = True, disabled: frozenset[str] | None = None,
     reference_adapter: bool = False, reference_sheet: bool = False, official_transformer: bool = False,
+    picks: dict[str, str] | None = None,
 ) -> SelectedBundle:
     """The effective bundle ``name`` for this launch (defaults + validated overrides).
 
@@ -119,11 +125,16 @@ def select_bundle(
 
     ``official_transformer`` (post-S13 I8): the downloaded (official) transformer instead of a transformer override,
     every other slot as usual (the scene bundle of an Ingredients scene: :func:`select_ingredients_bundle`).
+
+    ``picks`` (post-S13 U5): the Owner's picks (picker key -> candidate name, :mod:`.picks`); ``None`` reads
+    ``IATDN_MODEL_PICKS`` (how the GPU worker gets the app's). Each slot's chain: the pick, else the first usable
+    candidate, else the default.
     """
     if reference_adapter and reference_sheet:
         raise ValueError("an identity-hold bundle fuses the reference adapter or the reference-sheet LoRA, not both")
     if disabled is None:
         disabled = disabled_slots()
+    picks = picks_module.normalized(picks_module.from_env() if picks is None else picks)
     if official_transformer:
         if name != "ltx":
             raise ValueError("only the LTX bundle has a transformer")
@@ -136,12 +147,14 @@ def select_bundle(
         hashes = HashCache(hash_cache_file(settings))
         defaults = {role: f.path for role, f in files.items()}
         select = select_ltx_overrides if name == "ltx" else select_director_override
-        adopted, reports = select(settings.models_overrides_dir, defaults, hashes, disabled)
+        adopted, reports = select(settings.models_overrides_dir, defaults, hashes, disabled, picks)
         if name == "ltx":
+            from i_am_the_director_now.imagegen.detect import foreign_to_ltx
+
             transformer = BUNDLE_SPECS[name].files[0]
             loras, lora_reports = select_lora_slot(
                 settings.models_overrides_dir, lambda: read_safetensors_header(defaults[transformer]), hashes, disabled,
-                trained=getattr(settings, "trained_lora_dir", None),
+                trained=getattr(settings, "trained_lora_dir", None), picks=picks, foreign=foreign_to_ltx,
             )
             reports = (*reports, *lora_reports)
         files.update(adopted)
@@ -168,17 +181,27 @@ def select_bundle(
         loras=loras,
         reference_adapter=adapters[0] if adapters else None,
         reference_sheet=sheets[0] if sheets else None,
+        picks=picks_module.subset(picks, used_pick_keys(name)),
     )
 
 
-def select_ingredients_bundle(settings: Settings, *, disabled: frozenset[str] | None = None) -> SelectedBundle:
+def used_pick_keys(name: str) -> Callable[[str], bool]:
+    """The picker keys a bundle's selection reads (post-S13 U5)."""
+    if name == "director":
+        return lambda key: key == DIRECTOR_SLOT
+    ltx_switch = f"{picks_module.LORA_ON_PREFIX}{layout.LTX_BASE}:"
+    return lambda key: key in LTX_SLOTS or key.startswith((picks_module.LORA_KIND_PREFIX, ltx_switch))
+
+
+def select_ingredients_bundle(settings: Settings, *, disabled: frozenset[str] | None = None,
+                              picks: dict[str, str] | None = None) -> SelectedBundle:
     """The GPU bundle a scene that uses Ingredients renders on (post-S13 I8, Owner decision 2026-11-23).
 
     The official (downloaded) LTX transformer, because Ingredients works only there (X5: the remix transformer pastes
     the sheet's face panel in as an inset); every other slot exactly as :func:`select_bundle` adopts it (the text
     encoder override included); the reference-sheet IC-LoRA fused. The app and the worker both select it here.
     """
-    return select_bundle(settings, "ltx", disabled=disabled, reference_sheet=True, official_transformer=True)
+    return select_bundle(settings, "ltx", disabled=disabled, reference_sheet=True, official_transformer=True, picks=picks)
 
 
 def launch_report(
@@ -186,7 +209,8 @@ def launch_report(
 ) -> dict[str, Any]:
     """The model selection of one launch, JSON-ready (relative refs only; persisted and served)."""
     return {
-        "overrides_read": "at launch only; replacing a model takes an app restart",
+        "overrides_read": ("at launch; a pick in Settings applies at the next scene (the director's at the next "
+                           "launch); replacing a model file takes an app restart"),
         "director": {**director.to_json(), "fallback_reason": director_fallback},
         "gpu": gpu.to_json(),
         "unassigned": [r.to_json() for r in unknown_entries(settings.models_overrides_dir)],

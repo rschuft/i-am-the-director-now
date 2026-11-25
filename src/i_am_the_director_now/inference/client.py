@@ -158,7 +158,7 @@ def build_worker_args(cfg: WorkerConfig, generation: int, bundle_id: str) -> lis
 def worker_environment(cfg: WorkerConfig) -> dict[str, str]:
     # No tokens or test switches inherited; the fake pipeline needs an explicit harness opt-in.
     return child_environment(
-        drop_prefixes=("HF_", "HUGGING_FACE_", "IATDN_GPU_WORKER_", "IATDN_REFERENCE_ADAPTER"),
+        drop_prefixes=("HF_", "HUGGING_FACE_", "IATDN_GPU_WORKER_", "IATDN_REFERENCE_ADAPTER", "IATDN_MODEL_PICKS"),
         extra=dict(cfg.extra_env),
     )
 
@@ -257,12 +257,18 @@ class GpuWorkerClient:
         with self._lock:
             self._target = bundle_id
 
-    def adopt(self, bundle_id: str, variants: dict[str, tuple[tuple[str, str], ...]] | None = None) -> None:
+    def adopt(self, bundle_id: str, variants: dict[str, tuple[tuple[str, str], ...]] | None = None, *,
+              keep: bool = False) -> None:
         """Serve ``bundle_id`` (and ``variants``) from the next worker start on (post-S13 L1b: the models were
-        re-selected after a LoRA was trained, while no worker ran). A running worker is not touched."""
+        re-selected after a LoRA was trained, while no worker ran). A running worker is not touched.
+
+        ``keep`` (post-S13 U5, a pick applied at a scene start): the known variants stay known too (the new ones win),
+        so a render of the scene still running on the previous bundle switches back to it rather than failing."""
         with self._lock:
             self._probe = pinned_bundle_probe(bundle_id)
-            self._variants = dict(variants or {})
+            merged = dict(self._variants) if keep else {}
+            merged.update(variants or {})
+            self._variants = merged
             self._target = None
 
     def serving(self) -> str | None:

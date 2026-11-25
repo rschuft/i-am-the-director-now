@@ -115,7 +115,7 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -398,6 +398,8 @@ class FFmpegMedia:
             root.mkdir(parents=True, exist_ok=True)
         shutil.rmtree(Path(media_root) / REMUX_DIR, ignore_errors=True)  # what a stopped app left half-written
         self.timeout_s = DEFAULT_TIMEOUT_S if timeout_s is None else timeout_s
+        # Post-S13 U5: bundle id -> the model picks and fallback notes a render on it records (None: nothing).
+        self.model_notes: Callable[[str], dict[str, Any] | None] | None = None
 
     def normalize_upload(self, source: Path, dest: Path, *, width: int, height: int,
                          framing: Any = None) -> NormalizedUpload:  # fmt: skip
@@ -415,8 +417,9 @@ class FFmpegMedia:
     def package(self, request: RenderRequest, result: Complete, direction: DirectorResult | None) -> StagedAnchor:
         from i_am_the_director_now.media.package import package_action
 
+        models = self.model_notes(request.model_bundle_id) if self.model_notes is not None else None
         packed = package_action(self.tools, staging_root=self.staging_root, request=request, result=result,
-                                direction=direction, timeout_s=self.timeout_s)  # fmt: skip
+                                direction=direction, timeout_s=self.timeout_s, models=models)  # fmt: skip
         return StagedAnchor(packed.anchor.path, packed.anchor.sha256)
 
     def stage_anchor(self, job_id: str, anchor: Path, *, width: int, height: int) -> StagedAnchor:
@@ -665,6 +668,11 @@ class SceneRuntime:
         # rendering like a training does, and the two never run together.
         self.sheets: Any = None
         self._reselect = reselect
+        # Post-S13 U5: the plain GPU bundle now adopted (the launch's, or a later selection's: a pick applied at a scene
+        # start, a LoRA trained) and what Settings > Models in use reads (domain.models_in_use.ModelsContext, set by
+        # start_scene_runtime; None in test rigs).
+        self._plain_bundle = gpu_bundle_id
+        self.models_context: Any = None
         self._renders_paused: str | None = None
         self.render_timeout_s = render_timeout_s
         self._clock = clock
@@ -843,10 +851,11 @@ class SceneRuntime:
                 raise SubmissionRejected(str(exc)) from None
             if not isinstance(hold, bool):
                 raise SubmissionRejected("the scene's Preserve styling switch is on or off")
+            self._apply_model_picks()  # post-S13 U5: a video-model pick applies at the scene start (outside the lock)
             chosen = self._choose_scene_model()  # post-S13 I8: may check the official files (outside the lock)
             with self._lock:
                 switch = None
-                if self.hold_bundles is not None and chosen.bundle_id != self._coordinator.snapshot().gpu_bundle_id:
+                if chosen.bundle_id != self._coordinator.snapshot().gpu_bundle_id:
                     switch = self._coordinator.snapshot().gpu_bundle_id
                     self._deliver(GpuBundleRequested(chosen.bundle_id, f"scene start ({chosen.model} model)",
                                                      self._clock()))  # fmt: skip
@@ -1349,7 +1358,7 @@ class SceneRuntime:
             enabled = self._identity_hold
             current = self._coordinator.snapshot().gpu_bundle_id
         if self.hold_bundles is None:
-            return scene_models.SceneModel(current, scene_models.DEFAULT, False)
+            return scene_models.SceneModel(self._plain_bundle or current, scene_models.DEFAULT, False)
         mechanism = self._mechanism() if enabled else None
         if mechanism != refs.MECHANISM_INGREDIENTS:
             return scene_models.SceneModel(self._default_bundle(enabled), scene_models.DEFAULT, False)
@@ -2423,19 +2432,7 @@ class SceneRuntime:
         self._check_open()
         if self._reselect is not None:
             selection = self._reselect()
-            hold = selection.hold
-            with self._lock:
-                self.identity_loras = tuple(selection.identity_loras)
-                if hold is not None:
-                    self.reference_adapter, self.reference_adapter_note = hold.adapter, hold.adapter_note
-                    self.reference_sheet, self.reference_sheet_note = hold.sheet, hold.sheet_note
-                    self.hold_bundles = None if hold.hold_bundles is None else dict(hold.hold_bundles)
-                    self.official_note = hold.official_note
-                if self.models is not None and selection.report is not None:
-                    self.models = {**self.models, "gpu": selection.report.get("gpu"), "reloaded": "after a LoRA trained"}
-            adopt = getattr(self.renderer, "adopt", None)
-            if adopt is not None:
-                adopt(selection.bundle_id, None if hold is None else hold.variants)
+            self._adopt_selection(selection, "after a LoRA trained")
             target = self._scene_target() if self.hold_bundles is not None else selection.bundle_id
             select = getattr(self.renderer, "select", None)
             if select is not None and self.hold_bundles is not None:
@@ -2451,6 +2448,185 @@ class SceneRuntime:
                 error = (str(exc).splitlines()[0][:300] if str(exc) else type(exc).__name__)
                 _startup_log.warning("GPU worker restart after training failed (the next render retries): %s", error)
         return {"loaded": [lora.id for lora in self.identity_loras], "worker_error": error}
+
+    def _adopt_selection(self, selection: GpuSelection, why: str, *, keep: bool = False,
+                         previous: dict[str, Any] | None = None) -> None:  # fmt: skip
+        """Adopt re-selected GPU models: identity LoRAs, identity-hold options and bundles, the plain bundle, and the
+        GPU client's bundle and variants (``keep``: the known variants stay known, plus ``previous`` ones, post-S13
+        U5)."""
+        hold = selection.hold
+        with self._lock:
+            self.identity_loras = tuple(selection.identity_loras)
+            if hold is not None:
+                self.reference_adapter, self.reference_adapter_note = hold.adapter, hold.adapter_note
+                self.reference_sheet, self.reference_sheet_note = hold.sheet, hold.sheet_note
+                self.hold_bundles = None if hold.hold_bundles is None else dict(hold.hold_bundles)
+                self.official_note = hold.official_note
+            if self.models is not None and selection.report is not None:
+                self.models = {**self.models, "gpu": selection.report.get("gpu"), "reloaded": why}
+            self._plain_bundle = selection.bundle_id
+            ctx = self.models_context
+            if ctx is not None:
+                ctx.remember(selection)
+                ctx.plain, ctx.adopted_picks, ctx.planned = selection.bundle_id, dict(selection.picks), None
+        variants = dict(hold.variants or {}) if hold is not None and hold.variants else {}
+        if not variants:  # post-S13 U5: the plain bundle is a variant too, with the picks its worker selects with
+            from i_am_the_director_now.models import picks as model_picks
+
+            variants[selection.bundle_id] = ((model_picks.PICKS_ENV, model_picks.to_env(selection.picks)),)
+        adopt = getattr(self.renderer, "adopt", None)
+        if adopt is not None:
+            if keep:
+                adopt(selection.bundle_id, {**(previous or {}), **variants}, keep=True)
+            else:
+                adopt(selection.bundle_id, None if hold is None else hold.variants)
+
+    def _apply_model_picks(self) -> None:
+        """Post-S13 U5: at a scene start, the video-model picks made since the last selection are adopted: the GPU
+        models are selected again with them (each slot's chain: the pick, else the first usable candidate, else the
+        default) and the scene starts on that bundle (the scene-start switch). A failed selection keeps the current
+        models, logged and shown in Models in use."""
+        ctx = self.models_context
+        if ctx is None or ctx.reselect is None or not ctx.dirty:
+            return
+        previous_plain, previous_picks = self._plain_bundle, dict(ctx.adopted_picks)
+        try:
+            selection = ctx.reselect()
+        except Exception as exc:  # noqa: BLE001 - the scene starts on the current models
+            ctx.planned = None
+            _startup_log.warning("model picks not applied (the current models stay): %s", str(exc).splitlines()[0][:300])
+            return
+        from i_am_the_director_now.models import picks as model_picks
+
+        # A render of the scene still running on the previous plain bundle can switch back to it (its own picks).
+        previous = {previous_plain: ((model_picks.PICKS_ENV, model_picks.to_env(previous_picks)),)} \
+            if previous_plain and previous_plain != selection.bundle_id else {}  # fmt: skip
+        self._adopt_selection(selection, "model picks applied at a scene start", keep=True, previous=previous)
+        _startup_log.info("model picks applied at a scene start: GPU bundle %s", selection.bundle_id)
+
+    # -- Settings > Models in use (post-S13 U5) ---------------------------------------------------------------------
+
+    def model_picks(self) -> dict[str, str]:
+        ctx = self.models_context
+        return {} if ctx is None else ctx.picks()
+
+    def set_model_pick(self, key: str, choice: str | None) -> dict[str, Any]:
+        """Store (or clear) one pick and say when it applies; a video pick is selected at once (its files checked and
+        hashed, so the panel shows the planned files and any fallback), adopted at the next scene start."""
+        from i_am_the_director_now.domain import models_in_use as miu
+
+        self._check_open()
+        ctx = self.models_context
+        if ctx is None:
+            raise SubmissionRejected("model picks are not available in this runtime")
+        try:
+            miu.set_pick(ctx, key, choice)
+        except miu.PickRejected as exc:
+            raise SubmissionRejected(str(exc)) from None
+        if miu.is_video_key(key) and ctx.reselect is not None:
+            if ctx.dirty:
+                try:
+                    planned = ctx.reselect()
+                except Exception as exc:  # noqa: BLE001 - shown; the next scene start tries again
+                    planned = None
+                    _startup_log.warning("model picks: the planned selection failed: %s", str(exc).splitlines()[0][:300])
+                ctx.planned = planned
+                if planned is not None:
+                    ctx.remember(planned)
+            else:
+                ctx.planned = None
+        if miu.is_director_key(key):
+            ctx.director_planned = None
+        return self.models_in_use()
+
+    def models_in_use(self) -> dict[str, Any] | None:
+        """Settings > Models in use: every model component, where it is, its source, what is loaded vs planned, and
+        every refusal or fallback (``domain.models_in_use``)."""
+        from i_am_the_director_now.domain import models_in_use as miu
+
+        ctx = self.models_context
+        if ctx is None:
+            return None
+        serving = getattr(self.renderer, "serving", None)
+        loaded = serving() if serving is not None else None
+        with self._lock:
+            scene = self._coordinator.snapshot().gpu_bundle_id
+            hold_bundles = None if self.hold_bundles is None else dict(self.hold_bundles)
+        planned_selection = ctx.planned if ctx.dirty else None
+        if planned_selection is not None:
+            hold = planned_selection.hold
+            plan_holds = None if hold is None or hold.hold_bundles is None else dict(hold.hold_bundles)
+            planned_id = self._scene_bundle_with(plan_holds, planned_selection.bundle_id)
+        else:
+            planned_id = self._scene_bundle_with(hold_bundles, self._plain_bundle)
+        planned = ctx.bundles.get(planned_id) or ctx.bundles.get(ctx.plain)
+        bound = {}
+        rows = getattr(getattr(self.cast, "rows", None), "actors", None)
+        if rows is not None:
+            try:
+                bound = {a["lora_id"]: a["name"] for a in rows() if a["lora_id"]}
+            except Exception:  # noqa: BLE001 - names are a convenience
+                bound = {}
+        groups = []
+        if planned is not None:
+            group = miu.video_group(ctx, planned=planned, loaded_id=loaded, scene_id=scene or None, bound=bound)
+            if ctx.dirty and planned_selection is None:
+                group["bundle"]["note"] += " The new picks could not be selected yet; the next scene start tries again."
+            groups.append(group)
+        picks = ctx.picks()
+        director_plan = None
+        if ctx.director is not None:
+            if picks.get("director") != ctx.director.picks.get("director"):
+                if ctx.director_planned is None:
+                    try:
+                        from i_am_the_director_now.models.resolver import select_bundle
+
+                        ctx.director_planned = select_bundle(ctx.settings, "director", disabled=ctx.disabled,
+                                                             picks=picks_subset(picks, "director"))  # fmt: skip
+                    except Exception:  # noqa: BLE001 - the running one is shown
+                        ctx.director_planned = None
+                director_plan = ctx.director_planned
+            groups.append(miu.director_group(ctx, running=ctx.director, planned=director_plan,
+                                             fallback=ctx.director_fallback))  # fmt: skip
+        from i_am_the_director_now.imagegen import detect
+
+        found = detect.installed(ctx.settings)
+        stills = getattr(self, "stills", None)
+        klein = next((m for m in found.models if m.family == "flux2-klein"), None) if stills is not None else None
+        groups.append(miu.image_group(ctx, found, miu.picks_module.subset(picks, miu.is_image_key), klein))
+        groups.append(miu.helper_group(ctx))
+        from i_am_the_director_now.models.overrides import unknown_entries
+
+        unassigned = [r.to_json() for r in unknown_entries(ctx.settings.models_overrides_dir)]
+        moves = miu.moves_of(groups)
+        for item in (*found.models, *found.loras):  # every folder of the old layout, used or not
+            entry = {"from": item.where, "to": item.move_to}
+            if item.move_to and entry not in moves:
+                moves.append(entry)
+        return {"groups": groups, "moves": moves, "picks": picks, "order": miu.ORDER_NOTE,
+                "unassigned": unassigned, "disabled": sorted(ctx.disabled)}  # fmt: skip
+
+    def _scene_bundle_with(self, hold_bundles: Mapping[Any, str] | None, plain: str) -> str:
+        """The bundle a scene started now renders on, for ``hold_bundles`` (no official-file check: the view's)."""
+        if hold_bundles is None:
+            return plain
+        with self._lock:
+            enabled = self._identity_hold
+        mechanism = self._mechanism() if enabled else None
+        official = hold_bundles.get(refs.MECHANISM_INGREDIENTS)
+        if mechanism == refs.MECHANISM_INGREDIENTS and official is not None:
+            return official
+        bundle = hold_bundles.get(mechanism, hold_bundles[False]) if mechanism else hold_bundles[False]
+        return hold_bundles[False] if bundle == official else bundle
+
+    def render_model_notes(self, bundle_id: str) -> dict[str, Any] | None:
+        """What a render on ``bundle_id`` records about its model selection (post-S13 U5): the picks and every
+        fallback note and "move to" flag (None: nothing to record)."""
+        ctx = self.models_context
+        bundle = None if ctx is None else ctx.bundles.get(bundle_id)
+        if bundle is None:
+            return None
+        return {"bundle_id": bundle_id, "picks": dict(bundle.picks), "notes": bundle.selection_notes()}
 
     def close(self, timeout_s: float = 60.0) -> None:
         """Stop accepting work, let each lane finish its current effect, close owned services."""
@@ -2954,6 +3130,8 @@ class GpuSelection:
     identity_loras: tuple[IdentityLora, ...]
     hold: Any  # HoldOptions
     report: dict[str, Any] | None = None  # the launch report (resolver.launch_report)
+    picks: dict[str, str] = field(default_factory=dict)  # post-S13 U5: the video picks it was selected with
+    bundles: dict[str, Any] = field(default_factory=dict)  # post-S13 U5: every SelectedBundle it made, by id
 
 
 @dataclass(frozen=True)
@@ -2967,6 +3145,7 @@ class HoldOptions:
     hold_bundles: dict[Any, str] | None  # False: the plain bundle; "msr" / "ingredients": that mechanism's bundle
     variants: dict[str, tuple[tuple[str, str], ...]] | None  # bundle id -> the worker environment that selects it
     official_note: str | None = None  # post-S13 I8: why the official-transformer (Ingredients) bundle is unavailable
+    bundles: dict[str, Any] = field(default_factory=dict)  # post-S13 U5: the hold bundles' SelectedBundle, by id
 
     def runtime_kwargs(self) -> dict[str, Any]:
         return {"reference_adapter": self.adapter, "reference_adapter_note": self.adapter_note,
@@ -2974,7 +3153,16 @@ class HoldOptions:
                 "hold_bundles": self.hold_bundles, "official_note": self.official_note}  # fmt: skip
 
 
-def identity_hold_options(settings: Any, gpu: Any, disabled: frozenset[str]) -> HoldOptions:
+def picks_subset(picks: Mapping[str, str], bundle: str) -> dict[str, str]:
+    """The picks one bundle's selection reads (post-S13 U5)."""
+    from i_am_the_director_now.models import picks as model_picks
+    from i_am_the_director_now.models.resolver import used_pick_keys
+
+    return model_picks.subset(picks, used_pick_keys(bundle))
+
+
+def identity_hold_options(settings: Any, gpu: Any, disabled: frozenset[str],
+                          picks: Mapping[str, str] | None = None) -> HoldOptions:  # fmt: skip
     """Identity hold's mechanisms and bundles for a launch whose plain LTX bundle is ``gpu``.
 
     ``gpu`` is selected without either identity-hold LoRA (``select_bundle`` default). For each usable one (the MSR
@@ -2988,6 +3176,10 @@ def identity_hold_options(settings: Any, gpu: Any, disabled: frozenset[str]) -> 
     from i_am_the_director_now.models.reference_sheet import find_reference_sheet
     from i_am_the_director_now.models.resolver import BundleUnavailableError, select_bundle, select_ingredients_bundle
 
+    from i_am_the_director_now.models import picks as model_picks
+
+    picks = picks_subset(picks if picks is not None else getattr(gpu, "picks", {}) or {}, "ltx")
+    env = (model_picks.PICKS_ENV, model_picks.to_env(picks))  # post-S13 U5: every variant's worker selects with them
     adapter_lora = getattr(gpu, "reference_adapter", None)
     adapter, adapter_note = find_reference_adapter([adapter_lora] if adapter_lora is not None else [])
     sheet_lora = getattr(gpu, "reference_sheet", None)
@@ -2995,24 +3187,27 @@ def identity_hold_options(settings: Any, gpu: Any, disabled: frozenset[str]) -> 
     if sheet is not None and not recipe.INGREDIENTS_OFFERED:  # withheld by its measurement (post-S13 I7)
         sheet, sheet_note = None, recipe.INGREDIENTS_WITHHELD
     if adapter is None and sheet is None:
-        return HoldOptions(None, adapter_note, None, sheet_note, None, None)
+        return HoldOptions(None, adapter_note, None, sheet_note, None, None, bundles={gpu.bundle_id: gpu})
     hold_bundles: dict[Any, str] = {False: gpu.bundle_id}
-    variants = {gpu.bundle_id: ((REFERENCE_ADAPTER_ENV, "0"),)}
+    variants = {gpu.bundle_id: ((REFERENCE_ADAPTER_ENV, "0"), env)}
+    selected = {gpu.bundle_id: gpu}
     if adapter is not None:
-        on = select_bundle(settings, "ltx", disabled=disabled, reference_adapter=True)
+        on = select_bundle(settings, "ltx", disabled=disabled, reference_adapter=True, picks=picks)
         hold_bundles[refs.MECHANISM_MSR] = on.bundle_id
-        variants[on.bundle_id] = ((REFERENCE_ADAPTER_ENV, HOLD_ENV_MSR),)
+        variants[on.bundle_id] = ((REFERENCE_ADAPTER_ENV, HOLD_ENV_MSR), env)
+        selected[on.bundle_id] = on
     official_note = None
     if sheet is not None:
         try:
-            on = select_ingredients_bundle(settings, disabled=disabled)
+            on = select_ingredients_bundle(settings, disabled=disabled, picks=picks)
         except (BundleUnavailableError, ValueError, OSError) as exc:
             official_note = official_problem(exc)
             _startup_log.warning("Ingredients scenes will start on the default bundle: %s", official_note)
         else:
             hold_bundles[refs.MECHANISM_INGREDIENTS] = on.bundle_id
-            variants[on.bundle_id] = ((REFERENCE_ADAPTER_ENV, HOLD_ENV_INGREDIENTS),)
-    return HoldOptions(adapter, adapter_note, sheet, sheet_note, hold_bundles, variants, official_note)
+            variants[on.bundle_id] = ((REFERENCE_ADAPTER_ENV, HOLD_ENV_INGREDIENTS), env)
+            selected[on.bundle_id] = on
+    return HoldOptions(adapter, adapter_note, sheet, sheet_note, hold_bundles, variants, official_note, selected)
 
 
 def official_problem(exc: BaseException) -> str:
@@ -3022,15 +3217,18 @@ def official_problem(exc: BaseException) -> str:
     return f"{scene_models.NOT_INSTALLED} ({first})"
 
 
-def official_checker(settings: Any, disabled: frozenset[str]) -> Callable[[str], str | None]:
+def official_checker(settings: Any, disabled: frozenset[str],
+                     picks: Callable[[], Mapping[str, str]] | None = None) -> Callable[[str], str | None]:  # fmt: skip
     """The scene-start check of the official-transformer bundle (post-S13 I8): it is selected again, as the worker will
-    select it, and must still be ``bundle_id``. Returns None, or why not."""
+    select it, and must still be ``bundle_id``. Returns None, or why not. ``picks`` (post-S13 U5): the video picks
+    adopted (the ones the bundle was selected with)."""
 
     def check(bundle_id: str) -> str | None:
         from i_am_the_director_now.models.resolver import BundleUnavailableError, select_ingredients_bundle
 
         try:
-            again = select_ingredients_bundle(settings, disabled=disabled)
+            chosen = picks_subset(picks() if picks is not None else {}, "ltx")
+            again = select_ingredients_bundle(settings, disabled=disabled, picks=chosen)
         except (BundleUnavailableError, ValueError, OSError) as exc:
             return official_problem(exc)
         return None if again.bundle_id == bundle_id else scene_models.CHANGED
@@ -3112,46 +3310,76 @@ def start_scene_runtime(
     removed = trained_loras.purge_scheduled(settings.training_dir)  # post-S13 L1b: deleted actors' LoRAs, before selection
     if removed:
         _startup_log.info("removed %d trained LoRA folder(s) of deleted actors", len(removed))
-    try:
-        gpu = select_bundle(settings, "ltx", disabled=disabled)
-    except (BundleUnavailableError, ValueError, OSError) as exc:
-        raise WorkerUnavailable(BUNDLE_MISSING_MESSAGE) from exc
-    hold = identity_hold_options(settings, gpu, disabled)
-    identity_loras = identity_loras_of(gpu)
+    from i_am_the_director_now.domain.models_in_use import ModelsContext
+    from i_am_the_director_now.models import picks as model_picks
+
     tools = FFmpegTools.from_settings(settings)
     media = FFmpegMedia(tools, media_root or settings.media_dir)
+    opened = store is None
     if store is None:
         store = SqliteSceneStore.open(settings.state_db_file, MediaRoots.of(media, settings.cast_dir))
+    scene_store = store
+
+    # Post-S13 U5: the Owner's model picks (Settings > Models in use), stored with the preferences; the video ones are
+    # selected with here and handed to the GPU worker (IATDN_MODEL_PICKS), the director's at its start.
+    def stored_picks() -> dict[str, str]:
+        return model_picks.normalized(scene_store.load_preferences().get(model_picks.PREFERENCE_KEY))
+
+    def save_picks(picks: dict[str, str]) -> None:
+        scene_store.save_preferences({model_picks.PREFERENCE_KEY: picks})
+
+    try:
+        launch_picks = stored_picks()
+        video_picks = picks_subset(launch_picks, "ltx")
+        try:
+            gpu = select_bundle(settings, "ltx", disabled=disabled, picks=video_picks)
+        except (BundleUnavailableError, ValueError, OSError) as exc:
+            raise WorkerUnavailable(BUNDLE_MISSING_MESSAGE) from exc
+        hold = identity_hold_options(settings, gpu, disabled, video_picks)
+    except BaseException:
+        if opened:
+            store.close()
+        raise
+    identity_loras = identity_loras_of(gpu)
     try:
         # The editable prompts (post-S13 D-ui); opening them adopts an edit file that only repeats
         # its default (the pre-D-ui first-use copy of the director prompt) as unedited.
         prompts = PromptCatalog.for_settings(settings)
         worker_config = worker_config or default_worker_config(settings, warm_up=warm_up)
-        worker_env = tuple((k, v) for k, v in worker_config.extra_env if k != DISABLE_ENV)
-        worker_config = dataclasses.replace(worker_config, extra_env=(*worker_env, (DISABLE_ENV, disabled_setting(disabled))))
+        worker_env = tuple((k, v) for k, v in worker_config.extra_env if k not in (DISABLE_ENV, model_picks.PICKS_ENV))
+        worker_config = dataclasses.replace(worker_config, extra_env=(
+            *worker_env, (DISABLE_ENV, disabled_setting(disabled)), (model_picks.PICKS_ENV, model_picks.to_env(video_picks))))
         client = GpuWorkerClient(worker_config, bundle_probe=pinned_bundle_probe(gpu.bundle_id), variants=hold.variants)
-        service = start_director_service(settings, disabled=disabled, catalog=prompts)
+        service = start_director_service(settings, disabled=disabled, catalog=prompts,
+                                         picks=picks_subset(launch_picks, "director"))  # fmt: skip
     except BaseException:
         store.close()
         raise
     director = ServiceDirector(service)
 
     def reselect() -> GpuSelection:
-        """Post-S13 L1b: the models selected again (a trained LoRA was added), as at launch."""
-        again = select_bundle(settings, "ltx", disabled=disabled)
-        options = identity_hold_options(settings, again, disabled)
+        """Post-S13 L1b: the models selected again (a trained LoRA was added), as at launch; post-S13 U5: with the
+        Owner's current video picks."""
+        picks = picks_subset(stored_picks(), "ltx")
+        again = select_bundle(settings, "ltx", disabled=disabled, picks=picks)
+        options = identity_hold_options(settings, again, disabled, picks)
         record_lora_detections(store, again)
         report = launch_report(service.selection, again, settings, director_fallback=service.fallback_reason)
-        return GpuSelection(again.bundle_id, identity_loras_of(again), options, report)
+        return GpuSelection(again.bundle_id, identity_loras_of(again), options, report, picks, dict(options.bundles))
 
+    models = ModelsContext(settings, disabled, stored_picks, save_picks, service.selection, service.fallback_reason,
+                           dict(hold.bundles), gpu.bundle_id, dict(video_picks), reselect)  # fmt: skip
     cast = None
     try:
         cast = start_cast(settings, store, captioner=director)
         runtime = SceneRuntime(
             director=director, renderer=client, media=media, gpu_bundle_id=gpu.bundle_id,
             store=store, owned=(service.close, client.stop), prompts=prompts, identity_loras=identity_loras,
-            cast=cast, reselect=reselect, official_check=official_checker(settings, disabled), **hold.runtime_kwargs(),
+            cast=cast, reselect=reselect, official_check=official_checker(settings, disabled, lambda: models.adopted_picks),
+            **hold.runtime_kwargs(),
         )  # fmt: skip
+        runtime.models_context = models
+        media.model_notes = runtime.render_model_notes  # post-S13 U5: recorded with each render
         from i_am_the_director_now.training.jobs import TrainingRunner
 
         runtime.training = TrainingRunner(settings, store, cast, runtime)

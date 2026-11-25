@@ -1392,6 +1392,7 @@ def start_director_service(
     server_factory: Any = LlamaServer,
     disabled: frozenset[str] | None = None,
     catalog: Any = None,
+    picks: dict[str, str] | None = None,
     **director_options: Any,
 ) -> DirectorService:
     """Select the director bundle (overrides read once, here), start and validate the service.
@@ -1401,13 +1402,14 @@ def start_director_service(
     the service starts on the verified downloaded default (the last-known-good director) instead.
     A failure of the default itself is raised. ``disabled``: override slots to ignore (``None``
     reads ``IATDN_DISABLE_OVERRIDES``). ``catalog``: the editable prompts
-    (:class:`~.prompts.PromptCatalog`; default: the ones under ``settings.config_dir``).
+    (:class:`~.prompts.PromptCatalog`; default: the ones under ``settings.config_dir``). ``picks`` (post-S13 U5): the
+    Owner's director pick (``{"director": <candidate>}``; None: none), read at each launch.
     """
     from i_am_the_director_now.models.overrides import rejected_by_validation
     from i_am_the_director_now.models.resolver import select_bundle
     from i_am_the_director_now.steering.prompts import APPEARANCE_REQUEST, DIRECTOR_SYSTEM, PromptCatalog
 
-    selection = select_bundle(settings, DIRECTOR_BUNDLE, disabled=disabled)
+    selection = select_bundle(settings, DIRECTOR_BUNDLE, disabled=disabled, picks=picks or {})
     settings.local_dir.mkdir(parents=True, exist_ok=True)
     catalog = catalog if catalog is not None else PromptCatalog.for_settings(settings)
     prompts = catalog.loader(DIRECTOR_SYSTEM)
@@ -1434,7 +1436,8 @@ def start_director_service(
             raise
         fallback_reason = f"the director override failed its startup validation: {exc}"[:1000]
         slots = tuple(rejected_by_validation(s, fallback_reason) if s.status == "selected" else s for s in selection.slots)
-        selection = replace(select_bundle(settings, DIRECTOR_BUNDLE, use_overrides=False, disabled=disabled), slots=slots)
+        selection = replace(select_bundle(settings, DIRECTOR_BUNDLE, use_overrides=False, disabled=disabled,
+                                          picks=picks or {}), slots=slots)  # fmt: skip
         server = _start_server(settings, exe, selection, threads, server_factory)
     director = Director(server, prompts, selection.bundle_id, **director_options)
     return DirectorService(server, prompts, director, selection=selection, fallback_reason=fallback_reason)

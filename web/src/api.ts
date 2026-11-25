@@ -608,6 +608,87 @@ export function fetchSettings(): Promise<SettingsView> {
   return call<SettingsView>("/api/settings");
 }
 
+// --- Settings > Models in use (post-S13 U5) ---------------------------------------------------------------------
+
+/** One choice of a picker: a candidate's name, its label and where it is. */
+export interface ModelOption {
+  name: string;
+  label: string;
+  path: string;
+}
+
+/** A slot with more than one candidate: the Owner's pick (null: the first found) and the one in effect. */
+export interface ModelPicker {
+  key: string;
+  options: ModelOption[];
+  selected: string | null;
+  in_effect: string | null;
+  default: string | null;
+  applies_to: string;
+}
+
+/** A LoRA switched on or off (default: what the app picks by role is on, a LoRA of no known role off). */
+export interface LoraSwitch {
+  key: string;
+  on: boolean;
+  default_on: boolean;
+  set: boolean;
+  applies_to: string;
+}
+
+export interface ModelComponent {
+  id: string;
+  label: string;
+  path: string | null;
+  source: string; // override | default | image | lora | trained | none
+  state: string; // in use | on | off | refused | disabled | not installed | none
+  loaded: boolean | null; // the running process has this file (null: unknown / no process)
+  loaded_path: string | null; // what is loaded instead, when it differs
+  notes: string[];
+  move_to: string | null;
+  picker: ModelPicker | null;
+  role: string | null;
+  strength: number | null;
+  switch: LoraSwitch | null;
+}
+
+export interface ModelBundleLine {
+  planned: string;
+  loaded: string | null;
+  scene: string | null;
+  pending: boolean;
+  note: string;
+}
+
+export interface ModelGroup {
+  id: string;
+  title: string;
+  applies_to: string | null;
+  components: ModelComponent[];
+  bundle: ModelBundleLine | null;
+}
+
+export interface ModelsView {
+  groups: ModelGroup[];
+  moves: { from: string; to: string }[];
+  picks: Record<string, string>;
+  order: string;
+  unassigned: { slot: string; reason: string | null }[];
+  disabled: string[];
+}
+
+export function fetchModels(): Promise<{ models: ModelsView | null }> {
+  return call<{ models: ModelsView | null }>("/api/settings/models");
+}
+
+export function putModelPick(key: string, choice: string | null): Promise<{ models: ModelsView | null }> {
+  return call<{ models: ModelsView | null }>("/api/settings/model-pick", {
+    method: "PUT",
+    body: JSON.stringify({ key, choice }),
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
 export function putPrompt(id: string, text: string): Promise<PromptSetting> {
   return call<PromptSetting>(`/api/settings/prompts/${encodeURIComponent(id)}`, {
     method: "PUT",

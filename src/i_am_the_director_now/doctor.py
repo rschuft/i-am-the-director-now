@@ -472,9 +472,12 @@ def check_image_models(ctx: Context) -> Check:
     reads folder layouts and headers only."""
     from i_am_the_director_now.imagegen import detect, recipe
 
-    found = detect.scan(ctx.settings.models_overrides_dir / detect.IMAGE_SLOT)
+    from i_am_the_director_now.models import layout
+
+    found = detect.installed(ctx.settings)  # post-S13 U5: image\, lora\<base>\ and the old overrides\image\
     name = "models.image"
-    where = ctx.settings.models_overrides_dir / detect.IMAGE_SLOT
+    models = layout.models_root(ctx.settings)
+    where = layout.image_root(models)
     chosen = found.choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS)
     if chosen is None:
         detail = "no usable image-edit model: the Cast screen cannot make reference sheets"
@@ -484,9 +487,16 @@ def check_image_models(ctx: Context) -> Check:
     model = chosen.model
     loras = [x.id for x in (chosen.angle, chosen.fast) if x is not None]
     used = f"sheets use {model.id}" + (f" with LoRA {' + '.join(loras)}" if loras else "")
+    used += " (the first found; a pick in Settings > Models in use replaces it)"
+    moves = sorted({(x.where, x.move_to) for x in (*found.models, *found.loras) if x.move_to})
+    if moves:
+        return Check(name, WARN, f"{detect.summary(found)}; {used}; in the old layout (used as before): "
+                                 + "; ".join(f"{a} -> {b}" for a, b in moves),
+                     "move each folder to its new place (" + "; ".join(f"move {a} to {b}" for a, b in moves) + ")")
     status = WARN if found.rejected else OK
     return Check(name, status, f"{detect.summary(found)}; {used}",
-                 f"fix or remove the refused folder(s) in {where}" if found.rejected else "")  # fmt: skip
+                 "fix or remove the refused folder(s): " + "; ".join(r.where or r.id for r in found.rejected[:3])
+                 if found.rejected else "")  # fmt: skip
 
 
 def check_huggingface(ctx: Context, ltx_installed: bool) -> Check:
@@ -524,6 +534,9 @@ def check_overrides_setting(ctx: Context) -> Check | None:
 
 
 def check_overrides(ctx: Context) -> Check:
+    """The override slots (post-S13 U5: only replacements of the app's own parts; LoRAs and image-edit models found in
+    the old ``overrides\\lora\\`` / ``overrides\\image\\`` are flagged with where they belong)."""
+    from i_am_the_director_now.models import layout
     from i_am_the_director_now.models.overrides import DISABLED, DISABLED_REASON, SLOTS, disabled_slots, unknown_entries
 
     invalid = check_overrides_setting(ctx)
@@ -538,6 +551,13 @@ def check_overrides(ctx: Context) -> Check:
     if unknown:
         return Check("overrides", WARN, "; ".join(r.reason for r in unknown[:3]),
                      rf"move or delete it; slots are {', '.join(SLOTS)}")  # fmt: skip
+    models = layout.models_root(ctx.settings)
+    old = [(p, d) for p, d in ((layout.legacy_lora_root(root), "lora\\ltx-2.5\\"), (layout.legacy_image_root(root),
+           "image\\ and lora\\<base>\\")) if p.is_dir() and any(p.iterdir())]  # fmt: skip
+    if old:
+        return Check("overrides", WARN, "; ".join(f"{layout.shown(p, models)} is the old layout (used as before; "
+                                                  f"its contents belong in .local\\models\\{d})" for p, d in old),
+                     "move the folders as Settings > Models in use and models.image list them")  # fmt: skip
     off = f"; {DISABLED}: {', '.join(ignored)} ({DISABLED_REASON})" if ignored else ""
     if not used:
         return Check("overrides", OK, f"none (the downloaded models are used){off}")

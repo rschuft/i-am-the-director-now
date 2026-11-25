@@ -343,8 +343,11 @@ def test_comfy_int8_overrides_are_selected_and_their_format_is_part_of_the_ident
 @pytest.mark.parametrize(
     ("slot", "make", "reason"),
     [
-        ("video_vae", lambda d: [write_safetensors(d / "a.safetensors", STRUCTURES["video_vae"]),
-                                 write_safetensors(d / "b.safetensors", STRUCTURES["video_vae"])], "ambiguous: 2 model files"),
+        # Post-S13 U5: two checkpoints are two candidates (tests/unit/test_model_layout.py), refused only when
+        # neither passes: then the reason names each one.
+        ("video_vae", lambda d: [write_safetensors(d / "a.safetensors", STRUCTURES["audio_vae"]),
+                                 write_safetensors(d / "b.safetensors", STRUCTURES["audio_vae"])],
+         "no candidate passed its checks: a.safetensors: a.safetensors belongs in the audio_vae slot"),
         ("video_vae", lambda d: (d / "manifest.toml").write_text('base_model = "x"\n'), "ambiguous: no model file"),
         ("video_vae", lambda d: write_safetensors(d / "audio.safetensors", STRUCTURES["audio_vae"]),
          "belongs in the audio_vae slot"),
@@ -638,7 +641,8 @@ def test_launches_are_recorded_and_the_newest_is_the_last_known_good(tmp_path) -
     ("value", "expected"),
     [
         (None, set()), ("", set()), ("0", set()), (" false ", set()), ("FALSE", set()),
-        ("1", set(ov.SLOTS)), ("true", set(ov.SLOTS)), ("All", set(ov.SLOTS)),
+        # Post-S13 U5: every override slot, not the LoRAs (``lora`` is still accepted by name).
+        ("1", set(ov.OVERRIDE_SLOTS)), ("true", set(ov.OVERRIDE_SLOTS)), ("All", set(ov.OVERRIDE_SLOTS)),
         ("director", {"director"}), ("Transformer, text_encoder", {"transformer", "text_encoder"}),
         (" lora ,video_vae", {"lora", "video_vae"}),
     ],

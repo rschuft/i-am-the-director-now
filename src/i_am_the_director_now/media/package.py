@@ -209,8 +209,10 @@ def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def action_provenance(request: RenderRequest, result: Complete, direction: DirectorResult | None) -> dict[str, Any]:
-    """What produced this action: request, worker, conditioning images and the director."""
+def action_provenance(request: RenderRequest, result: Complete, direction: DirectorResult | None,
+                      models: dict[str, Any] | None = None) -> dict[str, Any]:  # fmt: skip
+    """What produced this action: request, worker, conditioning images and the director; ``models`` (post-S13 U5):
+    the model picks and every fallback note of the bundle it rendered on."""
     conditioning = []
     for item in request.conditioning:
         entry: dict[str, Any] = item.to_json()
@@ -234,7 +236,9 @@ def action_provenance(request: RenderRequest, result: Complete, direction: Direc
             "source": dataclasses.asdict(direction.source),
             "render_prompt_matches": direction.prompt == request.prompt,
         }
+    extra = {} if models is None else {"models": models}
     return {
+        **extra,
         "job_id": request.job_id,
         "revision": request.revision,
         "mode": request.mode,
@@ -335,6 +339,7 @@ def package_action(
     result: Complete,
     direction: DirectorResult | None = None,
     timeout_s: float = DEFAULT_TIMEOUT_S,
+    models: dict[str, Any] | None = None,
 ) -> PackagedAction:
     """Stage ``action.mp4`` + ``anchor.png`` + ``action.part.json`` for ``request.job_id``.
 
@@ -411,7 +416,7 @@ def package_action(
                 "package_ms": round((time.perf_counter() - started) * 1000.0, 3),
                 "output_bytes": action_record.bytes + anchor_record.bytes,
             },
-            "provenance": action_provenance(request, result, direction),
+            "provenance": action_provenance(request, result, direction, models),
         }
         manifest = write_part_manifest(
             staging_dir,

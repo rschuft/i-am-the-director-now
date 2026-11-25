@@ -355,10 +355,15 @@ def test_doctor_reports_the_image_models_like_loras(tmp_path) -> None:
 
     check = doctor.check_image_models(Ctx())
     assert check.status == doctor.WARN and "cannot make reference sheets" in check.detail
-    fakes.image_slot(tmp_path / "overrides")
+    fakes.image_slot(tmp_path / "overrides")  # the old layout (before post-S13 U5): used as before, flagged
     check = doctor.check_image_models(Ctx())
-    assert check.status == doctor.OK
+    assert check.status == doctor.WARN
     assert "sheets use qwen-image-edit-2511 with LoRA qwen-angles" in check.detail and "flux2-klein-4b" in check.detail
+    assert r".local\models\overrides\image\qwen-angles -> .local\models\lora\qwen-image-edit-2511\qwen-angles" in check.detail
+    assert r"move .local\models\overrides\image\flux2-klein-4b to .local\models\image\flux2-klein-4b" in check.fix
+    fakes.move_to_new_layout(tmp_path)
+    check = doctor.check_image_models(Ctx())
+    assert check.status == doctor.OK and "sheets use qwen-image-edit-2511 with LoRA qwen-angles" in check.detail
 
 
 def test_the_driver_maps_a_peft_lora_to_transformer_weights(tmp_path) -> None:

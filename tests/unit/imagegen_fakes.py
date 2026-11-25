@@ -134,6 +134,24 @@ def image_slot(root: Path, *, qwen: bool = True, flux: bool = True, lora: bool =
     return slot
 
 
+def move_to_new_layout(models: Path) -> None:
+    """Post-S13 U5: :func:`image_slot`'s folders moved from ``<models>\\overrides\\image`` to ``<models>\\image`` and
+    its LoRA folders to ``<models>\\lora\\<base>\\<name>`` (renames, as the Owner's files were moved)."""
+    from i_am_the_director_now.imagegen import detect
+    from i_am_the_director_now.models import layout
+
+    found = detect.scan(models / "overrides" / "image")
+    for lora in found.loras:
+        folder = Path(lora.path).parent
+        if folder.exists():
+            dest = models / "lora" / layout.base_for_family(lora.family) / layout.lora_name(folder.name, "qwen-image-edit-2511")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            folder.rename(dest)
+    (models / "image").mkdir(exist_ok=True)
+    for entry in list((models / "overrides" / "image").iterdir()):
+        entry.rename(models / "image" / entry.name)
+
+
 # --- the driver process ------------------------------------------------------------------------------------
 
 

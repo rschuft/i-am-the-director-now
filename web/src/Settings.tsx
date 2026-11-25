@@ -1,5 +1,6 @@
 // The Settings window (post-S13 D-ui): the render size for the next new scene, identity hold (post-S13
-// I5), hold opening look (post-S13 T1) and the editable built-in prompts, each with "Restore original".
+// I5), hold opening look (post-S13 T1), the models in use with their pickers (post-S13 U5) and the editable
+// built-in prompts, each with "Restore original".
 // Everything is read and written through the local API; a prompt edit applies at the next direction,
 // identity hold and hold opening look at the next segment, a size at the next new scene.
 
@@ -22,6 +23,7 @@ import {
   type ToneHold,
 } from "./api";
 import { DeleteButton } from "./Delete";
+import { ModelsInUseSection } from "./ModelsInUse";
 import { splitNote } from "./partRules";
 import { IDENTITY_HOLD_CAVEAT, choosableMechanisms, identityHoldNote } from "./referenceRules";
 import { NEXT_SCENE_NOTE } from "./sceneModelRules";
@@ -105,6 +107,7 @@ export function SettingsDialog({ snapshot, onClose, onToneHold }: SettingsDialog
                 }}
               />
             )}
+            <ModelsInUseSection />
             <section className="settings-section">
               <h3>Prompts</h3>
               <p className="field-note">

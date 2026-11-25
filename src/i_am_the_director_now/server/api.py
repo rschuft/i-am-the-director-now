@@ -45,6 +45,13 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          reference adapter is loaded.
 ``PUT /api/settings/tone-hold`` ``{"enabled": bool}``: hold opening look (post-S13 T1), persisted, applied
                          from the next segment (no reload).
+``GET /api/settings/models`` Settings > Models in use (post-S13 U5, the Owner's requests of 2026-11-24): every model
+                         component's file or folder (relative to the clone), its source, loaded vs planned (the GPU
+                         worker's report), refusal and fallback reasons, "move to" flags and the pickers.
+``PUT /api/settings/model-pick`` ``{"key": str, "choice": str | null}``: pick one candidate of a slot (null: back to
+                         the first found); persisted; a video pick applies at the next scene, an image pick at the
+                         next reference sheet, the director's at the next launch. 409 with the reason for a key or
+                         choice that is not offered.
 ``PUT /api/settings/split-directions`` ``{"enabled": bool}``: split director-on directions into parts (post-S13
                          D6), persisted, applied from the next direction. ``GET /api/state`` ``split`` and every
                          revision's ``part`` (the direction it belongs to, its index and count) and ``length``
@@ -758,6 +765,14 @@ class ToneHoldBody(BaseModel):
 class SplitBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: StrictBool
+
+
+class ModelPickBody(BaseModel):
+    """Post-S13 U5: one picker's choice (None: no pick, the first found)."""
+
+    model_config = ConfigDict(extra="forbid")
+    key: str = Field(min_length=1, max_length=80)
+    choice: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 class ReferenceEdit(BaseModel):
@@ -2039,6 +2054,26 @@ def create_app(
         except RuntimeError:
             raise HTTPException(503, "the scene runtime is not running") from None
         return _json({"tone_hold": view})
+
+    @app.get("/api/settings/models")
+    def get_models_in_use() -> JSONResponse:
+        rt = runtime()
+        view = getattr(rt, "models_in_use", None)
+        return _json({"models": None if view is None else view()})
+
+    @app.put("/api/settings/model-pick")
+    def put_model_pick(body: ModelPickBody) -> JSONResponse:
+        rt = runtime()
+        setter = getattr(rt, "set_model_pick", None)
+        if setter is None:
+            return _json({"detail": "model picks are not available in this runtime"}, 409)
+        try:
+            view = setter(body.key, body.choice)
+        except SubmissionRejected as exc:
+            return _json({"detail": str(exc)}, 409)
+        except RuntimeError:
+            raise HTTPException(503, "the scene runtime is not running") from None
+        return _json({"models": view})
 
     @app.put("/api/settings/split-directions")
     def put_split_directions(body: SplitBody) -> JSONResponse:

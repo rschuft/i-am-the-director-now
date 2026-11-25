@@ -432,7 +432,8 @@ def test_the_ingredients_bundle_is_the_official_transformer_with_every_other_slo
 
     monkeypatch.setattr(resolver, "select_bundle", spy)
     resolver.select_ingredients_bundle(SimpleNamespace(), disabled=frozenset({"director"}))
-    assert seen == {"disabled": frozenset({"director"}), "reference_sheet": True, "official_transformer": True}
+    assert seen == {"disabled": frozenset({"director"}), "reference_sheet": True, "official_transformer": True,
+                    "picks": None}  # fmt: skip
 
 
 def test_the_worker_selects_the_official_bundle_for_the_ingredients_variant(monkeypatch) -> None:

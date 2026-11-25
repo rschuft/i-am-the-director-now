@@ -1,8 +1,9 @@
 """Launch-time LoRAs (I3): the LoRA slot, header-only validation and identity (stdlib only).
 
-Layout: one folder per LoRA, ``.local\\models\\overrides\\lora\\<id>\\`` holding exactly one
+Layout: one folder per LoRA, ``.local\\models\\lora\\ltx-2.5\\<id>\\`` (post-S13 U5, :mod:`.layout`; before U5
+``.local\\models\\overrides\\lora\\<id>\\``, which keeps working, flagged "move to") holding exactly one
 ``.safetensors`` file and optionally a ``manifest.toml``, or (post-S13 L1a) a ``.safetensors`` file put directly
-in ``lora\\`` (its id is the file name without the extension)::
+in the folder (its id is the file name without the extension)::
 
     base_model = "LTX-2.5 distilled"   # reported as declared, never verified
     strength = 0.8                       # the total multiplier, -2..2 (0 = loaded, no effect)
@@ -67,7 +68,7 @@ from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.models.formats import FormatError, SafetensorsHeader, read_safetensors_header, sniff
 
 LORA_SLOT = "lora"
-LORA_DIR_ENV = "IATDN_LORA_DIR"  # test seam: a LoRA slot folder elsewhere than overrides\lora
+LORA_DIR_ENV = "IATDN_LORA_DIR"  # test seam: the LTX LoRA folder elsewhere than lora\ltx-2.5 (+ overrides\lora)
 MANIFEST_NAME = "manifest.toml"
 IDENTITY, REFERENCE_ADAPTER, REFERENCE_SHEET = "identity", "reference-adapter", "reference-sheet"
 KINDS = (IDENTITY, REFERENCE_ADAPTER, REFERENCE_SHEET)
@@ -427,7 +428,7 @@ class LoraIdentity:
     """One loaded LoRA: its file identity, manifest values and format, as the GPU worker applies it."""
 
     id: str  # the folder name (or, for a file put directly in the slot, its name without .safetensors)
-    ref: str  # relative display path: overrides/lora/<id>/<file> (or overrides/lora/<file>)
+    ref: str  # relative display path: lora/ltx-2.5/<id>/<file> (or overrides/lora/<id>/<file>, the old layout)
     path: Path
     bytes: int
     sha256: str
@@ -472,22 +473,43 @@ class LoraReport:
     reason: str | None = None
     manifest: dict[str, Any] | None = None
     format: str | None = None
+    kind: str | None = None  # post-S13 U5: known when the header checks passed (also for one over a limit)
+
+
+@dataclass(frozen=True)
+class LoraCandidate:
+    """One entry of a LoRA folder after its header checks (post-S13 U5): the LoRA, or why it is refused."""
+
+    name: str
+    files: tuple[str, ...]
+    lora: LoraIdentity | None
+    reason: str | None = None
+    group: str = ""  # which folder it came from (a caller's label; reports are keyed by it)
 
 
 def _entries(directory: Path) -> list[Path]:
     return sorted(directory.iterdir(), key=lambda p: p.name.lower())
 
 
+Foreign = Callable[[SafetensorsHeader], "str | None"]
+
+
 def _identity(lora_id: str, path: Path, manifest: dict[str, Any] | None,
               model: Callable[[], dict[str, tuple[str, tuple[int, ...]]]], sha256: Callable[[Path], str],
-              ref: str) -> LoraIdentity:  # fmt: skip
-    """Header checks and detection of one LoRA file (``manifest``: its folder's manifest.toml values, if any)."""
+              ref: str, foreign: Foreign | None = None) -> LoraIdentity:  # fmt: skip
+    """Header checks and detection of one LoRA file (``manifest``: its folder's manifest.toml values, if any).
+
+    ``foreign`` (post-S13 U5): names the base folder of a LoRA for another model family (checked before the LTX
+    binding, so a Qwen LoRA in ``lora\\ltx-2.5\\`` says where it belongs instead of listing unbound targets)."""
     if sniff(path) != "safetensors":
         raise LoraRejected(f"{path.name} is not a safetensors file")
     try:
         header = read_safetensors_header(path)
     except FormatError as exc:
         raise LoraRejected(f"{path.name}: {exc}") from None
+    mismatch = foreign(header) if foreign is not None else None
+    if mismatch:
+        raise LoraRejected(f"{path.name} {mismatch}")
     try:
         found = detect(header, manifest)
         fmt = inspect_file(header, model(), found.kind)
@@ -501,7 +523,8 @@ def _identity(lora_id: str, path: Path, manifest: dict[str, Any] | None,
 
 
 def _validate_folder(
-    folder: Path, model: Callable[[], dict[str, tuple[str, tuple[int, ...]]]], sha256: Callable[[Path], str], ref_root: str
+    folder: Path, model: Callable[[], dict[str, tuple[str, tuple[int, ...]]]], sha256: Callable[[Path], str], ref_root: str,
+    foreign: Foreign | None = None,
 ) -> LoraIdentity:
     if not _ID_RE.match(folder.name):
         raise LoraRejected("the folder name must be 1-64 letters, digits, spaces, '.', '_' or '-'")
@@ -522,12 +545,12 @@ def _validate_folder(
         raise LoraRejected(f"expected exactly one .safetensors file, found {len(models)}")
     data = read_lora_manifest(manifest[0]) if manifest else None
     path = models[0]
-    return _identity(folder.name, path, data, model, sha256, f"{ref_root}/{folder.name}/{path.name}")
+    return _identity(folder.name, path, data, model, sha256, f"{ref_root}/{folder.name}/{path.name}", foreign)
 
 
 def _validate_file(
     path: Path, model: Callable[[], dict[str, tuple[str, tuple[int, ...]]]], sha256: Callable[[Path], str], ref_root: str,
-    folders: set[str],
+    folders: set[str], foreign: Foreign | None = None,
 ) -> LoraIdentity:
     """A ``.safetensors`` put directly in the slot (post-S13 L1a): its name is its id; everything is detected."""
     lora_id = path.name[: -len(LORA_SUFFIX)]
@@ -535,7 +558,94 @@ def _validate_file(
         raise LoraRejected("the file name (without .safetensors) must be 1-64 letters, digits, spaces, '.', '_' or '-'")
     if lora_id.lower() in folders:
         raise LoraRejected(f"a LoRA folder {lora_id!r} exists too; keep one of them")
-    return _identity(lora_id, path, None, model, sha256, f"{ref_root}/{path.name}")
+    return _identity(lora_id, path, None, model, sha256, f"{ref_root}/{path.name}", foreign)
+
+
+def collect_loras(
+    directory: Path, model: Callable[[], dict[str, tuple[str, tuple[int, ...]]]], sha256: Callable[[Path], str],
+    ref_root: str = "overrides/lora", *, group: str = "", foreign: Foreign | None = None,
+) -> list[LoraCandidate]:
+    """Every entry of a LoRA folder with its header checks (no limits applied; post-S13 U5). An absent folder: none."""
+    if not directory.is_dir():
+        return []
+    found: list[LoraCandidate] = []
+    entries = _entries(directory)
+    folders = {e.name.lower() for e in entries if e.is_dir()}
+    for entry in entries:
+        loose = not entry.is_dir()
+        if loose and not entry.name.lower().endswith(LORA_SUFFIX):
+            what = "looks like an unfinished download" if entry.name.lower().endswith(_PARTIAL) else "is not a LoRA"
+            found.append(LoraCandidate(entry.name, (entry.name,), None,
+                                       f"file {entry.name!r} {what}; put a .safetensors LoRA directly here or in its own "
+                                       "folder (<name>\\<file>.safetensors, optionally with a manifest.toml)", group))  # fmt: skip
+            continue
+        try:
+            names = (entry.name,) if loose else tuple(e.name for e in _entries(entry))
+        except OSError:
+            names = ()
+        try:
+            lora = _validate_file(entry, model, sha256, ref_root, folders, foreign) if loose else \
+                _validate_folder(entry, model, sha256, ref_root, foreign)  # fmt: skip
+        except LoraRejected as exc:
+            found.append(LoraCandidate(entry.name, names, None, str(exc), group))
+            continue
+        except OSError as exc:
+            found.append(LoraCandidate(entry.name, names, None, f"unreadable: {exc}", group))
+            continue
+        found.append(LoraCandidate(entry.name, names, lora, None, group))
+    return found
+
+
+def apply_limits(
+    candidates: list[LoraCandidate], already: tuple[LoraIdentity, ...] = (), picks: dict[str, str] | None = None,
+) -> tuple[tuple[LoraIdentity, ...], list[tuple[LoraCandidate, LoraReport]]]:
+    """The LoRAs that load from ``candidates`` (in their order) within the limits, and a report per candidate.
+
+    ``already``: LoRAs loaded first elsewhere (they count towards the limits; their ids cannot be taken again).
+    ``picks`` (post-S13 U5): kind -> the candidate name the Owner picked for a kind that loads once (the reference
+    adapter, the reference-sheet LoRA): it takes the kind's place when it passed its checks; otherwise, and with no
+    pick, the first found (the candidates' order) does. The LoRAs load in the candidates' order either way.
+    """
+    picks = dict(picks or {})
+    usable = [(i, c) for i, c in enumerate(candidates) if c.lora is not None]
+    priority = sorted(usable, key=lambda ic: (picks.get(ic[1].lora.kind) != ic[1].name, ic[0]))  # type: ignore[union-attr]
+    taken: list[LoraIdentity] = list(already)
+    accepted: dict[int, LoraIdentity] = {}
+    refused: dict[int, str] = {}
+    for index, candidate in priority:
+        lora = candidate.lora
+        assert lora is not None
+        same_id = next((s for s in taken if s.id.lower() == lora.id.lower()), None)
+        if same_id is not None:
+            refused[index] = f"the id {lora.id!r} is taken by the LoRA {same_id.ref}"
+            continue
+        same_kind = sum(1 for s in taken if s.kind == lora.kind)
+        if len(taken) >= recipe.LORA_MAX or same_kind >= recipe.LORA_MAX_PER_KIND[lora.kind]:
+            refused[index] = (
+                f"over the limit: at most {recipe.LORA_MAX} LoRAs load ("
+                + ", ".join(f"{n} {k}" for k, n in recipe.LORA_MAX_PER_KIND.items())
+                + f"), taken in name order; {len(taken)} already loaded, {same_kind} of kind {lora.kind}"
+            )
+            continue
+        taken.append(lora)
+        accepted[index] = lora
+    reports: list[tuple[LoraCandidate, LoraReport]] = []
+    for index, candidate in enumerate(candidates):
+        lora = candidate.lora
+        if lora is None:
+            reports.append((candidate, LoraReport(candidate.name, "rejected", candidate.files, candidate.reason)))
+        elif index in refused:
+            reports.append((candidate, LoraReport(candidate.name, "rejected", candidate.files, refused[index],
+                                                  kind=lora.kind)))  # fmt: skip
+        else:
+            manifest = {k: v for k, v in (("base_model", lora.base_model), ("strength", lora.strength),
+                                          ("kind", lora.kind), ("trigger", lora.trigger)) if v is not None}  # fmt: skip
+            detected = {k: v for k, v in lora.detected if v != "manifest.toml"}
+            if detected:
+                manifest["detected"] = detected
+            reports.append((candidate, LoraReport(candidate.name, "selected", candidate.files, None, manifest,
+                                                  lora.format.descriptor, lora.kind)))  # fmt: skip
+    return tuple(accepted[i] for i in sorted(accepted)), reports
 
 
 def select_loras(
@@ -549,47 +659,5 @@ def select_loras(
     loaded first (post-S13 L1b: the override slot before the trained LoRAs); they count towards the limits and their
     ids cannot be taken again.
     """
-    if not directory.is_dir():
-        return (), ()
-    selected: list[LoraIdentity] = list(already)
-    reports: list[LoraReport] = []
-    entries = _entries(directory)
-    folders = {e.name.lower() for e in entries if e.is_dir()}
-    for entry in entries:
-        loose = not entry.is_dir()
-        if loose and not entry.name.lower().endswith(LORA_SUFFIX):
-            what = "looks like an unfinished download" if entry.name.lower().endswith(_PARTIAL) else "is not a LoRA"
-            reports.append(LoraReport(entry.name, "rejected", (entry.name,),
-                                      f"file {entry.name!r} {what}; put a .safetensors LoRA directly here or in its own "
-                                      "folder (lora\\<name>\\<file>.safetensors, optionally with a manifest.toml)"))  # fmt: skip
-            continue
-        try:
-            names = (entry.name,) if loose else tuple(e.name for e in _entries(entry))
-        except OSError:
-            names = ()
-        try:
-            lora = _validate_file(entry, model, sha256, ref_root, folders) if loose else \
-                _validate_folder(entry, model, sha256, ref_root)  # fmt: skip
-            if any(s.id.lower() == lora.id.lower() for s in already):
-                raise LoraRejected(f"the id {lora.id!r} is taken by the override slot's LoRA of that name")
-            same_kind = sum(1 for s in selected if s.kind == lora.kind)
-            if len(selected) >= recipe.LORA_MAX or same_kind >= recipe.LORA_MAX_PER_KIND[lora.kind]:
-                raise LoraRejected(
-                    f"over the limit: at most {recipe.LORA_MAX} LoRAs load ("
-                    + ", ".join(f"{n} {k}" for k, n in recipe.LORA_MAX_PER_KIND.items())
-                    + f"), taken in name order; {len(selected)} already loaded, {same_kind} of kind {lora.kind}"
-                )
-        except LoraRejected as exc:
-            reports.append(LoraReport(entry.name, "rejected", names, str(exc)))
-            continue
-        except OSError as exc:
-            reports.append(LoraReport(entry.name, "rejected", names, f"unreadable: {exc}"))
-            continue
-        selected.append(lora)
-        manifest = {k: v for k, v in (("base_model", lora.base_model), ("strength", lora.strength), ("kind", lora.kind),
-                                      ("trigger", lora.trigger)) if v is not None}  # fmt: skip
-        detected = {k: v for k, v in lora.detected if v != "manifest.toml"}
-        if detected:
-            manifest["detected"] = detected
-        reports.append(LoraReport(entry.name, "selected", names, None, manifest, lora.format.descriptor))
-    return tuple(selected[len(already):]), tuple(reports)
+    loras, reports = apply_limits(collect_loras(directory, model, sha256, ref_root), already)
+    return loras, tuple(r for _, r in reports)

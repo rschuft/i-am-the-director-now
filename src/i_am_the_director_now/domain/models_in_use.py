@@ -1,0 +1,508 @@
+"""Settings › Models in use, and the Owner's model picks (post-S13 U5).
+
+The Owner's requests of 2026-11-24: "It would be good if in settings you could see which model paths were used to know
+if overrides worked."; "if more than one override is present, allow the user to pick and default to the first found if
+no selection has been made."; "If no override is found (file disappears) fall back to the first one found or fall all
+the way back to the default non-override."
+
+For every component the view says: the file or folder (relative to the clone), its source (``override``, ``default``
+= downloaded, ``image``, ``lora``, ``trained``), whether the running process has it loaded (the GPU worker's report:
+the bundle id its ``ready`` named, whose files the worker itself re-selected and proved identical), what is planned
+when that differs (a pick waiting for the next scene), and every refusal and fallback reason. Built from the launch's
+own selections (``models.resolver.select_bundle``), the image scan (``imagegen.detect.installed``) and the helper
+models' own checks; nothing here discovers models a second way.
+
+Picks apply: a video-model pick (an override slot or an LTX LoRA kind) at the next scene start, through the scene's
+bundle switch (``SceneRuntime._apply_model_picks``); an image pick at the next reference sheet; the director's at the
+next launch.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from i_am_the_director_now.models import layout
+from i_am_the_director_now.models import picks as picks_module
+
+NEXT_SCENE, NEXT_SHEET, NEXT_LAUNCH = "the next scene", "the next reference sheet", "the next launch"
+ROLE_LABELS = {
+    "transformer": "LTX transformer", "text_encoder": "Text encoder", "video_vae": "Video VAE",
+    "audio_vae": "Audio VAE", "spatial_upscaler": "Spatial upscaler",
+}  # fmt: skip
+KIND_LABELS = {"reference-sheet": "Ingredients IC-LoRA", "reference-adapter": "MSR reference adapter",
+               "identity": "Actor LoRA"}  # fmt: skip
+ORDER_NOTE = (f"With no pick, the first found is used ({picks_module.ORDER_RULE}; image-edit models by the sheet "
+              "recipe's family order first: Qwen-Image-Edit, then FLUX.2 [klein]; a fast-sampling LoRA by its step "
+              "count, 8 then 4). A pick that disappears or is refused falls back to the first usable one found, then "
+              "to the shipped default.")  # fmt: skip
+
+
+class PickRejected(ValueError):
+    """A pick names no picker or no current candidate; the message is user-facing."""
+
+
+LTX_SWITCH = f"{picks_module.LORA_ON_PREFIX}{layout.LTX_BASE}:"
+IMAGE_SWITCHES = tuple(f"{picks_module.LORA_ON_PREFIX}{base}:" for base in layout.IMAGE_BASES)
+ROLE_NAMES = {"reference-sheet": "Ingredients", "reference-adapter": "MSR", "identity": "actor identity",
+              "camera-angles": "camera-angle", "fast-sampling": "fast-sampling", "other": "other"}  # fmt: skip
+
+
+def is_video_key(key: str) -> bool:
+    from i_am_the_director_now.models.overrides import LTX_SLOTS
+
+    return key in LTX_SLOTS or key.startswith((picks_module.LORA_KIND_PREFIX, LTX_SWITCH))
+
+
+def is_image_key(key: str) -> bool:
+    return key == picks_module.IMAGE_MODEL or key.startswith((picks_module.IMAGE_LORA_PREFIX, *IMAGE_SWITCHES))
+
+
+def is_switch_key(key: str) -> bool:
+    return key.startswith(picks_module.LORA_ON_PREFIX)
+
+
+def is_director_key(key: str) -> bool:
+    return key == "director"
+
+
+def applies_to(key: str) -> str:
+    return NEXT_SCENE if is_video_key(key) else NEXT_LAUNCH if is_director_key(key) else NEXT_SHEET
+
+
+@dataclass
+class ModelsContext:
+    """What the launch selected and how to select again (held by the scene runtime)."""
+
+    settings: Any
+    disabled: frozenset[str]
+    load_picks: Callable[[], dict[str, str]]  # the stored picks
+    save_picks: Callable[[dict[str, str]], None]
+    director: Any  # the running director's SelectedBundle
+    director_fallback: str | None
+    bundles: dict[str, Any]  # every GPU SelectedBundle this launch selected, by bundle id
+    plain: str  # the plain GPU bundle now adopted
+    adopted_picks: dict[str, str]  # the video picks the adopted selection used
+    reselect: Callable[[], Any] | None = None  # current picks -> GpuSelection
+    planned: Any = None  # a GpuSelection with picks not applied yet (the next scene adopts them)
+    director_planned: Any = None  # the director SelectedBundle the next launch would use (None: the running one)
+    lock: threading.RLock = field(default_factory=threading.RLock)
+
+    def picks(self) -> dict[str, str]:
+        return picks_module.normalized(self.load_picks())
+
+    def video_picks(self) -> dict[str, str]:
+        return picks_module.subset(self.picks(), is_video_key)
+
+    def remember(self, selection: Any) -> None:
+        for bundle in getattr(selection, "bundles", {}).values():
+            self.bundles[bundle.bundle_id] = bundle
+
+    @property
+    def dirty(self) -> bool:
+        return self.video_picks() != self.adopted_picks
+
+
+# --- pickers -------------------------------------------------------------------------------------------------------
+
+
+def _slot(bundle: Any, name: str) -> Any:
+    return next((s for s in getattr(bundle, "slots", ()) if s.slot == name), None)
+
+
+def _models(ctx: ModelsContext) -> Path:
+    return layout.models_root(ctx.settings)
+
+
+def _override_options(ctx: ModelsContext, slot: str, report: Any) -> list[dict[str, str]]:
+    root = Path(ctx.settings.models_overrides_dir) / slot
+    models = _models(ctx)
+    out = []
+    for name in report.candidates:
+        path = root if name == "." else root / name
+        out.append({"name": name, "label": "model.gguf + mmproj.gguf" if name == "." else name,
+                    "path": layout.shown(path, models)})  # fmt: skip
+    return out
+
+
+def picker_of(report: Any, options: list[dict[str, str]], key: str) -> dict[str, Any] | None:
+    if report is None or (len(options) < 2 and report.picked is None):
+        return None
+    return {"key": key, "options": options, "selected": report.picked, "in_effect": report.chosen,
+            "default": options[0]["name"] if options else None, "applies_to": applies_to(key)}  # fmt: skip
+
+
+def options_for(ctx: ModelsContext, key: str, image: Any = None) -> list[str]:
+    """The candidate names a picker offers now (a pick must name one of them)."""
+    if is_image_key(key):
+        from i_am_the_director_now.imagegen import detect, recipe
+
+        found = image if image is not None else detect.installed(ctx.settings)
+        if key == picks_module.IMAGE_MODEL:
+            return [m.id for m in found.ranked_models(recipe.PREFERRED_FAMILIES)]
+        _, family, role = key.split(":", 2)
+        return [x.id for x in found.lora_candidates(family, role, recipe.FAST_STEPS if role == detect.FAST_SAMPLING
+                                                    else ())]  # fmt: skip
+    if is_director_key(key):
+        bundle = ctx.director_planned or ctx.director
+    else:
+        bundle = ctx.planned.bundles.get(ctx.planned.bundle_id) if ctx.planned is not None else ctx.bundles.get(ctx.plain)
+    report = _slot(bundle, key)
+    return list(report.candidates) if report is not None else []
+
+
+def switch_keys(ctx: ModelsContext) -> set[str]:
+    """Every LoRA that can be switched on or off now: the LTX LoRA folders' entries (not the trained ones) and every
+    image LoRA installed."""
+    from i_am_the_director_now.imagegen import detect
+
+    keys = set()
+    bundle = ctx.planned.bundles.get(ctx.planned.bundle_id) if ctx.planned is not None else ctx.bundles.get(ctx.plain)
+    for s in getattr(bundle, "slots", ()):
+        if s.slot.startswith("lora/") and s.kind is not None:
+            keys.add(LTX_SWITCH + s.slot.rsplit("/", 1)[1])
+    for x in detect.installed(ctx.settings).loras:
+        base = layout.base_for_family(x.family)
+        if base is not None:
+            keys.add(picks_module.lora_switch_key(base, x.id))
+    return keys
+
+
+def _switch(key: str, on: bool, default_on: bool, picks: Mapping[str, str], applies: str) -> dict[str, Any]:
+    return {"key": key, "on": on, "default_on": default_on, "set": key in picks, "applies_to": applies}
+
+
+def set_pick(ctx: ModelsContext, key: str, choice: str | None) -> dict[str, str]:
+    """Store (``choice``) or clear (None) one pick; returns the stored picks. Refuses a key that is no picker now and
+    a choice that is no current candidate."""
+    if choice is not None and is_switch_key(key):
+        if choice not in (picks_module.ON, picks_module.OFF):
+            raise PickRejected("a LoRA is switched on or off")
+        if key not in switch_keys(ctx):
+            raise PickRejected(f"there is no LoRA {key[len(picks_module.LORA_ON_PREFIX):]!r} to switch")
+    elif choice is not None:
+        names = options_for(ctx, key)
+        if not names:
+            raise PickRejected(f"there is nothing to choose for {key!r}")
+        if choice not in names:
+            raise PickRejected(f"{choice!r} is not one of the candidates for {key!r}: {', '.join(names)}")
+    with ctx.lock:
+        stored = ctx.picks()
+        if choice is None:
+            stored.pop(key, None)
+        else:
+            stored[key] = choice
+        ctx.save_picks(stored)
+        return stored
+
+
+# --- the view ------------------------------------------------------------------------------------------------------
+
+
+def _file_entry(ctx: ModelsContext, f: Any) -> tuple[str, str]:
+    source = "override" if f.source == "override" else "default"
+    return layout.shown(f.path, _models(ctx)), source
+
+
+def _lora_path(ctx: ModelsContext, lora: Any) -> tuple[str, str]:
+    ref = str(lora.ref)
+    if ref.startswith("training/"):
+        return "\\".join(("<state>", *ref.split("/"))), "trained"
+    return layout.shown(lora.path, _models(ctx)), "lora"
+
+
+def _component(id_: str, label: str, path: str | None, source: str, *, state: str = "in use",
+               loaded: bool | None = None, notes: list[str] | None = None, move_to: str | None = None,
+               picker: dict[str, Any] | None = None, loaded_path: str | None = None, role: str | None = None,
+               strength: float | None = None, switch: dict[str, Any] | None = None) -> dict[str, Any]:  # fmt: skip
+    return {"id": id_, "label": label, "path": path, "source": source, "state": state, "loaded": loaded,
+            "loaded_path": loaded_path, "notes": notes or [], "move_to": move_to, "picker": picker, "role": role,
+            "strength": strength, "switch": switch}  # fmt: skip
+
+
+def is_ingredients(bundle: Any) -> bool:
+    """The Ingredients bundle: the reference-sheet IC-LoRA fused (on the official transformer, post-S13 I8)."""
+    sheet = getattr(bundle, "reference_sheet", None)
+    return sheet is not None and any(lora is sheet for lora in getattr(bundle, "loras", ()))
+
+
+def _bundle_files(bundle: Any) -> dict[str, Any]:
+    from i_am_the_director_now.models.overrides import LTX_SLOTS
+
+    by_role = {f.role: f for f in getattr(bundle, "identity", ())}
+    return {slot: by_role.get(role) for slot, role in LTX_SLOTS.items()}
+
+
+def video_group(ctx: ModelsContext, *, planned: Any, loaded_id: str | None, scene_id: str | None,
+                bound: Mapping[str, str] | None = None) -> dict[str, Any]:  # fmt: skip
+    """The LTX components of ``planned`` (the bundle a scene started now renders on) against the worker's."""
+    loaded = ctx.bundles.get(loaded_id) if loaded_id else None
+    files = _bundle_files(planned)
+    loaded_files = _bundle_files(loaded) if loaded is not None else {}
+    components = []
+    for slot, f in files.items():
+        if f is None:
+            continue
+        path, source = _file_entry(ctx, f)
+        report = _slot(planned, slot)
+        notes = list(report.notes) if report is not None else []
+        state = "in use"
+        if report is not None and report.status == "rejected":
+            notes.append(f"the override is refused: {report.reason}; the shipped default is used")
+        elif report is not None and report.status == "disabled" and not (slot == "transformer" and is_ingredients(planned)):
+            notes.append(f"{report.reason}: the shipped default is used")
+        if slot == "transformer" and is_ingredients(planned):
+            notes = [n for n in notes if "disabled" not in n]
+            notes.append("a scene that uses Ingredients renders on the official LTX transformer (post-S13 I8)")
+        was = loaded_files.get(slot)
+        is_loaded = None if loaded is None else (was is not None and was.path == f.path)
+        loaded_path = None if was is None or is_loaded else _file_entry(ctx, was)[0]
+        picker = None if report is None else picker_of(report, _override_options(ctx, slot, report), slot)
+        components.append(_component(slot, ROLE_LABELS.get(slot, slot), path, source, state=state, loaded=is_loaded,
+                                     notes=notes, picker=picker, loaded_path=loaded_path))  # fmt: skip
+    components += _lora_components(ctx, planned, loaded, bound or {})
+    return {"id": "video", "title": "Video model (LTX-2.5)", "applies_to": NEXT_SCENE, "components": components,
+            "bundle": _bundle_line(planned.bundle_id, loaded_id, scene_id)}  # fmt: skip
+
+
+def _bundle_line(planned: str, loaded: str | None, scene: str | None) -> dict[str, Any]:
+    if loaded is None:
+        note = "The GPU worker is not running; it starts with the next render, on the planned files."
+    elif loaded == planned:
+        note = "The GPU worker has these files loaded."
+    else:
+        note = (f"The GPU worker has {loaded} loaded; {planned} is planned: the switch is pending until the next "
+                "scene starts (a scene never switches models midway).")  # fmt: skip
+    return {"planned": planned, "loaded": loaded, "scene": scene, "pending": loaded is not None and loaded != planned,
+            "note": note}  # fmt: skip
+
+
+def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mapping[str, str]) -> list[dict[str, Any]]:
+    from i_am_the_director_now.models.overrides import lora_pick_key
+
+    picks = ctx.picks()
+    fused = {lora.sha256 for lora in getattr(loaded, "loras", ())} if loaded is not None else None
+    listed = []
+    seen: set[str] = set()
+    for lora in (*getattr(planned, "loras", ()), getattr(planned, "reference_sheet", None),
+                 getattr(planned, "reference_adapter", None)):  # fmt: skip
+        if lora is None or lora.sha256 + lora.id in seen:
+            continue
+        seen.add(lora.sha256 + lora.id)
+        path, source = _lora_path(ctx, lora)
+        label = KIND_LABELS.get(lora.kind, lora.kind)
+        if lora.kind == "identity":
+            name = bound.get(lora.id)
+            label = f"Actor LoRA {lora.id}" + (f" (bound to {name})" if name else " (not bound)")
+            if lora.trigger:
+                label += f", trigger {lora.trigger!r}"
+        is_fused = any(x is lora for x in planned.loras)
+        notes = [] if is_fused else ["loaded only into the bundle of a scene that uses it (identity hold)"]
+        report = next((s for s in planned.slots if s.status == "selected" and "/" in s.slot
+                       and s.slot.rsplit("/", 1)[1] in (lora.id, lora.id + ".safetensors")), None)  # fmt: skip
+        move_to = None if report is None else report.move_to
+        if move_to:
+            notes.append(f"found in the old layout: move to {move_to}")
+        pick_report = _slot(planned, lora_pick_key(lora.kind)) if lora.kind != "identity" else None
+        picker = None
+        if pick_report is not None:
+            options = [{"name": n, "label": n, "path": _lora_option_path(ctx, planned, n)} for n in pick_report.candidates]
+            picker = picker_of(pick_report, options, pick_report.slot)
+            notes += list(pick_report.notes)
+        components_loaded = None if fused is None else (lora.sha256 in fused if is_fused else None)
+        switch = None
+        if report is not None and source != "trained":
+            key = LTX_SWITCH + report.slot.rsplit("/", 1)[1]
+            switch = _switch(key, True, True, picks, NEXT_SCENE)
+        listed.append(_component(f"lora:{lora.id}", label, path, source, loaded=components_loaded, notes=notes,
+                                 move_to=move_to, picker=picker, role=ROLE_NAMES.get(lora.kind, lora.kind),
+                                 strength=float(lora.strength), switch=switch))  # fmt: skip
+    for s in planned.slots:
+        if s.status == "selected" or not (s.slot == "lora" or s.slot.startswith(("lora/", "trained/"))):
+            continue
+        if s.reason and "over the limit" in s.reason and s.kind in ("reference-sheet", "reference-adapter"):
+            continue  # another candidate of a kind that loads once: offered by that LoRA's picker
+        name = s.slot.split("/")[-1]
+        switch = _switch(LTX_SWITCH + name, False, True, picks, NEXT_SCENE) if s.status == "off" else None
+        listed.append(_component(f"refused:{s.slot}", f"LoRA {name}", _slot_path(ctx, s.slot),
+                                 "trained" if s.slot.startswith("trained/") else "lora",
+                                 state="refused" if s.status == "rejected" else s.status, notes=[s.reason or ""],
+                                 move_to=s.move_to, role=ROLE_NAMES.get(s.kind or "", s.kind), switch=switch))  # fmt: skip
+    return listed
+
+
+def _slot_path(ctx: ModelsContext, slot: str) -> str:
+    """A LoRA report's entry as a clone-relative path (``lora/<name>`` is the old ``overrides\\lora``)."""
+    models = _models(ctx)
+    parts = slot.split("/")
+    if parts[0] == "trained":
+        return "\\".join(("<state>", "training", "loras", *parts[1:]))
+    if parts[0] != "lora":
+        return slot
+    if len(parts) >= 2 and parts[1] in layout.BASES:
+        return layout.shown(layout.lora_root(models).joinpath(*parts[1:]), models)
+    return layout.shown(Path(ctx.settings.models_overrides_dir).joinpath(*parts), models)
+
+
+def _lora_option_path(ctx: ModelsContext, planned: Any, name: str) -> str:
+    report = next((s for s in planned.slots if "/" in s.slot and s.slot.rsplit("/", 1)[1] == name), None)
+    return name if report is None else _slot_path(ctx, report.slot)
+
+
+def director_group(ctx: ModelsContext, *, running: Any, planned: Any, fallback: str | None) -> dict[str, Any]:
+    from i_am_the_director_now.models.overrides import DIRECTOR_PARTS
+
+    planned = planned or running
+    files = {f.role: f for f in running.identity}
+    plan_files = {f.role: f for f in planned.identity}
+    report = _slot(planned, "director")
+    components = []
+    for name, role in DIRECTOR_PARTS.items():
+        f = plan_files[role]
+        path, source = _file_entry(ctx, f)
+        notes = list(report.notes) if report is not None else []
+        if report is not None and report.status == "rejected":
+            notes.append(f"the override is refused: {report.reason}; the shipped default is used")
+        if fallback and planned is running:
+            notes.append(fallback)
+        now = files.get(role)
+        same = now is not None and now.path == f.path
+        picker = None
+        if report is not None and name == "model.gguf":
+            picker = picker_of(report, _override_options(ctx, "director", report), "director")
+        components.append(_component(name, "Director model" if name == "model.gguf" else "Director vision projector",
+                                     path, source, loaded=same,
+                                     loaded_path=None if same or now is None else _file_entry(ctx, now)[0],
+                                     notes=notes, picker=picker))  # fmt: skip
+    pending = planned.bundle_id != running.bundle_id
+    return {"id": "director", "title": "Director (CPU)", "applies_to": NEXT_LAUNCH, "components": components,
+            "bundle": {"planned": planned.bundle_id, "loaded": running.bundle_id, "scene": None, "pending": pending,
+                       "note": (f"The director runs {running.bundle_id}; {planned.bundle_id} is used from the next "
+                                "launch.") if pending else "The director has these files loaded."}}  # fmt: skip
+
+
+def image_group(ctx: ModelsContext, found: Any, picks: Mapping[str, str], stills_model: Any = None) -> dict[str, Any]:
+    from i_am_the_director_now.imagegen import detect, recipe
+
+    chosen = found.choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS, picks)
+    components = []
+    if chosen is None:
+        components.append(_component("image-model", "Image-edit model (reference sheets)", None, "none",
+                                     state="not installed", notes=[found.note or "no usable image-edit model"]))  # fmt: skip
+    else:
+        ranked = found.ranked_models(recipe.PREFERRED_FAMILIES)
+        model = chosen.model
+        picker = _image_picker(picks_module.IMAGE_MODEL, [(m.id, m.where) for m in ranked], picks, model.id)
+        notes = [n for n in chosen.notes if "image model" in n]
+        components.append(_component("image-model", "Image-edit model (reference sheets)", model.where, "image",
+                                     loaded=None, notes=notes, move_to=model.move_to, picker=picker))  # fmt: skip
+        for role, item, label in ((detect.CAMERA_ANGLES, chosen.angle, "Camera-angle LoRA"),
+                                  (detect.FAST_SAMPLING, chosen.fast, "Fast-sampling LoRA")):  # fmt: skip
+            notes = [n for n in chosen.notes if f"{role} LoRA" in n]
+            if item is None and notes:
+                components.append(_component(detect.lora_pick_key(model.family, role), label, None, "none",
+                                             state="none", notes=notes))  # fmt: skip
+    components += image_lora_components(found, chosen, picks)
+    if stills_model is not None:
+        components.append(_component("stills-model", "End-frame hold model (FLUX.2 [klein])", stills_model.where, "image",
+                                     notes=["the first FLUX.2 [klein] model found"], move_to=stills_model.move_to))  # fmt: skip
+    for r in found.rejected:
+        components.append(_component(f"refused:{r.id}", f"Not used: {r.id}", r.where or r.id, "image",
+                                     state="refused", notes=[r.reason]))  # fmt: skip
+    return {"id": "image", "title": "Image-edit models (Cast reference sheets, end-frame hold)",
+            "applies_to": NEXT_SHEET, "components": components, "bundle": None}  # fmt: skip
+
+
+def image_lora_components(found: Any, chosen: Any, picks: Mapping[str, str]) -> list[dict[str, Any]]:
+    """Every image LoRA installed, by base (post-S13 U5, the Owner's scope addition of 2026-11-24): its role, strength,
+    on/off switch, whether the next reference sheet uses it, and the role's picker on the one in use."""
+    from i_am_the_director_now.imagegen import detect, jobs, recipe
+
+    used = set() if chosen is None else {x.id for x in (chosen.angle, chosen.fast, *chosen.extra) if x is not None}
+    family_in_use = None if chosen is None else chosen.model.family
+    out = []
+    for x in sorted(found.loras, key=lambda x: (x.family, x.role, x.id.lower(), x.id)):
+        base = layout.base_for_family(x.family) or x.family
+        key = picks_module.lora_switch_key(base, x.id)
+        switched = found.switched(picks, x)
+        default_on = x.role != detect.OTHER_ROLE
+        on = default_on if switched is None else switched
+        in_use = x.id in used
+        if x.strength is not None:
+            strength = float(x.strength)
+        elif x.role == detect.CAMERA_ANGLES:
+            strength = float(recipe.FAMILY_RECIPES[x.family].lora_strength or 0.0)
+        elif x.role == detect.FAST_SAMPLING:
+            strength = float(recipe.FAST_LORA_STRENGTH)
+        else:
+            strength = jobs.EXTRA_LORA_STRENGTH
+        notes = []
+        if on and not in_use:
+            if x.family != family_in_use:
+                notes.append("on, but the next reference sheet uses another model family")
+            elif x.role == detect.OTHER_ROLE:
+                notes.append(f"the {detect.FAMILIES[x.family].label} recipe takes no LoRA")
+            elif x.role == detect.FAST_SAMPLING and x.steps not in recipe.FAST_STEPS:
+                notes.append(f"{x.steps}-step LoRAs are not in the recipe's step counts")
+            else:
+                notes.append("on: another LoRA of this role is in use (the pick, else the first found)")
+        if not on:
+            notes.append("off" + (" by default (a LoRA of no known role)" if switched is None else ""))
+        picker = None
+        if in_use and x.role in (detect.CAMERA_ANGLES, detect.FAST_SAMPLING):
+            options = found.lora_candidates(x.family, x.role, recipe.FAST_STEPS if x.role == detect.FAST_SAMPLING else (),
+                                            picks)  # fmt: skip
+            picker = _image_picker(detect.lora_pick_key(x.family, x.role), [(o.id, o.where) for o in options], picks, x.id)
+        path = x.where + ("\\" + Path(x.path).name if "/" in x.id else "")
+        label = f"{ROLE_NAMES.get(x.role, x.role).capitalize()} LoRA {x.id} ({detect.FAMILIES[x.family].label})"
+        out.append(_component(key, label, path, "lora", state="in use" if in_use else ("on" if on else "off"),
+                              loaded=None, notes=notes, move_to=x.move_to, picker=picker, role=ROLE_NAMES.get(x.role),
+                              strength=strength, switch=_switch(key, on, default_on, picks, NEXT_SHEET)))  # fmt: skip
+    return out
+
+
+def _image_picker(key: str, options: list[tuple[str, str]], picks: Mapping[str, str], in_effect: str) -> dict | None:
+    if len(options) < 2 and key not in picks:
+        return None
+    return {"key": key, "options": [{"name": n, "label": n, "path": w} for n, w in options],
+            "selected": picks.get(key), "in_effect": in_effect, "default": options[0][0] if options else None,
+            "applies_to": NEXT_SHEET}  # fmt: skip
+
+
+def helper_group(ctx: ModelsContext) -> dict[str, Any]:
+    from i_am_the_director_now.models import birefnet, duration_head, face_detector
+
+    models = _models(ctx)
+    components = []
+    head = duration_head.find_head(ctx.settings)
+    components.append(_component("duration-head", "Duration head", layout.shown(duration_head.head_path(ctx.settings),
+                                 models), "default", state="in use" if head.path else "not installed",
+                                 notes=[] if head.path else [head.reason or ""]))  # fmt: skip
+    cut = birefnet.find_model(ctx.settings)
+    components.append(_component("birefnet", "Background removal (BiRefNet)",
+                                 layout.shown(birefnet.model_path(ctx.settings), models), "default",
+                                 state="in use" if cut.path else "not installed",
+                                 notes=[] if cut.path else [cut.reason or ""]))  # fmt: skip
+    face_dir = Path(getattr(ctx.settings, "face_detector_dir", models / "downloaded" / "face-detector"))
+    try:
+        path = face_detector.verified_model(face_dir)
+        state, notes = "in use", []
+    except face_detector.DetectorUnavailable as exc:
+        path, state, notes = face_detector.model_path(face_dir), "not installed", [str(exc)]
+    components.append(_component("face-detector", "Face detector (YuNet)", layout.shown(path, models), "default",
+                                 state=state, notes=notes))  # fmt: skip
+    return {"id": "helpers", "title": "Helper models", "applies_to": None, "components": components, "bundle": None}
+
+
+def moves_of(groups: list[dict[str, Any]]) -> list[dict[str, str]]:
+    seen = []
+    for group in groups:
+        for c in group["components"]:
+            if c.get("move_to") and c.get("path"):
+                entry = {"from": c["path"], "to": c["move_to"]}
+                if entry not in seen:
+                    seen.append(entry)
+    return seen

@@ -2174,3 +2174,47 @@ button.link.danger-link {
   gap: 8px;
   margin-top: 14px;
 }
+
+/* Settings > Models in use (post-S13 U5) */
+.models-group {
+  margin-top: 10px;
+}
+.models-group h4 {
+  margin: 8px 0 4px;
+}
+.models-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.models-row {
+  border-top: 1px solid rgba(127, 127, 127, 0.25);
+  padding: 6px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.models-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.models-path {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.models-notes {
+  margin: 0;
+  padding-left: 18px;
+}
+.models-pending {
+  font-weight: 600;
+}
+.models-moves ul {
+  margin: 4px 0;
+  padding-left: 18px;
+}
+.models-moves code {
+  overflow-wrap: anywhere;
+}

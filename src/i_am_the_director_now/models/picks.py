@@ -1,0 +1,144 @@
+"""The Owner's model picks and the fallback chain of a slot (post-S13 U5; stdlib only).
+
+The Owner's requests of 2026-11-24: "if more than one override is present, allow the user to pick and default to the
+first found if no selection has been made", and "If no override is found (file disappears) fall back to the first one
+found or fall all the way back to the default non-override."
+
+**Picks.** When a slot holds more than one candidate (an override slot, the image-edit models, LoRAs of one role),
+Settings › Models in use offers a choice. A pick is a candidate's NAME, stored with the app's preferences
+(:data:`PREFERENCE_KEY`). With no pick the first found is used, in :func:`order` (case-insensitive name order).
+
+**The chain** (:func:`run_chain`): the picked candidate -> the first usable one found in that slot -> nothing (the
+caller's shipped default, no override). It is never silent: every step taken is a note, shown in Models in use and
+recorded with each render.
+
+**The GPU worker** selects the same bundle again in its own process: the app hands it the video picks it selected
+with in :data:`PICKS_ENV` (canonical JSON), exactly like ``IATDN_DISABLE_OVERRIDES``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Generic, TypeVar
+
+PICKS_ENV = "IATDN_MODEL_PICKS"
+PREFERENCE_KEY = "model_picks"
+ORDER_RULE = "case-insensitive name order"
+# The picker keys. Override slots use the slot's own name.
+LORA_KIND_PREFIX = "lora:"  # + an LTX LoRA kind that loads once (reference-adapter, reference-sheet)
+IMAGE_MODEL = "image-model"
+IMAGE_LORA_PREFIX = "image-lora:"  # + <family>:<role>
+# A LoRA switched on or off by hand (the Owner's scope addition of 2026-11-24: "The redo of the layout and the lora
+# directory structure should make it easier to provide default or override lora for either the image generation or the
+# video."): ``lora-on:<base>:<name>`` -> ``on`` | ``off``. Without one, what the app picks by role stays on (an LTX LoRA
+# loads; an image LoRA of a known role is chosen as before) and a LoRA of no known role stays off.
+LORA_ON_PREFIX = "lora-on:"
+ON, OFF = "on", "off"
+_KEY_RE = re.compile(r"^[^\x00-\x1f]{1,240}$")
+MAX_NAME = 200
+
+T = TypeVar("T")
+
+
+class PicksError(ValueError):
+    """``IATDN_MODEL_PICKS`` cannot be read (set by the app only; a startup error, never ignored)."""
+
+
+def normalized(value: Any) -> dict[str, str]:
+    """The valid ``key -> name`` entries of a stored value (anything else is dropped)."""
+    if not isinstance(value, Mapping):
+        return {}
+    return {k: v for k, v in value.items()
+            if isinstance(k, str) and _KEY_RE.match(k) and isinstance(v, str) and 0 < len(v) <= MAX_NAME}  # fmt: skip
+
+
+def from_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    raw = (os.environ if environ is None else environ).get(PICKS_ENV, "").strip()
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise PicksError(f"{PICKS_ENV} is not JSON") from None
+    if not isinstance(data, dict) or normalized(data) != data:
+        raise PicksError(f"{PICKS_ENV} must map picker keys to candidate names")
+    return data
+
+
+def to_env(picks: Mapping[str, str]) -> str:
+    return json.dumps(dict(sorted(normalized(picks).items())), separators=(",", ":"), ensure_ascii=False)
+
+
+def subset(picks: Mapping[str, str], keys: Iterable[str] | Callable[[str], bool]) -> dict[str, str]:
+    test = keys if callable(keys) else set(keys).__contains__
+    return {k: v for k, v in normalized(picks).items() if test(k)}
+
+
+def lora_switch_key(base: str, name: str) -> str:
+    return f"{LORA_ON_PREFIX}{base}:{name}"
+
+
+def switches(picks: Mapping[str, str], base: str) -> dict[str, bool]:
+    """The LoRAs of ``base`` switched on (True) or off (False) by hand, by name."""
+    prefix = f"{LORA_ON_PREFIX}{base}:"
+    return {k[len(prefix):]: v == ON for k, v in normalized(picks).items() if k.startswith(prefix) and v in (ON, OFF)}
+
+
+def order(names: Iterable[str]) -> list[str]:
+    """The deterministic "first found" order: case-insensitive name order (ties by the exact name)."""
+    return sorted(names, key=lambda n: (n.lower(), n))
+
+
+@dataclass(frozen=True)
+class Outcome(Generic[T]):
+    """What a slot's chain chose: ``name``/``value`` (None: nothing usable, the caller's default) and its notes."""
+
+    candidates: tuple[str, ...]
+    picked: str | None
+    name: str | None
+    value: T | None
+    notes: tuple[str, ...]
+    refused: tuple[tuple[str, str], ...]  # (name, reason) of every candidate tried and refused, in order
+
+    @property
+    def fallback(self) -> bool:
+        """The pick was not used (gone or refused), or nothing was usable."""
+        return self.name is None or (self.picked is not None and self.name != self.picked)
+
+
+def run_chain(
+    candidates: Sequence[str], picked: str | None, attempt: Callable[[str], T],
+    refused: tuple[type[BaseException], ...], *, default: str = "the shipped default (no override)",
+    reason: Callable[[BaseException], str] = str,
+) -> Outcome[T]:
+    """Try ``picked`` (when it is a candidate), then every other candidate in :func:`order`; the first ``attempt``
+    that does not raise one of ``refused`` wins. Notes say what happened at every step."""
+    ordered = order(candidates)
+    notes: list[str] = []
+    if picked is not None and picked not in ordered:
+        notes.append(f"the picked {picked} is not there any more")
+        sequence = ordered
+    elif picked is not None:
+        sequence = [picked, *(n for n in ordered if n != picked)]
+    else:
+        sequence = ordered
+    tried: list[tuple[str, str]] = []
+    for name in sequence:
+        try:
+            value = attempt(name)
+        except refused as exc:
+            tried.append((name, reason(exc)))
+            notes.append(f"{name} is refused: {reason(exc)}")
+            continue
+        if picked is not None and name != picked:
+            notes.append(f"using {name}, the first usable one found")
+        elif picked is None and tried:
+            notes.append(f"using {name}, the first usable one found")
+        return Outcome(tuple(ordered), picked, name, value, tuple(notes), tuple(tried))
+    if ordered:
+        notes.append(f"using {default}")
+    return Outcome(tuple(ordered), picked, None, None, tuple(notes), tuple(tried))

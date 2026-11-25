@@ -376,7 +376,7 @@ affect every render; binding only adds the trigger.
   looks when the action is done, the image model edits the starting image into that end picture (keeping its
   light, face and framing), and the render is guided toward it, so the light, the face and the framing stay put
   over many segments. A direction you render with it off lets its change through: later directions with it on
-  start their end picture from where it ended. It needs FLUX.2 [klein] 4B in `.local\models\overrides\image\`
+  start their end picture from where it ended. It needs FLUX.2 [klein] 4B in `.local\models\image\`
   (see *Make reference sheet*); it shares the GPU with the video model only while it fits, and is unloaded when
   the scene ends or the switch goes off. When styling cannot be preserved (a direct prompt, the director fell back,
   identity hold is on, no klein, not enough memory, the edit failed) the direction renders as usual and the
@@ -473,11 +473,13 @@ or fictional characters. The app detects and proposes; you only correct.
    photos with an image-edit model you install: a face close-up and front, three-quarter, side and back
    full-body views, each on a plain light-grey studio background, laid out with black gutters (the card style
    Lightricks' Ingredients IC-LoRA reads). The app ships no image model: put one in
-   `.local\models\overrides\image\<name>\` (a diffusers folder such as `Qwen/Qwen-Image-Edit-2511`, with fal's
-   `Qwen-Image-Edit-2511-Multiple-Angles-LoRA` in a folder of its own, the default when installed: it keeps the
-   actor's clothes the same across the views; or `black-forest-labs/FLUX.2-klein-4B`, much faster but less
-   consistent). With lightx2v's `Qwen-Image-Edit-2511-Lightning` LoRAs installed too (their folder may hold both
-   files), Qwen sheets use the 8-step one automatically (the 4-step one if only it is there): about 12 s a view
+   `.local\models\image\<name>\` (a diffusers folder such as `Qwen/Qwen-Image-Edit-2511`, or
+   `black-forest-labs/FLUX.2-klein-4B`, much faster but less consistent) and its LoRAs in
+   `.local\models\lora\<base>\<name>\` - for Qwen-Image-Edit-2511 `lora\qwen-image-edit-2511\`, e.g. fal's
+   `Qwen-Image-Edit-2511-Multiple-Angles-LoRA` in `lora\qwen-image-edit-2511\multiple-angles\` (the default when
+   installed: it keeps the actor's clothes the same across the views). With lightx2v's
+   `Qwen-Image-Edit-2511-Lightning` LoRAs installed too (e.g. `lora\qwen-image-edit-2511\lightning\`, which may hold
+   both files), Qwen sheets use the 8-step one automatically (the 4-step one if only it is there): about 12 s a view
    instead of about 2 min. Its family is detected from the folder, and
    the panel and the doctor (`models.image`) say what was found. Without one the panel says where to put it. The
    views appear as they finish (about 2 min for the five with Qwen-Image-Edit and Lightning-8, about 10 min
@@ -728,7 +730,9 @@ Nothing below is committed; `.venv\` and `.local\` are Git-ignored.
 | `.local\upstream\LTX-2\` | Read-only pinned LTX-2 source checkout |
 | `.local\models\downloaded\<bundle>\` | Verified model files (`face-detector\` holds the Cast's YuNet model) |
 | `.local\models\bundles.json` | Read-only list of the bundles verified on this machine |
-| `.local\models\overrides\<slot>\` | Your replacement models (see *Replacing models*); empty = the downloaded defaults |
+| `.local\models\overrides\<slot>\` | Your replacements of the app's own models (see *Replacing models*); empty = the downloaded defaults |
+| `.local\models\image\<model>\` | Image-edit models you install (Cast reference sheets, *Preserve styling*) |
+| `.local\models\lora\<base>\<name>\` | LoRAs you install, by the base model they are for (`ltx-2.5`, `qwen-image-edit-2511`, `flux2-klein-4b`) |
 | `.local\config\ffmpeg.json` | FFmpeg location and hashes recorded by bootstrap |
 | `.local\config\director.system.md`, `appearance.request.md` | Your edits of the built-in prompts (Settings); a missing file means the shipped original. An `idle.prompt.md` left by an earlier version is no longer read |
 | `.local\config\guidance\` | Your own prompting guides for the director (same names as `config\guidance\tasks\` / `models\`); a missing file means the shipped guide where one is in use, an empty file switches it off. Also your own reference-sheet prompts (`tasks\sheet-views.md`, `tasks\sheet-views.<view>.md`; an empty template is not used) |
@@ -794,27 +798,92 @@ without bound: each child-process log starts a new file at every app start and r
 
 ## Replacing models
 
-You can replace the CPU director model or single LTX components by dropping files
-into `.local\models\overrides\<slot>\`. There is no model menu: the folder name is
-the file's role, and replacements are read **only when the app starts**. A running
-app never swaps models between scenes; restart it to adopt (or drop) a
-replacement. The downloaded files in `.local\models\downloaded\` are never
-changed.
+### The model folders
 
-| Slot folder | Put exactly | Must match |
+The Owner's requests of 2026-11-24: *"It would be good if in settings you could see which model paths were used to
+know if overrides worked."* - *"if more than one override is present, allow the user to pick and default to the
+first found if no selection has been made."* - *"If no override is found (file disappears) fall back to the first one
+found or fall all the way back to the default non-override."* - *"the image editing models have lora folders
+present... that may need a reorganization where lora might need lora\model_name\lora_name to support the specificity
+of lora."* - *"The redo of the layout and the lora directory structure should make it easier to provide default or
+override lora for either the image generation or the video."*
+
+```text
+.local\models\
+    downloaded\     what the app fetched (never changed)
+    overrides\      only replacements for the app's own parts: transformer\, text_encoder\, video_vae\,
+                    audio_vae\, spatial_upscaler\, director\
+    image\          image-edit models, one folder each: image\<model>\
+    lora\           LoRAs grouped by the base model they are for: lora\<base>\<lora name>\
+        ltx-2.5\                 LoRAs for the video model (Ingredients, MSR, identity LoRAs)
+        qwen-image-edit-2511\    LoRAs for Qwen-Image-Edit-2511 (camera angles, Lightning, ...)
+        flux2-klein-4b\          LoRAs for FLUX.2 [klein] 4B
+```
+
+**The folder names the base.** The base folder names are fixed: `ltx-2.5`, `qwen-image-edit-2511`,
+`flux2-klein-4b`. The app still detects each LoRA's model family from its file and checks it against its folder: a
+Qwen LoRA in `lora\ltx-2.5\` (or an LTX LoRA in an image base) is not used, and Settings and the doctor say where it
+belongs. An unknown base folder is reported, not read. No LoRA is shipped or downloaded by the app, so every LoRA is
+yours.
+
+**The old layout keeps working.** Before this version image models and their LoRAs lived in
+`.local\models\overrides\image\` and the video LoRAs in `.local\models\overrides\lora\`. Whatever is still there is
+used exactly as before and flagged **move to <new path>** in *Settings > Models in use* and by the doctor; move the
+folder (a rename on the same drive) and the flag goes. The actors' trained LoRAs stay in the app's own
+`.local\training\loras\`, bound to their actors.
+
+**Settings > Models in use** lists every model the app uses: the video model's parts, its LoRAs, the director, the
+image-edit models and their LoRAs, the duration head, BiRefNet and the face detector. For each: the file or folder
+(relative to the clone), its source (*override*, *default (downloaded)*, *image model*, *LoRA*, *trained*), whether
+the running GPU worker (or director) has it **loaded**, what is **planned** when that differs (a pick waiting for the
+next scene), and every refusal or fallback reason. The same is served at `GET /api/settings/models`.
+
+**Picking among several.** When a slot holds more than one candidate - several checkpoints in one override slot,
+several director pairs (each in its own `director\<name>\` folder), several image-edit models, several LoRAs of one
+role (Ingredients, MSR, camera angles, fast sampling) - its row has a dropdown. With no pick the **first found** is
+used: case-insensitive name order (image-edit models by the sheet recipe's family order first, Qwen-Image-Edit then
+FLUX.2 [klein]; a fast-sampling LoRA by its step count, 8 then 4). Picks are saved with the preferences. A video
+pick applies at the **next scene start** (the scene's model switch; a scene never switches models midway), an
+image pick at the **next reference sheet**, the director pick at the **next launch**.
+
+**The fallback chain**, per slot: your pick -> the first usable one found in that slot -> the shipped default (no
+override). It is never silent: the reason is shown in Models in use and recorded with every render
+(`provenance.models` in the segment's part manifest: the picks and each fallback note).
+
+**LoRAs on and off.** Every LoRA in `lora\<base>\` has a switch in Models in use. What the app picks by role is on by
+default (every video LoRA loads, as before; the image LoRA of each role the sheet recipe uses), so nothing changes
+until you switch something. A LoRA of no known role (for example a style LoRA for Qwen-Image-Edit) is **off by
+default** and can be switched on: it is then fused into the next reference sheet at its `image-model.toml` strength
+(1.0 without one); FLUX.2 [klein]'s recipe takes no LoRA. Unsupported formats (LoKr, LoHa, DoRA, ...) stay refused.
+Video LoRAs are fused when the GPU worker loads, so a switch applies at the next scene start; image LoRAs at the
+next reference sheet.
+
+### Override slots
+
+You can replace the CPU director model or single LTX components by dropping files
+into `.local\models\overrides\<slot>\`. The folder name is the file's role. Override files are read when the app
+starts (and again when you pick another candidate, for the next scene); a running scene never swaps models. The
+downloaded files in `.local\models\downloaded\` are never changed.
+
+| Slot folder | Put | Must match |
 |---|---|---|
-| `director\` | `model.gguf` + `mmproj.gguf` (+ optional `manifest.toml`) | A Gemma 4 E2B-compatible multimodal GGUF (fine-tune or other quantization) and its matching vision projector |
-| `transformer\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 22B distilled transformer, in one of the weight formats below |
-| `text_encoder\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 Gemma text encoder with projection, in one of the weight formats below |
-| `video_vae\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 video VAE |
-| `audio_vae\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 audio VAE |
-| `spatial_upscaler\` | one `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 x2 latent spatial upscaler |
-| `lora\<name>\` | one `.safetensors` + `manifest.toml` per LoRA folder (up to 3 folders) | A LoRA for the LTX-2.5 transformer (see *LoRAs* below) |
+| `director\` | `model.gguf` + `mmproj.gguf` (+ optional `manifest.toml`), or one such pair per subfolder `director\<name>\` | A Gemma 4 E2B-compatible multimodal GGUF (fine-tune or other quantization) and its matching vision projector |
+| `transformer\` | one or more `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 22B distilled transformer, in one of the weight formats below |
+| `text_encoder\` | one or more `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 Gemma text encoder with projection, in one of the weight formats below |
+| `video_vae\` | one or more `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 video VAE |
+| `audio_vae\` | one or more `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 audio VAE |
+| `spatial_upscaler\` | one or more `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 x2 latent spatial upscaler |
+
+Each file of a slot is a candidate (see *Picking among several* above); one `manifest.toml` in the slot applies to
+whichever is used.
 
 **Your replacements are the default.** Every slot, the video transformer included, is used as soon as it
 holds a valid file (the Owner's decision of 2026-11-23; it reverses the same day's switch to the official
 transformer by default). To run once on the downloaded official files without moving yours, set
 `IATDN_DISABLE_OVERRIDES=1` (or start with `scripts\start.ps1 -NoOverrides`); the tests and measurements do that.
+Since 2026-11-24 it ignores **only the override slots**: the LoRAs in `lora\` and the image-edit models are not
+override slots and stay in use (before, `1` also switched off the video LoRAs, and so the Ingredients IC-LoRA). To
+leave out the video LoRAs as well, name them: `IATDN_DISABLE_OVERRIDES=lora` (or switch them off in Settings).
 
 At startup each non-empty slot is checked without loading any weights:
 
@@ -824,8 +893,8 @@ At startup each non-empty slot is checked without loading any weights:
   slots read the weight formats below directly (nothing is converted on disk);
   the VAE and upscaler slots take the downloaded component's own dtypes only. A
   file meant for another slot (for example the audio VAE in `video_vae\`), a
-  GGUF, a format not in the table, a truncated or still-downloading file, a
-  sub-folder or a second file is rejected.
+  GGUF, a format not in the table, a truncated or still-downloading file or a
+  sub-folder is rejected (with several candidates, the next one is tried).
 - **Director**: both files must be complete GGUF; `model.gguf` must have the
   default's architecture (`gemma4`: layers, widths, attention heads), tokenizer,
   vocabulary size and a chat template; `mmproj.gguf` must be the same kind of
@@ -870,26 +939,29 @@ recipe and weight policy, or the llama.cpp build for the director). A replacemen
 file is hashed once and cached by path, size and modification time, so later
 restarts are quick. Each scene records the bundle ids it was made with.
 
-Where to see what happened: `GET /api/state` → `diagnostics.models` (selected
-files, every slot with `selected`/`rejected`/`disabled` and the reason, the
-director fallback, and the previous launch as `last_known_good`) and
+Where to see what happened: **Settings > Models in use** (above), and `GET /api/state` → `diagnostics.models`
+(selected files, every slot with `selected`/`rejected`/`disabled`/`off` and the reason, its candidates, pick and
+fallback notes, the director fallback, and the previous launch as `last_known_good`) and
 `GET /api/director/status` → `models`. The same report is stored per launch in
 `state.sqlite3` (`model_launches`).
 
 ### LoRAs
 
 A LoRA changes the video transformer a little (for example to keep one person's
-face). LoRAs are loaded at startup, like every replacement, and there is no
-LoRA menu. Drop the `.safetensors` file **directly** into `.local\models\overrides\lora\` (its name without
-`.safetensors` is its id), or into **its own folder** there:
+face). Video LoRAs are fused when the GPU worker loads; each has an on/off switch (and Ingredients and MSR a
+picker when there are several) in *Settings > Models in use*, applied at the next scene start. Drop the
+`.safetensors` file **directly** into `.local\models\lora\ltx-2.5\` (its name without `.safetensors` is its id), or
+into **its own folder** there:
 
 ```text
-.local\models\overrides\lora\
+.local\models\lora\ltx-2.5\
     anna-ltx25.safetensors
     me\
         my-face.safetensors
         manifest.toml          (optional)
 ```
+
+(The old place, `.local\models\overrides\lora\`, is still read, flagged "move to".)
 
 **No manifest needed.** The app reads what it needs from the file's header: the **kind** (an MSR reference
 adapter by its `reference_slot_embedding` tensors, an IC-LoRA reference sheet such as Ingredients by its
@@ -911,8 +983,9 @@ notes = "..."                        # free text
 ```
 
 - **How many:** at most 4 load: two `identity` LoRAs, one `reference-adapter` and one `reference-sheet`.
-  Folders and files are taken in name order; one more than that is refused with the reason
-  and the app starts without it.
+  Folders and files are taken in name order (`lora\ltx-2.5\` before the old `overrides\lora\`); one more than that
+  is refused with the reason and the app starts without it. For the reference adapter and the reference sheet your
+  pick in Settings goes first.
 - **Formats:** the usual LTX LoRA files: `<module>.lora_A.weight` /
   `lora_B.weight` or `lora_down.weight` / `lora_up.weight` pairs, with or without
   the `diffusion_model.` prefix, with or without `alpha` (folded in as alpha / rank).
@@ -927,7 +1000,7 @@ notes = "..."                        # free text
   A `reference-sheet` LoRA (kind `reference-sheet`, factor pairs only, `reference_downscale_factor` 1) is
   **Lightricks' LTX-2.5 IC-LoRA Ingredients** (`Lightricks/LTX-2.5-22b-IC-LoRA-Ingredients`, gated, LTX-2.x
   Community License; file `ltx-2.5-22b-ic-lora-ingredients-0.9.safetensors` in
-  `.local\models\overrides\lora\ic-lora-ingredients\` with `manifest.toml`: `kind = "reference-sheet"`,
+  `.local\models\lora\ltx-2.5\ic-lora-ingredients\` with `manifest.toml`: `kind = "reference-sheet"`,
   `strength = 1.0`). It is Identity hold's **experimental** second mechanism: the scene's references (or the
   starting image) are composed into one reference sheet (per person a face close-up and the whole photo, the
   background, on black, no text) that conditions every new segment, and the prompt gets the model's two parts
@@ -951,7 +1024,8 @@ notes = "..."                        # free text
   `lora/<name>` with `selected` or `rejected` and the reason. Adding, removing or
   changing a LoRA (or its strength) gives the GPU bundle a new id; an empty `lora\`
   folder keeps the id of a launch without LoRAs.
-- **Turning them off** without moving files: `IATDN_DISABLE_OVERRIDES=lora`.
+- **Turning them off** without moving files: the LoRA's switch in *Settings > Models in use* (from the next
+  scene), or all of them for one launch with `IATDN_DISABLE_OVERRIDES=lora`.
 
 #### Binding an identity LoRA to a person
 
@@ -960,7 +1034,7 @@ word reaches that person's part of the prompt. Example: a LoRA trained on "Anna"
 trigger `ohwx woman`:
 
 ```text
-.local\models\overrides\lora\anna\
+.local\models\lora\ltx-2.5\anna\
     anna-ltx25.safetensors
     manifest.toml
 ```
