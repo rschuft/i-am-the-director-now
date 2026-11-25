@@ -87,6 +87,9 @@ CAVEATS = {FIT: FIT_CAVEAT}
 # stays on S1's edit path; a runner can still switch it on (``fit_inpaint``), as the measurement did.
 FIT_INPAINT = False
 INPAINT_STRENGTH = 1.0  # the pipelines' documented inpainting examples: the masked margins start from pure noise
+# Post-S13 F1: what the inpainting canvas's margins hold (``start_compose.MARGIN_FILLS``). Grey (S1's) until F1's
+# predeclared measurement says otherwise (dev/start_s1/PREDECLARED.md, addendum F1); the edit path takes grey only.
+FIT_FILL = start_compose.GREY
 T2I_FAMILIES = ("flux2-klein",)  # the families whose driver makes a picture from text alone
 BASE_SEED = 20261124
 REDO_STRIDE = 7919
@@ -194,9 +197,14 @@ class StartImageRunner:
                  spawn: Callable[..., Any] = ManagedChild, scan: Callable[[Any], detect.ImageModels] | None = None,
                  python: Path | None = None, poll_s: float = 0.5, store: Any = None,
                  cutout_model: Callable[[Any], Any] = jobs.default_cutout_model,
-                 fit_inpaint: bool | None = None) -> None:  # fmt: skip
+                 fit_inpaint: bool | None = None, fit_fill: str | None = None) -> None:  # fmt: skip
         self.settings = settings
         self.fit_inpaint = FIT_INPAINT if fit_inpaint is None else bool(fit_inpaint)
+        self.fit_fill = FIT_FILL if fit_fill is None else fit_fill
+        if self.fit_fill not in start_compose.MARGIN_FILLS:
+            raise ValueError(f"no margin fill {self.fit_fill!r}")
+        if self.fit_fill != start_compose.GREY and not self.fit_inpaint:
+            raise ValueError("a margin fill other than grey needs the inpainting path (the edit prompt names grey bands)")
         self.host = host
         self.root = Path(root)
         self.actors = actors
@@ -550,7 +558,7 @@ class StartImageRunner:
             assert live.fit is not None
             template = start_prompts.load(library, start_prompts.FIT_TASK)
             with Image.open(live.folder / SOURCE_FILE) as opened:
-                canvas = start_compose.model_canvas(opened.convert("RGB"), live.fit, (ew, eh))
+                canvas = start_compose.model_canvas(opened.convert("RGB"), live.fit, (ew, eh), self.fit_fill)
             images.append(str(start_compose.save_png(canvas, inputs / "canvas.png")))
             prompt = start_prompts.fit_prompt(template, fam.picture_word, live.fit.sides or "")
             if self.fit_inpaint:
@@ -595,7 +603,10 @@ class StartImageRunner:
         if live.mode == FIT:
             assert live.fit is not None
             live.record.update(live.fit.record())
-            live.record.update(source_sha256=live.source_sha256, fill=list(start_compose.FILL),
+            grey = self.fit_fill == start_compose.GREY
+            if not grey:  # post-S13 F1: the record names the fill (a grey record is as before)
+                live.record["margin_fill"] = start_compose.fill_record(self.fit_fill)
+            live.record.update(source_sha256=live.source_sha256, fill=list(start_compose.FILL) if grey else None,
                                canvas_box=list(live.fit.scaled(ew, eh)), fit_path="inpaint" if inpaint else "edit",
                                inpaint=None if inpaint is None else {
                                    "strength": inpaint["strength"], "overlap_px": start_compose.INPAINT_OVERLAP_PX}

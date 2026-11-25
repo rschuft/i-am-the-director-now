@@ -8,6 +8,12 @@
 * *The model's canvas* (:func:`model_canvas`): the scene's shape at the edit size (``imagegen/still.edit_size``, about
   one megapixel), plain :data:`FILL` grey, with the photo scaled into the same box (``FitBox.scaled``). The prompt asks
   the model to fill the grey margins (``config/guidance/tasks/start-fit.md``).
+* *The margin fill* (post-S13 F1, the Owner's diagnosis of 2026-11-25: "blank or noise ... sometimes noise with the
+  colors from the original palette"): the inpainting pipelines read the whole canvas, margins included, as their
+  reference picture (``dev/start_s1/PREDECLARED.md``, addendum F1), so what the margins hold may steer what the model
+  paints there. :data:`MARGIN_FILLS` names the choices (:func:`margin_filled`); :data:`GREY` (S1's plain grey) is the
+  default and the only one the edit path takes (its prompt names the grey bands). Every fill leaves the photo's box
+  exactly as the grey canvas has it.
 * *The inpainting mask* (:func:`inpaint_mask`, post-S13 S1b): with an inpainting pipeline (``imagegen/driver.py``) the
   model repaints only the canvas's margins plus :data:`INPAINT_OVERLAP_PX` pixels into the photo next to each, and
   keeps the rest of the photo's latents at every step; the masked part starts from noise (``start_jobs``'s strength),
@@ -33,7 +39,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image, ImageFilter, ImageOps
 
 from i_am_the_director_now.media import anchors
 from i_am_the_director_now.media.fitting import FitBox, fit_box
@@ -42,6 +48,17 @@ FILL = (128, 128, 128)  # the empty margins on the model's canvas: plain mid gre
 FEATHER_PX = 8  # scene pixels into a margin over which the seam blend fades out
 SMOOTH_PX = 9  # the edge difference is averaged over this many pixels along the edge (odd)
 INPAINT_OVERLAP_PX = 16  # S1b: canvas pixels the inpainting mask reaches into the photo along each margin (<= 16)
+
+# Post-S13 F1: what the inpainting canvas's margins hold (see the module; :func:`margin_filled`).
+GREY = "grey"  # S1's plain FILL grey (the default; the edit path's only fill)
+BLANK = "blank"  # BLANK_RGB everywhere: the empty canvas, no colour of the photo's
+NOISE = "noise"  # uniform RGB noise: every channel of every pixel drawn from 0..255 (FILL_SEED)
+PALETTE = "palette"  # each pixel one of the photo's own pixels (whole RGB triples), drawn uniformly (FILL_SEED)
+EDGE = "edge"  # the photo's outermost columns / rows stretched outward, then a Gaussian blur of EDGE_BLUR_PX
+MARGIN_FILLS = (GREY, BLANK, NOISE, PALETTE, EDGE)
+BLANK_RGB = (0, 0, 0)
+FILL_SEED = 20261125  # the noise of NOISE and PALETTE (fixed: the same margins for every attempt)
+EDGE_BLUR_PX = 24  # canvas pixels: the Gaussian's standard deviation (PIL's GaussianBlur radius)
 
 
 def decoded(source: Path) -> Image.Image:
@@ -60,12 +77,66 @@ def original_pixels(image: Image.Image, fit: FitBox) -> Image.Image:
     return image.resize((fit.w, fit.h), Image.Resampling.LANCZOS)
 
 
-def model_canvas(image: Image.Image, fit: FitBox, size: tuple[int, int]) -> Image.Image:
-    """The model's input picture: ``size`` (the scene's shape, larger), :data:`FILL` grey, the photo in its box."""
+def model_canvas(image: Image.Image, fit: FitBox, size: tuple[int, int], fill: str = GREY, *,
+                 seed: int = FILL_SEED) -> Image.Image:  # fmt: skip
+    """The model's input picture: ``size`` (the scene's shape, larger), the photo in its box, the margins
+    :data:`FILL` grey or, post-S13 F1, another of :data:`MARGIN_FILLS` (:func:`margin_filled`)."""
+    if fill not in MARGIN_FILLS:
+        raise ValueError(f"no margin fill {fill!r}")
     left, top, right, bottom = fit.scaled(*size)
+    photo = image.resize((right - left, bottom - top), Image.Resampling.LANCZOS)
+    if fill != GREY:
+        return margin_filled(photo, (left, top, right, bottom), size, fill, seed=seed)
     canvas = Image.new("RGB", size, FILL)
-    canvas.paste(image.resize((right - left, bottom - top), Image.Resampling.LANCZOS), (left, top))
+    canvas.paste(photo, (left, top))
     return canvas
+
+
+def margin_filled(photo: Image.Image, box: tuple[int, int, int, int], size: tuple[int, int], fill: str, *,
+                  seed: int = FILL_SEED) -> Image.Image:  # fmt: skip
+    """A canvas of ``size`` with ``photo`` (already scaled to ``box``: left, top, right, bottom) in its box and the
+    margins filled by ``fill`` (post-S13 F1; see :data:`MARGIN_FILLS`). The box holds ``photo``'s pixels exactly; the
+    same ``seed`` gives the same margins."""
+    left, top, right, bottom = box
+    width, height = size
+    pixels = np.asarray(photo.convert("RGB"), dtype=np.uint8)
+    if pixels.shape[:2] != (bottom - top, right - left) or left < 0 or top < 0 or right > width or bottom > height:
+        raise ValueError("the photo is not its box's size, or the box is not inside the canvas")
+    rng = np.random.default_rng(seed)
+    if fill == GREY:
+        out = np.empty((height, width, 3), dtype=np.uint8)
+        out[...] = FILL
+    elif fill == BLANK:
+        out = np.empty((height, width, 3), dtype=np.uint8)
+        out[...] = BLANK_RGB
+    elif fill == NOISE:
+        out = rng.integers(0, 256, (height, width, 3), dtype=np.uint8)
+    elif fill == PALETTE:
+        flat = pixels.reshape(-1, 3)
+        out = flat[rng.integers(0, flat.shape[0], (height, width))]
+    elif fill == EDGE:
+        stretched = np.pad(pixels, ((top, height - bottom), (left, width - right), (0, 0)), mode="edge")
+        blurred = Image.fromarray(stretched, "RGB").filter(ImageFilter.GaussianBlur(EDGE_BLUR_PX))
+        out = np.array(blurred, dtype=np.uint8)
+    else:
+        raise ValueError(f"no margin fill {fill!r}")
+    out = np.ascontiguousarray(out)
+    out[top:bottom, left:right] = pixels  # the photo's box, exactly
+    return Image.fromarray(out, "RGB")
+
+
+def fill_record(fill: str) -> dict[str, Any]:
+    """What a Fit record says about a margin fill other than :data:`GREY` (post-S13 F1)."""
+    if fill not in MARGIN_FILLS:
+        raise ValueError(f"no margin fill {fill!r}")
+    out: dict[str, Any] = {"kind": fill}
+    if fill == BLANK:
+        out["rgb"] = list(BLANK_RGB)
+    if fill in (NOISE, PALETTE):
+        out["seed"] = FILL_SEED
+    if fill == EDGE:
+        out["blur_px"] = EDGE_BLUR_PX
+    return out
 
 
 def inpaint_mask(fit: FitBox, size: tuple[int, int], overlap: int = INPAINT_OVERLAP_PX) -> Image.Image:
