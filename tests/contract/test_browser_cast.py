@@ -7,7 +7,7 @@ rights note; adding an actor (trigger generated); a one-person photo boxed and c
 photo waiting for a click on a face; a photo without a face boxed by dragging; moving the box; full body and the
 other bucket; caption drafts (progress while drafting), an edited caption with the trigger shown before it; the LoRA
 status (no LoRA yet / bound; post-S13 C2e: no "Training later" choice); and picking the actor into a scene (References -> Add actor), which fills a
-subject with the actor's name and binds its LoRA.
+subject with the actor's name and binds its LoRA (listed under "Cast in this scene", R1).
 
 Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves the screenshots (after the page's CSS
 transitions and animations have settled).
@@ -279,10 +279,12 @@ def test_the_cast_flow(edge, clips, tmp_path) -> None:
         details.locator("summary").click()
         page.get_by_test_id("ref-actor").select_option(label="Ben · LoRA ben-v1")
         page.get_by_test_id("ref-actor-submit").click()
-        expect(page.get_by_test_id("ref-item")).to_have_count(1)
-        expect(page.get_by_test_id("ref-label")).to_have_value("Ben")
-        expect(page.get_by_test_id("ref-lora")).to_have_value("ben-v1")
-        expect(page.get_by_test_id("ref-cast")).to_contain_text("cast")
+        # R1: the actor is listed under "Cast in this scene" with its LoRA read-only, not among the reference images.
+        expect(page.get_by_test_id("ref-actor-item")).to_have_count(1)
+        expect(page.get_by_test_id("ref-item")).to_have_count(0)
+        expect(page.get_by_test_id("ref-actor-name")).to_have_text("Ben")
+        expect(page.get_by_test_id("ref-actor-lora")).to_have_text("LoRA ben-v1 · trigger “sks man”")
+        expect(page.get_by_test_id("ref-actor-angles")).to_contain_text("angles")
         ref = app.runtime.snapshot().references[0]
         assert ref.actor_id is not None and ref.lora_id == "ben-v1" and ref.label == "Ben"
         assert len(ref.views) >= 2  # the actor's crops by view kind (the reference sheet's panels)

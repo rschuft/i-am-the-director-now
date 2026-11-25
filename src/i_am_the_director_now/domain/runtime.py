@@ -1083,7 +1083,8 @@ class SceneRuntime:
         """Bind subject ``ref_id`` to a loaded identity LoRA (``None``: unbind), from the next revision (post-S13 I6).
 
         Binding fuses nothing (every loaded LoRA is fused at launch); with the director on it puts the LoRA's
-        trigger where the prompt names that subject.
+        trigger where the prompt names that subject. Since R1 a new binding is refused on a reference photo (a LoRA
+        comes with its cast actor); unbinding is always allowed.
         """
         loaded = [lora.id for lora in self.identity_loras]
         updated = self._change_references("lora", lambda now: refs.bound(now, ref_id, lora_id, loaded))

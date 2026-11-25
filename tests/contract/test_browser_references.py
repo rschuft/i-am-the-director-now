@@ -191,7 +191,10 @@ def test_the_reference_panel_in_each_state(edge, clips, tmp_path) -> None:
         page.get_by_test_id("ref-add-label").fill("")
         _add(page, images["ben"], "Dora")
         expect(page.get_by_test_id("ref-item")).to_have_count(5)
-        expect(_panel(page)).to_contain_text("All 5 reference slots are in use")
+        expect(page.get_by_test_id("ref-add-reason")).to_have_text(
+            "This scene already has 5 references (cast and photos together). Remove one to add a photo.")  # R1: the reason
+        expect(page.get_by_test_id("references-limits")).to_have_text(
+            "5 of 5 references · 4 of 4 people (cast and photos together)")
         expect(page.get_by_test_id("references-count")).to_have_text("5/5")
         assert _row_box(page) == collapsed
         _shot(page, "i4-06-five-slots-full")

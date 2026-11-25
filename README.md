@@ -367,6 +367,14 @@ or at any time later in **References**, the one-line summary under the direction
 it to add, rename, change the role, replace, remove or reorder them (the arrows; the number
 on each thumbnail is its slot). A change applies from the next segment you direct. Without
 any references the starting image is reference 1 and everything works as before.
+The open panel has two parts (2026-11-25, the Owner's decision): **Cast in this scene**, the actors from the
+*Cast* (each with its photo, how many angles it brings and its LoRA, shown read-only: it comes with the actor), with
+the *Actor from the cast* picker; and **Reference images**, your loose photos (no LoRA choice). Both are one set: one
+slot order (the arrows move an entry within its part; the numbers stay the slots) and one limit, five references
+and four people, cast and photos together (the line *3 of 5 references · 2 of 4 people* counts both). When the
+picker or *Add* cannot add, it says why instead of greying out, for example *This scene already has 4 people.
+Unnamed photos each count as a person; photos with the same name are one person. Remove or rename one to add an
+actor.*
 The director describes each one once (cached by the image) and the scene's fixed description
 becomes "Anna: ...; Ben: ...", with the background describing the setting. Whether the
 references also **condition the render** is the *Identity hold* switch in *Settings* → *Identity and look* (below); the
@@ -377,10 +385,11 @@ yourself to change how someone looks. References are stored like the starting im
 metadata, at most 2048 pixels on the long side, never cropped; 32 MiB / 50 MP per upload),
 kept for the scene's life and checked again at every start: a missing or altered image is
 marked in the panel and left out of new segments.
-Each subject can also be bound to an identity LoRA you installed (its *Identity LoRA* list in
-the panel; see *Binding an identity LoRA to a person*): with the director on, the LoRA's trigger
-word is then added to that person's description in every new segment's prompt. Loaded LoRAs
-affect every render; binding only adds the trigger.
+An identity LoRA enters a scene **only with its cast actor** (2026-11-25, the Owner's decision; see *Binding an
+identity LoRA to a person*): with the director on, the actor's LoRA trigger word is then added to that person's
+description in every new segment's prompt. Loaded LoRAs affect every render; binding only adds the trigger. A
+reference photo never picks a LoRA; a scene saved earlier with a LoRA on a photo keeps rendering with it, shows it
+as *LoRA <name>* with an × to remove it, and cannot bind it again.
 
 **Settings.** *Settings* (top right) opens a window whose sections sit on five tabs (2026-11-24, at the Owner's
 request): **General** (render size, split directions into parts), **Identity and look** (identity hold, hold
@@ -609,8 +618,10 @@ or fictional characters. The app detects and proposes; you only correct.
    the actor's reference sheet when Identity hold runs through Ingredients (still experimental and off by default).
    The views and the sheet are kept with the actor's photos.
 
-**Using an actor in a scene.** In the scene's *References* panel choose the actor under *Actor from the cast* and
-press *Add actor* (or, for a new scene, pick actors under *Cast* in the starting-image panel). The actor fills a
+**Using an actor in a scene.** In the scene's *References* panel, under *Cast in this scene*, choose the actor under
+*Actor from the cast* and press *Add actor* (or, for a new scene, pick actors under *Cast* in the starting-image
+panel). If the scene already has five references or four people, the picker says so and what to remove or rename
+instead of offering the actor. The actor fills a
 subject slot: its best crop (a face close-up first) is the reference image, its name the label, its crops by view
 kind go to the reference sheet when Identity hold runs through it, and its LoRA is bound (trigger and all) when
 this launch loaded it. Like any reference change it applies from the next segment. Photos and crops stay in
@@ -1235,10 +1246,14 @@ trigger = "ohwx woman"
 ```
 
 1. Put the folder in place and (re)start the app; `diagnostics.models` shows it as `selected`.
-2. Give the scene a reference image of Anna as a **subject**, labelled `Anna` (*References*).
-3. In the open *References* panel, choose `anna · "ohwx woman"` in Anna's **Identity LoRA**
-   list. It applies from the next segment you direct, like any reference change. Several photos
-   named `Anna` are one person: binding one binds them all, and the trigger goes in once per mention.
+2. In the *Cast*, make the actor Anna (a photo with its box chosen) and pick `anna` in her **LoRA** list (an actor
+   whose LoRA was trained in the app has it already).
+3. In the scene's *References* panel, under *Cast in this scene*, add Anna with *Add actor*: her row shows
+   *LoRA anna · trigger "ohwx woman"*. It applies from the next segment you direct, like any reference change.
+   A reference photo also named `Anna` is one more photo of her and carries her LoRA; the trigger goes in once per
+   mention. Since 2026-11-25 (the Owner's decision) a LoRA comes into a scene only with its cast actor: a loose
+   reference photo has no LoRA list, and the API refuses a new binding on one (`PUT /api/references/{id}/lora`
+   answers 409) while removing an earlier one stays possible.
 
 **What the trigger does.** With the **director on**, the trigger is inserted, exactly as written
 in the manifest, after every place where the prompt names the person by her label: the scene's
@@ -1253,12 +1268,12 @@ triggers so you can type them yourself.
 render**, bound or not: binding only adds the trigger to that person's description. To render
 without a LoRA, remove its folder (or `IATDN_DISABLE_OVERRIDES=lora`) and restart.
 
-- One LoRA per person and one person per LoRA (a LoRA bound to Anna is greyed out for Ben); a
+- One LoRA per person and one person per LoRA (the Cast gives each LoRA to one actor); a
   background is never bound.
 - A LoRA without a `trigger` can still be bound: it then only labels the person (nothing is inserted).
 - If a bound LoRA is no longer loaded after a restart (folder removed, refused or disabled), the
   panel shows it as *not loaded*, the scene keeps rendering without it and its trigger is not
-  added; each segment's record says why. Choose *None* (or another LoRA) to clear it.
+  added; each segment's record says why. Remove the actor (or, for an earlier photo binding, its ×) to clear it.
 - Each segment records its bindings and what was inserted (`references` of the revision in
   `/api/state`: `slots[].lora` and `triggers`).
 

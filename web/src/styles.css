@@ -958,6 +958,64 @@ button:disabled {
   color: var(--muted);
 }
 
+/* R1: the References area's two parts (the cast in the scene, the reference images) of one set. */
+.ref-part {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.ref-part-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ref-part > .field-note {
+  margin: 0;
+}
+
+.ref-actor-select {
+  width: 13em;
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+
+.ref-actor-name {
+  font-size: 14px;
+  min-width: 6em;
+}
+
+.ref-actor-lora,
+.ref-photo-lora {
+  font-size: 12px;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ref-lora-remove {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  padding: 0;
+  line-height: 1;
+}
+
+/* Why a picker cannot add now: plain words, never a silently disabled choice. */
+.ref-reason {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text);
+}
+
 .direction-hint {
   margin: 6px 0 0;
 }

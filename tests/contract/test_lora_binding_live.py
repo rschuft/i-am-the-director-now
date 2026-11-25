@@ -15,6 +15,7 @@ LoRA slot is read or written. Opt-in, like test_references_live.py:
 Fixtures: the two CC0 adults of tests/fixtures/images. ``IATDN_EVIDENCE_DIR=<folder>`` saves the prompts.
 """
 
+import dataclasses
 import importlib.util
 import json
 import os
@@ -24,6 +25,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
+import i_am_the_director_now.domain.references as references
 from i_am_the_director_now.domain.runtime import ReferenceUpload, SceneRuntime, ServiceDirector, StagedAnchor
 from i_am_the_director_now.domain.types import IdentityLora
 from i_am_the_director_now.media.bundle import stage_file_record, write_part_manifest
@@ -101,7 +103,10 @@ def test_the_bound_trigger_reaches_the_final_prompt(tmp_path, monkeypatch) -> No
         assert opening.status == "published", opening.error
         assert TRIGGER not in renderer.requests[-1].prompt  # nothing bound yet
         anna = next(r for r in runtime.references() if r.label == "Anna")
-        runtime.bind_reference_lora(anna.ref_id, "anna-v1")
+        # Since R1 a photo takes no new LoRA (a LoRA comes with its cast actor); a scene saved with an earlier build's
+        # binding keeps it, which is what this exercises (put in place through the runtime's own reference writer).
+        runtime._change_references("lora", lambda now: references.check_set(
+            [dataclasses.replace(r, lora_id="anna-v1") if r.ref_id == anna.ref_id else r for r in now]))
 
         for text in DIRECTIONS:
             record = runtime.wait_for_revision(runtime.submit_instruction(text), TIMEOUT)

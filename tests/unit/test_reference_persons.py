@@ -7,6 +7,7 @@ named once in the scene description and in the trigger insertion. The actor rule
 """
 
 import hashlib
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -101,8 +102,9 @@ def test_caps_count_images_and_persons() -> None:
 
 
 def test_an_identity_lora_binds_once_per_person() -> None:
-    items = refs.check_set([_ref(1, "Anna"), _ref(2, "Ben"), _ref(3, "Anna")])
-    bound = refs.bound(items, _ref(3).ref_id, "anna-v1", ["anna-v1", "ben-v1"])
+    # Since R1 a new binding is made on a cast actor's slot (here Anna's and Ben's first photos are the actors').
+    items = refs.check_set([_ref(1, "Anna", actor_id="actor_1"), _ref(2, "Ben", actor_id="actor_2"), _ref(3, "Anna")])
+    bound = refs.bound(items, _ref(1).ref_id, "anna-v1", ["anna-v1", "ben-v1"])
     assert [r.lora_id for r in bound] == ["anna-v1", None, "anna-v1"]  # every photo of Anna
     with pytest.raises(refs.ReferenceRejected, match="already bound to 'Anna'"):
         refs.bound(bound, _ref(2).ref_id, "anna-v1", ["anna-v1"])
@@ -190,7 +192,9 @@ def test_the_scene_description_names_a_person_once_from_all_their_photos() -> No
 
 
 def test_a_persons_trigger_is_inserted_once_per_mention() -> None:
-    items = refs.bound(_grouped(), _ref(1).ref_id, "anna-v1", ["anna-v1"])
+    # A person bound by a build before R1 (one photo's binding is the person's): it applies as it did.
+    items = refs.check_set(refs.labelled([r if r.ref_id != _ref(1).ref_id else replace(r, lora_id="anna-v1")
+                                          for r in _grouped()]))  # fmt: skip
     loras = {"anna-v1": IdentityLora("anna-v1", "ohwx woman", "f" * 64, 1.0)}
     record = refs.record_for(items, "C:\\m\\uploads\\upload_00000000000000aa.png", "a" * 64, None, loras=loras)
     assert [s.get("lora", {}).get("id") for s in record["slots"]] == ["anna-v1", None, "anna-v1", None]

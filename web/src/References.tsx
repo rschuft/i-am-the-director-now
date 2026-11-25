@@ -1,8 +1,11 @@
 // Scene reference images (post-S13 I4): a compact panel under the direction row (never inside it), and
 // the optional references of a new scene in the starting-image panel. Each reference is one image with a
-// short label and a role; its slot is its position. A change applies from the next segment. Post-S13 I6: a
-// subject can be bound to one identity LoRA the launch loaded (its trigger joins that person's description).
+// short label and a role; its slot is its position. A change applies from the next segment.
 // Post-S13 L1a: a subject can be filled from a cast actor (its crops, name, views and LoRA).
+// R1 (the Owner's decision of 2026-11-25): the panel shows two parts of the same set: "Cast in this scene" (the
+// actors, each with its LoRA read-only) and "Reference images" (loose photos, which never pick a LoRA; one bound by
+// an earlier build is shown and can be removed). One slot order, one shared limit, and a picker that cannot add says
+// why in plain words.
 
 import { useEffect, useRef, useState } from "react";
 import {
@@ -14,22 +17,29 @@ import {
   reorderReferences,
   replaceReference,
   type DraftReference,
-  type LoraOption,
   type ReferenceSlotView,
   type ReferencesView,
 } from "./api";
 import {
+  actorChoices,
+  actorLoraText,
+  addActorReason,
+  addPhotoReason,
+  anglesText,
   canAdd,
   draftKey,
   filledLabels,
+  fullReason,
   LABEL_HELP,
   labelProblem,
-  personChip,
-  personKey,
-  loraOptionText,
+  limitsText,
   MAX_LABEL_CHARS,
   MAX_REFERENCES,
   moved,
+  movedInPart,
+  parts,
+  personChip,
+  photoLora,
   roleText,
   statusText,
   summaryText,
@@ -56,8 +66,8 @@ export function ReferencePanel({ view, onChanged }: PanelProps) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const slots = view.slots;
-  const loras = view.loras ?? [];
-  const bindings = loras.length > 0 || slots.some((s) => s.lora);
+  const { cast, photos } = parts(slots);
+  const bound = slots.some((slot) => slot.lora);
 
   const run = async (change: () => Promise<unknown>) => {
     if (busy) return;
@@ -73,8 +83,9 @@ export function ReferencePanel({ view, onChanged }: PanelProps) {
     }
   };
 
-  const move = (index: number, delta: number) =>
-    run(() => reorderReferences(moved(slots, index, delta).map((s) => s.ref_id)));
+  // Moving stays inside a part: a photo swaps places with the photo before / after it (the slot numbers follow).
+  const move = (index: number, delta: -1 | 1) => run(() => reorderReferences(movedInPart(slots, index, delta).map((s) => s.ref_id)));
+  const others = (slot: ReferenceSlotView) => slots.filter((s) => s.ref_id !== slot.ref_id);
 
   return (
     <details className="references" data-testid="references">
@@ -89,36 +100,60 @@ export function ReferencePanel({ view, onChanged }: PanelProps) {
         <p className="field-note" data-testid="references-status">
           {statusLine(view.status)}
         </p>
-        <p className="field-note" data-testid="references-names">
-          Names: {LABEL_HELP}
+        <p className="field-note" data-testid="references-limits">
+          {limitsText(slots)}
         </p>
-        {bindings && view.lora_note && (
+        {bound && view.lora_note && (
           <p className="field-note" data-testid="lora-note">
             {view.lora_note}
           </p>
         )}
-        {slots.length > 0 && (
-          <ol className="ref-list">
-            {slots.map((slot, index) => (
-              <ReferenceItem
-                key={slot.ref_id}
-                slot={slot}
-                chip={personChip(slots, index)}
-                others={slots.filter((s) => s.ref_id !== slot.ref_id)}
-                first={index === 0}
-                last={index === slots.length - 1}
-                busy={busy}
-                loras={loras}
-                onMove={(delta) => move(index, delta)}
-                onRun={run}
-              />
-            ))}
-          </ol>
-        )}
-        {view.editable && <AddReference slots={slots} busy={busy} onAdd={(file, label, role) => run(() => addReference(file, label, role))} />}
-        {view.editable && (
-          <AddActor slots={slots} busy={busy} onAdd={(actorId) => run(() => addActorReference(actorId))} />
-        )}
+        <section className="ref-part" data-testid="ref-cast-part" aria-label="Cast in this scene">
+          <h4 className="ref-part-title">Cast in this scene</h4>
+          {cast.length > 0 && (
+            <ol className="ref-list">
+              {cast.map(({ slot, index }, n) => (
+                <ActorItem
+                  key={slot.ref_id}
+                  slot={slot}
+                  chip={personChip(slots, index)}
+                  first={n === 0}
+                  last={n === cast.length - 1}
+                  busy={busy}
+                  editable={view.editable}
+                  onMove={(delta) => move(index, delta)}
+                  onRun={run}
+                />
+              ))}
+            </ol>
+          )}
+          {view.editable && <AddActor slots={slots} busy={busy} onAdd={(actorId) => run(() => addActorReference(actorId))} />}
+        </section>
+        <section className="ref-part" data-testid="ref-photos-part" aria-label="Reference images">
+          <h4 className="ref-part-title">Reference images</h4>
+          <p className="field-note" data-testid="references-names">
+            Names: {LABEL_HELP}
+          </p>
+          {photos.length > 0 && (
+            <ol className="ref-list">
+              {photos.map(({ slot, index }, n) => (
+                <ReferenceItem
+                  key={slot.ref_id}
+                  slot={slot}
+                  chip={personChip(slots, index)}
+                  lora={photoLora(slots, index)}
+                  others={others(slot)}
+                  first={n === 0}
+                  last={n === photos.length - 1}
+                  busy={busy}
+                  onMove={(delta) => move(index, delta)}
+                  onRun={run}
+                />
+              ))}
+            </ol>
+          )}
+          {view.editable && <AddReference slots={slots} busy={busy} onAdd={(file, label, role) => run(() => addReference(file, label, role))} />}
+        </section>
         {error && (
           <p className="field-error" data-testid="references-error">
             {error}
@@ -129,19 +164,89 @@ export function ReferencePanel({ view, onChanged }: PanelProps) {
   );
 }
 
-interface ItemProps {
+interface MoveRemoveProps {
   slot: ReferenceSlotView;
-  chip: string | null; // post-S13 U3: "2 photos of Anna" for a person with several photos
-  others: ReferenceSlotView[];
   first: boolean;
   last: boolean;
   busy: boolean;
-  loras: LoraOption[];
-  onMove: (delta: number) => void;
+  onMove: (delta: -1 | 1) => void;
   onRun: (change: () => Promise<unknown>) => Promise<void>;
 }
 
-function ReferenceItem({ slot, chip, others, first, last, busy, loras, onMove, onRun }: ItemProps) {
+function MoveButtons({ first, last, busy, onMove }: Omit<MoveRemoveProps, "slot" | "onRun">) {
+  return (
+    <>
+      <button type="button" className="icon" title="Move earlier" aria-label="Move earlier" disabled={busy || first} onClick={() => onMove(-1)}>
+        ←
+      </button>
+      <button type="button" className="icon" title="Move later" aria-label="Move later" disabled={busy || last} onClick={() => onMove(1)}>
+        →
+      </button>
+    </>
+  );
+}
+
+function RemoveButton({ slot, busy, onRun }: Pick<MoveRemoveProps, "slot" | "busy" | "onRun">) {
+  return (
+    <button
+      type="button"
+      className="icon"
+      data-testid="ref-remove"
+      title="Remove"
+      aria-label="Remove reference"
+      disabled={busy}
+      onClick={() => void onRun(() => removeReference(slot.ref_id))}
+    >
+      ×
+    </button>
+  );
+}
+
+// A cast actor in the scene (R1): its name, crop, angles and LoRA come from the Cast, so they are shown, not edited.
+function ActorItem({ slot, chip, first, last, busy, editable, onMove, onRun }: MoveRemoveProps & { chip: string | null; editable: boolean }) {
+  const warning = statusText(slot.status);
+  return (
+    <li className={`ref-item ref-actor-item status-${slot.status}`} data-testid="ref-actor-item" data-slot={slot.slot} data-role={slot.role}>
+      <span className="ref-thumb">
+        {slot.url ? <img src={slot.url} alt="" /> : <span className="ref-missing">missing</span>}
+        <span className="ref-slot" aria-label={`Slot ${slot.slot}`}>
+          {slot.slot}
+        </span>
+      </span>
+      <span className="ref-fields">
+        <span className="ref-actor-name" data-testid="ref-actor-name">
+          {slot.label}
+        </span>
+        <span className="pill" data-testid="ref-actor-angles" title="The actor's crops by angle (the reference sheet's views)">
+          {anglesText(slot.views)}
+        </span>
+        <span className="ref-actor-lora" data-testid="ref-actor-lora" title="The actor's LoRA comes with the actor (change it in the Cast)">
+          {actorLoraText(slot)}
+        </span>
+        {chip && (
+          <span className="pill" data-testid="ref-person" title="The same name: one person with several photos">
+            {chip}
+          </span>
+        )}
+        {warning && <span className="ref-warning">{warning}</span>}
+      </span>
+      {editable && (
+        <span className="ref-actions">
+          <MoveButtons first={first} last={last} busy={busy} onMove={onMove} />
+          <RemoveButton slot={slot} busy={busy} onRun={onRun} />
+        </span>
+      )}
+    </li>
+  );
+}
+
+interface ItemProps extends MoveRemoveProps {
+  chip: string | null; // post-S13 U3: "2 photos of Anna" for a person with several photos
+  lora: { text: string; removable: boolean } | null; // R1: the LoRA it carries (the actor's, or an earlier binding)
+  others: ReferenceSlotView[];
+}
+
+function ReferenceItem({ slot, chip, lora, others, first, last, busy, onMove, onRun }: ItemProps) {
   const [label, setLabel] = useState(slot.label);
   const replaceInput = useRef<HTMLInputElement>(null);
   useEffect(() => setLabel(slot.label), [slot.label]);
@@ -197,29 +302,17 @@ function ReferenceItem({ slot, chip, others, first, last, busy, loras, onMove, o
             </option>
           ))}
         </select>
-        {slot.role === "subject" && (loras.length > 0 || slot.lora) && (
-          <LoraChoice slot={slot} others={others} loras={loras} busy={busy} onRun={onRun} />
-        )}
+        {lora && <PhotoLora slot={slot} lora={lora} busy={busy} onRun={onRun} />}
         {chip && (
           <span className="pill" data-testid="ref-person" title="The same name: one person with several photos">
             {chip}
-          </span>
-        )}
-        {slot.actor_id && (
-          <span className="pill" data-testid="ref-cast" title="Filled from the cast: the actor's photos, views and LoRA">
-            cast{slot.views && slot.views.length > 0 ? ` · ${slot.views.length} views` : ""}
           </span>
         )}
         {warning && <span className="ref-warning">{warning}</span>}
         {problem && <span className="ref-warning">{problem}</span>}
       </span>
       <span className="ref-actions">
-        <button type="button" className="icon" title="Move earlier" aria-label="Move earlier" disabled={busy || first} onClick={() => onMove(-1)}>
-          ←
-        </button>
-        <button type="button" className="icon" title="Move later" aria-label="Move later" disabled={busy || last} onClick={() => onMove(1)}>
-          →
-        </button>
+        <MoveButtons first={first} last={last} busy={busy} onMove={onMove} />
         <input
           ref={replaceInput}
           type="file"
@@ -235,72 +328,48 @@ function ReferenceItem({ slot, chip, others, first, last, busy, loras, onMove, o
         <button type="button" className="icon" title="Replace image" aria-label="Replace image" disabled={busy} onClick={() => replaceInput.current?.click()}>
           ⟳
         </button>
-        <button
-          type="button"
-          className="icon"
-          data-testid="ref-remove"
-          title="Remove"
-          aria-label="Remove reference"
-          disabled={busy}
-          onClick={() => void onRun(() => removeReference(slot.ref_id))}
-        >
-          ×
-        </button>
+        <RemoveButton slot={slot} busy={busy} onRun={onRun} />
       </span>
     </li>
   );
 }
 
-interface LoraChoiceProps {
-  slot: ReferenceSlotView;
-  others: ReferenceSlotView[];
-  loras: LoraOption[];
-  busy: boolean;
-  onRun: (change: () => Promise<unknown>) => Promise<void>;
-}
-
-// The subject's identity LoRA (post-S13 I6): none, or one loaded LoRA not bound to another subject.
-function LoraChoice({ slot, others, loras, busy, onRun }: LoraChoiceProps) {
-  const binding = slot.lora ?? null;
-  const unavailable = binding?.status === "unavailable";
+// The LoRA a loose photo carries (R1): read-only. A binding made before LoRAs came only with cast actors (an earlier
+// scene) keeps working as it did and can be removed; a photo named like a cast actor carries that actor's LoRA.
+function PhotoLora({ slot, lora, busy, onRun }: { slot: ReferenceSlotView; lora: { text: string; removable: boolean }; busy: boolean; onRun: ItemProps["onRun"] }) {
+  const binding = slot.lora;
   return (
     <>
-      <span className="ref-lora-caption">Identity LoRA</span>
-      <select
-        className="ref-role ref-lora"
-        data-testid="ref-lora"
-        value={binding?.id ?? ""}
-        aria-label={`Identity LoRA of reference ${slot.slot}`}
-        title="Identity LoRA: its trigger joins this person's description from the next segment (director on)"
-        disabled={busy}
-        onChange={(e) => void onRun(() => bindReferenceLora(slot.ref_id, e.target.value || null))}
-      >
-        <option value="">None</option>
-        {unavailable && binding && <option value={binding.id}>{binding.id} · not loaded</option>}
-        {loras.map((lora) => {
-          const owner = others.find((o) => o.lora?.id === lora.id && personKey(o.label) !== personKey(slot.label));
-          return (
-            <option key={lora.id} value={lora.id} disabled={owner !== undefined}>
-              {loraOptionText(lora, owner?.label ?? null)}
-            </option>
-          );
-        })}
-      </select>
-      {unavailable && binding && (
+      <span className="ref-photo-lora">
+        <span data-testid="ref-lora" title={lora.removable ? "Bound before LoRAs came only with cast actors" : "The cast actor's LoRA"}>
+          {lora.text}
+        </span>
+        {lora.removable && (
+          <button
+            type="button"
+            className="ref-lora-remove"
+            data-testid="ref-lora-remove"
+            aria-label={`Remove LoRA ${binding?.id ?? ""} from this photo`}
+            title="Remove the LoRA from this photo (a LoRA comes with its cast actor)"
+            disabled={busy}
+            onClick={() => void onRun(() => bindReferenceLora(slot.ref_id, null))}
+          >
+            ×
+          </button>
+        )}
+      </span>
+      {binding?.status === "unavailable" && (
         <span className="ref-warning" data-testid="ref-lora-unavailable">
           LoRA {binding.id} is not loaded in this launch: renders continue without it and its trigger is not added.
         </span>
-      )}
-      {binding?.status === "bound" && !binding.trigger && (
-        <span className="field-note">No trigger: the binding only labels {slot.label}.</span>
       )}
     </>
   );
 }
 
-// --- cast actors (post-S13 L1a) ---------------------------------------------------------------------
+// --- cast actors (post-S13 L1a; R1: the picker of "Cast in this scene") -------------------------------
 
-/** The cast's actors that can fill a subject now (a cropped photo, not in the set yet), read from the server. */
+/** The cast's actors that can join the scene now (a cropped photo, not in the set yet), read from the server. */
 interface AddActorProps {
   slots: { label: string; role: ReferenceRole; actor_id?: string | null }[];
   busy: boolean;
@@ -312,8 +381,18 @@ function AddActor({ slots, busy, onAdd }: AddActorProps) {
   const actors = cast.filter((a) => a.ready > 0);
   const [choice, setChoice] = useState("");
   const free = actors.filter((a) => !slots.some((s) => s.actor_id === a.actor_id));
+  const { addable, blocked } = actorChoices(slots, free);
   const note = castPickerNote(cast.length, actors.length);
-  if (cast.length === 0 || slots.length >= MAX_REFERENCES) return null;
+  useEffect(() => {
+    if (choice && !addable.some((a) => a.actor_id === choice)) setChoice("");
+  }, [choice, addable]);
+  if (cast.length === 0) {
+    return (
+      <p className="field-note" data-testid="ref-add-actor-note">
+        No actors yet: make one in the Cast, then add it here.
+      </p>
+    );
+  }
   if (note) {
     return (
       <p className="field-note" data-testid="ref-add-actor-note">
@@ -321,12 +400,27 @@ function AddActor({ slots, busy, onAdd }: AddActorProps) {
       </p>
     );
   }
+  if (free.length === 0) {
+    return (
+      <p className="field-note" data-testid="ref-add-actor-note">
+        Every actor with a cropped photo is already in this scene.
+      </p>
+    );
+  }
+  // R1: a picker that cannot add says why (never a disabled choice without a visible reason).
+  if (addable.length === 0) {
+    return (
+      <p className="ref-reason" data-testid="ref-actor-reason" role="status">
+        {blocked[0].reason}
+      </p>
+    );
+  }
   return (
     <div className="ref-add" data-testid="ref-add-actor">
-      <select className="ref-role ref-lora" value={choice} aria-label="Actor from the cast" data-testid="ref-actor" onChange={(e) => setChoice(e.target.value)}>
+      <select className="ref-role ref-actor-select" value={choice} aria-label="Actor from the cast" data-testid="ref-actor" onChange={(e) => setChoice(e.target.value)}>
         <option value="">Actor from the cast…</option>
-        {free.map((a) => (
-          <option key={a.actor_id} value={a.actor_id} disabled={!canAdd(slots, "subject")}>
+        {addable.map((a) => (
+          <option key={a.actor_id} value={a.actor_id}>
             {a.name}
             {a.lora_id ? ` · LoRA ${a.lora_id}` : ""}
           </option>
@@ -336,7 +430,7 @@ function AddActor({ slots, busy, onAdd }: AddActorProps) {
         type="button"
         className="primary small"
         data-testid="ref-actor-submit"
-        disabled={busy || !choice || !canAdd(slots, "subject")}
+        disabled={busy || !choice}
         onClick={async () => {
           await onAdd(choice);
           setChoice("");
@@ -344,18 +438,27 @@ function AddActor({ slots, busy, onAdd }: AddActorProps) {
       >
         Add actor
       </button>
-      <span className="field-note">Fills a subject from the actor's photos and binds the actor's LoRA.</span>
+      <span className="field-note">Adds the actor with its photos, angles and LoRA.</span>
+      {blocked.length > 0 && (
+        <span className="ref-reason" data-testid="ref-actor-reason" role="status">
+          Not offered now: {blocked.map((b) => b.actor.name).join(", ")}. {blocked[0].reason}
+        </span>
+      )}
     </div>
   );
 }
+
 
 /** The cast actors a new scene starts with (sent with the starting image, after the reference images). */
 export function DraftActors({ chosen, drafts, onChange }: { chosen: string[]; drafts: DraftReference[]; onChange: (ids: string[]) => void }) {
   const cast = useCastActors(); // post-S13 C2e: the shared, current cast (an actor made meanwhile shows up)
   const actors = cast.filter((a) => a.ready > 0);
   if (cast.length === 0) return null;
-  const set = [...drafts, ...chosen.map(() => ({ label: "", role: "subject" as ReferenceRole }))];
-  const full = set.length >= MAX_REFERENCES || !canAdd(set, "subject");
+  const name = (id: string) => actors.find((a) => a.actor_id === id)?.name ?? "";
+  const set = [...drafts, ...chosen.map((id) => ({ label: name(id), role: "subject" as ReferenceRole }))];
+  // R1: an actor that cannot be picked now says why (never a disabled choice without a visible reason).
+  const reasons = new Map(actors.map((a) => [a.actor_id, chosen.includes(a.actor_id) ? null : addActorReason(set, a.name)]));
+  const reason = [...reasons.values()].find((r) => r !== null) ?? null;
   const note = castPickerNote(cast.length, actors.length);
   return (
     <div className="ref-add cast-draft" data-testid="seed-actors">
@@ -374,13 +477,18 @@ export function DraftActors({ chosen, drafts, onChange }: { chosen: string[]; dr
             className={`secondary small ${on ? "active" : ""}`}
             aria-pressed={on}
             data-testid="seed-actor"
-            disabled={!on && full}
+            disabled={!on && reasons.get(a.actor_id) != null}
             onClick={() => onChange(on ? chosen.filter((id) => id !== a.actor_id) : [...chosen, a.actor_id])}
           >
             {a.name}
           </button>
         );
       })}
+      {reason && (
+        <span className="ref-reason" data-testid="seed-actors-reason" role="status">
+          {reason}
+        </span>
+      )}
     </div>
   );
 }
@@ -398,10 +506,16 @@ function AddReference({ slots, busy, onAdd }: AddProps) {
   const [role, setRole] = useState<ReferenceRole>(canAdd(slots, "subject") ? "subject" : "background");
   const full = slots.length >= MAX_REFERENCES;
   const problem = labelProblem(label, role, slots);
-  const fits = canAdd(slots, role, label);
+  const reason = addPhotoReason(slots, role, label); // R1: why it cannot be added now, in plain words
   const named = filledLabels([...slots, { label, role }]).at(-1) ?? "";
 
-  if (full) return <p className="field-note">All {MAX_REFERENCES} reference slots are in use.</p>;
+  if (full) {
+    return (
+      <p className="ref-reason" data-testid="ref-add-reason" role="status">
+        {fullReason("a photo")}
+      </p>
+    );
+  }
   return (
     <div className="ref-add" data-testid="ref-add">
       <input
@@ -433,7 +547,7 @@ function AddReference({ slots, busy, onAdd }: AddProps) {
         type="button"
         className="primary small"
         data-testid="ref-add-submit"
-        disabled={busy || !file || problem !== null || !fits}
+        disabled={busy || !file || problem !== null || reason !== null}
         onClick={async () => {
           if (!file) return;
           await onAdd(file, label, role);
@@ -445,9 +559,9 @@ function AddReference({ slots, busy, onAdd }: AddProps) {
         Add
       </button>
       {file && <span className="seed-file ref-add-name">{file.name}</span>}
-      {!fits && (
-        <span className="ref-warning">
-          {role === "background" ? "One background at most." : "Four people at most: name this photo like one of them."}
+      {reason && (
+        <span className="ref-reason" data-testid="ref-add-reason" role="status">
+          {reason}
         </span>
       )}
       {problem && <span className="ref-warning">{problem}</span>}
@@ -562,10 +676,14 @@ export function DraftReferences({ drafts, onChange }: DraftProps) {
           onChange([...drafts, ...added]);
         }}
       />
-      {drafts.length < MAX_REFERENCES && (
+      {drafts.length < MAX_REFERENCES ? (
         <button type="button" className="secondary small" data-testid="seed-add-reference" onClick={() => input.current?.click()}>
           Add reference image
         </button>
+      ) : (
+        <span className="ref-reason" data-testid="seed-references-reason" role="status">
+          {fullReason("a photo")}
+        </span>
       )}
     </div>
   );

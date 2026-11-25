@@ -7,6 +7,10 @@ The API part runs the real runtime, coordinator, store and API with the fake dir
 and rebind across segments, one LoRA per subject and one subject per LoRA, the per-revision record, the
 trigger verbatim in the director-mode prompt and absent in direct mode, a LoRA no longer loaded after a
 restart, and a schema-8 database migrated with a backup.
+
+R1 (the Owner's decision of 2026-11-25): a LoRA comes into a scene only with its cast actor. A new binding on a
+reference photo is refused (over the API too); unbinding stays allowed; a photo's binding an earlier build made
+(:func:`_legacy_bind` puts one in place the way that build did) keeps applying exactly as before.
 """
 
 import dataclasses
@@ -38,9 +42,14 @@ BEN = IdentityLora("ben-v2", "sks man", "2" * 64, 1.0)
 PLAIN = IdentityLora("plain", None, "3" * 64, 0.5)  # no trigger: a binding only labels the subject
 
 
-def _ref(n: int, label: str, role: str = "subject", lora: str | None = None, status: str = "ok") -> ReferenceImage:
+def _ref(n: int, label: str, role: str = "subject", lora: str | None = None, status: str = "ok",
+         actor: str | None = None) -> ReferenceImage:  # fmt: skip
     return ReferenceImage(f"upload_{n:016x}", role, label, f"C:/m/uploads/upload_{n:016x}.png", f"{n:x}" * 64,
-                          64, 64, status, lora)  # fmt: skip
+                          64, 64, status, lora, actor)  # fmt: skip
+
+
+def _actor(n: int) -> str:
+    return f"actor_{n:016x}"
 
 
 # --- the prompt (pure) ------------------------------------------------------------------------------
@@ -98,7 +107,9 @@ def test_usable_triggers() -> None:
 
 
 def test_one_lora_per_subject_one_subject_per_lora_never_a_background() -> None:
-    anna, ben, room = _ref(1, "Anna"), _ref(2, "Ben"), _ref(3, "Room", "background")
+    # Since R1 a new binding is made on a cast actor's slot (the actor's LoRA); the set's rules are unchanged.
+    anna, ben = _ref(1, "Anna", actor=_actor(1)), _ref(2, "Ben", actor=_actor(2))
+    room = _ref(3, "Room", "background")
     loaded = ["anna-v1", "ben-v2"]
     bound = refs.bound((anna, ben, room), anna.ref_id, "anna-v1", loaded)
     assert [r.lora_id for r in bound] == ["anna-v1", None, None]
@@ -106,8 +117,10 @@ def test_one_lora_per_subject_one_subject_per_lora_never_a_background() -> None:
     assert [r.lora_id for r in rebound] == ["ben-v2", None, None]
     with pytest.raises(refs.ReferenceRejected, match="already bound to 'Anna'"):
         refs.bound(rebound, ben.ref_id, "ben-v2", loaded)
+    with pytest.raises(refs.ReferenceRejected, match="only with its cast actor"):
+        refs.bound(bound, room.ref_id, "ben-v2", loaded)  # a background is never an actor's slot
     with pytest.raises(refs.ReferenceRejected, match="only a subject"):
-        refs.bound(bound, room.ref_id, "ben-v2", loaded)
+        refs.bound((dataclasses.replace(room, actor_id=_actor(3)),), room.ref_id, "ben-v2", loaded)
     with pytest.raises(refs.ReferenceRejected, match="not loaded in this launch"):
         refs.bound(bound, ben.ref_id, "carla", loaded)
     with pytest.raises(refs.ReferenceRejected, match="cannot be bound"):
@@ -120,6 +133,32 @@ def test_one_lora_per_subject_one_subject_per_lora_never_a_background() -> None:
     stale = (_ref(1, "Anna", lora="gone"), ben)
     assert refs.bound(stale, stale[0].ref_id, "gone", loaded)[0].lora_id == "gone"
     assert refs.bound(stale, stale[0].ref_id, None, loaded)[0].lora_id is None
+
+
+def test_a_new_binding_only_on_a_cast_actor_and_unbinding_anywhere() -> None:
+    """R1 (the Owner's decision of 2026-11-25): a LoRA comes into a scene only with its cast actor."""
+    loaded = ["anna-v1", "ben-v2"]
+    photo, wren = _ref(1, "Anna"), _ref(2, "Wren", actor=_actor(2))
+    with pytest.raises(refs.ReferenceRejected) as refused:
+        refs.bound((photo, wren), photo.ref_id, "anna-v1", loaded)
+    assert str(refused.value) == refs.LORA_FROM_CAST_ONLY == (
+        "a LoRA comes into a scene only with its cast actor: add the actor from the cast instead of binding a LoRA to "
+        "a reference photo (an existing binding can still be removed)")  # fmt: skip
+    assert [r.lora_id for r in refs.bound((photo, wren), wren.ref_id, "anna-v1", loaded)] == [None, "anna-v1"]
+
+    # A photo's binding from an earlier build (every photo of the person carries it): kept as it is, never moved to
+    # another LoRA, and removable (from all of the person's photos).
+    legacy = (_ref(1, "Anna", lora="anna-v1"), _ref(3, "Anna", lora="anna-v1"), wren)
+    assert refs.check_set(legacy) == legacy
+    assert refs.bound(legacy, legacy[1].ref_id, "anna-v1", loaded) == legacy
+    with pytest.raises(refs.ReferenceRejected, match="only with its cast actor"):
+        refs.bound(legacy, legacy[0].ref_id, "ben-v2", loaded)
+    assert [r.lora_id for r in refs.bound(legacy, legacy[0].ref_id, None, loaded)] == [None, None, None]
+
+    # A photo named like the actor is one more photo of that person: it carries the actor's LoRA.
+    pair = refs.labelled((dataclasses.replace(wren, lora_id="anna-v1"), _ref(4, "wren")))
+    assert [(r.label, r.lora_id) for r in pair] == [("Wren", "anna-v1"), ("Wren", "anna-v1")]
+    assert refs.check_set(pair) == pair
 
 
 def test_the_record_keeps_each_binding_and_marks_a_binding_change() -> None:
@@ -203,6 +242,22 @@ def _bind(client, ref_id: str, lora: str | None):
     return client.put(f"/api/references/{ref_id}/lora", json={"lora": lora})
 
 
+def _legacy_bind(rig, ref_id: str, lora: str | None) -> None:
+    """Bind a reference photo (and the rest of its person) the way a build before R1 did through the panel.
+
+    Since R1 the API refuses a new binding on a photo (a LoRA comes with its cast actor), but a scene saved with one
+    keeps it: this puts such a binding in place through the runtime's own reference writer (so the coordinator, the
+    store and every later revision see it exactly as that build left it).
+    """
+    def bind(now):
+        person = refs.person_key(next(r for r in now if r.ref_id == ref_id).label)
+        return refs.check_set([dataclasses.replace(r, lora_id=lora)
+                               if r.role == refs.ROLE_SUBJECT and refs.person_key(r.label) == person else r
+                               for r in now])  # fmt: skip
+
+    rig.runtime._change_references("lora", bind)
+
+
 def _ids(client) -> dict[str, str]:
     return {s["label"]: s["ref_id"] for s in client.get("/api/references").json()["slots"]}
 
@@ -214,7 +269,7 @@ def _scene(client, rig) -> dict[str, str]:
     return _ids(client)
 
 
-def test_bind_unbind_and_rebind_across_segments(client, rig, caplog) -> None:
+def test_a_legacy_binding_applies_rebinds_and_unbinds_across_segments(client, rig, caplog) -> None:
     caplog.set_level(logging.DEBUG)
     ids = _scene(client, rig)
     view = client.get("/api/references").json()
@@ -223,10 +278,11 @@ def test_bind_unbind_and_rebind_across_segments(client, rig, caplog) -> None:
     assert view["lora_note"] == refs.LORA_EFFECT_NOTE and all(s["lora"] is None for s in view["slots"])
     assert "(ohwx woman)" not in rig.renderer.requests[0].prompt  # the opening: nothing bound
 
-    response = _bind(client, ids["Anna"], "anna-v1")
-    assert response.status_code == 200, response.text
-    assert response.json()["slots"][0]["lora"] == {"id": "anna-v1", "trigger": "ohwx woman", "sha256": ANNA.sha256,
-                                                   "status": "bound"}  # fmt: skip
+    refused = _bind(client, ids["Anna"], "anna-v1")  # R1: a photo takes no new LoRA
+    assert refused.status_code == 409 and refused.json()["detail"] == refs.LORA_FROM_CAST_ONLY
+    _legacy_bind(rig, ids["Anna"], "anna-v1")  # a scene saved with an earlier build's binding
+    assert client.get("/api/references").json()["slots"][0]["lora"] == {"id": "anna-v1", "trigger": "ohwx woman",
+                                                                         "sha256": ANNA.sha256, "status": "bound"}  # fmt: skip
     one = _direct(rig, client, "Anna waves to Ben")
     prompt = rig.renderer.requests[-1].prompt
     # Verbatim in the labelled description and where the director's prompt names her; Ben is unbound.
@@ -244,9 +300,9 @@ def test_bind_unbind_and_rebind_across_segments(client, rig, caplog) -> None:
     same = _direct(rig, client, "Anna sits down")  # every segment of the scene keeps it
     assert rig.renderer.requests[-1].prompt.startswith("Anna (ohwx woman):") and same.references["change"] is None
 
-    # Rebind: Anna to the other LoRA (one LoRA per subject: the new one replaces the old), Ben to hers.
-    assert _bind(client, ids["Anna"], "ben-v2").status_code == 200
-    assert _bind(client, ids["Ben"], "anna-v1").status_code == 200
+    # Rebound (as an earlier build could): Anna to the other LoRA (one per subject: it replaces the old), Ben to hers.
+    _legacy_bind(rig, ids["Anna"], "ben-v2")
+    _legacy_bind(rig, ids["Ben"], "anna-v1")
     two = _direct(rig, client, "Ben nods")
     prompt = rig.renderer.requests[-1].prompt
     assert prompt.startswith("Anna (sks man): a person; Ben (ohwx woman): a person; Room: a person.") and "Ben (ohwx woman) nods" in prompt
@@ -265,48 +321,60 @@ def test_bind_unbind_and_rebind_across_segments(client, rig, caplog) -> None:
     assert "ohwx" not in text and "sks man" not in text and "Anna" not in text
 
 
-def test_a_binding_applies_from_the_next_segment(client, rig) -> None:
+def test_a_binding_change_applies_from_the_next_segment(client, rig) -> None:
     ids = _scene(client, rig)
+    _legacy_bind(rig, ids["Anna"], "anna-v1")
     rig.renderer.gates["continuation"] = gate = threading.Event()
     try:
         first = client.post("/api/scene", json={"instruction": "Anna smiles"}).json()["revision"]
         rig.runtime.wait_until(lambda s: s.active is not None and s.active.revision == first, TIMEOUT)
         second = client.post("/api/scene", json={"instruction": "Anna laughs"}).json()["revision"]
-        assert _bind(client, ids["Anna"], "anna-v1").status_code == 200  # after the second was submitted
+        assert _bind(client, ids["Anna"], None).status_code == 200  # unbound after the second was submitted
         third_text = "Anna stands up"
     finally:
         gate.set()
     rig.wait_published(first), rig.wait_published(second)
-    assert all("ohwx" not in r.prompt for r in rig.renderer.requests)
+    assert ["ohwx" in r.prompt for r in rig.renderer.requests] == [False, True, True]  # opening, first, second
     third = _direct(rig, client, third_text)
-    assert "Anna (ohwx woman) stands up" in rig.renderer.requests[-1].prompt
-    assert third.references["slots"][0]["lora"]["status"] == "bound"
+    assert "ohwx" not in rig.renderer.requests[-1].prompt and "Anna stands up" in rig.renderer.requests[-1].prompt
+    assert "lora" not in third.references["slots"][0] and third.references["change"] == "user_supplied"
 
 
-def test_one_lora_per_subject_and_one_subject_per_lora_over_the_api(client, rig) -> None:
+def test_a_reference_photo_takes_no_new_lora_over_the_api(client, rig) -> None:
+    """R1: every new binding on a photo is refused with the reason (a LoRA comes with its cast actor)."""
     ids = _scene(client, rig)
-    assert _bind(client, ids["Anna"], "anna-v1").status_code == 200
-    taken = _bind(client, ids["Ben"], "anna-v1")
-    assert taken.status_code == 409 and "already bound to 'Anna'" in taken.json()["detail"]
-    assert _bind(client, ids["Room"], "ben-v2").status_code == 409  # a background is never bound
-    unknown = _bind(client, ids["Ben"], "carla")
-    assert unknown.status_code == 409 and "not loaded in this launch" in unknown.json()["detail"]
+    for ref, lora in (("Anna", "anna-v1"), ("Ben", "plain"), ("Room", "ben-v2"), ("Ben", "carla")):
+        refused = _bind(client, ids[ref], lora)
+        assert refused.status_code == 409 and refused.json()["detail"] == refs.LORA_FROM_CAST_ONLY, (ref, lora)
+    assert all(s["lora"] is None for s in client.get("/api/references").json()["slots"])
     assert client.put(f"/api/references/{ids['Ben']}/lora", json={"lora": ["a", "b"]}).status_code == 422
     assert client.put("/api/references/upload_0000000000000000/lora", json={"lora": "ben-v2"}).status_code == 404
+    assert _bind(client, ids["Ben"], None).status_code == 200  # unbinding is always allowed (nothing to unbind)
+
+    # A scene with an earlier build's binding: it stays as it is (the same id again is no change), never moves to
+    # another LoRA, and blocks the role change until it is removed.
+    _legacy_bind(rig, ids["Anna"], "anna-v1")
+    assert _bind(client, ids["Anna"], "anna-v1").status_code == 200
+    moved = _bind(client, ids["Anna"], "ben-v2")
+    assert moved.status_code == 409 and moved.json()["detail"] == refs.LORA_FROM_CAST_ONLY
     role = client.patch(f"/api/references/{ids['Anna']}", json={"role": "background"})
     assert role.status_code == 409  # unbind first
     slots = client.get("/api/references").json()["slots"]
     assert [None if s["lora"] is None else s["lora"]["id"] for s in slots] == ["anna-v1", None, None]
     # A binding without a trigger only labels the subject: the prompt is unchanged for it.
-    assert _bind(client, ids["Ben"], "plain").status_code == 200
+    _legacy_bind(rig, ids["Ben"], "plain")
     record = _direct(rig, client, "Ben waves")
     assert "Ben (" not in rig.renderer.requests[-1].prompt and "Anna (ohwx woman)" in rig.renderer.requests[-1].prompt
     assert record.references["slots"][1]["lora"]["trigger"] is None
+    # Removing it over the API: the next segment is the director's own prompt for Anna again.
+    assert _bind(client, ids["Anna"], None).status_code == 200
+    _direct(rig, client, "Anna waves")
+    assert "ohwx" not in rig.renderer.requests[-1].prompt
 
 
 def test_the_trigger_is_absent_in_direct_mode(client, rig) -> None:
     ids = _scene(client, rig)
-    assert _bind(client, ids["Anna"], "anna-v1").status_code == 200
+    _legacy_bind(rig, ids["Anna"], "anna-v1")
     typed = "Anna walks to the window"
     revision = client.post("/api/scene", json={"instruction": typed, "direct": True}).json()["revision"]
     record = rig.wait_published(revision)
@@ -324,8 +392,8 @@ def test_a_lora_no_longer_loaded_after_a_restart_is_recorded_and_renders_continu
     with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as c:
         assert c.get("/").status_code == 200
         ids = _scene(c, rig)
-        assert _bind(c, ids["Anna"], "anna-v1").status_code == 200
-        assert _bind(c, ids["Ben"], "ben-v2").status_code == 200
+        _legacy_bind(rig, ids["Anna"], "anna-v1")
+        _legacy_bind(rig, ids["Ben"], "ben-v2")
         _direct(rig, c, "Anna waves")
     rig.loras = (BEN,)  # anna-v1 was removed from the LoRA slot before this launch
     with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as c:
@@ -340,7 +408,7 @@ def test_a_lora_no_longer_loaded_after_a_restart_is_recorded_and_renders_continu
         recorded = record.references["slots"][0]["lora"]
         assert recorded["status"] == "unavailable" and "renders continue without it" in recorded["reason"]
         assert record.references["change"] is None  # nothing the user changed
-        # It can be unbound (or rebound to a loaded one); a new binding to it is refused.
+        # It can be unbound; a new binding to it (or, since R1, to any LoRA on a photo) is refused.
         assert _bind(c, ids["Ben"], "anna-v1").status_code == 409
         assert _bind(c, ids["Anna"], None).status_code == 200
         stored = rig.runtime.store.load_record(record.revision)
@@ -359,7 +427,7 @@ def _as_schema_8(db: Path) -> None:
         conn.close()
 
 
-def test_a_schema_8_database_migrates_with_a_backup_and_can_bind(tmp_path) -> None:
+def test_a_schema_8_database_migrates_with_a_backup_and_holds_a_binding(tmp_path) -> None:
     rig = LoraRig(tmp_path)
     rig.persistent = True
     with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as c:
@@ -378,6 +446,6 @@ def test_a_schema_8_database_migrates_with_a_backup_and_can_bind(tmp_path) -> No
         for key in ("epoch", "epoch_status", "segments", "references"):
             assert state[key] == before[key], key
         assert [r["references"] for r in state["revisions"]] == [r["references"] for r in before["revisions"]]
-        assert _bind(c, ids["Anna"], "anna-v1").status_code == 200
+        _legacy_bind(rig, ids["Anna"], "anna-v1")  # the migrated column holds a binding
         _direct(rig, c, "Anna smiles")
         assert rig.renderer.requests[-1].prompt.startswith("Anna (ohwx woman):")

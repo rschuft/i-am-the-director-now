@@ -46,7 +46,9 @@ and a background is never bound (:func:`check_set`, :func:`bound`). Binding neve
 fused: every loaded LoRA is fused at launch for every render (I3). A binding applies from the next
 submitted revision, like any other reference change, and that revision's record keeps it per slot
 (:func:`record_for`: ``lora`` with ``status`` ``bound``, or ``unavailable`` and why when the LoRA is no
-longer loaded); what it does to the prompt is ``domain/lora_bindings.py``.
+longer loaded); what it does to the prompt is ``domain/lora_bindings.py``. Since R1 (the Owner's decision of
+2026-11-25: a LoRA comes into a scene only with its cast actor) a *new* binding is made only on a cast actor's slot
+(:func:`bound`); a loose photo's binding made earlier is kept, applied as before, and can be removed.
 
 **Actors** (post-S13 L1a). A subject may be filled from a cast actor (``ReferenceImage.actor_id``): its image is
 the actor's primary crop (a managed upload like any other), its label the actor's name, and ``views`` the actor's
@@ -106,6 +108,9 @@ MAX_PROMPT_CHARS = 4000  # recipe.MAX_LTX_PROMPT_CHARS (kept torch- and inferenc
 CHANGES = ("add", "label", "replace", "remove", "reorder", "lora")
 _REF_ID_RE = re.compile(r"^upload_[0-9a-f]{16}$")
 _LORA_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$")  # models/lora.py: a LoRA slot folder name
+# R1 (the Owner's decision of 2026-11-25): why a new LoRA binding on a reference photo is refused.
+LORA_FROM_CAST_ONLY = ("a LoRA comes into a scene only with its cast actor: add the actor from the cast instead of "
+                       "binding a LoRA to a reference photo (an existing binding can still be removed)")  # fmt: skip
 LORA_BOUND = "bound"
 LORA_UNAVAILABLE = "unavailable"
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -360,9 +365,15 @@ def bound(references: Sequence[ReferenceImage], ref_id: str, lora_id: str | None
 
     ``loaded``: the ids of the identity LoRAs this launch loaded. A new binding must name one of them; a
     binding that is no longer loaded (after a restart) can be kept as it is or removed.
+
+    R1 (the Owner's decision of 2026-11-25): a LoRA comes into a scene only with its cast actor, so a new binding is
+    made only on a cast actor's slot (:data:`LORA_FROM_CAST_ONLY` otherwise). Unbinding stays allowed everywhere, and
+    a loose photo's binding made by an earlier build is kept as it is until it is removed.
     """
     items = list(references)
     i = _index(items, ref_id)
+    if lora_id is not None and lora_id != items[i].lora_id and items[i].actor_id is None:
+        raise ReferenceRejected(LORA_FROM_CAST_ONLY)
     if lora_id is not None and lora_id != items[i].lora_id and lora_id not in loaded:
         raise ReferenceRejected(f"identity LoRA {lora_id!r} is not loaded in this launch; the loaded ones are: "
                                 + (", ".join(repr(x) for x in loaded) or "none"))  # fmt: skip

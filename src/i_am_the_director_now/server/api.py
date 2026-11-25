@@ -33,7 +33,9 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          ``PATCH /{id}`` JSON ``{"label", "role"}``; ``PUT /{id}/image`` multipart
                          ``image`` replaces its image; ``DELETE /{id}``; ``PUT /api/references/order``
                          JSON ``{"order": [ids]}``; ``PUT /{id}/lora`` JSON ``{"lora": id | null}`` binds a
-                         subject to a loaded identity LoRA (post-S13 I6). A change applies from the next revision.
+                         subject to a loaded identity LoRA (post-S13 I6); since R1 (the Owner's decision of
+                         2026-11-25) a new binding only on a cast actor's slot (409 on a reference photo),
+                         unbinding anywhere. A change applies from the next revision.
 ``POST /api/scene``      JSON ``{"instruction": "...", "direct": false}``: a continuation (kept
                          verbatim; ``direct``: sent to LTX as typed, no director); 202 with its
                          revision. Queued, not started, before A0 is ready.

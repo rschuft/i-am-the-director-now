@@ -113,7 +113,8 @@ export function personChip(items: LabelledRole[], index: number): string | null 
   return count > 1 ? `${count} photos of ${filledLabels(items)[index]}` : null;
 }
 
-function persons(items: LabelledRole[]): number {
+/** How many people the set shows (each subject name once; an unnamed photo is a person of its own). */
+export function persons(items: LabelledRole[]): number {
   const labels = filledLabels(items);
   return new Set(items.flatMap((item, n) => (item.role === "subject" ? [personKey(labels[n])] : []))).size;
 }
@@ -198,22 +199,11 @@ export function statusText(status: string): string | null {
 /** What binding does, in the page's words (the server's ``references.LORA_EFFECT_NOTE`` without "director on"). */
 export const LORA_EFFECT_NOTE = "Loaded LoRAs affect every render; binding adds the trigger to that person's description.";
 
-interface LoraLike {
-  id: string;
-  trigger: string | null;
-}
-
 interface BindableSlot {
   label: string;
   role: string;
   status: string;
   lora?: { id: string; trigger: string | null; status: string } | null;
-}
-
-/** One choice of the Identity LoRA list: its id and trigger, and the subject it is bound to elsewhere. */
-export function loraOptionText(lora: LoraLike, boundTo: string | null = null): string {
-  const text = lora.trigger ? `${lora.id} · “${lora.trigger}”` : `${lora.id} · no trigger`;
-  return boundTo ? `${text} (bound to ${boundTo})` : text;
 }
 
 /** The triggers a direct prompt could carry: each usable subject bound to a loaded LoRA with a trigger. */
@@ -235,6 +225,121 @@ export function triggerHint(slots: BindableSlot[]): string | null {
   if (bound.length === 0) return null;
   const list = bound.map((b) => `${b.label}: “${b.trigger}”`).join(" · ");
   return `Director off: sent exactly as typed, so type the triggers yourself: ${list}. ${LORA_EFFECT_NOTE}`;
+}
+
+// --- the cast and the reference images (R1, the Owner's decision of 2026-11-25) -------------------------
+// "The Cast needs to be added separately from reference images so they probably don't need to pick a LoRA if I
+// can also add them from the Cast." The References area shows the scene's cast actors and its loose reference
+// photos as two parts of the same ordered set (one slot order, one shared limit); a LoRA comes into a scene only
+// with its cast actor, so a loose photo never picks one (an earlier scene's binding is shown and can be removed).
+
+interface PartSlot extends LabelledRole {
+  actor_id?: string | null;
+}
+
+/** Whether a slot is a cast actor's (shown under "Cast in this scene") rather than a loose reference photo. */
+export function isCastSlot(slot: { actor_id?: string | null }): boolean {
+  return slot.actor_id != null;
+}
+
+/** The slots of each part, with their overall index (slot order is kept inside each part). */
+export function parts<T extends { actor_id?: string | null }>(slots: readonly T[]): { cast: { slot: T; index: number }[]; photos: { slot: T; index: number }[] } {
+  const cast: { slot: T; index: number }[] = [];
+  const photos: { slot: T; index: number }[] = [];
+  slots.forEach((slot, index) => (isCastSlot(slot) ? cast : photos).push({ slot, index }));
+  return { cast, photos };
+}
+
+/**
+ * ``slots`` with the slot at ``index`` moved one place earlier (``delta`` -1) or later (+1) among the slots of its
+ * own part: it takes the place of its neighbour in that part (the other part's slots keep their order). A new array;
+ * unchanged when it is already first / last of its part.
+ */
+export function movedInPart<T extends { actor_id?: string | null }>(slots: readonly T[], index: number, delta: -1 | 1): T[] {
+  if (index < 0 || index >= slots.length) return [...slots];
+  const cast = isCastSlot(slots[index]);
+  let j = index + delta;
+  while (j >= 0 && j < slots.length && isCastSlot(slots[j]) !== cast) j += delta;
+  if (j < 0 || j >= slots.length) return [...slots];
+  return moved(slots, index, j - index);
+}
+
+/** The shared counter: references and people, cast and photos together (the limits are the set's, not a part's). */
+export function limitsText(items: LabelledRole[]): string {
+  return `${items.length} of ${MAX_REFERENCES} references · ${persons(items)} of ${MAX_SUBJECTS} people (cast and photos together)`;
+}
+
+/** Why nothing more can be added because every reference slot is in use (``what``: "an actor", "a photo"). */
+export function fullReason(what: string): string {
+  return `This scene already has ${MAX_REFERENCES} references (cast and photos together). Remove one to add ${what}.`;
+}
+
+/** The people limit, in plain words (an unnamed photo is a person; the same name is one person). */
+export const PEOPLE_FULL =
+  `This scene already has ${MAX_SUBJECTS} people. Unnamed photos each count as a person; photos with the same name are one person.`;
+
+/** Why the actor named ``name`` cannot join the set now, or null (it can). The actor fills one subject slot. */
+export function addActorReason(items: LabelledRole[], name: string): string | null {
+  if (items.length >= MAX_REFERENCES) return fullReason("an actor");
+  if (!canAdd(items, "subject", name)) return `${PEOPLE_FULL} Remove or rename one to add an actor.`;
+  return null;
+}
+
+/** Why a photo of ``role`` named ``label`` cannot be added now, or null (it can). */
+export function addPhotoReason(items: LabelledRole[], role: ReferenceRole, label: string): string | null {
+  if (items.length >= MAX_REFERENCES) return fullReason("a photo");
+  if (canAdd(items, role, label)) return null;
+  if (role === "background") return "This scene already has a background (one at most). Remove it to add another.";
+  return `${PEOPLE_FULL} Name this photo like one of them, or remove or rename one.`;
+}
+
+/** What the actor picker offers: the actors that can join now, and those that cannot with the reason. */
+export function actorChoices<A extends { name: string }>(items: LabelledRole[], actors: readonly A[]): { addable: A[]; blocked: { actor: A; reason: string }[] } {
+  const addable: A[] = [];
+  const blocked: { actor: A; reason: string }[] = [];
+  for (const actor of actors) {
+    const reason = addActorReason(items, actor.name);
+    if (reason === null) addable.push(actor);
+    else blocked.push({ actor, reason });
+  }
+  return { addable, blocked };
+}
+
+interface LoraSlot extends PartSlot {
+  lora?: { id: string; trigger: string | null; status: string } | null;
+}
+
+/**
+ * What an actor slot brings beyond its name, from its ``views`` (the view kinds of the actor's crops the reference
+ * sheet uses): the angles (fewer than two kinds: only the primary crop, one angle), or the actor's accepted
+ * reference sheet (the one view ``sheet``).
+ */
+export function anglesText(views: readonly string[] | null | undefined): string {
+  const kinds = views ?? [];
+  if (kinds.includes("sheet")) return "reference sheet";
+  return kinds.length <= 1 ? "1 angle" : `${kinds.length} angles`;
+}
+
+/** An actor slot's LoRA, read-only (it comes with the actor): its id and trigger, or that there is none. */
+export function actorLoraText(slot: LoraSlot): string {
+  const lora = slot.lora;
+  if (!lora) return "No LoRA";
+  if (lora.status !== "bound") return `LoRA ${lora.id} · not loaded in this launch`;
+  return lora.trigger ? `LoRA ${lora.id} · trigger “${lora.trigger}”` : `LoRA ${lora.id} · no trigger`;
+}
+
+/**
+ * The LoRA a loose photo carries, as the References area shows it, or null (none). A photo named like a cast actor
+ * of the scene is one more photo of that actor and carries the actor's LoRA (not removable here); any other binding
+ * was made before LoRAs came only with cast actors (an earlier scene): shown as it is, removable.
+ */
+export function photoLora(slots: LoraSlot[], index: number): { text: string; removable: boolean } | null {
+  const slot = slots[index];
+  if (!slot?.lora || isCastSlot(slot)) return null;
+  const key = personKey(slot.label);
+  const actor = slots.find((s) => isCastSlot(s) && s.role === "subject" && personKey(s.label) === key);
+  if (actor) return { text: `LoRA ${slot.lora.id} · from the cast (${actor.label})`, removable: false };
+  return { text: `LoRA ${slot.lora.id}`, removable: true };
 }
 
 // Post-S13 U2: a draft reference's React key. The image's File object is the draft's identity (each file chosen is
