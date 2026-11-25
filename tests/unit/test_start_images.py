@@ -248,8 +248,19 @@ def test_the_prompts_come_from_the_guidance_files_and_an_override_replaces_them(
     gen = start_prompts.load(lib, start_prompts.GENERATE_TASK)
     assert start_prompts.generate_prompt(gen, "image", "A woman on a pier at dawn.", []) == "A woman on a pier at dawn."
     two = start_prompts.generate_prompt(gen, "image", "Two hikers at a lake.", ["Ada", "Bo"])
-    assert two.startswith("Two hikers at a lake. The people in this picture are the people shown in image 1 and image 2 "
-                          "(image 1 shows Ada and image 2 shows Bo)")
+    assert two == ("Two hikers at a lake. Exactly one person in this picture is Ada, the person shown in image 1. Exactly "
+                   "one person in this picture is Bo, the person shown in image 2. Each reference picture (image 1 and "
+                   "image 2) shows identity only, not another person to place in the scene: keep each person's face, "
+                   "hair, skin tone, age and build exactly as in their picture. Show them in the scene described above, "
+                   "in its own setting and light.")  # S1b's W1, one sentence per actor
+    (tmp_path / "w1" / "tasks").mkdir(parents=True)  # the measured wording, as the measurement sent it (an override)
+    shutil.copyfile(REPO / "dev" / "start_s1" / "wording-W1.md", tmp_path / "w1" / "tasks" / "start-generate.md")
+    measured = start_prompts.load(GuideLibrary(SHIPPED, tmp_path / "w1"), start_prompts.GENERATE_TASK)
+    assert measured.file.endswith("(override)") and not measured.errors
+    for text, cast in (("A woman sits on a bench.", ["Wren"]), ("Two hikers.", ["Ada", "Bo"]), ("A lake.", [])):
+        for word in ("image", "Picture"):  # the shipped file sends exactly what S1b measured
+            assert start_prompts.generate_prompt(gen, word, text, cast) == start_prompts.generate_prompt(measured, word,
+                                                                                                         text, cast)
     (tmp_path / "guidance" / "tasks").mkdir(parents=True)
     (tmp_path / "guidance" / "tasks" / "start-generate.md").write_text("Cinematic still: {text}\n[actors] With {cast}.\n",
                                                                      encoding="utf-8")  # fmt: skip
@@ -398,7 +409,7 @@ def test_fit_prefers_qwen_by_the_measurement_and_says_it_is_experimental(tmp_pat
     fit = next(m for m in view["modes"] if m["id"] == "fit")
     assert fit["model"]["id"] == "qwen-image-edit-2511" and fit["caveat"] == start_jobs.FIT_CAVEAT
     assert next(m for m in view["modes"] if m["id"] == "generate")["caveat"] is None
-    assert view["actors_caveat"] == start_jobs.ACTORS_CAVEAT
+    assert view["actors_caveat"] is None and start_jobs.ACTORS_CAVEAT is None  # passed S1b's test: no mark
     runner.start(start_jobs.FIT, size=SIZE, image=_photo(tmp_path / "tall.png"))
     _wait(runner)
     assert seen[0].job["family"] == "qwen-image-edit"
@@ -483,7 +494,8 @@ def test_generate_with_cast_actors_sends_each_actors_face_picture_and_names_them
     plan = seen[0].job["views"][0]
     assert len(plan["images"]) == 2
     assert seen[0].sizes == [sources.CANVAS[sources.CLOSE]] * 2  # each a sheet's face close-up picture
-    assert "(image 1 shows Bo and image 2 shows Ada)" in plan["prompt"]
+    assert ("Exactly one person in this picture is Bo, the person shown in image 1. Exactly one person in this picture is "
+            "Ada, the person shown in image 2. Each reference picture (image 1 and image 2)") in plan["prompt"]
     record = runner.view()["result"]
     _, stored = runner.take(record["job_id"], SIZE)
     assert [(a["actor_id"], a["name"], a["role"]) for a in stored["actors"]] == [(OTHER, "Bo", "face"), (ACTOR, "Ada", "face")]

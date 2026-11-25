@@ -101,7 +101,7 @@ def test_fit_shows_the_picture_fills_again_and_starts_from_the_composite(edge, c
         expect(page.get_by_test_id("start-mode-fit")).to_be_enabled()
         page.get_by_test_id("start-mode-fit").click()
         expect(page.get_by_test_id("start-mode-help")).to_contain_text("the image model paints the empty sides")
-        expect(page.get_by_test_id("start-caveat")).to_contain_text("Experimental: in its test the edge")
+        expect(page.get_by_test_id("start-caveat")).to_contain_text("Experimental: in its tests the edge")
         expect(page.get_by_test_id("seed-start")).to_be_disabled()
         page.get_by_test_id("seed-file").set_input_files(str(photo))
 
@@ -175,14 +175,14 @@ def test_generate_with_an_actor_again_and_start(edge, clips, tmp_path) -> None: 
         page.get_by_test_id("start-text").fill("A woman reading on a wooden pier at dawn, mist on the lake.")
         page.get_by_test_id("seed-actor").click()
         expect(page.get_by_test_id("start-actors")).to_contain_text("The actor picked below goes to the image model")
-        expect(page.get_by_test_id("start-caveat")).to_contain_text("Experimental with actors")
+        expect(page.get_by_test_id("start-caveat")).to_have_count(0)  # passed S1b's test: no experimental mark
         expect(make).to_have_text("Generate")
         make.click()
         preview = page.get_by_test_id("start-preview")
         expect(preview).to_be_visible()
         expect(page.get_by_test_id("start-note")).to_contain_text("Made by flux2-klein-4b from your words")
         plan = app.seen[0].job["views"][0]
-        assert len(plan["images"]) == 1 and "(image 1 shows Ada)" in plan["prompt"]
+        assert len(plan["images"]) == 1 and "Exactly one person in this picture is Ada, the person shown in image 1." in plan["prompt"]
         assert plan["prompt"].startswith("A woman reading on a wooden pier at dawn")
         player._shot(page, "s1-03-generate-preview")
 

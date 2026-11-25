@@ -73,15 +73,18 @@ RECIPE_ID = "iatdn-start-image-v1"
 # + implausible margins, dev/start_s1/RESULTS.md): Qwen-Image-Edit 7 of 8 against FLUX.2 [klein]'s 8 of 8 (klein
 # left the grey bands unpainted in 4 of 4). Neither passed Fit's test: FIT_CAVEAT says so in the panel.
 FIT_FAMILIES = ("qwen-image-edit", "flux2-klein")
-# What did not pass its predeclared test stays offered, marked with its result, until the Owner decides (S1).
-FIT_CAVEAT = ("Experimental: in its test the edge between the photo and the painted sides showed in 4 of 4 pictures "
-              "with either image model (the photo's own pixels were kept exactly).")  # fmt: skip
-ACTORS_CAVEAT = ("Experimental with actors: in its test the actor's face matched in 2 of 4 pictures and the actor "
-                 "appeared more than once in every picture.")  # fmt: skip
+# What did not pass its predeclared test stays offered, marked with its result, until the Owner decides (S1, S1b).
+FIT_CAVEAT = ("Experimental: in its tests the edge between the photo and the painted sides showed in 4 of 4 pictures "
+              "with either image model, also when the model repainted only the sides (the photo's own pixels were "
+              "kept exactly).")  # fmt: skip
+# Generate with actors passed S1b's test with the reworded prompt file (the actor once in 4 of 4, identity S >= T in
+# 4 of 4; dev/start_s1/RESULTS.md, section S1b): no caveat (None; the panel shows one only when this names one).
+ACTORS_CAVEAT: str | None = None
 CAVEATS = {FIT: FIT_CAVEAT}
 # Post-S13 S1b: Fit through the family's inpainting pipeline (``imagegen/driver.py``: the margins masked, the photo's
-# latents kept) instead of an edit of the grey canvas. Off until its predeclared measurement passes
-# (dev/start_s1/PREDECLARED.md, addendum S1b); the measurement switches it on per runner (``fit_inpaint``).
+# latents kept) instead of an edit of the grey canvas. Measured and NOT adopted (dev/start_s1/RESULTS.md, section S1b:
+# seams in 4 of 4 with both models; klein left grey veils, Qwen's inpainting pipeline duplicated the person), so Fit
+# stays on S1's edit path; a runner can still switch it on (``fit_inpaint``), as the measurement did.
 FIT_INPAINT = False
 INPAINT_STRENGTH = 1.0  # the pipelines' documented inpainting examples: the masked margins start from pure noise
 T2I_FAMILIES = ("flux2-klein",)  # the families whose driver makes a picture from text alone
