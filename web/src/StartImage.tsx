@@ -1,7 +1,8 @@
 // Post-S13 S1 (the Owner's requests of 2026-11-24): the starting image made by the image model, before Start scene.
-// Fit: the whole photo, its empty sides a blurred copy of it (post-S13 F2, the default) or painted by the image model
-// (outpaint, experimental), its own pixels kept exactly; Generate: a picture from words and the picked actors. The
-// result is shown; Fill again / Generate again make it with a new seed; Start scene uses it.
+// Fit: the whole photo, its empty sides a blurred copy of it (post-S13 F2) or painted by the image model (outpaint;
+// post-S13 F4 the default on the green-border path, experimental on the earlier one), its own pixels kept exactly;
+// Generate: a picture from words and the picked actors. The result is shown; Fill again / Generate again make it with
+// a new seed; Start scene uses it.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { cancelStartImage, fetchStartImage, postStartImage, putFitMode } from "./api";

@@ -386,7 +386,7 @@ export function fetchStartImage(): Promise<StartView> {
 }
 
 /** Make a Fit (``image``, ``fitMode``) or Generate (``text`` and ``cast``) starting image; ``attempt``: 0, one more
- * per *again*. Post-S13 F2: Fit's ``fitMode`` (blurred sides or outpaint; the server's default is blurred). */
+ * per *again*. Post-S13 F2: Fit's ``fitMode`` (blurred sides or outpaint; a request without one gets blurred). */
 export function postStartImage(
   mode: "fit" | "generate",
   attempt: number,

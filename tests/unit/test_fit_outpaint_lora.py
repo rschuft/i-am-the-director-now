@@ -314,7 +314,6 @@ def test_fits_outpaint_on_the_green_path_fuses_only_the_outpaint_lora_and_blends
 
 def test_by_f3bs_rule_fits_outpaint_is_the_green_path_in_one_pass_with_the_global_tone_match(tmp_path) -> None:
     assert (start_jobs.FIT_GREEN, start_jobs.FIT_GREEN_MAX_MARGIN, start_jobs.FIT_GREEN_TONE) == (True, None, "global")
-    assert start_jobs.DEFAULT_FIT_MODE == start_jobs.BLURRED  # blurred sides stays the default
     seen = []
     runner = start_jobs.StartImageRunner(
         _settings(tmp_path), fakes.Host(), root=tmp_path / "media" / "start-images", actors=None,
@@ -322,7 +321,8 @@ def test_by_f3bs_rule_fits_outpaint_is_the_green_path_in_one_pass_with_the_globa
         store=Store(None), cutout_model=lambda s: fakes.NO_CUTOUT_MODEL)  # fmt: skip
     outpaint = {m["id"]: m for m in runner.view()["fit_modes"]}[start_jobs.OUTPAINT]
     assert outpaint["model"]["id"] == KLEIN and outpaint["green"] is True and outpaint["caveat"] == start_jobs.GREEN_CAVEAT
-    assert outpaint["label"] == "Outpaint (experimental)" and "Blurred sides is the reliable option" in outpaint["caveat"]
+    # post-S13 F4 (the Owner's decision): no experimental mark on the green path, a short note instead
+    assert outpaint["label"] == "Outpaint" and outpaint["caveat"] == "If the sides look wrong, try Blurred sides."
     runner.start(start_jobs.FIT, size=SIZE, fit_mode=start_jobs.OUTPAINT, image=_photo(tmp_path / "tall.png"))
     view = _done(runner)
     _, record = runner.take(view["result"]["job_id"], SIZE)
@@ -338,6 +338,7 @@ def test_without_the_outpaint_lora_fits_outpaint_is_todays_path_with_its_own_cav
         poll_s=0.01, store=Store(None), cutout_model=lambda s: fakes.NO_CUTOUT_MODEL)  # fmt: skip
     outpaint = {m["id"]: m for m in runner.view()["fit_modes"]}[start_jobs.OUTPAINT]
     assert outpaint["model"]["id"] == QWEN and outpaint["green"] is False and outpaint["caveat"] == start_jobs.FIT_CAVEAT
+    assert outpaint["label"] == "Outpaint (experimental)" and "Blurred sides is the reliable option" in outpaint["caveat"]
     runner.start(start_jobs.FIT, size=SIZE, fit_mode=start_jobs.OUTPAINT, image=_photo(tmp_path / "tall.png"))
     _done(runner)
     job = seen[0].job
@@ -345,7 +346,7 @@ def test_without_the_outpaint_lora_fits_outpaint_is_todays_path_with_its_own_cav
     assert job["views"][0]["prompt"].startswith("Picture 1 is a photograph")
 
 
-def test_blurred_sides_stay_fits_default_and_take_no_model(tmp_path) -> None:
+def test_a_request_without_a_fit_mode_still_gets_blurred_sides_and_takes_no_model(tmp_path) -> None:
     seen = []
     found = installed(tmp_path)
     runner = _green_runner(tmp_path, found, seen=seen)
@@ -353,6 +354,61 @@ def test_blurred_sides_stay_fits_default_and_take_no_model(tmp_path) -> None:
     view = runner.view()
     assert not seen and view["last"]["fit_mode"] == start_jobs.BLURRED == start_jobs.DEFAULT_FIT_MODE
     assert json.dumps(view["result"]).count("outpaint") == 0
+
+
+# --- post-S13 F4: outpaint is Fit's default on the green path (the Owner's decision of 2026-11-25) -------------------
+
+
+@pytest.mark.parametrize("stored, green, mode", [
+    (None, True, "outpaint"),  # nothing chosen, the green path: outpaint
+    (None, False, "blurred"),  # nothing chosen, the earlier path (or none): blurred sides
+    ("blurred", True, "blurred"),  # the Owner's choice wins
+    ("outpaint", False, "outpaint"),
+    ("outpaint", True, "outpaint"),
+    ("blurred", False, "blurred"),
+    ("smear", True, "outpaint"),  # a value no build knows: the default
+    ("smear", False, "blurred"),
+])  # fmt: skip
+def test_the_fit_mode_in_use_is_the_owners_choice_else_outpaint_only_on_the_green_path(stored, green, mode) -> None:
+    assert start_jobs.default_fit_mode(green) == ("outpaint" if green else "blurred")
+    assert start_jobs.effective_fit_mode(stored, green) == mode
+
+
+def test_outpaint_is_fits_default_when_the_green_path_is_installed_and_a_stored_choice_wins(tmp_path) -> None:
+    from .test_start_images import SavingStore
+
+    store = SavingStore()
+    runner = _green_runner(tmp_path, installed(tmp_path), green=None)
+    runner._store = store
+    view = runner.view()
+    assert runner.fit_mode() == view["fit_mode"] == start_jobs.OUTPAINT and store.prefs == {}  # the default, not stored
+    runner.set_fit_mode(start_jobs.BLURRED)  # the Owner picks blurred sides: kept
+    assert runner.view()["fit_mode"] == start_jobs.BLURRED and store.prefs == {start_jobs.FIT_MODE_PREFERENCE_KEY: "blurred"}
+    runner.set_fit_mode(start_jobs.OUTPAINT)
+    assert runner.view()["fit_mode"] == start_jobs.OUTPAINT and store.prefs == {start_jobs.FIT_MODE_PREFERENCE_KEY: "outpaint"}
+
+
+@pytest.mark.parametrize("why", ["no outpaint lora", "green path off"])
+def test_without_the_green_path_blurred_sides_stay_fits_default(tmp_path, why) -> None:
+    if why == "no outpaint lora":
+        runner = _green_runner(tmp_path, installed(tmp_path, outpaint=False), green=None)
+    else:
+        runner = _green_runner(tmp_path, installed(tmp_path), green=False)
+    view = runner.view()
+    outpaint = {m["id"]: m for m in view["fit_modes"]}[start_jobs.OUTPAINT]
+    assert outpaint["available"] and outpaint["green"] is False and outpaint["label"] == "Outpaint (experimental)"
+    assert view["fit_mode"] == runner.fit_mode() == start_jobs.BLURRED
+    stored = _green_runner(tmp_path / "b", installed(tmp_path / "b", outpaint=False), green=None,
+                           prefs={start_jobs.FIT_MODE_PREFERENCE_KEY: "outpaint"})  # fmt: skip
+    assert stored.view()["fit_mode"] == start_jobs.OUTPAINT  # an explicit choice still wins on the earlier path
+
+
+def test_without_any_image_model_fits_default_is_blurred_sides(tmp_path) -> None:
+    runner = _green_runner(tmp_path, detect.scan_installed(tmp_path / "nothing"), green=None)
+    view = runner.view()
+    assert [(m["id"], m["available"], m["green"] if "green" in m else None) for m in view["fit_modes"]] == [
+        ("blurred", True, None), ("outpaint", False, False)]  # fmt: skip
+    assert view["fit_mode"] == start_jobs.BLURRED
 
 
 def test_the_api_refuses_a_switch_for_the_outpaint_lora(tmp_path) -> None:

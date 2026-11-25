@@ -7,7 +7,9 @@ plain Generate picture; no model runs). Fit with blurred sides (post-S13 F2, the
 photo, the picture is there at once without the image model; Start scene: the first frame is that picture exactly and
 the scene records Fit with blurred sides. Fit with outpaint: the choice next to Fit, kept after a reload; the result is
 shown; Fill again (a new seed, the progress line and Cancel while it is held); Start scene: the scene's stored first
-frame is the composite exactly and the scene records Fit.
+frame is the composite exactly and the scene records Fit. With FLUX.2 [klein]'s outpaint LoRA installed (post-S13 F4):
+Fit opens on Outpaint, labelled without the experimental mark and with its short note; choosing Blurred sides is kept
+after a reload.
 Generate: an actor with a cropped photo, words, the actor picked in the Cast row;
 Generate; Generate again; Start scene: the first frame is the generated picture and the scene records Generate.
 
@@ -53,10 +55,12 @@ IMAGES = REPO / "tests" / "fixtures" / "images"
 
 
 class App(cast_contract.App):
-    def __init__(self, root: Path, clips_: list[Path], **kw) -> None:
+    def __init__(self, root: Path, clips_: list[Path], *, green: bool = False, **kw) -> None:
         super().__init__(root, clips_, **kw)
         shutil.copytree(REPO / "config" / "guidance", root / "config" / "guidance", dirs_exist_ok=True)
         self.slot = fakes.image_slot(root / "models", lora=False)
+        if green:  # post-S13 F4: klein's outpaint LoRA, so Fit's outpaint takes the green-border path
+            fakes.outpaint_lora(self.slot / "flux2-klein-4b" / "lora")
         self.gate = threading.Event()
         self.gate.set()
         self.seen: list = []
@@ -201,6 +205,37 @@ def test_fit_outpaint_is_kept_shows_the_picture_fills_again_and_starts_from_the_
         assert framing["seed"] == result["seed"] and framing["model"]["id"] == "qwen-image-edit-2511"  # S1's rule
         assert framing["fit_mode"] == "outpaint"
         expect(page.get_by_test_id("seed-panel")).to_have_count(0)  # the panel closed with the scene started
+        page.close()
+
+
+def test_with_the_outpaint_lora_fit_opens_on_outpaint_and_a_chosen_blurred_sides_is_kept(edge, clips, tmp_path) -> None:  # noqa: ANN001
+    photo = _tall(tmp_path / "tall.png")
+    with App(tmp_path / "app", clips, green=True) as app:
+        assert app.runtime.start_images.view()["fit_mode"] == "outpaint"  # nothing stored: the green path's default
+        page = edge.new_page()
+        page.set_viewport_size({"width": 1280, "height": 1000})
+        page.goto(app.base + "/")
+        page.get_by_test_id("start-mode-fit").click()
+        outpaint = page.get_by_test_id("fit-mode-outpaint")
+        expect(outpaint).to_have_attribute("aria-checked", "true")
+        expect(outpaint).to_have_text("Outpaint")
+        assert "experimental" not in (outpaint.get_attribute("title") or "")
+        expect(page.get_by_test_id("start-caveat")).to_have_text("If the sides look wrong, try Blurred sides.")
+        expect(page.get_by_test_id("start-make")).to_have_text("Fill the sides")
+        assert start_jobs.FIT_MODE_PREFERENCE_KEY not in app.runtime.store.load_preferences()  # a default, not stored
+        player._shot(page, "f4-01-fit-outpaint-default")
+
+        page.get_by_test_id("fit-mode-blurred").click()  # the Owner's choice: kept
+        expect(page.get_by_test_id("fit-mode-blurred")).to_have_attribute("aria-checked", "true")
+        assert app.runtime.store.load_preferences()[start_jobs.FIT_MODE_PREFERENCE_KEY] == "blurred"
+        page.reload()
+        page.get_by_test_id("start-mode-fit").click()
+        expect(page.get_by_test_id("fit-mode-blurred")).to_have_attribute("aria-checked", "true")
+        expect(page.get_by_test_id("start-caveat")).to_have_count(0)
+        page.get_by_test_id("seed-file").set_input_files(str(photo))
+        expect(page.get_by_test_id("start-preview")).to_be_visible()
+        expect(page.get_by_test_id("start-note")).to_contain_text("the sides are a blurred copy of it")
+        assert app.seen == []  # blurred sides: no image driver
         page.close()
 
 

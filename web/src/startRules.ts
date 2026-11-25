@@ -2,8 +2,10 @@
 // panel: which modes can be picked, what the buttons say, when Start scene is possible and what the progress line says.
 
 export type StartMode = "fill" | "fit" | "generate";
-// Post-S13 F2 (the Owner's decision of 2026-11-25): how Fit fills the empty sides. Blurred sides (the default) needs no
-// image model; outpaint (the image model paints them) is experimental.
+// Post-S13 F2 (the Owner's decision of 2026-11-25): how Fit fills the empty sides. Blurred sides needs no image model;
+// outpaint: the image model paints them. Post-S13 F4 (the Owner's decision of 2026-11-25): the server says which is in
+// use (``fit_mode``: the Owner's last choice, else outpaint when it takes the green-border path, else blurred sides);
+// DEFAULT_FIT_MODE is only what the panel assumes before the server answered.
 export type FitMode = "blurred" | "outpaint";
 export const DEFAULT_FIT_MODE: FitMode = "blurred";
 
@@ -26,6 +28,7 @@ export interface FitModeView {
   model: { id: string; family: string; label: string } | null;
   notes: string[];
   caveat?: string | null;
+  green?: boolean; // post-S13 F4: outpaint takes the green-border path (klein + its outpaint LoRA)
 }
 
 export interface StartJobView {
@@ -78,7 +81,8 @@ export interface StartView {
   fit_mode?: FitMode; // post-S13 F2: the Owner's last choice (a preference)
 }
 
-/** The Fit mode in use: the Owner's last choice, else blurred sides (post-S13 F2). */
+/** The Fit mode in use, as the server decides it (post-S13 F4: the Owner's last choice, else outpaint on the green
+ * path, else blurred sides); blurred sides before the server answered. */
 export function fitModeOf(view: StartView | null): FitMode {
   return view?.fit_mode === "outpaint" ? "outpaint" : DEFAULT_FIT_MODE;
 }
@@ -98,7 +102,7 @@ export function caveatFor(view: StartView | null, mode: StartMode, actors: numbe
 
 export const MODE_HELP: Record<StartMode, string> = {
   fill: "Fill: the photo is cut to the scene's shape (the part you choose).",
-  fit: "Fit: the whole photo, nothing cut; the empty sides are a blurred copy of it, or painted by the image model (experimental). The photo's own pixels stay as they are.",
+  fit: "Fit: the whole photo, nothing cut; the empty sides are painted by the image model, or are a blurred copy of it. The photo's own pixels stay as they are.",
   generate: "Generate: the image model makes the starting image from your words (and the actors you pick).",
 };
 
@@ -107,15 +111,20 @@ export const FIT_MODE_HELP: Record<FitMode, string> = {
   outpaint: "Outpaint (experimental): the image model paints the empty sides; the edge between the photo and the sides may show.",
 };
 
+/** Post-S13 F4: outpaint's help on the green-border path (klein with its outpaint LoRA, matched to the photo). */
+export const GREEN_OUTPAINT_HELP =
+  "Outpaint: the image model paints the empty sides to continue the scene, matched to your photo's colours.";
+
 /** Fit's mode buttons (post-S13 F2): each one's label, whether it can be picked and why not. */
 export function fitModeChoices(view: StartView | null): { id: FitMode; label: string; disabled: boolean; title: string }[] {
   return (["blurred", "outpaint"] as FitMode[]).map((id) => {
     const m = fitModeView(view, id);
-    const label = m?.label ?? { blurred: "Blurred sides", outpaint: "Outpaint (experimental)" }[id];
+    const label = m?.label ?? { blurred: "Blurred sides", outpaint: "Outpaint" }[id];
     if (id === "blurred") return { id, label, disabled: false, title: FIT_MODE_HELP.blurred };
     if (!m) return { id, label, disabled: true, title: "Checking the image models…" };
     if (!m.available) return { id, label, disabled: true, title: m.note ?? "Not available" };
-    return { id, label, disabled: false, title: `${FIT_MODE_HELP.outpaint} (${m.model?.id ?? "image model"})` };
+    const help = m.green ? GREEN_OUTPAINT_HELP : FIT_MODE_HELP.outpaint;
+    return { id, label, disabled: false, title: `${help} (${m.model?.id ?? "image model"})` };
   });
 }
 

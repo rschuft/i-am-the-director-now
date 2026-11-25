@@ -4,6 +4,7 @@ import {
   caveatFor,
   fitModeChoices,
   fitModeOf,
+  GREEN_OUTPAINT_HELP,
   inputKey,
   jobLine,
   makeLabel,
@@ -105,6 +106,30 @@ describe("the starting image's three ways to begin (post-S13 S1)", () => {
     none.fit_modes![1] = { ...none.fit_modes![1], available: false, note: "No image model is installed", model: null };
     expect(fitModeChoices(none)[1]).toMatchObject({ disabled: true, title: "No image model is installed" });
     expect(fitModeChoices(null).map((c) => c.disabled)).toEqual([false, true]);
+  });
+
+  it("on the green path, Fit uses the server's mode (outpaint by default) labelled without the experimental mark (post-S13 F4)", () => {
+    const green = view({ fit_mode: "outpaint" });
+    green.fit_modes![1] = {
+      ...green.fit_modes![1],
+      label: "Outpaint",
+      green: true,
+      caveat: "If the sides look wrong, try Blurred sides.",
+    };
+    expect(fitModeOf(green)).toBe("outpaint"); // the server's default on the green path
+    expect(fitModeOf({ ...green, fit_mode: "blurred" })).toBe("blurred"); // the Owner's stored choice wins
+    const choices = fitModeChoices(green);
+    expect(choices.map((c) => [c.id, c.label, c.disabled])).toEqual([
+      ["blurred", "Blurred sides", false],
+      ["outpaint", "Outpaint", false],
+    ]);
+    expect(choices[1].title).toBe(`${GREEN_OUTPAINT_HELP} (flux2-klein-4b)`);
+    expect(choices[1].title).not.toContain("experimental");
+    expect(caveatFor(green, "fit", 0, fitModeOf(green))).toBe("If the sides look wrong, try Blurred sides.");
+    expect(makeLabel("fit", null, fitModeOf(green))).toBe("Fill the sides");
+    // the earlier path keeps its experimental label, help and caveat
+    expect(fitModeChoices(view())[1].title).toContain("Outpaint (experimental)");
+    expect(fitModeChoices(null)[1].label).toBe("Outpaint"); // before the server answered (disabled)
   });
 
   it("keeps a Fit result per Fit mode: switching the mode needs its own picture (post-S13 F2)", () => {

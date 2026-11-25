@@ -175,19 +175,24 @@ one large widescreen player with the direction box underneath:
    - **Fill** (the default): the photo is cut to the scene's shape, as above.
    - **Fit**: the whole photo is kept: it is scaled to fit inside the scene (a tall photo in a
      wide scene leaves empty sides), centred; its own pixels stay exactly as they are. A choice
-     next to *Fit* (post-S13 F2; your last choice is remembered) says how the empty sides are filled:
-     - **Blurred sides** (the default, and the reliable option): the sides are a blurred copy of
+     next to *Fit* (post-S13 F2; your last choice is remembered and wins) says how the empty sides
+     are filled. Until you choose, Fit opens on **Outpaint** when FLUX.2 [klein] and its outpaint
+     LoRA are installed (post-S13 F4), else on **Blurred sides**:
+     - **Blurred sides**: the sides are a blurred copy of
        the same photo, zoomed to cover the scene and slightly darkened (to 0.8 of its brightness)
        so the photo reads as the subject. No image model and no GPU: the picture is there at
        once, and rendering is never paused.
-     - **Outpaint (experimental)**: an image model paints the empty sides to continue the scene;
-       *Fill again* paints it again with a new seed. With FLUX.2 [klein] and its outpaint LoRA
-       installed (`models fetch --bundle flux2-klein-4b` and `--bundle flux2-klein-4b-outpaint`), the
-       photo goes on a green canvas, klein with that LoRA paints the green (about 14 s), the whole
-       picture is matched to your photo's colours, and the photo's own pixels are put back with a
-       narrow blended band (post-S13 F3b: no edge in 6 of 6 test pictures). Without that LoRA it uses
-       your image-model pick in *Settings* → *Models*, else Qwen-Image-Edit, then FLUX.2 [klein], on
-       the earlier path, whose tests showed the edge (see *Measured* below).
+     - **Outpaint**: an image model paints the empty sides to continue the scene; *Fill again*
+       paints it again with a new seed. With FLUX.2 [klein] and its outpaint LoRA installed
+       (`models fetch --bundle flux2-klein-4b` and `--bundle flux2-klein-4b-outpaint`), the photo goes
+       on a green canvas, klein with that LoRA paints the green (about 14 s), the whole picture is
+       matched to your photo's colours, and the photo's own pixels are put back with a narrow blended
+       band (post-S13 F3b: no edge in 6 of 6 test pictures). This is Fit's default (post-S13 F4), with
+       the note "If the sides look wrong, try Blurred sides." Without that LoRA it is labelled
+       **Outpaint (experimental)** and uses your image-model pick in *Settings* → *Models*, else
+       Qwen-Image-Edit, then FLUX.2 [klein], on the earlier path, whose tests showed the edge (see
+       *Measured* below); then blurred sides is the default and the panel says it is the reliable
+       option.
 
      The panel shows the result before *Start scene*, and *Fill* goes back to the cut. A photo
      that already has the scene's shape needs nothing filled.
@@ -228,7 +233,11 @@ one large widescreen player with the direction box underneath:
    the edge in 6 of 6 in the same test). **F3b** matched the LoRA's picture to the photo's colours
    before putting the photo back (one gain and offset per colour, fitted on the photo's area): no edge in
    6 of 6, so this is now Fit's outpaint when the LoRA is installed, still marked experimental (a small
-   test), and blurred sides stays the default. That LoRA is never used anywhere else: *Settings* →
+   test), and blurred sides stayed the default. The Owner then used it and decided (2026-11-25,
+   post-S13 F4): "Outpaint worked great for me and should be the default." So with the LoRA
+   installed Fit now opens on **Outpaint**, without the experimental mark; without it nothing changed
+   (the earlier path is still experimental and blurred sides stays the default). A choice you made
+   in the panel is kept either way. That LoRA is never used anywhere else: *Settings* →
    *Models* lists it as Fit's outpaint LoRA, without switches.
 2. The image appears at once as a still labelled **Starting image** while the status
    line says *Initializing* (then what the opening does, such as *Rendering the opening*). The GPU worker loads at startup (about 25 s, see *Start*);

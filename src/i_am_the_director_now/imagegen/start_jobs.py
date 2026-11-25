@@ -8,14 +8,17 @@ to image where there's no starting upload at all, it just generates."
 * **Fit** (:data:`FIT`): the whole photo scaled to fit inside the scene, centred (``media/fitting.py``), its original
   pixels in its box exactly. Post-S13 F2 (the Owner's decision of 2026-11-25, after four outpaint rounds failed their
   predeclared tests, ``dev/start_s1/RESULTS.md``: "allow Fit to be set to blurred sides or attempt the outpaint"), the
-  empty margins are filled by one of :data:`FIT_MODES`: :data:`BLURRED` (the default, :data:`DEFAULT_FIT_MODE`) a
+  empty margins are filled by one of :data:`FIT_MODES`: :data:`BLURRED` (the default before F4, :data:`DEFAULT_FIT_MODE`) a
   darkened, blurred copy of the photo, made at once on the CPU (no model, no GPU, no job thread:
   ``start_compose.blurred_sides``); :data:`OUTPAINT` (experimental, :data:`FIT_CAVEAT`) the installed image-edit model
   paints them, and the photo's original pixels are put back over its box with a narrow seam blend inside the margins
   only (``imagegen/start_compose.py``; S1's method, unchanged); post-S13 F3b, when FLUX.2 [klein] and its outpaint LoRA
   are installed, the green-border path instead (:data:`FIT_GREEN`, :func:`green_choice`: the green canvas, the LoRA,
-  the output matched to the photo, the blend band). The Owner's last choice is a preference
-  (:data:`FIT_MODE_PREFERENCE_KEY`); a request that names none gets :data:`BLURRED`. A photo of the scene's own shape
+  the output matched to the photo, the blend band). Post-S13 F4 (the Owner's decision of 2026-11-25: "Outpaint worked
+  great for me and should be the default"): on the green path outpaint is the default (:func:`default_fit_mode`),
+  labelled :data:`GREEN_LABEL` with :data:`GREEN_CAVEAT`; without it blurred sides stays the default and the earlier
+  outpaint stays experimental. The Owner's last choice is a preference (:data:`FIT_MODE_PREFERENCE_KEY`) and wins
+  (:func:`effective_fit_mode`); a request that names none gets :data:`BLURRED`. A photo of the scene's own shape
   needs no margins: it is done at once without the model (an exact fit), in either mode.
 * **Generate** (:data:`GENERATE`): the Owner's words become the starting image (a text-to-image family,
   :data:`T2I_FAMILIES`), at the edit size (about one megapixel with the scene's shape) and scaled down to the scene's.
@@ -86,20 +89,23 @@ FIT_FAMILIES = ("qwen-image-edit", "flux2-klein")
 # Post-S13 F2: how Fit fills the margins (see the module). S1's outpaint path did not pass its predeclared tests (S1,
 # S1b, F1, F1b; 6 of 6 seams again in F3): it is offered, as the experimental choice marked with its result
 # (FIT_CAVEAT), when the green-border LoRA path is not installed. Post-S13 F3b: the green-border path with the tone
-# match passed (no seam in 6 of 6, RESULTS.md section F3b) and is Fit's outpaint when installed (GREEN_CAVEAT: still
-# experimental, measured on six pictures); blurred sides stays the default.
+# match passed (no seam in 6 of 6, RESULTS.md section F3b) and is Fit's outpaint when installed. Post-S13 F4 (the
+# Owner's decision of 2026-11-25, after using it: "Outpaint worked great for me and should be the default"): when Fit's
+# outpaint takes the green path it is the default (GREEN_FIT_MODE, :func:`default_fit_mode`), labelled "Outpaint"
+# (GREEN_LABEL) with a short note (GREEN_CAVEAT); without it the earlier path stays "Outpaint (experimental)" with
+# FIT_CAVEAT and blurred sides stays the default (DEFAULT_FIT_MODE: the earlier path is nobody's default).
 BLURRED, OUTPAINT = "blurred", "outpaint"
 FIT_MODES = (BLURRED, OUTPAINT)
-DEFAULT_FIT_MODE = BLURRED
+DEFAULT_FIT_MODE = BLURRED  # without the green path, and for a request that names no Fit mode (older pages)
+GREEN_FIT_MODE = OUTPAINT  # post-S13 F4: the default when Fit's outpaint takes the green path
 FIT_MODE_LABELS = {BLURRED: "Blurred sides", OUTPAINT: "Outpaint (experimental)"}
+GREEN_LABEL = "Outpaint"  # post-S13 F4: Fit's outpaint on the green path
 FIT_MODE_PREFERENCE_KEY = "start_fit_mode"
 FIT_CAVEAT = ("Experimental: in its tests the edge between the photo and the painted sides showed in 4 of 4 pictures "
               "with either image model (6 of 6 again in a later test), also when the model repainted only the sides "
               "(the photo's own pixels were kept exactly), and no later variant passed, a dedicated outpainting LoRA "
               "included (3 of 6). Blurred sides is the reliable option.")  # fmt: skip
-GREEN_CAVEAT = ("Experimental: FLUX.2 [klein] with its outpainting LoRA paints the sides and the picture is matched to "
-                "your photo's colours; in its test no edge showed in 6 of 6 pictures (three photos, two seeds each), "
-                "a small test. Blurred sides is the reliable option.")  # fmt: skip
+GREEN_CAVEAT = "If the sides look wrong, try Blurred sides."  # post-S13 F4
 # Generate with actors passed S1b's test with the reworded prompt file (the actor once in 4 of 4, identity S >= T in
 # 4 of 4; dev/start_s1/RESULTS.md, section S1b): no caveat (None; the panel shows one only when this names one).
 ACTORS_CAVEAT: str | None = None
@@ -234,6 +240,20 @@ class Result:
                 "exact": bool(r.get("exact")), "fit_mode": r.get("fit_mode"), "notes": r.get("selection_notes") or [],
                 "sources_mode": r.get("sources_mode"), "sources_reason": r.get("sources_reason"),
                 "sha256": r.get("sha256")}  # fmt: skip
+
+
+def default_fit_mode(green: bool) -> str:
+    """Fit's mode when the Owner has chosen none (post-S13 F4, the Owner's decision of 2026-11-25: "Outpaint worked
+    great for me and should be the default"): :data:`GREEN_FIT_MODE` (outpaint) when Fit's outpaint takes the
+    green-border path (``green``: FLUX.2 [klein] and its outpaint LoRA installed and :data:`FIT_GREEN`,
+    :func:`green_choice`), else :data:`DEFAULT_FIT_MODE` (blurred sides: the earlier outpaint path failed its tests)."""
+    return GREEN_FIT_MODE if green else DEFAULT_FIT_MODE
+
+
+def effective_fit_mode(stored: Any, green: bool) -> str:
+    """The Fit mode in use: the Owner's stored choice (the preference :data:`FIT_MODE_PREFERENCE_KEY`, his last choice)
+    when it is one of :data:`FIT_MODES`, else :func:`default_fit_mode` (post-S13 F4; nothing stored is migrated)."""
+    return stored if stored in FIT_MODES else default_fit_mode(green)
 
 
 def green_choice(found: detect.ImageModels, picks: dict[str, str]) -> detect.Chosen | None:
@@ -415,18 +435,21 @@ class StartImageRunner:
                 {"id": GENERATE, "label": MODE_LABELS[GENERATE], **choices[GENERATE], "caveat": None}]  # fmt: skip
 
     def fit_modes_view(self, choices: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
-        """Fit's two ways to fill the sides (post-S13 F2): blurred sides (always) and outpaint (with an image model;
-        experimental, :data:`FIT_CAVEAT`)."""
+        """Fit's two ways to fill the sides (post-S13 F2): blurred sides (always) and outpaint (with an image model). On
+        the green path (post-S13 F4) outpaint is labelled :data:`GREEN_LABEL` with :data:`GREEN_CAVEAT`; on the earlier
+        path it stays experimental (:data:`FIT_CAVEAT`)."""
         choices = choices if choices is not None else self._choices()
+        green = bool(choices[FIT].get("green"))
         return [{"id": BLURRED, "label": FIT_MODE_LABELS[BLURRED], "available": True, "note": None, "model": None,
                  "notes": [], "caveat": None},
-                {"id": OUTPAINT, "label": FIT_MODE_LABELS[OUTPAINT], **choices[FIT],
-                 "caveat": GREEN_CAVEAT if choices[FIT].get("green") else FIT_CAVEAT}]  # fmt: skip
+                {"id": OUTPAINT, **choices[FIT], "label": GREEN_LABEL if green else FIT_MODE_LABELS[OUTPAINT],
+                 "caveat": GREEN_CAVEAT if green else FIT_CAVEAT}]  # fmt: skip
 
-    def fit_mode(self) -> str:
-        """The Owner's last Fit mode (post-S13 F2; :data:`DEFAULT_FIT_MODE` when none is stored or it is unknown)."""
-        stored = self._stored().get(FIT_MODE_PREFERENCE_KEY)
-        return stored if stored in FIT_MODES else DEFAULT_FIT_MODE
+    def fit_mode(self, choices: dict[str, dict[str, Any]] | None = None) -> str:
+        """The Fit mode in use (:func:`effective_fit_mode`): the Owner's last choice when one is stored, else outpaint
+        when Fit's outpaint takes the green path and blurred sides when not (post-S13 F4)."""
+        choices = choices if choices is not None else self._choices()
+        return effective_fit_mode(self._stored().get(FIT_MODE_PREFERENCE_KEY), bool(choices[FIT].get("green")))
 
     def set_fit_mode(self, mode: str) -> dict[str, Any]:
         """Keep ``mode`` as the Owner's Fit mode (post-S13 F2; a preference, so it outlives the launch); the view."""
@@ -462,7 +485,7 @@ class StartImageRunner:
         current = self.job_view(live) if live is not None else None
         choices = self._choices()
         return {"modes": self.modes_view(choices), "fit_modes": self.fit_modes_view(choices),
-                "fit_mode": self.fit_mode(), "running": current if current and current["running"] else None,
+                "fit_mode": self.fit_mode(choices), "running": current if current and current["running"] else None,
                 "last": current or last, "result": None if result is None else result.view(),
                 "paused_note": PAUSED_NOTE if current and current["rendering_paused"] else None,
                 "max_actors": MAX_ACTORS, "max_text_chars": start_prompts.MAX_TEXT_CHARS,

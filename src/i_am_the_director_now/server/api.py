@@ -20,11 +20,12 @@ that runtime; this process never imports torch and never renders. Routes (archit
 ``/api/seed/start-image``  (post-S13 S1, the Owner's requests of 2026-11-24) Fit and Generate starts:
                          ``GET`` the modes (available or why not), the running job and the latest result;
                          ``POST`` multipart ``mode`` (``fit``: + ``image`` and, post-S13 F2, an optional ``fit_mode``
-                         ``blurred`` (absent: blurred, made at once without a model) or ``outpaint`` (experimental);
+                         ``blurred`` (absent: blurred, made at once without a model) or ``outpaint``;
                          ``generate``: + ``text`` and an optional ``cast`` JSON list of actor ids) + ``attempt`` (0, one
                          more for each *again*): 202 with the job (409 with the reason); ``POST .../cancel``;
                          ``GET .../{job}/image.png`` the result; ``PUT .../fit-mode`` JSON ``{"mode"}`` keeps the
-                         Owner's Fit mode (a preference; the view's ``fit_mode``).
+                         Owner's Fit mode (a preference; the view's ``fit_mode``: it, else outpaint when Fit's outpaint takes the
+                         green path and blurred when not, post-S13 F4).
                          ``POST /api/seed`` takes ``start_image`` (a result's job id) instead of ``image``: the
                          result is the first frame and its record the scene's ``framing``.
 ``/api/references``      The current scene's reference images (post-S13 I4): ``GET`` the set;
