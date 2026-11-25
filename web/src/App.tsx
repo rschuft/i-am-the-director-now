@@ -39,6 +39,8 @@ import { setProblem, triggerHint } from "./referenceRules";
 import { toneDirectHint } from "./toneRules";
 import { SettingsDialog } from "./Settings";
 import { SeedFrame } from "./SeedFrame";
+import { StartImage, StartModes, useStartView } from "./StartImage";
+import { canStart, MODE_HELP, type StartMode, type StartResultView } from "./startRules";
 import type { FrameBox } from "./framingRules";
 
 const MAX_TEXT = 2000;
@@ -731,6 +733,10 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, onCancel, onS
   const [drafts, setDrafts] = useState<DraftReference[]>([]);
   const [cast, setCast] = useState<string[]>([]);
   const [hold, setHold] = useState(false); // post-S13 H1: the new scene's "Hold" switch (off by default)
+  const [mode, setMode] = useState<StartMode>("fill"); // post-S13 S1: Fill (the cut), Fit or Generate
+  const [jobMode, setJobMode] = useState<"fit" | "generate">("fit"); // the last of the two picked (kept mounted)
+  const [startView, setStartView, startError] = useStartView();
+  const [made, setMade] = useState<StartResultView | null>(null); // the Fit / Generate picture shown
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const draftProblem = drafts.length > 0 ? setProblem(drafts) : null;
@@ -749,9 +755,11 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, onCancel, onS
     [],
   );
 
+  const startRunning = Boolean(startView?.running);
+  const ready = canStart(mode, file, made, startRunning);
   const start = async (event: FormEvent) => {
     event.preventDefault();
-    if (!file || sending) return;
+    if (!ready || sending) return;
     if (draftProblem) {
       setError(draftProblem);
       return;
@@ -761,9 +769,15 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, onCancel, onS
     try {
       const seedPrompt = prompt.trim() ? prompt : null;
       const direct = seedPrompt !== null && !directorOn; // as set at the moment of submitting
-      const accepted = await postSeed(file, prompt, direct, drafts, cast, hold, frame);
+      const accepted =
+        mode === "fill" || !made
+          ? await postSeed(file, prompt, direct, drafts, cast, hold, frame)
+          : await postSeed(null, prompt, direct, drafts, cast, hold, null, made.job_id); // post-S13 S1
       setFile(null);
       setHold(false);
+      setMode("fill");
+      setJobMode("fit");
+      setMade(null);
       setPrompt("");
       setDrafts([]);
       setCast([]);
@@ -777,22 +791,49 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, onCancel, onS
   };
 
   return (
-    <form className="seed" onSubmit={start} data-testid="seed-panel">
+    <form className="seed" onSubmit={start} data-testid="seed-panel" data-mode={mode}>
       <div className="seed-row">
-        <input
-          ref={fileInput}
-          type="file"
-          accept="image/png,image/jpeg,image/webp,image/bmp,image/tiff"
-          data-testid="seed-file"
-          className="visually-hidden"
-          onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+        <StartModes
+          view={startView}
+          mode={mode}
+          onMode={(m) => {
+            setMode(m);
+            if (m !== "fill") setJobMode(m);
+          }}
         />
-        <button ref={chooseRef} type="button" className="secondary" onClick={() => fileInput.current?.click()}>
-          {file ? "Change image" : "Choose image"}
-        </button>
-        <span className="seed-file">{file ? file.name : "No image chosen"}</span>
+        <span className="seed-file-choice" hidden={mode === "generate"}>
+          <input
+            ref={fileInput}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/bmp,image/tiff"
+            data-testid="seed-file"
+            className="visually-hidden"
+            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+          />
+          <button ref={chooseRef} type="button" className="secondary" onClick={() => fileInput.current?.click()}>
+            {file ? "Change image" : "Choose image"}
+          </button>
+          <span className="seed-file">{file ? file.name : "No image chosen"}</span>
+        </span>
       </div>
-      {file && <SeedFrame file={file} onFrame={setFrame} />}
+      {mode !== "fill" && (
+        <p className="field-note" data-testid="start-mode-help">
+          {MODE_HELP[mode]}
+        </p>
+      )}
+      {startError && <p className="field-error">{startError}</p>}
+      {mode === "fill" && file && <SeedFrame file={file} onFrame={setFrame} />}
+      <div hidden={mode === "fill"}>
+        <StartImage
+          active={mode !== "fill"}
+          mode={jobMode}
+          view={startView}
+          setView={setStartView}
+          file={file}
+          cast={cast}
+          onResult={setMade}
+        />
+      </div>
       <textarea
         className="seed-prompt"
         data-testid="seed-prompt"
@@ -825,7 +866,7 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, onCancel, onS
           label={HOLD_LABEL}
           title={`${HOLD_TOOLTIP} The new scene's switch (experimental).`}
         />
-        <button type="submit" className="primary" disabled={!file || sending || draftProblem !== null} data-testid="seed-start">
+        <button type="submit" className="primary" disabled={!ready || sending || draftProblem !== null} data-testid="seed-start">
           {sending ? "Uploading…" : "Start scene"}
         </button>
       </div>

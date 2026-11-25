@@ -252,6 +252,12 @@ def normalize_upload(
     return AnchorImage(Path(dest), sha, width, height, out_bytes, "upload", None, elapsed)
 
 
+def decode_upload(source: Path) -> Image.Image:
+    """An upload decoded exactly as :func:`normalize_upload` decodes it (the upload guard, orientation, sRGB, RGB);
+    post-S13 S1: a Fit start's original pixels are this image scaled (``imagegen/start_compose.py``)."""
+    return _decoded_upload(source)
+
+
 def frame_upload(source: Path, width: int, height: int, *, detector: Any = None,
                  frame: dict[str, Any] | None = None) -> tuple[framings.Framing, list[Any]]:  # fmt: skip
     """Where an upload is cut for a ``width x height`` scene (post-S13 U4), and the faces found (largest first).

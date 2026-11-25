@@ -1,0 +1,211 @@
+"""Browser contract (post-S13 S1, the Owner's requests of 2026-11-24): Fit and Generate starts in the real page.
+
+The built page in headless Microsoft Edge against the real app (runtime, store, cast library, the starting-image job
+runner, API, the real ``normalize_upload``) with the browser fakes of ``test_browser_player.py`` / ``test_browser_cast.py``
+and the fake image driver of ``tests/unit/imagegen_fakes.py`` (``paints_start``: it paints Fit's grey sides and makes a
+plain Generate picture; no model runs). Fit: pick Fit, choose a tall photo, the result is shown; Fill again (a new
+seed, the progress line and Cancel while it is held); Start scene: the scene's stored first frame is the composite
+exactly and the scene records Fit. Generate: an actor with a cropped photo, words, the actor picked in the Cast row;
+Generate; Generate again; Start scene: the first frame is the generated picture and the scene records Generate.
+
+Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves the screenshots.
+"""
+
+import hashlib
+import importlib.util
+import shutil
+import sys
+import threading
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from i_am_the_director_now.domain.runtime import SceneRuntime
+from i_am_the_director_now.imagegen import detect, start_jobs
+from i_am_the_director_now.imagegen.sheets import SheetLibrary
+from i_am_the_director_now.media.fitting import fit_box
+from i_am_the_director_now.settings import Settings
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+cast_contract = _load("browser_cast", HERE / "test_browser_cast.py")
+player = cast_contract.player
+fakes = _load("imagegen_fakes", REPO / "tests" / "unit" / "imagegen_fakes.py")
+pytestmark = player.pytestmark
+edge = player.edge
+clips = player.clips
+expect = player.expect
+IMAGES = REPO / "tests" / "fixtures" / "images"
+
+
+class App(cast_contract.App):
+    def __init__(self, root: Path, clips_: list[Path], **kw) -> None:
+        super().__init__(root, clips_, **kw)
+        shutil.copytree(REPO / "config" / "guidance", root / "config" / "guidance", dirs_exist_ok=True)
+        self.slot = fakes.image_slot(root / "models", lora=False)
+        self.gate = threading.Event()
+        self.gate.set()
+        self.seen: list = []
+
+    def _factory(self, settings: Settings) -> SceneRuntime:
+        runtime = super()._factory(settings)
+        runtime.cast.sheets = SheetLibrary(self.cast_root, runtime.store)
+
+        def script(proc) -> None:
+            proc.emit("phase", phase="rendering", load_s=1.0)
+            assert self.gate.wait(player.TIMEOUT)
+            if not proc.killed:
+                fakes.paints_start(proc)
+
+        def spawn(args, **kw):
+            proc = fakes.FakeDriver(args, script=script, **kw)
+            self.seen.append(proc)
+            return proc
+
+        runtime.start_images = start_jobs.StartImageRunner(
+            settings, runtime, root=Path(runtime.media.uploads_root).parent / start_jobs.ROOT_DIR,
+            actors=runtime.cast.sheets, spawn=spawn, scan=lambda s: detect.scan(self.slot), poll_s=0.02,
+            store=runtime.store, cutout_model=lambda s: fakes.NO_CUTOUT_MODEL)  # fmt: skip
+        return runtime
+
+
+def _tall(path: Path) -> Path:
+    """A 600x1050 photo-like picture with pixel-level detail (its pixels are checked bit for bit)."""
+    rng = np.random.default_rng(11)
+    Image.fromarray(rng.integers(0, 256, (1050, 600, 3), dtype=np.uint8)).save(path)
+    return path
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def test_fit_shows_the_picture_fills_again_and_starts_from_the_composite(edge, clips, tmp_path) -> None:  # noqa: ANN001
+    photo = _tall(tmp_path / "tall.png")
+    with App(tmp_path / "app", clips) as app:
+        page = edge.new_page()
+        page.set_viewport_size({"width": 1280, "height": 1000})
+        page.goto(app.base + "/")
+        expect(page.get_by_test_id("start-mode-fill")).to_have_attribute("aria-checked", "true")
+        expect(page.get_by_test_id("start-mode-fit")).to_be_enabled()
+        page.get_by_test_id("start-mode-fit").click()
+        expect(page.get_by_test_id("start-mode-help")).to_contain_text("the image model paints the empty sides")
+        expect(page.get_by_test_id("seed-start")).to_be_disabled()
+        page.get_by_test_id("seed-file").set_input_files(str(photo))
+
+        # Fit starts by itself for the chosen photo: the picture is shown before Start scene.
+        preview = page.get_by_test_id("start-preview")
+        expect(preview).to_be_visible()
+        expect(page.get_by_test_id("start-note")).to_contain_text("its own pixels unchanged")
+        expect(page.get_by_test_id("seed-frame")).to_have_count(0)  # Fill's crop is not shown in Fit
+        first_job = preview.get_attribute("data-job")
+        assert app.runtime.start_images.view()["result"]["attempt"] == 0
+        player._shot(page, "s1-01-fit-preview")
+
+        # Fill again: a new seed; while it runs the progress line, the pause and Cancel are shown.
+        app.gate.clear()
+        make = page.get_by_test_id("start-make")
+        expect(make).to_have_text("Fill again")
+        make.click()
+        expect(page.get_by_test_id("start-status")).to_contain_text("Making the picture")
+        expect(page.get_by_test_id("start-cancel")).to_be_visible()
+        expect(page.get_by_test_id("start-paused")).to_contain_text("Rendering is paused")
+        expect(page.get_by_test_id("seed-start")).to_be_disabled()
+        player._shot(page, "s1-02-fill-again-running")
+        app.gate.set()
+        expect(page.get_by_test_id("start-cancel")).to_have_count(0)
+        expect(preview).not_to_have_attribute("data-job", first_job)
+        result = app.runtime.start_images.view()["result"]
+        assert result["attempt"] == 1 and result["seed"] == start_jobs.seed_for("fit", 1)
+        assert [p.job["views"][0]["seed"] for p in app.seen] == [start_jobs.seed_for("fit", 0), result["seed"]]
+
+        # Back to Fill and to Fit again: the crop, then the same picture (nothing is made again).
+        page.get_by_test_id("start-mode-fill").click()
+        expect(page.get_by_test_id("seed-frame")).to_be_visible()
+        page.get_by_test_id("start-mode-fit").click()
+        expect(preview).to_have_attribute("data-job", result["job_id"])
+        assert len(app.seen) == 2
+
+        # Start scene: the stored first frame is the composite, exactly; the photo's pixels are the original ones.
+        shown = page.request.get(app.base + result["url"]).body()
+        page.get_by_test_id("seed-start").click()
+        opening = app.record(lambda r: r.kind == "literal_anchor")
+        app.published(opening.revision)
+        first = app.runtime.snapshot().preview
+        assert first.sha256 == _sha(shown) == result["sha256"]
+        fit = fit_box(600, 1050, 768, 448)
+        with Image.open(first.path) as a0, Image.open(photo) as source:
+            original = source.convert("RGB").resize((fit.w, fit.h), Image.Resampling.LANCZOS)
+            assert a0.crop(fit.box()).tobytes() == original.tobytes()
+        framing = app.runtime.store.session(opening.epoch).framing
+        assert framing["mode"] == "fit" and framing["box"] == {"x": fit.x, "y": 0, "w": fit.w, "h": 448}
+        assert framing["seed"] == result["seed"] and framing["model"]["id"] == "flux2-klein-4b"
+        expect(page.get_by_test_id("seed-panel")).to_have_count(0)  # the panel closed with the scene started
+        page.close()
+
+
+def test_generate_with_an_actor_again_and_start(edge, clips, tmp_path) -> None:  # noqa: ANN001
+    with App(tmp_path / "app", clips) as app:
+        page = edge.new_page()
+        page.set_viewport_size({"width": 1400, "height": 1300})
+        page.goto(app.base + "/")
+        page.get_by_test_id("cast-open").click()
+        page.get_by_test_id("cast-add-name").fill("Ada")
+        page.get_by_test_id("cast-add-submit").click()
+        page.get_by_test_id("cast-photo-files").set_input_files(str(IMAGES / "portrait.jpg"))
+        expect(page.get_by_test_id("cast-crop")).to_have_count(1)
+        page.get_by_test_id("cast-close").click()
+
+        page.get_by_test_id("start-mode-generate").click()
+        expect(page.get_by_test_id("seed-file")).to_be_hidden()
+        make = page.get_by_test_id("start-make")
+        expect(make).to_be_disabled()  # no words yet
+        page.get_by_test_id("start-text").fill("A woman reading on a wooden pier at dawn, mist on the lake.")
+        page.get_by_test_id("seed-actor").click()
+        expect(page.get_by_test_id("start-actors")).to_contain_text("The actor picked below goes to the image model")
+        expect(make).to_have_text("Generate")
+        make.click()
+        preview = page.get_by_test_id("start-preview")
+        expect(preview).to_be_visible()
+        expect(page.get_by_test_id("start-note")).to_contain_text("Made by flux2-klein-4b from your words")
+        plan = app.seen[0].job["views"][0]
+        assert len(plan["images"]) == 1 and "(image 1 shows Ada)" in plan["prompt"]
+        assert plan["prompt"].startswith("A woman reading on a wooden pier at dawn")
+        player._shot(page, "s1-03-generate-preview")
+
+        first_job = preview.get_attribute("data-job")
+        expect(make).to_have_text("Generate again")
+        make.click()
+        expect(preview).not_to_have_attribute("data-job", first_job)
+        result = app.runtime.start_images.view()["result"]
+        assert result["attempt"] == 1 and result["seed"] == start_jobs.seed_for("generate", 1)
+
+        # Editing the words: the picture is for other words now, so Generate (not again) and no Start yet.
+        text = page.get_by_test_id("start-text")
+        text.fill("A woman reading on a wooden pier at dusk.")
+        expect(page.get_by_test_id("start-preview")).to_have_count(0)
+        expect(make).to_have_text("Generate")
+        expect(page.get_by_test_id("seed-start")).to_be_disabled()
+        text.fill("A woman reading on a wooden pier at dawn, mist on the lake.")
+        expect(preview).to_have_attribute("data-job", result["job_id"])  # the same words: the picture is back
+
+        shown = page.request.get(app.base + result["url"]).body()
+        page.get_by_test_id("seed-start").click()
+        opening = app.record(lambda r: r.kind == "literal_anchor")
+        app.published(opening.revision)
+        assert app.runtime.snapshot().preview.sha256 == _sha(shown) == result["sha256"]
+        framing = app.runtime.store.session(opening.epoch).framing
+        assert framing["mode"] == "generate" and framing["text"].startswith("A woman reading on a wooden pier at dawn")
+        assert [a["name"] for a in framing["actors"]] == ["Ada"] and framing["seed"] == result["seed"]
+        page.close()

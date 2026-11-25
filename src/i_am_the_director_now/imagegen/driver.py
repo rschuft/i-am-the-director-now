@@ -2,7 +2,9 @@
 
 ``python -I -m i_am_the_director_now.imagegen.driver probe`` imports diffusers and prints one JSON line of versions.
 ``... render <job.json> <events.jsonl>`` loads the job's image-edit model, renders each of the job's views
-(``recipe.ViewPlan`` JSON) to its PNG and ends; the app kills the process tree to cancel.
+(``recipe.ViewPlan`` JSON) to its PNG and ends; the app kills the process tree to cancel. Post-S13 S1: the starting
+image's jobs (``imagegen/start_jobs.py``) use the same command: Fit sends one picture (the photo on a canvas with empty
+margins), Generate none or the actors' pictures; a view without pictures is text-to-image (FLUX.2 [klein] only).
 ``... cutout <request.json> <events.jsonl>`` (post-S13 C2f) cuts the job's photos out onto the studio grey with
 BiRefNet (``imagegen/cutouts.py``, the training's background step) and ends, before ``render`` starts.
 ``... serve`` (post-S13 H1, the end-frame hold's end stills, ``imagegen/still.py``) reads one job file path per stdin
@@ -355,8 +357,8 @@ class Flux2Klein:
         from PIL import Image
 
         images = [Image.open(p).convert("RGB") for p in view["images"]]
-        with torch.inference_mode():
-            out = self.pipe(image=images, prompt=view["prompt"], height=view["height"], width=view["width"],
+        with torch.inference_mode():  # no picture (post-S13 S1, Generate from text): the pipeline's text-to-image
+            out = self.pipe(image=images or None, prompt=view["prompt"], height=view["height"], width=view["width"],
                             num_inference_steps=view["steps"], guidance_scale=view.get("guidance") or 1.0,
                             generator=torch.Generator("cuda").manual_seed(int(view["seed"])), callback_on_step_end=on_step)  # fmt: skip
         return out.images[0]

@@ -667,6 +667,9 @@ class SceneRuntime:
         # Post-S13 L1c: the actors' reference sheets (imagegen.jobs.SheetRunner, set by start_scene_runtime); it pauses
         # rendering like a training does, and the two never run together.
         self.sheets: Any = None
+        # Post-S13 S1: the starting image's Fit and Generate jobs (imagegen.start_jobs.StartImageRunner, set by
+        # start_scene_runtime); the third GPU job of that kind: it pauses rendering and excludes the other two.
+        self.start_images: Any = None
         self._reselect = reselect
         # Post-S13 U5: the plain GPU bundle now adopted (the launch's, or a later selection's: a pick applied at a scene
         # start, a LoRA trained) and what Settings > Models in use reads (domain.models_in_use.ModelsContext, set by
@@ -806,8 +809,13 @@ class SceneRuntime:
         actors: Sequence[str] = (),
         hold: bool = end_hold.SCENE_DEFAULT,
         frame: Mapping[str, Any] | None = None,
+        start: Mapping[str, Any] | None = None,
     ) -> int:
         """Normalize a starting image and open a new scene epoch; return its revision.
+
+        ``start`` (post-S13 S1): ``image`` is a Fit or Generate result (``imagegen/start_jobs.py``) and this is its
+        record: the image must already be the scene's size (it becomes the first frame pixel for pixel: no cut), and
+        the record is kept as the scene's ``framing`` (its ``mode`` says how the first frame was made).
 
         ``frame`` (post-S13 U4): the crop window the Owner dragged (``{x, y, w, h}`` in the image's pixels; checked,
         ``SubmissionRejected``); without it the cut is placed around the image's faces (:meth:`propose_frame`).
@@ -836,7 +844,13 @@ class SceneRuntime:
         except (TypeError, ValueError) as exc:
             raise SubmissionRejected(str(exc)) from None
         dest = self.media.uploads_root / f"upload_{uuid.uuid4().hex[:16]}.png"  # see UPLOAD_ID_RE
-        framing = self._framing(Path(image), width, height, frame)
+        if start is not None:
+            if frame is not None:
+                raise SubmissionRejected("a made starting image is not cut: it takes no frame")
+            self._check_start_size(Path(image), width, height)
+            framing = None
+        else:
+            framing = self._framing(Path(image), width, height, frame)
         extra = {} if framing is None or (framing.reason == "center" and framing.centred) else {"framing": framing}
         upload = self.media.normalize_upload(Path(image), dest, width=width, height=height, **extra)
         images: list[ReferenceImage] = []
@@ -871,6 +885,8 @@ class SceneRuntime:
                 self.store.set_scene_model(epoch, chosen.to_json())
                 if framing is not None:  # post-S13 U4: where the starting image was cut, and why
                     self.store.set_scene_framing(epoch, framing.record())
+                elif start is not None:  # post-S13 S1: how a Fit or Generate first frame was made
+                    self.store.set_scene_framing(epoch, dict(start))
                 self._scene_model = chosen
         except (AnchorError, SubmissionRejected, KeyError):
             # Nothing was accepted: the images normalized for this submission are not kept.
@@ -888,6 +904,17 @@ class SceneRuntime:
         return step.revision
 
     # -- the starting image's crop (post-S13 U4) --------------------------------------------
+
+    @staticmethod
+    def _check_start_size(image: Path, width: int, height: int) -> None:
+        """A made starting image (post-S13 S1) must be the scene's size already, so that the normalized upload is it
+        pixel for pixel (the cover scale is then 1 and nothing is cut)."""
+        from i_am_the_director_now.media.anchors import decode_upload
+
+        decoded = decode_upload(image)
+        if decoded.size != (width, height):
+            raise SubmissionRejected(f"the made starting image is {decoded.width}x{decoded.height}, not the scene's "
+                                     f"{width}x{height}: make it again")  # fmt: skip
 
     def _face_detector(self) -> Any:
         """The Cast's face detector (built on first use), or None (no cast, or no detector installed)."""
@@ -2361,6 +2388,8 @@ class SceneRuntime:
             return "an actor's LoRA is training; wait for it to finish"
         if self.sheets is not None and self.sheets.running:
             return "a reference sheet is being made; wait for it to finish"
+        if self.start_images is not None and self.start_images.running:  # post-S13 S1
+            return "a starting image is being made; wait for it to finish"
         return self._renders_busy_reason()
 
     def _renders_busy_reason(self) -> str | None:
@@ -2634,6 +2663,8 @@ class SceneRuntime:
             self.training.close()  # a running training's process tree is killed first
         if self.sheets is not None:
             self.sheets.close()  # likewise a reference sheet's render (post-S13 L1c)
+        if self.start_images is not None:
+            self.start_images.close()  # and a starting image's (post-S13 S1)
         with self._changed:
             self._closed = True
             self._changed.notify_all()
@@ -3388,6 +3419,10 @@ def start_scene_runtime(
 
         cast.sheets = SheetLibrary(cast.root, store)  # post-S13 L1c: actors' reference sheets
         runtime.sheets = SheetRunner(settings, cast.sheets, runtime, store=store)  # post-S13 C2f: its setting
+        from i_am_the_director_now.imagegen.start_jobs import ROOT_DIR, StartImageRunner
+
+        runtime.start_images = StartImageRunner(settings, runtime, root=Path(media.uploads_root).parent / ROOT_DIR,
+                                                actors=cast.sheets, store=store)  # post-S13 S1: Fit and Generate
         from i_am_the_director_now.imagegen.still import KleinStills
 
         runtime.stills = KleinStills(settings)  # post-S13 H1: the end-frame hold's end stills

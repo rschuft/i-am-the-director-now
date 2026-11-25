@@ -168,6 +168,33 @@ one large widescreen player with the direction box underneath:
    they do not all fit, the largest face wins), else in the middle; drag it up and down (or
    sideways for a wide photo), or use the arrow keys, to choose another part. Nothing is
    zoomed or padded. (2026-11-24, at the Owner's request.)
+
+   **Three ways to begin** (2026-11-24, at the Owner's request). The panel's first row picks how
+   the scene's first frame is made:
+
+   - **Fill** (the default): the photo is cut to the scene's shape, as above.
+   - **Fit**: the whole photo is kept: it is scaled to fit inside the scene (a tall photo in a
+     wide scene leaves empty sides), centred, and the installed image model paints the empty
+     sides to continue the scene. The photo's own pixels stay exactly as they are; only a narrow
+     band of the painted sides next to the photo is blended so the edge does not show. The panel
+     shows the result before *Start scene*; *Fill again* paints it again with a new seed, and
+     *Fill* goes back to the cut. A photo that already has the scene's shape needs nothing
+     painted. Fit uses your image-model pick in *Settings › Models in use*, else the first one
+     found (FLUX.2 [klein] first, until the measurement in `dev/start_s1/` decides).
+   - **Generate**: no photo at all: describe the starting image in words and press *Generate*;
+     FLUX.2 [klein] makes it (at about one megapixel, scaled down to the scene's size). Actors
+     you pick in the panel's **Cast** row go to the model as reference pictures (each actor's best
+     face picture, cut out on plain grey when the reference-sheet setting says so), so the picture
+     shows those people; they also become the scene's references as before. *Generate again*
+     makes another with a new seed; change the words and press *Generate* for a new picture. Only
+     FLUX.2 [klein] makes pictures from words (Qwen-Image-Edit only edits): without it the option
+     is greyed out with the reason.
+
+   Fit and Generate use the GPU like a reference sheet: rendering pauses while the picture is
+   made (the progress line shows each step; *Cancel* stops it) and resumes after. The words the
+   model gets are editable files, `config/guidance/tasks/start-fit.md` and `start-generate.md`
+   (override them in `.local\config\guidance\tasks\`). The scene keeps how it began: the mode,
+   the model, the seed, the prompt, Fit's photo box and the timings (the scene list's `start`).
 2. The image appears at once as a still labelled **Starting image** while the status
    line says *Initializing* (then what the opening does, such as *Rendering the opening*). The GPU worker loads at startup (about 25 s, see *Start*);
    a scene started before it is ready waits for it.
@@ -1237,7 +1264,6 @@ Measured on the target PC; none of them blocks the release. Details and numbers 
 
 ## Future iterations (not in this release)
 
-- An opening from text only, without a starting image.
 - Openings in a new setting from an image (an LTX edit LoRA; the Owner is researching it).
 - Variable-length segments and several actions in one direction.
 - Continuing an earlier scene (earlier scenes are view-only).

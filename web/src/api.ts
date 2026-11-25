@@ -1,6 +1,7 @@
 // Loopback API client (same origin; the HttpOnly launch-token cookie is sent automatically).
 
 import type { FrameBox, FrameProposal } from "./framingRules";
+import type { StartView } from "./startRules";
 
 export interface MediaView {
   bundle_id: string;
@@ -350,16 +351,18 @@ export interface DraftReference {
 }
 
 export function postSeed(
-  image: File,
+  image: File | null,
   seedPrompt: string,
   direct = false,
   references: DraftReference[] = [],
   cast: string[] = [],
   hold = false,
   frame: FrameBox | null = null,
+  startImage: string | null = null, // post-S13 S1: a Fit or Generate result instead of the image
 ): Promise<SeedAccepted> {
   const form = new FormData();
-  form.append("image", image, image.name || "image");
+  if (startImage) form.append("start_image", startImage);
+  else if (image) form.append("image", image, image.name || "image");
   if (seedPrompt.trim()) form.append("seed_prompt", seedPrompt);
   if (direct) form.append("direct", "true");
   if (references.length > 0) {
@@ -374,6 +377,33 @@ export function postSeed(
     body: form,
     headers: { "Idempotency-Key": idempotencyKey() },
   });
+}
+
+// --- Fit and Generate starts (post-S13 S1) ---------------------------------------------------------
+
+export function fetchStartImage(): Promise<StartView> {
+  return call<StartView>("/api/seed/start-image");
+}
+
+/** Make a Fit (``image``) or Generate (``text`` and ``cast``) starting image; ``attempt``: 0, one more per *again*. */
+export function postStartImage(
+  mode: "fit" | "generate",
+  attempt: number,
+  input: { image?: File | null; text?: string; cast?: string[] },
+): Promise<StartView> {
+  const form = new FormData();
+  form.append("mode", mode);
+  form.append("attempt", String(attempt));
+  if (mode === "fit" && input.image) form.append("image", input.image, input.image.name || "image");
+  if (mode === "generate") {
+    form.append("text", input.text ?? "");
+    if (input.cast && input.cast.length > 0) form.append("cast", JSON.stringify(input.cast));
+  }
+  return call<StartView>("/api/seed/start-image", { method: "POST", body: form });
+}
+
+export function cancelStartImage(): Promise<StartView> {
+  return call<StartView>("/api/seed/start-image/cancel", { method: "POST" });
 }
 
 /** Post-S13 U4: where the server would cut ``image`` for the next scene (around its faces, else centred). */

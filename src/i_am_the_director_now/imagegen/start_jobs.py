@@ -1,0 +1,691 @@
+"""Three ways to begin a scene (post-S13 S1, the Owner's requests of 2026-11-24): Fill, Fit and Generate.
+
+"It might be good to allow 'fill' vs 'fit' approaches as options. Then a vertical photo could be used without zooming,
+but the image edit model would need to engage to fill in the blanks." and "There's still one last option which is text
+to image where there's no starting upload at all, it just generates."
+
+* **Fill** (the default) is the U4 cut (``media/framing.py``): no job here; ``POST /api/seed`` cuts the upload.
+* **Fit** (:data:`FIT`): the whole photo scaled to fit inside the scene, centred (``media/fitting.py``); the installed
+  image-edit model paints the empty margins, and the photo's original pixels are put back over its box, exactly, with a
+  narrow seam blend inside the margins only (``imagegen/start_compose.py``). A photo of the scene's own shape needs no
+  margins: it is done at once without the model (an exact fit).
+* **Generate** (:data:`GENERATE`): the Owner's words become the starting image (a text-to-image family,
+  :data:`T2I_FAMILIES`), at the edit size (about one megapixel with the scene's shape) and scaled down to the scene's.
+  Picked cast actors go with it as reference images: per actor its best face picture (``imagegen/sources.py``, chosen
+  and scaled as a sheet's face close-up picture; cut out on the studio grey when the sheet setting says ``cutout`` and
+  BiRefNet verifies, ``imagegen/cutouts.py``), and the prompt says who is in which picture.
+
+The Owner sees the result before *Start scene*, makes it again with a new seed (*Fill again* / *Generate again*: the
+``attempt`` number, :func:`seed_for`), and starts the scene from it (``POST /api/seed`` with ``start_image``: the
+result becomes the scene's normalized upload, its first frame, and its record is kept with the scene).
+
+**The GPU** (the reference sheet's mechanism, ``imagegen/jobs.py``; no third one): one job at a time, never beside a
+sheet or a training (the runtime's ``training_busy_reason`` covers all three); new renders are refused and the LTX
+worker stopped (the GPU hand-off, ``SceneRuntime.stop_renderer``: early work drained, klein released) while the image
+driver's windowless child runs (``imagegen/driver.py render``, the sheet's command, torch capped to leave
+``jobs.HEADROOM_GIB`` free), then the worker is started again and rendering resumed, whatever the outcome. Cancel kills
+the child. The end-frame hold's resident klein (``imagegen/still.py``) was not used: it is klein-only and lives beside
+an idle LTX worker during a held scene, while Fit may use Qwen-Image-Edit, which does not fit beside it.
+
+**Which model** (the U5 picks and fallback chain, ``detect.ImageModels.choose``): the Owner's image-model pick when it
+is installed and can do the mode, else the first found in the mode's family order: Fit :data:`FIT_FAMILIES`, Generate
+:data:`T2I_FAMILIES` (only FLUX.2 [klein] makes a picture from text; Qwen-Image-Edit only edits). Without a usable
+model the mode is unavailable, with the reason. Fit uses the family's fast-sampling LoRA when installed and LoRAs the
+Owner switched on (as a sheet does), never the camera-angle LoRA (it turns the view).
+
+**Files**: ``<media root>\\start-images\\<job id>\\`` (inputs, ``job.json``, events, the model's output and the
+result ``image.png``). Only the latest finished result is kept (a new result replaces it, a failed or cancelled job
+keeps it); a result is removed when a scene starts from it, and the whole folder when the app starts again.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+import shutil
+import threading
+import time
+import uuid
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+from PIL import Image
+
+from i_am_the_director_now.childproc import ManagedChild
+from i_am_the_director_now.imagegen import cutouts, detect, jobs, recipe, sheet_prompts, sources, start_compose
+from i_am_the_director_now.imagegen import start_prompts
+from i_am_the_director_now.imagegen.still import edit_size
+from i_am_the_director_now.media.anchors import AnchorError
+from i_am_the_director_now.media.fitting import FitBox
+
+_log = logging.getLogger("i_am_the_director_now.imagegen.start")
+
+FILL, FIT, GENERATE = "fill", "fit", "generate"
+MODES = (FILL, FIT, GENERATE)
+JOB_MODES = (FIT, GENERATE)
+MODE_LABELS = {FILL: "Fill", FIT: "Fit", GENERATE: "Generate"}
+RECIPE_ID = "iatdn-start-image-v1"
+# Fit's family order when the Owner picked no image model. PROVISIONAL (S1): FLUX.2 [klein] first, the faster family
+# (L1c: ~3 s a picture against Qwen-Image-Edit's ~115 s), until the predeclared measurement
+# (dev/start_s1/PREDECLARED.md) chooses by visible seams and implausible margins, ties to the faster one.
+FIT_FAMILIES = ("flux2-klein", "qwen-image-edit")
+T2I_FAMILIES = ("flux2-klein",)  # the families whose driver makes a picture from text alone
+BASE_SEED = 20261124
+REDO_STRIDE = 7919
+MAX_ATTEMPT = 9999
+MAX_ACTORS = 4  # cast actors sent to Generate (one picture each)
+ROOT_DIR = "start-images"
+RESULT_FILE = "image.png"
+SOURCE_FILE = "source.png"
+JOB_ID_RE = re.compile(r"^start_[0-9a-f]{16}$")
+
+STATES = ("queued", "preparing", "pausing", "cutting", "loading", "rendering", "composing", "restarting", "done",
+          "failed", "cancelled")  # fmt: skip
+TERMINAL = ("done", "failed", "cancelled")
+ACTIVE = tuple(s for s in STATES if s not in TERMINAL)
+LABELS = {
+    "queued": "Queued",
+    "preparing": "Preparing",
+    "pausing": "Pausing rendering",
+    "cutting": "Cutting out the actors' photos",
+    "loading": "Loading the image model",
+    "rendering": "Making the picture",
+    "composing": "Putting the photo back in",
+    "restarting": "Restarting rendering",
+    "done": "Done",
+    "failed": "Failed",
+    "cancelled": "Cancelled",
+}
+PAUSED_NOTE = "Rendering is paused while the starting image is made; it resumes when the picture is done."
+INTERRUPTED = "Interrupted: the app stopped while the starting image was made."
+NO_IMAGE_MODEL = ("No image model is installed: put FLUX.2 [klein] 4B or Qwen-Image-Edit in "
+                  ".local\\models\\image\\<name>\\.")  # fmt: skip
+NO_T2I = ("Making a picture from words needs FLUX.2 [klein] 4B in .local\\models\\image\\<name>\\ "
+          "(Qwen-Image-Edit only edits pictures).")  # fmt: skip
+
+
+class StartRejected(ValueError):
+    """A starting-image job cannot start, or a result cannot be used (nothing changed); the message is user-facing."""
+
+
+def seed_for(mode: str, attempt: int = 0) -> int:
+    """The seed of a mode's ``attempt`` (0: the first picture; each *again* adds one)."""
+    return (BASE_SEED + JOB_MODES.index(mode) + REDO_STRIDE * int(attempt)) % 2**31
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+@dataclass
+class _Live:
+    job_id: str
+    mode: str
+    size: tuple[int, int]
+    attempt: int
+    folder: Path
+    text: str | None = None
+    actors: tuple[str, ...] = ()
+    fit: FitBox | None = None
+    source_sha256: str | None = None
+    state: str = "queued"
+    step: int | None = None
+    steps: int | None = None
+    message: str | None = None
+    model: dict[str, Any] | None = None
+    started: float = field(default_factory=time.time)
+    perf: float = field(default_factory=time.perf_counter)
+    child: Any = None
+    cancel: threading.Event = field(default_factory=threading.Event)
+    record: dict[str, Any] = field(default_factory=dict)
+    load_s: float | None = None
+    render_s: float | None = None
+    memory: dict[str, float] = field(default_factory=dict)
+    cut_done: int | None = None
+    cut_total: int | None = None
+    picked: list[tuple[sources.SourcePhoto, Path]] = field(default_factory=list)  # Generate: (photo, its picture)
+    sources_plan: dict[str, Any] | None = None
+    cut_model: Any = None
+
+
+@dataclass(frozen=True)
+class Result:
+    job_id: str
+    mode: str
+    size: tuple[int, int]
+    path: Path
+    record: dict[str, Any]
+
+    def view(self) -> dict[str, Any]:
+        r = self.record
+        return {"job_id": self.job_id, "mode": self.mode, "url": f"/api/seed/start-image/{self.job_id}/{RESULT_FILE}",
+                "size": list(self.size), "attempt": r.get("attempt"), "seed": r.get("seed"),
+                "model": r.get("model"), "prompt": r.get("prompt"), "text": r.get("text"),
+                "actors": [a.get("actor_id") for a in r.get("actors") or []], "box": r.get("box"),
+                "exact": bool(r.get("exact")), "notes": r.get("selection_notes") or [],
+                "sources_mode": r.get("sources_mode"), "sources_reason": r.get("sources_reason"),
+                "sha256": r.get("sha256")}  # fmt: skip
+
+
+class StartImageRunner:
+    """The Fit and Generate jobs (see the module). ``host``: the runtime (``jobs.SheetHost``); ``actors``: the cast as
+    the sheet sees it (``jobs.SheetSink``: names and cropped photos; None: Generate takes no actors); ``store``: the
+    app's preferences (the image picks, the sheet's sources setting)."""
+
+    def __init__(self, settings: Any, host: Any, *, root: Path, actors: Any = None,
+                 spawn: Callable[..., Any] = ManagedChild, scan: Callable[[Any], detect.ImageModels] | None = None,
+                 python: Path | None = None, poll_s: float = 0.5, store: Any = None,
+                 cutout_model: Callable[[Any], Any] = jobs.default_cutout_model) -> None:  # fmt: skip
+        self.settings = settings
+        self.host = host
+        self.root = Path(root)
+        self.actors = actors
+        self._spawn = spawn
+        self._scan = scan or detect.installed
+        self._python = python
+        self.poll_s = poll_s
+        self._store = store
+        self._preferences: dict[str, Any] = {}
+        self._cutout_model = cutout_model
+        self._lock = threading.RLock()
+        self._live: _Live | None = None
+        self._last: dict[str, Any] | None = None
+        self._result: Result | None = None
+        self._thread: threading.Thread | None = None
+        self._closed = False
+        shutil.rmtree(self.root, ignore_errors=True)  # a previous launch's previews (never a scene's media)
+
+    # -- lifecycle -------------------------------------------------------------------------------
+
+    @property
+    def running(self) -> bool:
+        with self._lock:
+            return self._live is not None
+
+    def close(self, timeout_s: float = 30.0) -> None:
+        with self._lock:
+            self._closed = True
+            live = self._live
+        if live is not None:
+            live.message = INTERRUPTED
+            self._cancel(live)
+        if self._thread is not None:
+            self._thread.join(timeout_s)
+
+    def cancel(self) -> dict[str, Any] | None:
+        with self._lock:
+            live = self._live
+        if live is None:
+            return None
+        live.message = "Cancelled."
+        self._cancel(live)
+        return self.job_view(live)
+
+    @staticmethod
+    def _cancel(live: _Live) -> None:
+        live.cancel.set()
+        child = live.child
+        if child is not None:
+            try:
+                child.terminate_tree()
+            except Exception:  # noqa: BLE001 - the run loop notices the exit either way
+                pass
+
+    # -- what is installed ---------------------------------------------------------------------------
+
+    def _stored(self) -> dict[str, Any]:
+        return self._store.load_preferences() if self._store is not None else self._preferences
+
+    def choose(self, mode: str) -> tuple[detect.Chosen | None, list[str], str | None]:
+        """(what ``mode`` uses, notes, why nothing) under the Owner's picks (see the module)."""
+        found = self._scan(self.settings)
+        picks = jobs.image_picks(self._stored())
+        notes: list[str] = []
+        if mode == FIT:
+            chosen = found.choose(FIT_FAMILIES, recipe.FAST_STEPS, picks)
+            return chosen, list(chosen.notes) if chosen else [], None if chosen else NO_IMAGE_MODEL
+        if mode != GENERATE:
+            raise ValueError(mode)
+        able = replace(found, models=tuple(m for m in found.models if m.family in T2I_FAMILIES))
+        wanted = picks.get(detect.IMAGE_MODEL_PICK)
+        other = next((m for m in found.models if m.id == wanted and m.family not in T2I_FAMILIES), None)
+        if other is not None:
+            picks = {k: v for k, v in picks.items() if k != detect.IMAGE_MODEL_PICK}
+        chosen = able.choose(T2I_FAMILIES, (), picks)
+        if chosen is None:
+            return None, [], NO_T2I if found.models else NO_IMAGE_MODEL
+        if other is not None:
+            notes.append(f"the picked image model {other.id} only edits pictures; using {chosen.model.id} to make one "
+                         "from words")  # fmt: skip
+        return chosen, notes + list(chosen.notes), None
+
+    def modes_view(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = [{"id": FILL, "label": MODE_LABELS[FILL], "available": True, "note": None,
+                                      "model": None, "notes": []}]  # fmt: skip
+        for mode in JOB_MODES:
+            try:
+                chosen, notes, why = self.choose(mode)
+            except Exception as exc:  # noqa: BLE001 - display only
+                chosen, notes, why = None, [], f"the image models could not be read: {type(exc).__name__}"
+            model = None
+            if chosen is not None:
+                m = chosen.model
+                model = {"id": m.id, "family": m.family, "label": detect.FAMILIES[m.family].label}
+            out.append({"id": mode, "label": MODE_LABELS[mode], "available": chosen is not None, "note": why,
+                        "model": model, "notes": notes})  # fmt: skip
+        return out
+
+    # -- views ---------------------------------------------------------------------------------
+
+    def job_view(self, live: _Live | None = None) -> dict[str, Any]:
+        live = live or self._live
+        assert live is not None
+        fraction = None
+        if live.state == "rendering" and live.steps:
+            fraction = round(min(1.0, (live.step or 0) / live.steps), 3)
+        return {"job_id": live.job_id, "mode": live.mode, "state": live.state, "label": LABELS[live.state],
+                "attempt": live.attempt, "seed": seed_for(live.mode, live.attempt), "step": live.step,
+                "steps": live.steps, "fraction": fraction, "message": live.message,
+                "model": None if live.model is None else {k: live.model.get(k) for k in ("id", "family", "revision")},
+                "elapsed_s": round(time.time() - live.started, 1), "running": live.state in ACTIVE,
+                "rendering_paused": live.state in ACTIVE and live.state not in ("queued", "preparing"),
+                "cut_done": live.cut_done, "cut_total": live.cut_total, "size": list(live.size)}  # fmt: skip
+
+    def view(self) -> dict[str, Any]:
+        """The modes (available or why not), the running job, the last job of this launch and the latest result."""
+        with self._lock:
+            live, last, result = self._live, self._last, self._result
+        current = self.job_view(live) if live is not None else None
+        return {"modes": self.modes_view(), "running": current if current and current["running"] else None,
+                "last": current or last, "result": None if result is None else result.view(),
+                "paused_note": PAUSED_NOTE if current and current["rendering_paused"] else None,
+                "max_actors": MAX_ACTORS, "max_text_chars": start_prompts.MAX_TEXT_CHARS}  # fmt: skip
+
+    def result_file(self, job_id: str) -> Path | None:
+        with self._lock:
+            result = self._result
+        if result is None or result.job_id != job_id or not result.path.is_file():
+            return None
+        return result.path
+
+    def take(self, job_id: str, size: tuple[int, int]) -> tuple[Path, dict[str, Any]]:
+        """The finished result ``job_id`` for a scene of ``size`` (raises :class:`StartRejected`)."""
+        with self._lock:
+            result = self._result
+            if self._live is not None:
+                raise StartRejected("the starting image is being made; start the scene when it is done")
+        if result is None or result.job_id != job_id or not result.path.is_file():
+            raise StartRejected("that starting image is not here any more: make it again")
+        if tuple(result.size) != tuple(size):
+            raise StartRejected(f"that starting image was made for {result.size[0]}x{result.size[1]}; the scene size "
+                                f"is now {size[0]}x{size[1]}: make it again")  # fmt: skip
+        if _sha(result.path) != result.record.get("sha256"):
+            raise StartRejected("that starting image changed on disk: make it again")
+        return result.path, dict(result.record)
+
+    def discard(self, job_id: str) -> None:
+        """Remove a result once a scene started from it."""
+        with self._lock:
+            if self._result is not None and self._result.job_id == job_id:
+                shutil.rmtree(self._result.path.parent, ignore_errors=True)
+                self._result = None
+
+    # -- commands ------------------------------------------------------------------------------
+
+    def start(self, mode: str, *, size: tuple[int, int], image: Path | None = None, text: str | None = None,
+              actors: Sequence[str] = (), attempt: int = 0) -> dict[str, Any]:  # fmt: skip
+        """Make a starting image (raises :class:`StartRejected`, ``KeyError`` for an unknown actor). ``image``: Fit's
+        photo (read before this returns); ``text`` and ``actors``: Generate's words and cast; ``attempt``: 0 for the
+        first picture, one more for each *again* (the seed)."""
+        if mode not in JOB_MODES:
+            raise StartRejected(f"a starting image is made by {' or '.join(JOB_MODES)} ({FILL} needs no job)")
+        if isinstance(attempt, bool) or not isinstance(attempt, int) or not 0 <= attempt <= MAX_ATTEMPT:
+            raise StartRejected(f"the attempt is a whole number from 0 to {MAX_ATTEMPT}")
+        actors = tuple(actors)
+        if mode == FIT:
+            if image is None or text is not None or actors:
+                raise StartRejected("Fit takes the photo alone")
+        else:
+            if image is not None:
+                raise StartRejected("Generate makes the picture from words; it takes no photo")
+            try:
+                text = start_prompts.text_of(text)
+            except start_prompts.TextRejected as exc:
+                raise StartRejected(str(exc)) from None
+            if len(set(actors)) != len(actors):
+                raise StartRejected("an actor appears once")
+            if len(actors) > MAX_ACTORS:
+                raise StartRejected(f"Generate takes at most {MAX_ACTORS} actors")
+            if actors and self.actors is None:
+                raise StartRejected("the cast is not available in this runtime")
+        with self._lock:
+            if self._closed:
+                raise StartRejected("the app is stopping")
+            if self._live is not None:
+                raise StartRejected("a starting image is being made already; one at a time")
+            chosen, _notes, why = self.choose(mode)
+            if mode == GENERATE:
+                for actor_id in actors:
+                    name = self.actors.actor_name(actor_id)  # KeyError: no such actor
+                    if not self.actors.sources(actor_id):
+                        raise StartRejected(f"{name} has no cropped photo yet: add one in the Cast first")
+            live = _Live(f"start_{uuid.uuid4().hex[:16]}", mode, tuple(size), attempt, Path(), text, actors)
+            live.folder = self.root / live.job_id
+            if mode == FIT:
+                self._read_photo(live, Path(image))  # raises StartRejected for an unusable photo
+                if live.fit is not None and live.fit.exact:
+                    return self._exact_fit(live)
+            if chosen is None:
+                shutil.rmtree(live.folder, ignore_errors=True)
+                raise StartRejected(why or NO_IMAGE_MODEL)
+            busy = self.host.training_busy_reason()
+            if busy:
+                shutil.rmtree(live.folder, ignore_errors=True)
+                raise StartRejected(busy)
+            self._live = live
+            accepted = self.job_view(live)  # as accepted (the thread moves on at once)
+            self._thread = threading.Thread(target=self._run, args=(live,), name="start-image", daemon=True)
+            self._thread.start()
+            _log.info("start image job %s started (%s)", live.job_id, mode)
+            return accepted
+
+    def _read_photo(self, live: _Live, image: Path) -> None:
+        try:
+            decoded = start_compose.decoded(image)
+        except AnchorError as exc:
+            raise StartRejected(f"unusable image: {exc}") from None
+        live.source_sha256 = _sha(image)
+        live.fit = start_compose.fitted(decoded, *live.size)
+        start_compose.save_png(decoded, live.folder / SOURCE_FILE)
+
+    def _exact_fit(self, live: _Live) -> dict[str, Any]:
+        """A photo of the scene's own shape: its pixels are the first frame; no margins, no model, no GPU."""
+        assert live.fit is not None
+        with Image.open(live.folder / SOURCE_FILE) as opened:
+            original = start_compose.original_pixels(opened.convert("RGB"), live.fit)
+        path = start_compose.save_png(original, live.folder / RESULT_FILE)
+        live.record = {"mode": FIT, "reason": FIT, "recipe": RECIPE_ID, **live.fit.record(), "exact": True,
+                       "model": None, "seed": None, "attempt": live.attempt, "prompt": None,
+                       "source_sha256": live.source_sha256, "selection_notes": [],
+                       "note": "the photo has the scene's shape: no margins, the image model was not used",
+                       "timings": {"wall_s": round(time.perf_counter() - live.perf, 2)}}  # fmt: skip
+        self._finish_result(live, path)
+        live.state, live.message = "done", "The photo has the scene's shape: it fits exactly, nothing to fill."
+        with self._lock:
+            self._last = self.job_view(live)
+        return self._last
+
+    def _finish_result(self, live: _Live, path: Path) -> None:
+        live.record["sha256"] = _sha(path)
+        if live.fit is not None:
+            with Image.open(path) as opened:
+                live.record["original_sha256"] = start_compose.box_sha256(opened, live.fit.box())
+        live.record["size"] = list(live.size)
+        with self._lock:
+            old = self._result
+            self._result = Result(live.job_id, live.mode, live.size, path, dict(live.record))
+        if old is not None and old.job_id != live.job_id:
+            shutil.rmtree(old.path.parent, ignore_errors=True)
+
+    # -- the job -------------------------------------------------------------------------------
+
+    def _set(self, live: _Live, state: str) -> None:
+        live.state = state
+        _log.info("start image job %s: %s", live.job_id, state)
+
+    def _check(self, live: _Live) -> None:
+        if live.cancel.is_set():
+            raise jobs.JobCancelled()
+
+    def _run(self, live: _Live) -> None:
+        paused = False
+        outcome = ("failed", "the job ended without a result")
+        try:
+            self._set(live, "preparing")
+            job = self._prepare(live)
+            self._check(live)
+            self._set(live, "pausing")
+            self.host.pause_renders(PAUSED_NOTE)
+            paused = True
+            self.host.stop_renderer()
+            self._check(live)
+            self._cut_out(live)
+            self._check(live)
+            self._set(live, "loading")
+            jobs.run_driver(self, live, "render", live.folder / "job.json", live.folder / "events.jsonl",
+                            lambda event: self._on_event(live, event), "the image model")  # fmt: skip
+            self._check(live)
+            self._set(live, "composing")
+            path = self._compose(live, job)
+            self._finish_result(live, path)
+            outcome = ("done", f"Made with {live.model['id']} (seed {live.record['seed']}).")  # type: ignore[index]
+            plan = live.sources_plan or {}
+            if plan.get("asked") == cutouts.CUTOUT and plan.get("used") != cutouts.CUTOUT and live.actors:
+                outcome = ("done", f"{outcome[1]} The actors' original photos were used: {plan.get('reason')}.")
+        except jobs.JobCancelled:
+            outcome = ("cancelled", live.message or "Cancelled.")
+        except Exception as exc:  # noqa: BLE001 - every failure ends the job with a plain message
+            if live.cancel.is_set():
+                outcome = ("cancelled", live.message or "Cancelled.")
+            else:
+                known = (jobs.SheetFailed, StartRejected, start_prompts.StartPromptError, sources.SourceRejected)
+                text = str(exc) if isinstance(exc, known) else f"{type(exc).__name__}: {exc}"
+                _log.warning("start image job %s failed in %s: %s", live.job_id, live.state, text.splitlines()[0][:300])
+                outcome = ("failed", f"The starting image failed while {LABELS[live.state].lower()}: {text}"[:1500])
+        finally:
+            if paused:
+                error = None
+                try:
+                    if not self._closed:
+                        self._set(live, "restarting")
+                        error = self.host.restart_renderer()
+                finally:
+                    self.host.resume_renders()
+                if error and outcome[0] == "done":
+                    outcome = (outcome[0], outcome[1] + f" Rendering did not restart ({error}); the next segment tries again.")
+            if outcome[0] != "done":
+                shutil.rmtree(live.folder, ignore_errors=True)
+            else:
+                for name in ("inputs", "cutouts"):
+                    shutil.rmtree(live.folder / name, ignore_errors=True)
+            live.message = outcome[1]
+            self._set(live, outcome[0])
+            with self._lock:
+                self._last = self.job_view(live)
+                if self._live is live:
+                    self._live = None
+
+    def _prepare(self, live: _Live) -> dict[str, Any]:
+        chosen, notes, why = self.choose(live.mode)
+        if chosen is None:
+            raise StartRejected(why or NO_IMAGE_MODEL)
+        model = chosen.model
+        live.model = model.to_json()
+        fam = recipe.FAMILY_RECIPES[model.family]
+        fast = chosen.fast if live.mode == FIT else None
+        loras = []
+        extra = list(chosen.extra)
+        if extra and model.family not in jobs.EXTRA_LORA_FAMILIES:
+            notes.append(f"{', '.join(x.id for x in extra)}: the {detect.FAMILIES[model.family].label} recipe takes no "
+                         "LoRA, so it is not used")  # fmt: skip
+            extra = []
+        for item, strength in ((fast, recipe.FAST_LORA_STRENGTH), *((x, jobs.EXTRA_LORA_STRENGTH) for x in extra)):
+            if item is not None:
+                loras.append({"id": item.id, "role": item.role, "path": item.path,
+                              "strength": item.strength if item.strength is not None else strength, "alpha": item.alpha,
+                              "steps": item.steps, "sha256": item.sha256, "revision": item.revision})  # fmt: skip
+        steps, true_cfg, negative = fam.steps, fam.true_cfg, fam.negative
+        if fast is not None:
+            steps, true_cfg, negative = fast.steps, (1.0 if fam.true_cfg is not None else None), None
+        library = sheet_prompts.library_for(self.settings)
+        width, height = live.size
+        ew, eh = edit_size(width, height)
+        inputs = live.folder / "inputs"
+        inputs.mkdir(parents=True, exist_ok=True)
+        images: list[str] = []
+        names: list[str] = []
+        if live.mode == FIT:
+            assert live.fit is not None
+            template = start_prompts.load(library, start_prompts.FIT_TASK)
+            with Image.open(live.folder / SOURCE_FILE) as opened:
+                canvas = start_compose.model_canvas(opened.convert("RGB"), live.fit, (ew, eh))
+            images.append(str(start_compose.save_png(canvas, inputs / "canvas.png")))
+            prompt = start_prompts.fit_prompt(template, fam.picture_word, live.fit.sides or "")
+        else:
+            template = start_prompts.load(library, start_prompts.GENERATE_TASK)
+            live.sources_plan = self._sources_plan(live)
+            refs = []
+            for index, actor_id in enumerate(live.actors):
+                names.append(self.actors.actor_name(actor_id))
+                photo, dest, rec = self._actor_picture(actor_id, inputs / f"actor-{index}.png")
+                live.picked.append((photo, dest))
+                images.append(str(dest))
+                refs.append({"actor_id": actor_id, "name": names[-1], **rec})
+            live.record["actors"] = refs
+            prompt = start_prompts.generate_prompt(template, fam.picture_word, live.text or "", names)
+        seed = seed_for(live.mode, live.attempt)
+        view = {"kind": live.mode, "seed": seed, "prompt": prompt, "width": ew, "height": eh, "steps": steps,
+                "true_cfg": true_cfg, "guidance": fam.guidance, "negative": negative, "images": images,
+                "output": str(live.folder / f"model-{live.mode}.png")}  # fmt: skip
+        job = {"family": model.family, "model": model.to_json(), "loras": loras, "views": [view],
+               "scheduler": recipe.LIGHTNING_SCHEDULER if fast is not None else None, "headroom_gib": jobs.HEADROOM_GIB,
+               "recipe": {"id": RECIPE_ID, "mode": live.mode, "family": model.family, "steps": steps,
+                          "true_cfg": true_cfg, "guidance": fam.guidance},
+               "prompts": template.to_json(), "selection_notes": list(notes)}  # fmt: skip
+        (live.folder / "job.json").write_text(json.dumps(job, indent=1) + "\n", encoding="utf-8")
+        live.steps = steps
+        live.record.update({
+            "mode": live.mode, "reason": live.mode, "recipe": RECIPE_ID, "exact": False,
+            "model": {k: model.to_json().get(k) for k in ("id", "family", "layout", "revision", "pipeline")},
+            "loras": [{k: x[k] for k in ("id", "role", "strength", "steps", "sha256", "revision")} for x in loras],
+            "seed": seed, "attempt": live.attempt, "prompt": prompt, "prompt_files": template.to_json()["files"],
+            "prompt_errors": list(template.errors), "steps": steps, "true_cfg": true_cfg, "guidance": fam.guidance,
+            "negative": negative, "edit_size": [ew, eh], "selection_notes": list(notes),
+        })  # fmt: skip
+        if live.mode == FIT:
+            assert live.fit is not None
+            live.record.update(live.fit.record())
+            live.record.update(source_sha256=live.source_sha256, fill=list(start_compose.FILL),
+                               canvas_box=list(live.fit.scaled(ew, eh)))  # fmt: skip
+        else:
+            live.record["text"] = live.text
+        return job
+
+    # -- Generate: the actors' pictures ------------------------------------------------------------------
+
+    def _sources_plan(self, live: _Live) -> dict[str, Any]:
+        mode = cutouts.normalized_mode(self._stored().get(cutouts.PREFERENCE_KEY))
+        plan: dict[str, Any] = {"asked": mode, "used": mode, "reason": None, "model": None, "s": None}
+        if not live.actors:
+            return plan | {"used": None}
+        if mode == cutouts.CUTOUT:
+            state = self._cutout_model(self.settings)
+            if state.path is None:
+                plan.update(used=cutouts.ORIGINAL, reason=state.reason)
+            else:
+                live.cut_model = state
+                plan["model"] = state.id
+        return plan
+
+    def _actor_picture(self, actor_id: str, dest: Path) -> tuple[sources.SourcePhoto, Path, dict[str, Any]]:
+        """The actor's best face picture (a sheet's face close-up picture: ``sources.choose`` / ``prepare``)."""
+        photos = self.actors.sources(actor_id)
+        if not photos:
+            raise StartRejected("an actor has no cropped photo")
+        quality = {}
+        for photo in photos:
+            with Image.open(photo.photo) as image:
+                quality[(photo.photo_id, sources.CLOSE)] = sources.measure(photo, sources.CLOSE, image)
+        first = sources.choose(recipe.FACE, photos, quality)[0]
+        prepared = sources.prepare(first.photo, sources.CLOSE, dest)
+        return first.photo, dest, sources.record(first, prepared, quality[(first.photo.photo_id, sources.CLOSE)])
+
+    def _cut_out(self, live: _Live) -> None:
+        """Generate with actors and the sheet setting ``cutout``: the chosen photos cut out onto the studio grey (the
+        sheet's ``cutout`` driver command) and their pictures prepared again; on failure the original photos stay."""
+        plan = live.sources_plan
+        if plan is None or plan.get("used") != cutouts.CUTOUT or not live.picked:
+            if plan is not None:
+                live.record.update(sources_setting=plan["asked"], sources_mode=plan["used"],
+                                   sources_reason=plan["reason"])  # fmt: skip
+            return
+        photos = list({photo.photo_id: photo for photo, _dest in live.picked}.values())
+        started = time.perf_counter()
+        self._set(live, "cutting")
+        live.cut_done, live.cut_total = 0, len(photos)
+        try:
+            items = cutouts.write_inputs(live.folder / cutouts.CUT_DIR, photos)
+            request = cutouts.request_for(items, live.cut_model.path, live.cut_model.sha256)
+            request_file = live.folder / cutouts.REQUEST_FILE
+            request_file.write_text(json.dumps(request, indent=1) + "\n", encoding="utf-8")
+
+            def on_cut(event: dict[str, Any]) -> None:
+                if event.get("event") == "matte":
+                    live.cut_done = int(event.get("index") or 0)
+
+            jobs.run_driver(self, live, "cutout", request_file, live.folder / cutouts.EVENTS_FILE, on_cut,
+                            "the cut-out step")  # fmt: skip
+            cut = {photo.photo_id: cutouts.cut_photo(photo, Path(item["dest"])) for photo, item in zip(photos, items)}
+            for photo, dest in live.picked:
+                sources.prepare(photo, sources.CLOSE, dest, image=cut[photo.photo_id])
+        except jobs.JobCancelled:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the cut-outs are optional: the original photos, with the reason
+            if live.cancel.is_set():
+                raise jobs.JobCancelled() from None
+            text = str(exc) if isinstance(exc, jobs.SheetFailed) else f"{type(exc).__name__}: {exc}"
+            _log.warning("start image job %s: the cut-out step failed: %s", live.job_id, text.splitlines()[0][:300])
+            for photo, dest in live.picked:
+                sources.prepare(photo, sources.CLOSE, dest)
+            plan.update(used=cutouts.ORIGINAL, reason=f"the cut-out step failed: {text}"[:600])
+        finally:
+            plan["s"] = round(time.perf_counter() - started, 1)
+            live.record.update(sources_setting=plan["asked"], sources_mode=plan["used"], sources_reason=plan["reason"],
+                               cutout_model=plan["model"], cutout_s=plan["s"])  # fmt: skip
+
+    # -- events and the result -------------------------------------------------------------------
+
+    def _on_event(self, live: _Live, event: dict[str, Any]) -> None:
+        kind = event.get("event")
+        for key in ("host_avail_gib", "commit_avail_gib"):
+            if key in event:
+                live.memory[f"min_{key}"] = min(live.memory.get(f"min_{key}", 1e9), float(event[key]))
+        for key in ("vram_peak_gib", "vram_reserved_gib"):
+            if key in event:
+                live.memory[f"max_{key}"] = max(live.memory.get(f"max_{key}", 0.0), float(event[key]))
+        if kind == "phase" and event.get("phase") == "rendering":
+            live.load_s = event.get("load_s")
+            live.step = 0
+            self._set(live, "rendering")
+        elif kind == "step":
+            live.step, live.steps = int(event["step"]), int(event.get("total") or live.steps or 0)
+        elif kind == "view_done":
+            live.render_s = event.get("seconds")
+
+    def _compose(self, live: _Live, job: dict[str, Any]) -> Path:
+        started = time.perf_counter()
+        out = Path(job["views"][0]["output"])
+        if not out.is_file():
+            raise jobs.SheetFailed("the image model reported a picture but wrote none")
+        width, height = live.size
+        with Image.open(out) as opened:
+            made = opened.convert("RGB")
+        if live.mode == FIT:
+            assert live.fit is not None
+            with Image.open(live.folder / SOURCE_FILE) as opened:
+                original = start_compose.original_pixels(opened.convert("RGB"), live.fit)
+            final, seam = start_compose.composite(made, original, live.fit)
+            live.record["seam"] = seam
+        else:
+            final = start_compose.generated(made, width, height)
+        live.record["model_output_size"] = [made.width, made.height]
+        path = start_compose.save_png(final, live.folder / RESULT_FILE)
+        live.record["timings"] = {"load_s": live.load_s, "render_s": live.render_s,
+                                  "compose_s": round(time.perf_counter() - started, 2),
+                                  "wall_s": round(time.perf_counter() - live.perf, 2)}  # fmt: skip
+        live.record["memory"] = dict(live.memory)
+        return path

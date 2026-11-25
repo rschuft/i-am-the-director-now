@@ -17,6 +17,13 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          size preference; 202.
 ``POST /api/seed/frame``  Multipart ``image``: where it would be cut for the next scene (around its
                          faces, else centred; post-S13 U4): the window, the faces, why. Nothing is kept.
+``/api/seed/start-image``  (post-S13 S1, the Owner's requests of 2026-11-24) Fit and Generate starts:
+                         ``GET`` the modes (available or why not), the running job and the latest result;
+                         ``POST`` multipart ``mode`` (``fit``: + ``image``; ``generate``: + ``text`` and an optional
+                         ``cast`` JSON list of actor ids) + ``attempt`` (0, one more for each *again*): 202 with the
+                         job (409 with the reason); ``POST .../cancel``; ``GET .../{job}/image.png`` the result.
+                         ``POST /api/seed`` takes ``start_image`` (a result's job id) instead of ``image``: the
+                         result is the first frame and its record the scene's ``framing``.
 ``/api/references``      The current scene's reference images (post-S13 I4): ``GET`` the set;
                          ``POST`` multipart ``image`` + ``label`` + ``role`` adds one;
                          ``PATCH /{id}`` JSON ``{"label", "role"}``; ``PUT /{id}/image`` multipart
@@ -241,12 +248,14 @@ PROFILES: tuple[dict[str, Any], ...] = tuple(
 _SETTINGS_PROMPT_RE = re.compile(r"^/api/settings/prompts/[a-z_]{1,64}$")
 _REFERENCE_IMAGE_RE = re.compile(r"^/api/references(?:/upload_[0-9a-f]{16}/image)?$")
 _CAST_PHOTO_RE = re.compile(r"^/api/cast/actors/actor_[0-9a-f]{16}/photos$")
+START_JOB_RE = re.compile(r"^start_[0-9a-f]{16}$")  # post-S13 S1: a starting image's job id
 
 
 def body_limit(path: str) -> int:
     if path == "/api/seed":
         return SEED_BODY_LIMIT
-    if _REFERENCE_IMAGE_RE.match(path) or _CAST_PHOTO_RE.match(path) or path == "/api/seed/frame":  # one image
+    if _REFERENCE_IMAGE_RE.match(path) or _CAST_PHOTO_RE.match(path) or path in ("/api/seed/frame",
+                                                                                  "/api/seed/start-image"):  # one image
         return REFERENCE_BODY_LIMIT
     return PROMPT_BODY_LIMIT if _SETTINGS_PROMPT_RE.match(path) else JSON_BODY_LIMIT
 
@@ -652,12 +661,22 @@ async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool, lis
     part (a JSON list of ``{"label", "role"}`` in the same order); post-S13 L1a a ``cast`` part (actor ids);
     post-S13 U4 a ``frame`` part (the dragged crop window, :func:`_frame_part`)."""
     parts = await read_multipart(request, files={"image": 1, "reference": MAX_REFERENCES},
-                                 fields=("seed_prompt", "direct", "references", "cast", "hold", "frame"),
+                                 fields=("seed_prompt", "direct", "references", "cast", "hold", "frame", "start_image"),
                                  route="POST /api/seed", limit=SEED_BODY_LIMIT)  # fmt: skip
     fields = {name: data for name, data in parts if name != "reference"}
     images = [data for name, data in parts if name == "reference"]
     image = fields.get("image")
-    if not image:
+    start = fields.get("start_image")  # post-S13 S1: a Fit or Generate result instead of an image
+    request.state.seed_start = None
+    if start is not None:
+        if image:
+            raise HTTPException(422, "send an 'image' or a 'start_image', not both")
+        job_id = _text_field(start, "start image").strip()
+        if not START_JOB_RE.match(job_id):
+            raise HTTPException(422, "'start_image' must be a starting image's job id")
+        request.state.seed_start = job_id
+        image = b""
+    elif not image:
         raise HTTPException(422, "an 'image' file is required")
     prompt: str | None = None
     if "seed_prompt" in fields:
@@ -1198,7 +1217,20 @@ def scene_summary(lib: MediaLibrary, row: Any, started_at: str, records: Sequenc
         "model": scene_models.view(scene_models.SceneModel.from_json(getattr(row, "model", None))),
         # Post-S13 U4: where its starting image was cut and why (None: an earlier build's scene, centred).
         "framing": getattr(row, "framing", None),
+        # Post-S13 S1: how its first frame was made (fill | fit | generate; an earlier build's scene: fill).
+        "start": start_summary(getattr(row, "framing", None)),
     }
+
+
+def start_summary(framing: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The scene's start mode and, for Fit and Generate, the model, seed and prompt (post-S13 S1)."""
+    record = framing or {}
+    mode = record.get("mode") if record.get("mode") in ("fit", "generate") else "fill"
+    if mode == "fill":
+        return {"mode": "fill"}
+    return {"mode": mode, "model": (record.get("model") or {}).get("id"), "seed": record.get("seed"),
+            "prompt": record.get("prompt"), "text": record.get("text"), "box": record.get("box"),
+            "exact": bool(record.get("exact"))}  # fmt: skip
 
 
 def _media_status(rt: Any) -> dict[str, Any] | None:
@@ -1354,13 +1386,25 @@ def create_app(
         return rt.media.uploads_root / f"incoming_{uuid.uuid4().hex}.bin"
 
     def submit_seed(image: bytes, prompt: str | None, direct: bool, references: list[FormReference],
-                    actors: list[str] | None = None, hold: bool | None = None,
-                    frame: dict[str, float] | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
+                    actors: list[str] | None = None, hold: bool | None = None, frame: dict[str, float] | None = None,
+                    start_image: str | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
         rt = runtime()
-        incoming = _incoming(rt)
-        received = [(_incoming(rt), ref) for ref in references]
         with preferences_lock:
             size = (preferences["width"], preferences["height"])  # the size chosen for the next new scene
+        start_record = None
+        if start_image is not None:  # post-S13 S1: a Fit or Generate result is the first frame
+            from i_am_the_director_now.imagegen.start_jobs import StartRejected
+
+            runner = getattr(rt, "start_images", None)
+            if runner is None:
+                return 409, {"detail": "starting images are not made in this runtime"}
+            try:
+                made, start_record = runner.take(start_image, size)
+            except StartRejected as exc:
+                return 409, {"detail": str(exc)}
+            image = made.read_bytes()
+        incoming = _incoming(rt)
+        received = [(_incoming(rt), ref) for ref in references]
         try:
             incoming.write_bytes(image)
             uploads = []
@@ -1374,7 +1418,11 @@ def create_app(
                 extra["hold"] = hold
             if frame is not None:
                 extra["frame"] = frame
+            if start_record is not None:
+                extra["start"] = start_record
             revision = rt.submit_seed(incoming, prompt, size=size, direct=direct, **extra)
+            if start_image is not None:
+                rt.start_images.discard(start_image)  # the scene's upload holds it now
         except AnchorError as exc:
             return 422, {"detail": f"unusable image: {exc}"}
         except SubmissionRejected as exc:
@@ -1403,15 +1451,16 @@ def create_app(
         key = _idempotency_key(request)
         runtime()
         image, prompt, direct, references, actors = await read_seed_form(request)
-        hold, frame = request.state.seed_hold, request.state.seed_frame
-        fingerprint = _fingerprint(image, b"-" if prompt is None else b"+" + prompt.encode("utf-8"),
+        hold, frame, start = request.state.seed_hold, request.state.seed_frame, request.state.seed_start
+        fingerprint = _fingerprint(image, *([] if start is None else [b"start=" + start.encode()]),
+                                   b"-" if prompt is None else b"+" + prompt.encode("utf-8"),
                                    b"direct" if direct else b"director",
                                    *(part for r in references for part in (r.image, r.label.encode(), r.role.encode())),
                                    *(a.encode() for a in actors), *([] if hold is None else [b"hold=%d" % hold]),
                                    *([] if frame is None else [json.dumps(frame, sort_keys=True).encode()]))  # fmt: skip
         status, body, replayed = await run_in_threadpool(
             idempotency.run, "seed", key, fingerprint,
-            lambda: submit_seed(image, prompt, direct, references, actors, hold, frame),
+            lambda: submit_seed(image, prompt, direct, references, actors, hold, frame, start),
         )
         return _json(body, status, {"Idempotent-Replayed": "true"} if replayed else None)
 
@@ -1442,6 +1491,87 @@ def create_app(
             raise HTTPException(422, "an 'image' file is required")
         status, body = await run_in_threadpool(propose_frame, image)
         return _json(body, status)
+
+    # -- Fit and Generate starts (post-S13 S1) ----------------------------------------------------
+
+    def start_runner() -> Any:
+        runner = getattr(runtime(), "start_images", None)
+        if runner is None:
+            raise HTTPException(409, "starting images are not made in this runtime")
+        return runner
+
+    @app.get("/api/seed/start-image")
+    def start_image_view() -> JSONResponse:
+        runner = getattr(runtime(), "start_images", None)
+        if runner is None:  # a runtime without the image jobs: Fill only (the page greys the others out)
+            off = "not available in this launch"
+            return _json({"modes": [{"id": "fill", "label": "Fill", "available": True, "note": None, "model": None,
+                                     "notes": []},
+                                    *({"id": m, "label": m.capitalize(), "available": False, "note": off,
+                                       "model": None, "notes": []} for m in ("fit", "generate"))],
+                          "running": None, "last": None, "result": None, "paused_note": None, "max_actors": 0,
+                          "max_text_chars": 0})  # fmt: skip
+        return _json(runner.view())
+
+    def start_image_job(mode: str, image: bytes | None, text: str | None, actors: list[str],
+                        attempt: int) -> tuple[int, dict[str, Any]]:  # fmt: skip
+        from i_am_the_director_now.imagegen.start_jobs import StartRejected
+
+        rt = runtime()
+        runner = start_runner()
+        with preferences_lock:
+            size = (preferences["width"], preferences["height"])  # the size the next new scene renders at
+        incoming = None
+        try:
+            if image is not None:
+                incoming = _incoming(rt)
+                incoming.write_bytes(image)
+            runner.start(mode, size=size, image=incoming, text=text, actors=actors, attempt=attempt)
+        except KeyError:
+            return 422, {"detail": "no such actor in the cast"}
+        except StartRejected as exc:
+            return 409, {"detail": str(exc), **runner.view()}
+        finally:
+            if incoming is not None:
+                incoming.unlink(missing_ok=True)
+        return 202, runner.view()
+
+    @app.post("/api/seed/start-image")
+    async def make_start_image(request: Request) -> JSONResponse:
+        """Post-S13 S1: make a Fit or Generate starting image (one job at a time; the result is shown before the
+        scene starts)."""
+        runtime()
+        parts = dict(await read_multipart(request, files={"image": 1}, fields=("mode", "text", "cast", "attempt"),
+                                          route="POST /api/seed/start-image", limit=REFERENCE_BODY_LIMIT))  # fmt: skip
+        mode = _text_field(parts.get("mode", b""), "mode").strip()
+        if mode not in ("fit", "generate"):
+            raise HTTPException(422, "'mode' must be fit or generate")
+        raw_attempt = _text_field(parts.get("attempt", b"0"), "attempt").strip()
+        if not re.fullmatch(r"\d{1,4}", raw_attempt):
+            raise HTTPException(422, "'attempt' must be a whole number from 0 to 9999")
+        image = parts.get("image")
+        if mode == "fit" and not image:
+            raise HTTPException(422, "Fit needs an 'image' file")
+        text = _text_field(parts["text"], "text") if "text" in parts else None
+        status, body = await run_in_threadpool(start_image_job, mode, image or None, text,
+                                               _cast_part(parts.get("cast")), int(raw_attempt))  # fmt: skip
+        return _json(body, status)
+
+    @app.post("/api/seed/start-image/cancel")
+    def cancel_start_image() -> JSONResponse:
+        runner = start_runner()
+        if runner.cancel() is None:
+            return _json({"detail": "no starting image is being made", **runner.view()}, 409)
+        return _json(runner.view())
+
+    @app.get("/api/seed/start-image/{job_id}/image.png")
+    def start_image_file(job_id: str) -> Response:
+        if not START_JOB_RE.match(job_id):
+            raise HTTPException(404, "no such starting image")
+        path = start_runner().result_file(job_id)
+        if path is None:
+            raise HTTPException(404, "no such starting image")
+        return FileResponse(path, media_type="image/png", headers={**NO_STORE, "X-Content-Type-Options": "nosniff"})
 
     def submit_scene(text: str, direct: bool, hold: bool | None = None) -> tuple[int, dict[str, Any]]:
         rt = runtime()

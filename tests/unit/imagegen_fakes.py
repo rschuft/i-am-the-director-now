@@ -11,6 +11,7 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 from PIL import Image
 
 QWEN_INDEX = {"_class_name": "QwenImageEditPlusPipeline", "_diffusers_version": "0.36.0.dev0",
@@ -258,6 +259,34 @@ def by_command(render=None, cut=None):
         (cut or cuts_out)(proc) if proc.args[-3] == "cutout" else (render or renders_all)(proc)
 
     return script
+
+
+def paints_start(proc) -> None:
+    """The driver's ``render`` as a model would end it: Fit's grey margins painted (a colour that changes along the
+    edge) and the photo redrawn a little brighter; Generate a picture of its own (darker with each reference)."""
+    view = proc.job["views"][0]
+    proc.emit("phase", phase="loading", host_avail_gib=40.0)
+    proc.emit("phase", phase="rendering", load_s=2.5)
+    proc.emit("view", index=0, total=1, view_kind=view["kind"])
+    for step in range(1, int(view["steps"]) + 1):
+        proc.emit("step", view_kind=view["kind"], step=step, total=int(view["steps"]))
+    size = (view["width"], view["height"])
+    if view["images"] and view["kind"] == "fit":
+        with Image.open(view["images"][0]) as opened:
+            arr = np.asarray(opened.convert("RGB"), dtype=np.int16).copy()
+        grey = np.all(arr == (128, 128, 128), axis=2)
+        rows = np.arange(arr.shape[0])[:, None].repeat(arr.shape[1], 1)
+        arr[grey] = np.stack([rows[grey] % 200, np.full(grey.sum(), 90), np.full(grey.sum(), 40)], axis=1)
+        arr[~grey] = np.clip(arr[~grey] + 7, 0, 255)  # the model's rendition of the photo differs a little
+        image = Image.fromarray(arr.astype(np.uint8))
+    else:
+        image = Image.new("RGB", size, (60 + 20 * len(view["images"]), 120, 160))
+    assert image.size == size
+    image.save(view["output"], format="PNG")
+    proc.emit("view_done", index=0, view_kind=view["kind"], seconds=1.25, width=size[0], height=size[1],
+              vram_reserved_gib=20.0)  # fmt: skip
+    proc.emit("done", load_s=2.5, total_s=4.0)
+    proc.exit(0)
 
 
 def spawner(script=renders_all, gate=None, seen: list | None = None):

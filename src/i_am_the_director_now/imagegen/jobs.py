@@ -95,8 +95,11 @@ class SheetFailed(RuntimeError):
     """A step of the job failed; the message is user-facing."""
 
 
-class _Cancelled(Exception):
-    pass
+class JobCancelled(Exception):
+    """A GPU image job was cancelled (the user, or the app stopping); post-S13 S1 shares it with the start images."""
+
+
+_Cancelled = JobCancelled
 
 
 class SheetHost(Protocol):
@@ -152,6 +155,79 @@ class _Live:
 
 def default_python(settings: Any) -> Path:
     return Path(settings.venv_dir) / "Scripts" / "python.exe"
+
+
+def image_picks(stored: Any) -> dict[str, str]:
+    """The Owner's image-model and image-LoRA picks among the stored preferences (post-S13 U5; ``stored``: the app's
+    preferences mapping). Post-S13 S1: the starting-image jobs read the same picks."""
+    from i_am_the_director_now.models import layout, picks
+
+    switch = tuple(f"{picks.LORA_ON_PREFIX}{base}:" for base in layout.IMAGE_BASES)
+    return picks.subset(picks.normalized((stored or {}).get(picks.PREFERENCE_KEY)),
+                        lambda k: k == picks.IMAGE_MODEL or k.startswith((picks.IMAGE_LORA_PREFIX, *switch)))
+
+
+def follow_events(events: Path, offset: int, handle: Callable[[dict[str, Any]], None]) -> int:
+    """Hand the complete JSON lines written to ``events`` after ``offset`` to ``handle``; return the new offset."""
+    try:
+        with open(events, "rb") as fh:
+            fh.seek(offset)
+            data = fh.read()
+    except OSError:
+        return offset
+    end = data.rfind(b"\n")
+    if end < 0:
+        return offset
+    for raw in data[: end + 1].splitlines():
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            continue
+        handle(event)
+    return offset + end + 1
+
+
+def run_driver(runner: Any, live: Any, command: str, request: Path, events: Path,
+               handle: Callable[[dict[str, Any]], None], what: str) -> None:  # fmt: skip
+    """One image driver command in its windowless child, to its end, its events handed to ``handle``; raises
+    :class:`SheetFailed` (``what`` stopped) unless it exits 0, :class:`JobCancelled` when ``live.cancel`` is set.
+
+    ``runner``: its ``settings``, ``_spawn``, ``_python`` and ``poll_s``; ``live``: the job's ``cancel`` event and its
+    ``child`` slot (the reference sheet's job and, post-S13 S1, a starting image's)."""
+    python = runner._python or default_python(runner.settings)
+    env = child_environment(drop_names=("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX"),
+                            extra={"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"})  # fmt: skip
+    args = [str(python), "-I", "-m", "i_am_the_director_now.imagegen.driver", command, str(request), str(events)]
+    Path(runner.settings.logs_dir).mkdir(parents=True, exist_ok=True)
+    if live.cancel.is_set():
+        raise JobCancelled()
+    child = runner._spawn(args, env=env, cwd=request.parent, log_file=Path(runner.settings.logs_dir) / LOG_NAME)
+    live.child = child
+    offset = 0
+    try:
+        while True:
+            try:
+                code = child.wait(runner.poll_s)
+            except subprocess.TimeoutExpired:
+                code = None
+            offset = follow_events(events, offset, handle)
+            if code is not None:
+                break
+            if live.cancel.is_set():
+                child.terminate_tree()
+                raise JobCancelled()
+        child.drain(5.0)
+        follow_events(events, offset, handle)
+    finally:
+        live.child = None
+    if live.cancel.is_set():
+        raise JobCancelled()
+    if code != 0:
+        excerpt = crash_excerpt(child.output.lines()).strip().splitlines()
+        reason = next((line.strip() for line in reversed(excerpt) if line.strip() and not line.startswith(" ")),
+                      "no output")  # fmt: skip
+        raise SheetFailed(f"{what} stopped (exit {describe_exit_code(code)}): {reason[:400]}; "
+                          f"see logs\\{LOG_NAME}")  # fmt: skip
 
 
 def default_cutout_model(settings: Any) -> Any:
@@ -228,14 +304,8 @@ class SheetRunner:
     def picks(self) -> dict[str, str]:
         """The Owner's image-model and image-LoRA picks (post-S13 U5; read at each job, so a pick applies at the next
         reference sheet)."""
-        from i_am_the_director_now.models import picks
-
         stored = self._store.load_preferences() if self._store is not None else self._preferences
-        from i_am_the_director_now.models import layout
-
-        switch = tuple(f"{picks.LORA_ON_PREFIX}{base}:" for base in layout.IMAGE_BASES)
-        return picks.subset(picks.normalized(stored.get(picks.PREFERENCE_KEY)),
-                            lambda k: k == picks.IMAGE_MODEL or k.startswith((picks.IMAGE_LORA_PREFIX, *switch)))
+        return image_picks(stored)
 
     # -- the photos as they are or cut out (post-S13 C2f) ------------------------------------------------------
 
@@ -593,58 +663,11 @@ class SheetRunner:
 
     def _child(self, live: _Live, command: str, request: Path, events: Path, handle: Callable[[dict[str, Any]], None],
                what: str) -> None:  # fmt: skip
-        """One driver command in its windowless child, to its end, its events handed to ``handle``; raises
-        :class:`SheetFailed` (``what`` stopped) unless it exits 0, ``_Cancelled`` when the job is cancelled."""
-        python = self._python or default_python(self.settings)
-        env = child_environment(drop_names=("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX"),
-                                extra={"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"})  # fmt: skip
-        args = [str(python), "-I", "-m", "i_am_the_director_now.imagegen.driver", command, str(request), str(events)]
-        Path(self.settings.logs_dir).mkdir(parents=True, exist_ok=True)
-        self._check(live)
-        child = self._spawn(args, env=env, cwd=request.parent, log_file=Path(self.settings.logs_dir) / LOG_NAME)
-        live.child = child
-        offset = 0
-        try:
-            while True:
-                try:
-                    code = child.wait(self.poll_s)
-                except subprocess.TimeoutExpired:
-                    code = None
-                offset = self._follow(events, offset, handle)
-                if code is not None:
-                    break
-                if live.cancel.is_set():
-                    child.terminate_tree()
-                    raise _Cancelled()
-            child.drain(5.0)
-            self._follow(events, offset, handle)
-        finally:
-            live.child = None
-        self._check(live)
-        if code != 0:
-            excerpt = crash_excerpt(child.output.lines()).strip().splitlines()
-            reason = next((line.strip() for line in reversed(excerpt) if line.strip() and not line.startswith(" ")),
-                          "no output")  # fmt: skip
-            raise SheetFailed(f"{what} stopped (exit {describe_exit_code(code)}): {reason[:400]}; "
-                              f"see logs\\{LOG_NAME}")  # fmt: skip
+        """One driver command in its windowless child (:func:`run_driver`)."""
+        run_driver(self, live, command, request, events, handle, what)
 
     def _follow(self, events: Path, offset: int, handle: Callable[[dict[str, Any]], None]) -> int:
-        try:
-            with open(events, "rb") as fh:
-                fh.seek(offset)
-                data = fh.read()
-        except OSError:
-            return offset
-        end = data.rfind(b"\n")
-        if end < 0:
-            return offset
-        for raw in data[: end + 1].splitlines():
-            try:
-                event = json.loads(raw)
-            except ValueError:
-                continue
-            handle(event)
-        return offset + end + 1
+        return follow_events(events, offset, handle)
 
     def _on_event(self, live: _Live, event: dict[str, Any], job: dict[str, Any], plans: dict[str, Any]) -> None:
         kind = event.get("event")

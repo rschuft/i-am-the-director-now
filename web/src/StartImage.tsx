@@ -1,0 +1,192 @@
+// Post-S13 S1 (the Owner's requests of 2026-11-24): the starting image made by the image model, before Start scene.
+// Fit: the whole photo, its empty sides painted (its own pixels kept exactly); Generate: a picture from words and the
+// picked actors. The result is shown; Fill again / Generate again make it with a new seed; Start scene uses it.
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { cancelStartImage, fetchStartImage, postStartImage } from "./api";
+import {
+  inputKey,
+  jobLine,
+  makeLabel,
+  modeChoices,
+  nextAttempt,
+  resultFor,
+  shouldPoll,
+  type StartMode,
+  type StartResultView,
+  type StartView,
+} from "./startRules";
+
+const POLL_MS = 400;
+
+function message(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** The server's view of the starting-image jobs, polled while one runs. */
+export function useStartView(): [StartView | null, (v: StartView) => void, string | null] {
+  const [view, setView] = useState<StartView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(() => {
+    fetchStartImage()
+      .then((v) => {
+        setView(v);
+        setError(null);
+      })
+      .catch((err) => setError(message(err)));
+  }, []);
+  useEffect(() => load(), [load]);
+  const polling = shouldPoll(view);
+  useEffect(() => {
+    if (!polling) return;
+    const timer = window.setTimeout(load, POLL_MS);
+    return () => window.clearTimeout(timer);
+  }, [polling, view, load]);
+  return [view, setView, error];
+}
+
+export function StartModes({ view, mode, onMode }: { view: StartView | null; mode: StartMode; onMode: (m: StartMode) => void }) {
+  return (
+    <div className="start-modes repeat-toggle" role="radiogroup" aria-label="How the scene begins" data-testid="start-modes">
+      {modeChoices(view).map((c) => (
+        <button
+          key={c.id}
+          type="button"
+          role="radio"
+          aria-checked={mode === c.id}
+          className={`repeat-option ${mode === c.id ? "on" : ""}`}
+          data-testid={`start-mode-${c.id}`}
+          disabled={c.disabled}
+          title={c.title}
+          onClick={() => onMode(c.id)}
+        >
+          {c.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+interface Props {
+  active: boolean; // the panel shows this mode (kept mounted while Fill is shown: the pictures made are kept)
+  mode: "fit" | "generate";
+  view: StartView | null;
+  setView: (v: StartView) => void;
+  file: File | null; // Fit's photo
+  cast: string[]; // Generate's actors (the Cast row)
+  onResult: (result: StartResultView | null) => void;
+}
+
+export function StartImage({ active, mode, view, setView, file, cast, onResult }: Props) {
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [madeFor, setMadeFor] = useState<Record<string, string>>({});
+  const auto = useRef<string | null>(null);
+  const key = inputKey(mode, file, text, cast);
+  const shown = resultFor(view, mode, madeFor, key);
+  const running = view?.running ?? null;
+  const current = view?.modes.find((m) => m.id === mode) ?? null;
+
+  useEffect(() => onResult(shown), [shown, onResult]);
+
+  const make = useCallback(
+    async (again: StartResultView | null) => {
+      if (!key) return;
+      setError(null);
+      try {
+        const next = await postStartImage(mode, nextAttempt(again), { image: file, text, cast });
+        const job = next.running ?? next.last;
+        if (job) setMadeFor((m) => ({ ...m, [job.job_id]: key }));
+        setView(next);
+      } catch (err) {
+        setError(message(err));
+      }
+    },
+    [key, mode, file, text, cast, setView],
+  );
+
+  // Fit starts by itself for a newly chosen photo (once per photo); Generate waits for the words.
+  useEffect(() => {
+    if (!active || mode !== "fit" || !file || !view || running || shown || !current?.available || auto.current === key) return;
+    auto.current = key;
+    void make(null);
+  }, [active, mode, file, view, running, shown, current, key, make]);
+
+  const cancel = async () => {
+    try {
+      setView(await cancelStartImage());
+    } catch (err) {
+      setError(message(err));
+    }
+  };
+
+  const line = running ? jobLine(running) : view?.last && view.last.mode === mode && !shown ? jobLine(view.last) : null;
+  const failed = !running && view?.last?.mode === mode && (view.last.state === "failed" || view.last.state === "cancelled");
+  const canMake = !running && current?.available && (mode === "fit" ? file !== null : text.trim() !== "");
+  return (
+    <div className="start-image" data-testid="start-image" data-mode={mode} data-state={running?.state ?? (shown ? "done" : "none")}>
+      {mode === "generate" && (
+        <textarea
+          className="seed-prompt"
+          data-testid="start-text"
+          rows={2}
+          maxLength={view?.max_text_chars ?? 1000}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder="Describe the starting image: the place, the light, who is there and what they look like"
+          aria-label="Describe the starting image"
+        />
+      )}
+      {mode === "generate" && cast.length > 0 && (
+        <p className="field-note" data-testid="start-actors">
+          The {cast.length === 1 ? "actor" : `${cast.length} actors`} picked below {cast.length === 1 ? "goes" : "go"} to the image
+          model as reference pictures.
+        </p>
+      )}
+      {mode === "fit" && !file && <p className="field-note">Choose a photo: all of it is kept, and the image model paints the sides.</p>}
+      <div className="start-image-actions">
+        <button type="button" className="secondary" data-testid="start-make" disabled={!canMake} onClick={() => void make(shown)}>
+          {makeLabel(mode, shown)}
+        </button>
+        {running && (
+          <button type="button" className="secondary" data-testid="start-cancel" onClick={() => void cancel()}>
+            Cancel
+          </button>
+        )}
+        {current?.model && <span className="field-note">{current.model.id}</span>}
+      </div>
+      {line && (
+        <p className={failed ? "field-error" : "field-note"} role="status" data-testid="start-status">
+          {line}
+        </p>
+      )}
+      {running && view?.paused_note && (
+        <p className="renders-paused" data-testid="start-paused">
+          {view.paused_note}
+        </p>
+      )}
+      {shown && (
+        <figure className="start-preview">
+          <img src={shown.url} alt="The starting image the scene will begin from" data-testid="start-preview" data-job={shown.job_id} />
+          <figcaption className="field-note" data-testid="start-note">
+            {shown.mode === "fit"
+              ? shown.exact
+                ? "The photo has the scene's shape: it is used as it is."
+                : `The whole photo, its own pixels unchanged; the sides painted by ${shown.model?.id ?? "the image model"} (seed ${shown.seed}).`
+              : `Made by ${shown.model?.id ?? "the image model"} from your words (seed ${shown.seed}).`}
+          </figcaption>
+        </figure>
+      )}
+      {current?.notes.map((n) => (
+        <p key={n} className="field-note">
+          {n}
+        </p>
+      ))}
+      {error && (
+        <p className="field-error" data-testid="start-error">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}

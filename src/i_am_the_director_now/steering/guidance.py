@@ -46,7 +46,9 @@ HOLD_END_STILL = "hold-end-still"  # the end-frame hold's end state (single pict
 DRAFT_RESTYLE = "draft-restyle"  # a draft frame restyled to the opening's look (two pictures; dev only)
 SHEET_VIEWS = "sheet-views"  # reference sheet views (fixed templates today; the guide is reference text)
 VIDEO_DIRECTION = "video-direction"  # LTX action prompts (not wired)
-TASKS = (HOLD_END_STILL, DRAFT_RESTYLE, SHEET_VIEWS, VIDEO_DIRECTION)
+START_FIT = "start-fit"  # post-S13 S1: the starting image's Fit edit prompt (a template the job fills, not a guide)
+START_GENERATE = "start-generate"  # post-S13 S1: the starting image's Generate prompt (likewise)
+TASKS = (HOLD_END_STILL, DRAFT_RESTYLE, SHEET_VIEWS, VIDEO_DIRECTION, START_FIT, START_GENERATE)
 LTX_FAMILY = "ltx"  # the video model's guide (models/ltx.md)
 
 # Per task, the kinds of SHIPPED guides composed into its request ("tasks", "models"; the PE evaluation's decision,
