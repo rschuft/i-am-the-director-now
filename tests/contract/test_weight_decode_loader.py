@@ -97,6 +97,25 @@ def blob(conf: dict) -> torch.Tensor:
     return torch.tensor(list(json.dumps(conf).encode("utf-8")), dtype=torch.uint8)
 
 
+def w4a8_layer(layer: str, w: torch.Tensor) -> dict[str, torch.Tensor]:
+    """A simple asym_w4a8_int8 writer (rotate per 256, group-of-16 absmax over a 16-level codebook)."""
+    h = H4
+    while h.shape[0] < 256:
+        h = torch.kron(h, H4)
+    out_f, in_f = w.shape
+    rot = (w.reshape(out_f, in_f // 256, 256) @ (h / 16).T).reshape(out_f, in_f // 16, 16)
+    codebook = torch.linspace(-1, 1, 16)
+    group = rot.abs().amax(-1)
+    s_channel = group.amax(-1) / 127.0
+    s_rel = (group / s_channel.unsqueeze(1)).to(torch.float8_e4m3fn)
+    codes = ((rot / (s_rel.float() * s_channel.unsqueeze(1)).unsqueeze(-1)).unsqueeze(-1) - codebook).abs().argmin(-1)
+    codes = codes.reshape(out_f, in_f)
+    packed = (codes[:, 0::2] | (codes[:, 1::2] << 4)).to(torch.uint8).view(torch.int8)
+    return {f"{layer}.weight": packed, f"{layer}.weight_s_rel": s_rel, f"{layer}.weight_s_channel": s_channel,
+            f"{layer}.weight_codebook": codebook,
+            f"{layer}.comfy_quant": blob({"format": "asym_w4a8_int8", "group_size": 16, "convrot_groupsize": 256})}  # fmt: skip
+
+
 @pytest.fixture
 def checkpoints(tmp_path: Path):
     """(default BF16 file holding the decoded values, quantized file): every decoder kind, one file."""
@@ -106,7 +125,13 @@ def checkpoints(tmp_path: Path):
     decoded: dict[str, torch.Tensor] = {}
     for name, w in model.items():
         layer = name.removesuffix(".weight")
-        if name.endswith("attn1.to_q.weight"):  # ComfyUI INT8 ConvRot
+        if name == "transformer_blocks.1.attn1.to_q.weight":  # ComfyUI asym_w4a8_int8 (4-bit codes, FP8 group scales)
+            quant |= w4a8_layer(layer, w)
+            spec = comfy_int8.QuantSpec("asym_w4a8_int8", True, 256, scale_group=16)
+            decoded[name] = comfy_int8.dequantize_w4a8(quant[name], quant[f"{layer}.weight_s_rel"],
+                                                       quant[f"{layer}.weight_s_channel"],
+                                                       quant[f"{layer}.weight_codebook"], spec, torch.bfloat16)  # fmt: skip
+        elif name.endswith("attn1.to_q.weight"):  # ComfyUI INT8 ConvRot
             q, s = int8_convrot(w)
             quant |= {name: q, f"{layer}.weight_scale": s,
                       f"{layer}.comfy_quant": blob({"format": "int8_tensorwise", "convrot": True, "convrot_groupsize": 256})}  # fmt: skip
@@ -147,8 +172,8 @@ def build(path: Path, stages: tuple[SDOps, ...], policy=None):
 
 def test_every_decoder_loads_like_the_default_checkpoint(checkpoints) -> None:
     default, quantized, fmt, decoded = checkpoints
-    assert fmt.descriptor == ("F32 cast to BF16 + comfy float8_e4m3fn + comfy int8_tensorwise convrot g256 "
-                              "+ plain F8_E4M3 + prequant scaled fp8")  # fmt: skip
+    assert fmt.descriptor == ("F32 cast to BF16 + comfy asym_w4a8_int8 g16 convrot g256 + comfy float8_e4m3fn "
+                              "+ comfy int8_tensorwise convrot g256 + plain F8_E4M3 + prequant scaled fp8")  # fmt: skip
     stage = weight_decode.decode_stage([fmt])
     want = build(default, (RENAME,))
     got = build(quantized, (stage, RENAME))

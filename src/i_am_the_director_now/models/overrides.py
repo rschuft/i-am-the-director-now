@@ -121,6 +121,9 @@ SLOTS = (*OVERRIDE_SLOTS, LORA_SLOT)  # every name IATDN_DISABLE_OVERRIDES accep
 IMAGE_SLOT = "image"
 KNOWN_FOLDERS = (*SLOTS, IMAGE_SLOT)
 DECODED_SLOTS = ("transformer", "text_encoder")  # slots whose override may be decoded at load
+# ltx-core 1.6.2 builds the Gemma text encoder from the configuration in its own file's metadata
+# (text_encoders/gemma/gemma_assets.py GemmaAssets.from_single_file, GEMMA_CONFIG_METADATA_KEY).
+GEMMA_CONFIG_KEY = "gemma_config"
 NATIVE_FORMAT = "native"
 DIRECTOR_MODEL_NAME = "model.gguf"
 DIRECTOR_MMPROJ_NAME = "mmproj.gguf"
@@ -497,6 +500,12 @@ def validate_ltx_file(
         fmt = detect_file(path, want, header)
     except UnsupportedFormat as exc:
         raise SlotRejected(f"{path.name} uses an unsupported weight format: {exc}") from None
+    if slot == "text_encoder" and GEMMA_CONFIG_KEY in defaults[slot]().metadata and GEMMA_CONFIG_KEY not in header.metadata:
+        raise SlotRejected(
+            f"{path.name} has no {GEMMA_CONFIG_KEY} metadata: the LTX text encoder is built from the Gemma "
+            "configuration, tokenizer and chat template stored in its own file, and this file carries no "
+            "Gemma configuration (a weights-only checkpoint)"
+        )
     diff = _structure_diff(want, fmt.structure())
     if diff:
         got = header.structure()

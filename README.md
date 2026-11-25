@@ -921,6 +921,7 @@ from the file header; the slot report names the format):
 | `comfy float8_e4m3fn`, `comfy float8_e5m2` | ComfyUI FP8 layers (`comfy_quant` + scalar `weight_scale`) |
 | `comfy scaled_fp8` | ComfyUI's older `scaled_fp8` marker + `scale_weight` |
 | `comfy int8_tensorwise convrot g256` (or without `convrot`) | ComfyUI INT8 layers (`comfy_quant` + `weight_scale`), e.g. the "INT8 ConvRot" community files |
+| `comfy asym_w4a8_int8 g16 convrot g256` | ComfyUI 4-bit layers (`comfy_quant` + `weight_codebook` / `weight_s_rel` / `weight_s_channel`), e.g. the "mixed w4a8 + int8" community transformers |
 
 Every format is decoded tensor by tensor, while the model loads, into the
 downloaded component's dtypes; the render recipe (FP8 transformer, streamed text
@@ -928,8 +929,13 @@ encoder) then runs unchanged. An INT8 text encoder is streamed from disk as INT8
 and decoded on the GPU, so each new prompt reads about 14 GB instead of 25 GB. A
 file whose format is not in the table is rejected with the format named, for
 example `uses an unsupported weight format: ...: ComfyUI quantization format
-'nvfp4' is not supported`; other ComfyUI formats (NVFP4, MXFP8, W4A4/W4A8),
-per-row FP8 scales and GGUF weights are not read in this release.
+'nvfp4' is not supported`; other ComfyUI formats (NVFP4, MXFP8, W4A4, W3A8/W5A8/W6A8),
+per-row FP8 scales and GGUF weights are not read in this release. Layer configs that
+ComfyUI keeps in the file header (`_quantization_metadata`) are read when they say
+the same as the configs stored with the layers. A text encoder must also carry its
+own Gemma configuration (`gemma_config` in the file header, as the downloaded one
+does): a weights-only checkpoint, such as a ComfyUI-layout text encoder, is refused
+with that reason.
 
 A rejected slot keeps the downloaded default for that role; the other slots are
 unaffected. Every launch gets bundle ids computed from the files actually used

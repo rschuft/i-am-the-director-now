@@ -46,6 +46,7 @@ from i_am_the_director_now.models.weight_formats import (
     INT8,
     LEGACY_MARKER,
     SCALED,
+    W4A8,
     TensorDecode,
     WeightFormat,
     primary_suffix,
@@ -78,6 +79,9 @@ def decode_tensor(decode: TensorDecode, inputs: Mapping[str, torch.Tensor]) -> t
         return (stored.to(torch.float32) * scale.to(device=stored.device, dtype=torch.float32)).to(dtype)
     if decode.kind == INT8:
         return comfy_int8.dequantize(stored, scale, decode.int8, dtype)
+    if decode.kind == W4A8:
+        codebook = inputs[decode.codebook] if decode.codebook is not None else None
+        return comfy_int8.dequantize_w4a8(stored, scale, inputs[decode.channel_scale], codebook, decode.int8, dtype)
     raise ValueError(f"unknown decode kind {decode.kind!r}")
 
 

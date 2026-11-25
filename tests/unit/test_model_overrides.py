@@ -340,6 +340,27 @@ def test_comfy_int8_overrides_are_selected_and_their_format_is_part_of_the_ident
     assert {f.to_json()["format"] for f in gpu.identity if not f.decoded} == {"native"}
 
 
+def test_a_text_encoder_without_the_defaults_gemma_config_is_refused(tmp_path: Path) -> None:
+    """ltx-core builds the Gemma text encoder from its own file's ``gemma_config`` (GemmaAssets.from_single_file):
+    a weights-only checkpoint (the Owner's ComfyUI-layout text encoder) cannot load, whatever its weight format."""
+    default = write_safetensors(tmp_path / "default.safetensors", STRUCTURES["text_encoder"], metadata={"gemma_config": "{}"})
+    defaults = {"text_encoder": lambda: read_safetensors_header(default)}
+    layers = {"model.layers.0.self_attn.q_proj": INT8_CONVROT}
+    weights_only = write_comfy(tmp_path / "comfy" / "te.safetensors", STRUCTURES["text_encoder"], layers)
+    with pytest.raises(ov.SlotRejected, match="te.safetensors has no gemma_config metadata: the LTX text encoder"):
+        ov.validate_ltx_file("text_encoder", weights_only, defaults, None)
+    # The same weights with the configuration load (their format is read as usual).
+    header = read_safetensors_header(weights_only)
+    data = bytearray(weights_only.read_bytes())[8 + header.header_bytes :]
+    raw = json.loads(weights_only.read_bytes()[8 : 8 + header.header_bytes])
+    raw["__metadata__"] = {"gemma_config": "{}"}
+    text = json.dumps(raw).encode()
+    full = write_safetensors(tmp_path / "full.safetensors", {})
+    full.write_bytes(struct.pack("<Q", len(text)) + text + bytes(data))
+    _, fmt = ov.validate_ltx_file("text_encoder", full, defaults, None)
+    assert fmt.descriptor == "comfy int8_tensorwise convrot g256"
+
+
 @pytest.mark.parametrize(
     ("slot", "make", "reason"),
     [

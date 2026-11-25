@@ -151,6 +151,73 @@ def test_formats_outside_the_table_are_refused_by_name(tmp_path: Path, tensors, 
     assert message in str(caught.value)
 
 
+W4A8 = {"format": "asym_w4a8_int8", "group_size": 16, "convrot_groupsize": 256}
+
+
+def w4a8(stem: str = "blocks.0.q", *, codebook: bool = True, conf=W4A8) -> dict[str, torch.Tensor]:
+    """One asym_w4a8_int8 layer of the default's [4, 256] weight, stored as the Owner's transformer stores it."""
+    out = {f"{stem}.weight": torch.zeros(4, 128, dtype=torch.int8), f"{stem}.weight_s_rel": f8((4, 16)),
+           f"{stem}.weight_s_channel": torch.ones(4), f"{stem}.comfy_quant": blob(conf)}  # fmt: skip
+    if codebook:
+        out[f"{stem}.weight_codebook"] = torch.zeros(16)
+    return out
+
+
+def test_comfy_w4a8_layers_decode_to_the_default_shape(tmp_path: Path) -> None:
+    found = detect(tmp_path, native(**w4a8(), **w4a8("blocks.0.k", codebook=False)))
+    assert found.descriptor == "comfy asym_w4a8_int8 g16 convrot g256"
+    q, k = found.decodes["blocks.0.q.weight"], found.decodes["blocks.0.k.weight"]
+    assert (q.kind, q.stored_dtype, q.dtype, q.shape) == (wf.W4A8, "I8", "BF16", (4, 256))
+    assert (q.scale, q.channel_scale, q.codebook) == ("blocks.0.q.weight_s_rel", "blocks.0.q.weight_s_channel",
+                                                      "blocks.0.q.weight_codebook")  # fmt: skip
+    assert k.codebook is None and k.int8.describe() == "asym_w4a8_int8 g16 convrot g256"
+    assert found.auxiliary == {f"blocks.0.{s}.{t}" for s in "qk" for t in ("weight_s_rel", "weight_s_channel", "comfy_quant")} | {
+        "blocks.0.q.weight_codebook"}  # fmt: skip
+    assert found.digest() != detect(tmp_path, native(**w4a8(), **w4a8("blocks.0.k"))).digest()
+
+
+def test_mixed_int8_and_w4a8_and_a_header_config_that_agrees(tmp_path: Path) -> None:
+    """The Owner's text encoder: _quantization_metadata repeats each blob except the writer's per_row."""
+    int8_conf = {**INT8, "orig_dtype": "torch.bfloat16"}
+    header = {"format_version": "1.0", "layers": {"blocks.0.k": int8_conf, "blocks.0.q": W4A8}}
+    found = detect(tmp_path, native(**w4a8(), **{
+        "blocks.0.k.weight": torch.zeros(4, 256, dtype=torch.int8), "blocks.0.k.weight_scale": torch.ones(4, 1),
+        "blocks.0.k.comfy_quant": blob({**int8_conf, "per_row": True})}),
+        metadata={"_quantization_metadata": json.dumps(header)})  # fmt: skip
+    assert found.descriptor == "comfy asym_w4a8_int8 g16 convrot g256 + comfy int8_tensorwise convrot g256"
+    assert found.decodes["blocks.0.k.weight"].int8.per_row is True
+
+
+@pytest.mark.parametrize(
+    ("tensors", "metadata", "message"),
+    [
+        ({**w4a8(), "blocks.0.q.weight_s_channel": torch.ones(3)}, None, "expected F32 [4], not F32[3]"),
+        ({**w4a8(), "blocks.0.q.weight_s_rel": f8((4, 8))}, None, "expected F8_E4M3 or F32 [4, 16]"),
+        ({**w4a8(), "blocks.0.q.weight_s_rel": torch.zeros(4, 16, dtype=torch.uint8)}, None, "not U8[4, 16]"),
+        ({**w4a8(), "blocks.0.q.weight_codebook": torch.zeros(8)}, None, "a 4-bit codebook is F32 [16]"),
+        ({**w4a8(), "blocks.0.q.weight_scale": torch.ones(4, 1)}, None, "has no weight_scale"),
+        ({**w4a8(), "blocks.0.q.input_scale": torch.ones(())}, None, "has no input_scale"),
+        ({k: v for k, v in w4a8().items() if not k.endswith("s_channel")}, None, "needs blocks.0.q.weight"),
+        ({**w4a8(), "blocks.0.q.weight": torch.zeros(4, 128, dtype=torch.uint8)}, None, "codes are I8 [out, in/2]"),
+        (w4a8(conf={**W4A8, "group_size": 32}), None, "group size 32 is not supported"),
+        ({"blocks.0.k.weight_s_rel": f8((4, 16))}, None, "of no supported format, e.g. blocks.0.k.weight_s_rel"),
+        (w4a8(), {"_quantization_metadata": json.dumps({"layers": {"blocks.0.q": {**W4A8, "group_size": 32}}})},
+         "disagrees with the stored comfy_quant blob on group_size"),
+        (w4a8(), {"_quantization_metadata": json.dumps({"layers": {"blocks.0.k": W4A8}})},
+         "configures 1 layer(s) without a stored comfy_quant blob, e.g. blocks.0.k.comfy_quant"),
+        (w4a8(), {"_quantization_metadata": json.dumps({"format_version": "2.0", "layers": {}})}, "format_version '2.0'"),
+        (w4a8(), {"_quantization_metadata": "not json"}, "_quantization_metadata is not JSON"),
+        ({"blocks.0.q.weight": torch.zeros(4, 256, dtype=torch.int8), "blocks.0.q.weight_scale": torch.ones(()),
+          "blocks.0.q.comfy_quant": blob({**INT8, "per_row": True})}, None, "per_row is True, but its scale is []"),
+    ],  # fmt: skip
+)
+def test_w4a8_and_header_configs_outside_the_table_are_refused(tmp_path: Path, tensors, metadata, message) -> None:
+    path = write(tmp_path / "w.safetensors", native(**tensors), metadata)
+    with pytest.raises(wf.UnsupportedFormat) as caught:
+        wf.detect_file(path, DEFAULT)
+    assert message in str(caught.value)
+
+
 def test_integer_tensors_without_a_layer_config_stay_visible_to_the_structure_check(tmp_path: Path) -> None:
     path = write(tmp_path / "w.safetensors", native(**{"blocks.0.q.weight": torch.zeros(4, 256, dtype=torch.int8)}))
     found = wf.detect_file(path, DEFAULT, read_safetensors_header(path))
