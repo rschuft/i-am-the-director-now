@@ -239,6 +239,8 @@ def _bundle_files(bundle: Any) -> dict[str, Any]:
 def video_group(ctx: ModelsContext, *, planned: Any, loaded_id: str | None, scene_id: str | None,
                 bound: Mapping[str, str] | None = None) -> dict[str, Any]:  # fmt: skip
     """The LTX components of ``planned`` (the bundle a scene started now renders on) against the worker's."""
+    from i_am_the_director_now.models.overrides import ASSETS_NOTE
+
     loaded = ctx.bundles.get(loaded_id) if loaded_id else None
     files = _bundle_files(planned)
     loaded_files = _bundle_files(loaded) if loaded is not None else {}
@@ -257,6 +259,8 @@ def video_group(ctx: ModelsContext, *, planned: Any, loaded_id: str | None, scen
         if slot == "transformer" and is_ingredients(planned):
             notes = [n for n in notes if "disabled" not in n]
             notes.append("a scene that uses Ingredients renders on the official LTX transformer (post-S13 I8)")
+        if getattr(f, "assets_from", None) is not None:  # post-S13 Q1b
+            notes.append(ASSETS_NOTE)
         was = loaded_files.get(slot)
         is_loaded = None if loaded is None else (was is not None and was.path == f.path)
         loaded_path = None if was is None or is_loaded else _file_entry(ctx, was)[0]

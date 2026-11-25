@@ -932,10 +932,12 @@ example `uses an unsupported weight format: ...: ComfyUI quantization format
 'nvfp4' is not supported`; other ComfyUI formats (NVFP4, MXFP8, W4A4, W3A8/W5A8/W6A8),
 per-row FP8 scales and GGUF weights are not read in this release. Layer configs that
 ComfyUI keeps in the file header (`_quantization_metadata`) are read when they say
-the same as the configs stored with the layers. A text encoder must also carry its
-own Gemma configuration (`gemma_config` in the file header, as the downloaded one
-does): a weights-only checkpoint, such as a ComfyUI-layout text encoder, is refused
-with that reason.
+the same as the configs stored with the layers. A text encoder without its own
+Gemma configuration (no `gemma_config` in the file header, e.g. a ComfyUI-layout
+text encoder) is built from the downloaded encoder's configuration and tokenizer
+with the override's weights, provided its weights match the downloaded encoder's
+exactly; Settings > Models in use then says "weights: override; config and
+tokenizer: default (override has none)".
 
 A rejected slot keeps the downloaded default for that role; the other slots are
 unaffected. Every launch gets bundle ids computed from the files actually used

@@ -34,11 +34,11 @@ from .test_scene_model import SwitchRenderer
 class ModelsRig(Rig):
     """The API rig with real model selections: two video VAE overrides, the image models in the old layout."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, **site_options) -> None:  # noqa: ANN003
         super().__init__(root)
         self.persistent = True
         self.renderer = SwitchRenderer()
-        self.site = tmo.Site(root / "models-clone")
+        self.site = tmo.Site(root / "models-clone", **site_options)
         for name in ("b-vae.safetensors", "A-vae.safetensors"):
             tmo.write_safetensors(self.site.slot("video_vae") / name, tmo.STRUCTURES["video_vae"], fill=len(name))
         fakes.image_slot(self.site.settings.models_overrides_dir)  # the old layout: flagged "move to"
@@ -102,6 +102,20 @@ def test_models_in_use_shows_paths_sources_pickers_and_move_flags(mrig: ModelsRi
     assert set(helpers) == {"duration-head", "birefnet", "face-detector"}
     assert helpers["face-detector"]["state"] == "not installed"
     assert "first found" in view["order"]
+
+
+def test_a_weights_only_text_encoder_shows_whose_configuration_it_uses(tmp_path: Path) -> None:
+    """Post-S13 Q1b: the Owner's text encoder carries weights only; it is in use with the default's configuration."""
+    rig = ModelsRig(tmp_path, gemma_config=True)
+    tmo.write_comfy(rig.site.slot("text_encoder") / "te.safetensors", tmo.STRUCTURES["text_encoder"],
+                    {"model.layers.0.self_attn.q_proj": tmo.INT8_CONVROT})  # fmt: skip
+    with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as c:
+        assert c.get("/").status_code == 200
+        view = c.get("/api/settings/models").json()["models"]
+    te = _component(view, "video", "text_encoder")
+    assert te["path"] == r".local\models\overrides\text_encoder\te.safetensors" and te["source"] == "override"
+    assert te["notes"] == ["weights: override; config and tokenizer: default (override has none)"]
+    assert _component(view, "video", "transformer")["notes"] == []
 
 
 def test_a_video_pick_is_pending_until_the_next_scene_then_the_scene_renders_on_it(mrig: ModelsRig) -> None:

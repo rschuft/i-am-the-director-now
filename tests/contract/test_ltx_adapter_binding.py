@@ -495,7 +495,7 @@ def test_gemma_assets_shim_is_guarded_and_loads_the_same_assets(tmp_path, monkey
     if sys.platform == "win32":
         assert ltx_adapter.install_windows_gemma_assets_shim() is True
         assert ltx_adapter.install_windows_gemma_assets_shim() is True  # idempotent
-        assert gemma_assets.safetensors.safe_open is ltx_adapter.PositionalSafeOpen
+        assert gemma_assets.safetensors is ltx_adapter._POSITIONAL_SAFETENSORS  # positional reads (PositionalSafeOpen)
     else:
         monkeypatch.setattr(gemma_assets, "safetensors", ltx_adapter._POSITIONAL_SAFETENSORS)
     assert gemma_assets.GemmaAssets.from_single_file(path) == upstream

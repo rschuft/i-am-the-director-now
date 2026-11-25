@@ -53,6 +53,10 @@ STRUCTURES = {
     "spatial_upscaler": {"initial_conv.weight": ("BF16", [2, 2]), "final_conv.weight": ("BF16", [2, 2])},
 }
 
+# Post-S13 Q1b: the downloaded text encoder's packed assets (1-D U8 tensors) and Gemma configuration.
+PACKED_ASSET = {"tokenizer_json": ("U8", [10])}
+GEMMA_META = {"gemma_config": "{}", "config": "{}"}
+
 
 def write_safetensors(path: Path, tensors: dict, fill: int = 0, metadata: dict | None = None) -> Path:
     header: dict = {"__metadata__": metadata or {"config": "{}"}}
@@ -167,7 +171,7 @@ def write_mmproj(path: Path, cut: int = 0, **changes) -> Path:
 
 
 class Site:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, gemma_config: bool = False) -> None:
         root.mkdir(parents=True)
         self.settings = Settings(repo_root=root)
         (root / "components.lock.toml").write_text(
@@ -184,7 +188,10 @@ class Site:
         entries["director"] = self._entry("director", DIRECTOR, DIRECTOR.revision, d_root)
         l_root = downloaded / "ltx"
         for slot, role in ROLE.items():
-            write_safetensors(l_root.joinpath(*role.split("/")), STRUCTURES[slot])
+            if slot == "text_encoder" and gemma_config:  # post-S13 Q1b: a default packed like the downloaded one
+                write_safetensors(l_root.joinpath(*role.split("/")), {**STRUCTURES[slot], **PACKED_ASSET}, metadata=GEMMA_META)
+            else:
+                write_safetensors(l_root.joinpath(*role.split("/")), STRUCTURES[slot])
         entries["ltx"] = self._entry("ltx", LTX, LTX_REV, l_root)
         write_bundle_manifest(self.settings.bundle_manifest_file, entries)
         self.overrides = self.settings.models_overrides_dir
@@ -291,7 +298,7 @@ def test_a_valid_ltx_override_is_selected_with_a_new_bundle_id(site) -> None:
 INT8_CONVROT = {"format": "int8_tensorwise", "convrot": True, "convrot_groupsize": 256}
 
 
-def write_comfy(path: Path, structure: dict, layers: dict[str, dict]) -> Path:
+def write_comfy(path: Path, structure: dict, layers: dict[str, dict], metadata: dict | None = None) -> Path:
     """``structure`` with each layer ``X.weight`` of ``layers`` stored as ComfyUI I8 + weight_scale + comfy_quant."""
     tensors, blobs = {}, {}
     for name, (dtype, shape) in structure.items():
@@ -304,7 +311,7 @@ def write_comfy(path: Path, structure: dict, layers: dict[str, dict]) -> Path:
             blobs[f"{stem}.comfy_quant"] = blob
         else:
             tensors[name] = (dtype, shape)
-    write_safetensors(path, tensors)
+    write_safetensors(path, tensors, metadata=metadata)
     header = read_safetensors_header(path)
     data = bytearray(path.read_bytes())
     for name, blob in blobs.items():
@@ -340,25 +347,58 @@ def test_comfy_int8_overrides_are_selected_and_their_format_is_part_of_the_ident
     assert {f.to_json()["format"] for f in gpu.identity if not f.decoded} == {"native"}
 
 
-def test_a_text_encoder_without_the_defaults_gemma_config_is_refused(tmp_path: Path) -> None:
-    """ltx-core builds the Gemma text encoder from its own file's ``gemma_config`` (GemmaAssets.from_single_file):
-    a weights-only checkpoint (the Owner's ComfyUI-layout text encoder) cannot load, whatever its weight format."""
-    default = write_safetensors(tmp_path / "default.safetensors", STRUCTURES["text_encoder"], metadata={"gemma_config": "{}"})
+def test_a_weights_only_text_encoder_borrows_the_defaults_configuration_and_assets(tmp_path: Path) -> None:
+    """Post-S13 Q1b (Owner decision, option a): a text encoder without its own ``gemma_config`` (the Owner's
+    ComfyUI-layout file) is built from the downloaded encoder's configuration and packed assets with its own weights.
+    Only its weights are compared, and they must equal the default's exactly; never a partial load."""
+    default = write_safetensors(tmp_path / "default.safetensors", {**STRUCTURES["text_encoder"], **PACKED_ASSET},
+                                metadata=GEMMA_META)  # fmt: skip
     defaults = {"text_encoder": lambda: read_safetensors_header(default)}
     layers = {"model.layers.0.self_attn.q_proj": INT8_CONVROT}
-    weights_only = write_comfy(tmp_path / "comfy" / "te.safetensors", STRUCTURES["text_encoder"], layers)
-    with pytest.raises(ov.SlotRejected, match="te.safetensors has no gemma_config metadata: the LTX text encoder"):
-        ov.validate_ltx_file("text_encoder", weights_only, defaults, None)
-    # The same weights with the configuration load (their format is read as usual).
-    header = read_safetensors_header(weights_only)
-    data = bytearray(weights_only.read_bytes())[8 + header.header_bytes :]
-    raw = json.loads(weights_only.read_bytes()[8 : 8 + header.header_bytes])
-    raw["__metadata__"] = {"gemma_config": "{}"}
-    text = json.dumps(raw).encode()
-    full = write_safetensors(tmp_path / "full.safetensors", {})
-    full.write_bytes(struct.pack("<Q", len(text)) + text + bytes(data))
-    _, fmt = ov.validate_ltx_file("text_encoder", full, defaults, None)
-    assert fmt.descriptor == "comfy int8_tensorwise convrot g256"
+
+    def check(name: str, structure: dict, metadata: dict | None = None):  # noqa: ANN202
+        path = write_comfy(tmp_path / name / "te.safetensors", structure, layers, metadata)
+        return ov.validate_ltx_file("text_encoder", path, defaults, None)
+
+    own_tokenizer = {**STRUCTURES["text_encoder"], "tokenizer_json": ("U8", [12])}  # another tokenizer: not read
+    _, fmt, borrow = check("a", own_tokenizer)
+    assert borrow and fmt.descriptor == "comfy int8_tensorwise convrot g256"
+    assert check("b", STRUCTURES["text_encoder"])[2]  # no packed assets at all
+    # With its own configuration a file is read as a whole, as before: its packed assets must fit the default's.
+    with pytest.raises(ov.SlotRejected, match="another shape, e.g. tokenizer_json: \\[12\\] instead of \\[10\\]"):
+        check("c", own_tokenizer, GEMMA_META)
+    assert check("d", {**STRUCTURES["text_encoder"], **PACKED_ASSET}, GEMMA_META)[2] is False
+    for name, structure, reason in (
+        ("e", {**STRUCTURES["text_encoder"], "model.layers.0.w": ("BF16", [4, 5])}, "another shape, e.g. model.layers.0.w"),
+        ("f", {k: v for k, v in STRUCTURES["text_encoder"].items() if k != "model.layers.0.w"}, "1 expected tensor(s) missing"),
+        ("g", {**STRUCTURES["text_encoder"], "model.layers.1.w": ("BF16", [4, 4])}, "1 unexpected tensor(s)"),
+    ):  # fmt: skip
+        with pytest.raises(ov.SlotRejected) as caught:
+            check(name, structure)
+        assert "has no gemma_config metadata of its own, and its weights do not match the default text encoder's " \
+               "Gemma configuration exactly" in str(caught.value) and reason in str(caught.value)
+    with pytest.raises(ov.SlotRejected, match="tokenizer_json is not a packed byte asset like the default's"):
+        check("h", {**STRUCTURES["text_encoder"], "tokenizer_json": ("BF16", [2, 5])})
+
+
+def test_borrowed_assets_join_the_bundle_identity(tmp_path: Path) -> None:
+    site = Site(tmp_path / "clone", gemma_config=True)
+    default = select_bundle(site.settings, "ltx")
+    te_role = ROLE["text_encoder"]
+    default_te = next(f for f in default.identity if f.role == te_role)
+    write_comfy(site.slot("text_encoder") / "te-weights-only.safetensors", STRUCTURES["text_encoder"],
+                {"model.layers.0.self_attn.q_proj": INT8_CONVROT})  # fmt: skip
+    gpu = select_bundle(site.settings, "ltx")
+    te = next(f for f in gpu.identity if f.role == te_role)
+    assert te.source == "override" and te.decoded and te.path.name == "te-weights-only.safetensors"
+    assert te.assets_from == site.default("text_encoder") and te.assets_sha256 == default_te.sha256
+    assert te.identity_entry()[-2:] == ["assets default", default_te.sha256]
+    assert te.to_json()["assets"] == ov.ASSETS_NOTE == "weights: override; config and tokenizer: default (override has none)"
+    assert gpu.bundle_id != default.bundle_id and select_bundle(site.settings, "ltx").bundle_id == gpu.bundle_id
+    # The borrowed assets are an input of the id: the same weights read with their own assets would be another bundle.
+    alone = [dataclasses.replace(f, assets_from=None, assets_sha256=None) if f is te else f for f in gpu.identity]
+    assert ov.compute_bundle_id(gpu.label, gpu.revision, alone, gpu.identity_extra) != gpu.bundle_id
+    assert all(f.assets_from is None for f in gpu.identity if f is not te)
 
 
 @pytest.mark.parametrize(

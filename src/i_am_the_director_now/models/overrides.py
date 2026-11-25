@@ -124,6 +124,8 @@ DECODED_SLOTS = ("transformer", "text_encoder")  # slots whose override may be d
 # ltx-core 1.6.2 builds the Gemma text encoder from the configuration in its own file's metadata
 # (text_encoders/gemma/gemma_assets.py GemmaAssets.from_single_file, GEMMA_CONFIG_METADATA_KEY).
 GEMMA_CONFIG_KEY = "gemma_config"
+ASSETS_FROM_DEFAULT = "default"
+ASSETS_NOTE = "weights: override; config and tokenizer: default (override has none)"
 NATIVE_FORMAT = "native"
 DIRECTOR_MODEL_NAME = "model.gguf"
 DIRECTOR_MMPROJ_NAME = "mmproj.gguf"
@@ -214,6 +216,10 @@ class FileIdentity:
     sha256: str
     format: str = NATIVE_FORMAT  # weight-format descriptor (weight_formats); a default file is native
     weight_format: WeightFormat | None = field(default=None, compare=False, repr=False)
+    # Post-S13 Q1b: a text encoder without its own Gemma configuration is built from the default text encoder's
+    # configuration and packed tokenizer/processor assets (this file, whose sha256 joins the identity).
+    assets_from: Path | None = None
+    assets_sha256: str | None = None
 
     @property
     def decoded(self) -> bool:
@@ -222,13 +228,20 @@ class FileIdentity:
 
     def identity_entry(self) -> list[Any]:
         entry: list[Any] = [self.role, self.source, self.ref, self.bytes, self.sha256]
-        return [*entry, self.format, f"decoder {DECODER_VERSION}"] if self.decoded else entry
+        if self.decoded:
+            entry += [self.format, f"decoder {DECODER_VERSION}"]
+        if self.assets_from is not None:
+            entry += [f"assets {ASSETS_FROM_DEFAULT}", self.assets_sha256 or ""]
+        return entry
 
     def to_json(self) -> dict[str, Any]:
         data = {"role": self.role, "source": self.source, "ref": self.ref, "bytes": self.bytes, "sha256": self.sha256,
                 "format": self.format}  # fmt: skip
         if self.decoded:
             data["decoder"] = DECODER_VERSION
+        if self.assets_from is not None:
+            data["assets"] = ASSETS_NOTE
+            data["assets_sha256"] = self.assets_sha256
         return data
 
 
@@ -481,8 +494,13 @@ def _structure_diff(want: dict[str, tuple[str, tuple[int, ...]]], got: dict[str,
 
 def validate_ltx_file(
     slot: str, path: Path, defaults: dict[str, Callable[[], SafetensorsHeader]], manifest: Path | None
-) -> tuple[dict[str, Any] | None, WeightFormat]:
-    """Header-only checks of one LTX override against the default components; returns its manifest and format."""
+) -> tuple[dict[str, Any] | None, WeightFormat, bool]:
+    """Header-only checks of one LTX override against the default components.
+
+    Returns its manifest, its weight format and whether it borrows the default's Gemma configuration and packed
+    tokenizer/processor assets (a text encoder without its own ``gemma_config``, post-S13 Q1b): then only its weights
+    are compared, and they must equal the default's weight structure exactly (names, shapes, decoded dtypes).
+    """
     kind = sniff(path)
     if kind == "gguf":
         raise SlotRejected(
@@ -500,13 +518,20 @@ def validate_ltx_file(
         fmt = detect_file(path, want, header)
     except UnsupportedFormat as exc:
         raise SlotRejected(f"{path.name} uses an unsupported weight format: {exc}") from None
-    if slot == "text_encoder" and GEMMA_CONFIG_KEY in defaults[slot]().metadata and GEMMA_CONFIG_KEY not in header.metadata:
-        raise SlotRejected(
-            f"{path.name} has no {GEMMA_CONFIG_KEY} metadata: the LTX text encoder is built from the Gemma "
-            "configuration, tokenizer and chat template stored in its own file, and this file carries no "
-            "Gemma configuration (a weights-only checkpoint)"
-        )
-    diff = _structure_diff(want, fmt.structure())
+    borrow = slot == "text_encoder" and GEMMA_CONFIG_KEY in defaults[slot]().metadata and GEMMA_CONFIG_KEY not in header.metadata
+    if borrow:
+        packed = packed_asset_names(want)
+        bad = sorted(n for n in packed if n in header.tensors and not _packed(header.tensors[n].dtype, header.tensors[n].shape))
+        if bad:
+            raise SlotRejected(f"{path.name}: {bad[0]} is not a packed byte asset like the default's")
+        diff = _structure_diff({n: v for n, v in want.items() if n not in packed},
+                               {n: v for n, v in fmt.structure().items() if n not in packed})  # fmt: skip
+        if diff:
+            raise SlotRejected(
+                f"{path.name} has no {GEMMA_CONFIG_KEY} metadata of its own, and its weights do not match the "
+                f"default text encoder's Gemma configuration exactly: {diff}"
+            )
+    diff = "" if borrow else _structure_diff(want, fmt.structure())
     if diff:
         got = header.structure()
         for other, load in defaults.items():
@@ -525,7 +550,17 @@ def validate_ltx_file(
         data = read_manifest(manifest, _LTX_MANIFEST_KEYS)
         if "recipe_id" in data and data["recipe_id"] != recipe.RECIPE_ID:
             raise SlotRejected(f"manifest.toml declares recipe {data['recipe_id']!r}; the locked recipe is {recipe.RECIPE_ID}")
-    return data, fmt
+    return data, fmt, borrow
+
+
+def _packed(dtype: str, shape: tuple[int, ...]) -> bool:
+    return dtype == "U8" and len(shape) == 1
+
+
+def packed_asset_names(default: dict[str, tuple[str, tuple[int, ...]]]) -> frozenset[str]:
+    """The default text encoder's packed assets: its 1-D U8 tensors (the tokenizer JSON and the processor/tokenizer
+    sidecars ltx-core packs into a single-file text encoder, ``gemma_assets.py``); they are bytes, not weights."""
+    return frozenset(n for n, (dtype, shape) in default.items() if _packed(dtype, tuple(shape)))
 
 
 TRAINED_REF_ROOT = "training/loras"  # how a trained LoRA's file is shown (post-S13 L1b)
@@ -719,11 +754,12 @@ def _lazy(read: Callable[[Path], Any], path: Path) -> Callable[[], Any]:
 
 
 def _override_identity(
-    role: str, root: Path, path: Path, hashes: HashCache, fmt: WeightFormat | None = None
+    role: str, root: Path, path: Path, hashes: HashCache, fmt: WeightFormat | None = None, assets_from: Path | None = None
 ) -> FileIdentity:
     ref = "overrides/" + path.relative_to(root).as_posix()
     descriptor = fmt.descriptor if fmt is not None else NATIVE_FORMAT
-    return FileIdentity(role, OVERRIDE, ref, path, os.stat(path).st_size, hashes.sha256(path), descriptor, fmt)
+    return FileIdentity(role, OVERRIDE, ref, path, os.stat(path).st_size, hashes.sha256(path), descriptor, fmt,
+                        assets_from=assets_from)  # fmt: skip
 
 
 def _disabled_report(root: Path, slot: str) -> SlotReport | None:
@@ -779,8 +815,10 @@ def select_ltx_overrides(
             if outcome.name is None:
                 reports.append(SlotReport(slot, REJECTED, contents.names, _chain_reason(outcome), **chain))
                 continue
-            manifest, fmt = outcome.value
-            adopted[role] = _override_identity(role, root, by_name[outcome.name], hashes, fmt)
+            manifest, fmt, borrow = outcome.value
+            # The default's sha256 for borrowed assets is filled in by the resolver (from the verified bundle record).
+            adopted[role] = _override_identity(role, root, by_name[outcome.name], hashes, fmt,
+                                               defaults[role] if borrow else None)  # fmt: skip
             reports.append(SlotReport(slot, SELECTED, contents.names, None, manifest, format=fmt.descriptor, **chain))
         except SlotRejected as exc:
             reports.append(SlotReport(slot, REJECTED, _names(root / slot), str(exc)))

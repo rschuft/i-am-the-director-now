@@ -112,7 +112,7 @@ import threading
 import time
 import weakref
 from collections import OrderedDict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from importlib import metadata
@@ -153,6 +153,7 @@ from i_am_the_director_now.inference.engine import (
     WorkerFailure,
     host_memory,
 )
+from i_am_the_director_now.models.overrides import ASSETS_NOTE
 from i_am_the_director_now.models.reference_adapter import find_reference_adapter
 from i_am_the_director_now.models.reference_sheet import ReferenceSheetInfo, find_reference_sheet
 from i_am_the_director_now.inference.protocol import (
@@ -371,7 +372,47 @@ class PositionalSafeOpen:
         return tensor
 
 
-_POSITIONAL_SAFETENSORS = SimpleNamespace(safe_open=PositionalSafeOpen)
+# --- Gemma assets of a text encoder without its own configuration (post-S13 Q1b) ----------------
+# ``GemmaAssets.from_single_file(path)`` (the pinned source above) takes the Gemma configuration from
+# ``path``'s metadata, the tokenizer and processor sidecars from its packed byte tensors, and sets
+# ``weight_paths = (path,)``. Every ltx-core reader of the text-encoder path goes through it
+# (``get_gemma_ops``, the text-encoder and embeddings-processor configurators, ``gemma_model_type``).
+# For a weights-only override (the bundle identity's ``assets_from``), this module's ``safe_open`` of
+# that path reads the default text encoder instead: configuration, tokenizer and sidecars are the
+# default's, ``weight_paths`` stays the override, so its weights are the ones loaded. The chat template
+# is unused here: ltx-core applies it only to prompt enhancement, which the product never requests.
+_GEMMA_ASSET_SOURCES: dict[str, Path] = {}
+
+
+def _asset_key(path: str | Path) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _gemma_safe_open(filename: str | Path, framework: str = "pt", device: str = "cpu") -> PositionalSafeOpen:
+    """gemma_assets' ``safetensors.safe_open``: positional reads, of the borrowed assets' file for a weights-only override."""
+    source = _GEMMA_ASSET_SOURCES.get(_asset_key(filename))
+    return PositionalSafeOpen(filename if source is None else source, framework, device)
+
+
+_POSITIONAL_SAFETENSORS = SimpleNamespace(safe_open=_gemma_safe_open)
+
+
+def gemma_asset_sources(bundle: Any) -> dict[Path, Path]:
+    """Text-encoder weights file -> the file whose Gemma configuration and packed assets build it (borrowed only)."""
+    return {Path(f.path): Path(f.assets_from) for f in getattr(bundle, "identity", ())
+            if getattr(f, "assets_from", None) is not None}  # fmt: skip
+
+
+def install_gemma_asset_sources(sources: Mapping[Path, Path]) -> None:
+    """Make ltx-core read the Gemma configuration and packed assets of each weights file in ``sources`` from its
+    source; fails unless the GemmaAssets shim (the only reader that honours it) is installed."""
+    if not sources:
+        return
+    if _gemma_assets.safetensors is not _POSITIONAL_SAFETENSORS:
+        raise RuntimeError("a text encoder that borrows the default's Gemma assets needs the GemmaAssets shim, "
+                           "which is not installed")  # fmt: skip
+    for weights, assets in sources.items():
+        _GEMMA_ASSET_SOURCES[_asset_key(weights)] = Path(assets)
 
 
 def check_upstream_gemma_assets(source: str, version: str) -> None:
@@ -1066,6 +1107,13 @@ class LtxAdapter:
             info.name, info.capability, info.total_vram_bytes / 2**30,
             recipe.QUANTIZATION, recipe.OFFLOAD_MODE, recipe.TEXT_ENCODER_OFFLOAD_MODE, recipe.RETENTION,
         )  # fmt: skip
+        # Post-S13 Q1b: a weights-only text-encoder override reads the default's Gemma configuration and packed
+        # tokenizer/processor assets (PromptEncoder reads them as the pipeline is built, so this comes first).
+        sources = gemma_asset_sources(bundle)
+        install_gemma_asset_sources(sources)
+        for weights, assets in sources.items():
+            log.info("text encoder %s: %s (Gemma configuration and tokenizer read from %s)", weights.name, ASSETS_NOTE,
+                     assets.name)  # fmt: skip
         registry = _retention_registry(files[TEXT_ENCODER])
         # Launch-time LoRAs (I3, inference/lora_fuse.py): upstream binds them to the transformer and
         # fuses them once, at its RAM fill, into the retained weights, with the dithered fuse rule.

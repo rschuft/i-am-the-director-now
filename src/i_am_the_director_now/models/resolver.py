@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import tomllib
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -148,6 +148,9 @@ def select_bundle(
         defaults = {role: f.path for role, f in files.items()}
         select = select_ltx_overrides if name == "ltx" else select_director_override
         adopted, reports = select(settings.models_overrides_dir, defaults, hashes, disabled, picks)
+        for role, f in adopted.items():  # post-S13 Q1b: borrowed Gemma assets are part of the identity
+            if f.assets_from is not None:
+                adopted[role] = replace(f, assets_sha256=files[role].sha256)
         if name == "ltx":
             from i_am_the_director_now.imagegen.detect import foreign_to_ltx
 
