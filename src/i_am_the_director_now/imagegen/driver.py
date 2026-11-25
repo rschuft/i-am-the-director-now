@@ -413,6 +413,9 @@ class QwenEdit:
             for view in job["views"]:
                 if self.inpaint:  # the inpainting pipeline's own prompt picture: its one picture at ~1 MP
                     image, _mask = inpaint_inputs(view)
+                    if view.get("prompt_image"):  # post-S13 F1b: the prompt read from the photo alone, sized alike
+                        with Image.open(view["prompt_image"]) as photo:
+                            image = photo.convert("RGB")
                     w, h, _ = inpaint_module.calculate_dimensions(1024 * 1024, image.width / image.height)
                     cond = pipe.image_processor.resize(image, h, w)
                 else:

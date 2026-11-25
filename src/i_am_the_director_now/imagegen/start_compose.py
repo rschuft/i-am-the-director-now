@@ -58,6 +58,14 @@ EDGE = "edge"  # the photo's outermost columns / rows stretched outward, then a 
 MARGIN_FILLS = (GREY, BLANK, NOISE, PALETTE, EDGE)
 BLANK_RGB = (0, 0, 0)
 FILL_SEED = 20261125  # the noise of NOISE and PALETTE (fixed: the same margins for every attempt)
+
+# Post-S13 F1b part C (the Owner, 2026-11-25: "you need to show the model some of the other part or it won't know what to
+# blend to"): a blend band. The inpainting mask reaches ``blend`` canvas pixels into the photo along each side with a
+# margin, and the composite keeps the original pixels exactly only in the photo's box minus that band; inside the band
+# (:func:`band_px` scene pixels) it cross-fades from the original (inner edge) to the model's pixels (the photo's edge)
+# with :func:`band_ramp`, and the margins are the model's output unchanged (no seam blend). 0: S1's hard edge.
+BLEND_PX = 0  # canvas pixels; 0 = today's composite (original box exact, seam blend in the margins)
+RAMP = "cosine"  # the model's weight across the band: 0.5 - 0.5 * cos(pi * (i + 0.5) / n), i = 0 at the inner edge
 EDGE_BLUR_PX = 24  # canvas pixels: the Gaussian's standard deviation (PIL's GaussianBlur radius)
 
 
@@ -178,9 +186,59 @@ def seam_weight(distance: int, feather: int = FEATHER_PX) -> float:
     return (feather + 1 - distance) / (feather + 1)
 
 
+def band_px(fit: FitBox, canvas_size: tuple[int, int], blend: int) -> int:
+    """The blend band in scene pixels: ``blend`` canvas pixels along the free axis, rounded down (so the band lies inside
+    what the mask let the model repaint), at most half the box (post-S13 F1b)."""
+    if blend <= 0 or fit.axis is None:
+        return 0
+    if fit.axis == "x":
+        return min(blend * fit.width // canvas_size[0], fit.w // 2)
+    return min(blend * fit.height // canvas_size[1], fit.h // 2)
+
+
+def band_ramp(n: int) -> np.ndarray:
+    """The model's weight across a band of ``n`` pixels, from the inner edge (index 0) to the photo's edge: a raised
+    cosine, ``0.5 - 0.5 * cos(pi * (i + 0.5) / n)`` (:data:`RAMP`; never exactly 0 or 1)."""
+    return 0.5 - 0.5 * np.cos(np.pi * (np.arange(n) + 0.5) / n)
+
+
+def band_sides(fit: FitBox) -> list[tuple[str, int]]:
+    """The box's sides that have a margin, as (side, the box's own index of its outermost row / column)."""
+    out = []
+    if fit.axis == "x":
+        out += [("left", 0)] if fit.x > 0 else []
+        out += [("right", fit.w - 1)] if fit.width - fit.x - fit.w > 0 else []
+    elif fit.axis == "y":
+        out += [("top", 0)] if fit.y > 0 else []
+        out += [("bottom", fit.h - 1)] if fit.height - fit.y - fit.h > 0 else []
+    return out
+
+
+def band_weights(fit: FitBox, band: int) -> np.ndarray:
+    """The model's weight over the photo's box (``h x w``): 0 inside, :func:`band_ramp` across the band along each side
+    with a margin (post-S13 F1b)."""
+    weights = np.zeros((fit.h, fit.w), dtype=np.float64)
+    if band <= 0:
+        return weights
+    ramp = band_ramp(band)  # index 0 = the inner edge
+    for side, _ in band_sides(fit):
+        if side == "left":
+            weights[:, :band] = np.maximum(weights[:, :band], ramp[::-1][None, :])
+        elif side == "right":
+            weights[:, fit.w - band:] = np.maximum(weights[:, fit.w - band:], ramp[None, :])
+        elif side == "top":
+            weights[:band, :] = np.maximum(weights[:band, :], ramp[::-1][:, None])
+        else:
+            weights[fit.h - band:, :] = np.maximum(weights[fit.h - band:, :], ramp[:, None])
+    return weights
+
+
 def composite(model_out: Image.Image, original: Image.Image, fit: FitBox, *, feather: int = FEATHER_PX,
-              smooth: int = SMOOTH_PX) -> tuple[Image.Image, dict[str, Any]]:  # fmt: skip
-    """The first frame of a Fit start (see the module) and what the blend did."""
+              smooth: int = SMOOTH_PX, band: int = 0) -> tuple[Image.Image, dict[str, Any]]:  # fmt: skip
+    """The first frame of a Fit start (see the module) and what the blend did. ``band`` > 0 (scene pixels, post-S13
+    F1b): the blend band instead of the seam blend (see :data:`BLEND_PX`)."""
+    if band > 0:
+        return _band_composite(model_out, original, fit, band)
     size = (fit.width, fit.height)
     scene = model_out.convert("RGB")
     if scene.size != size:
@@ -211,6 +269,31 @@ def composite(model_out: Image.Image, original: Image.Image, fit: FitBox, *, fea
     pixels = np.clip(np.rint(out), 0, 255).astype(np.uint8)
     pixels[y:y + h, x:x + w] = np.asarray(original.convert("RGB"), dtype=np.uint8)  # the original pixels, exactly
     info = {"feather_px": feather, "smooth_px": smooth,
+            "edge_difference": None if not diffs else round(float(np.mean(diffs)), 2)}  # fmt: skip
+    return Image.fromarray(pixels, "RGB"), info
+
+
+def _band_composite(model_out: Image.Image, original: Image.Image, fit: FitBox,
+                    band: int) -> tuple[Image.Image, dict[str, Any]]:  # fmt: skip
+    """The blend-band composite (post-S13 F1b part C): the model's output scaled to the scene; in the photo's box
+    ``rint((1 - w) * original + w * model)`` with ``w`` = :func:`band_weights` (0: the original pixels exactly)."""
+    size = (fit.width, fit.height)
+    scene = model_out.convert("RGB")
+    if scene.size != size:
+        scene = scene.resize(size, Image.Resampling.LANCZOS)
+    pixels = np.array(scene, dtype=np.uint8)
+    orig = np.asarray(original.convert("RGB"), dtype=np.uint8)
+    if orig.shape[:2] != (fit.h, fit.w):
+        raise ValueError("the original pixels are not the fitted box's size")
+    x, y, w, h = fit.x, fit.y, fit.w, fit.h
+    weights = band_weights(fit, band)[..., None]
+    model_box = pixels[y:y + h, x:x + w].astype(np.float64)
+    mixed = np.clip(np.rint((1 - weights) * orig + weights * model_box), 0, 255).astype(np.uint8)
+    mixed[weights[..., 0] == 0] = orig[weights[..., 0] == 0]  # outside the band: the original pixels, exactly
+    pixels[y:y + h, x:x + w] = mixed
+    diffs = [float(np.abs(orig[:, i] - model_box[:, i]).mean()) if s in ("left", "right") else
+             float(np.abs(orig[i, :] - model_box[i, :]).mean()) for s, i in band_sides(fit)]  # fmt: skip
+    info = {"band_px": band, "ramp": RAMP, "sides": [s for s, _ in band_sides(fit)],
             "edge_difference": None if not diffs else round(float(np.mean(diffs)), 2)}  # fmt: skip
     return Image.fromarray(pixels, "RGB"), info
 
