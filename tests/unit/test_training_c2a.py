@@ -317,10 +317,10 @@ def test_the_result_is_saved_with_the_lora_and_removed_with_it(tmp_path) -> None
         assert rig.wait()["lora_id"] == f"{aid}-2"
         assert export.read_result(rig.settings.training_dir, f"{aid}-2") is not None and folder.is_dir()
         # Removed with the LoRA: a withdrawn export, and the actor's LoRAs purged at the next start.
-        export.withdraw(rig.settings.training_dir, f"{aid}-2")
+        export.withdraw(rig.settings.trained_lora_dir, rig.settings.training_dir, f"{aid}-2")
         assert not (rig.settings.training_dir / export.RESULTS / f"{aid}-2").exists()
         export.schedule_removal(rig.settings.training_dir, aid)
-        export.purge_scheduled(rig.settings.training_dir)
+        export.purge_scheduled(rig.settings.training_dir, rig.settings.trained_lora_dir)
         assert not folder.exists()
     finally:
         rig.close()

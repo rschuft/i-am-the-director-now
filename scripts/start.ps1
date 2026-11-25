@@ -30,7 +30,8 @@
 
 .PARAMETER NoOverrides
     Ignore every model override in .local\models\overrides for this run (the files stay
-    in place): sets IATDN_DISABLE_OVERRIDES=all. To ignore single slots, set the variable
+    in place; post-S13 L7: the video, language and image overlay, the LoRAs under overrides
+    and the trained LoRAs): sets IATDN_DISABLE_OVERRIDES=all. To ignore single slots, set the variable
     yourself, e.g.  $env:IATDN_DISABLE_OVERRIDES = 'director'
 
 .NOTES

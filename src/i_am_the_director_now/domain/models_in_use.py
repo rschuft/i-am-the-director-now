@@ -13,9 +13,13 @@ when that differs (a pick waiting for the next scene), and every refusal and fal
 own selections (``models.resolver.select_bundle``), the image scan (``imagegen.detect.installed``) and the helper
 models' own checks; nothing here discovers models a second way.
 
-Picks apply: a video-model pick (an override slot or an LTX LoRA kind) at the next scene start, through the scene's
-bundle switch (``SceneRuntime._apply_model_picks``); an image pick at the next reference sheet; the director's at the
-next launch.
+Picks apply: a video-model pick (the video model, an override slot or an LTX LoRA kind) at the next scene start, through
+the scene's bundle switch (``SceneRuntime._apply_model_picks``); an image pick at the next reference sheet; the
+director's (the language model) at the next launch.
+
+Post-S13 L7: three sections, Video / Image / Language, each listing every model found (``models.containment``: the
+overrides tree over the system tree, part by part) with its parts and each part's source and path; the video model's
+LoRAs (system / override / trained) under it; the pickers (the video model, the language model) override first.
 """
 
 from __future__ import annotations
@@ -54,7 +58,8 @@ ROLE_NAMES = {"reference-sheet": "Ingredients", "reference-adapter": "MSR", "ide
 def is_video_key(key: str) -> bool:
     from i_am_the_director_now.models.overrides import LTX_SLOTS
 
-    return key in LTX_SLOTS or key.startswith((picks_module.LORA_KIND_PREFIX, LTX_SWITCH))
+    return key in LTX_SLOTS or key == picks_module.VIDEO_MODEL or key.startswith((picks_module.LORA_KIND_PREFIX,
+                                                                                    LTX_SWITCH))  # fmt: skip
 
 
 def is_image_key(key: str) -> bool:
@@ -119,14 +124,11 @@ def _models(ctx: ModelsContext) -> Path:
 
 
 def _override_options(ctx: ModelsContext, slot: str, report: Any) -> list[dict[str, str]]:
+    """A picker's options: each candidate with its path (post-S13 L7: the report's own options, override first)."""
+    paths = {name: path for name, path, _source in getattr(report, "options", ())}
     root = Path(ctx.settings.models_overrides_dir) / slot
-    models = _models(ctx)
-    out = []
-    for name in report.candidates:
-        path = root if name == "." else root / name
-        out.append({"name": name, "label": "model.gguf + mmproj.gguf" if name == "." else name,
-                    "path": layout.shown(path, models)})  # fmt: skip
-    return out
+    return [{"name": name, "label": name, "path": paths.get(name) or layout.shown(root / name, _models(ctx))}
+            for name in report.candidates]  # fmt: skip
 
 
 def picker_of(report: Any, options: list[dict[str, str]], key: str) -> dict[str, Any] | None:
@@ -211,11 +213,15 @@ def _file_entry(ctx: ModelsContext, f: Any) -> tuple[str, str]:
     return layout.shown(f.path, _models(ctx)), source
 
 
-def _lora_path(ctx: ModelsContext, lora: Any) -> tuple[str, str]:
+def _lora_path(ctx: ModelsContext, lora: Any, source: str | None = None) -> tuple[str, str]:
+    """A LoRA's path and source: ``trained`` (an actor's), else its folder's source (post-S13 L7: ``system`` /
+    ``override``; ``lora`` for U5's lora\\ltx-2.5\\)."""
     ref = str(lora.ref)
-    if ref.startswith("training/"):
+    if ref.startswith("training/"):  # before post-S13 L7
         return "\\".join(("<state>", *ref.split("/"))), "trained"
-    return layout.shown(lora.path, _models(ctx)), "lora"
+    if f"/{layout.TRAINED}/" in ref:
+        return layout.shown(lora.path, layout.models_root(ctx.settings)), "trained"
+    return layout.shown(lora.path, _models(ctx)), source or "lora"
 
 
 def _component(id_: str, label: str, path: str | None, source: str, *, state: str = "in use",
@@ -278,9 +284,77 @@ def video_group(ctx: ModelsContext, *, planned: Any, loaded_id: str | None, scen
         picker = None if report is None else picker_of(report, _override_options(ctx, slot, report), slot)
         components.append(_component(slot, ROLE_LABELS.get(slot, slot), path, source, state=state, loaded=is_loaded,
                                      notes=notes, picker=picker, loaded_path=loaded_path))  # fmt: skip
-    components += _lora_components(ctx, planned, loaded, bound or {})
-    return {"id": "video", "title": "Video model (LTX-2.5)", "applies_to": NEXT_SCENE, "components": components,
+    components = [*video_models(ctx, planned), *components, *_lora_components(ctx, planned, loaded, bound or {})]
+    return {"id": "video", "title": "Video", "applies_to": NEXT_SCENE, "components": components,
             "bundle": _bundle_line(planned.bundle_id, loaded_id, scene_id)}  # fmt: skip
+
+
+FAMILY_NAMES = {"ltx": "LTX"}
+
+
+def _model_state(name: str, chosen: str | None, refused: str | None) -> str:
+    return "in use" if name == chosen else "refused" if refused else "available"
+
+
+def video_models(ctx: ModelsContext, planned: Any) -> list[dict[str, Any]]:
+    """Every video model found (post-S13 L7), the one the next scene renders on first: its parts with their sources and
+    paths (the files adopted, for the one in use; the first candidate of each part otherwise), its family, base and every
+    reason it is not used; the video-model picker on the one in use."""
+    from i_am_the_director_now.models.overrides import LTX_SLOTS
+
+    catalog = tuple(getattr(planned, "catalog", ()) or ())
+    chosen = getattr(planned, "model", None)
+    report = _slot(planned, picks_module.VIDEO_MODEL)
+    by_role = {f.role: f for f in getattr(planned, "identity", ())}
+    models = _models(ctx)
+    out = []
+    for m in sorted(catalog, key=lambda m: m.name != chosen):
+        if m.name == chosen:
+            parts = []
+            for slot, role in LTX_SLOTS.items():
+                f = by_role.get(role)
+                if f is not None:
+                    parts.append({"name": slot, "path": layout.shown(f.path, models),
+                                  "source": layout.OVERRIDE if f.source == "override" else layout.SYSTEM})  # fmt: skip
+        else:
+            parts = [{"name": slot, "path": f"{files[0].where}\\{files[0].name}", "source": files[0].source}
+                     for slot, files in m.parts.items() if files]  # fmt: skip
+        notes = list(m.notes)
+        family = FAMILY_NAMES.get(m.family or "", m.family or "not known")
+        notes.append(f"family {family} ({m.family_evidence})" if m.family_evidence else f"family {family}")
+        if m.refused:
+            notes.append(f"not used: {m.refused}")
+        moves = sorted({p.move_to for files in m.parts.values() for p in files if p.move_to})
+        notes += [f"found in the old layout: move to {d}" for d in moves]
+        picker = None
+        if m.name == chosen and report is not None:
+            options = [{"name": n, "label": n, "path": p} for n, p, _s in report.options]
+            picker = picker_of(report, options, picks_module.VIDEO_MODEL)
+            notes += list(report.notes)
+        out.append(_component(f"video-model:{m.name}", f"Video model {m.name}", m.where, m.source,
+                              state=_model_state(m.name, chosen, m.refused), notes=notes, picker=picker, parts=parts,
+                              move_to=m.move_to))  # fmt: skip
+    if catalog and chosen is None and report is not None:
+        out.insert(0, _component("video-model", "Video model", None, "default", state="fallback",
+                                 notes=[*report.notes, report.reason or ""]))  # fmt: skip
+    return out
+
+
+def language_models(ctx: ModelsContext, planned: Any) -> list[dict[str, Any]]:
+    """Every language model found (post-S13 L7: the director is a role), the one the director runs first."""
+    catalog = tuple(getattr(planned, "catalog", ()) or ())
+    chosen = getattr(planned, "model", None)
+    out = []
+    for m in sorted(catalog, key=lambda m: m.name != chosen):
+        parts = [{"name": "model" if k == "model" else "vision projector (mmproj)", "path": f"{p.where}\\{p.name}",
+                  "source": p.source} for k, p in sorted(m.parts.items())]  # fmt: skip
+        notes = [f"{'model' if k == 'model' else 'projector'} told by {how}" for k, how in sorted(m.evidence.items())]
+        if m.refused:
+            notes.append(f"not used: {m.refused}")
+        out.append(_component(f"language-model:{m.name}", f"Language model {m.name}", m.where, m.source,
+                              state=_model_state(m.name, chosen, m.refused), notes=notes, parts=parts,
+                              move_to=m.move_to))  # fmt: skip
+    return out
 
 
 def _bundle_line(planned: str, loaded: str | None, scene: str | None) -> dict[str, Any]:
@@ -296,7 +370,7 @@ def _bundle_line(planned: str, loaded: str | None, scene: str | None) -> dict[st
 
 
 def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mapping[str, str]) -> list[dict[str, Any]]:
-    from i_am_the_director_now.models.overrides import lora_pick_key
+    from i_am_the_director_now.models.overrides import SWITCHED_OFF_DEFAULT, lora_pick_key
 
     picks = ctx.picks()
     fused = {lora.sha256 for lora in getattr(loaded, "loras", ())} if loaded is not None else None
@@ -307,7 +381,9 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
         if lora is None or lora.sha256 + lora.id in seen:
             continue
         seen.add(lora.sha256 + lora.id)
-        path, source = _lora_path(ctx, lora)
+        report = next((s for s in planned.slots if s.status == "selected" and "/" in s.slot
+                       and s.slot.rsplit("/", 1)[1] in (lora.id, lora.id + ".safetensors")), None)  # fmt: skip
+        path, source = _lora_path(ctx, lora, getattr(report, "source", None) if report is not None else None)
         label = KIND_LABELS.get(lora.kind, lora.kind)
         if lora.kind == "identity":
             name = bound.get(lora.id)
@@ -316,8 +392,6 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
                 label += f", trigger {lora.trigger!r}"
         is_fused = any(x is lora for x in planned.loras)
         notes = [] if is_fused else ["loaded only into the bundle of a scene that uses it (identity hold)"]
-        report = next((s for s in planned.slots if s.status == "selected" and "/" in s.slot
-                       and s.slot.rsplit("/", 1)[1] in (lora.id, lora.id + ".safetensors")), None)  # fmt: skip
         move_to = None if report is None else report.move_to
         if move_to:
             notes.append(f"found in the old layout: move to {move_to}")
@@ -341,9 +415,10 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
         if s.reason and "over the limit" in s.reason and s.kind in ("reference-sheet", "reference-adapter"):
             continue  # another candidate of a kind that loads once: offered by that LoRA's picker
         name = s.slot.split("/")[-1]
-        switch = _switch(LTX_SWITCH + name, False, True, picks, NEXT_SCENE) if s.status == "off" else None
-        listed.append(_component(f"refused:{s.slot}", f"LoRA {name}", _slot_path(ctx, s.slot),
-                                 "trained" if s.slot.startswith("trained/") else "lora",
+        default_on = s.reason != SWITCHED_OFF_DEFAULT
+        switch = _switch(LTX_SWITCH + name, False, default_on, picks, NEXT_SCENE) if s.status == "off" else None
+        listed.append(_component(f"refused:{s.slot}", f"LoRA {name}", getattr(s, "where", None) or _slot_path(ctx, s.slot),
+                                 "trained" if s.slot.startswith("trained/") else (getattr(s, "source", None) or "lora"),
                                  state="refused" if s.status == "rejected" else s.status, notes=[s.reason or ""],
                                  move_to=s.move_to, role=ROLE_NAMES.get(s.kind or "", s.kind), switch=switch))  # fmt: skip
     return listed
@@ -374,7 +449,7 @@ def director_group(ctx: ModelsContext, *, running: Any, planned: Any, fallback: 
     files = {f.role: f for f in running.identity}
     plan_files = {f.role: f for f in planned.identity}
     report = _slot(planned, "director")
-    components = []
+    components = language_models(ctx, planned)
     for name, role in DIRECTOR_PARTS.items():
         f = plan_files[role]
         path, source = _file_entry(ctx, f)
@@ -393,7 +468,8 @@ def director_group(ctx: ModelsContext, *, running: Any, planned: Any, fallback: 
                                      loaded_path=None if same or now is None else _file_entry(ctx, now)[0],
                                      notes=notes, picker=picker))  # fmt: skip
     pending = planned.bundle_id != running.bundle_id
-    return {"id": "director", "title": "Director (CPU)", "applies_to": NEXT_LAUNCH, "components": components,
+    return {"id": "director", "title": "Language (the director, on the CPU)", "applies_to": NEXT_LAUNCH,
+            "components": components,
             "bundle": {"planned": planned.bundle_id, "loaded": running.bundle_id, "scene": None, "pending": pending,
                        "note": (f"The director runs {running.bundle_id}; {planned.bundle_id} is used from the next "
                                 "launch.") if pending else "The director has these files loaded."}}  # fmt: skip
@@ -431,7 +507,7 @@ def image_group(ctx: ModelsContext, found: Any, picks: Mapping[str, str], stills
             else layout.OVERRIDE  # fmt: skip
         components.append(_component(f"refused:{r.where or r.id}", f"Not used: {r.id}", r.where or r.id, source,
                                      state=r.state, notes=[r.reason]))  # fmt: skip
-    return {"id": "image", "title": "Image-edit models (Cast reference sheets, end-frame hold)",
+    return {"id": "image", "title": "Image (Cast reference sheets, starting images, end-frame hold)",
             "applies_to": NEXT_SHEET, "components": components, "bundle": None}  # fmt: skip
 
 

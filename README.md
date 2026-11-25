@@ -387,7 +387,7 @@ tabs wrap onto a second line. The sections:
   for a few segments, but faces still drift, darken and age.
   **Ingredients scenes use the official video model.** A scene that starts with Identity hold on through
   Ingredients renders on Lightricks' official LTX transformer, even when you installed your own transformer
-  in `.local\models\overrides\transformer\` (Ingredients works only on the official one; with a replaced
+  in `.local\models\overrides\video\ltx-2.5\transformer\` (Ingredients works only on the official one; with a replaced
   transformer the sheet's face panel was pasted into the picture). Your other replacements, such as a text
   encoder, stay in use; every other scene keeps your models exactly as before. The model is chosen when the
   scene starts and never changes inside it: choosing Ingredients during a scene applies from the **next
@@ -779,10 +779,12 @@ Nothing below is committed; `.venv\` and `.local\` are Git-ignored.
 | `.local\upstream\LTX-2\` | Read-only pinned LTX-2 source checkout |
 | `.local\models\downloaded\<bundle>\` | Verified model files (`face-detector\` holds the Cast's YuNet model) |
 | `.local\models\bundles.json` | Read-only list of the bundles verified on this machine |
-| `.local\models\overrides\<slot>\` | Your replacements of the app's own models (see *Replacing models*); empty = the downloaded defaults |
+| `.local\models\downloaded\video\ltx-2.5\<part>\` | The app's video model, one folder per part (`transformer`, `text_encoder`, `video_vae`, `audio_vae`, `spatial_upscaler`), its LoRAs (Ingredients, MSR) in `lora\<name>\` |
+| `.local\models\downloaded\language\gemma-4-E2B\` | The app's language model (the director) and its vision projector, original file names |
+| `.local\models\overrides\video\<model>\` | Your video model parts and LoRAs; overlays the app's model of the same name part by part (see *The model folders*); `trained\<actor>-<n>\` holds the actors' LoRAs the app trained on that model |
+| `.local\models\overrides\language\<model>\` | Your director model (and projector); overlays the app's model of the same name part by part |
 | `.local\models\downloaded\image\<model>\` | The app's image-edit models (Cast reference sheets, starting images, *Preserve styling*), their LoRAs in `lora\<name>\` |
-| `.local\models\overrides\image\<model>\` | Image-edit models and LoRAs you install; overlays the app's model of the same name part by part (see *Model folders*) |
-| `.local\models\lora\ltx-2.5\<name>\` | LoRAs for the video model (Ingredients, MSR, identity LoRAs) |
+| `.local\models\overrides\image\<model>\` | Image-edit models and LoRAs you install; overlays the app's model of the same name part by part (see *The model folders*) |
 | `.local\config\ffmpeg.json` | FFmpeg location and hashes recorded by bootstrap |
 | `.local\config\director.system.md`, `appearance.request.md` | Your edits of the built-in prompts (Settings); a missing file means the shipped original. An `idle.prompt.md` left by an earlier version is no longer read |
 | `.local\config\guidance\` | Your own prompting guides for the director (same names as `config\guidance\tasks\` / `models\`); a missing file means the shipped guide where one is in use, an empty file switches it off. Also your own reference-sheet prompts (`tasks\sheet-views.md`, `tasks\sheet-views.<view>.md`; an empty template is not used) |
@@ -790,7 +792,7 @@ Nothing below is committed; `.venv\` and `.local\` are Git-ignored.
 | `.local\media\` | Generated media, capped at 2 GiB (see *Storage*): `staging\`, `published\`, `uploads\`, `trash\` |
 | `.local\data\state.sqlite3` | Scene memory (SQLite): scenes, directions, scene context, preferences, model selection per launch, the cast (actors, photos, captions) and the LoRA detections |
 | `.local\cast\<actor>\` | The cast's photos and crops (PNG, no metadata); outside the media storage limit |
-| `.local\training\` | Actor LoRA training: `jobs\<job>\` (the copied crops, `dataset.json`, `config.json`, progress events), `loras\<actor>-<n>\` (the trained identity LoRAs the app loads), `retired\` (earlier versions), `results\<actor>-<n>\` (what each training learned: its samples and loss, removed with its LoRA) |
+| `.local\training\` | Actor LoRA training: `jobs\<job>\` (the copied crops, `dataset.json`, `config.json`, progress events), `results\<actor>-<n>\` (what each training learned: its samples and loss, removed with its LoRA). The trained LoRAs themselves live in the video model they were trained on: `.local\models\overrides\video\ltx-2.5\trained\<actor>-<n>\` (earlier versions in `trained\retired\`) |
 | `.local\tools\training-venv\` | The trainer's own Python environment, built on the first training (the app's `.venv` is unchanged) |
 | `.local\models\training-dev\` | The LTX-2.5 dev transformer, used only to train actor LoRAs |
 | `.local\logs\` | Logs: `gpu-worker.log`, `director-llama-server.log` (a new file at each start; the previous runs are kept as `.log.1` ... `.log.4`, at most 4 MiB each), `update.log`, `training.log` (the trainer's output) |
@@ -860,25 +862,51 @@ override lora for either the image generation or the video."* And on 2026-11-25 
 it, it doesn't go in the overrides directory. If I load it outside of system configuration/download it goes in
 overrides, otherwise the two get into contention. ... Overrides should act like an overlay/replacement when
 available."* - *"I'm just wondering if lora belong as subfolders of the models, if I could still override those it
-would keep everything for a given model contained"*.
+would keep everything for a given model contained"*. And (post-S13 L7): *"Everything for a model is contained in its
+folder"*; video *"should be handled the same way so we could offer more than one contained video model"*; the director
+is a role, not a model name.
 
-Two trees of the same shape, told apart by **who put it there**, not by what it is:
+Two trees of the same shape, told apart by **who put it there**, not by what it is; in each, every model is
+contained in its own folder under its kind (`video`, `language`, `image`):
 
 ```text
 .local\models\
     downloaded\     the system: what the app (and its maintainers, recorded in models.lock.json) fetched; never
                     changed by hand
+        video\ltx-2.5\                 the video model (LTX-2.5 distilled)
+            transformer\  text_encoder\  video_vae\  audio_vae\  spatial_upscaler\
+            lora\<lora name>\          its LoRAs (Ingredients, MSR)
+        language\gemma-4-E2B\          the director's language model and its vision projector (original names)
         image\<model>\                 an image-edit model (Qwen-Image-Edit-2511, FLUX.2 [klein] 4B)
             lora\<lora name>\          that model's LoRAs (camera angles, Lightning, ...)
     overrides\      what you install by hand
-        transformer\, text_encoder\, video_vae\, audio_vae\, spatial_upscaler\, director\
-                                       replacements of the video model's and the director's parts
+        video\<model>\                 your video model, or your parts of the system's model of that name
+            transformer\ ...           (any of the five part folders)
+            lora\<lora name>\          your LoRAs for that model
+            trained\<actor>-<n>\       the actors' LoRAs the app trained on that model (Cast)
+            video-model.toml           optional: base = "ltx-2.5" (missing parts come from it), family = "ltx"
+        language\<model>\              your director model (GGUF) and projector (mmproj), any file names
         image\<model>\                 your image-edit model, or your parts of the system's model of that name
             lora\<lora name>\          your LoRAs for that model
-    lora\ltx-2.5\<lora name>\          LoRAs for the video model (Ingredients, MSR, identity LoRAs)
 ```
 
-**Overrides are an overlay.** `overrides\image\<model>\` lays over `downloaded\image\<model>\` part by part: each
+**More than one video model.** A second folder `video\<other>\` (in either tree) is a complete model, or names its
+base in `video-model.toml` (`base = "ltx-2.5"`) and takes every part it lacks, and the base's LoRAs, from it. *Settings*
+-> *Models* has a **video model** picker (with no pick the first found: yours first; a pick that is gone or refused
+falls back to the first usable one, then to the system model as downloaded); it applies at the next scene start, like
+every video pick. A model of another family (Wan, HunyuanVideo, ... from its `video-model.toml` `family` or its
+transformer's tensor names) is listed **family not supported yet** and never loaded.
+
+**The director is a role.** `language\<model>\` holds a Gemma 4 E2B-compatible GGUF and its vision projector under
+their own file names; the app tells them apart by their GGUF headers (the projector's architecture is `clip`; when a
+header cannot tell, of two files the smaller is the projector; anything else is *ambiguous*, listed, not used). Your
+`overrides\language\gemma-4-E2B\` replaces the system model's files part by part (a folder with only the model GGUF
+keeps the system projector). A **language model** picker lists every one, yours first; it applies at the next launch.
+
+**Overrides are an overlay.** `overrides\<kind>\<model>\` lays over `downloaded\<kind>\<model>\` part by part. For a
+video model each part folder you put there replaces the system's (several files in one part folder are candidates;
+with none usable the system's file is used), each `lora\<name>\` replaces the system LoRA of that name. For an image model
+`overrides\image\<model>\` lays over `downloaded\image\<model>\` part by part: each
 component folder you put there (`transformer\`, `text_encoder\`, `vae\`, `scheduler\`, `tokenizer\`, ...),
 `model_index.json` and each `lora\<name>\` replaces the system's of the same name, and everything you did not put
 there comes from the system copy. So a folder holding only `lora\my-style\` adds your LoRA to the app's model, and a
@@ -891,11 +919,17 @@ for a model each of its parts.
 against its model: a Qwen LoRA in the klein model's `lora\` (or an LTX LoRA there) is not used, and Settings and the
 doctor say where it belongs.
 
-**Old layouts keep working.** Image models in the top-level `.local\models\image\`, LoRAs in
-`.local\models\lora\<image base>\<name>\` or `.local\models\overrides\lora\<image base>\<name>\`, a LoRA folder
-directly in an `image\` folder, and video LoRAs in `.local\models\overrides\lora\` are used as before and flagged
-**move to <new path>** in *Settings* → *Models* and by the doctor; move the folder (a rename on the same drive) and
-the flag goes. The actors' trained LoRAs stay in the app's own `.local\training\loras\`, bound to their actors.
+**Old layouts keep working.** The video model's files in `.local\models\downloaded\ltx\`, the director's in
+`downloaded\director\`, the slot folders `overrides\transformer\`, `text_encoder\`, `video_vae\`, `audio_vae\`,
+`spatial_upscaler\` (parts of `ltx-2.5`) and `overrides\director\` (the override of `gemma-4-E2B`; a pair per
+subfolder: a language model of that name), video LoRAs in `.local\models\lora\ltx-2.5\` and
+`.local\models\overrides\lora\`, image models in the top-level `.local\models\image\`, LoRAs in
+`.local\models\lora\<image base>\<name>\` or `.local\models\overrides\lora\<image base>\<name>\` and a LoRA folder
+directly in an `image\` folder are used as before and flagged **move to <new path>** in *Settings* → *Models* and by
+the doctor; move the folder (a rename on the same drive) and the flag goes. Moving files never changes a model's bundle
+id: the id is made from each file's role, name, size and SHA-256, not from the folder it is in. The actors' trained
+LoRAs live in `overrides\video\<model>\trained\` (before post-S13 L7 in `.local\training\loras\`, which is no longer
+written; a LoRA is offered only for a video model of the family it was trained on).
 
 **Settings* → *Models** lists every model the app uses: the video model's parts, its LoRAs, the director, the
 image-edit models and their LoRAs, the duration head, BiRefNet and the face detector. For each: the file or folder
@@ -915,26 +949,29 @@ image pick at the **next reference sheet**, the director pick at the **next laun
 override). It is never silent: the reason is shown in Models in use and recorded with every render
 (`provenance.models` in the segment's part manifest: the picks and each fallback note).
 
-**LoRAs on and off.** Every LoRA has a switch in Models in use. What the app picks by role is on by default (every
-video LoRA loads, as before; the image LoRA of each role the sheet recipe uses). A LoRA of no known role (for example a
-style LoRA) that **you** installed (`overrides\image\<model>\lora\`) is **on by default** - an override is used when it
-is there - and can be switched off; one in the system's folder is off until you switch it on. An image LoRA that is
+**LoRAs on and off.** Every LoRA has a switch in Models in use. What the app picks by role is on by default
+(Ingredients and MSR by their role; the image LoRA of each role the sheet recipe uses). A LoRA of no known role (for
+example a style LoRA) that **you** installed (`overrides\<kind>\<model>\lora\`, and U5's `lora\ltx-2.5\`) is **on by
+default** - an override is used when it is there - and can be switched off; one in the system's folder is off until you
+switch it on. An image LoRA that is
 on is fused into every job of its model (reference sheets, Fit, Generate) at its `image-model.toml` strength (1.0
 without one); FLUX.2 [klein] takes LoRAs too (post-S13 L6; a LoRA in the original FLUX.2 naming, as ai-toolkit writes
 it, is mapped by diffusers' own converter). The end-frame hold's stills use no LoRA. Unsupported formats (LoKr, LoHa, DoRA, ...) stay refused.
 Video LoRAs are fused when the GPU worker loads, so a switch applies at the next scene start; image LoRAs at the
 next reference sheet.
 
-### Override slots
+### Override parts
 
-You can replace the CPU director model or single LTX components by dropping files
-into `.local\models\overrides\<slot>\`. The folder name is the file's role. Override files are read when the app
-starts (and again when you pick another candidate, for the next scene); a running scene never swaps models. The
-downloaded files in `.local\models\downloaded\` are never changed.
+You can replace the CPU director model or single LTX components by dropping files into the part folders of
+`.local\models\overrides\video\ltx-2.5\` (or of another video model of yours) and into
+`.local\models\overrides\language\gemma-4-E2B\`. The part folder's name is the file's role. Override files are read
+when the app starts (and again when you pick another candidate, for the next scene); a running scene never swaps
+models. The downloaded files in `.local\models\downloaded\` are never changed. (The S11 slot folders
+`.local\models\overrides\<slot>\` below are the old layout: still read, flagged "move to".)
 
-| Slot folder | Put | Must match |
+| Part folder | Put | Must match |
 |---|---|---|
-| `director\` | `model.gguf` + `mmproj.gguf` (+ optional `manifest.toml`), or one such pair per subfolder `director\<name>\` | A Gemma 4 E2B-compatible multimodal GGUF (fine-tune or other quantization) and its matching vision projector |
+| `language\<model>\` (old: `director\`) | a GGUF + its `mmproj` GGUF, any file names, told apart by header (+ optional `manifest.toml`) | A Gemma 4 E2B-compatible multimodal GGUF (fine-tune or other quantization) and its matching vision projector |
 | `transformer\` | one or more `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 22B distilled transformer, in one of the weight formats below |
 | `text_encoder\` | one or more `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 Gemma text encoder with projection, in one of the weight formats below |
 | `video_vae\` | one or more `.safetensors` (+ optional `manifest.toml`) | The LTX-2.5 video VAE |
@@ -950,9 +987,11 @@ transformer by default). To run once on the downloaded official files without mo
 `IATDN_DISABLE_OVERRIDES=1` (or start with `scripts\start.ps1 -NoOverrides`); the tests and measurements do that.
 It ignores the override slots and, since post-S13 L6, everything else you installed in the overlay: the image-edit
 models and LoRAs under `overrides\image\` (and in the old places); the system's `downloaded\image\` stays in use.
-The video LoRAs in `lora\ltx-2.5\` stay in use (before 2026-11-24, `1` also switched off the video LoRAs, and so the
-Ingredients IC-LoRA). To leave out the video LoRAs as well, name them: `IATDN_DISABLE_OVERRIDES=lora` (or switch them
-off in Settings); `image` names the image overlay alone.
+Since post-S13 L7 it ignores the whole overlay: every video and language model part under `overrides\`, the LoRAs
+under `overrides\` (`overrides-lora` names them alone) and the actors' trained LoRAs (`trained` names them alone; they
+are then not even listed). The system's LoRAs (`downloaded\video\ltx-2.5\lora\`: Ingredients, MSR) and the old
+`lora\ltx-2.5\` stay in use. To leave out every video LoRA but the trained ones, name them:
+`IATDN_DISABLE_OVERRIDES=lora` (or switch them off in Settings); `image` names the image overlay alone.
 
 At startup each non-empty slot is checked without loading any weights:
 
@@ -1026,19 +1065,20 @@ fallback notes, the director fallback, and the previous launch as `last_known_go
 
 A LoRA changes the video transformer a little (for example to keep one person's
 face). Video LoRAs are fused when the GPU worker loads; each has an on/off switch (and Ingredients and MSR a
-picker when there are several) in *Settings* → *Models*, applied at the next scene start. Drop the
-`.safetensors` file **directly** into `.local\models\lora\ltx-2.5\` (its name without `.safetensors` is its id), or
-into **its own folder** there:
+picker when there are several) in *Settings* → *Models*, applied at the next scene start. A video model's LoRAs are
+inside it: drop the `.safetensors` file **directly** into `.local\models\overrides\video\ltx-2.5\lora\` (its name
+without `.safetensors` is its id), or into **its own folder** there:
 
 ```text
-.local\models\lora\ltx-2.5\
+.local\models\overrides\video\ltx-2.5\lora\
     anna-ltx25.safetensors
     me\
         my-face.safetensors
         manifest.toml          (optional)
 ```
 
-(The old place, `.local\models\overrides\lora\`, is still read, flagged "move to".)
+The system's own (Ingredients, MSR) are in `.local\models\downloaded\video\ltx-2.5\lora\`. (The old places,
+`.local\models\lora\ltx-2.5\` and `.local\models\overrides\lora\`, are still read, flagged "move to".)
 
 **No manifest needed.** The app reads what it needs from the file's header: the **kind** (an MSR reference
 adapter by its `reference_slot_embedding` tensors, an IC-LoRA reference sheet such as Ingredients by its
@@ -1060,7 +1100,8 @@ notes = "..."                        # free text
 ```
 
 - **How many:** at most 4 load: two `identity` LoRAs, one `reference-adapter` and one `reference-sheet`.
-  Folders and files are taken in name order (`lora\ltx-2.5\` before the old `overrides\lora\`); one more than that
+  Folders and files are taken in name order (yours, then the old places, then the system's; a name already taken
+  by a higher folder is *replaced*); one more than that
   is refused with the reason and the app starts without it. For the reference adapter and the reference sheet your
   pick in Settings goes first.
 - **Formats:** the usual LTX LoRA files: `<module>.lora_A.weight` /
@@ -1077,7 +1118,7 @@ notes = "..."                        # free text
   A `reference-sheet` LoRA (kind `reference-sheet`, factor pairs only, `reference_downscale_factor` 1) is
   **Lightricks' LTX-2.5 IC-LoRA Ingredients** (`Lightricks/LTX-2.5-22b-IC-LoRA-Ingredients`, gated, LTX-2.x
   Community License; file `ltx-2.5-22b-ic-lora-ingredients-0.9.safetensors` in
-  `.local\models\lora\ltx-2.5\ic-lora-ingredients\` with `manifest.toml`: `kind = "reference-sheet"`,
+  `.local\models\downloaded\video\ltx-2.5\lora\ic-lora-ingredients\` with `manifest.toml`: `kind = "reference-sheet"`,
   `strength = 1.0`). It is Identity hold's **experimental** second mechanism: the scene's references (or the
   starting image) are composed into one reference sheet (per person a face close-up and the whole photo, the
   background, on black, no text) that conditions every new segment, and the prompt gets the model's two parts
@@ -1085,7 +1126,7 @@ notes = "..."                        # free text
   use with the switch on. Measured with one photo per person it **copied the sheet's layout into the video**
   instead of using it as a reference (`docs\build-provenance.md`, I7), so it is off by default and never chosen
   automatically when the adapter is installed; it waits for multi-view cast sheets. Its bundle is built on the
-  **official** transformer, whatever is in `overrides\transformer\` (I8, see *Identity hold*).
+  **official** transformer, whatever is in `overrides\video\ltx-2.5\transformer\` (I8, see *Identity hold*).
 - **Checks at startup (from the file header, no weights read):** every pair is
   complete, **every** target is a weight of the LTX-2.5 transformer (nothing is
   silently dropped), and the factor shapes fit those weights. `base_model` is
@@ -1111,7 +1152,7 @@ word reaches that person's part of the prompt. Example: a LoRA trained on "Anna"
 trigger `ohwx woman`:
 
 ```text
-.local\models\lora\ltx-2.5\anna\
+.local\models\overrides\video\ltx-2.5\lora\anna\
     anna-ltx25.safetensors
     manifest.toml
 ```
@@ -1152,9 +1193,9 @@ without a LoRA, remove its folder (or `IATDN_DISABLE_OVERRIDES=lora`) and restar
   `/api/state`: `slots[].lora` and `triggers`).
 
 **Running without your replacements (files stay in place):** set
-`IATDN_DISABLE_OVERRIDES` before starting. `1`, `true` or `all` ignores every
-slot and the image overlay (`overrides\image\`); a comma-separated list of names ignores just those (for example
-`director`, `transformer,text_encoder` or `image`); unset, empty, `0` or `false` is the
+`IATDN_DISABLE_OVERRIDES` before starting. `1`, `true` or `all` ignores the whole overlay (every part under
+`overrides\`, its LoRAs, the trained LoRAs, the image overlay); a comma-separated list of names ignores just those (for
+example `director`, `transformer,text_encoder`, `image`, `trained` or `overrides-lora`); unset, empty, `0` or `false` is the
 normal behaviour. An ignored slot is reported `disabled` with the reason
 "disabled by IATDN_DISABLE_OVERRIDES" (in `diagnostics.models` and in
 `scripts\doctor.ps1`); its files are not read, and the bundle id is exactly the

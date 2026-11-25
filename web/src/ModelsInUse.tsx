@@ -1,6 +1,7 @@
 // Settings > Models in use (post-S13 U5, the Owner's requests of 2026-11-24): every model component, the file or
 // folder it comes from (relative to the clone), its source, whether the running process has it loaded, the pickers
-// for slots with several candidates, LoRA on/off switches, and every refusal, fallback and "move to" note.
+// for slots with several candidates, LoRA on/off switches, and every refusal, fallback and "move to" note. Post-S13 L7:
+// sections Video / Image / Language, each model with its parts and each part's source and path.
 
 import { useEffect, useState } from "react";
 import { ApiError, fetchModels, putModelPick, type ModelComponent, type ModelGroup, type ModelsView } from "./api";

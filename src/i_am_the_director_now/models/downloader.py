@@ -29,6 +29,7 @@ from i_am_the_director_now.models.manifest import (
     LockedBundle,
     LockedFile,
     ModelLock,
+    local_file,
     read_bundle_manifest,
     resolved_entry,
     write_bundle_manifest,
@@ -174,8 +175,24 @@ def sha256_file(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def local_path(bundle_dir: Path, item: LockedFile) -> Path:
-    return bundle_dir.joinpath(*item.path.split("/"))
+def local_path(bundle_dir: Path, item: LockedFile, spec: BundleSpec | None = None) -> Path:
+    """Where ``item`` goes in ``bundle_dir`` (post-S13 L7: its placement, e.g. a video model's part folder)."""
+    rel = spec.local(item.path) if spec is not None else item.path
+    return bundle_dir.joinpath(*rel.split("/"))
+
+
+def place_download(bundle_dir: Path, item: LockedFile, spec: BundleSpec) -> None:
+    """Move a file the Hub library wrote at its repository path to its placement (same folder tree: a rename) and
+    remove the repository folders it leaves empty (post-S13 L7)."""
+    landed, target = local_path(bundle_dir, item), local_path(bundle_dir, item, spec)
+    if landed == target or not landed.is_file():
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(landed, target)
+    parent = landed.parent
+    while parent != bundle_dir and parent.is_dir() and not any(parent.iterdir()):
+        parent.rmdir()
+        parent = parent.parent
 
 
 def check_file(path: Path, item: LockedFile) -> str | None:
@@ -220,6 +237,7 @@ class BundleResult:
     bundle: LockedBundle
     fetched: list[str] = field(default_factory=list)
     fetched_bytes: int = 0
+    places: dict[str, Path] = field(default_factory=dict)  # post-S13 L7: where each file was verified
 
 
 def _gb(n: int) -> str:
@@ -235,8 +253,10 @@ def fetch_bundle(
     *,
     log: Callable[[str], None] = print,
     disk_free: Callable[[Path], int] = lambda p: shutil.disk_usage(p).free,
+    found: Callable[[LockedFile], Path] | None = None,
 ) -> BundleResult:
-    """Make ``bundle_dir`` hold exactly-verified bytes for every file of ``spec``."""
+    """Make ``bundle_dir`` hold exactly-verified bytes for every file of ``spec``. ``found`` (post-S13 L7): where a
+    file is now (its place in the layout, or an old layout's); a missing file is fetched into its place."""
     locked = lock.bundles.get(spec.name)
     if locked is None or not locked.covers(spec):
         revision = spec.revision
@@ -257,19 +277,22 @@ def fetch_bundle(
 
     bundle_dir.mkdir(parents=True, exist_ok=True)
     to_fetch: list[LockedFile] = []
+    result_places: dict[str, Path] = {}
     for item in locked.files:
-        path = local_path(bundle_dir, item)
+        # Post-S13 L7: a file verified where an earlier layout put it is kept there (never fetched again, never moved).
+        path = found(item) if found is not None else local_path(bundle_dir, item, spec)
         problem = check_file(path, item)
         if problem is None:
             log(f"[models] {spec.name}: {item.path} verified ({item.bytes} bytes)")
             mark_verified(item)
+            result_places[item.path] = path
             continue
         if problem != "absent":
             log(f"[models] {spec.name}: {item.path} is corrupt ({problem}); removing it")
             path.unlink()
         to_fetch.append(item)
 
-    result = BundleResult(locked)
+    result = BundleResult(locked, places=result_places)
     if not to_fetch:
         return result
 
@@ -286,7 +309,8 @@ def fetch_bundle(
     for item in to_fetch:
         log(f"[models] {spec.name}: downloading {item.path} ({_gb(item.bytes)})")
         hub.download(spec, locked.revision, item.path, bundle_dir)
-        path = local_path(bundle_dir, item)
+        place_download(bundle_dir, item, spec)
+        path = local_path(bundle_dir, item, spec)
         problem = check_file(path, item)
         if problem is not None:
             if path.is_file():
@@ -297,6 +321,7 @@ def fetch_bundle(
             )
         log(f"[models] {spec.name}: {item.path} downloaded and verified")
         mark_verified(item)
+        result.places[item.path] = path
         result.fetched.append(item.path)
         result.fetched_bytes += item.bytes
     result.bundle = locked
@@ -321,9 +346,14 @@ def run_fetch(
     codes: list[int] = []
     for spec in specs:
         bundle_dir = downloaded_root.joinpath(*spec.directory.split("/"))  # post-S13 L6: a target folder
+        records = {f.get("path"): f for f in (manifest.get(spec.name) or {}).get("files", [])}
+
+        def found(item: LockedFile, spec: BundleSpec = spec, records: dict = records) -> Path:
+            return local_file(downloaded_root, spec, item.path, records.get(item.path))
+
         try:
             result = fetch_bundle(
-                spec, lock, lambda: lock.save(lock_path), bundle_dir, hub, log=log, disk_free=disk_free
+                spec, lock, lambda: lock.save(lock_path), bundle_dir, hub, log=log, disk_free=disk_free, found=found
             )
         except ModelAssetError as exc:
             manifest.pop(spec.name, None)
@@ -335,7 +365,7 @@ def run_fetch(
             continue
         bundle = result.bundle
         stamp = datetime.now(UTC).isoformat(timespec="seconds")
-        manifest[spec.name] = resolved_entry(spec.name, bundle, bundle_dir, stamp)
+        manifest[spec.name] = resolved_entry(spec.name, bundle, bundle_dir, stamp, result.places)
         total = sum(f.bytes for f in bundle.files)
         log(
             f"[models] {spec.name}: bundle {bundle.bundle_id} verified ({len(bundle.files)} files, "

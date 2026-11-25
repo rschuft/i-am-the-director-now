@@ -1,6 +1,12 @@
-"""File-drop model overrides (S11): slots, header-only validation, file identity and bundle ids.
+"""Model overrides (S11; contained per model since post-S13 L7): header-only validation, file identity and bundle ids.
 
-Layout: ``.local\\models\\overrides\\<slot>\\``; the folder name is the slot's role.
+Post-S13 L7 (the Owner's decisions of 2026-11-25; ``models/layout.py``, ``models/containment.py``): a video model is
+``<tree>\\video\\<model>\\<slot>\\`` and a language model ``<tree>\\language\\<model>\\``, the overrides tree overlaying the
+system tree part by part (:func:`select_video`, :func:`select_language`); its LoRAs are in its ``lora\\<name>\\`` and the
+actors' trained LoRAs in ``overrides\\video\\<model>\\trained\\`` (:func:`select_lora_slot`). The S11 slot folders below are
+the old layout, still read as the override of the system models ``ltx-2.5`` and ``gemma-4-E2B`` and flagged "move to".
+
+Old layout: ``.local\\models\\overrides\\<slot>\\``; the folder name is the slot's role.
 
 ======================  =====================================================================
 Slot                    Holds
@@ -61,7 +67,8 @@ otherwise it is refused with a reason, and a slot with nothing usable keeps the 
   different file acceptable.
 
 Identity. Each effective bundle id is ``<label>@<12 hex>``: the SHA-256 of a canonical JSON
-identity - every selected file's role, source (default/override), relative path, byte size and
+identity - every selected file's role, source (default/override), name (post-S13 L7, :func:`part_ref`: the lock's
+``downloaded/<bundle>/<repository path>``, else ``<tree>/<slot>/<file name>``, never the folder it is in), byte size and
 SHA-256 (and, for a file decoded at load, its format descriptor and the decoder version), plus
 the LTX upstream commit, recipe id and quantization policy (GPU) or the llama.cpp build
 (director). A file read as it is stored adds nothing, so default bundle ids do not change. Each
@@ -120,9 +127,14 @@ SLOTS = (*OVERRIDE_SLOTS, LORA_SLOT)
 # Post-S13 L1c: the image-edit models for the Cast's reference sheets (``imagegen/detect.py``). Not part of any
 # bundle and never adopted here: known, so it is not reported as an unknown folder.
 IMAGE_SLOT = "image"
-KNOWN_FOLDERS = (*SLOTS, IMAGE_SLOT)
-DISABLE_NAMES = (*SLOTS, IMAGE_SLOT)  # every name IATDN_DISABLE_OVERRIDES accepts (post-S13 L6: + image)
-DISABLE_ALL = (*OVERRIDE_SLOTS, IMAGE_SLOT)  # what IATDN_DISABLE_OVERRIDES=1 ignores (post-S13 L6: + image)
+TRAINED_SLOT = "trained"  # post-S13 L7: the actors' trained LoRAs (overrides\video\<model>\trained\)
+OVERRIDE_LORA = "overrides-lora"  # post-S13 L7: the LoRAs under overrides\ (a video model's lora\, the old overrides\lora)
+KNOWN_FOLDERS = (*SLOTS, IMAGE_SLOT, layout.VIDEO, layout.LANGUAGE)  # post-S13 L7: + video, language
+# Every name IATDN_DISABLE_OVERRIDES accepts (post-S13 L6: + image; L7: + trained, overrides-lora).
+DISABLE_NAMES = (*SLOTS, IMAGE_SLOT, TRAINED_SLOT, OVERRIDE_LORA)
+# What IATDN_DISABLE_OVERRIDES=1 ignores: the whole overlay (post-S13 L7, the Owner's brief: video, image, language and
+# the LoRAs under overrides\, the trained ones included); the system tree's LoRAs and U5's lora\ltx-2.5\ stay.
+DISABLE_ALL = (*OVERRIDE_SLOTS, IMAGE_SLOT, TRAINED_SLOT, OVERRIDE_LORA)
 DECODED_SLOTS = ("transformer", "text_encoder")  # slots whose override may be decoded at load
 # ltx-core 1.6.2 builds the Gemma text encoder from the configuration in its own file's metadata
 # (text_encoders/gemma/gemma_assets.py GemmaAssets.from_single_file, GEMMA_CONFIG_METADATA_KEY).
@@ -139,6 +151,7 @@ PARTIAL_SUFFIXES = (".part", ".partial", ".tmp", ".crdownload", ".download", ".i
 SELECTED, REJECTED, DISABLED = "selected", "rejected", "disabled"
 OFF = "off"  # post-S13 U5: a LoRA the Owner switched off (Settings > Models in use)
 SWITCHED_OFF = "switched off in Settings → Models → Models in use"
+SWITCHED_OFF_DEFAULT = "off by default (a system LoRA of no known role): switch it on in Settings → Models"
 DISABLE_ENV = "IATDN_DISABLE_OVERRIDES"
 DISABLED_REASON = f"disabled by {DISABLE_ENV}"
 _DISABLE_ALL = ("1", "true", "all")
@@ -266,9 +279,18 @@ class SlotReport:
     notes: tuple[str, ...] = ()
     kind: str | None = None
     move_to: str | None = None
+    # Post-S13 L7: the folder of the entry used as the page shows it, its source (system | override | lora | trained) and
+    # each candidate (name, shown path, source) a picker offers.
+    where: str | None = None
+    source: str | None = None
+    options: tuple[tuple[str, str, str], ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         data: dict[str, Any] = {"slot": self.slot, "status": self.status, "files": list(self.files), "reason": self.reason}
+        if self.where is not None:
+            data["where"] = self.where
+        if self.source is not None:
+            data["source"] = self.source
         if self.format is not None:
             data["format"] = self.format
         if self.manifest is not None:
@@ -277,6 +299,8 @@ class SlotReport:
             data["problems"] = list(self.problems)
         if self.candidates:
             data.update(candidates=list(self.candidates), picked=self.picked, chosen=self.chosen)
+        if self.options:
+            data["options"] = [list(o) for o in self.options]
         if self.notes:
             data["notes"] = list(self.notes)
         if self.kind is not None:
@@ -308,6 +332,10 @@ class SelectedBundle:
     reference_sheet: LoraIdentity | None = None
     # Post-S13 U5: the Owner's picks this bundle was selected with (picker key -> candidate name; part of no id).
     picks: dict[str, str] = field(default_factory=dict)
+    # Post-S13 L7: the video or language model folder it was selected from (None: the system default as downloaded,
+    # every model refused) and every model found (models.containment; part of no id).
+    model: str | None = None
+    catalog: tuple[Any, ...] = field(default=(), compare=False, repr=False)
 
     def selection_notes(self) -> list[str]:
         """Every fallback/pick note and "move to" flag of this selection (recorded with each render, post-S13 U5)."""
@@ -342,6 +370,7 @@ class SelectedBundle:
                 "fused": any(lora is self.reference_sheet for lora in self.loras)},
             "slots": [s.to_json() for s in self.slots],
             **({"picks": dict(self.picks)} if self.picks else {}),
+            **({"model": self.model} if self.model is not None else {}),
         }
 
 
@@ -450,7 +479,7 @@ def unknown_entries(root: Path) -> tuple[SlotReport, ...]:
         if entry.is_dir() and entry.name.lower() in KNOWN_FOLDERS:
             continue
         what = f"unknown slot folder {entry.name!r}" if entry.is_dir() else f"file {entry.name!r} outside a slot folder"
-        reports.append(SlotReport(entry.name, REJECTED, (entry.name,), f"{what}; known slots: {', '.join(KNOWN_FOLDERS)}"))
+        reports.append(SlotReport(entry.name, REJECTED, (entry.name,), f"{what}; known folders: {', '.join(KNOWN_FOLDERS)}"))
     return tuple(reports)
 
 
@@ -566,86 +595,177 @@ def packed_asset_names(default: dict[str, tuple[str, tuple[int, ...]]]) -> froze
     return frozenset(n for n, (dtype, shape) in default.items() if _packed(dtype, tuple(shape)))
 
 
-TRAINED_REF_ROOT = "training/loras"  # how a trained LoRA's file is shown (post-S13 L1b)
+TRAINED_REF_ROOT = "training/loras"  # how a trained LoRA's file was shown before post-S13 L7 (old records only)
 LORA_PICK_KINDS = (REFERENCE_ADAPTER, REFERENCE_SHEET)  # the LTX LoRA kinds that load once: the Owner can pick (U5)
+REPLACED = "replaced"  # post-S13 L7: a LoRA whose name a higher folder of the model has too (that one is used)
+TRAINED_SKIP = frozenset({layout.TRAINED_RETIRED, layout.TRAINED_STAGING})
+TRAINED_FAMILY_KEY = "iatdn.family"  # post-S13 L7: written by training/export.py
+TRAINED_BASE_KEY = "iatdn.base_video_model"
 
 
 def lora_pick_key(kind: str) -> str:
     return f"{LORA_KIND_PREFIX}{kind}"
 
 
-def ltx_lora_folders(root: Path, environ: Any = None) -> list[tuple[Path, str, str, str | None]]:
-    """The LTX LoRA folders in reading order (post-S13 U5): ``(folder, identity ref root, report prefix, where an
-    entry belongs when the folder is the old layout)``. ``IATDN_LORA_DIR`` (a test seam) replaces both."""
+def default_on(kind: str | None, source: str) -> bool:
+    """Whether an LTX LoRA nobody switched loads (post-S13 L7, L6's rule): one of a known role (Ingredients, MSR: its role
+    decides when it is used) and one under overrides\\ (the overlay is used when it is there); a system LoRA of no
+    known role stays off until switched on. U5's lora\\ltx-2.5\\ (an old layout) keeps its U5 default: on."""
+    return kind in LORA_PICK_KINDS or source != layout.SYSTEM
+
+
+def legacy_lora_move(models: Path, folder: Any, name: str, kind: str | None) -> str | None:
+    """Where an LTX LoRA of an old place belongs: one of a known role (the maintainers' Ingredients and MSR) in the system
+    model's lora\\, any other in the override's."""
+    if folder.legacy is None:
+        return None
+    source = layout.SYSTEM if folder.legacy == "lora-root" and kind in LORA_PICK_KINDS else layout.OVERRIDE
+    return layout.legacy_lora_destination(models, layout.LTX_BASE, name, source)
+
+
+def ltx_lora_folders(root: Path, environ: Any = None) -> list[Any]:
+    """The LTX LoRA folders of the system video model ``ltx-2.5`` in reading order, as :func:`select_lora_slot` reads
+    them without a model scan (``root``: the overrides folder). ``IATDN_LORA_DIR`` (a test seam) replaces them all."""
+    from i_am_the_director_now.models.containment import LoraFolder
+
     if (environ if environ is not None else os.environ).get(LORA_DIR_ENV, "").strip():
-        return [(lora_dir(root, environ), LORA_DIR_ENV, LORA_SLOT, None)]
-    models = root.parent
-    new = layout.lora_base_dir(models, layout.LTX_BASE)
-    return [(new, f"{layout.LORA}/{layout.LTX_BASE}", f"{LORA_SLOT}/{layout.LTX_BASE}", None),
-            (root / LORA_SLOT, f"overrides/{LORA_SLOT}", LORA_SLOT, layout.LTX_BASE)]  # fmt: skip
+        return [LoraFolder(lora_dir(root, environ), LORA_DIR_ENV, LORA_SLOT, layout.OVERRIDE, layout.LTX_BASE)]
+    models = Path(root).parent
+    ref = f"{layout.LORA}/{layout.LTX_BASE}"
+    system = layout.video_lora_dir(models, layout.SYSTEM, layout.SYSTEM_VIDEO_MODEL)
+    override = layout.video_lora_dir(models, layout.OVERRIDE, layout.SYSTEM_VIDEO_MODEL)
+    return [LoraFolder(override, ref, ref, layout.OVERRIDE, layout.LTX_BASE),
+            LoraFolder(Path(root) / LORA_SLOT, f"overrides/{LORA_SLOT}", LORA_SLOT, layout.OVERRIDE, layout.LTX_BASE,
+                       "overrides-lora", frozenset(b.lower() for b in layout.IMAGE_BASES)),
+            LoraFolder(layout.lora_base_dir(models, layout.LTX_BASE), ref, ref, "lora", layout.LTX_BASE, "lora-root"),
+            LoraFolder(system, ref, ref, layout.SYSTEM, layout.LTX_BASE)]  # fmt: skip
 
 
 def select_lora_slot(
     root: Path, transformer: Callable[[], SafetensorsHeader], hashes: HashCache, disabled: frozenset[str] = frozenset(),
-    environ: Any = None, trained: Path | None = None, picks: dict[str, str] | None = None,
-    foreign: Callable[[SafetensorsHeader], str | None] | None = None,
+    environ: Any = None, trained: Path | Iterable[tuple[str, Path, str | None]] | None = None,
+    picks: dict[str, str] | None = None, foreign: Callable[[SafetensorsHeader], str | None] | None = None,
+    folders: list[Any] | None = None, family: str = layout.LTX_FAMILY,
 ) -> tuple[tuple[LoraIdentity, ...], tuple[SlotReport, ...]]:
-    """The launch-time LoRAs (I3) and one report per entry of the LTX LoRA folders (:func:`ltx_lora_folders`).
+    """The launch-time LoRAs (I3) of the selected video model and one report per entry of its LoRA folders.
 
-    ``transformer()`` is the default transformer's header: every transformer override decodes to
-    its exact names and shapes, so LoRA targets bind the same way on either.
+    ``transformer()`` is the default transformer's header: every transformer override decodes to its exact names and
+    shapes, so LoRA targets bind the same way on either.
 
-    ``trained`` (post-S13 L1b): the app's trained identity LoRAs (``Settings.trained_lora_dir``, one folder each), read
-    after the LoRA folders with the same checks and within the same limits; ``IATDN_DISABLE_OVERRIDES=lora`` disables
-    the LoRA folders only. Reported as ``trained/<folder>``.
+    ``folders`` (post-S13 L7, ``models.containment.VideoModel.loras``): the model's LoRA folders in reading order (its
+    override's ``lora\\``, the old places, its system copy's, its base's); without one, the system model's
+    (:func:`ltx_lora_folders`). A LoRA name a higher folder has too is ``replaced``. ``picks`` (``lora:<kind>`` -> name)
+    chooses among the kinds that load once; ``lora-on:ltx-2.5:<name>`` switches a LoRA on or off (default:
+    :func:`default_on`). ``foreign`` names the base folder of a LoRA for another model (a family mismatch is not used).
 
-    Post-S13 U5: ``lora\\ltx-2.5\\`` first, then the old ``overrides\\lora\\`` (its entries flagged "move to"); one
-    candidate list, so ``picks`` (``lora:<kind>`` -> name) chooses among both for the kinds that load once.
-    ``foreign`` names the base folder of a LoRA for another model (a family mismatch is not used).
+    ``trained``: the actors' trained LoRAs, ``(video model, its trained\\ folder, that model's family)`` each (post-S13
+    L7; a bare folder: the training base's), read after the LoRA folders with the same checks and within the same
+    limits, offered only when trained on a model of ``family``; ``IATDN_DISABLE_OVERRIDES`` with ``lora`` disables the
+    LoRA folders, ``trained`` the trained LoRAs (never listed then).
     """
+    models = Path(root).parent
     model = lambda: transformer_model_keys(transformer())  # noqa: E731
-    folders = ltx_lora_folders(root, environ)
+    if folders is None or (environ if environ is not None else os.environ).get(LORA_DIR_ENV, "").strip():
+        folders = ltx_lora_folders(root, environ)
     kind_picks = {kind: name for kind in LORA_PICK_KINDS if (name := (picks or {}).get(lora_pick_key(kind)))}
-    switched = picks_module.switches(picks or {}, layout.LTX_BASE)  # post-S13 U5: on/off by hand (default on)
+    switched = picks_module.switches(picks or {}, layout.LTX_BASE)  # on/off by hand (L7: one key per LTX LoRA name)
     reports: list[SlotReport] = []
     loras: tuple[LoraIdentity, ...] = ()
     if LORA_SLOT in disabled:
-        for directory, _, prefix, _ in folders:
-            names = _names(directory)
+        for folder in folders:
+            names = tuple(n for n in _names(folder.path) if n.rstrip("\\").lower() not in folder.skip)
             if names:
-                reports.append(SlotReport(prefix, DISABLED, names, DISABLED_REASON))
+                reports.append(SlotReport(folder.group, DISABLED, names, DISABLED_REASON,
+                                          where=layout.shown(folder.path, models)))  # fmt: skip
     else:
         candidates: list[LoraCandidate] = []
-        for directory, ref_root, prefix, base in folders:
+        where: dict[int, Any] = {}
+        held: dict[str, tuple[int, str]] = {}  # LoRA name -> (the folder's index, where) that has it
+        for index, folder in enumerate(folders):
             try:
-                candidates += collect_loras(directory, model, hashes.sha256, ref_root, group=prefix, foreign=foreign)
+                found = collect_loras(folder.path, model, hashes.sha256, folder.ref_root, group=folder.group,
+                                      foreign=foreign, skip=folder.skip)  # fmt: skip
             except OSError as exc:
-                reports.append(SlotReport(prefix, REJECTED, _names(directory), f"unreadable: {exc}"))
-        moves = {prefix: base for _, _, prefix, base in folders}
-        off = [c for c in candidates if c.lora is not None and switched.get(c.name) is False]
+                reports.append(SlotReport(folder.group, REJECTED, _names(folder.path), f"unreadable: {exc}",
+                                          where=layout.shown(folder.path, models)))  # fmt: skip
+                continue
+            for c in found:
+                spot = layout.shown(folder.path / c.name, models)
+                key = c.name.lower().removesuffix(".safetensors")
+                if key in held and held[key][0] != index:
+                    reports.append(SlotReport(f"{c.group}/{c.name}", REPLACED, c.files,
+                                              f"{held[key][1]} has a LoRA of that name too; that one is used",
+                                              kind=None if c.lora is None else c.lora.kind, where=spot))  # fmt: skip
+                    continue
+                held.setdefault(key, (index, spot))
+                where[id(c)] = folder
+                candidates.append(c)
+        off = []
+        for c in candidates:
+            if c.lora is None:
+                continue
+            folder = where[id(c)]
+            wanted = switched.get(c.name)
+            if wanted is False or (wanted is None and not default_on(c.lora.kind, folder.source)):
+                off.append(c)
         candidates = [c for c in candidates if c not in off]
         for c in off:
-            base = moves.get(c.group)
-            reports.append(SlotReport(f"{c.group}/{c.name}", OFF, c.files, SWITCHED_OFF, kind=c.lora.kind,  # type: ignore[union-attr]
-                                      move_to=None if base is None else layout.legacy_lora_destination(root.parent, base, c.name)))
+            folder = where[id(c)]
+            by_default = switched.get(c.name) is None
+            reports.append(SlotReport(f"{c.group}/{c.name}", OFF, c.files,
+                                      SWITCHED_OFF_DEFAULT if by_default else SWITCHED_OFF, kind=c.lora.kind,  # type: ignore[union-attr]
+                                      move_to=legacy_lora_move(models, folder, c.name, c.lora.kind),  # type: ignore[union-attr]
+                                      where=layout.shown(folder.path / c.name, models), source=folder.source))  # fmt: skip
         loras, entries = apply_limits(candidates, (), kind_picks)
         for candidate, e in entries:
-            base = moves.get(candidate.group)
-            move_to = None if base is None else layout.legacy_lora_destination(root.parent, base, candidate.name)
+            folder = where[id(candidate)]
             reports.append(SlotReport(f"{candidate.group}/{e.name}", SELECTED if e.status == "selected" else REJECTED,
                                       e.files, e.reason, e.manifest, format=e.format, kind=e.kind,
-                                      move_to=move_to))  # fmt: skip
+                                      move_to=legacy_lora_move(models, folder, candidate.name, e.kind),
+                                      where=layout.shown(folder.path / candidate.name, models),
+                                      source=folder.source))  # fmt: skip
         reports += _pick_reports(candidates, loras, kind_picks)
-    if trained is not None:
-        try:
-            more = collect_loras(Path(trained), model, hashes.sha256, TRAINED_REF_ROOT, group="trained")
-        except OSError as exc:
-            return loras, (*reports, SlotReport("trained", REJECTED, _names(Path(trained)), f"unreadable: {exc}"))
+    if trained is not None and TRAINED_SLOT not in disabled:
+        if isinstance(trained, (str, Path)):
+            trained = [(layout.TRAINING_BASE, Path(trained), layout.LTX_FAMILY)]
+        more: list[LoraCandidate] = []
+        for base, folder, its_family in trained:
+            try:
+                found = collect_loras(Path(folder), model, hashes.sha256, f"overrides/video/{base}/{layout.TRAINED}",
+                                      group="trained", skip=TRAINED_SKIP)  # fmt: skip
+            except OSError as exc:
+                reports.append(SlotReport("trained", REJECTED, (), f"unreadable: {exc}"))
+                continue
+            for c in found:
+                reason = _trained_family_problem(c, base, its_family, family)
+                if reason is not None:
+                    reports.append(SlotReport(f"trained/{c.name}", REJECTED, c.files, reason,
+                                              kind=None if c.lora is None else c.lora.kind))  # fmt: skip
+                    continue
+                more.append(c)
         added, entries = apply_limits(more, loras)
         loras = (*loras, *added)
         reports += [SlotReport(f"trained/{e.name}", SELECTED if e.status == "selected" else REJECTED, e.files, e.reason,
-                               e.manifest, format=e.format, kind=e.kind) for _, e in entries]  # fmt: skip
+                               e.manifest, format=e.format, kind=e.kind, source=TRAINED_SLOT) for _, e in entries]  # fmt: skip
     return loras, tuple(reports)
+
+
+def _trained_family_problem(c: LoraCandidate, base: str, its_family: str | None, family: str) -> str | None:
+    """Why a trained LoRA is not offered for a model of ``family`` (post-S13 L7: the family it was trained on, from its
+    own header, else from the model folder it lives in), or None."""
+    recorded = None
+    if c.lora is not None:
+        try:
+            meta = read_safetensors_header(c.lora.path).metadata
+        except (FormatError, OSError):
+            meta = {}
+        recorded = meta.get(TRAINED_FAMILY_KEY) or None
+    trained_on = recorded or its_family
+    if trained_on is None:
+        return f"trained on {base}, whose family is not known: offered for no video model"
+    if trained_on != family:
+        return f"trained on {base} ({trained_on} family): offered only for a video model of that family"
+    return None
 
 
 def _pick_reports(candidates: list[LoraCandidate], loaded: tuple[LoraIdentity, ...],
@@ -756,20 +876,19 @@ def _lazy(read: Callable[[Path], Any], path: Path) -> Callable[[], Any]:
     return get
 
 
-def _override_identity(
-    role: str, root: Path, path: Path, hashes: HashCache, fmt: WeightFormat | None = None, assets_from: Path | None = None
-) -> FileIdentity:
-    ref = "overrides/" + path.relative_to(root).as_posix()
+def part_ref(source: str, slot: str, name: str) -> str:
+    """A part file's name in a bundle's identity (post-S13 L7): its tree, its role's slot and its file name - never the
+    model folder it is in, so moving a model's files between layouts or model folders keeps its bundle id (the
+    S11-U5 refs ``overrides/<slot>/<file>`` are exactly these)."""
+    return f"{'overrides' if source == layout.OVERRIDE else 'downloaded'}/{slot}/{name}"
+
+
+def _part_identity(role: str, slot: str, part: Any, hashes: HashCache, fmt: WeightFormat | None = None,
+                   assets_from: Path | None = None) -> FileIdentity:  # fmt: skip
     descriptor = fmt.descriptor if fmt is not None else NATIVE_FORMAT
-    return FileIdentity(role, OVERRIDE, ref, path, os.stat(path).st_size, hashes.sha256(path), descriptor, fmt,
-                        assets_from=assets_from)  # fmt: skip
-
-
-def _disabled_report(root: Path, slot: str) -> SlotReport | None:
-    """The report of a slot ignored by ``IATDN_DISABLE_OVERRIDES``: its entry names only (nothing is
-    opened or hashed); ``None`` when the slot is empty anyway."""
-    names = _names(root / slot)
-    return SlotReport(slot, DISABLED, names, DISABLED_REASON) if names else None
+    source = OVERRIDE if part.source == layout.OVERRIDE else DEFAULT
+    return FileIdentity(role, source, part_ref(part.source, slot, part.name), part.path, os.stat(part.path).st_size,
+                        hashes.sha256(part.path), descriptor, fmt, assets_from=assets_from)  # fmt: skip
 
 
 def _refusal(exc: BaseException) -> str:
@@ -783,142 +902,177 @@ def _chain_reason(outcome: picks_module.Outcome[Any]) -> str:
     return "no candidate passed its checks: " + "; ".join(f"{name}: {why}" for name, why in outcome.refused)
 
 
-def select_ltx_overrides(
-    root: Path, defaults: dict[str, Path], hashes: HashCache, disabled: frozenset[str] = frozenset(),
-    picks: dict[str, str] | None = None,
-) -> tuple[dict[str, FileIdentity], tuple[SlotReport, ...]]:
-    """Adopted LTX overrides by role, and a report for every non-empty LTX slot (LoRAs: :func:`select_lora_slot`).
+def _options(parts: Iterable[Any]) -> tuple[tuple[str, str, str], ...]:
+    return tuple((p.name, f"{p.where}\\{p.name}", p.source) for p in parts)
 
-    Post-S13 U5: every model file of a slot is a candidate; ``picks[slot]`` is tried first, then the others in
-    case-insensitive name order (:func:`.picks.run_chain`); the first that passes every check is adopted."""
-    headers = {slot: _lazy(read_safetensors_header, defaults[role]) for slot, role in LTX_SLOTS.items()}
-    adopted: dict[str, FileIdentity] = {}
-    reports: list[SlotReport] = []
-    for slot, role in LTX_SLOTS.items():
-        if slot in disabled:
-            if (report := _disabled_report(root, slot)) is not None:
-                reports.append(report)
-            continue
-        try:
-            contents = scan_slot(root, slot)
-            if contents is None:
+
+@dataclass(frozen=True)
+class ModelChoice:
+    """What a video or language model selection chose (post-S13 L7): the files by role, the reports, the model's name
+    (None: every candidate refused, the system default) and every model found (for Settings > Models)."""
+
+    files: dict[str, FileIdentity]
+    reports: tuple[SlotReport, ...]
+    model: Any
+    catalog: tuple[Any, ...]
+
+
+def select_video(
+    models: Path, lock: dict[str, FileIdentity], hashes: HashCache, disabled: frozenset[str] = frozenset(),
+    picks: dict[str, str] | None = None,
+) -> ModelChoice:
+    """The video model and its part files (post-S13 L7, ``models/containment.py``).
+
+    ``lock``: role -> the system ``ltx-2.5`` model's verified file. The model: the Owner's pick (``video-model``), else
+    the first found (override models first), else the next usable one, else the system default (the lock's files).
+    Each part: its candidates top first (override files, then system files, the lock's first); ``picks[slot]`` first;
+    the first that passes every header check (:func:`validate_ltx_file`, against the lock's components) is adopted; a
+    model whose part has no usable candidate is refused as a whole."""
+    from i_am_the_director_now.models import containment
+
+    picks = picks or {}
+    slot_lock = {slot: lock[role].path for slot, role in LTX_SLOTS.items()}
+    catalog = tuple(containment.scan_video(models, slot_lock, disabled))
+    headers = {slot: _lazy(read_safetensors_header, lock[role].path) for slot, role in LTX_SLOTS.items()}
+    by_name = {m.name: m for m in catalog}
+
+    def attempt(name: str) -> tuple[dict[str, FileIdentity], list[SlotReport]]:
+        model = by_name[name]
+        if model.refused:
+            raise SlotRejected(model.refused)
+        files: dict[str, FileIdentity] = {}
+        reports: list[SlotReport] = []
+        for slot, names in model.disabled:
+            reports.append(SlotReport(slot, DISABLED, names, DISABLED_REASON))
+        for where, problem in model.problems:
+            slot = where.rsplit("\\", 1)[-1]
+            reports.append(SlotReport(slot, REJECTED, (), problem, where=where))
+        for slot, role in LTX_SLOTS.items():
+            cands = model.parts[slot]
+            if all(p.lock for p in cands):
+                files[role] = lock[role]
                 continue
-            if not contents.files:
-                raise SlotRejected("ambiguous: no model file (only manifest.toml); keep one checkpoint or more plus an "
-                                   "optional manifest.toml")  # fmt: skip
-            by_name = {f.name: f for f in contents.files}
-            outcome = picks_module.run_chain(
-                list(by_name), (picks or {}).get(slot),
-                lambda name: validate_ltx_file(slot, by_name[name], headers, contents.manifest),
-                (SlotRejected, OSError), reason=_refusal,
-            )  # fmt: skip
-            several = len(by_name) > 1 or outcome.picked is not None
+            # The lock's file is a candidate only beside another system file (the per-slot picker chooses between them);
+            # otherwise it is the chain's end, the shipped default (as before L7).
+            beside = any(p.source == layout.SYSTEM and not p.lock for p in cands)
+            offered = [p for p in cands if beside or not p.lock]
+            by = {p.name: p for p in offered}
+            lock_part = next((p for p in cands if p.lock), None)
+
+            def check(n: str, slot: str = slot, role: str = role, by: dict = by) -> tuple[FileIdentity, Any]:
+                part = by[n]
+                if part.lock:
+                    return lock[role], None
+                manifest_path = part.path.parent / MANIFEST_NAME
+                manifest, fmt, borrow = validate_ltx_file(slot, part.path, headers,
+                                                          manifest_path if manifest_path.is_file() else None)  # fmt: skip
+                return _part_identity(role, slot, part, hashes, fmt, lock[role].path if borrow else None), manifest
+
+            outcome = picks_module.run_chain(list(by), picks.get(slot), check, (SlotRejected, OSError), reason=_refusal,
+                                             keep_order=True)  # fmt: skip
+            several = len(by) > 1 or outcome.picked is not None
             chain = dict(candidates=outcome.candidates, picked=outcome.picked, chosen=outcome.name,
-                         notes=outcome.notes) if several else {}  # fmt: skip
-            if outcome.name is None:
-                reports.append(SlotReport(slot, REJECTED, contents.names, _chain_reason(outcome), **chain))
-                continue
-            manifest, fmt, borrow = outcome.value
-            # The default's sha256 for borrowed assets is filled in by the resolver (from the verified bundle record).
-            adopted[role] = _override_identity(role, root, by_name[outcome.name], hashes, fmt,
-                                               defaults[role] if borrow else None)  # fmt: skip
-            reports.append(SlotReport(slot, SELECTED, contents.names, None, manifest, format=fmt.descriptor, **chain))
-        except SlotRejected as exc:
-            reports.append(SlotReport(slot, REJECTED, _names(root / slot), str(exc)))
-        except OSError as exc:
-            reports.append(SlotReport(slot, REJECTED, _names(root / slot), f"unreadable: {exc}"))
-    return adopted, tuple(reports)
+                         notes=outcome.notes, options=_options(offered)) if several else {}  # fmt: skip
+            if outcome.name is None and lock_part is None:
+                raise SlotRejected(f"{slot}: {_chain_reason(outcome)}")
+            identity, manifest = outcome.value if outcome.name is not None else (lock[role], None)
+            files[role] = identity
+            chosen = by[outcome.name] if outcome.name is not None else lock_part
+            refused_override = any(by[n].source == layout.OVERRIDE for n, _ in outcome.refused)
+            status = REJECTED if refused_override and chosen.source != layout.OVERRIDE else SELECTED
+            reason = _chain_reason(outcome) if status == REJECTED else None
+            reports.append(SlotReport(slot, status, tuple(by), reason, manifest,
+                                      format=identity.format, move_to=chosen.move_to, where=chosen.where,
+                                      source=chosen.source, **chain))  # fmt: skip
+        return files, reports
+
+    names = [m.name for m in catalog]
+    outcome = picks_module.run_chain(names, picks.get(picks_module.VIDEO_MODEL), attempt, (SlotRejected, OSError),
+                                     reason=_refusal, keep_order=True,
+                                     default=f"the system video model {layout.SYSTEM_VIDEO_MODEL} as downloaded")  # fmt: skip
+    reports: list[SlotReport] = []
+    if outcome.name is None:
+        files = dict(lock)
+        chosen = None
+    else:
+        files, reports = outcome.value
+        chosen = by_name[outcome.name]
+    if len(names) > 1 or outcome.picked is not None or outcome.refused:
+        reports.insert(0, SlotReport(picks_module.VIDEO_MODEL, SELECTED if chosen is not None else REJECTED,
+                                     tuple(names), None if chosen is not None else _chain_reason(outcome),
+                                     candidates=tuple(names), picked=outcome.picked, chosen=outcome.name,
+                                     notes=outcome.notes, options=tuple((m.name, m.where, m.source) for m in catalog)))  # fmt: skip
+    return ModelChoice(files, tuple(reports), chosen, catalog)
 
 
-DIRECTOR_TOP = "."  # the director candidate whose pair lies directly in director\ (post-S13 U5)
-
-
-def director_candidates(root: Path) -> dict[str, Path] | None:
-    """The director slot's candidates (post-S13 U5): ``.`` for a pair directly in ``director\\`` and one per subfolder
-    (``director\\<name>\\``); ``None`` when the slot is absent or empty."""
-    directory = root / DIRECTOR_SLOT
-    if not directory.is_dir():
-        return None
-    entries = sorted(directory.iterdir(), key=lambda p: p.name.lower())
-    if not entries:
-        return None
-    found: dict[str, Path] = {}
-    if any(e.is_file() and e.name.lower() != MANIFEST_NAME for e in entries):
-        found[DIRECTOR_TOP] = directory
-    for e in entries:
-        if e.is_dir():
-            found[e.name] = e
-    if not found:
-        raise SlotRejected(f"no model file (only {MANIFEST_NAME}); the director slot holds {DIRECTOR_MODEL_NAME} + "
-                           f"{DIRECTOR_MMPROJ_NAME}, directly or one pair per subfolder")  # fmt: skip
-    return found
-
-
-def _director_pair(folder: Path, nested: bool) -> tuple[Path, Path, Path | None]:
-    """The model, projector and manifest of one director candidate (its exact files checked)."""
-    entries = sorted((e for e in folder.iterdir() if e.is_file() or nested), key=lambda p: p.name.lower())
-    if nested and any(e.is_dir() for e in entries):
-        raise SlotRejected(f"contains folder(s) {', '.join(e.name for e in entries if e.is_dir())}; a director pair "
-                           "folder holds files only")  # fmt: skip
-    for e in entries:
-        if e.name.lower().endswith(PARTIAL_SUFFIXES):
-            raise SlotRejected(f"{e.name} looks like an unfinished download")
-    by_name = {f.name.lower(): f for f in entries if f.name.lower() != MANIFEST_NAME}
-    manifest = next((f for f in entries if f.name.lower() == MANIFEST_NAME), None)
-    unexpected = sorted(set(by_name) - set(DIRECTOR_PARTS))
-    if unexpected:
-        raise SlotRejected(
-            f"unexpected file(s) {', '.join(unexpected)}; the director slot holds exactly "
-            f"{DIRECTOR_MODEL_NAME} + {DIRECTOR_MMPROJ_NAME} (+ optional {MANIFEST_NAME})"
-        )
-    missing = [name for name in DIRECTOR_PARTS if name not in by_name]
-    if missing:
-        raise SlotRejected(
-            f"partial: {', '.join(missing)} missing; the director needs a model and its matching vision "
-            "projector (a text-only model cannot see the scene)"
-        )
-    return by_name[DIRECTOR_MODEL_NAME], by_name[DIRECTOR_MMPROJ_NAME], manifest
-
-
-def select_director_override(
-    root: Path, defaults: dict[str, Path], hashes: HashCache, disabled: frozenset[str] = frozenset(),
+def select_language(
+    models: Path, lock: dict[str, FileIdentity], hashes: HashCache, disabled: frozenset[str] = frozenset(),
     picks: dict[str, str] | None = None,
-) -> tuple[dict[str, FileIdentity], tuple[SlotReport, ...]]:
-    """The director pair (by role) when ``overrides\\director\\`` passes every header check.
+) -> ModelChoice:
+    """The language model the director runs and its two files (post-S13 L7): the Owner's pick (``director``), else the
+    first found (override models first), else the next usable one, else the system default (the lock's pair). A pair
+    other than the lock's passes :func:`validate_director_pair` against it; the director's startup probe has the last
+    word (``steering.director.start_director_service``)."""
+    from i_am_the_director_now.models import containment
 
-    Post-S13 U5: each pair is a candidate (:func:`director_candidates`); ``picks["director"]`` first, then the
-    others in case-insensitive name order; the first pair that passes every check is adopted."""
-    if DIRECTOR_SLOT in disabled:
-        report = _disabled_report(root, DIRECTOR_SLOT)
-        return {}, (report,) if report is not None else ()
-    try:
-        found = director_candidates(root)
-        if found is None:
-            return {}, ()
-        default_model = _lazy(read_gguf_header, defaults[DIRECTOR_PARTS[DIRECTOR_MODEL_NAME]])
-        default_mmproj = _lazy(read_gguf_header, defaults[DIRECTOR_PARTS[DIRECTOR_MMPROJ_NAME]])
+    model_role, mmproj_role = DIRECTOR.files
+    roles = {containment.MODEL_PART: model_role, containment.MMPROJ_PART: mmproj_role}
+    catalog = tuple(containment.scan_language(models, {p: lock[r].path for p, r in roles.items()}, disabled))
+    by_name = {m.name: m for m in catalog}
+    default_model = _lazy(read_gguf_header, lock[model_role].path)
+    default_mmproj = _lazy(read_gguf_header, lock[mmproj_role].path)
 
-        def attempt(name: str) -> tuple[Path, Path, dict[str, Any] | None]:
-            model, mmproj, manifest = _director_pair(found[name], name != DIRECTOR_TOP)
-            validate_director_pair(model, mmproj, default_model, default_mmproj)
-            return model, mmproj, (validate_director_manifest(manifest) if manifest is not None else None)
+    def attempt(name: str) -> tuple[dict[str, FileIdentity], dict[str, Any] | None]:
+        model = by_name[name]
+        if model.refused:
+            raise SlotRejected(model.refused)
+        parts = model.parts
+        if all(p.lock for p in parts.values()):
+            return {r: lock[r] for r in roles.values()}, None
+        validate_director_pair(parts[containment.MODEL_PART].path, parts[containment.MMPROJ_PART].path, default_model,
+                               default_mmproj)  # fmt: skip
+        manifest_path = parts[containment.MODEL_PART].path.parent / MANIFEST_NAME
+        manifest = validate_director_manifest(manifest_path) if manifest_path.is_file() else None
+        files = {}
+        for part, role in roles.items():
+            p = parts[part]
+            files[role] = lock[role] if p.lock else FileIdentity(
+                role, OVERRIDE if p.source == layout.OVERRIDE else DEFAULT, part_ref(p.source, DIRECTOR_SLOT, p.name),
+                p.path, os.stat(p.path).st_size, hashes.sha256(p.path))  # fmt: skip
+        return files, manifest
 
-        outcome = picks_module.run_chain(list(found), (picks or {}).get(DIRECTOR_SLOT), attempt, (SlotRejected, OSError),
-                                         reason=_refusal)  # fmt: skip
-        names = _names(root / DIRECTOR_SLOT)
-        several = len(found) > 1 or outcome.picked is not None
-        chain = dict(candidates=outcome.candidates, picked=outcome.picked, chosen=outcome.name,
-                     notes=outcome.notes) if several else {}  # fmt: skip
-        if outcome.name is None:
-            return {}, (SlotReport(DIRECTOR_SLOT, REJECTED, names, _chain_reason(outcome), **chain),)
-        model, mmproj, manifest = outcome.value
-        pair = {DIRECTOR_MODEL_NAME: model, DIRECTOR_MMPROJ_NAME: mmproj}
-        adopted = {role: _override_identity(role, root, pair[name], hashes) for name, role in DIRECTOR_PARTS.items()}
-        return adopted, (SlotReport(DIRECTOR_SLOT, SELECTED, names, None, manifest, **chain),)
-    except SlotRejected as exc:
-        return {}, (SlotReport(DIRECTOR_SLOT, REJECTED, _names(root / DIRECTOR_SLOT), str(exc)),)
-    except OSError as exc:
-        return {}, (SlotReport(DIRECTOR_SLOT, REJECTED, _names(root / DIRECTOR_SLOT), f"unreadable: {exc}"),)
+    names = [m.name for m in catalog]
+    outcome = picks_module.run_chain(names, picks.get(DIRECTOR_SLOT), attempt, (SlotRejected, OSError), reason=_refusal,
+                                     keep_order=True)  # fmt: skip
+    if DIRECTOR_SLOT in disabled:  # the overrides are not read: their entry names only
+        ignored = _names(layout.overrides_root(models) / DIRECTOR_SLOT) + tuple(
+            n for d in containment._subdirs(layout.kind_root(models, layout.OVERRIDE, layout.LANGUAGE))
+            for n in _names(d))  # fmt: skip
+        if ignored:
+            return ModelChoice({r: lock[r] for r in roles.values()},
+                               (SlotReport(DIRECTOR_SLOT, DISABLED, ignored, DISABLED_REASON),), None, catalog)
+    chosen = by_name.get(outcome.name) if outcome.name is not None else None
+    files, manifest = outcome.value if outcome.value is not None else ({r: lock[r] for r in roles.values()}, None)
+    overridden = [m for m in catalog if m.source == layout.OVERRIDE]
+    reports: tuple[SlotReport, ...] = ()
+    if overridden or len(names) > 1 or outcome.picked is not None or outcome.refused:
+        own = chosen is not None and chosen.source == layout.OVERRIDE
+        status = SELECTED if own or not outcome.refused else REJECTED
+        moved = chosen.move_to if chosen is not None else None
+        file_names = tuple(p.name for p in chosen.parts.values()) if chosen is not None else ()
+        reports = (SlotReport(DIRECTOR_SLOT, status, file_names, None if status == SELECTED else _chain_reason(outcome),
+                              manifest, candidates=tuple(names), picked=outcome.picked, chosen=outcome.name,
+                              notes=outcome.notes, move_to=moved, where=None if chosen is None else chosen.where,
+                              source=None if chosen is None else chosen.source,
+                              options=tuple((m.name, m.where, m.source) for m in catalog)),)  # fmt: skip
+    return ModelChoice(files, reports, chosen, catalog)
+
+
+def _disabled_report(root: Path, slot: str) -> SlotReport | None:
+    """The report of a slot ignored by ``IATDN_DISABLE_OVERRIDES``: its entry names only (nothing is
+    opened or hashed); ``None`` when the slot is empty anyway."""
+    names = _names(root / slot)
+    return SlotReport(slot, DISABLED, names, DISABLED_REASON) if names else None
 
 
 def _names(directory: Path) -> tuple[str, ...]:

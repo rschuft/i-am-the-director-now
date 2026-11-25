@@ -29,8 +29,10 @@
 
 .PARAMETER Models
     Download (only absent or corrupt files) and hash-verify the CPU director bundle and the
-    gated LTX-2.5 bundle into .local/models/downloaded/, update models.lock.json and write
-    the read-only .local/models/bundles.json. Bundles are independent: a refused gated LTX
+    gated LTX-2.5 bundle into .local/models/downloaded/ (post-S13 L7: the video model in
+    video/ltx-2.5/<part>/, the director in language/gemma-4-E2B/; files already verified in the
+    old folders ltx/ and director/ are kept there, never fetched again), update models.lock.json
+    and write the read-only .local/models/bundles.json. Bundles are independent: a refused gated LTX
     download prints one actionable message while the director bundle still completes.
     Equivalent to: .venv\Scripts\python.exe -I -m i_am_the_director_now.models fetch
 

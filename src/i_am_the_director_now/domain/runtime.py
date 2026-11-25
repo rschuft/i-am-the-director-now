@@ -3338,7 +3338,7 @@ def start_scene_runtime(
     disabled = disabled_slots()
     from i_am_the_director_now.training import export as trained_loras
 
-    removed = trained_loras.purge_scheduled(settings.training_dir)  # post-S13 L1b: deleted actors' LoRAs, before selection
+    removed = trained_loras.purge_scheduled(settings.training_dir, settings.trained_lora_dir)  # L1b/L7: deleted actors' LoRAs, first
     if removed:
         _startup_log.info("removed %d trained LoRA folder(s) of deleted actors", len(removed))
     from i_am_the_director_now.domain.models_in_use import ModelsContext

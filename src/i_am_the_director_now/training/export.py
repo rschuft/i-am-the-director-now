@@ -1,15 +1,18 @@
 """Exporting a trained LoRA into the app-owned trained-LoRA folder (post-S13 L1b); stdlib only, no torch.
 
-* **Id and layout.** ``<actor id>-<n>`` (``n`` counts the actor's trainings), one folder per LoRA in
-  ``<state>\\training\\loras\\`` (:attr:`Settings.trained_lora_dir`, scanned by the LoRA discovery after the override
-  slot) holding ``<id>.safetensors`` only: every value the app needs is in the file's own header.
+* **Id and layout.** ``<actor id>-<n>`` (``n`` counts the actor's trainings), one folder per LoRA in the video model
+  it was trained on: ``.local\\models\\overrides\\video\\ltx-2.5\\trained\\`` (post-S13 L7, the Owner's decision of
+  2026-11-25; :attr:`Settings.trained_lora_dir`, ``models.layout.trained_dir``; before L7 ``<state>\\training\\loras\\``,
+  no longer written), scanned by the LoRA discovery after the model's LoRA folders, holding ``<id>.safetensors`` only:
+  every value the app needs is in the file's own header.
 * **Metadata.** The trainer writes the factors without metadata; the export rewrites the safetensors header (the
   tensors' bytes are copied unchanged) with ``iatdn.trigger``, ``iatdn.base_model`` ("LTX-2.5 dev"), ``iatdn.kind``
   (``identity``), ``iatdn.actor_id``, ``iatdn.steps``, ``iatdn.recipe`` (JSON), ``iatdn.job_id``, ``iatdn.trainer``,
-  ``iatdn.dataset`` (counts and the set's hash) and ``iatdn.created``. The LoRA detection (``models/lora.py``) reads
-  the kind, base model and trigger from exactly these keys.
-* **Atomic.** The folder is written under ``training\\staging`` and renamed into place (same volume); a previous LoRA
-  of the same actor is moved to ``training\\retired`` in the same step, so the discovery sees one LoRA per actor and
+  ``iatdn.dataset`` (counts and the set's hash), ``iatdn.created`` and (post-S13 L7) ``iatdn.base_video_model`` and
+  ``iatdn.family`` (the video model and family it was trained on: the app offers it only for a model of that family).
+  The LoRA detection (``models/lora.py``) reads the kind, base model and trigger from exactly these keys.
+* **Atomic.** The folder is written under ``trained\\.staging`` and renamed into place (same volume); a previous LoRA
+  of the same actor is moved to ``trained\\retired`` in the same step, so the discovery sees one LoRA per actor and
   never a half-written file.
 * **Removal.** Deleting an actor schedules its trained LoRAs for removal (``training\\remove.json``); they are removed
   at the next app start, before the models are selected: the running launch may still have one fused, and its GPU
@@ -34,8 +37,9 @@ from pathlib import Path
 from typing import Any
 
 LORA_SUFFIX = ".safetensors"
-STAGING = "staging"
-RETIRED = "retired"
+STAGING = "staging"  # <training>\staging: a result being written
+RETIRED = "retired"  # <trained>\retired (post-S13 L7; before: <training>\retired)
+TRAINED_STAGING = ".staging"  # <trained>\.staging: a LoRA being written (same volume as its folder)
 REMOVALS = "remove.json"
 RESULTS = "results"  # post-S13 C2a: <training>\results\<lora id>\
 RESULT_FILE = "result.json"
@@ -52,11 +56,12 @@ def lora_id_for(actor_id: str, n: int) -> str:
     return f"{actor_id}-{n}"
 
 
-def next_version(training_dir: Path, actor_id: str) -> int:
-    """1 + the highest ``<actor id>-<n>`` among the actor's current and retired LoRAs."""
+def next_version(loras_dir: Path, actor_id: str) -> int:
+    """1 + the highest ``<actor id>-<n>`` among the actor's current and retired LoRAs (``loras_dir``: the trained
+    folder, post-S13 L7)."""
     pattern = re.compile(rf"^{re.escape(actor_id)}-(\d+)$")
     best = 0
-    for folder in (Path(training_dir) / "loras", Path(training_dir) / RETIRED):
+    for folder in (Path(loras_dir), Path(loras_dir) / RETIRED):
         try:
             names = [p.name for p in folder.iterdir()]
         except OSError:
@@ -92,8 +97,11 @@ def rewrite_metadata(source: Path, dest: Path, metadata: Mapping[str, str]) -> N
 
 
 def metadata_for(*, trigger: str, actor_id: str, job_id: str, steps: int, recipe: Mapping[str, Any], trainer: str,
-                 dataset: Mapping[str, Any], base_model: str) -> dict[str, str]:  # fmt: skip
+                 dataset: Mapping[str, Any], base_model: str, base_video_model: str = "ltx-2.5",
+                 family: str = "ltx") -> dict[str, str]:  # fmt: skip
     return {
+        "iatdn.base_video_model": base_video_model,
+        "iatdn.family": family,
         "iatdn.kind": "identity",
         "iatdn.trigger": trigger,
         "iatdn.base_model": base_model,
@@ -107,13 +115,14 @@ def metadata_for(*, trigger: str, actor_id: str, job_id: str, steps: int, recipe
     }
 
 
-def install(training_dir: Path, actor_id: str, lora_id: str, weights: Path, metadata: Mapping[str, str]) -> Path:
-    """Write ``<training>\\loras\\<lora id>\\<lora id>.safetensors`` atomically; retire the actor's earlier LoRAs.
+def install(loras_dir: Path, actor_id: str, lora_id: str, weights: Path, metadata: Mapping[str, str]) -> Path:
+    """Write ``<trained>\\<lora id>\\<lora id>.safetensors`` atomically; retire the actor's earlier LoRAs into
+    ``<trained>\\retired`` (``loras_dir``: the trained folder of the model it was trained on, post-S13 L7).
 
     Returns the new folder.
     """
-    training_dir = Path(training_dir)
-    loras, staging, retired = training_dir / "loras", training_dir / STAGING, training_dir / RETIRED
+    loras = Path(loras_dir)
+    staging, retired = loras / TRAINED_STAGING, loras / RETIRED
     for folder in (loras, staging, retired):
         folder.mkdir(parents=True, exist_ok=True)
     final = loras / lora_id
@@ -143,9 +152,9 @@ def earlier_loras(loras: Path, actor_id: str) -> list[Path]:
         return []
 
 
-def withdraw(training_dir: Path, lora_id: str) -> None:
+def withdraw(loras_dir: Path, training_dir: Path, lora_id: str) -> None:
     """Remove an installed LoRA that failed its checks (the export is undone), and its result."""
-    shutil.rmtree(Path(training_dir) / "loras" / lora_id, ignore_errors=True)
+    shutil.rmtree(Path(loras_dir) / lora_id, ignore_errors=True)
     shutil.rmtree(Path(training_dir) / RESULTS / lora_id, ignore_errors=True)
 
 
@@ -214,12 +223,13 @@ def scheduled(training_dir: Path) -> list[str]:
     return [str(x) for x in data if isinstance(x, str)] if isinstance(data, list) else []
 
 
-def purge_scheduled(training_dir: Path) -> list[str]:
-    """At startup: remove the scheduled actors' current and retired LoRAs; returns the removed folder names."""
+def purge_scheduled(training_dir: Path, loras_dir: Path) -> list[str]:
+    """At startup: remove the scheduled actors' current and retired LoRAs (in ``loras_dir``, the trained folder, post-S13
+    L7) and their results; returns the removed folder names."""
     training_dir = Path(training_dir)
     removed = []
     for actor_id in scheduled(training_dir):
-        for folder in (training_dir / "loras", training_dir / RETIRED, training_dir / RESULTS):
+        for folder in (Path(loras_dir), Path(loras_dir) / RETIRED, training_dir / RESULTS):
             for path in earlier_loras(folder, actor_id):
                 shutil.rmtree(path, ignore_errors=True)
                 if folder.name != RESULTS:

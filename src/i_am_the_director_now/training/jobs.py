@@ -182,13 +182,13 @@ def default_detect(settings: Any, folder: Path) -> Any:
     """The LoRA detection of one exported folder, against the default transformer's keys (raises LoraRejected)."""
     from i_am_the_director_now.models.formats import read_safetensors_header
     from i_am_the_director_now.models.lora import _validate_folder, transformer_model_keys
-    from i_am_the_director_now.models.overrides import TRAINED_REF_ROOT
+    from i_am_the_director_now.models.layout import TRAINED, TRAINING_BASE
     from i_am_the_director_now.models.resolver import resolve_bundle
     from i_am_the_director_now.models.training_assets import sha256_file
 
     transformer = next(p for k, p in resolve_bundle(settings, "ltx").files.items() if k.startswith("diffusion_models/"))
     return _validate_folder(Path(folder), lambda: transformer_model_keys(read_safetensors_header(transformer)),
-                            sha256_file, TRAINED_REF_ROOT)  # fmt: skip
+                            sha256_file, f"overrides/video/{TRAINING_BASE}/{TRAINED}")  # fmt: skip (post-S13 L7)
 
 
 class TrainingRunner:
@@ -262,8 +262,9 @@ class TrainingRunner:
         """An actor was deleted: its trained LoRAs are removed at the next app start (``training/export.py``); post-S13
         C2c: its jobs' folders (the copied crops and the prepared images) are removed now (none of its jobs runs)."""
         training_dir = Path(self.settings.training_dir)
-        if export.earlier_loras(training_dir / "loras", actor_id) or \
-                export.earlier_loras(training_dir / export.RETIRED, actor_id):  # fmt: skip
+        loras_dir = Path(self.settings.trained_lora_dir)  # post-S13 L7: in the video model it was trained on
+        if export.earlier_loras(loras_dir, actor_id) or \
+                export.earlier_loras(loras_dir / export.RETIRED, actor_id):  # fmt: skip
             export.schedule_removal(training_dir, actor_id)
         with self._lock:
             running = None if self._live is None else self._live.job_id
@@ -860,25 +861,28 @@ class TrainingRunner:
             done.update(event)
 
     def _export(self, live: _Live, done: dict[str, Any], summary: dict[str, Any]) -> str:
+        from i_am_the_director_now.models import layout
         from i_am_the_director_now.models.lora import IDENTITY, LoraRejected
 
         weights = Path(done["checkpoint"])
         training_dir = Path(self.settings.training_dir)
-        lora_id = export.lora_id_for(live.actor_id, export.next_version(training_dir, live.actor_id))
+        loras_dir = Path(self.settings.trained_lora_dir)  # post-S13 L7: overrides\video\ltx-2.5\trained
+        lora_id = export.lora_id_for(live.actor_id, export.next_version(loras_dir, live.actor_id))
         metadata = export.metadata_for(trigger=live.trigger, actor_id=live.actor_id, job_id=live.job_id,
                                        steps=int(done.get("step") or self.steps), recipe=recipe.recipe_summary(self.steps),
-                                       trainer=TRAINER, dataset=summary, base_model=recipe.BASE_MODEL_LABEL)  # fmt: skip
+                                       trainer=TRAINER, dataset=summary, base_model=recipe.BASE_MODEL_LABEL,
+                                       base_video_model=layout.TRAINING_BASE, family=layout.LTX_FAMILY)  # fmt: skip
         try:
-            folder = export.install(training_dir, live.actor_id, lora_id, weights, metadata)
+            folder = export.install(loras_dir, live.actor_id, lora_id, weights, metadata)
         except (OSError, export.ExportError) as exc:
             raise TrainingFailed(f"the LoRA could not be saved: {exc}") from None
         try:
             found = self._detect(self.settings, folder)
         except (LoraRejected, OSError) as exc:
-            export.withdraw(training_dir, lora_id)
+            export.withdraw(loras_dir, training_dir, lora_id)
             raise TrainingFailed(f"the saved LoRA did not pass the LoRA checks: {exc}") from None
         if found.kind != IDENTITY or found.trigger != live.trigger:
-            export.withdraw(training_dir, lora_id)
+            export.withdraw(loras_dir, training_dir, lora_id)
             raise TrainingFailed(f"the saved LoRA was detected as {found.kind} with trigger {found.trigger!r}")
         try:
             self._save_result(live, lora_id, int(done.get("step") or self.steps))

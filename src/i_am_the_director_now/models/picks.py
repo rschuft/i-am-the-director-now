@@ -31,6 +31,8 @@ ORDER_RULE = "case-insensitive name order"
 # The picker keys. Override slots use the slot's own name.
 LORA_KIND_PREFIX = "lora:"  # + an LTX LoRA kind that loads once (reference-adapter, reference-sheet)
 IMAGE_MODEL = "image-model"
+VIDEO_MODEL = "video-model"  # post-S13 L7: the video model folder (<tree>\video\<model>)
+DIRECTOR = "director"  # post-S13 L7: the language model folder the director runs (<tree>\language\<model>)
 IMAGE_LORA_PREFIX = "image-lora:"  # + <family>:<role>
 # A LoRA switched on or off by hand (the Owner's scope addition of 2026-11-24: "The redo of the layout and the lora
 # directory structure should make it easier to provide default or override lora for either the image generation or the
@@ -113,11 +115,12 @@ class Outcome(Generic[T]):
 def run_chain(
     candidates: Sequence[str], picked: str | None, attempt: Callable[[str], T],
     refused: tuple[type[BaseException], ...], *, default: str = "the shipped default (no override)",
-    reason: Callable[[BaseException], str] = str,
+    reason: Callable[[BaseException], str] = str, keep_order: bool = False,
 ) -> Outcome[T]:
-    """Try ``picked`` (when it is a candidate), then every other candidate in :func:`order`; the first ``attempt``
-    that does not raise one of ``refused`` wins. Notes say what happened at every step."""
-    ordered = order(candidates)
+    """Try ``picked`` (when it is a candidate), then every other candidate in :func:`order` (``keep_order``, post-S13
+    L7: in the given order, e.g. override files before system files); the first ``attempt`` that does not raise one of
+    ``refused`` wins. Notes say what happened at every step."""
+    ordered = list(candidates) if keep_order else order(candidates)
     notes: list[str] = []
     if picked is not None and picked not in ordered:
         notes.append(f"the picked {picked} is not there any more")

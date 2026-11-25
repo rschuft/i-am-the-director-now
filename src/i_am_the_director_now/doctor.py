@@ -354,7 +354,7 @@ class BundleState:
 
 def bundle_states(ctx: Context) -> list[BundleState]:
     """Compare models.lock.json with the verified manifest and the files on disk (sizes; --deep: SHA-256)."""
-    from i_am_the_director_now.models.manifest import BUNDLE_SPECS, ModelLock, files_digest, read_bundle_manifest
+    from i_am_the_director_now.models.manifest import BUNDLE_SPECS, ModelLock, files_digest, local_file, read_bundle_manifest
 
     lock = ModelLock.load(ctx.settings.models_lock_file)
     try:
@@ -373,8 +373,8 @@ def bundle_states(ctx: Context) -> list[BundleState]:
         problems: list[str] = []
         for f in locked.files:
             record = local.get(f.path)
-            folder = ctx.settings.models_downloaded_dir.joinpath(*BUNDLE_SPECS[name].directory.split("/"))
-            path = Path(record["local_path"]) if record else folder / f.path
+            # Post-S13 L7: where the layout puts it, else where the manifest recorded it, else U5's folder.
+            path = local_file(ctx.settings.models_downloaded_dir, BUNDLE_SPECS[name], f.path, record)
             size = path.stat().st_size if path.is_file() else -1
             if size != f.bytes:
                 missing_bytes += f.bytes
@@ -416,9 +416,10 @@ def check_models(ctx: Context, states: Sequence[BundleState] | None = None) -> l
     for state in states if states is not None else bundle_states(ctx):
         name = f"models.{state.name}"
         spec = BUNDLE_SPECS.get(state.name)
-        if spec is not None and spec.on_request:  # post-S13 L6: a system image-edit model or LoRA (models.image)
+        if spec is not None and spec.on_request:  # post-S13 L6/L7: a system image-edit model or LoRA, a video LoRA
+            what = "video LoRA (system)" if spec.directory.startswith("video/") else "image-edit (system)"
             checks.append(Check(name, OK if state.installed or not state.missing_bytes and "not installed" in
-                                state.detail else WARN, f"image-edit (system): {state.detail}",
+                                state.detail else WARN, f"{what}: {state.detail}",
                                 "" if state.installed else f"re-fetch it: python -m i_am_the_director_now.models "
                                 f"fetch --bundle {state.name}"))  # fmt: skip
             continue
@@ -554,7 +555,9 @@ def check_overrides(ctx: Context) -> Check:
     them; the LTX LoRAs found in the old ``overrides\\lora\\`` and image models or LoRAs in U5's top-level ``image\\``
     or ``lora\\<image base>\\`` are flagged with where they belong)."""
     from i_am_the_director_now.models import layout
-    from i_am_the_director_now.models.overrides import DISABLED, DISABLED_REASON, SLOTS, disabled_slots, unknown_entries
+    from i_am_the_director_now.models.overrides import (
+        DISABLED, DISABLED_REASON, KNOWN_FOLDERS, SLOTS, disabled_slots, unknown_entries,
+    )  # fmt: skip
 
     invalid = check_overrides_setting(ctx)
     if invalid is not None:
@@ -562,16 +565,32 @@ def check_overrides(ctx: Context) -> Check:
     disabled = disabled_slots(ctx.base_env)
     root = ctx.settings.models_overrides_dir
     used = sorted(s for s in SLOTS if (root / s).is_dir() and any((root / s).iterdir()))
+    # Post-S13 L7: the contained video and language models in overrides\ (the model folders' names only).
+    used += [f"{kind}\\{p.name}" for kind in (layout.VIDEO, layout.LANGUAGE) if (root / kind).is_dir()
+             for p in sorted((root / kind).iterdir(), key=lambda p: p.name.lower()) if p.is_dir()]  # fmt: skip
     ignored = [s for s in used if s in disabled]
     used = [s for s in used if s not in disabled]
     unknown = unknown_entries(root)
     if unknown:
         return Check("overrides", WARN, "; ".join(r.reason for r in unknown[:3]),
-                     rf"move or delete it; slots are {', '.join(SLOTS)}")  # fmt: skip
+                     rf"move or delete it; known folders: {', '.join(KNOWN_FOLDERS)}")  # fmt: skip
     models = layout.models_root(ctx.settings)
     lora_slot = root / layout.LORA
-    old = [(lora_slot, "lora\\ltx-2.5\\")] if lora_slot.is_dir() and any(
+    old = [(lora_slot, "overrides\\video\\ltx-2.5\\lora\\")] if lora_slot.is_dir() and any(
         p.name not in layout.IMAGE_BASES for p in lora_slot.iterdir()) else []  # fmt: skip
+    # Post-S13 L7: the S11-U5 slot folders, U5's lora\ltx-2.5\ and the lock's old folders are old layouts.
+    old += [(root / s, f"overrides\\video\\ltx-2.5\\{s}\\") for s in layout.VIDEO_PARTS
+            if s not in disabled and (root / s).is_dir() and any((root / s).iterdir())]  # fmt: skip
+    if layout.LEGACY_DIRECTOR not in disabled and (root / layout.LEGACY_DIRECTOR).is_dir() and any((root / layout.LEGACY_DIRECTOR).iterdir()):
+        old.append((root / layout.LEGACY_DIRECTOR, "overrides\\language\\<model>\\"))
+    ltx_loras = layout.lora_base_dir(models, layout.LTX_BASE)
+    if ltx_loras.is_dir() and any(ltx_loras.iterdir()):
+        old.append((ltx_loras, "downloaded\\video\\ltx-2.5\\lora\\ (the app's) or overrides\\video\\ltx-2.5\\lora\\ (yours)"))
+    for legacy, dest in (("ltx", "downloaded\\video\\ltx-2.5\\<slot>\\"),
+                         (layout.LEGACY_DIRECTOR, "downloaded\\language\\gemma-4-E2B\\")):  # fmt: skip
+        folder = layout.system_root(models) / legacy
+        if folder.is_dir() and any(p.name != ".cache" for p in folder.iterdir()):
+            old.append((folder, dest))
     image_bases = [p for top in (lora_slot, layout.lora_root(models)) for p in (top / b for b in layout.IMAGE_BASES)
                    if p.is_dir() and any(p.iterdir())]  # fmt: skip
     old += [(p, f"overrides\\image\\{p.name}\\lora\\") for p in image_bases]

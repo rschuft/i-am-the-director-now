@@ -66,8 +66,9 @@ def test_without_a_state_root_the_state_stays_under_local(tmp_path: Path) -> Non
     assert settings.state_root is None
     assert (settings.config_dir, settings.data_dir, settings.media_dir, settings.logs_dir, settings.cast_dir,
             settings.training_dir) == tuple(local / n for n in STATE_DIRS)
-    # post-S13 L1b: training jobs and the trained LoRAs are state; the training venv is tooling
-    assert settings.trained_lora_dir == local / "training" / "loras"
+    # post-S13 L1b: training jobs are state; the training venv is tooling; post-S13 L7: the trained LoRAs live in the
+    # video model they were trained on
+    assert settings.trained_lora_dir == local / "models" / "overrides" / "video" / "ltx-2.5" / "trained"
     assert settings.training_jobs_dir == local / "training" / "jobs"
     assert settings.training_venv_dir == local / "tools" / "training-venv"
     assert settings.state_db_file == local / "data" / "state.sqlite3"
@@ -84,8 +85,9 @@ def test_a_state_root_moves_every_state_path_and_nothing_else(tmp_path: Path) ->
         assert path.is_relative_to(scratch.resolve()) and not path.is_relative_to(plain.local_dir), name
     assert settings.config_dir == scratch.resolve() / "config" and settings.logs_dir == scratch.resolve() / "logs"
     assert settings.cast_dir == scratch.resolve() / "cast"  # post-S13 L1a: the cast moves with the state
-    # post-S13 L1b: so do the training jobs and the trained LoRAs (a test never adds a LoRA to the Owner's launch)
-    assert settings.trained_lora_dir == scratch.resolve() / "training" / "loras"
+    # post-S13 L1b: so do the training jobs and (L7: under <state root>/models) the trained LoRAs (a test never adds a
+    # LoRA to the Owner's models)
+    assert settings.trained_lora_dir == scratch.resolve() / "models" / "overrides" / "video" / "ltx-2.5" / "trained"
     for unchanged in ("ffmpeg_config_file", "models_downloaded_dir", "models_overrides_dir", "bundle_manifest_file",
                       "cache_dir", "tools_dir", "upstream_dir", "local_dir", "default_director_prompt",
                       "face_detector_dir", "training_venv_dir", "training_models_dir"):

@@ -191,3 +191,35 @@ def test_the_render_records_the_model_notes(monkeypatch) -> None:
     media.model_notes = lambda bundle: {"bundle_id": bundle, "notes": ["video_vae: using A, the first usable one found"]}
     media.package(SimpleNamespace(model_bundle_id=GPU), None, None)
     assert seen["models"] == {"bundle_id": GPU, "notes": ["video_vae: using A, the first usable one found"]}
+
+
+def test_the_video_image_and_language_sections_list_every_model_with_its_parts_and_a_model_picker(tmp_path) -> None:
+    """Post-S13 L7: Settings > Models: each video and language model with its parts (source and path), the video-model
+    picker, applied at the next scene start like the other video picks."""
+    rig = ModelsRig(tmp_path)
+    models = rig.site.settings.models_overrides_dir.parent
+    other = models / "downloaded" / "video" / "ltx-remix"
+    tmo.write_safetensors(other / "transformer" / "remix.safetensors", tmo.STRUCTURES["transformer"], fill=5)
+    (other / "video-model.toml").write_text('base = "ltx-2.5"\n', encoding="utf-8")
+    with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as c:
+        assert c.get("/").status_code == 200
+        view = c.get("/api/settings/models").json()["models"]
+        titles = [g["title"] for g in view["groups"]]
+        assert titles[:3] == ["Video", "Language (the director, on the CPU)",
+                              "Image (Cast reference sheets, starting images, end-frame hold)"]  # fmt: skip
+        ltx = _component(view, "video", "video-model:ltx-2.5")
+        assert ltx["state"] == "in use" and ltx["source"] == "override"  # the old overrides\video_vae overlays it
+        parts = {p["name"]: (p["source"], p["path"]) for p in ltx["parts"]}
+        assert parts["video_vae"] == ("override", r".local\models\overrides\video_vae\A-vae.safetensors")
+        assert parts["transformer"][0] == "system" and parts["transformer"][1].startswith(r".local\models\downloaded\ltx")
+        assert any(r"move to .local\models\downloaded\video\ltx-2.5\transformer" in n for n in ltx["notes"])
+        assert [o["name"] for o in ltx["picker"]["options"]] == ["ltx-2.5", "ltx-remix"]
+        remix = _component(view, "video", "video-model:ltx-remix")
+        assert remix["state"] == "available" and remix["source"] == "system"
+        lang = _component(view, "director", "language-model:gemma-4-E2B")
+        assert {p["name"] for p in lang["parts"]} == {"model", "vision projector (mmproj)"}
+        r = c.put("/api/settings/model-pick", json={"key": "video-model", "choice": "ltx-remix"})
+        assert r.status_code == 200
+        video = next(g for g in r.json()["models"]["groups"] if g["id"] == "video")
+        assert video["bundle"]["pending"] is False or video["bundle"]["loaded"] is None
+        assert _component(r.json()["models"], "video", "video-model:ltx-remix")["state"] == "in use"

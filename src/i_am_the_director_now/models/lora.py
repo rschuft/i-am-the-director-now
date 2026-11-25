@@ -564,12 +564,15 @@ def _validate_file(
 def collect_loras(
     directory: Path, model: Callable[[], dict[str, tuple[str, tuple[int, ...]]]], sha256: Callable[[Path], str],
     ref_root: str = "overrides/lora", *, group: str = "", foreign: Foreign | None = None,
+    skip: frozenset[str] = frozenset(),
 ) -> list[LoraCandidate]:
-    """Every entry of a LoRA folder with its header checks (no limits applied; post-S13 U5). An absent folder: none."""
+    """Every entry of a LoRA folder with its header checks (no limits applied; post-S13 U5). An absent folder: none.
+    ``skip`` (post-S13 L7): entry names (lower case) that are not LoRAs of this folder (an image base's old folder in
+    overrides\\lora\\, reported by the image detection; a trained\\ folder's retired\\ and .staging\\)."""
     if not directory.is_dir():
         return []
     found: list[LoraCandidate] = []
-    entries = _entries(directory)
+    entries = [e for e in _entries(directory) if e.name.lower() not in skip]
     folders = {e.name.lower() for e in entries if e.is_dir()}
     for entry in entries:
         loose = not entry.is_dir()

@@ -52,9 +52,12 @@ def test_ltx_loras_are_read_from_the_base_folder_and_the_old_place_with_a_move_f
     gpu = select_bundle(site.settings, "ltx", picks={})
     assert gpu.reference_sheet.ref == "lora/ltx-2.5/ic-lora-ingredients/lora.safetensors"
     assert gpu.reference_adapter.ref == "overrides/lora/licon-msr-v2/lora.safetensors"
-    assert slot(gpu, "lora/ltx-2.5/ic-lora-ingredients").move_to is None
-    assert slot(gpu, "lora/licon-msr-v2").move_to == r".local\models\lora\ltx-2.5\licon-msr-v2"
-    assert "lora/licon-msr-v2: move to .local\\models\\lora\\ltx-2.5\\licon-msr-v2" in gpu.selection_notes()
+    # Post-S13 L7: both are old places now; a LoRA of a known role in U5's lora\ltx-2.5\ was the maintainers' (system),
+    # any LoRA in overrides\lora\ the Owner's (override). The identity refs stay as they were.
+    assert slot(gpu, "lora/ltx-2.5/ic-lora-ingredients").move_to == \
+        r".local\models\downloaded\video\ltx-2.5\lora\ic-lora-ingredients"  # fmt: skip
+    assert slot(gpu, "lora/licon-msr-v2").move_to == r".local\models\overrides\video\ltx-2.5\lora\licon-msr-v2"
+    assert "lora/licon-msr-v2: move to .local\\models\\overrides\\video\\ltx-2.5\\lora\\licon-msr-v2" in gpu.selection_notes()
 
 
 def test_image_models_and_loras_are_found_in_the_new_layout_and_flagged_in_the_old(tmp_path) -> None:
@@ -173,13 +176,16 @@ def test_director_pairs_in_subfolders_are_candidates(site) -> None:  # noqa: F81
         tmo.write_model(d / sub / "model.gguf")
         tmo.write_mmproj(d / sub / "mmproj.gguf")
     first = select_bundle(site.settings, "director", picks={})
-    assert slot(first, "director").chosen == "alpha"
-    assert any(f.ref == "overrides/director/alpha/model.gguf" for f in first.identity)
+    assert slot(first, "director").chosen == "alpha"  # post-S13 L7: each subfolder is a language model of its name
+    assert slot(first, "director").move_to == r".local\models\overrides\language\alpha"
+    assert first.files[tmo.DIRECTOR.files[0]] == d / "alpha" / "model.gguf"
+    assert any(f.ref == "overrides/director/model.gguf" for f in first.identity)  # the role and file name (L7)
     picked = select_bundle(site.settings, "director", picks={"director": "zeta"})
-    assert any(f.ref == "overrides/director/zeta/model.gguf" for f in picked.identity)
+    assert picked.files[tmo.DIRECTOR.files[0]] == d / "zeta" / "model.gguf"
+    assert picked.bundle_id == first.bundle_id  # the same bytes under another folder: the same model (L7)
     (d / "zeta" / "mmproj.gguf").unlink()
     fallback = slot(select_bundle(site.settings, "director", picks={"director": "zeta"}), "director")
-    assert fallback.chosen == "alpha" and "partial: mmproj.gguf missing" in fallback.notes[0]
+    assert fallback.chosen == "alpha" and "incomplete: no vision projector (mmproj)" in fallback.notes[0]
 
 
 def test_a_lora_kind_that_loads_once_is_picked_among_its_candidates(site) -> None:  # noqa: F811

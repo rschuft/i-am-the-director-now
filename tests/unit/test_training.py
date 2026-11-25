@@ -141,31 +141,36 @@ def test_the_export_adds_metadata_the_detection_reads_and_keeps_the_tensors(tmp_
     assert fmt.ranks == (2,) and len(fmt.targets) == 2 and fmt.prefixed
 
 
+def _loras(folder: Path) -> list[str]:
+    """The LoRA folders of a trained\\ folder (its retired\\ and .staging\\ aside, post-S13 L7)."""
+    return sorted(p.name for p in folder.iterdir() if p.name not in (export.RETIRED, export.TRAINED_STAGING))
+
+
 def test_install_is_atomic_and_keeps_one_lora_per_actor(tmp_path) -> None:
-    training = tmp_path / "training"
+    trained = tmp_path / "models" / "overrides" / "video" / "ltx-2.5" / "trained"  # post-S13 L7: in its video model
     weights = write_safetensors(tmp_path / "w.safetensors", lora_tensors())
     actor = "actor_00000000000000aa"
-    assert export.next_version(training, actor) == 1
-    first = export.install(training, actor, export.lora_id_for(actor, 1), weights, _metadata())
-    assert first == training / "loras" / f"{actor}-1" and [p.name for p in first.iterdir()] == [f"{actor}-1.safetensors"]
-    assert export.next_version(training, actor) == 2
-    second = export.install(training, actor, export.lora_id_for(actor, 2), weights, _metadata())
-    assert sorted(p.name for p in (training / "loras").iterdir()) == [second.name]  # the earlier one is retired
-    assert (training / "retired" / f"{actor}-1").is_dir() and export.next_version(training, actor) == 3
-    assert not any((training / "staging").iterdir())
+    assert export.next_version(trained, actor) == 1
+    first = export.install(trained, actor, export.lora_id_for(actor, 1), weights, _metadata())
+    assert first == trained / f"{actor}-1" and [p.name for p in first.iterdir()] == [f"{actor}-1.safetensors"]
+    assert export.next_version(trained, actor) == 2
+    second = export.install(trained, actor, export.lora_id_for(actor, 2), weights, _metadata())
+    assert _loras(trained) == [second.name]  # the earlier one is retired
+    assert (trained / "retired" / f"{actor}-1").is_dir() and export.next_version(trained, actor) == 3
+    assert not any((trained / ".staging").iterdir())
     with pytest.raises(export.ExportError):
-        export.install(training, actor, second.name, weights, _metadata())
+        export.install(trained, actor, second.name, weights, _metadata())
 
 
 def test_deleted_actors_loras_are_removed_at_the_next_start(tmp_path) -> None:
-    training = tmp_path / "training"
+    training, trained = tmp_path / "training", tmp_path / "trained"
     weights = write_safetensors(tmp_path / "w.safetensors", lora_tensors())
     for actor in ("actor_00000000000000aa", "actor_00000000000000bb"):
-        export.install(training, actor, export.lora_id_for(actor, 1), weights, _metadata(actor=actor))
+        export.install(trained, actor, export.lora_id_for(actor, 1), weights, _metadata(actor=actor))
     export.schedule_removal(training, "actor_00000000000000aa")
-    assert (training / "loras" / "actor_00000000000000aa-1").is_dir()  # the running launch may have it fused
-    assert export.purge_scheduled(training) == ["actor_00000000000000aa-1"]
-    assert sorted(p.name for p in (training / "loras").iterdir()) == ["actor_00000000000000bb-1"]
+    assert (trained / "actor_00000000000000aa-1").is_dir()  # the running launch may have it fused
+    assert export.purge_scheduled(training, trained) == ["actor_00000000000000aa-1"]
+    assert _loras(trained) == ["actor_00000000000000bb-1"]
     assert export.scheduled(training) == []
 
 
@@ -176,22 +181,35 @@ def _transformer_header(tmp_path: Path):
 
 
 def test_trained_loras_load_after_the_override_slot_within_the_limits(tmp_path) -> None:
-    overrides, training = tmp_path / "overrides", tmp_path / "training"
+    overrides = tmp_path / "overrides"
+    trained = overrides / "video" / "ltx-2.5" / "trained"  # post-S13 L7
     weights = write_safetensors(tmp_path / "w.safetensors", lora_tensors())
     write_safetensors(overrides / "lora" / "mine" / "mine.safetensors", lora_tensors(), {"iatdn.trigger": "mine"})
     for actor in ("actor_00000000000000aa", "actor_00000000000000bb"):
-        export.install(training, actor, export.lora_id_for(actor, 1), weights, _metadata(trigger=actor[-6:], actor=actor))
+        export.install(trained, actor, export.lora_id_for(actor, 1), weights, _metadata(trigger=actor[-6:], actor=actor))
     hashes = HashCache(tmp_path / "hashes.json")
-    found, reports = select_lora_slot(overrides, _transformer_header(tmp_path), hashes, trained=training / "loras")
+    found, reports = select_lora_slot(overrides, _transformer_header(tmp_path), hashes, trained=trained)
     assert [lo.id for lo in found] == ["mine", "actor_00000000000000aa-1"]  # identity LoRAs: two at most
-    assert found[1].ref == "training/loras/actor_00000000000000aa-1/actor_00000000000000aa-1.safetensors"
+    assert found[1].ref == ("overrides/video/ltx-2.5/trained/actor_00000000000000aa-1/"
+                            "actor_00000000000000aa-1.safetensors")  # fmt: skip
     assert found[1].trigger == "0000aa" and found[1].base_model == "LTX-2.5 dev"
     by_slot = {r.slot: r for r in reports}
     assert by_slot["trained/actor_00000000000000bb-1"].status == "rejected"
     assert "over the limit" in by_slot["trained/actor_00000000000000bb-1"].reason
     # The override slot switched off: the trained LoRAs still load (they are the app's own).
     found, _ = select_lora_slot(overrides, _transformer_header(tmp_path), hashes, frozenset({"lora"}),
-                                trained=training / "loras")  # fmt: skip
+                                trained=trained)  # fmt: skip
+    assert [lo.id for lo in found] == ["actor_00000000000000aa-1", "actor_00000000000000bb-1"]
+    # Post-S13 L7: IATDN_DISABLE_OVERRIDES=trained ignores them (never listed); a LoRA trained on another family is not
+    # offered for this one.
+    found, _ = select_lora_slot(overrides, _transformer_header(tmp_path), hashes, frozenset({"lora", "trained"}),
+                                trained=trained)  # fmt: skip
+    assert found == ()
+    found, reports = select_lora_slot(overrides, _transformer_header(tmp_path), hashes, frozenset({"lora"}),
+                                      trained=trained, family="wan")  # their header says ltx  # fmt: skip
+    assert found == () and "offered only for a video model of that family" in reports[-1].reason
+    found, _ = select_lora_slot(overrides, _transformer_header(tmp_path), hashes, frozenset({"lora"}),
+                                trained=[("ltx-2.5", trained, "ltx")])  # fmt: skip
     assert [lo.id for lo in found] == ["actor_00000000000000aa-1", "actor_00000000000000bb-1"]
     found, _ = select_lora_slot(overrides, _transformer_header(tmp_path), hashes)  # no trained folder: as before L1b
     assert [lo.id for lo in found] == ["mine"]
@@ -442,7 +460,9 @@ def test_a_job_trains_exports_detects_binds_and_restarts_rendering(job_rig) -> N
     rig.host.loaded = [f"{aid}-2"]
     rig.runner.start(aid)
     assert rig.wait()["lora_id"] == f"{aid}-2"
-    assert [p.name for p in rig.settings.trained_lora_dir.iterdir()] == [f"{aid}-2"]
+    assert _loras(rig.settings.trained_lora_dir) == [f"{aid}-2"]
+    assert header.metadata["iatdn.base_video_model"] == "ltx-2.5" and header.metadata["iatdn.family"] == "ltx"
+    assert rig.settings.trained_lora_dir == rig.settings.state_root / "models" / "overrides" / "video" / "ltx-2.5" / "trained"
 
 
 def test_a_lora_not_loaded_or_a_worker_that_does_not_restart_is_said_plainly(job_rig) -> None:
@@ -547,7 +567,7 @@ def test_a_lora_the_detection_refuses_is_withdrawn(job_rig) -> None:
     rig.runner.start(aid)
     job = rig.wait()
     assert job["state"] == "failed" and "detected as identity with trigger 'someoneelse'" in job["message"]
-    assert not any(rig.settings.trained_lora_dir.iterdir())
+    assert _loras(rig.settings.trained_lora_dir) == []
 
 
 def test_a_job_interrupted_by_the_app_stopping_is_marked_at_the_next_start(tmp_path) -> None:
@@ -603,7 +623,7 @@ class TrainRig(CastRig):
     def reselect(self) -> GpuSelection:
         found = []
         folder = self.settings.trained_lora_dir
-        for sub in sorted(folder.iterdir()) if folder.is_dir() else ():
+        for sub in sorted(p for p in folder.iterdir() if p.name not in ("retired", ".staging")) if folder.is_dir() else ():
             header = read_safetensors_header(next(sub.glob("*.safetensors")))
             found.append(IdentityLora(sub.name, header.metadata["iatdn.trigger"], "s" * 64, 1.0))
         return GpuSelection("ltx25-distilled@7ea1fed00b1b" if found else GPU, tuple(found), None, None)
@@ -743,7 +763,7 @@ def test_runtime_pause_refuses_submissions_and_reload_adopts_new_identity_loras(
         rt.resume_renders()
         assert rt.reload_models() == {"loaded": [], "worker_error": None}
         weights = write_safetensors(tmp_path / "w.safetensors", lora_tensors())
-        export.install(rig.settings.training_dir, "actor_00000000000000aa", "actor_00000000000000aa-1", weights,
+        export.install(rig.settings.trained_lora_dir, "actor_00000000000000aa", "actor_00000000000000aa-1", weights,
                        _metadata())  # fmt: skip
         assert rt.reload_models()["loaded"] == ["actor_00000000000000aa-1"]
         assert [lo.id for lo in rt.identity_loras] == ["actor_00000000000000aa-1"]

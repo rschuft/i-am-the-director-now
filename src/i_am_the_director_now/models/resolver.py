@@ -19,21 +19,22 @@ from typing import Any
 
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.models.formats import read_safetensors_header
-from i_am_the_director_now.models.manifest import BUNDLE_SPECS, read_bundle_manifest
+from i_am_the_director_now.models.manifest import BUNDLE_SPECS, local_file, read_bundle_manifest
 from i_am_the_director_now.models import layout
 from i_am_the_director_now.models import picks as picks_module
 from i_am_the_director_now.models.overrides import (
     DEFAULT,
     DIRECTOR_SLOT,
     LTX_SLOTS,
+    TRAINED_SLOT,
     disabled_slots,
     FileIdentity,
     HashCache,
     SelectedBundle,
     compute_bundle_id,
-    select_director_override,
+    select_language,
     select_lora_slot,
-    select_ltx_overrides,
+    select_video,
     unknown_entries,
 )
 from i_am_the_director_now.settings import Settings
@@ -63,8 +64,11 @@ def resolve_bundle(settings: Settings, name: str) -> ResolvedBundle:
             f"Model bundle {name!r} is not installed and verified. Run: pwsh -NoProfile -File "
             f'"{settings.repo_root / "scripts" / "bootstrap.ps1"}" -Models'
         )
-    files = {f["path"]: Path(f["local_path"]) for f in entry["files"]}
-    if tuple(files) != BUNDLE_SPECS[name].files:
+    spec = BUNDLE_SPECS[name]
+    # Post-S13 L7: each file where the layout puts it (downloaded/video/ltx-2.5/<slot>/, downloaded/language/
+    # gemma-4-E2B/), else where the manifest recorded it, else U5's folder (an old layout that keeps working).
+    files = {f["path"]: local_file(settings.models_downloaded_dir, spec, f["path"], f) for f in entry["files"]}
+    if tuple(files) != spec.files:
         raise BundleUnavailableError(f"Model bundle {name!r} in the manifest does not match the required files.")
     missing = [p for p, local in files.items() if not local.is_file()]
     if missing:
@@ -143,11 +147,18 @@ def select_bundle(
     files = _default_identities(settings, name, base)
     reports: tuple = ()
     loras: tuple = ()
+    chosen_model: str | None = None
+    catalog: tuple = ()
     if use_overrides:
         hashes = HashCache(hash_cache_file(settings))
         defaults = {role: f.path for role, f in files.items()}
-        select = select_ltx_overrides if name == "ltx" else select_director_override
-        adopted, reports = select(settings.models_overrides_dir, defaults, hashes, disabled, picks)
+        models = layout.models_root(settings)
+        if name == "ltx":  # post-S13 L7: the video model (models/containment.py), its parts overlaid
+            choice = select_video(models, dict(files), hashes, disabled, picks)
+        else:
+            choice = select_language(models, dict(files), hashes, disabled, picks)
+        adopted, reports, catalog = dict(choice.files), choice.reports, choice.catalog
+        chosen_model = None if choice.model is None else choice.model.name
         for role, f in adopted.items():  # post-S13 Q1b: borrowed Gemma assets are part of the identity
             if f.assets_from is not None:
                 adopted[role] = replace(f, assets_sha256=files[role].sha256)
@@ -155,9 +166,14 @@ def select_bundle(
             from i_am_the_director_now.imagegen.detect import foreign_to_ltx
 
             transformer = BUNDLE_SPECS[name].files[0]
+            model = choice.model if choice.model is not None else next(
+                (m for m in catalog if m.name == layout.SYSTEM_VIDEO_MODEL), None)  # fmt: skip
             loras, lora_reports = select_lora_slot(
                 settings.models_overrides_dir, lambda: read_safetensors_header(defaults[transformer]), hashes, disabled,
-                trained=getattr(settings, "trained_lora_dir", None), picks=picks, foreign=foreign_to_ltx,
+                trained=None if TRAINED_SLOT in disabled else trained_sources(catalog, settings), picks=picks,
+                foreign=foreign_to_ltx,
+                folders=None if model is None else list(model.loras),
+                family=(model.family if model is not None and model.family else layout.LTX_FAMILY),
             )
             reports = (*reports, *lora_reports)
         files.update(adopted)
@@ -185,7 +201,17 @@ def select_bundle(
         reference_adapter=adapters[0] if adapters else None,
         reference_sheet=sheets[0] if sheets else None,
         picks=picks_module.subset(picks, used_pick_keys(name)),
+        model=chosen_model,
+        catalog=catalog,
     )
+
+
+def trained_sources(catalog: tuple, settings: Any) -> list[tuple[str, Path, str | None]]:
+    """Every video model's trained LoRA folder with that model's family (post-S13 L7): the actors' LoRAs live under the
+    model they were trained on (``Settings.trained_models_root``: the models root, or a test's state root); the
+    selection offers them for a model of the same family."""
+    root = getattr(settings, "trained_models_root", None) or layout.models_root(settings)
+    return [(m.name, layout.trained_dir(Path(root), m.name), m.family) for m in catalog]
 
 
 def used_pick_keys(name: str) -> Callable[[str], bool]:
@@ -193,7 +219,8 @@ def used_pick_keys(name: str) -> Callable[[str], bool]:
     if name == "director":
         return lambda key: key == DIRECTOR_SLOT
     ltx_switch = f"{picks_module.LORA_ON_PREFIX}{layout.LTX_BASE}:"
-    return lambda key: key in LTX_SLOTS or key.startswith((picks_module.LORA_KIND_PREFIX, ltx_switch))
+    return lambda key: key in LTX_SLOTS or key == picks_module.VIDEO_MODEL or key.startswith(
+        (picks_module.LORA_KIND_PREFIX, ltx_switch))  # fmt: skip
 
 
 def select_ingredients_bundle(settings: Settings, *, disabled: frozenset[str] | None = None,

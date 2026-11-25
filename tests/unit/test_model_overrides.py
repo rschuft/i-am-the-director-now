@@ -514,12 +514,22 @@ def test_a_valid_director_pair_is_selected_with_a_new_bundle_id(site) -> None:
     assert sorted(f.ref for f in director.identity) == ["overrides/director/mmproj.gguf", "overrides/director/model.gguf"]
 
 
+def test_a_partial_director_override_overlays_the_system_projector(site) -> None:
+    """Post-S13 L7: an override holding only the model GGUF takes the system model's projector (part by part)."""
+    default = select_bundle(site.settings, "director")
+    write_model(site.slot("director") / "model.gguf", gemma4__attention__head_count=(4, 8))
+    director = select_bundle(site.settings, "director")
+    assert _report(director, "director").status == "selected" and director.bundle_id != default.bundle_id
+    assert director.files[DIRECTOR.files[1]] == default.files[DIRECTOR.files[1]]
+    assert [f.source for f in director.identity] == ["override", "default"]
+
+
 @pytest.mark.parametrize(
     ("files", "reason"),
     [
-        ({"model.gguf": lambda p: write_mmproj(p), "mmproj.gguf": write_mmproj}, "is a projector (mmproj)"),
-        ({"model.gguf": write_model}, "partial: mmproj.gguf missing"),
-        ({"model.gguf": write_model, "mmproj.gguf": write_mmproj, "extra.gguf": write_model}, "unexpected file(s) extra.gguf"),
+        # Post-S13 L7: the parts are told apart by header (two projectors, or a third GGUF, are ambiguous).
+        ({"model.gguf": lambda p: write_mmproj(p), "mmproj.gguf": write_mmproj}, "ambiguous: mmproj.gguf, model.gguf"),
+        ({"model.gguf": write_model, "mmproj.gguf": write_mmproj, "extra.gguf": write_model}, "ambiguous: extra.gguf"),
         ({"model.gguf": lambda p: write_model(p, general__architecture=(8, "llama")), "mmproj.gguf": write_mmproj},
          "architecture 'llama'"),
         ({"model.gguf": lambda p: write_model(p, gemma4__block_count=(4, 42)), "mmproj.gguf": write_mmproj},

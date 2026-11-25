@@ -17,6 +17,7 @@ from i_am_the_director_now.doctor import FAIL, OK, WARN, Check, CommandResult, C
 from i_am_the_director_now.models.manifest import (
     BUNDLE_SPECS,
     IMAGE_SPECS,
+    VIDEO_LORA_SPECS,
     VERIFIED,
     LockedBundle,
     LockedFile,
@@ -32,7 +33,8 @@ REVISION = {"director": "0314792d7f1f7e229411f620751375812bb9faf2", "ltx": "49b0
             "duration-head": "49b093a39c19169a8a81721dcc541e07e945232f",  # post-S13 D6: optional
             "birefnet": "e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4",  # post-S13 C2c: optional
             # post-S13 L6: the system image-edit models and LoRAs (optional, fetched only on request)
-            **{s.name: s.revision for s in IMAGE_SPECS}}
+            **{s.name: s.revision for s in IMAGE_SPECS},
+            **{s.name: s.revision for s in VIDEO_LORA_SPECS}}  # post-S13 L7: the system video LoRAs
 
 
 class Runner:
@@ -75,7 +77,7 @@ def _install_models(root: Path, installed=("director", "ltx", "duration-head", "
         for i, rel in enumerate(spec.files):
             data = f"{name}-{i}".encode() * (i + 1)
             files.append(LockedFile(rel, len(data), hashlib.sha256(data).hexdigest(), VERIFIED))
-            path = bundle_root.joinpath(*rel.split("/"))
+            path = bundle_root.joinpath(*spec.local(rel).split("/"))  # post-S13 L7: its place in the layout
             if name in installed or name in lock_only:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
@@ -115,7 +117,7 @@ def test_models_ok_by_size_and_deep_rehash_finds_a_changed_file(tmp_path) -> Non
     checks = doctor.check_models(ctx)
     assert [(c.name, c.status) for c in checks] == [("models.director", OK), ("models.ltx", OK),
                                                     ("models.duration-head", OK), ("models.birefnet", OK),
-                                                    *((f"models.{s.name}", OK) for s in IMAGE_SPECS)]  # fmt: skip
+                                                    *((f"models.{s.name}", OK) for s in (*IMAGE_SPECS, *VIDEO_LORA_SPECS))]  # fmt: skip
     assert "sizes match" in checks[1].detail
     # Post-S13 L6: the system image-edit models are fetched only on request: not installed is no problem.
     assert all("not installed (fetched only on request" in c.detail for c in checks[4:])
@@ -182,7 +184,7 @@ def test_preflight_prints_only_failures(tmp_path, capsys) -> None:
     checks = doctor.run_preflight(_ctx(root, Runner({"hf.exe": CommandResult(0, "")}), port=_free_port()),
                                   lambda c: lines.append(c.line()))  # fmt: skip
     # Post-S13 D6 / C2c: the duration head and BiRefNet are optional (WARN); L6: the image models on request (OK).
-    assert [c.status for c in checks] == [FAIL, FAIL, WARN, WARN, *(OK for _ in IMAGE_SPECS), OK]
+    assert [c.status for c in checks] == [FAIL, FAIL, WARN, WARN, *(OK for _ in (*IMAGE_SPECS, *VIDEO_LORA_SPECS)), OK]
     assert len(lines) == 2 and all(line.startswith("FAIL  models.") and "-Models" in line for line in lines)
 
 

@@ -186,9 +186,15 @@ def verify_ltx_bundle(expected_bundle_id: str):
             "(model overrides changed while the app was running); restart the app to adopt them",
             code="BUNDLE_UNAVAILABLE",
         )
+    from i_am_the_director_now.models import layout
+
+    models = layout.models_root(settings)
+    log.info("LTX video model %s (bundle %s)", bundle.model or "as downloaded", bundle.bundle_id)
     for f in bundle.identity:
         if f.source == "override":
             log.info("LTX override in use: %s -> %s (%d bytes, sha256 %s)", f.role, f.ref, f.bytes, f.sha256)
+        # Post-S13 L7: where each part is read from (the model folder it lies in; the id names only role and file).
+        log.info("LTX part %s (%s) loaded from %s", f.role, f.source, layout.shown(f.path, models))
     return bundle
 
 

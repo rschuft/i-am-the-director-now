@@ -152,9 +152,17 @@ class Settings:
 
     @property
     def trained_lora_dir(self) -> Path:
-        """The app-owned trained identity LoRAs (post-S13 L1b): one ``<actor id>-<n>\\`` folder each, scanned by the
-        LoRA discovery after the override slot; never ``models\\overrides``."""
-        return self.training_dir / "loras"
+        """The actors' trained LoRAs (post-S13 L1b; post-S13 L7, the Owner's decision of 2026-11-25: in the video model
+        they were trained on, ``models\\overrides\\video\\ltx-2.5\\trained\\``, one ``<actor id>-<n>\\`` folder each;
+        ``models.layout.trained_dir`` under :attr:`trained_models_root`)."""
+        return self.trained_models_root / "overrides" / "video" / "ltx-2.5" / "trained"
+
+    @property
+    def trained_models_root(self) -> Path:
+        """The models root the trained LoRAs are written to and read from (post-S13 L7): ``.local\\models``, or with
+        ``IATDN_STATE_ROOT`` (the test seam) ``<state root>\\models``, so a test run never adds a LoRA to the Owner's
+        models (and never reads his trained LoRAs)."""
+        return self.state_root / "models" if self.state_root is not None else self.models_overrides_dir.parent
 
     @property
     def training_venv_dir(self) -> Path:
@@ -246,7 +254,7 @@ class Settings:
             "cast": self.cast_dir,
             "training": self.training_dir,
             "training_jobs": self.training_jobs_dir,
-            "trained_loras": self.trained_lora_dir,
+            "trained_loras": self.trained_lora_dir,  # post-S13 L7: only under a state root (see trained_models_root)
         }
 
     def managed_paths(self) -> dict[str, Path]:

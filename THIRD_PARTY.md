@@ -61,10 +61,10 @@ of `Lightricks/LTX-2.5` (gated) at 49b093a39c19169a8a81721dcc541e07e945232f (the
 42,018,190,584 bytes, SHA-256 `792a2bad501ca03262c0bc2ce7a2949e85b142ce18e30894aad5bc849c8e7584` (Hub LFS record,
 confirmed against the bytes on the target machine 2026-11-22), in `.local\models\training-dev\`; license: the LTX-2.x
 Community License Agreement, https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x. **The identity LoRAs the app
-trains (`.local\training\loras\`) are derivatives of LTX-2.x** and fall under that license; they are the user's own
+trains (`.local\models\overrides\video\ltx-2.5\trained\`; before post-S13 L7 `.local\training\loras\`) are derivatives of LTX-2.x** and fall under that license; they are the user's own
 files and never leave the machine.
 
-### Optional identity-hold LoRAs (downloaded by the owner into the LoRA slot, never committed)
+### Optional identity-hold LoRAs (fetched by the maintainers, Owner-approved; since post-S13 L7 system LoRAs of the video model, recorded in `models.lock.json` as `ic-lora-ingredients` and `licon-msr-v2`, in `.local/models/downloaded/video/ltx-2.5/lora/`; never committed)
 
 | Model | Repository / file | License | SHA-256 |
 |---|---|---|---|

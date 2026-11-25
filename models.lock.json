@@ -11,6 +11,7 @@
       "repository": "unsloth/gemma-4-E2B-it-GGUF",
       "revision": "0314792d7f1f7e229411f620751375812bb9faf2",
       "gated": false,
+      "target": "language/gemma-4-E2B",
       "files": [
         {
           "path": "gemma-4-E2B-it-UD-Q4_K_XL.gguf",
@@ -32,36 +33,42 @@
       "repository": "Lightricks/LTX-2.5",
       "revision": "49b093a39c19169a8a81721dcc541e07e945232f",
       "gated": true,
+      "target": "video/ltx-2.5",
       "files": [
         {
           "path": "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors",
           "bytes": 42018190584,
           "sha256": "31eb3cad89b9e54e99dd3baf286f70825ac4f6c660a70d9184d895be76d7bff4",
-          "verification": "verified"
+          "verification": "verified",
+          "local": "transformer/ltx-2.5-22b-distilled-transformer-bf16.safetensors"
         },
         {
           "path": "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors",
           "bytes": 26263858182,
           "sha256": "ef7243612fdae7a75cb4d5cee9433e81380675fb6c213bd98ae74a9cd16561d1",
-          "verification": "verified"
+          "verification": "verified",
+          "local": "text_encoder/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors"
         },
         {
           "path": "vae/ltx-2.5-video-vae-conv-bf16.safetensors",
           "bytes": 1452269922,
           "sha256": "685b06ee3d9b2039647698fc4ea33175112462fc374e2777312c907897dfce8d",
-          "verification": "verified"
+          "verification": "verified",
+          "local": "video_vae/ltx-2.5-video-vae-conv-bf16.safetensors"
         },
         {
           "path": "vae/ltx-2.5-audio-vae-bf16.safetensors",
           "bytes": 364866540,
           "sha256": "c52733d37f6a7fb7949c3dc0fb468c6cb2169e4d836983a73babb9f0d54837a5",
-          "verification": "verified"
+          "verification": "verified",
+          "local": "audio_vae/ltx-2.5-audio-vae-bf16.safetensors"
         },
         {
           "path": "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors",
           "bytes": 995778752,
           "sha256": "eb5a71fe4068ee87ccdb1c3aa635e547ca76bd2d30ae20ae889f2c325c0677e8",
-          "verification": "verified"
+          "verification": "verified",
+          "local": "spatial_upscaler/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"
         }
       ]
     },
@@ -101,6 +108,7 @@
       "repository": "black-forest-labs/FLUX.2-klein-4B",
       "revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
       "gated": false,
+      "target": "image/flux2-klein-4b",
       "files": [
         {
           "path": "LICENSE.md",
@@ -230,6 +238,7 @@
       "repository": "Qwen/Qwen-Image-Edit-2511",
       "revision": "6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9",
       "gated": false,
+      "target": "image/qwen-image-edit-2511",
       "files": [
         {
           "path": "README.md",
@@ -443,6 +452,7 @@
       "repository": "fal/Qwen-Image-Edit-2511-Multiple-Angles-LoRA",
       "revision": "e3066224ab74263f4a5b6179cd1a3b0a15577e44",
       "gated": false,
+      "target": "image/qwen-image-edit-2511/lora/multiple-angles",
       "files": [
         {
           "path": "README.md",
@@ -464,6 +474,7 @@
       "repository": "lightx2v/Qwen-Image-Edit-2511-Lightning",
       "revision": "107d238d68b8387e32843d0b4a2e24ceb0d3ad86",
       "gated": false,
+      "target": "image/qwen-image-edit-2511/lora/lightning",
       "files": [
         {
           "path": "Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors",
@@ -481,6 +492,38 @@
           "path": "README.md",
           "bytes": 2679,
           "sha256": "737dfc674ee93902370a07722a4a06bae49a0a9c1ab579d3f7f9129210600b86",
+          "verification": "verified"
+        }
+      ]
+    },
+    "ic-lora-ingredients": {
+      "bundle_id": "ltx25-ic-lora-ingredients@5f83f6f7e5e6",
+      "label": "ltx25-ic-lora-ingredients",
+      "repository": "Lightricks/LTX-2.5-22b-IC-LoRA-Ingredients",
+      "revision": "5f83f6f7e5e6cd6eadfade02a57f03b9212d6434",
+      "gated": true,
+      "target": "video/ltx-2.5/lora/ic-lora-ingredients",
+      "files": [
+        {
+          "path": "ltx-2.5-22b-ic-lora-ingredients-0.9.safetensors",
+          "bytes": 1308787472,
+          "sha256": "ff873a5beada3c579a8137c7c53343916f78bcc9a529ba910143073fe8715e95",
+          "verification": "verified"
+        }
+      ]
+    },
+    "licon-msr-v2": {
+      "bundle_id": "ltx25-licon-msr-v2@aa19b48f8459",
+      "label": "ltx25-licon-msr-v2",
+      "repository": "LiconStudio/LTX-2.5-Multiple-Subject-Reference",
+      "revision": "aa19b48f845995525d8ace60cdc89b842e951ce6",
+      "gated": false,
+      "target": "video/ltx-2.5/lora/licon-msr-v2",
+      "files": [
+        {
+          "path": "LTX-2.5-Licon-MSR-V2.safetensors",
+          "bytes": 2215094328,
+          "sha256": "7cf982168d4f77f44b02943fb458f937f90c89335dcf7cf71b2f425e78bab713",
           "verification": "verified"
         }
       ]

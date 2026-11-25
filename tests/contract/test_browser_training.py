@@ -91,7 +91,7 @@ class App(cast_contract.App):
         assert self.settings is not None
         found = []
         folder = self.settings.trained_lora_dir
-        for sub in sorted(folder.iterdir()) if folder.is_dir() else ():
+        for sub in sorted(p for p in folder.iterdir() if p.name not in ("retired", ".staging")) if folder.is_dir() else ():
             header = read_safetensors_header(next(sub.glob("*.safetensors")))
             found.append(IdentityLora(sub.name, header.metadata["iatdn.trigger"], "s" * 64, 1.0))
         return GpuSelection(TRAINED_GPU if found else player.GPU, tuple(found), None, None)

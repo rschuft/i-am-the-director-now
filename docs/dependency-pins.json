@@ -92,6 +92,8 @@
       "repository": "Lightricks/LTX-2.5",
       "revision": null,
       "gated": true,
+      "target": "downloaded/video/ltx-2.5",
+      "note": "post-S13 L7: the system video model ltx-2.5, one folder per loader slot: diffusion_models/ -> transformer/, text_encoders/ -> text_encoder/, vae/ltx-2.5-video-vae-* -> video_vae/, vae/ltx-2.5-audio-vae-* -> audio_vae/, latent_upscale_models/ -> spatial_upscaler/ (models.lock.json: each file's local); before L7 in downloaded/ltx/ (still read)",
       "files": [
         "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors",
         "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors",
@@ -103,6 +105,8 @@
     "director": {
       "repository": "unsloth/gemma-4-E2B-it-GGUF",
       "revision": "0314792d7f1f7e229411f620751375812bb9faf2",
+      "target": "downloaded/language/gemma-4-E2B",
+      "note": "post-S13 L7: the system language model gemma-4-E2B (the director role), original file names; before L7 in downloaded/director/ (still read)",
       "files": [
         "gemma-4-E2B-it-UD-Q4_K_XL.gguf",
         "mmproj-F16.gguf"
@@ -225,6 +229,28 @@
         "Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors",
         "Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors",
         "README.md"
+      ]
+    },
+    "ic-lora-ingredients": {
+      "repository": "Lightricks/LTX-2.5-22b-IC-LoRA-Ingredients",
+      "revision": "5f83f6f7e5e6cd6eadfade02a57f03b9212d6434",
+      "gated": true,
+      "optional": true,
+      "target": "downloaded/video/ltx-2.5/lora/ic-lora-ingredients",
+      "note": "post-S13 L7: the IC-LoRA Ingredients 0.9 (reference sheet, post-S13 I7), LTX-2.x Community License; fetched by the maintainers in I7 (Owner-approved), recorded as a system LoRA of the video model ltx-2.5; fetched only on request",
+      "files": [
+        "ltx-2.5-22b-ic-lora-ingredients-0.9.safetensors"
+      ]
+    },
+    "licon-msr-v2": {
+      "repository": "LiconStudio/LTX-2.5-Multiple-Subject-Reference",
+      "revision": "aa19b48f845995525d8ace60cdc89b842e951ce6",
+      "gated": false,
+      "optional": true,
+      "target": "downloaded/video/ltx-2.5/lora/licon-msr-v2",
+      "note": "post-S13 L7: Licon MSR V2 (reference adapter, post-S13 I5), Apache-2.0; fetched by the maintainers in I5 (Owner-approved), recorded as a system LoRA of the video model ltx-2.5; fetched only on request",
+      "files": [
+        "LTX-2.5-Licon-MSR-V2.safetensors"
       ]
     }
   },

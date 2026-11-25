@@ -310,4 +310,9 @@ def test_the_layout_names_the_places() -> None:
     assert layout.image_lora_destination(models, QWEN, "qwen-image-edit-2511-lightning-lora", layout.SYSTEM) == \
         r".local\models\downloaded\image\qwen-image-edit-2511\lora\lightning"  # fmt: skip
     assert layout.legacy_lora_destination(models, layout.LTX_BASE, "ic-lora-ingredients") == \
-        r".local\models\lora\ltx-2.5\ic-lora-ingredients"  # the LTX LoRAs: unchanged until L7  # fmt: skip
+        r".local\models\overrides\video\ltx-2.5\lora\ic-lora-ingredients"  # post-S13 L7: inside the video model  # fmt: skip
+    assert layout.legacy_lora_destination(models, layout.LTX_BASE, "ic-lora-ingredients", layout.SYSTEM) == \
+        r".local\models\downloaded\video\ltx-2.5\lora\ic-lora-ingredients"  # fmt: skip
+    assert layout.trained_dir(models) == Path(r"M\overrides\video\ltx-2.5\trained")
+    assert layout.video_part_destination(models, "transformer") == r".local\models\overrides\video\ltx-2.5\transformer"
+    assert layout.language_destination(models) == r".local\models\overrides\language\gemma-4-E2B"

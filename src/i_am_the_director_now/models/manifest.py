@@ -58,6 +58,11 @@ class BundleSpec:
     # when named (``models fetch --bundle <name>``): large image-edit models are not part of a default fetch.
     target: str | None = None
     on_request: bool = False
+    # Post-S13 L7: where a repository file goes inside ``directory`` when not at its repository path (a video model's
+    # part folders: ``diffusion_models/x`` -> ``transformer/x``), and the folder U5 kept the bundle in (read as an old
+    # layout, never fetched into again).
+    placement: tuple[tuple[str, str], ...] = ()
+    legacy: str | None = None
 
     def __post_init__(self) -> None:
         if self.revision is not None and not COMMIT_RE.match(self.revision):
@@ -72,6 +77,14 @@ class BundleSpec:
             pure = PurePosixPath(self.target)
             if pure.is_absolute() or "\\" in self.target or self.target != pure.as_posix() or ".." in pure.parts:
                 raise ValueError(f"{self.name}: unsafe target folder {self.target!r}")
+        for source, local in self.placement:
+            pure = PurePosixPath(local)
+            if source not in self.files or pure.is_absolute() or "\\" in local or ".." in pure.parts:
+                raise ValueError(f"{self.name}: bad placement {source!r} -> {local!r}")
+
+    def local(self, path: str) -> str:
+        """Where repository file ``path`` lives inside :attr:`directory` (POSIX)."""
+        return dict(self.placement).get(path, path)
 
     @property
     def directory(self) -> str:
@@ -89,21 +102,30 @@ DIRECTOR = BundleSpec(
     repo_id="unsloth/gemma-4-E2B-it-GGUF",
     revision="0314792d7f1f7e229411f620751375812bb9faf2",
     files=("gemma-4-E2B-it-UD-Q4_K_XL.gguf", "mmproj-F16.gguf"),
+    target="language/gemma-4-E2B",  # post-S13 L7: the system language model, original file names
+    legacy="director",
 )
 
+_LTX_FILES = (
+    "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors",
+    "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors",
+    "vae/ltx-2.5-video-vae-conv-bf16.safetensors",
+    "vae/ltx-2.5-audio-vae-bf16.safetensors",
+    "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors",
+)
+# Post-S13 L7: the system video model is contained in downloaded/video/ltx-2.5/, one folder per loader slot (each
+# repository file is exactly one part: the "with-proj" text encoder is the text_encoder slot's single checkpoint).
+VIDEO_PART_SLOTS = ("transformer", "text_encoder", "video_vae", "audio_vae", "spatial_upscaler")
 LTX = BundleSpec(
     name="ltx",
     label="ltx25-distilled",
     repo_id="Lightricks/LTX-2.5",
     revision=None,
-    files=(
-        "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors",
-        "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors",
-        "vae/ltx-2.5-video-vae-conv-bf16.safetensors",
-        "vae/ltx-2.5-audio-vae-bf16.safetensors",
-        "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors",
-    ),
+    files=_LTX_FILES,
     gated=True,
+    target="video/ltx-2.5",
+    placement=tuple((f, f"{slot}/{PurePosixPath(f).name}") for f, slot in zip(_LTX_FILES, VIDEO_PART_SLOTS, strict=True)),
+    legacy="ltx",
 )
 
 # Post-S13 D6: the official LTX-2.5 duration head (upstream ``ltx_core.duration_head``), a 3.8 MB model patch of the
@@ -184,10 +206,49 @@ QWEN_LIGHTNING = BundleSpec(
 )  # fmt: skip
 IMAGE_SPECS = (FLUX2_KLEIN, QWEN_IMAGE_EDIT, QWEN_MULTIPLE_ANGLES, QWEN_LIGHTNING)
 
+# Post-S13 L7: the system video model's LoRAs the maintainers fetched (Owner-approved, THIRD_PARTY.md), recorded as the
+# app's own in downloaded/video/ltx-2.5/lora/<name>/: Ingredients (I7, reference sheet) and Licon MSR V2 (I5, reference
+# adapter). Optional and fetched only on request; their kind is read from the file's header (models/lora.py).
+LTX_INGREDIENTS = BundleSpec(
+    name="ic-lora-ingredients", label="ltx25-ic-lora-ingredients", repo_id="Lightricks/LTX-2.5-22b-IC-LoRA-Ingredients",
+    revision="5f83f6f7e5e6cd6eadfade02a57f03b9212d6434", files=("ltx-2.5-22b-ic-lora-ingredients-0.9.safetensors",),
+    gated=True, optional=True, target="video/ltx-2.5/lora/ic-lora-ingredients", on_request=True,
+)  # fmt: skip
+LTX_LICON = BundleSpec(
+    name="licon-msr-v2", label="ltx25-licon-msr-v2", repo_id="LiconStudio/LTX-2.5-Multiple-Subject-Reference",
+    revision="aa19b48f845995525d8ace60cdc89b842e951ce6", files=("LTX-2.5-Licon-MSR-V2.safetensors",), optional=True,
+    target="video/ltx-2.5/lora/licon-msr-v2", on_request=True,
+)  # fmt: skip
+VIDEO_LORA_SPECS = (LTX_INGREDIENTS, LTX_LICON)
+
 # Processing order: the small, ungated director bundle first.
 BUNDLE_SPECS: dict[str, BundleSpec] = {
-    spec.name: spec for spec in (DIRECTOR, LTX, DURATION_HEAD, BIREFNET, *IMAGE_SPECS)
+    spec.name: spec for spec in (DIRECTOR, LTX, DURATION_HEAD, BIREFNET, *IMAGE_SPECS, *VIDEO_LORA_SPECS)
 }
+
+
+def local_file(downloaded_root: Path, spec: BundleSpec, path: str, record: dict[str, Any] | None = None) -> Path:
+    """Where repository file ``path`` of ``spec`` is on this machine (post-S13 L7): its place in the layout, else the
+    place the verified manifest recorded, else U5's folder (``downloaded/<name>/<path>``, an old layout that keeps
+    working); the layout's place when it is nowhere."""
+    canonical = Path(downloaded_root).joinpath(*spec.directory.split("/"), *spec.local(path).split("/"))
+    candidates = [canonical]
+    if record is not None and record.get("local_path"):
+        candidates.append(Path(record["local_path"]))
+    if spec.legacy is not None:
+        candidates.append(Path(downloaded_root).joinpath(spec.legacy, *path.split("/")))
+    return next((c for c in candidates if c.is_file()), canonical)
+
+
+def legacy_place(downloaded_root: Path, spec: BundleSpec, local: Path) -> bool:
+    """Whether ``local`` is a file of ``spec`` in U5's old folder (post-S13 L7: flagged "move to")."""
+    if spec.legacy is None:
+        return False
+    try:
+        Path(local).relative_to(Path(downloaded_root) / spec.legacy)
+    except ValueError:
+        return False
+    return True
 
 
 def bundle_id(label: str, revision: str) -> str:
@@ -302,7 +363,7 @@ class ModelLock:
         data = {
             "schema": LOCK_SCHEMA,
             "verification_legend": VERIFICATION_LEGEND,
-            "bundles": {name: self.bundles[name].to_json() for name in ordered},
+            "bundles": {name: _with_places(name, self.bundles[name].to_json()) for name in ordered},
         }
         return json.dumps(data, indent=2) + "\n"
 
@@ -318,15 +379,32 @@ class ModelLock:
         return True
 
 
+def _with_places(name: str, data: dict[str, Any]) -> dict[str, Any]:
+    """A lock entry with where its files live under ``.local/models/downloaded/`` (post-S13 L7: ``target`` and each
+    file's ``local``; informational, derived from :data:`BUNDLE_SPECS`)."""
+    spec = BUNDLE_SPECS.get(name)
+    if spec is None or spec.target is None:
+        return data
+    files = [{**f, "local": spec.local(f["path"])} if spec.local(f["path"]) != f["path"] else f for f in data["files"]]
+    head = {k: v for k, v in data.items() if k != "files"}
+    return {**head, "target": spec.target, "files": files}
+
+
 def files_digest(files: tuple[LockedFile, ...]) -> str:
     canonical = json.dumps([[f.path, f.bytes, f.sha256] for f in files], separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def resolved_entry(name: str, bundle: LockedBundle, root: Path, verified_at: str) -> dict[str, Any]:
-    """One bundle's record in the resolved manifest; every file must be verified."""
+def resolved_entry(name: str, bundle: LockedBundle, root: Path, verified_at: str,
+                   locals_: dict[str, Path] | None = None) -> dict[str, Any]:  # fmt: skip
+    """One bundle's record in the resolved manifest; every file must be verified. ``locals_`` (post-S13 L7): where a
+    file was verified when not at its place in the layout (an old layout kept as it is)."""
+    locals_ = locals_ or {}
     if not bundle.fully_verified:
         raise ValueError(f"bundle {name!r} has unverified files")
+    spec = BUNDLE_SPECS.get(name)
+    place = (lambda p: root.joinpath(*spec.local(p).split("/"))) if spec is not None else \
+        (lambda p: root.joinpath(*p.split("/")))  # fmt: skip
     return {
         "bundle_id": bundle.bundle_id,
         "label": bundle.label,
@@ -336,7 +414,7 @@ def resolved_entry(name: str, bundle: LockedBundle, root: Path, verified_at: str
         "files_digest": files_digest(bundle.files),
         "verified_at": verified_at,
         "files": [
-            {"path": f.path, "local_path": str(root.joinpath(*f.path.split("/"))), "bytes": f.bytes, "sha256": f.sha256}
+            {"path": f.path, "local_path": str(locals_.get(f.path) or place(f.path)), "bytes": f.bytes, "sha256": f.sha256}
             for f in bundle.files
         ],
     }
