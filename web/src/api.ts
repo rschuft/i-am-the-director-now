@@ -1,7 +1,7 @@
 // Loopback API client (same origin; the HttpOnly launch-token cookie is sent automatically).
 
 import type { FrameBox, FrameProposal } from "./framingRules";
-import type { StartView } from "./startRules";
+import type { FitMode, StartView } from "./startRules";
 
 export interface MediaView {
   bundle_id: string;
@@ -385,21 +385,28 @@ export function fetchStartImage(): Promise<StartView> {
   return call<StartView>("/api/seed/start-image");
 }
 
-/** Make a Fit (``image``) or Generate (``text`` and ``cast``) starting image; ``attempt``: 0, one more per *again*. */
+/** Make a Fit (``image``, ``fitMode``) or Generate (``text`` and ``cast``) starting image; ``attempt``: 0, one more
+ * per *again*. Post-S13 F2: Fit's ``fitMode`` (blurred sides or outpaint; the server's default is blurred). */
 export function postStartImage(
   mode: "fit" | "generate",
   attempt: number,
-  input: { image?: File | null; text?: string; cast?: string[] },
+  input: { image?: File | null; text?: string; cast?: string[]; fitMode?: FitMode },
 ): Promise<StartView> {
   const form = new FormData();
   form.append("mode", mode);
   form.append("attempt", String(attempt));
   if (mode === "fit" && input.image) form.append("image", input.image, input.image.name || "image");
+  if (mode === "fit" && input.fitMode) form.append("fit_mode", input.fitMode);
   if (mode === "generate") {
     form.append("text", input.text ?? "");
     if (input.cast && input.cast.length > 0) form.append("cast", JSON.stringify(input.cast));
   }
   return call<StartView>("/api/seed/start-image", { method: "POST", body: form });
+}
+
+/** Post-S13 F2: keep the Owner's Fit mode (a preference) for the next Fit. */
+export function putFitMode(mode: FitMode): Promise<StartView> {
+  return call<StartView>("/api/seed/start-image/fit-mode", { method: "PUT", body: JSON.stringify({ mode }), headers: JSON_HEADERS });
 }
 
 export function cancelStartImage(): Promise<StartView> {

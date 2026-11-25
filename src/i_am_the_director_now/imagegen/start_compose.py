@@ -26,6 +26,13 @@
   fully next to the edge and fading linearly to nothing :data:`FEATHER_PX` pixels into the margin. Farther out the
   margin is the model's output unchanged.
 
+**Fit with blurred sides** (post-S13 F2, the Owner's decision of 2026-11-25: "allow Fit to be set to blurred sides or
+attempt the outpaint"; the default Fit mode, ``start_jobs.BLURRED``): no model and no GPU (:func:`blurred_sides`). The
+photo's original pixels in their box exactly as above; the margins are the same photo scaled to COVER the scene (cut
+centred, the same Lanczos filter), darkened by :data:`BLURRED_DARKEN` so that the photo reads as the subject, then
+blurred with a Gaussian of :func:`blurred_sigma` (PIL's ``GaussianBlur``: three box passes, no ringing; darkened
+first, so the blur also smooths the darkening's rounding). The edge between the photo and its sides is hard, by intent.
+
 **Generate**: the model's picture at the edit size, scaled to cover the scene and cut in the middle
 (:func:`generated`; the edit size has the scene's shape within the rounding to multiples of 16).
 
@@ -68,6 +75,10 @@ BLEND_PX = 0  # canvas pixels; 0 = today's composite (original box exact, seam b
 RAMP = "cosine"  # the model's weight across the band: 0.5 - 0.5 * cos(pi * (i + 0.5) / n), i = 0 at the inner edge
 EDGE_BLUR_PX = 24  # canvas pixels: the Gaussian's standard deviation (PIL's GaussianBlur radius)
 
+# Post-S13 F2: Fit's blurred sides (:func:`blurred_sides`).
+BLURRED_DARKEN = 0.8  # the sides' brightness: each channel times 0.8 (20 % darker than the photo)
+BLURRED_SIGMA_DIVISOR = 32  # the Gaussian's standard deviation: the scene's longer side / 32 (24 px at 768x448)
+
 
 def decoded(source: Path) -> Image.Image:
     """The upload as every start decodes it (raises ``anchors.AnchorError``)."""
@@ -83,6 +94,31 @@ def original_pixels(image: Image.Image, fit: FitBox) -> Image.Image:
     if (image.width, image.height) != (fit.src_w, fit.src_h):
         raise ValueError("the fit is for another image")
     return image.resize((fit.w, fit.h), Image.Resampling.LANCZOS)
+
+
+def blurred_sigma(width: int, height: int) -> float:
+    """The blurred sides' Gaussian standard deviation in scene pixels (post-S13 F2): the longer side / 32."""
+    return max(width, height) / BLURRED_SIGMA_DIVISOR
+
+
+def blurred_sides(image: Image.Image, fit: FitBox) -> Image.Image:
+    """The first frame of a Fit with blurred sides (post-S13 F2; see the module): the scene's size, the photo's original
+    pixels (:func:`original_pixels`) in its box exactly, the margins a darkened, blurred, cover-scaled copy of the
+    photo. Deterministic (no randomness): the same photo and fit give the same bytes."""
+    original = original_pixels(image, fit)  # checks the fit is for this image
+    size = (fit.width, fit.height)
+    cover = np.asarray(ImageOps.fit(image.convert("RGB"), size, Image.Resampling.LANCZOS, centering=(0.5, 0.5)),
+                       dtype=np.float64)  # fmt: skip
+    darker = Image.fromarray(np.clip(np.rint(cover * BLURRED_DARKEN), 0, 255).astype(np.uint8), "RGB")
+    out = np.array(darker.filter(ImageFilter.GaussianBlur(blurred_sigma(*size))), dtype=np.uint8)
+    out[fit.y:fit.y + fit.h, fit.x:fit.x + fit.w] = np.asarray(original, dtype=np.uint8)  # the original pixels, exactly
+    return Image.fromarray(out, "RGB")
+
+
+def blurred_record(fit: FitBox) -> dict[str, Any]:
+    """What a Fit record says about its blurred sides (post-S13 F2)."""
+    return {"cover": "centred", "darken": BLURRED_DARKEN, "blur": "gaussian",
+            "sigma_px": round(blurred_sigma(fit.width, fit.height), 3)}  # fmt: skip
 
 
 def model_canvas(image: Image.Image, fit: FitBox, size: tuple[int, int], fill: str = GREY, *,

@@ -725,6 +725,10 @@ button:disabled {
   flex: none;
 }
 
+.seed-row {
+  flex-wrap: wrap; /* post-S13 F2: Fit's mode buttons join the row */
+}
+
 .seed-file-choice {
   display: flex;
   gap: 8px;

@@ -191,13 +191,17 @@ def switch_keys(ctx: ModelsContext) -> set[str]:
 def carry_over(stored: dict[str, str], key: str, keys: set[str]) -> None:
     """Post-S13 L8: before the first per-use switch of an image LoRA (``key``), its old single switch
     ``lora-on:<model>:<name>`` is written into every use of it that has no switch yet (``keys``: the switches that
-    exist) and removed, so nothing the Owner set is lost and the per-use switches win from then on."""
+    exist) and removed, so nothing the Owner set is lost and the per-use switches win from then on. Post-S13 F2
+    (fix-forward of L8): never into Fit (``detect.NOT_CARRIED``), which keeps its default (look-changing LoRAs off)."""
+    from i_am_the_director_now.imagegen import detect
+
     name = key[len(picks_module.LORA_USE_PREFIX):].rsplit(":", 1)[0]
     old = stored.pop(picks_module.LORA_ON_PREFIX + name, None)
     if old not in (picks_module.ON, picks_module.OFF):
         return
     for k in sorted(keys):
-        if k.rsplit(":", 1)[0] == f"{picks_module.LORA_USE_PREFIX}{name}" and k not in stored:
+        base, use = k.rsplit(":", 1)
+        if base == f"{picks_module.LORA_USE_PREFIX}{name}" and use not in detect.NOT_CARRIED and k not in stored:
             stored[k] = old
 
 

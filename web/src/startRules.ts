@@ -2,6 +2,10 @@
 // panel: which modes can be picked, what the buttons say, when Start scene is possible and what the progress line says.
 
 export type StartMode = "fill" | "fit" | "generate";
+// Post-S13 F2 (the Owner's decision of 2026-11-25): how Fit fills the empty sides. Blurred sides (the default) needs no
+// image model; outpaint (the image model paints them) is experimental.
+export type FitMode = "blurred" | "outpaint";
+export const DEFAULT_FIT_MODE: FitMode = "blurred";
 
 export interface StartModeView {
   id: StartMode;
@@ -11,6 +15,17 @@ export interface StartModeView {
   model: { id: string; family: string; label: string } | null;
   notes: string[]; // what the Owner's picks changed
   caveat?: string | null; // a mode that did not pass its measured test (still offered, experimental)
+}
+
+/** One of Fit's ways to fill the sides (post-S13 F2): available or why not, the model (outpaint), its caveat. */
+export interface FitModeView {
+  id: FitMode;
+  label: string;
+  available: boolean;
+  note: string | null;
+  model: { id: string; family: string; label: string } | null;
+  notes: string[];
+  caveat?: string | null;
 }
 
 export interface StartJobView {
@@ -29,6 +44,7 @@ export interface StartJobView {
   rendering_paused: boolean;
   cut_done: number | null;
   cut_total: number | null;
+  fit_mode?: FitMode | null;
 }
 
 export interface StartResultView {
@@ -44,6 +60,7 @@ export interface StartResultView {
   actors: string[];
   box: { x: number; y: number; w: number; h: number } | null;
   exact: boolean;
+  fit_mode?: FitMode | null; // post-S13 F2: how a Fit result's sides were filled
   notes: string[];
   sha256: string;
 }
@@ -57,10 +74,23 @@ export interface StartView {
   max_actors: number;
   max_text_chars: number;
   actors_caveat?: string | null; // Generate with actors did not pass its measured test
+  fit_modes?: FitModeView[]; // post-S13 F2: Fit's ways to fill the sides
+  fit_mode?: FitMode; // post-S13 F2: the Owner's last choice (a preference)
 }
 
-/** The experimental note a mode shows (its measured result), or null. */
-export function caveatFor(view: StartView | null, mode: StartMode, actors: number): string | null {
+/** The Fit mode in use: the Owner's last choice, else blurred sides (post-S13 F2). */
+export function fitModeOf(view: StartView | null): FitMode {
+  return view?.fit_mode === "outpaint" ? "outpaint" : DEFAULT_FIT_MODE;
+}
+
+/** What the server says about one Fit mode (available, model, caveat), or null before it answered. */
+export function fitModeView(view: StartView | null, fitMode: FitMode): FitModeView | null {
+  return view?.fit_modes?.find((m) => m.id === fitMode) ?? null;
+}
+
+/** The experimental note a mode shows (its measured result), or null; Fit's is its outpaint's (post-S13 F2). */
+export function caveatFor(view: StartView | null, mode: StartMode, actors: number, fitMode: FitMode = DEFAULT_FIT_MODE): string | null {
+  if (mode === "fit") return fitModeView(view, fitMode)?.caveat ?? null;
   const own = view?.modes.find((m) => m.id === mode)?.caveat ?? null;
   if (own) return own;
   return mode === "generate" && actors > 0 ? (view?.actors_caveat ?? null) : null;
@@ -68,9 +98,26 @@ export function caveatFor(view: StartView | null, mode: StartMode, actors: numbe
 
 export const MODE_HELP: Record<StartMode, string> = {
   fill: "Fill: the photo is cut to the scene's shape (the part you choose).",
-  fit: "Fit: the whole photo, nothing cut; the image model paints the empty sides. The photo's own pixels stay as they are.",
+  fit: "Fit: the whole photo, nothing cut; the empty sides are a blurred copy of it, or painted by the image model (experimental). The photo's own pixels stay as they are.",
   generate: "Generate: the image model makes the starting image from your words (and the actors you pick).",
 };
+
+export const FIT_MODE_HELP: Record<FitMode, string> = {
+  blurred: "Blurred sides: the empty sides are a blurred, darker copy of the photo, made at once without the image model.",
+  outpaint: "Outpaint (experimental): the image model paints the empty sides; the edge between the photo and the sides may show.",
+};
+
+/** Fit's mode buttons (post-S13 F2): each one's label, whether it can be picked and why not. */
+export function fitModeChoices(view: StartView | null): { id: FitMode; label: string; disabled: boolean; title: string }[] {
+  return (["blurred", "outpaint"] as FitMode[]).map((id) => {
+    const m = fitModeView(view, id);
+    const label = m?.label ?? { blurred: "Blurred sides", outpaint: "Outpaint (experimental)" }[id];
+    if (id === "blurred") return { id, label, disabled: false, title: FIT_MODE_HELP.blurred };
+    if (!m) return { id, label, disabled: true, title: "Checking the image models…" };
+    if (!m.available) return { id, label, disabled: true, title: m.note ?? "Not available" };
+    return { id, label, disabled: false, title: `${FIT_MODE_HELP.outpaint} (${m.model?.id ?? "image model"})` };
+  });
+}
 
 /** The mode buttons: each one's label, whether it can be picked and why not. */
 export function modeChoices(view: StartView | null): { id: StartMode; label: string; disabled: boolean; title: string }[] {
@@ -81,6 +128,7 @@ export function modeChoices(view: StartView | null): { id: StartMode; label: str
     if (id === "fill") return { id, label, disabled: false, title: MODE_HELP.fill };
     if (!mode) return { id, label, disabled: true, title: "Checking the image models…" };
     if (!mode.available) return { id, label, disabled: true, title: mode.note ?? "Not available" };
+    if (id === "fit") return { id, label, disabled: false, title: MODE_HELP.fit }; // post-S13 F2: blurred needs no model
     return { id, label, disabled: false, title: `${MODE_HELP[id]} (${mode.model?.id ?? "image model"})` };
   });
 }
@@ -92,9 +140,9 @@ export function resultFor(view: StartView | null, mode: StartMode, madeFor: Reco
   return madeFor[result.job_id] === key ? result : null;
 }
 
-/** The input a result belongs to: Fit's chosen file, Generate's words and actors. */
-export function inputKey(mode: StartMode, file: File | null, text: string, actors: string[]): string {
-  if (mode === "fit") return file ? `fit:${file.name}:${file.size}:${file.lastModified}` : "";
+/** The input a result belongs to: Fit's chosen file and Fit mode, Generate's words and actors. */
+export function inputKey(mode: StartMode, file: File | null, text: string, actors: string[], fitMode: FitMode = DEFAULT_FIT_MODE): string {
+  if (mode === "fit") return file ? `fit:${fitMode}:${file.name}:${file.size}:${file.lastModified}` : "";
   if (mode === "generate") return `generate:${text.replace(/\s+/g, " ").trim()}|${actors.join(",")}`;
   return "";
 }
@@ -104,8 +152,9 @@ export function nextAttempt(result: StartResultView | null): number {
   return result ? result.attempt + 1 : 0;
 }
 
-/** The make button's words. */
-export function makeLabel(mode: StartMode, result: StartResultView | null): string {
+/** The make button's words; null: no button (blurred sides are the same every time, so there is no "again"). */
+export function makeLabel(mode: StartMode, result: StartResultView | null, fitMode: FitMode = DEFAULT_FIT_MODE): string | null {
+  if (mode === "fit" && fitMode === "blurred") return result ? null : "Blur the sides";
   if (mode === "fit") return result ? "Fill again" : "Fill the sides";
   return result ? "Generate again" : "Generate";
 }

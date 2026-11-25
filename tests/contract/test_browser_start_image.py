@@ -3,9 +3,12 @@
 The built page in headless Microsoft Edge against the real app (runtime, store, cast library, the starting-image job
 runner, API, the real ``normalize_upload``) with the browser fakes of ``test_browser_player.py`` / ``test_browser_cast.py``
 and the fake image driver of ``tests/unit/imagegen_fakes.py`` (``paints_start``: it paints Fit's grey sides and makes a
-plain Generate picture; no model runs). Fit: pick Fit, choose a tall photo, the result is shown; Fill again (a new
-seed, the progress line and Cancel while it is held); Start scene: the scene's stored first frame is the composite
-exactly and the scene records Fit. Generate: an actor with a cropped photo, words, the actor picked in the Cast row;
+plain Generate picture; no model runs). Fit with blurred sides (post-S13 F2, the default): pick Fit, choose a tall
+photo, the picture is there at once without the image model; Start scene: the first frame is that picture exactly and
+the scene records Fit with blurred sides. Fit with outpaint: the choice next to Fit, kept after a reload; the result is
+shown; Fill again (a new seed, the progress line and Cancel while it is held); Start scene: the scene's stored first
+frame is the composite exactly and the scene records Fit.
+Generate: an actor with a cropped photo, words, the actor picked in the Cast row;
 Generate; Generate again; Start scene: the first frame is the generated picture and the scene records Generate.
 
 Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves the screenshots.
@@ -22,7 +25,7 @@ import numpy as np
 from PIL import Image
 
 from i_am_the_director_now.domain.runtime import SceneRuntime
-from i_am_the_director_now.imagegen import detect, start_jobs
+from i_am_the_director_now.imagegen import detect, start_compose, start_jobs
 from i_am_the_director_now.imagegen.sheets import SheetLibrary
 from i_am_the_director_now.media.fitting import fit_box
 from i_am_the_director_now.settings import Settings
@@ -91,7 +94,45 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def test_fit_shows_the_picture_fills_again_and_starts_from_the_composite(edge, clips, tmp_path) -> None:  # noqa: ANN001
+def test_fit_blurs_the_sides_by_default_and_starts_from_that_picture(edge, clips, tmp_path) -> None:  # noqa: ANN001
+    photo = _tall(tmp_path / "tall.png")
+    with App(tmp_path / "app", clips) as app:
+        page = edge.new_page()
+        page.set_viewport_size({"width": 1280, "height": 1000})
+        page.goto(app.base + "/")
+        expect(page.get_by_test_id("fit-modes")).to_have_count(0)  # only with Fit
+        page.get_by_test_id("start-mode-fit").click()
+        expect(page.get_by_test_id("start-mode-help")).to_contain_text("a blurred copy of it")
+        expect(page.get_by_test_id("fit-mode-blurred")).to_have_attribute("aria-checked", "true")
+        expect(page.get_by_test_id("fit-mode-outpaint")).to_have_text("Outpaint (experimental)")
+        expect(page.get_by_test_id("start-caveat")).to_have_count(0)  # blurred sides: no experimental mark
+        page.get_by_test_id("seed-file").set_input_files(str(photo))
+
+        preview = page.get_by_test_id("start-preview")
+        expect(preview).to_be_visible()
+        expect(page.get_by_test_id("start-note")).to_contain_text("the sides are a blurred copy of it")
+        expect(page.get_by_test_id("start-make")).to_have_count(0)  # the same picture every time: no "again"
+        expect(page.get_by_test_id("start-status")).to_have_count(0)  # no job ran
+        assert app.seen == []  # no image driver started
+        result = app.runtime.start_images.view()["result"]
+        assert result["fit_mode"] == "blurred" and result["model"] is None
+        player._shot(page, "f2-01-fit-blurred")
+
+        shown = page.request.get(app.base + result["url"]).body()
+        page.get_by_test_id("seed-start").click()
+        opening = app.record(lambda r: r.kind == "literal_anchor")
+        app.published(opening.revision)
+        first = app.runtime.snapshot().preview
+        assert first.sha256 == _sha(shown) == result["sha256"]
+        fit = fit_box(600, 1050, 768, 448)
+        with Image.open(first.path) as a0, Image.open(photo) as source:
+            assert a0.tobytes() == start_compose.blurred_sides(source.convert("RGB"), fit).tobytes()
+        framing = app.runtime.store.session(opening.epoch).framing
+        assert framing["mode"] == "fit" and framing["fit_mode"] == "blurred" and framing["model"] is None
+        page.close()
+
+
+def test_fit_outpaint_is_kept_shows_the_picture_fills_again_and_starts_from_the_composite(edge, clips, tmp_path) -> None:  # noqa: ANN001
     photo = _tall(tmp_path / "tall.png")
     with App(tmp_path / "app", clips) as app:
         page = edge.new_page()
@@ -100,8 +141,14 @@ def test_fit_shows_the_picture_fills_again_and_starts_from_the_composite(edge, c
         expect(page.get_by_test_id("start-mode-fill")).to_have_attribute("aria-checked", "true")
         expect(page.get_by_test_id("start-mode-fit")).to_be_enabled()
         page.get_by_test_id("start-mode-fit").click()
-        expect(page.get_by_test_id("start-mode-help")).to_contain_text("the image model paints the empty sides")
+        page.get_by_test_id("fit-mode-outpaint").click()
+        expect(page.get_by_test_id("fit-mode-outpaint")).to_have_attribute("aria-checked", "true")
+        assert app.runtime.store.load_preferences()[start_jobs.FIT_MODE_PREFERENCE_KEY] == "outpaint"
+        page.reload()  # the choice is a preference: kept
+        page.get_by_test_id("start-mode-fit").click()
+        expect(page.get_by_test_id("fit-mode-outpaint")).to_have_attribute("aria-checked", "true")
         expect(page.get_by_test_id("start-caveat")).to_contain_text("Experimental: in its tests the edge")
+        expect(page.get_by_test_id("start-caveat")).to_contain_text("Blurred sides is the reliable option")
         expect(page.get_by_test_id("seed-start")).to_be_disabled()
         page.get_by_test_id("seed-file").set_input_files(str(photo))
 
@@ -152,6 +199,7 @@ def test_fit_shows_the_picture_fills_again_and_starts_from_the_composite(edge, c
         framing = app.runtime.store.session(opening.epoch).framing
         assert framing["mode"] == "fit" and framing["box"] == {"x": fit.x, "y": 0, "w": fit.w, "h": 448}
         assert framing["seed"] == result["seed"] and framing["model"]["id"] == "qwen-image-edit-2511"  # S1's rule
+        assert framing["fit_mode"] == "outpaint"
         expect(page.get_by_test_id("seed-panel")).to_have_count(0)  # the panel closed with the scene started
         page.close()
 

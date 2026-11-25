@@ -42,7 +42,8 @@ LORA_ON_PREFIX = "lora-on:"
 # Post-S13 L8 (the Owner's decision of 2026-11-25: "pick use cases for lora in the settings, so we can toggle them on or
 # off as needed"): an image LoRA is switched per use, ``lora-use:<model>:<name>:<use>`` -> ``on`` | ``off``
 # (``imagegen/detect.py`` USES). An image LoRA's old ``lora-on:<model>:<name>`` is read as the value of every use that
-# has no ``lora-use:`` key, until the first per-use switch replaces it (``domain/models_in_use.set_pick``). The video
+# has no ``lora-use:`` key (but Fit, post-S13 F2: ``detect.NOT_CARRIED``),
+# until the first per-use switch replaces it (``domain/models_in_use.set_pick``). The video
 # LoRAs keep ``lora-on:``.
 LORA_USE_PREFIX = "lora-use:"
 ON, OFF = "on", "off"

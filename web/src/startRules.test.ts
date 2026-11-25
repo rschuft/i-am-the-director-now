@@ -1,5 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { canStart, caveatFor, inputKey, jobLine, makeLabel, modeChoices, nextAttempt, resultFor, shouldPoll, type StartJobView, type StartResultView, type StartView } from "./startRules";
+import {
+  canStart,
+  caveatFor,
+  fitModeChoices,
+  fitModeOf,
+  inputKey,
+  jobLine,
+  makeLabel,
+  modeChoices,
+  nextAttempt,
+  resultFor,
+  shouldPoll,
+  type StartJobView,
+  type StartResultView,
+  type StartView,
+} from "./startRules";
 
 // Post-S13 S1: three ways to begin a scene (Fill, Fit, Generate).
 const result = (over: Partial<StartResultView> = {}): StartResultView => ({
@@ -23,9 +38,22 @@ const result = (over: Partial<StartResultView> = {}): StartResultView => ({
 const view = (over: Partial<StartView> = {}): StartView => ({
   modes: [
     { id: "fill", label: "Fill", available: true, note: null, model: null, notes: [] },
-    { id: "fit", label: "Fit", available: true, note: null, model: { id: "flux2-klein-4b", family: "flux2-klein", label: "FLUX.2 [klein]" }, notes: [] },
+    { id: "fit", label: "Fit", available: true, note: null, model: null, notes: [] },
     { id: "generate", label: "Generate", available: false, note: "Making a picture from words needs FLUX.2 [klein] 4B", model: null, notes: [] },
   ],
+  fit_modes: [
+    { id: "blurred", label: "Blurred sides", available: true, note: null, model: null, notes: [], caveat: null },
+    {
+      id: "outpaint",
+      label: "Outpaint (experimental)",
+      available: true,
+      note: null,
+      model: { id: "flux2-klein-4b", family: "flux2-klein", label: "FLUX.2 [klein]" },
+      notes: [],
+      caveat: "Experimental: seams. Blurred sides is the reliable option.",
+    },
+  ],
+  fit_mode: "blurred",
   running: null,
   last: null,
   result: null,
@@ -59,8 +87,34 @@ describe("the starting image's three ways to begin (post-S13 S1)", () => {
     const choices = modeChoices(view());
     expect(choices.map((c) => [c.id, c.disabled])).toEqual([["fill", false], ["fit", false], ["generate", true]]);
     expect(choices[2].title).toContain("needs FLUX.2 [klein] 4B");
-    expect(choices[1].title).toContain("flux2-klein-4b");
+    expect(choices[1].title).toContain("blurred copy"); // post-S13 F2: Fit needs no model by default
     expect(modeChoices(null).map((c) => c.disabled)).toEqual([false, true, true]); // not loaded yet
+  });
+
+  it("offers Fit's blurred sides always and outpaint only with a model, marked experimental (post-S13 F2)", () => {
+    expect(fitModeOf(view())).toBe("blurred");
+    expect(fitModeOf(view({ fit_mode: "outpaint" }))).toBe("outpaint");
+    expect(fitModeOf(null)).toBe("blurred"); // the default before the server answered
+    const choices = fitModeChoices(view());
+    expect(choices.map((c) => [c.id, c.label, c.disabled])).toEqual([
+      ["blurred", "Blurred sides", false],
+      ["outpaint", "Outpaint (experimental)", false],
+    ]);
+    expect(choices[1].title).toContain("flux2-klein-4b");
+    const none = view();
+    none.fit_modes![1] = { ...none.fit_modes![1], available: false, note: "No image model is installed", model: null };
+    expect(fitModeChoices(none)[1]).toMatchObject({ disabled: true, title: "No image model is installed" });
+    expect(fitModeChoices(null).map((c) => c.disabled)).toEqual([false, true]);
+  });
+
+  it("keeps a Fit result per Fit mode: switching the mode needs its own picture (post-S13 F2)", () => {
+    const file = new File(["x"], "tall.png", { lastModified: 5 });
+    const blurred = inputKey("fit", file, "", [], "blurred");
+    expect(inputKey("fit", file, "", [])).toBe(blurred); // the default
+    expect(inputKey("fit", file, "", [], "outpaint")).not.toBe(blurred);
+    const made = { start_0000000000000001: blurred };
+    expect(resultFor(view({ result: result({ fit_mode: "blurred" }) }), "fit", made, blurred)?.job_id).toBe("start_0000000000000001");
+    expect(resultFor(view({ result: result({ fit_mode: "blurred" }) }), "fit", made, inputKey("fit", file, "", [], "outpaint"))).toBeNull();
   });
 
   it("shows a result only for its mode and the input it was made from", () => {
@@ -76,8 +130,10 @@ describe("the starting image's three ways to begin (post-S13 S1)", () => {
   });
 
   it("names the buttons and counts the attempts for a new seed", () => {
-    expect(makeLabel("fit", null)).toBe("Fill the sides");
-    expect(makeLabel("fit", result())).toBe("Fill again");
+    expect(makeLabel("fit", null, "outpaint")).toBe("Fill the sides");
+    expect(makeLabel("fit", result(), "outpaint")).toBe("Fill again");
+    expect(makeLabel("fit", null)).toBe("Blur the sides"); // post-S13 F2: blurred is the default
+    expect(makeLabel("fit", result({ fit_mode: "blurred", seed: null, model: null }), "blurred")).toBeNull(); // no "again"
     expect(makeLabel("generate", null)).toBe("Generate");
     expect(makeLabel("generate", result({ mode: "generate" }))).toBe("Generate again");
     expect(nextAttempt(null)).toBe(0);
@@ -95,8 +151,8 @@ describe("the starting image's three ways to begin (post-S13 S1)", () => {
 
   it("marks what did not pass its measured test", () => {
     const v = view({ actors_caveat: "Experimental with actors" });
-    v.modes[1].caveat = "Experimental: seams";
-    expect(caveatFor(v, "fit", 0)).toBe("Experimental: seams");
+    expect(caveatFor(v, "fit", 0)).toBeNull(); // blurred sides: no mark
+    expect(caveatFor(v, "fit", 0, "outpaint")).toBe("Experimental: seams. Blurred sides is the reliable option.");
     expect(caveatFor(v, "generate", 0)).toBeNull();
     expect(caveatFor(v, "generate", 1)).toBe("Experimental with actors");
     expect(caveatFor(null, "fit", 0)).toBeNull();

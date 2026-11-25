@@ -5,10 +5,16 @@ but the image edit model would need to engage to fill in the blanks." and "There
 to image where there's no starting upload at all, it just generates."
 
 * **Fill** (the default) is the U4 cut (``media/framing.py``): no job here; ``POST /api/seed`` cuts the upload.
-* **Fit** (:data:`FIT`): the whole photo scaled to fit inside the scene, centred (``media/fitting.py``); the installed
-  image-edit model paints the empty margins, and the photo's original pixels are put back over its box, exactly, with a
-  narrow seam blend inside the margins only (``imagegen/start_compose.py``). A photo of the scene's own shape needs no
-  margins: it is done at once without the model (an exact fit).
+* **Fit** (:data:`FIT`): the whole photo scaled to fit inside the scene, centred (``media/fitting.py``), its original
+  pixels in its box exactly. Post-S13 F2 (the Owner's decision of 2026-11-25, after four outpaint rounds failed their
+  predeclared tests, ``dev/start_s1/RESULTS.md``: "allow Fit to be set to blurred sides or attempt the outpaint"), the
+  empty margins are filled by one of :data:`FIT_MODES`: :data:`BLURRED` (the default, :data:`DEFAULT_FIT_MODE`) a
+  darkened, blurred copy of the photo, made at once on the CPU (no model, no GPU, no job thread:
+  ``start_compose.blurred_sides``); :data:`OUTPAINT` (experimental, :data:`FIT_CAVEAT`) the installed image-edit model
+  paints them, and the photo's original pixels are put back over its box with a narrow seam blend inside the margins
+  only (``imagegen/start_compose.py``; S1's method, unchanged). The Owner's last choice is a preference
+  (:data:`FIT_MODE_PREFERENCE_KEY`); a request that names none gets :data:`BLURRED`. A photo of the scene's own shape
+  needs no margins: it is done at once without the model (an exact fit), in either mode.
 * **Generate** (:data:`GENERATE`): the Owner's words become the starting image (a text-to-image family,
   :data:`T2I_FAMILIES`), at the edit size (about one megapixel with the scene's shape) and scaled down to the scene's.
   Picked cast actors go with it as reference images: per actor its best face picture (``imagegen/sources.py``, chosen
@@ -75,14 +81,19 @@ RECIPE_ID = "iatdn-start-image-v1"
 # + implausible margins, dev/start_s1/RESULTS.md): Qwen-Image-Edit 7 of 8 against FLUX.2 [klein]'s 8 of 8 (klein
 # left the grey bands unpainted in 4 of 4). Neither passed Fit's test: FIT_CAVEAT says so in the panel.
 FIT_FAMILIES = ("qwen-image-edit", "flux2-klein")
-# What did not pass its predeclared test stays offered, marked with its result, until the Owner decides (S1, S1b).
+# Post-S13 F2: how Fit fills the margins (see the module). Outpaint did not pass its predeclared tests (S1, S1b, F1,
+# F1b): it stays offered as the experimental choice, marked with its result (FIT_CAVEAT).
+BLURRED, OUTPAINT = "blurred", "outpaint"
+FIT_MODES = (BLURRED, OUTPAINT)
+DEFAULT_FIT_MODE = BLURRED
+FIT_MODE_LABELS = {BLURRED: "Blurred sides", OUTPAINT: "Outpaint (experimental)"}
+FIT_MODE_PREFERENCE_KEY = "start_fit_mode"
 FIT_CAVEAT = ("Experimental: in its tests the edge between the photo and the painted sides showed in 4 of 4 pictures "
               "with either image model, also when the model repainted only the sides (the photo's own pixels were "
-              "kept exactly).")  # fmt: skip
+              "kept exactly), and no later variant passed. Blurred sides is the reliable option.")  # fmt: skip
 # Generate with actors passed S1b's test with the reworded prompt file (the actor once in 4 of 4, identity S >= T in
 # 4 of 4; dev/start_s1/RESULTS.md, section S1b): no caveat (None; the panel shows one only when this names one).
 ACTORS_CAVEAT: str | None = None
-CAVEATS = {FIT: FIT_CAVEAT}
 # Post-S13 S1b: Fit through the family's inpainting pipeline (``imagegen/driver.py``: the margins masked, the photo's
 # latents kept) instead of an edit of the grey canvas. Measured and NOT adopted (dev/start_s1/RESULTS.md, section S1b:
 # seams in 4 of 4 with both models; klein left grey veils, Qwen's inpainting pipeline duplicated the person), so Fit
@@ -156,6 +167,7 @@ class _Live:
     text: str | None = None
     actors: tuple[str, ...] = ()
     fit: FitBox | None = None
+    fit_mode: str | None = None  # post-S13 F2: Fit's BLURRED or OUTPAINT (None for Generate)
     source_sha256: str | None = None
     state: str = "queued"
     step: int | None = None
@@ -191,7 +203,7 @@ class Result:
                 "size": list(self.size), "attempt": r.get("attempt"), "seed": r.get("seed"),
                 "model": r.get("model"), "prompt": r.get("prompt"), "text": r.get("text"),
                 "actors": [a.get("actor_id") for a in r.get("actors") or []], "box": r.get("box"),
-                "exact": bool(r.get("exact")), "notes": r.get("selection_notes") or [],
+                "exact": bool(r.get("exact")), "fit_mode": r.get("fit_mode"), "notes": r.get("selection_notes") or [],
                 "sources_mode": r.get("sources_mode"), "sources_reason": r.get("sources_reason"),
                 "sha256": r.get("sha256")}  # fmt: skip
 
@@ -311,9 +323,9 @@ class StartImageRunner:
         """(what ``mode`` uses, notes, why nothing) under the Owner's picks (see the module)."""
         return choose_for(self._scan(self.settings), mode, jobs.image_picks(self._stored()))
 
-    def modes_view(self) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = [{"id": FILL, "label": MODE_LABELS[FILL], "available": True, "note": None,
-                                      "model": None, "notes": []}]  # fmt: skip
+    def _choices(self) -> dict[str, dict[str, Any]]:
+        """Per model-using choice (Fit's outpaint, Generate): available or why not, the model, the notes."""
+        out = {}
         for mode in JOB_MODES:
             try:
                 chosen, notes, why = self.choose(mode)
@@ -323,9 +335,40 @@ class StartImageRunner:
             if chosen is not None:
                 m = chosen.model
                 model = {"id": m.id, "family": m.family, "label": detect.FAMILIES[m.family].label}
-            out.append({"id": mode, "label": MODE_LABELS[mode], "available": chosen is not None, "note": why,
-                        "model": model, "notes": notes, "caveat": CAVEATS.get(mode)})  # fmt: skip
+            out[mode] = {"available": chosen is not None, "note": why, "model": model, "notes": notes}
         return out
+
+    def modes_view(self, choices: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        """Fill, Fit and Generate. Fit is always available (post-S13 F2: its default, blurred sides, needs no model);
+        what its outpaint uses is in :meth:`fit_modes_view`."""
+        choices = choices if choices is not None else self._choices()
+        return [{"id": FILL, "label": MODE_LABELS[FILL], "available": True, "note": None, "model": None, "notes": []},
+                {"id": FIT, "label": MODE_LABELS[FIT], "available": True, "note": None, "model": None, "notes": [],
+                 "caveat": None},
+                {"id": GENERATE, "label": MODE_LABELS[GENERATE], **choices[GENERATE], "caveat": None}]  # fmt: skip
+
+    def fit_modes_view(self, choices: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        """Fit's two ways to fill the sides (post-S13 F2): blurred sides (always) and outpaint (with an image model;
+        experimental, :data:`FIT_CAVEAT`)."""
+        choices = choices if choices is not None else self._choices()
+        return [{"id": BLURRED, "label": FIT_MODE_LABELS[BLURRED], "available": True, "note": None, "model": None,
+                 "notes": [], "caveat": None},
+                {"id": OUTPAINT, "label": FIT_MODE_LABELS[OUTPAINT], **choices[FIT], "caveat": FIT_CAVEAT}]  # fmt: skip
+
+    def fit_mode(self) -> str:
+        """The Owner's last Fit mode (post-S13 F2; :data:`DEFAULT_FIT_MODE` when none is stored or it is unknown)."""
+        stored = self._stored().get(FIT_MODE_PREFERENCE_KEY)
+        return stored if stored in FIT_MODES else DEFAULT_FIT_MODE
+
+    def set_fit_mode(self, mode: str) -> dict[str, Any]:
+        """Keep ``mode`` as the Owner's Fit mode (post-S13 F2; a preference, so it outlives the launch); the view."""
+        if mode not in FIT_MODES:
+            raise StartRejected(f"Fit fills the sides by {' or '.join(FIT_MODES)}")
+        if self._store is not None:
+            self._store.save_preferences({FIT_MODE_PREFERENCE_KEY: mode})
+        else:
+            self._preferences[FIT_MODE_PREFERENCE_KEY] = mode
+        return self.view()
 
     # -- views ---------------------------------------------------------------------------------
 
@@ -341,14 +384,17 @@ class StartImageRunner:
                 "model": None if live.model is None else {k: live.model.get(k) for k in ("id", "family", "revision")},
                 "elapsed_s": round(time.time() - live.started, 1), "running": live.state in ACTIVE,
                 "rendering_paused": live.state in ACTIVE and live.state not in ("queued", "preparing"),
-                "cut_done": live.cut_done, "cut_total": live.cut_total, "size": list(live.size)}  # fmt: skip
+                "cut_done": live.cut_done, "cut_total": live.cut_total, "size": list(live.size),
+                "fit_mode": live.fit_mode}  # fmt: skip
 
     def view(self) -> dict[str, Any]:
         """The modes (available or why not), the running job, the last job of this launch and the latest result."""
         with self._lock:
             live, last, result = self._live, self._last, self._result
         current = self.job_view(live) if live is not None else None
-        return {"modes": self.modes_view(), "running": current if current and current["running"] else None,
+        choices = self._choices()
+        return {"modes": self.modes_view(choices), "fit_modes": self.fit_modes_view(choices),
+                "fit_mode": self.fit_mode(), "running": current if current and current["running"] else None,
                 "last": current or last, "result": None if result is None else result.view(),
                 "paused_note": PAUSED_NOTE if current and current["rendering_paused"] else None,
                 "max_actors": MAX_ACTORS, "max_text_chars": start_prompts.MAX_TEXT_CHARS,
@@ -386,10 +432,11 @@ class StartImageRunner:
     # -- commands ------------------------------------------------------------------------------
 
     def start(self, mode: str, *, size: tuple[int, int], image: Path | None = None, text: str | None = None,
-              actors: Sequence[str] = (), attempt: int = 0) -> dict[str, Any]:  # fmt: skip
+              actors: Sequence[str] = (), attempt: int = 0, fit_mode: str | None = None) -> dict[str, Any]:  # fmt: skip
         """Make a starting image (raises :class:`StartRejected`, ``KeyError`` for an unknown actor). ``image``: Fit's
         photo (read before this returns); ``text`` and ``actors``: Generate's words and cast; ``attempt``: 0 for the
-        first picture, one more for each *again* (the seed)."""
+        first picture, one more for each *again* (the seed); ``fit_mode`` (post-S13 F2): how Fit fills the sides, one of
+        :data:`FIT_MODES` (None: :data:`BLURRED`, made at once without a model)."""
         if mode not in JOB_MODES:
             raise StartRejected(f"a starting image is made by {' or '.join(JOB_MODES)} ({FILL} needs no job)")
         if isinstance(attempt, bool) or not isinstance(attempt, int) or not 0 <= attempt <= MAX_ATTEMPT:
@@ -398,7 +445,12 @@ class StartImageRunner:
         if mode == FIT:
             if image is None or text is not None or actors:
                 raise StartRejected("Fit takes the photo alone")
+            fit_mode = BLURRED if fit_mode is None else fit_mode
+            if fit_mode not in FIT_MODES:
+                raise StartRejected(f"Fit fills the sides by {' or '.join(FIT_MODES)}")
         else:
+            if fit_mode is not None:
+                raise StartRejected("Generate makes the whole picture; it takes no Fit mode")
             if image is not None:
                 raise StartRejected("Generate makes the picture from words; it takes no photo")
             try:
@@ -416,7 +468,6 @@ class StartImageRunner:
                 raise StartRejected("the app is stopping")
             if self._live is not None:
                 raise StartRejected("a starting image is being made already; one at a time")
-            chosen, _notes, why = self.choose(mode)
             if mode == GENERATE:
                 for actor_id in actors:
                     name = self.actors.actor_name(actor_id)  # KeyError: no such actor
@@ -425,9 +476,13 @@ class StartImageRunner:
             live = _Live(f"start_{uuid.uuid4().hex[:16]}", mode, tuple(size), attempt, Path(), text, actors)
             live.folder = self.root / live.job_id
             if mode == FIT:
+                live.fit_mode = fit_mode
                 self._read_photo(live, Path(image))  # raises StartRejected for an unusable photo
                 if live.fit is not None and live.fit.exact:
                     return self._exact_fit(live)
+                if fit_mode == BLURRED:
+                    return self._blurred_fit(live)
+            chosen, _notes, why = self.choose(mode)
             if chosen is None:
                 shutil.rmtree(live.folder, ignore_errors=True)
                 raise StartRejected(why or NO_IMAGE_MODEL)
@@ -458,12 +513,30 @@ class StartImageRunner:
             original = start_compose.original_pixels(opened.convert("RGB"), live.fit)
         path = start_compose.save_png(original, live.folder / RESULT_FILE)
         live.record = {"mode": FIT, "reason": FIT, "recipe": RECIPE_ID, **live.fit.record(), "exact": True,
-                       "model": None, "seed": None, "attempt": live.attempt, "prompt": None,
+                       "fit_mode": live.fit_mode, "model": None, "seed": None, "attempt": live.attempt, "prompt": None,
                        "source_sha256": live.source_sha256, "selection_notes": [],
                        "note": "the photo has the scene's shape: no margins, the image model was not used",
                        "timings": {"wall_s": round(time.perf_counter() - live.perf, 2)}}  # fmt: skip
         self._finish_result(live, path)
         live.state, live.message = "done", "The photo has the scene's shape: it fits exactly, nothing to fill."
+        with self._lock:
+            self._last = self.job_view(live)
+        return self._last
+
+    def _blurred_fit(self, live: _Live) -> dict[str, Any]:
+        """Fit with blurred sides (post-S13 F2): the photo's pixels in its box, the margins a darkened, blurred copy of
+        it (``start_compose.blurred_sides``); made at once on the CPU: no model, no GPU, rendering never paused."""
+        assert live.fit is not None
+        with Image.open(live.folder / SOURCE_FILE) as opened:
+            final = start_compose.blurred_sides(opened.convert("RGB"), live.fit)
+        path = start_compose.save_png(final, live.folder / RESULT_FILE)
+        live.record = {"mode": FIT, "reason": FIT, "recipe": RECIPE_ID, **live.fit.record(), "exact": False,
+                       "fit_mode": BLURRED, "blurred": start_compose.blurred_record(live.fit), "model": None,
+                       "seed": None, "attempt": live.attempt, "prompt": None, "source_sha256": live.source_sha256,
+                       "selection_notes": [], "note": "the sides are a blurred copy of the photo: no image model",
+                       "timings": {"wall_s": round(time.perf_counter() - live.perf, 2)}}  # fmt: skip
+        self._finish_result(live, path)
+        live.state, live.message = "done", "The whole photo, with blurred sides."
         with self._lock:
             self._last = self.job_view(live)
         return self._last
@@ -627,7 +700,7 @@ class StartImageRunner:
         })  # fmt: skip
         if live.mode == FIT:
             assert live.fit is not None
-            live.record.update(live.fit.record())
+            live.record.update(live.fit.record(), fit_mode=OUTPAINT)
             grey = self.fit_fill == start_compose.GREY
             if not grey:  # post-S13 F1: the record names the fill (a grey record is as before)
                 live.record["margin_fill"] = start_compose.fill_record(self.fit_fill)

@@ -19,9 +19,12 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          faces, else centred; post-S13 U4): the window, the faces, why. Nothing is kept.
 ``/api/seed/start-image``  (post-S13 S1, the Owner's requests of 2026-11-24) Fit and Generate starts:
                          ``GET`` the modes (available or why not), the running job and the latest result;
-                         ``POST`` multipart ``mode`` (``fit``: + ``image``; ``generate``: + ``text`` and an optional
-                         ``cast`` JSON list of actor ids) + ``attempt`` (0, one more for each *again*): 202 with the
-                         job (409 with the reason); ``POST .../cancel``; ``GET .../{job}/image.png`` the result.
+                         ``POST`` multipart ``mode`` (``fit``: + ``image`` and, post-S13 F2, an optional ``fit_mode``
+                         ``blurred`` (absent: blurred, made at once without a model) or ``outpaint`` (experimental);
+                         ``generate``: + ``text`` and an optional ``cast`` JSON list of actor ids) + ``attempt`` (0, one
+                         more for each *again*): 202 with the job (409 with the reason); ``POST .../cancel``;
+                         ``GET .../{job}/image.png`` the result; ``PUT .../fit-mode`` JSON ``{"mode"}`` keeps the
+                         Owner's Fit mode (a preference; the view's ``fit_mode``).
                          ``POST /api/seed`` takes ``start_image`` (a result's job id) instead of ``image``: the
                          result is the first frame and its record the scene's ``framing``.
 ``/api/references``      The current scene's reference images (post-S13 I4): ``GET`` the set;
@@ -855,6 +858,13 @@ class BackgroundsBody(BaseModel):
     mode: Literal["keep", "grey", "varied", "mask"]  # post-S13 C2d: mask
 
 
+class FitModeBody(BaseModel):
+    """Post-S13 F2: how Fit fills the sides (the Owner's last choice, a preference)."""
+
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["blurred", "outpaint"]
+
+
 class SheetSourcesBody(BaseModel):
     """Post-S13 C2f: the reference sheet's photos as they are, or cut out."""
 
@@ -1228,9 +1238,12 @@ def start_summary(framing: Mapping[str, Any] | None) -> dict[str, Any]:
     mode = record.get("mode") if record.get("mode") in ("fit", "generate") else "fill"
     if mode == "fill":
         return {"mode": "fill"}
-    return {"mode": mode, "model": (record.get("model") or {}).get("id"), "seed": record.get("seed"),
-            "prompt": record.get("prompt"), "text": record.get("text"), "box": record.get("box"),
-            "exact": bool(record.get("exact"))}  # fmt: skip
+    out = {"mode": mode, "model": (record.get("model") or {}).get("id"), "seed": record.get("seed"),
+           "prompt": record.get("prompt"), "text": record.get("text"), "box": record.get("box"),
+           "exact": bool(record.get("exact"))}  # fmt: skip
+    if mode == "fit":  # post-S13 F2: blurred or outpaint (a Fit before F2 with a model was an outpaint)
+        out["fit_mode"] = record.get("fit_mode") or ("outpaint" if record.get("model") else None)
+    return out
 
 
 def _media_status(rt: Any) -> dict[str, Any] | None:
@@ -1509,12 +1522,12 @@ def create_app(
                                      "notes": []},
                                     *({"id": m, "label": m.capitalize(), "available": False, "note": off,
                                        "model": None, "notes": []} for m in ("fit", "generate"))],
-                          "running": None, "last": None, "result": None, "paused_note": None, "max_actors": 0,
-                          "max_text_chars": 0})  # fmt: skip
+                          "fit_modes": [], "fit_mode": "blurred", "running": None, "last": None, "result": None,
+                          "paused_note": None, "max_actors": 0, "max_text_chars": 0})  # fmt: skip
         return _json(runner.view())
 
     def start_image_job(mode: str, image: bytes | None, text: str | None, actors: list[str],
-                        attempt: int) -> tuple[int, dict[str, Any]]:  # fmt: skip
+                        attempt: int, fit_mode: str | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
         from i_am_the_director_now.imagegen.start_jobs import StartRejected
 
         rt = runtime()
@@ -1526,7 +1539,7 @@ def create_app(
             if image is not None:
                 incoming = _incoming(rt)
                 incoming.write_bytes(image)
-            runner.start(mode, size=size, image=incoming, text=text, actors=actors, attempt=attempt)
+            runner.start(mode, size=size, image=incoming, text=text, actors=actors, attempt=attempt, fit_mode=fit_mode)
         except KeyError:
             return 422, {"detail": "no such actor in the cast"}
         except StartRejected as exc:
@@ -1541,7 +1554,8 @@ def create_app(
         """Post-S13 S1: make a Fit or Generate starting image (one job at a time; the result is shown before the
         scene starts)."""
         runtime()
-        parts = dict(await read_multipart(request, files={"image": 1}, fields=("mode", "text", "cast", "attempt"),
+        parts = dict(await read_multipart(request, files={"image": 1},
+                                          fields=("mode", "text", "cast", "attempt", "fit_mode"),
                                           route="POST /api/seed/start-image", limit=REFERENCE_BODY_LIMIT))  # fmt: skip
         mode = _text_field(parts.get("mode", b""), "mode").strip()
         if mode not in ("fit", "generate"):
@@ -1553,9 +1567,21 @@ def create_app(
         if mode == "fit" and not image:
             raise HTTPException(422, "Fit needs an 'image' file")
         text = _text_field(parts["text"], "text") if "text" in parts else None
+        fit_mode = None  # post-S13 F2: absent = blurred (the runner's default; older pages send none)
+        if "fit_mode" in parts:
+            fit_mode = _text_field(parts["fit_mode"], "fit mode").strip()
+            if mode != "fit":
+                raise HTTPException(422, "'fit_mode' is Fit's alone")
+            if fit_mode not in ("blurred", "outpaint"):
+                raise HTTPException(422, "'fit_mode' must be blurred or outpaint")
         status, body = await run_in_threadpool(start_image_job, mode, image or None, text,
-                                               _cast_part(parts.get("cast")), int(raw_attempt))  # fmt: skip
+                                               _cast_part(parts.get("cast")), int(raw_attempt), fit_mode)  # fmt: skip
         return _json(body, status)
+
+    @app.put("/api/seed/start-image/fit-mode")
+    def set_fit_mode(body: FitModeBody) -> JSONResponse:
+        """Post-S13 F2: keep the Owner's Fit mode (blurred sides or outpaint) for the next Fit; the view."""
+        return _json(start_runner().set_fit_mode(body.mode))
 
     @app.post("/api/seed/start-image/cancel")
     def cancel_start_image() -> JSONResponse:

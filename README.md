@@ -174,13 +174,20 @@ one large widescreen player with the direction box underneath:
 
    - **Fill** (the default): the photo is cut to the scene's shape, as above.
    - **Fit**: the whole photo is kept: it is scaled to fit inside the scene (a tall photo in a
-     wide scene leaves empty sides), centred, and the installed image model paints the empty
-     sides to continue the scene. The photo's own pixels stay exactly as they are; only a narrow
-     band of the painted sides next to the photo is blended so the edge does not show. The panel
-     shows the result before *Start scene*; *Fill again* paints it again with a new seed, and
-     *Fill* goes back to the cut. A photo that already has the scene's shape needs nothing
-     painted. Fit uses your image-model pick in *Settings* → *Models*, else the first one
-     found: Qwen-Image-Edit first (chosen by the measurement in `dev/start_s1/`), then FLUX.2 [klein].
+     wide scene leaves empty sides), centred; its own pixels stay exactly as they are. A choice
+     next to *Fit* (post-S13 F2; your last choice is remembered) says how the empty sides are filled:
+     - **Blurred sides** (the default, and the reliable option): the sides are a blurred copy of
+       the same photo, zoomed to cover the scene and slightly darkened (to 0.8 of its brightness)
+       so the photo reads as the subject. No image model and no GPU: the picture is there at
+       once, and rendering is never paused.
+     - **Outpaint (experimental)**: the installed image model paints the empty sides to continue
+       the scene; only a narrow band of the painted sides next to the photo is blended. *Fill
+       again* paints it again with a new seed. It uses your image-model pick in *Settings* →
+       *Models*, else the first one found: Qwen-Image-Edit first (chosen by the measurement in
+       `dev/start_s1/`), then FLUX.2 [klein]. Its tests showed the edge (see *Measured* below).
+
+     The panel shows the result before *Start scene*, and *Fill* goes back to the cut. A photo
+     that already has the scene's shape needs nothing filled.
    - **Generate**: no photo at all: describe the starting image in words and press *Generate*;
      FLUX.2 [klein] makes it (at about one megapixel, scaled down to the scene's size). Actors
      you pick in the panel's **Cast** row go to the model as reference pictures (each actor's best
@@ -190,11 +197,12 @@ one large widescreen player with the direction box underneath:
      FLUX.2 [klein] makes pictures from words (Qwen-Image-Edit only edits): without it the option
      is greyed out with the reason.
 
-   Fit and Generate use the GPU like a reference sheet: rendering pauses while the picture is
+   Fit's outpaint and Generate use the GPU like a reference sheet: rendering pauses while the picture is
    made (the progress line shows each step; *Cancel* stops it) and resumes after. The words the
    model gets are editable files, `config/guidance/tasks/start-fit.md` and `start-generate.md`
    (override them in `.local\config\guidance\tasks\`). The scene keeps how it began: the mode,
-   the model, the seed, the prompt, Fit's photo box and the timings (the scene list's `start`).
+   Fit's mode (blurred or outpaint), the model, the seed, the prompt, Fit's photo box and the
+   timings (the scene list's `start`).
 
    **Measured** (`dev/start_s1/RESULTS.md`, 2026-11-24): *Generate from words* passed its test (the
    description followed in 4 of 4 pictures, about 13 s each with the model's load). **Generate with an
@@ -206,8 +214,9 @@ one large widescreen player with the direction box underneath:
    with either model (FLUX.2 [klein] mostly left the grey sides as they were; Qwen-Image-Edit painted
    them, plausibly in 1 of 4, about 64 s a picture), and again in 4 of 4 when the model repainted only
    the sides through an inpainting pipeline (S1b: grey or blurred sides with klein, more copies of the
-   person with Qwen-Image-Edit). Fit stays offered on its first path, marked experimental in the panel
-   with these results, until the Owner decides.
+   person with Qwen-Image-Edit), and no later variant passed (F1, F1b). The Owner decided (2026-11-25):
+   Fit defaults to blurred sides, and the outpaint stays offered on its first path, marked
+   experimental in the panel with these results.
 2. The image appears at once as a still labelled **Starting image** while the status
    line says *Initializing* (then what the opening does, such as *Rendering the opening*). The GPU worker loads at startup (about 25 s, see *Start*);
    a scene started before it is ready waits for it.
@@ -977,7 +986,8 @@ steps, true CFG 4.0, negative prompt " ", the model folder's scheduler; FLUX.2 [
 hold stills' resident klein is fused when it loads; when the LoRAs on for Hold stills change it is loaded again with
 the new set (never a stale fusion). Each job's record lists the LoRAs it applied (with the use), the steps and CFG, and
 every LoRA of the model it skipped, with why. A switch set before L8 (one switch for every use) still counts for every
-use until you set a use's switch; that switch then takes its place.
+use but Fit until you set a use's switch; that switch then takes its place. Fit keeps its default (post-S13 F2) until
+you set Fit's own switch.
 
 ### Override parts
 

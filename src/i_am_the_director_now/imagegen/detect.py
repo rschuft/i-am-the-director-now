@@ -83,7 +83,8 @@ def lora_pick_key(family: str, role: str) -> str:
 # or off as needed"; his LoRA of no known role "can go on every request unless performing outpaint"; "Maybe Fit
 # defaults to loras off but allows the user to toggle it on". An image LoRA is switched per use (USES), each switch a
 # preference ``lora-use:<model>:<name>:<use>`` (:func:`use_key`); with none stored, the LoRA's old single switch
-# ``lora-on:<model>:<name>`` (U5/L6) stands for every use, and with neither the default of its role and source
+# ``lora-on:<model>:<name>`` (U5/L6) stands for every use but Fit (NOT_CARRIED, post-S13 F2: Fit starts with its
+# default, look-changing LoRAs off, as the Owner decided), and with neither the default of its role and source
 # (:func:`default_use`).
 SHEETS, GENERATE, FIT, STILLS = "sheets", "generate", "fit", "stills"  # GENERATE / FIT: start_jobs' modes
 USES = (SHEETS, GENERATE, FIT, STILLS)
@@ -93,6 +94,9 @@ USE_LABELS = {SHEETS: "Reference sheets", GENERATE: "Generate", FIT: "Fit", STIL
 # end-frame hold's stills only FLUX.2 [klein] (imagegen/still.py: Qwen does not fit beside the LTX worker).
 USE_FAMILIES = {SHEETS: ("qwen-image-edit", "flux2-klein"), GENERATE: ("flux2-klein",),
                 FIT: ("qwen-image-edit", "flux2-klein"), STILLS: ("flux2-klein",)}  # fmt: skip
+# Post-S13 F2 (fix-forward of L8): the uses the old single switch is NOT carried to (read or written): Fit keeps its
+# default (:func:`default_use`) until a ``lora-use:...:fit`` switch is set.
+NOT_CARRIED = frozenset({FIT})
 NOT_SERVED = {GENERATE: "Generate makes the picture from words with FLUX.2 [klein] only (Qwen-Image-Edit only edits)",
               STILLS: "the end-frame hold's stills are made by FLUX.2 [klein] only"}  # fmt: skip
 
@@ -270,11 +274,13 @@ class ImageModels:
     def switched(picks: Mapping[str, str] | None, lora: ImageLora, use: str) -> tuple[bool | None, str | None]:
         """The Owner's switch of ``lora`` for ``use`` and where it comes from (post-S13 L8): ``(on, "set")`` from its
         ``lora-use:`` key, ``(on, "carried")`` from the old single ``lora-on:`` key (read for every use that has no
-        ``lora-use:`` key), ``(None, None)`` when he never switched it."""
+        ``lora-use:`` key, except :data:`NOT_CARRIED`: Fit), ``(None, None)`` when he never switched it."""
         picks = picks or {}
         value = picks.get(use_key(lora, use))
         if value in ("on", "off"):
             return value == "on", "set"
+        if use in NOT_CARRIED:
+            return None, None
         value = picks.get(switch_key(lora))
         if value in ("on", "off"):
             return value == "on", "carried"
@@ -298,7 +304,7 @@ class ImageModels:
         if how == "set":
             return f"switched off for {label}"
         if how == "carried":
-            return "switched off (the earlier single switch, for every use)"
+            return "switched off (the earlier single switch, for every use but Fit)"
         return f"off for {label} by default: {default_use(lora, use)[1]}"
 
     def loras_of(self, model: ImageModel) -> list[ImageLora]:

@@ -5,8 +5,8 @@ or off as needed."; his LoRA of no known role "can go on every request unless pe
 defaults to loras off but allows the user to toggle it on."; "lightning needs to change step counts if toggled."
 
 Uses: reference sheets, Generate, Fit, hold stills (``detect.USES``); switches ``lora-use:<model>:<name>:<use>``; the
-old single switch ``lora-on:<model>:<name>`` stands for every use without a per-use switch until the first per-use
-switch replaces it. Every model file is a tiny synthetic file; no GPU.
+old single switch ``lora-on:<model>:<name>`` stands for every use but Fit (post-S13 F2) without a per-use switch until
+the first per-use switch replaces it. Every model file is a tiny synthetic file; no GPU.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from i_am_the_director_now.imagegen import still as stills
 from i_am_the_director_now.models import picks
 
 from .test_end_hold import KleinRig, _ok
-from .test_start_images import SIZE, _photo, _runner, _wait
+from .test_start_images import OUT, SIZE, _photo, _runner, _wait
 
 _spec = importlib.util.spec_from_file_location("imagegen_fakes", Path(__file__).with_name("imagegen_fakes.py"))
 fakes = importlib.util.module_from_spec(_spec)
@@ -120,30 +120,44 @@ def test_a_per_use_switch_turns_one_use_on_or_off_and_leaves_the_others(tmp_path
         detect.use_key(t2i, "outpaint")
 
 
-def test_the_old_single_switch_stands_for_every_use_until_a_per_use_switch_is_set(tmp_path) -> None:
+def test_the_old_single_switch_stands_for_every_use_but_fit_until_a_per_use_switch_is_set(tmp_path) -> None:
     found = installed(tmp_path)
     t2i = lora(found, "t2i")
-    old = {detect.switch_key(t2i): "on"}  # the Owner switched it on before L8: on for Fit too (no data loss)
-    for use in (detect.SHEETS, detect.GENERATE, detect.FIT, detect.STILLS):
+    old = {detect.switch_key(t2i): "on"}  # the Owner switched it on before L8 (no data loss for the other uses)
+    for use in (detect.SHEETS, detect.GENERATE, detect.STILLS):
         assert found.use_on(old, t2i, use) is True and found.switched(old, t2i, use) == (True, "carried")
-    mixed = {**old, detect.use_key(t2i, detect.FIT): "off"}  # a per-use switch wins for its use
-    assert found.use_on(mixed, t2i, detect.FIT) is False and found.use_on(mixed, t2i, detect.STILLS) is True
+    # Post-S13 F2 (fix-forward of L8): never carried to Fit, which starts with look-changing LoRAs off (its default).
+    assert detect.NOT_CARRIED == {detect.FIT}
+    assert found.switched(old, t2i, detect.FIT) == (None, None) and found.use_on(old, t2i, detect.FIT) is False
+    assert found.off_reason(old, t2i, detect.FIT).startswith("off for Fit by default")
+    on_for_fit = {**old, detect.use_key(t2i, detect.FIT): "on"}  # only a Fit switch turns it on for Fit
+    assert found.use_on(on_for_fit, t2i, detect.FIT) is True and found.switched(on_for_fit, t2i, detect.FIT) == (True, "set")
+    mixed = {**old, detect.use_key(t2i, detect.STILLS): "off"}  # a per-use switch wins for its use
+    assert found.use_on(mixed, t2i, detect.STILLS) is False and found.use_on(mixed, t2i, detect.SHEETS) is True
     assert found.off_reason({detect.switch_key(t2i): "off"}, t2i, detect.SHEETS) == (
-        "switched off (the earlier single switch, for every use)")
+        "switched off (the earlier single switch, for every use but Fit)")
+    lightning = lora(found, L8)  # a fast-sampling LoRA switched off before L8 keeps its Fit default (on)
+    off = {detect.switch_key(lightning): "off"}
+    assert found.use_on(off, lightning, detect.SHEETS) is False and found.use_on(off, lightning, detect.FIT) is True
+    assert start_jobs.choose_for(found, detect.FIT, off)[0].fast.id == L8
 
 
-def test_the_first_per_use_switch_writes_the_old_switch_into_every_use_and_removes_it() -> None:
+def test_the_first_per_use_switch_writes_the_old_switch_into_every_use_but_fit_and_removes_it() -> None:
     from i_am_the_director_now.domain import models_in_use as miu
 
     keys = {f"lora-use:flux2-klein-4b:t2i:{u}" for u in detect.USES} | {"lora-use:qwen-image-edit-2511:a:sheets"}
-    stored = {"lora-on:flux2-klein-4b:t2i": "off", "lora-use:flux2-klein-4b:t2i:stills": "on", "image-model": KLEIN}
-    miu.carry_over(stored, "lora-use:flux2-klein-4b:t2i:fit", keys)
-    assert stored == {"image-model": KLEIN, "lora-use:flux2-klein-4b:t2i:stills": "on",
-                      "lora-use:flux2-klein-4b:t2i:sheets": "off", "lora-use:flux2-klein-4b:t2i:generate": "off",
-                      "lora-use:flux2-klein-4b:t2i:fit": "off"}  # fmt: skip
+    stored = {"lora-on:flux2-klein-4b:t2i": "on", "lora-use:flux2-klein-4b:t2i:stills": "off", "image-model": KLEIN}
+    miu.carry_over(stored, "lora-use:flux2-klein-4b:t2i:sheets", keys)
+    assert stored == {"image-model": KLEIN, "lora-use:flux2-klein-4b:t2i:stills": "off",
+                      "lora-use:flux2-klein-4b:t2i:sheets": "on",
+                      "lora-use:flux2-klein-4b:t2i:generate": "on"}  # fmt: skip  # post-S13 F2: no Fit key written
     again = dict(stored)
-    miu.carry_over(again, "lora-use:flux2-klein-4b:t2i:sheets", keys)  # nothing old left: nothing changes
+    miu.carry_over(again, "lora-use:flux2-klein-4b:t2i:fit", keys)  # nothing old left: nothing changes
     assert again == stored
+    first_for_fit = {"lora-on:flux2-klein-4b:t2i": "on"}  # the first per-use switch is Fit's own: still not carried
+    miu.carry_over(first_for_fit, "lora-use:flux2-klein-4b:t2i:fit", keys)
+    assert first_for_fit == {"lora-use:flux2-klein-4b:t2i:sheets": "on", "lora-use:flux2-klein-4b:t2i:generate": "on",
+                             "lora-use:flux2-klein-4b:t2i:stills": "on"}  # fmt: skip
 
 
 # --- the steps follow the fast LoRA applied ----------------------------------------------------------------------------
@@ -172,7 +186,7 @@ def test_a_fit_job_with_qwen_takes_the_steps_of_the_lightning_lora_applied(tmp_p
     seen = []
     runner, _ = _runner(tmp_path, seen=seen, slot_kw={"flux": False, "lightning": True},
                         prefs={picks.PREFERENCE_KEY: prefs})  # fmt: skip
-    runner.start(start_jobs.FIT, size=SIZE, image=_photo(tmp_path / "tall.png"))
+    runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=_photo(tmp_path / "tall.png"))
     _wait(runner)
     job = seen[0].job
     (view,) = job["views"]
@@ -345,18 +359,18 @@ def test_the_api_stores_a_per_use_switch_carries_the_old_one_and_refuses_what_ca
         rig.runtime.models_context.save_picks({"lora-on:flux2-klein-4b:t2i": "off"})  # stored before L8
         before = _component(c.get("/api/settings/models").json()["models"], "image", "lora-on:flux2-klein-4b:t2i")
         assert {u["use"]: (u["on"], u["carried"]) for u in before["uses"]} == {
-            "sheets": (False, True), "generate": (False, True), "fit": (False, True), "stills": (False, True)}  # fmt: skip
+            "sheets": (False, True), "generate": (False, True), "fit": (False, False), "stills": (False, True)}  # fmt: skip
         r = c.put("/api/settings/model-pick", json={"key": "lora-use:flux2-klein-4b:t2i:stills", "choice": "on"})
         assert r.status_code == 200
         row = _component(r.json()["models"], "image", "lora-on:flux2-klein-4b:t2i")
         uses = {u["use"]: (u["on"], u["set"]) for u in row["uses"]}
-        assert uses == {"sheets": (False, True), "generate": (False, True), "fit": (False, True), "stills": (True, True)}
+        assert uses == {"sheets": (False, True), "generate": (False, True), "fit": (False, False), "stills": (True, True)}
         assert c.put("/api/settings/model-pick", json={"key": "lora-on:flux2-klein-4b:t2i", "choice": "on"}).status_code == 409
         assert c.put("/api/settings/model-pick", json={"key": "lora-use:flux2-klein-4b:t2i:outpaint",
                                                        "choice": "on"}).status_code == 409  # fmt: skip
         stored = rig.runtime.model_picks()
     assert stored == {"lora-use:flux2-klein-4b:t2i:sheets": "off", "lora-use:flux2-klein-4b:t2i:generate": "off",
-                      "lora-use:flux2-klein-4b:t2i:fit": "off", "lora-use:flux2-klein-4b:t2i:stills": "on"}  # fmt: skip
+                      "lora-use:flux2-klein-4b:t2i:stills": "on"}  # fmt: skip  # Fit keeps its default (F2)
 
 
 def test_the_image_picks_carry_the_per_use_switches_to_the_jobs() -> None:

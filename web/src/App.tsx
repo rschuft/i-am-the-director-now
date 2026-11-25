@@ -40,7 +40,7 @@ import { toneDirectHint } from "./toneRules";
 import { SettingsDialog } from "./Settings";
 import { SeedFrame } from "./SeedFrame";
 import { tabFromHash, type SettingsTab } from "./settingsTabs";
-import { StartImage, StartModes, useStartView } from "./StartImage";
+import { FitModes, StartImage, StartModes, useStartView } from "./StartImage";
 import { canStart, MODE_HELP, type StartMode, type StartResultView } from "./startRules";
 import type { FrameBox } from "./framingRules";
 
@@ -822,6 +822,7 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, onCancel, onS
             if (m !== "fill") setJobMode(m);
           }}
         />
+        {mode === "fit" && <FitModes view={startView} setView={setStartView} disabled={startRunning} />}
         <span className="seed-file-choice" hidden={mode === "generate"}>
           <input
             ref={fileInput}

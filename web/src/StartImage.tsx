@@ -1,11 +1,15 @@
 // Post-S13 S1 (the Owner's requests of 2026-11-24): the starting image made by the image model, before Start scene.
-// Fit: the whole photo, its empty sides painted (its own pixels kept exactly); Generate: a picture from words and the
-// picked actors. The result is shown; Fill again / Generate again make it with a new seed; Start scene uses it.
+// Fit: the whole photo, its empty sides a blurred copy of it (post-S13 F2, the default) or painted by the image model
+// (outpaint, experimental), its own pixels kept exactly; Generate: a picture from words and the picked actors. The
+// result is shown; Fill again / Generate again make it with a new seed; Start scene uses it.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { cancelStartImage, fetchStartImage, postStartImage } from "./api";
+import { cancelStartImage, fetchStartImage, postStartImage, putFitMode } from "./api";
 import {
   caveatFor,
+  fitModeChoices,
+  fitModeOf,
+  fitModeView,
   inputKey,
   jobLine,
   makeLabel,
@@ -13,6 +17,7 @@ import {
   nextAttempt,
   resultFor,
   shouldPoll,
+  type FitMode,
   type StartMode,
   type StartResultView,
   type StartView,
@@ -68,6 +73,47 @@ export function StartModes({ view, mode, onMode }: { view: StartView | null; mod
   );
 }
 
+/** Post-S13 F2: how Fit fills the sides, next to the Fit button; the choice is kept as a preference. */
+export function FitModes({ view, setView, disabled }: { view: StartView | null; setView: (v: StartView) => void; disabled: boolean }) {
+  const [error, setError] = useState<string | null>(null);
+  const fitMode = fitModeOf(view);
+  const choose = async (m: FitMode) => {
+    if (m === fitMode) return;
+    try {
+      setView(await putFitMode(m));
+      setError(null);
+    } catch (err) {
+      setError(message(err));
+    }
+  };
+  return (
+    <>
+      <div className="start-modes start-fit-modes repeat-toggle" role="radiogroup" aria-label="How Fit fills the sides" data-testid="fit-modes">
+        {fitModeChoices(view).map((c) => (
+          <button
+            key={c.id}
+            type="button"
+            role="radio"
+            aria-checked={fitMode === c.id}
+            className={`repeat-option ${fitMode === c.id ? "on" : ""}`}
+            data-testid={`fit-mode-${c.id}`}
+            disabled={c.disabled || disabled}
+            title={c.title}
+            onClick={() => void choose(c.id)}
+          >
+            {c.label}
+          </button>
+        ))}
+      </div>
+      {error && (
+        <span className="field-error" data-testid="fit-mode-error">
+          {error}
+        </span>
+      )}
+    </>
+  );
+}
+
 interface Props {
   active: boolean; // the panel shows this mode (kept mounted while Fill is shown: the pictures made are kept)
   mode: "fit" | "generate";
@@ -83,10 +129,14 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult }
   const [error, setError] = useState<string | null>(null);
   const [madeFor, setMadeFor] = useState<Record<string, string>>({});
   const auto = useRef<string | null>(null);
-  const key = inputKey(mode, file, text, cast);
+  const fitMode = fitModeOf(view);
+  const key = inputKey(mode, file, text, cast, fitMode);
   const shown = resultFor(view, mode, madeFor, key);
   const running = view?.running ?? null;
-  const current = view?.modes.find((m) => m.id === mode) ?? null;
+  // Fit: what its mode uses (post-S13 F2: blurred sides need no model); Generate: the mode itself.
+  const current = mode === "fit" ? fitModeView(view, fitMode) : (view?.modes.find((m) => m.id === mode) ?? null);
+  const label = makeLabel(mode, shown, fitMode);
+  const caveat = caveatFor(view, mode, cast.length, fitMode);
 
   useEffect(() => onResult(shown), [shown, onResult]);
 
@@ -95,7 +145,7 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult }
       if (!key) return;
       setError(null);
       try {
-        const next = await postStartImage(mode, nextAttempt(again), { image: file, text, cast });
+        const next = await postStartImage(mode, nextAttempt(again), { image: file, text, cast, fitMode });
         const job = next.running ?? next.last;
         if (job) setMadeFor((m) => ({ ...m, [job.job_id]: key }));
         setView(next);
@@ -103,10 +153,10 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult }
         setError(message(err));
       }
     },
-    [key, mode, file, text, cast, setView],
+    [key, mode, file, text, cast, fitMode, setView],
   );
 
-  // Fit starts by itself for a newly chosen photo (once per photo); Generate waits for the words.
+  // Fit starts by itself for a newly chosen photo or Fit mode (once each); Generate waits for the words.
   useEffect(() => {
     if (!active || mode !== "fit" || !file || !view || running || shown || !current?.available || auto.current === key) return;
     auto.current = key;
@@ -144,16 +194,24 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult }
           model as reference pictures.
         </p>
       )}
-      {caveatFor(view, mode, cast.length) && (
+      {caveat && (
         <p className="field-note start-caveat" data-testid="start-caveat">
-          {caveatFor(view, mode, cast.length)}
+          {caveat}
         </p>
       )}
-      {mode === "fit" && !file && <p className="field-note">Choose a photo: all of it is kept, and the image model paints the sides.</p>}
+      {mode === "fit" && !file && (
+        <p className="field-note">
+          {fitMode === "blurred"
+            ? "Choose a photo: all of it is kept, and its sides are a blurred copy of it."
+            : "Choose a photo: all of it is kept, and the image model paints the sides."}
+        </p>
+      )}
       <div className="start-image-actions">
-        <button type="button" className="secondary" data-testid="start-make" disabled={!canMake} onClick={() => void make(shown)}>
-          {makeLabel(mode, shown)}
-        </button>
+        {label && (
+          <button type="button" className="secondary" data-testid="start-make" disabled={!canMake} onClick={() => void make(shown)}>
+            {label}
+          </button>
+        )}
         {running && (
           <button type="button" className="secondary" data-testid="start-cancel" onClick={() => void cancel()}>
             Cancel
@@ -178,7 +236,9 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult }
             {shown.mode === "fit"
               ? shown.exact
                 ? "The photo has the scene's shape: it is used as it is."
-                : `The whole photo, its own pixels unchanged; the sides painted by ${shown.model?.id ?? "the image model"} (seed ${shown.seed}).`
+                : shown.fit_mode === "blurred"
+                  ? "The whole photo, its own pixels unchanged; the sides are a blurred copy of it."
+                  : `The whole photo, its own pixels unchanged; the sides painted by ${shown.model?.id ?? "the image model"} (seed ${shown.seed}).`
               : `Made by ${shown.model?.id ?? "the image model"} from your words (seed ${shown.seed}).`}
           </figcaption>
         </figure>

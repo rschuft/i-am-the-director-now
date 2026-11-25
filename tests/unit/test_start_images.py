@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageFilter, ImageOps
 
 from i_am_the_director_now.cast import geometry as geo
 from i_am_the_director_now.imagegen import cutouts, detect, recipe, sources, start_compose, start_jobs, start_prompts
@@ -41,6 +41,7 @@ REPO = Path(__file__).resolve().parents[2]
 SHIPPED = REPO / "config" / "guidance"
 ACTOR, OTHER = "actor_0000000000000001", "actor_0000000000000002"
 SIZE = (768, 448)
+OUT = start_jobs.OUTPAINT  # post-S13 F2: the model path (Fit's default is blurred sides, no model)
 
 
 # --- the fake model -----------------------------------------------------------------------------------------------
@@ -98,6 +99,11 @@ class Store:
 
     def load_preferences(self):
         return dict(self.prefs)
+
+
+class SavingStore(Store):
+    def save_preferences(self, changes) -> None:
+        self.prefs.update(changes)
 
 
 def _settings(tmp_path: Path):
@@ -161,6 +167,64 @@ def test_a_photo_of_the_scenes_shape_fits_exactly() -> None:
     for src in ((768, 448), (1536, 896), (384, 224)):
         fit = fit_box(*src, 768, 448)
         assert fit.exact and fit.axis is None and fit.box() == (0, 0, 768, 448) and fit.margins == (0, 0)
+
+
+# --- Fit with blurred sides (post-S13 F2) ---------------------------------------------------------------------------
+
+
+def _halves(size) -> Image.Image:
+    """A photo whose left half is red and right half blue, with pixel-level noise (its pixels are checked exactly)."""
+    w, h = size
+    rng = np.random.default_rng(w * 13 + h)
+    arr = rng.integers(0, 40, (h, w, 3), dtype=np.uint8)
+    arr[:, : w // 2, 0] += 200
+    arr[:, w // 2:, 2] += 200
+    return Image.fromarray(arr)
+
+
+@pytest.mark.parametrize("src", [(600, 800), (720, 1280)], ids=["portrait-3x4", "portrait-9x16"])
+def test_blurred_sides_keep_the_photo_bit_exact_and_fill_the_margins_with_its_blurred_darkened_copy(src) -> None:
+    photo = _halves(src)
+    fit = fit_box(*src, *SIZE)
+    assert fit.axis == "x" and fit.h == 448 and min(fit.margins) > 0
+    made = start_compose.blurred_sides(photo, fit)
+    assert made.size == SIZE and made.mode == "RGB"
+    assert made.crop(fit.box()).tobytes() == start_compose.original_pixels(photo, fit).tobytes()  # bit for bit
+    arr = np.asarray(made, dtype=np.int16)
+    left, right = arr[:, : fit.x - 1], arr[:, fit.x + fit.w + 1:]
+    assert left.size and right.size
+    # The same photo, cover-scaled: its red left half is behind the left margin, its blue right half behind the right.
+    assert left[..., 0].mean() > 3 * left[..., 2].mean() and right[..., 2].mean() > 3 * right[..., 0].mean()
+    # Darkened: the margins' red (left) / blue (right) is about BLURRED_DARKEN of the photo's (200 + noise ~19.5).
+    assert abs(left[: , : fit.x // 2, 0].mean() - start_compose.BLURRED_DARKEN * 219.5) < 4
+    assert abs(right[:, -(right.shape[1] // 2):, 2].mean() - start_compose.BLURRED_DARKEN * 219.5) < 4
+    # Blurred: the photo's pixel noise is gone (neighbours differ by a few levels at most; the photo's by up to 39).
+    for side in (left, right):
+        assert np.abs(np.diff(side, axis=0)).max() <= 4 and np.abs(np.diff(side, axis=1)).max() <= 4
+    # As the module says: cover-scaled (cut centred), darkened, then a Gaussian of the longer side / 32.
+    cover = np.asarray(ImageOps.fit(photo, SIZE, Image.Resampling.LANCZOS, centering=(0.5, 0.5)), dtype=np.float64)
+    dark = Image.fromarray(np.clip(np.rint(cover * 0.8), 0, 255).astype(np.uint8))
+    expected = np.asarray(dark.filter(ImageFilter.GaussianBlur(24.0)))
+    assert start_compose.blurred_sigma(*SIZE) == 24.0 and start_compose.BLURRED_DARKEN == 0.8
+    outside = _outside(fit.box(), SIZE)
+    assert (np.asarray(made)[outside] == expected[outside]).all()
+    assert start_compose.blurred_sides(photo, fit).tobytes() == made.tobytes()  # deterministic
+
+
+def test_blurred_sides_go_top_and_bottom_for_a_wide_photo_and_a_photo_that_fits_has_none() -> None:
+    photo = _halves((2000, 500))
+    fit = fit_box(2000, 500, *SIZE)
+    made = start_compose.blurred_sides(photo, fit)
+    assert fit.axis == "y" and made.crop(fit.box()).tobytes() == start_compose.original_pixels(photo, fit).tobytes()
+    top = np.asarray(made, dtype=np.int16)[: fit.y - 1]
+    assert np.abs(np.diff(top, axis=1)).max() <= 6 and top[:, :200, 0].mean() > 3 * top[:, :200, 2].mean()
+    exact = fit_box(1536, 896, *SIZE)
+    landscape = _halves((1536, 896))
+    assert exact.exact and start_compose.blurred_sides(landscape, exact).tobytes() == \
+        start_compose.original_pixels(landscape, exact).tobytes()  # fmt: skip
+    with pytest.raises(ValueError):
+        start_compose.blurred_sides(landscape, fit)  # the fit is for another image
+    assert start_compose.blurred_record(fit) == {"cover": "centred", "darken": 0.8, "blur": "gaussian", "sigma_px": 24.0}
 
 
 # --- the composite -------------------------------------------------------------------------------------------------
@@ -445,7 +509,7 @@ def test_fit_runs_the_image_model_on_the_canvas_and_puts_the_original_pixels_bac
     seen = []
     runner, host = _runner(tmp_path, seen=seen, slot_kw={"qwen": False})  # klein only (Qwen goes first: S1's rule)
     photo = _photo(tmp_path / "tall.png")
-    started = runner.start(start_jobs.FIT, size=SIZE, image=photo)
+    started = runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo)
     assert started["state"] == "queued" and started["running"] and started["seed"] == start_jobs.seed_for("fit", 0)
     _wait(runner)
     view = runner.view()
@@ -476,6 +540,73 @@ def test_fit_runs_the_image_model_on_the_canvas_and_puts_the_original_pixels_bac
     assert not (path.parent / "inputs").exists()  # working files go; the result stays until used
 
 
+def test_fit_by_default_blurs_the_sides_at_once_without_a_model_or_the_gpu(tmp_path) -> None:
+    seen = []
+    runner, host = _runner(tmp_path, seen=seen)  # both models installed: blurred sides still use none
+    photo = _photo(tmp_path / "tall.png")
+    done = runner.start(start_jobs.FIT, size=SIZE, image=photo)  # no fit_mode: blurred (post-S13 F2)
+    assert done["state"] == "done" and not done["running"] and done["fit_mode"] == "blurred"
+    assert seen == [] and host.calls == [] and not runner.running  # no driver child, rendering never paused
+    view = runner.view()
+    result = view["result"]
+    assert result["job_id"] == done["job_id"] and result["fit_mode"] == "blurred" and result["model"] is None
+    assert result["seed"] is None and result["box"] == {"x": 256, "y": 0, "w": 256, "h": 448} and not result["exact"]
+    path, record = runner.take(done["job_id"], SIZE)
+    fit = fit_box(768, 1344, *SIZE)
+    decoded = anchors.decode_upload(photo)
+    with Image.open(path) as made:
+        assert made.tobytes() == start_compose.blurred_sides(decoded, fit).tobytes()
+        assert made.crop(fit.box()).tobytes() == start_compose.original_pixels(decoded, fit).tobytes()
+    assert record["mode"] == "fit" and record["fit_mode"] == "blurred" and record["exact"] is False
+    assert record["blurred"] == start_compose.blurred_record(fit) and record["model"] is None and record["seed"] is None
+    assert record["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest() and record["axis"] == "x"
+    assert record["original_sha256"] == hashlib.sha256(start_compose.original_pixels(decoded, fit).tobytes()).hexdigest()
+    assert record["source_sha256"] == hashlib.sha256(photo.read_bytes()).hexdigest()
+    assert sorted(p.name for p in path.parent.iterdir()) == ["image.png", "source.png"]
+    blurred = runner.start(start_jobs.FIT, size=SIZE, fit_mode=start_jobs.BLURRED, image=photo, attempt=3)
+    assert runner.view()["result"]["job_id"] == blurred["job_id"] and runner.result_file(done["job_id"]) is None
+    again = runner.result_file(blurred["job_id"])
+    assert hashlib.sha256(again.read_bytes()).hexdigest() == record["sha256"]  # deterministic: the same bytes again
+    with pytest.raises(start_jobs.StartRejected, match="blurred or outpaint"):
+        runner.start(start_jobs.FIT, size=SIZE, fit_mode="smear", image=photo)
+    with pytest.raises(start_jobs.StartRejected, match="no Fit mode"):
+        runner.start(start_jobs.GENERATE, size=SIZE, fit_mode=start_jobs.BLURRED, text="a lake")
+    none, none_host = _runner(tmp_path / "none", slot_kw={"flux": False, "qwen": False})  # no image model at all
+    assert none.start(start_jobs.FIT, size=SIZE, image=photo)["state"] == "done" and none_host.calls == []
+    busy, busy_host = _runner(tmp_path / "busy", host=fakes.Host(busy="a reference sheet is being made"))
+    assert busy.start(start_jobs.FIT, size=SIZE, image=photo)["state"] == "done"  # no GPU: a sheet does not block it
+    assert busy_host.calls == []
+
+
+def test_outpaint_records_its_fit_mode(tmp_path) -> None:
+    runner, _ = _runner(tmp_path, slot_kw={"qwen": False})
+    started = runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=_photo(tmp_path / "tall.png"))
+    assert started["running"] and started["fit_mode"] == "outpaint"
+    _wait(runner)
+    _, record = runner.take(started["job_id"], SIZE)
+    assert record["fit_mode"] == "outpaint" and record["model"]["id"] == "flux2-klein-4b" and "blurred" not in record
+    assert runner.view()["result"]["fit_mode"] == "outpaint"
+
+
+def test_the_fit_mode_is_a_preference_kept_across_launches(tmp_path) -> None:
+    store = SavingStore()
+    runner, _ = _runner(tmp_path / "a", prefs=None)
+    runner._store = store
+    assert runner.fit_mode() == "blurred" and runner.view()["fit_mode"] == "blurred"  # nothing stored: the default
+    view = runner.set_fit_mode(OUT)
+    assert view["fit_mode"] == "outpaint" and store.prefs == {start_jobs.FIT_MODE_PREFERENCE_KEY: "outpaint"}
+    later, _ = _runner(tmp_path / "b")
+    later._store = store  # the next launch reads the same store
+    assert later.fit_mode() == "outpaint"
+    with pytest.raises(start_jobs.StartRejected, match="blurred or outpaint"):
+        later.set_fit_mode("smear")
+    store.prefs[start_jobs.FIT_MODE_PREFERENCE_KEY] = "smear"  # a value no build knows: the default
+    assert later.fit_mode() == "blurred"
+    plain, _ = _runner(tmp_path / "c", actors=False)
+    plain._store = None
+    assert plain.set_fit_mode(OUT)["fit_mode"] == "outpaint"  # without a store: kept for this launch
+
+
 def paints_masked(proc) -> None:
     """:func:`paints`, keeping the mask it was sent (the job's inputs go when it ends)."""
     plan = proc.job["views"][0]
@@ -493,7 +624,7 @@ def test_fit_by_inpainting_sends_the_canvas_with_its_margin_mask_and_still_puts_
     only = {"qwen": False} if family == "flux2-klein" else {"flux": False, "lightning": True}
     runner, _ = _runner(tmp_path, seen=seen, script=paints_masked, slot_kw=only, fit_inpaint=True)
     photo = _photo(tmp_path / "tall.png")
-    runner.start(start_jobs.FIT, size=SIZE, image=photo)
+    runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo)
     _wait(runner)
     assert runner.view()["last"]["state"] == "done"
     job = seen[0].job
@@ -535,7 +666,7 @@ def test_fit_edits_the_grey_canvas_without_a_mask_until_inpainting_is_switched_o
     seen = []
     runner, _ = _runner(tmp_path, seen=seen, script=paints_masked)
     assert runner.fit_inpaint is start_jobs.FIT_INPAINT
-    runner.start(start_jobs.FIT, size=SIZE, image=_photo(tmp_path / "tall.png"))
+    runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=_photo(tmp_path / "tall.png"))
     _wait(runner)
     job = seen[0].job
     if start_jobs.FIT_INPAINT:
@@ -544,7 +675,7 @@ def test_fit_edits_the_grey_canvas_without_a_mask_until_inpainting_is_switched_o
         assert job["inpaint"] is False and "mask" not in job["views"][0] and seen[0].mask is None
         assert runner.view()["result"] and runner.take(runner.view()["result"]["job_id"], SIZE)[1]["fit_path"] == "edit"
     off, _ = _runner(tmp_path / "off", seen=seen, script=paints_masked, fit_inpaint=False)
-    off.start(start_jobs.FIT, size=SIZE, image=_photo(tmp_path / "tall.png"))
+    off.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=_photo(tmp_path / "tall.png"))
     _wait(off)
     assert seen[-1].job["inpaint"] is False and seen[-1].mask is None
 
@@ -569,7 +700,7 @@ def test_fit_by_inpainting_sends_the_canvas_with_its_margin_fill_and_records_it(
         runner, _ = _runner(tmp_path / fill, seen=seen, script=paints_canvas, slot_kw={"qwen": False}, fit_inpaint=True,
                             fit_fill=fill)  # fmt: skip
         assert runner.fit_fill == fill
-        runner.start(start_jobs.FIT, size=SIZE, image=photo)
+        runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo)
         _wait(runner)
         assert runner.view()["last"]["state"] == "done"
         with Image.open(photo) as opened:
@@ -593,7 +724,7 @@ def test_qwens_prompt_can_be_read_from_the_photo_alone_on_the_inpainting_path(tm
     seen = []
     runner, _ = _runner(tmp_path / "q", seen=seen, script=paints_masked, slot_kw={"flux": False, "lightning": True},
                         fit_inpaint=True, fit_fill="blank", fit_prompt_picture="photo")  # fmt: skip
-    runner.start(start_jobs.FIT, size=SIZE, image=photo)
+    runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo)
     _wait(runner)
     (plan,) = seen[0].job["views"]
     assert seen[0].job["family"] == "qwen-image-edit" and plan["prompt_image"].endswith("source.png")
@@ -603,14 +734,14 @@ def test_qwens_prompt_can_be_read_from_the_photo_alone_on_the_inpainting_path(tm
     seen.clear()
     klein, _ = _runner(tmp_path / "k", seen=seen, script=paints_masked, slot_kw={"qwen": False}, fit_inpaint=True,
                        fit_prompt_picture="photo")  # fmt: skip
-    klein.start(start_jobs.FIT, size=SIZE, image=photo)
+    klein.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo)
     _wait(klein)
     assert "prompt_image" not in seen[0].job["views"][0]
     assert any("reads no picture" in n for n in seen[0].job["selection_notes"])
     seen.clear()
     canvas, _ = _runner(tmp_path / "c", seen=seen, script=paints_masked, slot_kw={"flux": False, "lightning": True},
                         fit_inpaint=True)  # fmt: skip
-    canvas.start(start_jobs.FIT, size=SIZE, image=photo)
+    canvas.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo)
     _wait(canvas)
     assert "prompt_image" not in seen[0].job["views"][0]
     assert "prompt_picture" not in canvas.take(canvas.view()["result"]["job_id"], SIZE)[1]["inpaint"]  # as S1b's
@@ -626,7 +757,7 @@ def test_fit_with_a_blend_band_masks_the_band_and_cross_fades_it_in_the_composit
     seen = []
     runner, _ = _runner(tmp_path / "b", seen=seen, script=paints_canvas, slot_kw={"qwen": False}, fit_inpaint=True,
                         fit_fill="blank", fit_blend_px=64)  # fmt: skip
-    runner.start(start_jobs.FIT, size=SIZE, image=photo)
+    runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo)
     _wait(runner)
     fit = fit_box(768, 1344, *SIZE)
     ew, eh = edit_size(*SIZE)
@@ -647,7 +778,7 @@ def test_fit_with_a_blend_band_masks_the_band_and_cross_fades_it_in_the_composit
         _runner(tmp_path / "e", fit_inpaint=False, fit_blend_px=64)
     seen.clear()
     plain, _ = _runner(tmp_path / "p", seen=seen, script=paints_canvas, slot_kw={"qwen": False}, fit_inpaint=True)
-    plain.start(start_jobs.FIT, size=SIZE, image=photo)
+    plain.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo)
     _wait(plain)
     record = plain.take(plain.view()["result"]["job_id"], SIZE)[1]
     assert "blend" not in record and record["inpaint"]["overlap_px"] == 16 and "band_px" not in record["seam"]
@@ -661,7 +792,7 @@ def test_a_margin_fill_other_than_grey_needs_inpainting_and_an_unknown_one_is_re
     seen = []
     runner, _ = _runner(tmp_path / "c", seen=seen, script=paints_canvas, slot_kw={"qwen": False}, fit_inpaint=False)
     assert runner.fit_fill == start_jobs.FIT_FILL == "grey"
-    runner.start(start_jobs.FIT, size=SIZE, image=_photo(tmp_path / "tall.png"))
+    runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=_photo(tmp_path / "tall.png"))
     _wait(runner)
     outside = _outside(fit_box(768, 1344, *SIZE).scaled(*edit_size(*SIZE)), edit_size(*SIZE))
     assert (np.asarray(seen[0].canvas)[outside] == 128).all()  # the edit path: S1's grey canvas
@@ -672,10 +803,15 @@ def test_fit_prefers_qwen_by_the_measurement_and_says_it_is_experimental(tmp_pat
     runner, _ = _runner(tmp_path, seen=seen)  # both installed, no pick
     view = runner.view()
     fit = next(m for m in view["modes"] if m["id"] == "fit")
-    assert fit["model"]["id"] == "qwen-image-edit-2511" and fit["caveat"] == start_jobs.FIT_CAVEAT
+    assert fit["available"] and fit["model"] is None and fit["caveat"] is None  # post-S13 F2: blurred needs no model
+    blurred, outpaint = view["fit_modes"]
+    assert (blurred["id"], blurred["available"], blurred["caveat"]) == ("blurred", True, None)
+    assert outpaint["id"] == "outpaint" and outpaint["label"] == "Outpaint (experimental)"
+    assert outpaint["model"]["id"] == "qwen-image-edit-2511" and outpaint["caveat"] == start_jobs.FIT_CAVEAT
+    assert start_jobs.FIT_CAVEAT.startswith("Experimental") and "Blurred sides is the reliable option" in outpaint["caveat"]
     assert next(m for m in view["modes"] if m["id"] == "generate")["caveat"] is None
     assert view["actors_caveat"] is None and start_jobs.ACTORS_CAVEAT is None  # passed S1b's test: no mark
-    runner.start(start_jobs.FIT, size=SIZE, image=_photo(tmp_path / "tall.png"))
+    runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=_photo(tmp_path / "tall.png"))
     _wait(runner)
     assert seen[0].job["family"] == "qwen-image-edit"
 
@@ -684,9 +820,9 @@ def test_fill_again_uses_the_next_seed_and_replaces_the_previous_result(tmp_path
     seen = []
     runner, _ = _runner(tmp_path, seen=seen)
     photo = _photo(tmp_path / "tall.png")
-    first = runner.start(start_jobs.FIT, size=SIZE, image=photo)
+    first = runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo)
     _wait(runner)
-    again = runner.start(start_jobs.FIT, size=SIZE, image=photo, attempt=1)
+    again = runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo, attempt=1)
     _wait(runner)
     assert [p.job["views"][0]["seed"] for p in seen] == [start_jobs.seed_for("fit", 0), start_jobs.seed_for("fit", 1)]
     assert runner.view()["result"]["job_id"] == again["job_id"] and runner.view()["result"]["attempt"] == 1
@@ -696,7 +832,7 @@ def test_fill_again_uses_the_next_seed_and_replaces_the_previous_result(tmp_path
 def test_with_only_qwen_fit_uses_its_words_steps_and_fast_lora_but_never_the_camera_angle_lora(tmp_path) -> None:
     seen = []
     runner, _ = _runner(tmp_path, seen=seen, slot_kw={"flux": False, "lora": True, "lightning": True})
-    runner.start(start_jobs.FIT, size=SIZE, image=_photo(tmp_path / "tall.png"))
+    runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=_photo(tmp_path / "tall.png"))
     _wait(runner)
     job = seen[0].job
     plan = job["views"][0]
@@ -709,9 +845,9 @@ def test_the_owners_image_model_pick_chooses_the_fit_model(tmp_path) -> None:
     seen = []
     prefs = {picks.PREFERENCE_KEY: {picks.IMAGE_MODEL: "flux2-klein-4b"}}
     runner, _ = _runner(tmp_path, seen=seen, prefs=prefs)
-    fit = next(m for m in runner.view()["modes"] if m["id"] == "fit")
+    fit = next(m for m in runner.view()["fit_modes"] if m["id"] == OUT)
     assert fit["available"] and fit["model"]["id"] == "flux2-klein-4b"
-    runner.start(start_jobs.FIT, size=SIZE, image=_photo(tmp_path / "tall.png"))
+    runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=_photo(tmp_path / "tall.png"))
     _wait(runner)
     assert seen[0].job["family"] == "flux2-klein"
     qwen = {picks.PREFERENCE_KEY: {picks.IMAGE_MODEL: "qwen-image-edit-2511"}}
@@ -725,14 +861,15 @@ def test_an_exact_fit_needs_no_model_and_no_gpu(tmp_path) -> None:
     seen = []
     runner, host = _runner(tmp_path, seen=seen, slot_kw={"flux": False, "qwen": False})  # no model at all
     photo = _photo(tmp_path / "wide.png", (1536, 896))
-    done = runner.start(start_jobs.FIT, size=SIZE, image=photo)
-    assert done["state"] == "done" and "fits exactly" in done["message"] and not done["running"]
-    assert seen == [] and host.calls == []
-    path, record = runner.take(done["job_id"], SIZE)
     expected = anchors.normalize_upload(photo, tmp_path / "fill.png", width=768, height=448)
-    with Image.open(path) as made, Image.open(expected.path) as filled:
-        assert made.tobytes() == filled.tobytes()  # the same pixels as a Fill of the same photo
-    assert record["exact"] is True and record["model"] is None
+    for fit_mode in (None, start_jobs.BLURRED, OUT):  # post-S13 F2: in either Fit mode (None: blurred)
+        done = runner.start(start_jobs.FIT, size=SIZE, fit_mode=fit_mode, image=photo)
+        assert done["state"] == "done" and "fits exactly" in done["message"] and not done["running"]
+        assert seen == [] and host.calls == []
+        path, record = runner.take(done["job_id"], SIZE)
+        with Image.open(path) as made, Image.open(expected.path) as filled:
+            assert made.tobytes() == filled.tobytes()  # the same pixels as a Fill of the same photo
+        assert record["exact"] is True and record["model"] is None and record["fit_mode"] == (fit_mode or "blurred")
 
 
 def test_generate_from_words_alone_sends_no_picture_and_the_text_is_the_prompt(tmp_path) -> None:
@@ -805,7 +942,7 @@ def test_refusals_change_nothing_and_say_why(tmp_path) -> None:
     cases = [
         (lambda: runner.start("fill", size=SIZE, image=photo), "needs no job"),
         (lambda: runner.start(start_jobs.FIT, size=SIZE), "photo alone"),
-        (lambda: runner.start(start_jobs.FIT, size=SIZE, image=photo, attempt=-1), "whole number"),
+        (lambda: runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo, attempt=-1), "whole number"),
         (lambda: runner.start(start_jobs.GENERATE, size=SIZE, text="  "), "in words"),
         (lambda: runner.start(start_jobs.GENERATE, size=SIZE, image=photo, text="x"), "takes no photo"),
         (lambda: runner.start(start_jobs.GENERATE, size=SIZE, text="x", actors=[ACTOR, ACTOR]), "appears once"),
@@ -820,7 +957,7 @@ def test_refusals_change_nothing_and_say_why(tmp_path) -> None:
     bad = tmp_path / "bad.png"
     bad.write_bytes(b"not an image")
     with pytest.raises(start_jobs.StartRejected, match="unusable image"):
-        runner.start(start_jobs.FIT, size=SIZE, image=bad)
+        runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=bad)
     runner.actors.photos[ACTOR] = []
     with pytest.raises(start_jobs.StartRejected, match="Ada has no cropped photo"):
         runner.start(start_jobs.GENERATE, size=SIZE, text="x", actors=[ACTOR])
@@ -828,7 +965,7 @@ def test_refusals_change_nothing_and_say_why(tmp_path) -> None:
 
     busy, _ = _runner(tmp_path / "busy", host=fakes.Host(busy="a reference sheet is being made; wait for it to finish"))
     with pytest.raises(start_jobs.StartRejected, match="reference sheet is being made"):
-        busy.start(start_jobs.FIT, size=SIZE, image=photo)
+        busy.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo)
     assert not any((busy.root).glob("start_*"))  # nothing kept
 
     qwen_only, _ = _runner(tmp_path / "qwen", slot_kw={"flux": False})
@@ -837,9 +974,11 @@ def test_refusals_change_nothing_and_say_why(tmp_path) -> None:
     with pytest.raises(start_jobs.StartRejected, match="only edits pictures"):
         qwen_only.start(start_jobs.GENERATE, size=SIZE, text="a lake")
     none, _ = _runner(tmp_path / "none", slot_kw={"flux": False, "qwen": False})
-    assert [m["available"] for m in none.view()["modes"]] == [True, False, False]  # Fill always works
+    assert [m["available"] for m in none.view()["modes"]] == [True, True, False]  # Fill and Fit (blurred) always work
+    assert [(m["id"], m["available"]) for m in none.view()["fit_modes"]] == [("blurred", True), ("outpaint", False)]
+    assert none.view()["fit_modes"][1]["note"] == start_jobs.NO_IMAGE_MODEL
     with pytest.raises(start_jobs.StartRejected, match="No image model is installed"):
-        none.start(start_jobs.FIT, size=SIZE, image=photo)
+        none.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo)
 
 
 def test_one_job_at_a_time_cancel_kills_it_and_resumes_rendering_and_a_result_must_match(tmp_path) -> None:
@@ -847,7 +986,7 @@ def test_one_job_at_a_time_cancel_kills_it_and_resumes_rendering_and_a_result_mu
     seen = []
     runner, host = _runner(tmp_path, script=held(gate), seen=seen)
     photo = _photo(tmp_path / "tall.png")
-    job = runner.start(start_jobs.FIT, size=SIZE, image=photo)
+    job = runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo)
     deadline = time.monotonic() + 10
     while runner.view()["running"]["state"] != "rendering" and time.monotonic() < deadline:
         threading.Event().wait(0.01)
@@ -863,7 +1002,7 @@ def test_one_job_at_a_time_cancel_kills_it_and_resumes_rendering_and_a_result_mu
     assert runner.cancel() is None
 
     gate.set()
-    done = runner.start(start_jobs.FIT, size=SIZE, image=photo, attempt=1)
+    done = runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo, attempt=1)
     _wait(runner)
     with pytest.raises(start_jobs.StartRejected, match="made for 768x448"):
         runner.take(done["job_id"], (1024, 576))
@@ -878,10 +1017,10 @@ def test_one_job_at_a_time_cancel_kills_it_and_resumes_rendering_and_a_result_mu
 def test_a_failed_render_keeps_the_previous_result_and_says_why(tmp_path) -> None:
     runner, _ = _runner(tmp_path)
     photo = _photo(tmp_path / "tall.png")
-    first = runner.start(start_jobs.FIT, size=SIZE, image=photo)
+    first = runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo)
     _wait(runner)
     runner._spawn = fakes.spawner(fakes.fails_after_first)
-    runner.start(start_jobs.FIT, size=SIZE, image=photo, attempt=1)
+    runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo, attempt=1)
     _wait(runner)
     last = runner.view()["last"]
     assert last["state"] == "failed" and "the image model stopped" in last["message"]
@@ -907,9 +1046,11 @@ class StartRig(Rig):
 
     def factory(self, settings):
         runtime = super().factory(settings)
+        self.seen: list = []
         runtime.start_images = start_jobs.StartImageRunner(
             settings, runtime, root=Path(runtime.media.uploads_root).parent / start_jobs.ROOT_DIR, actors=None,
-            spawn=fakes.spawner(paints), scan=lambda s: detect.scan(self.slot), poll_s=0.01)  # fmt: skip
+            spawn=fakes.spawner(paints, seen=self.seen), scan=lambda s: detect.scan(self.slot), poll_s=0.01,
+            store=runtime.store)  # fmt: skip
         return runtime
 
 
@@ -948,7 +1089,7 @@ def test_start_scene_from_a_fit_result_records_it_and_the_first_frame_is_the_com
     modes = client.get("/api/seed/start-image").json()["modes"]
     assert [(m["id"], m["available"]) for m in modes] == [("fill", True), ("fit", True), ("generate", True)]
     photo = _photo(tmp_path / "tall.png")
-    result = _made(client, rig, _png(photo), mode="fit", attempt="0")
+    result = _made(client, rig, _png(photo), mode="fit", fit_mode="outpaint", attempt="0")
     shown = client.get(result["url"])
     assert shown.status_code == 200 and shown.headers["content-type"] == "image/png"
     response = client.post("/api/seed", files=mp(start_image=result["job_id"], seed_prompt="she waves"))
@@ -964,6 +1105,54 @@ def test_start_scene_from_a_fit_result_records_it_and_the_first_frame_is_the_com
     assert client.get(result["url"]).status_code == 404  # used: removed
     again = client.post("/api/seed", files=mp(start_image=result["job_id"]))
     assert again.status_code == 409 and "not here any more" in again.json()["detail"]
+
+
+def test_start_scene_from_a_blurred_fit_the_default_for_a_request_without_a_fit_mode(start_client, tmp_path) -> None:
+    """Post-S13 F2, end to end without a GPU: an older page's Fit request (no ``fit_mode``) gets blurred sides at once,
+    and the scene's first frame is that picture, exactly, through the same seed path as a Fill."""
+    client, rig = start_client
+    view = client.get("/api/seed/start-image").json()
+    assert view["fit_mode"] == "blurred" and [m["id"] for m in view["fit_modes"]] == ["blurred", "outpaint"]
+    photo = _photo(tmp_path / "tall.png", (720, 1280))
+    made = client.post("/api/seed/start-image", files=mp(_png(photo), mode="fit", attempt="0"))
+    assert made.status_code == 202, made.text
+    result = made.json()["result"]  # done at once: no job runs
+    assert made.json()["running"] is None and result["fit_mode"] == "blurred" and result["model"] is None
+    assert rig.seen == []  # no image driver started
+    shown = client.get(result["url"]).content
+    response = client.post("/api/seed", files=mp(start_image=result["job_id"]))
+    assert response.status_code == 202, response.text
+    rig.wait_published(response.json()["revision"])
+    first = rig.runtime.snapshot().preview
+    assert hashlib.sha256(shown).hexdigest() == first.sha256 == result["sha256"]  # the blurred-sides picture, exactly
+    fit = fit_box(720, 1280, *SIZE)
+    with Image.open(first.path) as a0:
+        assert a0.size == SIZE
+        assert a0.crop(fit.box()).tobytes() == start_compose.original_pixels(anchors.decode_upload(photo), fit).tobytes()
+    session = rig.runtime.store.session(response.json()["epoch"])
+    assert session.framing["mode"] == "fit" and session.framing["fit_mode"] == "blurred"
+    assert session.framing["blurred"] == start_compose.blurred_record(fit) and session.framing["box"] == result["box"]
+    scene = next(s for s in client.get("/api/scenes").json()["scenes"] if s["epoch"] == response.json()["epoch"])
+    assert scene["start"]["mode"] == "fit" and scene["start"]["fit_mode"] == "blurred" and scene["start"]["model"] is None
+
+
+def test_the_fit_mode_over_the_api_a_preference_that_never_changes_the_requests_default(start_client, tmp_path) -> None:
+    client, rig = start_client
+    stored = client.put("/api/seed/start-image/fit-mode", json={"mode": "outpaint"})
+    assert stored.status_code == 200 and stored.json()["fit_mode"] == "outpaint"
+    assert rig.runtime.store.load_preferences()[start_jobs.FIT_MODE_PREFERENCE_KEY] == "outpaint"  # persisted
+    assert client.get("/api/seed/start-image").json()["fit_mode"] == "outpaint"
+    assert client.put("/api/seed/start-image/fit-mode", json={"mode": "smear"}).status_code == 422
+    assert client.put("/api/seed/start-image/fit-mode", json={"mode": "blurred", "x": 1}).status_code == 422
+    photo = _png(_photo(tmp_path / "tall.png"))
+    old = _made(client, rig, photo, mode="fit", attempt="0")  # an older page sends no fit_mode: blurred
+    assert old["fit_mode"] == "blurred" and rig.seen == []
+    outpaint = _made(client, rig, photo, mode="fit", fit_mode="outpaint", attempt="0")
+    assert outpaint["fit_mode"] == "outpaint" and outpaint["model"]["id"] == "qwen-image-edit-2511" and len(rig.seen) == 1
+    for form, words in (({"mode": "fit", "fit_mode": "smear"}, "blurred or outpaint"),
+                        ({"mode": "generate", "text": "x", "fit_mode": "blurred"}, "Fit's alone")):  # fmt: skip
+        refused = client.post("/api/seed/start-image", files=mp(photo if form["mode"] == "fit" else None, **form))
+        assert refused.status_code == 422 and words in refused.json()["detail"], refused.text
 
 
 def test_generate_over_the_api_and_the_refusals(start_client) -> None:
@@ -995,6 +1184,10 @@ def test_a_fill_scene_reads_as_fill_and_earlier_scenes_too() -> None:
     assert start_summary(None) == {"mode": "fill"}
     assert start_summary({"reason": "faces", "box": {"x": 0}}) == {"mode": "fill"}  # a U4 record
     assert start_summary({"mode": "fit", "model": {"id": "m"}, "seed": 3, "box": {"x": 1}})["box"] == {"x": 1}
+    assert start_summary({"mode": "fit", "model": {"id": "m"}})["fit_mode"] == "outpaint"  # a Fit before post-S13 F2
+    assert start_summary({"mode": "fit", "model": None, "exact": True})["fit_mode"] is None  # an exact fit before F2
+    assert start_summary({"mode": "fit", "fit_mode": "blurred", "model": None})["fit_mode"] == "blurred"
+    assert "fit_mode" not in start_summary({"mode": "generate", "model": {"id": "m"}})
 
 
 def test_a_runtime_without_the_image_jobs_offers_fill_only(tmp_path) -> None:
