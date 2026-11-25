@@ -44,7 +44,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -81,7 +81,7 @@ NO_MODEL = ("No image model is installed. Put an image-edit model (a diffusers f
 # Post-S13 U5: a LoRA of no known role that is on (post-S13 L6: an override one by default, a system one when
 # switched on) is fused at full strength (its image-model.toml strength when it gives one). Post-S13 L6: both
 # recipes take LoRAs (the FLUX.2 [klein] driver fuses them into its BF16 transformer).
-EXTRA_LORA_STRENGTH = 1.0
+EXTRA_LORA_STRENGTH = recipe.EXTRA_LORA_STRENGTH
 EXTRA_LORA_FAMILIES = ("qwen-image-edit", "flux2-klein")
 
 
@@ -165,8 +165,8 @@ def image_picks(stored: Any) -> dict[str, str]:
 
     ltx = f"{picks.LORA_ON_PREFIX}{layout.LTX_BASE}:"  # post-S13 L6: an image LoRA's switch names its model
     return picks.subset(picks.normalized((stored or {}).get(picks.PREFERENCE_KEY)),
-                        lambda k: k == picks.IMAGE_MODEL or k.startswith(picks.IMAGE_LORA_PREFIX)
-                        or (k.startswith(picks.LORA_ON_PREFIX) and not k.startswith(ltx)))
+                        lambda k: k == picks.IMAGE_MODEL or k.startswith((picks.IMAGE_LORA_PREFIX, picks.LORA_USE_PREFIX))
+                        or (k.startswith(picks.LORA_ON_PREFIX) and not k.startswith(ltx)))  # fmt: skip
 
 
 def follow_events(events: Path, offset: int, handle: Callable[[dict[str, Any]], None]) -> int:
@@ -542,17 +542,16 @@ class SheetRunner:
                     self._live = None
 
     def _prepare(self, live: _Live, job_dir: Path) -> dict[str, Any]:
-        chosen = self.models().choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS, self.picks())
-        if chosen is None:
+        picked = self.models().choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS, self.picks(), detect.SHEETS)
+        if picked is None:
             raise SheetFailed(NO_MODEL)
-        model, lora, fast = chosen.model, chosen.angle, chosen.fast
-        chosen_notes = list(chosen.notes)  # post-S13 U5: a pick that fell back is recorded with the job
-        extra = list(chosen.extra)  # post-S13 U5: LoRAs of no known role switched on by hand
-        if extra and model.family not in EXTRA_LORA_FAMILIES:
-            chosen_notes.append(f"{', '.join(x.id for x in extra)}: the {detect.FAMILIES[model.family].label} recipe "
-                                "takes no LoRA, so it is not used")  # fmt: skip
-            extra = []
+        model, lora, fast = picked.model, picked.angle, picked.fast
+        chosen_notes = list(picked.notes)  # post-S13 U5: a pick that fell back is recorded with the job
+        if picked.extra and model.family not in EXTRA_LORA_FAMILIES:
+            picked = replace(picked, extra=(), skipped=(*picked.skipped, *(
+                (x.id, f"the {detect.FAMILIES[model.family].label} recipe takes no LoRA") for x in picked.extra)))  # fmt: skip
         fast_steps = None if fast is None else fast.steps
+        sample = recipe.sampling(model.family, fast_steps)  # post-S13 L8: the steps follow the fast LoRA applied
         live.model = model.to_json()
         live.sources_plan = self._sources_plan(live)  # post-S13 C2f
         shutil.rmtree(job_dir, ignore_errors=True)
@@ -601,16 +600,9 @@ class SheetRunner:
             views.append(plan.to_json() | {"images": images, "attempt": attempt, "sources": used,
                                            "outfit_photo_omitted": omitted,
                                            "output": str(job_dir / f"view-{kind}.png")})  # fmt: skip
-        family = recipe.FAMILY_RECIPES[model.family]
-        loras = []
-        for item, role_strength in ((lora, family.lora_strength), (fast, recipe.FAST_LORA_STRENGTH),
-                                    *((x, EXTRA_LORA_STRENGTH) for x in extra)):  # fmt: skip
-            if item is not None:
-                strength = item.strength if item.strength is not None else role_strength
-                loras.append({"id": item.id, "role": item.role, "path": item.path, "strength": strength,
-                              "alpha": item.alpha, "steps": item.steps, "sha256": item.sha256, "revision": item.revision})  # fmt: skip
-        job = {"family": model.family, "model": model.to_json(), "loras": loras, "views": views,
-               "scheduler": recipe.LIGHTNING_SCHEDULER if fast is not None else None,
+        job = {"family": model.family, "model": model.to_json(), "loras": recipe.job_loras(picked), "views": views,
+               "loras_skipped": recipe.skipped_record(picked), "use": picked.use,
+               "scheduler": sample["scheduler"], "scheduler_from": sample["scheduler_from"],
                "headroom_gib": HEADROOM_GIB, "recipe": recipe.recipe_summary(model.family, angle, fast_steps),
                "prompts": templates.to_json(), "sources_setting": live.sources_plan["asked"],
                "outfit": live.outfit, "selection_notes": list(chosen_notes)}  # fmt: skip
@@ -693,7 +685,8 @@ class SheetRunner:
             png = Path(plan["output"])
             record = {"job_id": live.job_id, "seed": plan["seed"], "attempt": plan["attempt"], "prompt": plan["prompt"],
                       "model": {k: job["model"].get(k) for k in ("id", "family", "layout", "revision", "pipeline")},
-                      "loras": [{k: x[k] for k in ("id", "role", "strength", "steps", "sha256", "revision")} for x in job["loras"]],
+                      "loras": recipe.lora_record(job["loras"]), "use": job.get("use", detect.SHEETS),
+                      "loras_skipped": job.get("loras_skipped") or [], "scheduler_from": job.get("scheduler_from"),
                       "recipe": job["recipe"], "steps": plan["steps"], "true_cfg": plan["true_cfg"],
                       "guidance": plan["guidance"], "negative": plan["negative"], "width": plan["width"],
                       "height": plan["height"], "pose_guide": plan["guide"] is not None,

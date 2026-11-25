@@ -79,6 +79,24 @@ def lora_pick_key(family: str, role: str) -> str:
     return f"image-lora:{family}:{role}"
 
 
+# Post-S13 L8, the Owner's decisions of 2026-11-25: "pick use cases for lora in the settings, so we can toggle them on
+# or off as needed"; his LoRA of no known role "can go on every request unless performing outpaint"; "Maybe Fit
+# defaults to loras off but allows the user to toggle it on". An image LoRA is switched per use (USES), each switch a
+# preference ``lora-use:<model>:<name>:<use>`` (:func:`use_key`); with none stored, the LoRA's old single switch
+# ``lora-on:<model>:<name>`` (U5/L6) stands for every use, and with neither the default of its role and source
+# (:func:`default_use`).
+SHEETS, GENERATE, FIT, STILLS = "sheets", "generate", "fit", "stills"  # GENERATE / FIT: start_jobs' modes
+USES = (SHEETS, GENERATE, FIT, STILLS)
+USE_LABELS = {SHEETS: "Reference sheets", GENERATE: "Generate", FIT: "Fit", STILLS: "Hold stills"}
+# The families whose job serves a use: the sheets and Fit take either (recipe.PREFERRED_FAMILIES /
+# start_jobs.FIT_FAMILIES), Generate only a family that makes a picture from words (start_jobs.T2I_FAMILIES), the
+# end-frame hold's stills only FLUX.2 [klein] (imagegen/still.py: Qwen does not fit beside the LTX worker).
+USE_FAMILIES = {SHEETS: ("qwen-image-edit", "flux2-klein"), GENERATE: ("flux2-klein",),
+                FIT: ("qwen-image-edit", "flux2-klein"), STILLS: ("flux2-klein",)}  # fmt: skip
+NOT_SERVED = {GENERATE: "Generate makes the picture from words with FLUX.2 [klein] only (Qwen-Image-Edit only edits)",
+              STILLS: "the end-frame hold's stills are made by FLUX.2 [klein] only"}  # fmt: skip
+
+
 _LORA_SUFFIX = re.compile(r"\.(lora_A|lora_B|lora_down|lora_up)(\.[A-Za-z0-9_]+)?\.weight$|\.alpha$")
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 _COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -204,7 +222,13 @@ class Chosen:
     angle: ImageLora | None = None
     fast: ImageLora | None = None
     notes: tuple[str, ...] = ()  # post-S13 U5: what the Owner's picks changed (a pick gone: the first found)
-    extra: tuple[ImageLora, ...] = ()  # post-S13 U5: LoRAs of no known role the Owner switched on (default off)
+    extra: tuple[ImageLora, ...] = ()  # post-S13 U5: LoRAs of no known role that are on (L8: for ``use``)
+    use: str = SHEETS  # post-S13 L8: the use the LoRAs were chosen for
+    skipped: tuple[tuple[str, str], ...] = ()  # post-S13 L8: (id, why) of every LoRA of the model not used
+
+    @property
+    def applied(self) -> tuple[ImageLora, ...]:
+        return tuple(x for x in (self.angle, self.fast, *self.extra) if x is not None)
 
 
 @dataclass(frozen=True)
@@ -242,18 +266,40 @@ class ImageModels:
                                                   ranked.index(m.family) if m.family in ranked else len(ranked),
                                                   m.id.lower(), m.id))  # fmt: skip
 
-    def switched(self, picks: Mapping[str, str] | None, lora: ImageLora) -> bool | None:
-        """The Owner's on/off switch of ``lora`` (post-S13 U5; ``lora-on:<model>:<id>``), or None when he never
-        switched it."""
-        value = (picks or {}).get(switch_key(lora))
-        return None if value not in ("on", "off") else value == "on"
+    @staticmethod
+    def switched(picks: Mapping[str, str] | None, lora: ImageLora, use: str) -> tuple[bool | None, str | None]:
+        """The Owner's switch of ``lora`` for ``use`` and where it comes from (post-S13 L8): ``(on, "set")`` from its
+        ``lora-use:`` key, ``(on, "carried")`` from the old single ``lora-on:`` key (read for every use that has no
+        ``lora-use:`` key), ``(None, None)`` when he never switched it."""
+        picks = picks or {}
+        value = picks.get(use_key(lora, use))
+        if value in ("on", "off"):
+            return value == "on", "set"
+        value = picks.get(switch_key(lora))
+        if value in ("on", "off"):
+            return value == "on", "carried"
+        return None, None
 
-    def is_on(self, picks: Mapping[str, str] | None, lora: ImageLora) -> bool:
-        """Whether ``lora`` is on: the Owner's switch, else on for a LoRA of a known role (its role decides whether a
-        job uses it) and for an override LoRA of no known role (post-S13 L6: the overlay is used when it is there);
-        a system LoRA of no known role stays off until switched on."""
-        switched = self.switched(picks, lora)
-        return default_on(lora) if switched is None else switched
+    def use_on(self, picks: Mapping[str, str] | None, lora: ImageLora, use: str) -> bool:
+        """Whether ``lora`` is on for ``use``: never where its family cannot serve the use; else the Owner's switch
+        (:meth:`switched`), else :func:`default_use`."""
+        if serves(lora.family, use) is not None:
+            return False
+        switched, _ = self.switched(picks, lora, use)
+        return default_use(lora, use)[0] if switched is None else switched
+
+    def off_reason(self, picks: Mapping[str, str] | None, lora: ImageLora, use: str) -> str:
+        """Why ``lora`` is off for ``use`` (plain words; call only when it is)."""
+        cannot = serves(lora.family, use)
+        if cannot is not None:
+            return cannot
+        switched, how = self.switched(picks, lora, use)
+        label = USE_LABELS[use]
+        if how == "set":
+            return f"switched off for {label}"
+        if how == "carried":
+            return "switched off (the earlier single switch, for every use)"
+        return f"off for {label} by default: {default_use(lora, use)[1]}"
 
     def loras_of(self, model: ImageModel) -> list[ImageLora]:
         """The LoRAs of ``model`` (post-S13 L6: in its folder; a single file's also those of the folder it pairs
@@ -262,27 +308,31 @@ class ImageModels:
         return [x for x in self.loras if x.family == model.family and x.base.lower() in names]
 
     def lora_candidates(self, family: str, role: str, fast_steps: Iterable[int] = (),
-                        picks: Mapping[str, str] | None = None, model: ImageModel | None = None) -> list[ImageLora]:  # fmt: skip
+                        picks: Mapping[str, str] | None = None, model: ImageModel | None = None,
+                        use: str = SHEETS) -> list[ImageLora]:  # fmt: skip
         """A family's (or, post-S13 L6, ``model``'s) LoRAs of one role in "first found" order: override LoRAs first,
         a fast-sampling LoRA by the recipe's step order (``fast_steps``; others after), then case-insensitive name
-        order (post-S13 U5). One the Owner switched off is no candidate."""
+        order (post-S13 U5). One that is off for ``use`` (post-S13 L8, :meth:`use_on`) is no candidate."""
         steps = list(fast_steps)
         pool = self.loras_of(model) if model is not None else [x for x in self.loras if x.family == family]
-        found = [x for x in pool if x.role == role and self.switched(picks, x) is not False]
+        found = [x for x in pool if x.role == role and self.use_on(picks, x, use)]
         if role == FAST_SAMPLING:
             found = [x for x in found if x.steps in steps]  # none in the recipe's steps (or no steps): full steps
         return sorted(found, key=lambda x: (x.source != layout.OVERRIDE, steps.index(x.steps) if x.steps in steps
                                             else len(steps), x.id.lower(), x.id))  # fmt: skip
 
     def choose(self, order: Iterable[str], fast_steps: Iterable[int] = (),
-               picks: Mapping[str, str] | None = None) -> Chosen | None:  # fmt: skip
-        """What a sheet uses: the first installed family in ``order`` (then any), its camera-angle LoRA, and the
-        first installed fast-sampling LoRA of that family whose step count is in ``fast_steps`` (in that order).
+               picks: Mapping[str, str] | None = None, use: str = SHEETS) -> Chosen | None:  # fmt: skip
+        """What a job of ``use`` uses (post-S13 L8; a sheet by default): the first installed family in ``order``
+        (then any), its camera-angle LoRA, the first installed fast-sampling LoRA of that family whose step count is
+        in ``fast_steps`` (in that order) and its LoRAs of no known role, each only when it is on for ``use``
+        (:meth:`use_on`); every other LoRA of the model is in ``skipped`` with the reason.
 
         ``picks`` (post-S13 U5, ``models/picks.py``): the Owner's image model (``image-model``) and LoRA of a role
         (``image-lora:<family>:<role>``) replace the first found while they are installed and usable; a pick that is
         gone (or of another family than the model) falls back to the first found, with a note."""
         picks = picks or {}
+        fast_steps = list(fast_steps)
         ranked = self.ranked_models(order)
         if not ranked:
             return None
@@ -298,30 +348,82 @@ class ImageModels:
                 notes.append(f"the picked image model {wanted} is not usable ({why}); using {model.id}, the first found")
         chosen: dict[str, ImageLora | None] = {}
         for role in (CAMERA_ANGLES, FAST_SAMPLING):
-            options = self.lora_candidates(model.family, role, fast_steps if role == FAST_SAMPLING else (), picks, model)
+            options = self.lora_candidates(model.family, role, fast_steps if role == FAST_SAMPLING else (), picks, model,
+                                           use)  # fmt: skip
             pick = picks.get(lora_pick_key(model.family, role))
             lora = options[0] if options else None
             if pick is not None and (lora is None or pick != lora.id):
                 found_lora = next((x for x in options if x.id == pick), None)
                 if found_lora is not None:
                     lora = found_lora
+                elif any(x.id == pick and x.role == role for x in self.loras_of(model)):
+                    pass  # post-S13 L8: the pick is off for this use (in ``skipped``), not gone
                 else:
                     notes.append(f"the picked {role} LoRA {pick} is not usable with {model.id}; "
                                  + (f"using {lora.id}, the first found" if lora is not None else "none is used"))
             chosen[role] = lora
-        extra = tuple(x for x in sorted(self.loras_of(model), key=lambda x: (x.source != layout.OVERRIDE, x.id.lower(), x.id))
-                      if x.role == OTHER_ROLE and self.is_on(picks, x))  # fmt: skip
-        return Chosen(model, chosen[CAMERA_ANGLES], chosen[FAST_SAMPLING], tuple(notes), extra)
+        own = sorted(self.loras_of(model), key=lambda x: (x.source != layout.OVERRIDE, x.id.lower(), x.id))
+        extra = tuple(x for x in own if x.role == OTHER_ROLE and self.use_on(picks, x, use))
+        used = {id(x) for x in (chosen[CAMERA_ANGLES], chosen[FAST_SAMPLING], *extra) if x is not None}
+        skipped = []
+        for x in own:
+            if id(x) in used:
+                continue
+            if not self.use_on(picks, x, use):
+                why = self.off_reason(picks, x, use)
+            elif x.role == FAST_SAMPLING and x.steps not in fast_steps:
+                why = (f"a {x.steps}-step LoRA: not one of the recipe's step counts "
+                       f"({', '.join(map(str, fast_steps)) or 'none for this use'})")  # fmt: skip
+            else:
+                other = chosen.get(x.role)
+                why = f"another {ROLE_WORDS.get(x.role, x.role)} LoRA is used ({other.id if other else 'none'})"
+            skipped.append((x.id, why))
+        return Chosen(model, chosen[CAMERA_ANGLES], chosen[FAST_SAMPLING], tuple(notes), extra, use, tuple(skipped))
+
+
+ROLE_WORDS = {CAMERA_ANGLES: "camera-angle", FAST_SAMPLING: "fast-sampling", OTHER_ROLE: "other"}
 
 
 def switch_key(lora: ImageLora) -> str:
-    """The Owner's on/off switch of an image LoRA (``models/picks.py``): ``lora-on:<its model>:<its id>``."""
+    """An image LoRA's old single on/off switch (post-S13 U5/L6; ``models/picks.py``): ``lora-on:<model>:<id>``. Since
+    post-S13 L8 only read (for every use without a per-use switch, :meth:`ImageModels.switched`)."""
     return f"lora-on:{lora.base}:{lora.id}"
 
 
-def default_on(lora: ImageLora) -> bool:
-    """Whether a LoRA nobody switched is on (:meth:`ImageModels.is_on`)."""
-    return lora.role != OTHER_ROLE or lora.source == layout.OVERRIDE
+def use_key(lora: ImageLora, use: str) -> str:
+    """An image LoRA's switch for one use (post-S13 L8): ``lora-use:<model>:<id>:<use>``."""
+    if use not in USES:
+        raise ValueError(f"a LoRA use is one of {', '.join(USES)}")
+    return f"lora-use:{lora.base}:{lora.id}:{use}"
+
+
+def serves(family: str, use: str) -> str | None:
+    """None when a model of ``family`` can serve ``use``; else why not (plain words)."""
+    return None if family in USE_FAMILIES[use] else NOT_SERVED.get(use, f"no {use} job runs this model")
+
+
+def default_use(lora: ImageLora, use: str) -> tuple[bool, str]:
+    """Whether a LoRA nobody switched is on for ``use``, and why (post-S13 L8, the Owner's decisions of 2026-11-25).
+
+    * no known role, an override (the Owner's own): on for every use but Fit ("can go on every request unless
+      performing outpaint"; "Fit defaults to loras off but allows the user to toggle it on");
+    * no known role, a system LoRA: off everywhere until switched on (post-S13 L6's rule);
+    * camera-angle: the reference sheets' views only (it turns the view; Fit keeps the photo's);
+    * fast-sampling: where the recipe used it before L8, the reference sheets and Fit (Lightning-8 with Qwen); the
+      steps follow the LoRA actually applied (``recipe.sampling``)."""
+    if lora.role == OTHER_ROLE:
+        if lora.source != layout.OVERRIDE:
+            return False, "a system LoRA of no known role"
+        if use == FIT:
+            return False, "Fit keeps the photo's look, so a LoRA that changes the look is off for Fit"
+        return True, "the Owner's own (override) LoRA goes on every request but Fit"
+    if lora.role == CAMERA_ANGLES:
+        return (use == SHEETS), ("it turns the view for the reference sheets' views" if use == SHEETS else
+                                 "it turns the view: used for the reference sheets' views only")  # fmt: skip
+    if lora.role == FAST_SAMPLING:
+        return (use in (SHEETS, FIT)), ("fast sampling, as the recipe runs this use" if use in (SHEETS, FIT) else
+                                        "this use runs at the model's full steps")  # fmt: skip
+    return False, "a LoRA of no known role"
 
 
 def _entries(folder: Path) -> list[Path]:

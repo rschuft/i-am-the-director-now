@@ -39,6 +39,12 @@ IMAGE_LORA_PREFIX = "image-lora:"  # + <family>:<role>
 # video."): ``lora-on:<base>:<name>`` -> ``on`` | ``off``. Without one, what the app picks by role stays on (an LTX LoRA
 # loads; an image LoRA of a known role is chosen as before) and a LoRA of no known role stays off.
 LORA_ON_PREFIX = "lora-on:"
+# Post-S13 L8 (the Owner's decision of 2026-11-25: "pick use cases for lora in the settings, so we can toggle them on or
+# off as needed"): an image LoRA is switched per use, ``lora-use:<model>:<name>:<use>`` -> ``on`` | ``off``
+# (``imagegen/detect.py`` USES). An image LoRA's old ``lora-on:<model>:<name>`` is read as the value of every use that
+# has no ``lora-use:`` key, until the first per-use switch replaces it (``domain/models_in_use.set_pick``). The video
+# LoRAs keep ``lora-on:``.
+LORA_USE_PREFIX = "lora-use:"
 ON, OFF = "on", "off"
 _KEY_RE = re.compile(r"^[^\x00-\x1f]{1,240}$")
 MAX_NAME = 200
@@ -82,6 +88,11 @@ def subset(picks: Mapping[str, str], keys: Iterable[str] | Callable[[str], bool]
 
 def lora_switch_key(base: str, name: str) -> str:
     return f"{LORA_ON_PREFIX}{base}:{name}"
+
+
+def lora_use_key(base: str, name: str, use: str) -> str:
+    """An image LoRA's per-use switch (post-S13 L8)."""
+    return f"{LORA_USE_PREFIX}{base}:{name}:{use}"
 
 
 def switches(picks: Mapping[str, str], base: str) -> dict[str, bool]:

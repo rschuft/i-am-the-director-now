@@ -47,6 +47,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from i_am_the_director_now.imagegen import sheet_prompts
 
@@ -116,6 +117,61 @@ FAMILY_RECIPES = {
     "qwen-image-edit": FamilyRecipe("qwen-image-edit", 40, 4.0, None, " ", 0.9, "Picture", False),
     "flux2-klein": FamilyRecipe("flux2-klein", 4, None, 1.0, None, 0.0, "image", True),
 }
+# Post-S13 L8: where each family's full-step settings come from (the model cards in the downloaded folders,
+# ``downloaded\\image\\<model>\\README.md``, read 2026-11-25). Qwen's ``guidance_scale`` 1.0 is not passed: its
+# transformer has no guidance embedding, so diffusers ignores it (only ``true_cfg_scale`` with a negative prompt guides).
+FULL_STEP_SOURCES = {
+    "qwen-image-edit": "Qwen/Qwen-Image-Edit-2511 model card (README.md, Quick Start): num_inference_steps 40, "
+                       "true_cfg_scale 4.0, negative_prompt ' ', guidance_scale 1.0; the scheduler is the model "
+                       "folder's own (scheduler/scheduler_config.json)",
+    "flux2-klein": "black-forest-labs/FLUX.2-klein-4B model card (README.md): num_inference_steps 4, guidance_scale 1.0; "
+                   "the scheduler is the model folder's own (scheduler/scheduler_config.json)",
+}  # fmt: skip
+FAST_SOURCE = ("ModelTC/Qwen-Image-Lightning generate_with_diffusers.py: the LoRA's own step count, true_cfg_scale 1.0 "
+               "(no negative pass), the scheduler LIGHTNING_SCHEDULER")  # fmt: skip
+# Post-S13 U5 (moved here from jobs.py in L8): a LoRA of no known role that is on is fused at full strength (its
+# image-model.toml strength when it gives one).
+EXTRA_LORA_STRENGTH = 1.0
+
+
+def sampling(family: str, fast_steps: int | None = None) -> dict[str, Any]:
+    """A job's sampling settings (post-S13 L8): with a fast-sampling LoRA applied (``fast_steps``: its step count) the
+    LoRA's steps, true CFG 1.0 (no negative pass) and :data:`LIGHTNING_SCHEDULER`; without one the family's full-step
+    recipe (:data:`FAMILY_RECIPES`, :data:`FULL_STEP_SOURCES`) with the model folder's scheduler (``scheduler`` None)."""
+    recipe = FAMILY_RECIPES[family]
+    if fast_steps:
+        return {"steps": int(fast_steps), "true_cfg": 1.0 if recipe.true_cfg is not None else None,
+                "guidance": recipe.guidance, "negative": None, "scheduler": LIGHTNING_SCHEDULER,
+                "scheduler_from": "fast-sampling LoRA (Lightning)", "source": FAST_SOURCE}  # fmt: skip
+    return {"steps": recipe.steps, "true_cfg": recipe.true_cfg, "guidance": recipe.guidance, "negative": recipe.negative,
+            "scheduler": None, "scheduler_from": "the model folder", "source": FULL_STEP_SOURCES[family]}  # fmt: skip
+
+
+def job_loras(chosen: Any) -> list[dict[str, object]]:
+    """The driver job's LoRAs of a ``detect.Chosen`` (post-S13 L8: one place for the sheets, the starting images and
+    the hold stills): its camera-angle LoRA at the family's strength, its fast-sampling LoRA at
+    :data:`FAST_LORA_STRENGTH`, its LoRAs of no known role at :data:`EXTRA_LORA_STRENGTH` (an ``image-model.toml``
+    strength wins), each with the use it was chosen for."""
+    family = FAMILY_RECIPES[chosen.model.family]
+    out: list[dict[str, object]] = []
+    for item, role_strength in ((chosen.angle, family.lora_strength), (chosen.fast, FAST_LORA_STRENGTH),
+                                *((x, EXTRA_LORA_STRENGTH) for x in chosen.extra)):  # fmt: skip
+        if item is not None:
+            strength = item.strength if item.strength is not None else role_strength
+            out.append({"id": item.id, "role": item.role, "path": item.path, "strength": strength, "alpha": item.alpha,
+                        "steps": item.steps, "sha256": item.sha256, "revision": item.revision,
+                        "use": chosen.use})  # fmt: skip
+    return out
+
+
+def lora_record(loras: Sequence[dict[str, object]]) -> list[dict[str, object]]:
+    """What a record keeps of the job's LoRAs (post-S13 L8: with the use each was applied for)."""
+    return [{k: x.get(k) for k in ("id", "role", "strength", "steps", "sha256", "revision", "use")} for x in loras]
+
+
+def skipped_record(chosen: Any) -> list[dict[str, str]]:
+    """The model's LoRAs a job did not use, each with why (post-S13 L8)."""
+    return [{"id": lora_id, "reason": why} for lora_id, why in chosen.skipped]
 
 
 @dataclass(frozen=True)
@@ -172,21 +228,19 @@ def plan_view(kind: str, family: str, identity: Sequence[str], guide: str, *, an
     width, height = SIZES[kind]
     prompt = prompt_for(kind, family, len(images), with_guide=with_guide, angle_lora=angle_lora, templates=templates,
                         new_outfit=new_outfit)  # fmt: skip
-    steps, true_cfg, negative = recipe.steps, recipe.true_cfg, recipe.negative
-    if fast_steps:
-        steps, true_cfg, negative = fast_steps, (1.0 if recipe.true_cfg is not None else None), None
-    return ViewPlan(kind, seed_for(kind, attempt), prompt, width, height, steps, true_cfg, recipe.guidance, negative,
-                    images, guide if with_guide else None)  # fmt: skip
+    sample = sampling(family, fast_steps)
+    return ViewPlan(kind, seed_for(kind, attempt), prompt, width, height, sample["steps"], sample["true_cfg"],
+                    sample["guidance"], sample["negative"], images, guide if with_guide else None)  # fmt: skip
 
 
 def recipe_summary(family: str, angle_lora: bool, fast_steps: int | None = None) -> dict[str, object]:
     recipe = FAMILY_RECIPES[family]
     fast = bool(fast_steps)
-    return {"id": RECIPE_ID, "family": family, "steps": fast_steps if fast else recipe.steps,
-            "true_cfg": (1.0 if recipe.true_cfg is not None else None) if fast else recipe.true_cfg,
-            "guidance": recipe.guidance, "negative": None if fast else recipe.negative,
+    sample = sampling(family, fast_steps)
+    return {"id": RECIPE_ID, "family": family, "steps": sample["steps"], "true_cfg": sample["true_cfg"],
+            "guidance": sample["guidance"], "negative": sample["negative"],
             "fast_sampling": {"steps": fast_steps, "lora_strength": FAST_LORA_STRENGTH, "scheduler": LIGHTNING_SCHEDULER}
-            if fast else None,
+            if fast else None, "sampling_source": sample["source"],
             "lora_strength": recipe.lora_strength if angle_lora else None,
             "pose_guide": recipe.guide_with_lora or not angle_lora, "sizes": {k: list(v) for k, v in SIZES.items()},
             "base_seed": BASE_SEED, "redo_stride": REDO_STRIDE}  # fmt: skip

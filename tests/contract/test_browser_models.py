@@ -159,3 +159,41 @@ def test_models_in_use_lists_the_paths_offers_a_pick_and_shows_a_fallback(edge, 
         page.wait_for_function("document.getAnimations().length === 0")
         player._shot(page, "u5-03-fallback")
         page.close()
+
+
+def test_an_image_lora_has_a_compact_row_of_switches_per_use(edge, clips, tmp_path) -> None:  # noqa: ANN001
+    """Post-S13 L8 (the Owner's decisions of 2026-11-25): an image LoRA is switched per use (reference sheets, Generate,
+    Fit, hold stills); a use its model cannot serve is disabled with the reason; the Owner's own klein LoRA is off for
+    Fit by default and on for the rest; a click switches one use and leaves the others."""
+    from tests.unit import imagegen_fakes as fakes
+
+    with App(tmp_path, clips) as app:
+        fakes.klein_lora(app.site.settings.models_overrides_dir / "image" / "flux2-klein-4b" / "lora")
+        page = edge.new_page()
+        page.set_viewport_size({"width": 1280, "height": 900})
+        page.goto(app.base + "/")
+        section = _open_models(page)
+        row = section.get_by_test_id("model-lora-on:flux2-klein-4b:t2i")
+        row.scroll_into_view_if_needed()
+        uses = row.get_by_test_id("model-lora-on:flux2-klein-4b:t2i-uses")
+        expect(uses.get_by_role("switch")).to_have_text(["Reference sheets: on (default)", "Generate: on (default)",
+                                                          "Fit: off (default)", "Hold stills: on (default)"])  # fmt: skip
+        fit = row.get_by_test_id("model-lora-on:flux2-klein-4b:t2i-use-fit")
+        expect(fit).to_have_attribute("aria-checked", "false")
+        angles = section.get_by_test_id("model-lora-on:qwen-image-edit-2511:qwen-angles")
+        stills = angles.get_by_test_id("model-lora-on:qwen-image-edit-2511:qwen-angles-use-stills")
+        expect(stills).to_be_disabled()
+        expect(stills).to_have_text("Hold stills: n/a")
+        expect(angles.get_by_test_id("model-lora-on:qwen-image-edit-2511:qwen-angles-use-notes")).to_contain_text(
+            "Hold stills: not available: the end-frame hold's stills are made by FLUX.2 [klein] only")
+        page.wait_for_function("document.getAnimations().length === 0")
+        player._shot(page, "l8-01-lora-uses")
+        fit.click()
+        expect(fit).to_have_text("Fit: on")
+        expect(fit).to_have_attribute("aria-checked", "true")
+        expect(row.get_by_test_id("model-lora-on:flux2-klein-4b:t2i-use-sheets")).to_have_text(
+            "Reference sheets: on (default)")
+        assert app.runtime.model_picks() == {"lora-use:flux2-klein-4b:t2i:fit": "on"}
+        page.wait_for_function("document.getAnimations().length === 0")
+        player._shot(page, "l8-02-fit-on")
+        page.close()

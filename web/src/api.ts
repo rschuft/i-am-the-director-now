@@ -666,6 +666,23 @@ export interface LoraSwitch {
   applies_to: string;
 }
 
+/** Post-S13 L8: an image LoRA's switch for one use (reference sheets, Generate, Fit, hold stills). */
+export interface LoraUse {
+  use: string; // sheets | generate | fit | stills
+  label: string;
+  key: string; // lora-use:<model>:<name>:<use>
+  on: boolean;
+  default_on: boolean;
+  default_why: string;
+  set: boolean; // switched for this use by hand
+  carried: boolean; // the earlier single switch stands for this use
+  available: boolean; // false: the LoRA's model cannot serve this use (reason)
+  reason: string | null;
+  in_use: boolean; // the use's next job takes it
+  note: string | null; // on but not taken: why
+  applies_to: string;
+}
+
 export interface ModelComponent {
   id: string;
   label: string;
@@ -680,6 +697,7 @@ export interface ModelComponent {
   role: string | null;
   strength: number | null;
   switch: LoraSwitch | null;
+  uses?: LoraUse[]; // post-S13 L8: an image LoRA's switch per use (sheets, generate, fit, stills)
   parts?: ModelPart[]; // post-S13 L6/L7: a model's parts (image, video, language), each from the override or the system folder
 }
 

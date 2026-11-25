@@ -953,12 +953,31 @@ override). It is never silent: the reason is shown in Models in use and recorded
 (Ingredients and MSR by their role; the image LoRA of each role the sheet recipe uses). A LoRA of no known role (for
 example a style LoRA) that **you** installed (`overrides\<kind>\<model>\lora\`, and U5's `lora\ltx-2.5\`) is **on by
 default** - an override is used when it is there - and can be switched off; one in the system's folder is off until you
-switch it on. An image LoRA that is
-on is fused into every job of its model (reference sheets, Fit, Generate) at its `image-model.toml` strength (1.0
-without one); FLUX.2 [klein] takes LoRAs too (post-S13 L6; a LoRA in the original FLUX.2 naming, as ai-toolkit writes
-it, is mapped by diffusers' own converter). The end-frame hold's stills use no LoRA. Unsupported formats (LoKr, LoHa, DoRA, ...) stay refused.
-Video LoRAs are fused when the GPU worker loads, so a switch applies at the next scene start; image LoRAs at the
-next reference sheet.
+switch it on. Unsupported formats (LoKr, LoHa, DoRA, ...) stay refused. A video LoRA has one switch; video LoRAs are
+fused when the GPU worker loads, so a switch applies at the next scene start.
+
+**Image LoRAs per use (post-S13 L8).** An image LoRA has a switch for each use - **Reference sheets**, **Generate**,
+**Fit** and **Hold stills** (the end-frame hold's end pictures) - shown as one row of switches under the LoRA; a use its
+model cannot serve is shown disabled with the reason (a Qwen-Image-Edit LoRA for Generate or Hold stills: those use
+FLUX.2 [klein] only). With no switch set:
+
+| LoRA | Reference sheets | Generate | Fit | Hold stills |
+| --- | --- | --- | --- | --- |
+| yours (override), no known role | on | on | **off** | on |
+| system, no known role | off | off | off | off |
+| camera-angle | on | - | off | - |
+| fast-sampling (Lightning) | on | - | on | - |
+
+Fit keeps the photo's look, so a LoRA that changes the look is off for Fit unless you switch it on. A LoRA that is on
+for a use is fused into that use's jobs at its `image-model.toml` strength (1.0 without one); FLUX.2 [klein] takes
+LoRAs too (post-S13 L6; a LoRA in the original FLUX.2 naming, as ai-toolkit writes it, is mapped by diffusers' own
+converter). **The steps follow the fast-sampling LoRA applied**: Lightning 8-step -> 8 steps, 4-step -> 4 (true CFG
+1.0, Lightning's scheduler); none -> the model's own full-step settings from its model card (Qwen-Image-Edit-2511: 40
+steps, true CFG 4.0, negative prompt " ", the model folder's scheduler; FLUX.2 [klein]: 4 steps, guidance 1.0). The
+hold stills' resident klein is fused when it loads; when the LoRAs on for Hold stills change it is loaded again with
+the new set (never a stale fusion). Each job's record lists the LoRAs it applied (with the use), the steps and CFG, and
+every LoRA of the model it skipped, with why. A switch set before L8 (one switch for every use) still counts for every
+use until you set a use's switch; that switch then takes its place.
 
 ### Override parts
 

@@ -15,7 +15,9 @@ job with one ``RESULT <json>`` stdout line (everything else it prints goes to st
 it checks the real device (``torch.cuda.mem_get_info``) against the job's ``fit`` (the model's measured load peak
 plus the headroom that must stay free), answers ``no_fit`` without loading when it does not fit, and caps torch to
 the free memory minus that headroom; after each job it empties the cache and reports the device's free memory with
-the model idle (the app decides from it whether the model may stay resident beside an LTX render). Progress goes to the events
+the model idle (the app decides from it whether the model may stay resident beside an LTX render). Post-S13 L8: the
+model is fused with the first job's LoRAs; a later job naming other LoRAs fails (the app loads a new child for it), so
+a resident model never renders with a stale fusion. Progress goes to the events
 file, one JSON object per line (``phase``, ``load``, ``view``, ``step``, ``view_done`` with its time and memory,
 ``done``); a view's kind is ``view_kind`` (``kind`` is the event's own name in ``training.driver.Events``).
 
@@ -485,8 +487,9 @@ class Flux2Klein:
         extra.update(elsewhere(model, extra, bf16))  # post-S13 L6: an overlay's parts from their own folders
         pipe = Flux2KleinPipeline.from_pretrained(str(part(model, "model_index.json").parent), torch_dtype=bf16,
                                                   device_map="cuda", **extra)  # fmt: skip
+        self.fused = 0  # post-S13 L8: the weights the job's LoRAs changed (reported by serve)
         if job.get("loras"):  # post-S13 L6: fused into the built BF16 transformer
-            fuse_loras(pipe.transformer, job["loras"], events)
+            self.fused = fuse_loras(pipe.transformer, job["loras"], events)
         pipe.set_progress_bar_config(disable=True)
         self.pipe = pipe
         self.inpaint = None
@@ -570,12 +573,18 @@ def _render_views(runner: Any, job: dict[str, Any], events: Events) -> dict[str,
     return seconds
 
 
+def lora_set(job: dict[str, Any]) -> tuple[tuple[str, str, float], ...]:
+    """The LoRAs a job's model is fused with (post-S13 L8): id, file and strength of each."""
+    return tuple((str(x["id"]), str(x["path"]), float(x["strength"])) for x in job.get("loras") or [])
+
+
 def serve(lines: Any, protocol: Any) -> int:
     """The resident loop (see the module): ``lines`` are the job paths, ``protocol`` gets the RESULT lines."""
     import torch
 
     gib = float(2**30)
     runner = None
+    fused: tuple[tuple[str, str, float], ...] = ()
     for line in lines:
         cmd = line.strip()
         if not cmd:
@@ -605,7 +614,12 @@ def serve(lines: Any, protocol: Any) -> int:
                 out["cap_gib"] = round(total * fraction / gib, 2)
                 events.emit("phase", phase="loading", **out, **memory())
                 runner = RUNNERS[job["family"]](job, events)
+                fused = lora_set(job)
                 load_s = round(time.perf_counter() - started, 1)
+            elif lora_set(job) != fused:
+                raise ValueError(f"the loaded model is fused with other LoRAs ({[x[0] for x in fused]}) than this job "
+                                 f"names ({[x[0] for x in lora_set(job)]}): load it again")  # fmt: skip
+            out.update(loras=[x[0] for x in fused], fused_lora_weights=getattr(runner, "fused", None))
             events.emit("phase", phase="rendering", load_s=load_s, **memory())
             seconds = _render_views(runner, job, events)
             torch.cuda.empty_cache()

@@ -5,7 +5,17 @@
 
 import { useEffect, useState } from "react";
 import { ApiError, fetchModels, putModelPick, type ModelComponent, type ModelGroup, type ModelsView } from "./api";
-import { loadedLabel, loraDetails, pickerChoices, pickerFallback, sourceLabel, switchLabel } from "./modelRules";
+import {
+  loadedLabel,
+  loraDetails,
+  pickerChoices,
+  pickerFallback,
+  sourceLabel,
+  switchLabel,
+  useNotes,
+  useStateLabel,
+  useTitle,
+} from "./modelRules";
 
 function message(err: unknown): string {
   if (err instanceof ApiError) return err.message;
@@ -188,6 +198,35 @@ function ModelRow({
             {switchLabel(c)} · applies at {c.switch.applies_to}
           </span>
         </button>
+      )}
+      {c.uses && c.uses.length > 0 && (
+        <div className="lora-uses" data-testid={`model-${c.id}-uses`}>
+          <span className="muted">Use for: </span>
+          {c.uses.map((u) => (
+            <button
+              key={u.use}
+              type="button"
+              role="switch"
+              aria-checked={u.on}
+              disabled={saving || !u.available}
+              title={useTitle(u)}
+              className={`use-switch ${u.on ? "on" : "off"}${u.in_use ? " in-use" : ""}`}
+              data-testid={`model-${c.id}-use-${u.use}`}
+              onClick={() => onPick(u.key, u.on ? "off" : "on")}
+            >
+              {u.label}: {useStateLabel(u)}
+            </button>
+          ))}
+        </div>
+      )}
+      {c.uses && useNotes(c.uses).length > 0 && (
+        <ul className="models-notes" data-testid={`model-${c.id}-use-notes`}>
+          {useNotes(c.uses).map((n) => (
+            <li key={n} className="field-note">
+              {n}
+            </li>
+          ))}
+        </ul>
       )}
       {c.move_to && (
         <p className="field-note" data-testid={`model-${c.id}-move`}>

@@ -1661,6 +1661,8 @@ class SceneRuntime:
         still = {"residency": made.residency, "seconds": made.seconds, "load_s": made.load_s, "wall_s": made.wall_s,
                  "model": made.model, "figures": made.figures, "seed": job.seed % 2**63,
                  "clause": clause}  # fmt: skip
+        if getattr(made, "sampling", None):  # post-S13 L8: the LoRAs fused, those skipped (why), the steps
+            still.update(loras=list(made.loras), loras_skipped=list(made.loras_skipped), sampling=dict(made.sampling))
         try:
             path, sha = self._hold_stills.store(job.job_id, made.output, width, height, {
                 "job_id": job.job_id, "revision": job.revision, "end_state": written.text, "clause": clause,
@@ -3425,7 +3427,10 @@ def start_scene_runtime(
                                                 actors=cast.sheets, store=store)  # post-S13 S1: Fit and Generate
         from i_am_the_director_now.imagegen.still import KleinStills
 
-        runtime.stills = KleinStills(settings)  # post-S13 H1: the end-frame hold's end stills
+        from i_am_the_director_now.imagegen.jobs import image_picks
+
+        # Post-S13 H1: the end-frame hold's end stills; post-S13 L8: with klein's LoRAs on for hold stills.
+        runtime.stills = KleinStills(settings, picks=lambda: image_picks(store.load_preferences()))
     except BaseException:
         if cast is not None:
             cast.close()

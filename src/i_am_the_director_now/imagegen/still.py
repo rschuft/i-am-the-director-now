@@ -27,6 +27,14 @@ Every still's choice and figures are returned for the render's recipe record.
 **Preload** (post-S13 W1, :meth:`KleinStills.preload`): when a scene's Hold switch turns on while the GPU is idle, the
 runtime loads klein early with the same checks and the same residency rule, but no edit (a job without views), so the
 first held direction finds it resident.
+
+**LoRAs** (post-S13 L8, the Owner's decisions of 2026-11-25): the stills take klein's LoRAs that are on for the use
+*Hold stills* (``detect.default_use``: the Owner's own LoRA of no known role by default; a system one when switched on),
+fused into klein's BF16 transformer when it loads (``imagegen/driver.py fuse_loras``). A resident klein is fused once:
+when the set of LoRAs on for the stills changes (a switch, a LoRA file added, removed or replaced), the next still or
+preload stops it and loads it again with the new set (:meth:`KleinStills._run`), and the driver refuses a job whose
+LoRAs differ from the ones it fused, so a stale fusion is never used. The steps follow a fast-sampling LoRA applied
+(``recipe.sampling``; none by default: klein's own 4 steps). Each still records its LoRAs and the ones skipped, why.
 """
 
 from __future__ import annotations
@@ -34,13 +42,14 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import queue
 import shutil
 import sys
 import threading
 import time
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -73,6 +82,13 @@ HEADROOM_GIB = 1.5
 HOST_FLOOR_GIB = 6.0
 KLEIN_HOST_LOAD_GIB = 3.0
 KLEIN_LOAD_PEAK_GIB = 20.7
+# Post-S13 L8: fusing LoRAs while klein loads holds their tensors on the host (driver.lora_deltas reads each A and B,
+# klein_lora_deltas adds B in FP32, diffusers' converter its copies). Measured (dev/lora_l8, arm STILLS, klein alone): with
+# the Owner's t2i LoRA (369,644,360 bytes, 0.344 GiB) klein's load lowered available RAM by 2.71 GiB against 2.09 GiB
+# without it, +0.62 GiB = 1.80x the file. 2.0x the LoRA files' size (rounded up to 0.1 GiB) is added to the load need, so
+# the 0.7 GiB margin over the measured fall (KLEIN_HOST_LOAD_GIB) still holds with LoRAs. The device peak with the LoRA
+# stayed under KLEIN_LOAD_PEAK_GIB (18.98 GiB reserved).
+LORA_HOST_FACTOR = 2.0
 # An LTX render's need beside klein: the COLD first render of a worker (its first after a start, a sheet or a training)
 # peaks higher than a warm one. H1 smoke at 768x448 with klein resident and idle (16.68 GiB on the device): the cold
 # first render peaked at 27.98 GiB (+11.3), warm renders at 25.93 GiB (+9.25; AM M2's warm figure 9.4).
@@ -118,13 +134,40 @@ def ltx_render_gib(width: int, height: int) -> float:
     return LTX_RENDER_GIB_768 if width * height <= 768 * 448 else LTX_RENDER_GIB_LARGE
 
 
-def plan(reference: str, clause: str, seed: int, width: int, height: int, output: str) -> dict[str, Any]:
-    """The driver's view of one end still (the klein family recipe, no pose guide, no LoRA)."""
-    fam = recipe.FAMILY_RECIPES[FAMILY]
+def plan(reference: str, clause: str, seed: int, width: int, height: int, output: str,
+         sample: Mapping[str, Any] | None = None) -> dict[str, Any]:  # fmt: skip
+    """The driver's view of one end still (the klein family recipe, no pose guide; ``sample``: post-S13 L8, the
+    sampling with the job's fast-sampling LoRA, default the family's own)."""
+    sample = sample or recipe.sampling(FAMILY)
     w, h = edit_size(width, height)
     return {"kind": "end_still", "seed": int(seed) % 2**63, "prompt": edit_prompt(clause), "width": w, "height": h,
-            "steps": fam.steps, "true_cfg": fam.true_cfg, "guidance": fam.guidance, "negative": fam.negative,
-            "images": [reference], "output": output}  # fmt: skip
+            "steps": sample["steps"], "true_cfg": sample["true_cfg"], "guidance": sample["guidance"],
+            "negative": sample["negative"], "images": [reference], "output": output}  # fmt: skip
+
+
+def lora_host_gib(loras: list[dict[str, Any]]) -> float:
+    """What fusing ``loras`` adds to klein's host load need (:data:`LORA_HOST_FACTOR`; 0 without LoRAs)."""
+    total = 0
+    for x in loras:
+        try:
+            total += os.stat(str(x["path"])).st_size
+        except OSError:
+            continue
+    return math.ceil(LORA_HOST_FACTOR * total / 2**30 * 10) / 10 if total else 0.0
+
+
+def lora_signature(loras: list[dict[str, Any]]) -> tuple[tuple[Any, ...], ...]:
+    """What a fused klein was built with (post-S13 L8): each LoRA's id, file, strength and the file's size and
+    modification time (a replaced file is another LoRA)."""
+    out = []
+    for x in loras:
+        try:
+            st = os.stat(str(x["path"]))
+            stamp: tuple[Any, ...] = (st.st_size, st.st_mtime_ns)
+        except OSError:
+            stamp = (None, None)
+        out.append((x["id"], str(x["path"]), float(x["strength"]), *stamp))
+    return tuple(out)
 
 
 def recipe_summary() -> dict[str, Any]:
@@ -150,6 +193,17 @@ def host_available_gib() -> float | None:
     return status.avail / 2**30
 
 
+def choose_for(found: detect.ImageModels, picks: Mapping[str, str]) -> tuple[detect.Chosen | None, str]:
+    """The first klein found (override models first; the image-model pick is the sheets' and starting images') and its
+    LoRAs on for the use *Hold stills* (post-S13 L8), or None and why there is none."""
+    klein = replace(found, models=tuple(m for m in found.models if m.family == FAMILY))
+    picks = {k: v for k, v in picks.items() if k != detect.IMAGE_MODEL_PICK}
+    chosen = klein.choose((FAMILY,), recipe.FAST_STEPS, picks, detect.STILLS)
+    if chosen is not None:
+        return chosen, f"{detect.FAMILIES[FAMILY].label} ({chosen.model.id}) makes the end pictures."
+    return None, ONLY_QWEN if any(m.family == "qwen-image-edit" for m in found.models) else NO_KLEIN
+
+
 @dataclass(frozen=True)
 class StillJob:
     job_id: str
@@ -170,6 +224,9 @@ class StillOutcome:
     wall_s: float
     model: dict[str, Any]
     figures: dict[str, Any] = field(default_factory=dict)  # memory and fit figures
+    loras: list[dict[str, Any]] = field(default_factory=list)  # post-S13 L8: the LoRAs fused (recipe.lora_record)
+    loras_skipped: list[dict[str, str]] = field(default_factory=list)  # ... and klein's LoRAs not used, why
+    sampling: dict[str, Any] = field(default_factory=dict)  # ... the steps / guidance and their source
 
 
 def default_python(settings: Any) -> Path:
@@ -182,8 +239,10 @@ class KleinStills:
     def __init__(self, settings: Any, *, spawn: Callable[..., Any] = ManagedChild,
                  scan: Callable[[Any], detect.ImageModels] | None = None, python: Path | None = None,
                  host_available: Callable[[], float | None] = host_available_gib,
-                 timeout_s: float = JOB_TIMEOUT_S) -> None:  # fmt: skip
+                 timeout_s: float = JOB_TIMEOUT_S, picks: Callable[[], Mapping[str, str]] | None = None) -> None:  # fmt: skip
         self.settings = settings
+        self._picks = picks or (lambda: {})  # post-S13 L8: the Owner's image picks (jobs.image_picks)
+        self._fused: tuple[tuple[Any, ...], ...] | None = None  # the LoRA set the running child fused
         self._spawn = spawn
         self._scan = scan or detect.installed  # the first klein found (post-S13 L6: override models first)
         self._python = python
@@ -197,19 +256,22 @@ class KleinStills:
 
     # -- what is installed --------------------------------------------------------------------------
 
+    def selection(self) -> tuple[detect.Chosen | None, str]:
+        """The first klein found and its LoRAs on for hold stills (:func:`choose_for`), or None and why."""
+        return choose_for(self._scan(self.settings), self._picks() or {})
+
     def model(self) -> tuple[detect.ImageModel | None, str]:
-        found = self._scan(self.settings)
-        model = next((m for m in found.models if m.family == FAMILY), None)
-        if model is not None:
-            return model, f"{detect.FAMILIES[FAMILY].label} ({model.id}) makes the end pictures."
-        return None, ONLY_QWEN if any(m.family == "qwen-image-edit" for m in found.models) else NO_KLEIN
+        chosen, note = self.selection()
+        return (None if chosen is None else chosen.model), note
 
     def view(self) -> dict[str, Any]:
-        model, note = self.model()
+        chosen, note = self.selection()
+        model = None if chosen is None else chosen.model
         with self._lock:
             resident = self._alive()
         return {"available": model is not None, "note": note,
                 "model": None if model is None else {"id": model.id, "family": model.family, "revision": model.revision},
+                "loras": [] if chosen is None else [x.id for x in chosen.applied],
                 "resident": resident, "last": self.last, "released": self.released}  # fmt: skip
 
     # -- the child --------------------------------------------------------------------------------
@@ -241,6 +303,7 @@ class KleinStills:
 
     def _stop(self, reason: str) -> None:
         child, self._child, self._lines = self._child, None, None
+        self._fused = None
         if child is None:
             return
         try:
@@ -291,13 +354,14 @@ class KleinStills:
         """Make ``job``'s end still (raises :class:`StillUnavailable` / :class:`StillFailed`)."""
         from i_am_the_director_now.domain import end_hold
 
-        model, note = self.model()
-        if model is None:
+        chosen, note = self.selection()
+        if chosen is None:
             raise StillUnavailable(end_hold.NO_IMAGE_MODEL, note)
         with self._lock:
             output = job.work_dir / "edit.png"
-            view = plan(job.reference, job.clause, job.seed, job.width, job.height, str(output))
-            outcome = self._run(model, [view], job.width, job.height, job.work_dir, keep_resident)
+            sample = recipe.sampling(FAMILY, None if chosen.fast is None else chosen.fast.steps)
+            view = plan(job.reference, job.clause, job.seed, job.width, job.height, str(output), sample)
+            outcome = self._run(chosen, [view], job.width, job.height, job.work_dir, keep_resident)
             outcome.output = output
             if not output.is_file():
                 raise StillFailed("the image model reported a still but wrote none")
@@ -310,43 +374,54 @@ class KleinStills:
         :class:`StillFailed`."""
         from i_am_the_director_now.domain import end_hold
 
-        model, note = self.model()
-        if model is None:
+        chosen, note = self.selection()
+        if chosen is None:
             raise StillUnavailable(end_hold.NO_IMAGE_MODEL, note)
+        model = chosen.model
         with self._lock:
-            if self._alive():
+            loras = recipe.job_loras(chosen)
+            if self._alive() and self._fused == lora_signature(loras):
                 return StillOutcome(None, RESIDENT, None, 0.0, 0.0,
                                     {k: model.to_json().get(k) for k in ("id", "family", "revision", "layout")},
-                                    {"was_resident": True})  # fmt: skip
-            outcome = self._run(model, [], width, height, work_dir, True)
+                                    {"was_resident": True}, recipe.lora_record(loras), recipe.skipped_record(chosen))  # fmt: skip
+            outcome = self._run(chosen, [], width, height, work_dir, True)
             self.last = {**(self.last or {}), "preload": True}
             return outcome
 
-    def _run(self, model: detect.ImageModel, views: list[dict[str, Any]], width: int, height: int, work_dir: Path,
+    def _run(self, chosen: detect.Chosen, views: list[dict[str, Any]], width: int, height: int, work_dir: Path,
              keep_resident: bool) -> StillOutcome:  # fmt: skip
         """One driver job (its views; none for a preload) under the memory checks and the residency rule; call with
-        the lock held."""
+        the lock held. A resident klein fused with another LoRA set is stopped first and loaded again (post-S13 L8)."""
         from i_am_the_director_now.domain import end_hold
 
+        model = chosen.model
+        loras = recipe.job_loras(chosen)
+        signature = lora_signature(loras)
+        sample = recipe.sampling(FAMILY, None if chosen.fast is None else chosen.fast.steps)
         started = time.perf_counter()
         loaded = self._alive()
         if self._child is not None and not loaded:
             self._stop("the image model had exited")
+        if loaded and self._fused != signature:
+            self._stop("the LoRAs on for hold stills changed: klein is loaded again with them")
+            loaded = False
         avail = self._host_available()
-        need = HOST_FLOOR_GIB + (0.0 if loaded else KLEIN_HOST_LOAD_GIB)
+        need = round(HOST_FLOOR_GIB + (0.0 if loaded else KLEIN_HOST_LOAD_GIB + lora_host_gib(loras)), 1)
         figures: dict[str, Any] = {"host_avail_gib": None if avail is None else round(avail, 2),
                                    "host_need_gib": need, "was_resident": loaded}  # fmt: skip
         if avail is not None and avail < need:
             raise StillUnavailable(end_hold.MEMORY, f"host RAM: {avail:.1f} GiB available, {need:.1f} GiB needed",
                                    figures)  # fmt: skip
         work_dir.mkdir(parents=True, exist_ok=True)
-        body = {"family": FAMILY, "model": model.to_json(), "loras": [], "scheduler": None, "views": views,
+        body = {"family": FAMILY, "model": model.to_json(), "loras": loras, "scheduler": sample["scheduler"], "views": views,
+                "use": detect.STILLS, "loras_skipped": recipe.skipped_record(chosen),
                 "fit": {"headroom_gib": HEADROOM_GIB, "load_peak_gib": KLEIN_LOAD_PEAK_GIB},
                 "recipe": recipe_summary()}  # fmt: skip
         path = work_dir / "job.json"
         path.write_text(json.dumps(body, indent=1) + "\n", encoding="utf-8")
         if not loaded:
             self._start()
+            self._fused = signature
         try:
             self._child.stdin.write((str(path) + "\n").encode("utf-8"))
             self._child.stdin.flush()
@@ -356,7 +431,7 @@ class KleinStills:
             if isinstance(exc, StillFailed):
                 raise
             raise StillFailed(f"{type(exc).__name__}: {exc}"[:500]) from None
-        figures.update({k: result.get(k) for k in ("free_gib_before", "total_gib", "cap_gib", "idle")
+        figures.update({k: result.get(k) for k in ("free_gib_before", "total_gib", "cap_gib", "idle", "fused_lora_weights")
                         if result.get(k) is not None})  # fmt: skip
         if result.get("no_fit"):
             self._stop("it does not fit on the device")
@@ -377,7 +452,8 @@ class KleinStills:
         outcome = StillOutcome(None, residency, result.get("seconds"), float(result.get("load_s") or 0.0),
                                round(time.perf_counter() - started, 2),
                                {k: model.to_json().get(k) for k in ("id", "family", "revision", "layout")},
-                               figures)  # fmt: skip
+                               figures, recipe.lora_record(loras), recipe.skipped_record(chosen),
+                               {k: sample[k] for k in ("steps", "guidance", "true_cfg", "source")})  # fmt: skip
         self.last = {"residency": residency, "wall_s": outcome.wall_s, "load_s": outcome.load_s,
                      "seconds": outcome.seconds, **figures}  # fmt: skip
         return outcome

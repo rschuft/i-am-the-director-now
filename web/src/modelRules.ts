@@ -2,7 +2,7 @@
 // The Owner's requests of 2026-11-24: see which model paths were used, pick among several, and fall back to the first
 // found (then the shipped default) when a pick disappears.
 
-import type { ModelComponent, ModelPicker } from "./api";
+import type { LoraUse, ModelComponent, ModelPicker } from "./api";
 
 export const SOURCE_LABELS: Record<string, string> = {
   override: "override",
@@ -62,4 +62,33 @@ export function switchLabel(c: ModelComponent): string {
   const state = c.switch.on ? "on" : "off";
   const byDefault = c.switch.set ? "" : " (default)";
   return `${state}${byDefault}`;
+}
+
+// --- post-S13 L8: an image LoRA's switches per use ---------------------------------------------------------------
+
+/** The state word of one use: "on" / "off", "(default)" when nobody switched it, "(earlier switch)" when the old
+ * single switch stands for it; "n/a" when the LoRA's model cannot serve the use. */
+export function useStateLabel(u: LoraUse): string {
+  if (!u.available) return "n/a";
+  const state = u.on ? "on" : "off";
+  if (u.set) return state;
+  return u.carried ? `${state} (earlier switch)` : `${state} (default)`;
+}
+
+/** The tooltip of one use's switch: why it is disabled, else its default and when a change applies. */
+export function useTitle(u: LoraUse): string {
+  if (!u.available) return `${u.label}: not available: ${u.reason ?? ""}`;
+  const why = `default ${u.default_on ? "on" : "off"}: ${u.default_why}`;
+  return `${u.label}: ${why}. A change applies at ${u.applies_to}.`;
+}
+
+/** The lines under the row: each use that cannot take the LoRA (disabled, with the reason) and each use where it is
+ * on but its next job does not take it (why). */
+export function useNotes(uses: LoraUse[]): string[] {
+  const out: string[] = [];
+  for (const u of uses) {
+    if (!u.available) out.push(`${u.label}: not available: ${u.reason ?? ""}`);
+    else if (u.on && !u.in_use && u.note) out.push(`${u.label}: ${u.note}`);
+  }
+  return out;
 }

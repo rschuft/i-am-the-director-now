@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vitest";
 
-import type { ModelComponent, ModelPicker } from "./api";
-import { loadedLabel, loraDetails, pickerChoices, pickerFallback, sourceLabel, switchLabel } from "./modelRules";
+import type { LoraUse, ModelComponent, ModelPicker } from "./api";
+import {
+  loadedLabel,
+  loraDetails,
+  pickerChoices,
+  pickerFallback,
+  sourceLabel,
+  switchLabel,
+  useNotes,
+  useStateLabel,
+  useTitle,
+} from "./modelRules";
 
 const picker: ModelPicker = {
   key: "video_vae",
@@ -70,5 +80,38 @@ describe("models in use (post-S13 U5)", () => {
     expect(switchLabel(lora)).toBe("on (default)");
     expect(switchLabel({ ...lora, switch: { ...lora.switch!, on: false, set: true } })).toBe("off");
     expect(switchLabel(component)).toBe("");
+  });
+
+  it("labels an image LoRA's switch per use: default, set, earlier switch, not available (post-S13 L8)", () => {
+    const fit: LoraUse = {
+      use: "fit",
+      label: "Fit",
+      key: "lora-use:flux2-klein-4b:t2i:fit",
+      on: false,
+      default_on: false,
+      default_why: "Fit keeps the photo's look, so a LoRA that changes the look is off for Fit",
+      set: false,
+      carried: false,
+      available: true,
+      reason: null,
+      in_use: false,
+      note: null,
+      applies_to: "the next starting image (Fit)",
+    };
+    expect(useStateLabel(fit)).toBe("off (default)");
+    expect(useStateLabel({ ...fit, on: true, set: true })).toBe("on");
+    expect(useStateLabel({ ...fit, on: true, carried: true })).toBe("on (earlier switch)");
+    const stills: LoraUse = { ...fit, use: "stills", label: "Hold stills", available: false, reason: "klein only" };
+    expect(useStateLabel(stills)).toBe("n/a");
+    expect(useTitle(stills)).toBe("Hold stills: not available: klein only");
+    expect(useTitle(fit)).toBe(
+      "Fit: default off: Fit keeps the photo's look, so a LoRA that changes the look is off for Fit. " +
+        "A change applies at the next starting image (Fit).",
+    );
+    const sheets: LoraUse = { ...fit, use: "sheets", label: "Reference sheets", on: true, note: "on, but Reference sheets uses qwen" };
+    expect(useNotes([fit, stills, sheets, { ...sheets, in_use: true }])).toEqual([
+      "Hold stills: not available: klein only",
+      "Reference sheets: on, but Reference sheets uses qwen",
+    ]);
   });
 });

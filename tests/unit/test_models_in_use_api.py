@@ -170,9 +170,12 @@ def test_an_image_pick_and_a_lora_switch_are_stored_for_the_next_sheet(mrig: Mod
         assert r.status_code == 200
         image = _component(r.json()["models"], "image", "image-model")
         assert image["path"].endswith("flux2-klein-4b") and image["picker"]["applies_to"] == "the next reference sheet"
-        key = "lora-on:qwen-image-edit-2511:qwen-angles"
+        row = "lora-on:qwen-image-edit-2511:qwen-angles"  # the row's id; post-S13 L8: a switch per use
+        key = "lora-use:qwen-image-edit-2511:qwen-angles:sheets"
         r = c.put("/api/settings/model-pick", json={"key": key, "choice": "off"})
-        assert r.status_code == 200 and _component(r.json()["models"], "image", key)["switch"]["on"] is False
+        uses = {u["use"]: u for u in _component(r.json()["models"], "image", row)["uses"]}
+        assert r.status_code == 200 and uses["sheets"]["on"] is False and uses["sheets"]["set"] is True
+        assert uses["sheets"]["applies_to"] == "the next reference sheet"
         assert c.put("/api/settings/model-pick", json={"key": key, "choice": "maybe"}).status_code == 409
         assert c.put("/api/settings/model-pick", json={"key": "image-model", "choice": None}).status_code == 200
         stored = mrig.runtime.model_picks()

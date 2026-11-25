@@ -2303,3 +2303,30 @@ button.link.danger-link {
 .models-moves code {
   overflow-wrap: anywhere;
 }
+/* post-S13 L8: an image LoRA's switches per use, one compact row */
+.lora-uses {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+.use-switch {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 2px 8px;
+  background: var(--panel-2);
+  color: var(--muted);
+  cursor: pointer;
+}
+.use-switch.on {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.use-switch.in-use {
+  font-weight: 600;
+}
+.use-switch:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}

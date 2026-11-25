@@ -30,8 +30,10 @@ an idle LTX worker during a held scene, while Fit may use Qwen-Image-Edit, which
 **Which model** (the U5 picks and fallback chain, ``detect.ImageModels.choose``): the Owner's image-model pick when it
 is installed and can do the mode, else the first found in the mode's family order: Fit :data:`FIT_FAMILIES`, Generate
 :data:`T2I_FAMILIES` (only FLUX.2 [klein] makes a picture from text; Qwen-Image-Edit only edits). Without a usable
-model the mode is unavailable, with the reason. Fit uses the family's fast-sampling LoRA when installed and LoRAs the
-Owner switched on (as a sheet does), never the camera-angle LoRA (it turns the view).
+model the mode is unavailable, with the reason. Post-S13 L8: each mode takes the model's LoRAs that are on for it
+(``detect.default_use``: by default Fit takes only the fast-sampling LoRA, Lightning-8 with Qwen, and no LoRA that changes
+the look; Generate takes the Owner's own LoRAs), and the steps follow the fast-sampling LoRA applied
+(``recipe.sampling``: none, the family's full-step recipe). The record lists each LoRA applied and each one skipped, why.
 
 **Files**: ``<media root>\\start-images\\<job id>\\`` (inputs, ``job.json``, events, the model's output and the
 result ``image.png``). Only the latest finished result is kept (a new result replaces it, a failed or cancelled job
@@ -96,7 +98,7 @@ CANVAS, PHOTO = "canvas", "photo"
 PROMPT_PICTURES = (CANVAS, PHOTO)
 FIT_PROMPT_PICTURE = CANVAS
 FIT_BLEND_PX = start_compose.BLEND_PX  # post-S13 F1b part C: the blend band (canvas pixels; 0 = S1's hard edge)
-T2I_FAMILIES = ("flux2-klein",)  # the families whose driver makes a picture from text alone
+T2I_FAMILIES = detect.USE_FAMILIES[detect.GENERATE]  # the families whose driver makes a picture from text alone
 BASE_SEED = 20261124
 REDO_STRIDE = 7919
 MAX_ATTEMPT = 9999
@@ -194,6 +196,30 @@ class Result:
                 "sha256": r.get("sha256")}  # fmt: skip
 
 
+def choose_for(found: detect.ImageModels, mode: str, picks: dict[str, str]) -> tuple[detect.Chosen | None, list[str],
+                                                                                   str | None]:  # fmt: skip
+    """(what ``mode`` uses, notes, why nothing) of the installed image models under the Owner's picks (see the
+    module; post-S13 L8: also for Settings > Models, which shows what each use takes)."""
+    notes: list[str] = []
+    if mode == FIT:
+        chosen = found.choose(FIT_FAMILIES, recipe.FAST_STEPS, picks, detect.FIT)
+        return chosen, list(chosen.notes) if chosen else [], None if chosen else NO_IMAGE_MODEL
+    if mode != GENERATE:
+        raise ValueError(mode)
+    able = replace(found, models=tuple(m for m in found.models if m.family in T2I_FAMILIES))
+    wanted = picks.get(detect.IMAGE_MODEL_PICK)
+    other = next((m for m in found.models if m.id == wanted and m.family not in T2I_FAMILIES), None)
+    if other is not None:
+        picks = {k: v for k, v in picks.items() if k != detect.IMAGE_MODEL_PICK}
+    chosen = able.choose(T2I_FAMILIES, recipe.FAST_STEPS, picks, detect.GENERATE)
+    if chosen is None:
+        return None, [], NO_T2I if found.models else NO_IMAGE_MODEL
+    if other is not None:
+        notes.append(f"the picked image model {other.id} only edits pictures; using {chosen.model.id} to make one "
+                     "from words")  # fmt: skip
+    return chosen, notes + list(chosen.notes), None
+
+
 class StartImageRunner:
     """The Fit and Generate jobs (see the module). ``host``: the runtime (``jobs.SheetHost``); ``actors``: the cast as
     the sheet sees it (``jobs.SheetSink``: names and cropped photos; None: Generate takes no actors); ``store``: the
@@ -283,26 +309,7 @@ class StartImageRunner:
 
     def choose(self, mode: str) -> tuple[detect.Chosen | None, list[str], str | None]:
         """(what ``mode`` uses, notes, why nothing) under the Owner's picks (see the module)."""
-        found = self._scan(self.settings)
-        picks = jobs.image_picks(self._stored())
-        notes: list[str] = []
-        if mode == FIT:
-            chosen = found.choose(FIT_FAMILIES, recipe.FAST_STEPS, picks)
-            return chosen, list(chosen.notes) if chosen else [], None if chosen else NO_IMAGE_MODEL
-        if mode != GENERATE:
-            raise ValueError(mode)
-        able = replace(found, models=tuple(m for m in found.models if m.family in T2I_FAMILIES))
-        wanted = picks.get(detect.IMAGE_MODEL_PICK)
-        other = next((m for m in found.models if m.id == wanted and m.family not in T2I_FAMILIES), None)
-        if other is not None:
-            picks = {k: v for k, v in picks.items() if k != detect.IMAGE_MODEL_PICK}
-        chosen = able.choose(T2I_FAMILIES, (), picks)
-        if chosen is None:
-            return None, [], NO_T2I if found.models else NO_IMAGE_MODEL
-        if other is not None:
-            notes.append(f"the picked image model {other.id} only edits pictures; using {chosen.model.id} to make one "
-                         "from words")  # fmt: skip
-        return chosen, notes + list(chosen.notes), None
+        return choose_for(self._scan(self.settings), mode, jobs.image_picks(self._stored()))
 
     def modes_view(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = [{"id": FILL, "label": MODE_LABELS[FILL], "available": True, "note": None,
@@ -548,21 +555,13 @@ class StartImageRunner:
         model = chosen.model
         live.model = model.to_json()
         fam = recipe.FAMILY_RECIPES[model.family]
-        fast = chosen.fast if live.mode == FIT else None
-        loras = []
-        extra = list(chosen.extra)
-        if extra and model.family not in jobs.EXTRA_LORA_FAMILIES:
-            notes.append(f"{', '.join(x.id for x in extra)}: the {detect.FAMILIES[model.family].label} recipe takes no "
-                         "LoRA, so it is not used")  # fmt: skip
-            extra = []
-        for item, strength in ((fast, recipe.FAST_LORA_STRENGTH), *((x, jobs.EXTRA_LORA_STRENGTH) for x in extra)):
-            if item is not None:
-                loras.append({"id": item.id, "role": item.role, "path": item.path,
-                              "strength": item.strength if item.strength is not None else strength, "alpha": item.alpha,
-                              "steps": item.steps, "sha256": item.sha256, "revision": item.revision})  # fmt: skip
-        steps, true_cfg, negative = fam.steps, fam.true_cfg, fam.negative
-        if fast is not None:
-            steps, true_cfg, negative = fast.steps, (1.0 if fam.true_cfg is not None else None), None
+        if chosen.extra and model.family not in jobs.EXTRA_LORA_FAMILIES:
+            chosen = replace(chosen, extra=(), skipped=(*chosen.skipped, *(
+                (x.id, f"the {detect.FAMILIES[model.family].label} recipe takes no LoRA") for x in chosen.extra)))  # fmt: skip
+        loras = recipe.job_loras(chosen)  # post-S13 L8: the LoRAs on for this mode
+        fast = chosen.fast
+        sample = recipe.sampling(model.family, None if fast is None else fast.steps)  # the steps follow the fast LoRA
+        steps, true_cfg, negative = sample["steps"], sample["true_cfg"], sample["negative"]
         library = sheet_prompts.library_for(self.settings)
         width, height = live.size
         ew, eh = edit_size(width, height)
@@ -610,16 +609,18 @@ class StartImageRunner:
             view.update(inpaint)
         job = {"family": model.family, "model": model.to_json(), "loras": loras, "views": [view],
                "inpaint": inpaint is not None,
-               "scheduler": recipe.LIGHTNING_SCHEDULER if fast is not None else None, "headroom_gib": jobs.HEADROOM_GIB,
+               "scheduler": sample["scheduler"], "scheduler_from": sample["scheduler_from"],
+               "headroom_gib": jobs.HEADROOM_GIB, "use": chosen.use, "loras_skipped": recipe.skipped_record(chosen),
                "recipe": {"id": RECIPE_ID, "mode": live.mode, "family": model.family, "steps": steps,
-                          "true_cfg": true_cfg, "guidance": fam.guidance},
+                          "true_cfg": true_cfg, "guidance": fam.guidance, "sampling_source": sample["source"]},
                "prompts": template.to_json(), "selection_notes": list(notes)}  # fmt: skip
         (live.folder / "job.json").write_text(json.dumps(job, indent=1) + "\n", encoding="utf-8")
         live.steps = steps
         live.record.update({
             "mode": live.mode, "reason": live.mode, "recipe": RECIPE_ID, "exact": False,
             "model": {k: model.to_json().get(k) for k in ("id", "family", "layout", "revision", "pipeline")},
-            "loras": [{k: x[k] for k in ("id", "role", "strength", "steps", "sha256", "revision")} for x in loras],
+            "loras": recipe.lora_record(loras), "use": chosen.use, "loras_skipped": recipe.skipped_record(chosen),
+            "scheduler_from": sample["scheduler_from"], "sampling_source": sample["source"],
             "seed": seed, "attempt": live.attempt, "prompt": prompt, "prompt_files": template.to_json()["files"],
             "prompt_errors": list(template.errors), "steps": steps, "true_cfg": true_cfg, "guidance": fam.guidance,
             "negative": negative, "edit_size": [ew, eh], "selection_notes": list(notes),

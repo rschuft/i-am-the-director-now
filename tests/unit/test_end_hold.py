@@ -555,7 +555,7 @@ class FakeChild:
                 job = json.loads(Path(cmd).read_text(encoding="utf-8"))
                 child.jobs.append(job)
                 result = child.results.get_nowait()
-                if result.get("ok"):
+                if result.get("ok") and job["views"]:  # a preload (post-S13 W1) has no view
                     Image.new("RGB", (8, 8)).save(job["views"][0]["output"])
                 child.lines.put(("RESULT " + json.dumps(result)).encode())
 
