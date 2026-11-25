@@ -127,6 +127,105 @@
       "files": [
         "model.safetensors"
       ]
+    },
+    "flux2-klein-4b": {
+      "repository": "black-forest-labs/FLUX.2-klein-4B",
+      "revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
+      "gated": false,
+      "optional": true,
+      "target": "downloaded/image/flux2-klein-4b",
+      "note": "post-S13 L6: FLUX.2 [klein] 4B (Flux2KleinPipeline), Apache-2.0; the Cast's reference sheets, the starting image and the end-frame hold; a system model in .local/models/downloaded/image/flux2-klein-4b/ (fetched by the maintainers in L1c); fetched only on request",
+      "files": [
+        "LICENSE.md",
+        "README.md",
+        "model_index.json",
+        "scheduler/scheduler_config.json",
+        "text_encoder/config.json",
+        "text_encoder/generation_config.json",
+        "text_encoder/model-00001-of-00002.safetensors",
+        "text_encoder/model-00002-of-00002.safetensors",
+        "text_encoder/model.safetensors.index.json",
+        "tokenizer/added_tokens.json",
+        "tokenizer/chat_template.jinja",
+        "tokenizer/merges.txt",
+        "tokenizer/special_tokens_map.json",
+        "tokenizer/tokenizer.json",
+        "tokenizer/tokenizer_config.json",
+        "tokenizer/vocab.json",
+        "transformer/config.json",
+        "transformer/diffusion_pytorch_model.safetensors",
+        "vae/config.json",
+        "vae/diffusion_pytorch_model.safetensors"
+      ]
+    },
+    "qwen-image-edit-2511": {
+      "repository": "Qwen/Qwen-Image-Edit-2511",
+      "revision": "6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9",
+      "gated": false,
+      "optional": true,
+      "target": "downloaded/image/qwen-image-edit-2511",
+      "note": "post-S13 L6: Qwen-Image-Edit-2511 (QwenImageEditPlusPipeline), Apache-2.0; the Cast's reference sheets and Fit; a system model in .local/models/downloaded/image/qwen-image-edit-2511/ (fetched by the maintainers in L1c); fetched only on request",
+      "files": [
+        "README.md",
+        "model_index.json",
+        "processor/added_tokens.json",
+        "processor/chat_template.jinja",
+        "processor/merges.txt",
+        "processor/preprocessor_config.json",
+        "processor/special_tokens_map.json",
+        "processor/tokenizer.json",
+        "processor/tokenizer_config.json",
+        "processor/video_preprocessor_config.json",
+        "processor/vocab.json",
+        "scheduler/scheduler_config.json",
+        "text_encoder/config.json",
+        "text_encoder/generation_config.json",
+        "text_encoder/model-00001-of-00004.safetensors",
+        "text_encoder/model-00002-of-00004.safetensors",
+        "text_encoder/model-00003-of-00004.safetensors",
+        "text_encoder/model-00004-of-00004.safetensors",
+        "text_encoder/model.safetensors.index.json",
+        "tokenizer/added_tokens.json",
+        "tokenizer/chat_template.jinja",
+        "tokenizer/merges.txt",
+        "tokenizer/special_tokens_map.json",
+        "tokenizer/tokenizer_config.json",
+        "tokenizer/vocab.json",
+        "transformer/config.json",
+        "transformer/diffusion_pytorch_model-00001-of-00005.safetensors",
+        "transformer/diffusion_pytorch_model-00002-of-00005.safetensors",
+        "transformer/diffusion_pytorch_model-00003-of-00005.safetensors",
+        "transformer/diffusion_pytorch_model-00004-of-00005.safetensors",
+        "transformer/diffusion_pytorch_model-00005-of-00005.safetensors",
+        "transformer/diffusion_pytorch_model.safetensors.index.json",
+        "vae/config.json",
+        "vae/diffusion_pytorch_model.safetensors"
+      ]
+    },
+    "qwen-image-edit-2511-multiple-angles": {
+      "repository": "fal/Qwen-Image-Edit-2511-Multiple-Angles-LoRA",
+      "revision": "e3066224ab74263f4a5b6179cd1a3b0a15577e44",
+      "gated": false,
+      "optional": true,
+      "target": "downloaded/image/qwen-image-edit-2511/lora/multiple-angles",
+      "note": "post-S13 L6: fal's Multiple-Angles camera-angle LoRA for Qwen-Image-Edit-2511, Apache-2.0 (its README's tags give its role); a system LoRA in .local/models/downloaded/image/qwen-image-edit-2511/lora/multiple-angles/; fetched only on request",
+      "files": [
+        "README.md",
+        "qwen-image-edit-2511-multiple-angles-lora.safetensors"
+      ]
+    },
+    "qwen-image-edit-2511-lightning": {
+      "repository": "lightx2v/Qwen-Image-Edit-2511-Lightning",
+      "revision": "107d238d68b8387e32843d0b4a2e24ceb0d3ad86",
+      "gated": false,
+      "optional": true,
+      "target": "downloaded/image/qwen-image-edit-2511/lora/lightning",
+      "note": "post-S13 L6: lightx2v's 4- and 8-step Lightning LoRAs for Qwen-Image-Edit-2511, Apache-2.0 (post-S13 L2); a system LoRA folder in .local/models/downloaded/image/qwen-image-edit-2511/lora/lightning/; fetched only on request",
+      "files": [
+        "Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors",
+        "Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors",
+        "README.md"
+      ]
     }
   },
   "pending_artifact_identity": {

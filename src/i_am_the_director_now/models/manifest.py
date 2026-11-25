@@ -53,6 +53,11 @@ class BundleSpec:
     # Post-S13 D6: an optional bundle is fetched like the others, but the app runs without it (a documented fallback);
     # the doctor reports it as a WARN, never a FAIL.
     optional: bool = False
+    # Post-S13 L6: its folder under .local/models/downloaded/ when not its name (the system image models and their
+    # LoRAs live in image/<model>/ and image/<model>/lora/<name>/, models/layout.py), and whether it is fetched only
+    # when named (``models fetch --bundle <name>``): large image-edit models are not part of a default fetch.
+    target: str | None = None
+    on_request: bool = False
 
     def __post_init__(self) -> None:
         if self.revision is not None and not COMMIT_RE.match(self.revision):
@@ -63,6 +68,15 @@ class BundleSpec:
             pure = PurePosixPath(path)
             if pure.is_absolute() or "\\" in path or path != pure.as_posix() or ".." in pure.parts:
                 raise ValueError(f"{self.name}: unsafe repository path {path!r}")
+        if self.target is not None:
+            pure = PurePosixPath(self.target)
+            if pure.is_absolute() or "\\" in self.target or self.target != pure.as_posix() or ".." in pure.parts:
+                raise ValueError(f"{self.name}: unsafe target folder {self.target!r}")
+
+    @property
+    def directory(self) -> str:
+        """Its folder under ``.local/models/downloaded/`` (POSIX)."""
+        return self.target or self.name
 
     @property
     def url(self) -> str:
@@ -119,8 +133,61 @@ BIREFNET = BundleSpec(
     optional=True,
 )
 
+# Post-S13 L6: the image-edit models and LoRAs the app's maintainers fetched for the Cast's reference sheets and the
+# starting images (Owner-approved; THIRD_PARTY.md), recorded here as the app's own: they live in the system tree
+# (``downloaded/image/<model>/``, their LoRAs in ``lora/<name>/`` inside), never in the overrides folder. Optional and
+# fetched only on request (tens of GB). Files: every file of the download but the repository's .gitattributes.
+_KLEIN_FILES = (
+    "LICENSE.md", "README.md", "model_index.json", "scheduler/scheduler_config.json", "text_encoder/config.json",
+    "text_encoder/generation_config.json", "text_encoder/model-00001-of-00002.safetensors",
+    "text_encoder/model-00002-of-00002.safetensors", "text_encoder/model.safetensors.index.json",
+    "tokenizer/added_tokens.json", "tokenizer/chat_template.jinja", "tokenizer/merges.txt",
+    "tokenizer/special_tokens_map.json", "tokenizer/tokenizer.json", "tokenizer/tokenizer_config.json",
+    "tokenizer/vocab.json", "transformer/config.json", "transformer/diffusion_pytorch_model.safetensors",
+    "vae/config.json", "vae/diffusion_pytorch_model.safetensors",
+)  # fmt: skip
+_QWEN_EDIT_FILES = (
+    "README.md", "model_index.json", "processor/added_tokens.json", "processor/chat_template.jinja",
+    "processor/merges.txt", "processor/preprocessor_config.json", "processor/special_tokens_map.json",
+    "processor/tokenizer.json", "processor/tokenizer_config.json", "processor/video_preprocessor_config.json",
+    "processor/vocab.json", "scheduler/scheduler_config.json", "text_encoder/config.json",
+    "text_encoder/generation_config.json", *(f"text_encoder/model-0000{i}-of-00004.safetensors" for i in range(1, 5)),
+    "text_encoder/model.safetensors.index.json", "tokenizer/added_tokens.json", "tokenizer/chat_template.jinja",
+    "tokenizer/merges.txt", "tokenizer/special_tokens_map.json", "tokenizer/tokenizer_config.json",
+    "tokenizer/vocab.json", "transformer/config.json",
+    *(f"transformer/diffusion_pytorch_model-0000{i}-of-00005.safetensors" for i in range(1, 6)),
+    "transformer/diffusion_pytorch_model.safetensors.index.json", "vae/config.json",
+    "vae/diffusion_pytorch_model.safetensors",
+)  # fmt: skip
+FLUX2_KLEIN = BundleSpec(
+    name="flux2-klein-4b", label="flux2-klein-4b", repo_id="black-forest-labs/FLUX.2-klein-4B",
+    revision="e7b7dc27f91deacad38e78976d1f2b499d76a294", files=_KLEIN_FILES, optional=True,
+    target="image/flux2-klein-4b", on_request=True,
+)  # fmt: skip
+QWEN_IMAGE_EDIT = BundleSpec(
+    name="qwen-image-edit-2511", label="qwen-image-edit-2511", repo_id="Qwen/Qwen-Image-Edit-2511",
+    revision="6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9", files=_QWEN_EDIT_FILES, optional=True,
+    target="image/qwen-image-edit-2511", on_request=True,
+)  # fmt: skip
+QWEN_MULTIPLE_ANGLES = BundleSpec(
+    name="qwen-image-edit-2511-multiple-angles", label="qwen-image-edit-2511-multiple-angles",
+    repo_id="fal/Qwen-Image-Edit-2511-Multiple-Angles-LoRA", revision="e3066224ab74263f4a5b6179cd1a3b0a15577e44",
+    files=("README.md", "qwen-image-edit-2511-multiple-angles-lora.safetensors"), optional=True,
+    target="image/qwen-image-edit-2511/lora/multiple-angles", on_request=True,
+)  # fmt: skip
+QWEN_LIGHTNING = BundleSpec(
+    name="qwen-image-edit-2511-lightning", label="qwen-image-edit-2511-lightning",
+    repo_id="lightx2v/Qwen-Image-Edit-2511-Lightning", revision="107d238d68b8387e32843d0b4a2e24ceb0d3ad86",
+    files=("Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors",
+           "Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors", "README.md"), optional=True,
+    target="image/qwen-image-edit-2511/lora/lightning", on_request=True,
+)  # fmt: skip
+IMAGE_SPECS = (FLUX2_KLEIN, QWEN_IMAGE_EDIT, QWEN_MULTIPLE_ANGLES, QWEN_LIGHTNING)
+
 # Processing order: the small, ungated director bundle first.
-BUNDLE_SPECS: dict[str, BundleSpec] = {spec.name: spec for spec in (DIRECTOR, LTX, DURATION_HEAD, BIREFNET)}
+BUNDLE_SPECS: dict[str, BundleSpec] = {
+    spec.name: spec for spec in (DIRECTOR, LTX, DURATION_HEAD, BIREFNET, *IMAGE_SPECS)
+}
 
 
 def bundle_id(label: str, revision: str) -> str:

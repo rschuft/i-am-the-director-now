@@ -21,7 +21,8 @@ def test_repo_root_is_the_clone() -> None:
     assert (REPO_ROOT / "pyproject.toml").is_file()
 
 
-def test_managed_paths_resolve_under_clone() -> None:
+def test_managed_paths_resolve_under_clone(monkeypatch) -> None:
+    monkeypatch.delenv("IATDN_STATE_ROOT", raising=False)  # the shell's scratch state root moves the state paths
     settings = load_settings()
     assert settings.repo_root == REPO_ROOT
     assert settings.venv_dir == REPO_ROOT / ".venv"

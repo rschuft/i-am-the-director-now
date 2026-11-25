@@ -94,7 +94,22 @@ def camera_lora(root: Path, name: str = "angles-lora", *, readme: str | None = C
     return folder
 
 
-LIGHTNING_README = "---\nlicense: apache-2.0\ntags:\n- distillation\n- LoRA\nbase_model:\n- Qwen/Qwen-Image-Edit-2511\n---\n# x\n"
+def klein_lora(root: Path, name: str = "t2i", file: str = "style_klein4b") -> Path:
+    """Post-S13 L6: a FLUX.2 [klein] LoRA in the original FLUX.2 naming, as ai-toolkit writes it (``diffusion_model.``
+    prefix, ``double_blocks`` / ``single_blocks``, ``lora_A`` / ``lora_B``, no alpha), like the Owner's."""
+    folder = root / name
+    tensors = {}
+    # img_mlp / txt_mlp are Qwen-Image-Edit's markers too (the L6 misdetection of the Owner's file)
+    for module, out in (("double_blocks.0.img_attn.qkv", 24), ("double_blocks.0.txt_attn.proj", 8),
+                        ("double_blocks.0.img_mlp.0", 16), ("double_blocks.0.txt_mlp.2", 8),
+                        ("single_blocks.0.linear1", 40), ("single_blocks.0.linear2", 8)):  # fmt: skip
+        tensors[f"diffusion_model.{module}.lora_A.weight"] = ("BF16", (2, 8))
+        tensors[f"diffusion_model.{module}.lora_B.weight"] = ("BF16", (out, 2))
+    write_safetensors(folder / f"{file}.safetensors", tensors, {"ss_base_model_version": "flux2_klein_4b"})
+    return folder
+
+
+LIGHTNING_README ="---\nlicense: apache-2.0\ntags:\n- distillation\n- LoRA\nbase_model:\n- Qwen/Qwen-Image-Edit-2511\n---\n# x\n"
 LIGHTNING_FILES = ("Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16", "Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16")
 
 
@@ -135,22 +150,21 @@ def image_slot(root: Path, *, qwen: bool = True, flux: bool = True, lora: bool =
     return slot
 
 
-def move_to_new_layout(models: Path) -> None:
-    """Post-S13 U5: :func:`image_slot`'s folders moved from ``<models>\\overrides\\image`` to ``<models>\\image`` and
-    its LoRA folders to ``<models>\\lora\\<base>\\<name>`` (renames, as the Owner's files were moved)."""
+def move_to_new_layout(models: Path, tree: str = "overrides") -> None:
+    """Post-S13 L6: :func:`image_slot`'s LoRA folders (directly in ``<models>\\<tree>\\image``, an old layout) moved
+    into their model, ``<models>\\<tree>\\image\\<base>\\lora\\<name>`` (renames)."""
     from i_am_the_director_now.imagegen import detect
     from i_am_the_director_now.models import layout
 
-    found = detect.scan(models / "overrides" / "image")
+    root = models / tree / "image"
+    found = detect.scan(root)
     for lora in found.loras:
         folder = Path(lora.path).parent
-        if folder.exists():
-            dest = models / "lora" / layout.base_for_family(lora.family) / layout.lora_name(folder.name, "qwen-image-edit-2511")
+        if folder.exists() and folder.parent == root:
+            base = layout.base_for_family(lora.family)
+            dest = root / base / "lora" / layout.lora_name(folder.name, base)
             dest.parent.mkdir(parents=True, exist_ok=True)
             folder.rename(dest)
-    (models / "image").mkdir(exist_ok=True)
-    for entry in list((models / "overrides" / "image").iterdir()):
-        entry.rename(models / "image" / entry.name)
 
 
 # --- the driver process ------------------------------------------------------------------------------------

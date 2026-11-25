@@ -6,8 +6,9 @@ no selection has been made."; "If no override is found (file disappears) fall ba
 the way back to the default non-override."
 
 The app is the real one (real SceneRuntime, API and built ``web/dist``) with the player tests' clip renderer, and real
-model selections over synthetic tiny model files in a scratch clone (two video VAE overrides; the image models in the
-old ``overrides\\image`` layout). Checked: the section lists the paths with their sources and a "move to" list; the
+model selections over synthetic tiny model files in a scratch clone (two video VAE overrides; the image models in
+``overrides\\image`` with a LoRA folder directly in it, an old layout). Checked: the section lists the paths with their
+sources (post-S13 L6: an image model's parts each with its source) and a "move to" list; the
 video VAE slot offers a dropdown whose no-pick choice is the first found; picking the other one says the switch is
 pending until the next scene; after that file disappears, the next scene falls back to the first found and the panel
 says so.
@@ -117,7 +118,12 @@ def test_models_in_use_lists_the_paths_offers_a_pick_and_shows_a_fallback(edge, 
         expect(vae.get_by_test_id("model-video_vae-path")).to_have_text(r".local\models\overrides\video_vae\A-vae.safetensors")
         expect(vae.get_by_test_id("model-video_vae-source")).to_have_text("override")
         expect(section.get_by_test_id("model-transformer-source")).to_have_text("default (downloaded)")
-        expect(section.get_by_test_id("models-moves")).to_contain_text(r".local\models\image\qwen-image-edit-2511")
+        expect(section.get_by_test_id("models-moves")).to_contain_text(
+            r".local\models\overrides\image\qwen-image-edit-2511\lora\qwen-angles")
+        image = section.get_by_test_id("model-image-model")
+        expect(image.get_by_test_id("model-image-model-source")).to_have_text("override")
+        expect(image.get_by_test_id("model-image-model-part-transformer")).to_contain_text(
+            r"override .local\models\overrides\image\qwen-image-edit-2511\transformer")
         picker = vae.get_by_test_id("model-video_vae-picker")
         expect(picker.locator("option")).to_have_text(
             ["First found (A-vae.safetensors)", "A-vae.safetensors", "b-vae.safetensors"])

@@ -97,7 +97,8 @@ def test_no_image_model_shows_where_to_put_one(edge, clips, tmp_path) -> None:
         page.goto(app.base + "/")
         _actor_with_a_photo(page)
         expect(page.get_by_test_id("actor-make-sheet")).to_be_disabled()
-        expect(page.get_by_test_id("actor-sheet-no-model")).to_contain_text(".local\\models\\image\\<name>\\")  # U5
+        expect(page.get_by_test_id("actor-sheet-no-model")).to_contain_text(
+            ".local\\models\\overrides\\image\\<name>\\")  # post-S13 L6
         expect(page.get_by_test_id("actor-sheet-model")).to_have_count(0)
         _shot(page, "l1c-01-no-image-model")
 

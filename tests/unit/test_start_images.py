@@ -486,6 +486,25 @@ def test_generate_from_words_alone_sends_no_picture_and_the_text_is_the_prompt(t
     assert record["model_output_size"] == list(edit_size(*SIZE)) and host.calls == ["pause", "stop", "restart", "resume"]
 
 
+def test_generate_takes_the_owners_klein_lora_at_full_strength_and_a_switch_turns_it_off(tmp_path) -> None:
+    """Post-S13 L6: FLUX.2 [klein] takes LoRAs; an override LoRA of no known role is on by default."""
+    seen = []
+    runner, _ = _runner(tmp_path, seen=seen)
+    fakes.klein_lora(tmp_path / "models" / "image" / "flux2-klein-4b" / "lora")
+    runner.start(start_jobs.GENERATE, size=SIZE, text="A woman with short red hair on a bench by a cabin.")
+    _wait(runner)
+    job = seen[0].job
+    assert job["family"] == "flux2-klein" and [(x["id"], x["role"], x["strength"]) for x in job["loras"]] == [
+        ("t2i", "other", 1.0)]
+    assert not any("takes no LoRA" in n for n in job["selection_notes"])
+    seen.clear()
+    runner2, _ = _runner(tmp_path / "b", seen=seen, prefs={picks.PREFERENCE_KEY: {"lora-on:flux2-klein-4b:t2i": "off"}})
+    fakes.klein_lora(tmp_path / "b" / "models" / "image" / "flux2-klein-4b" / "lora")
+    runner2.start(start_jobs.GENERATE, size=SIZE, text="A woman with short red hair on a bench by a cabin.")
+    _wait(runner2)
+    assert seen[0].job["loras"] == []
+
+
 def test_generate_with_cast_actors_sends_each_actors_face_picture_and_names_them(tmp_path) -> None:
     seen = []
     runner, _ = _runner(tmp_path, seen=seen, script=paints_seen)

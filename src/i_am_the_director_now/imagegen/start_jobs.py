@@ -117,8 +117,8 @@ LABELS = {
 PAUSED_NOTE = "Rendering is paused while the starting image is made; it resumes when the picture is done."
 INTERRUPTED = "Interrupted: the app stopped while the starting image was made."
 NO_IMAGE_MODEL = ("No image model is installed: put FLUX.2 [klein] 4B or Qwen-Image-Edit in "
-                  ".local\\models\\image\\<name>\\.")  # fmt: skip
-NO_T2I = ("Making a picture from words needs FLUX.2 [klein] 4B in .local\\models\\image\\<name>\\ "
+                  ".local\\models\\overrides\\image\\<name>\\.")  # fmt: skip
+NO_T2I = ("Making a picture from words needs FLUX.2 [klein] 4B in .local\\models\\overrides\\image\\<name>\\ "
           "(Qwen-Image-Edit only edits pictures).")  # fmt: skip
 
 

@@ -373,7 +373,8 @@ def bundle_states(ctx: Context) -> list[BundleState]:
         problems: list[str] = []
         for f in locked.files:
             record = local.get(f.path)
-            path = Path(record["local_path"]) if record else ctx.settings.models_downloaded_dir / name / f.path
+            folder = ctx.settings.models_downloaded_dir.joinpath(*BUNDLE_SPECS[name].directory.split("/"))
+            path = Path(record["local_path"]) if record else folder / f.path
             size = path.stat().st_size if path.is_file() else -1
             if size != f.bytes:
                 missing_bytes += f.bytes
@@ -382,6 +383,11 @@ def bundle_states(ctx: Context) -> list[BundleState]:
                 missing_bytes += f.bytes
                 problems.append(f"{f.path} SHA-256 differs from models.lock.json")
         total = sum(f.bytes for f in locked.files)
+        if BUNDLE_SPECS[name].on_request and problems and missing_bytes == total:
+            # Post-S13 L6: a system image-edit model or LoRA, fetched only when named: not installed is no problem.
+            states.append(BundleState(name, False, f"not installed (fetched only on request: python -m "
+                                                   f"i_am_the_director_now.models fetch --bundle {name})", 0))  # fmt: skip
+            continue
         if BUNDLE_SPECS[name].optional:
             # Post-S13 D6: an optional bundle is used when its files match the lock (the app verifies them itself).
             how = "SHA-256 re-verified" if ctx.deep else "sizes match models.lock.json"
@@ -405,8 +411,17 @@ def bundle_states(ctx: Context) -> list[BundleState]:
 
 def check_models(ctx: Context, states: Sequence[BundleState] | None = None) -> list[Check]:
     checks = []
+    from i_am_the_director_now.models.manifest import BUNDLE_SPECS
+
     for state in states if states is not None else bundle_states(ctx):
         name = f"models.{state.name}"
+        spec = BUNDLE_SPECS.get(state.name)
+        if spec is not None and spec.on_request:  # post-S13 L6: a system image-edit model or LoRA (models.image)
+            checks.append(Check(name, OK if state.installed or not state.missing_bytes and "not installed" in
+                                state.detail else WARN, f"image-edit (system): {state.detail}",
+                                "" if state.installed else f"re-fetch it: python -m i_am_the_director_now.models "
+                                f"fetch --bundle {state.name}"))  # fmt: skip
+            continue
         if state.name == "duration-head" and not state.installed:  # post-S13 D6: optional, the 10 s fallback
             checks.append(Check(name, WARN, f"LTX-2.5 duration head: {state.detail}; every segment renders the "
                                             "10 s fallback length", f"run {BOOTSTRAP} -Models"))  # fmt: skip
@@ -474,15 +489,16 @@ def check_image_models(ctx: Context) -> Check:
 
     from i_am_the_director_now.models import layout
 
-    found = detect.installed(ctx.settings)  # post-S13 U5: image\, lora\<base>\ and the old overrides\image\
+    found = detect.installed(ctx.settings)  # post-S13 L6: overrides\image\ over downloaded\image\, the old places
     name = "models.image"
     models = layout.models_root(ctx.settings)
-    where = layout.image_root(models)
+    where = layout.image_root(layout.overrides_root(models))
     chosen = found.choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS)
+    refused = [r for r in found.rejected if r.state != detect.REPLACED]
     if chosen is None:
         detail = "no usable image-edit model: the Cast screen cannot make reference sheets"
-        if found.rejected:
-            detail += "; " + "; ".join(f"{r.id}: {r.reason}" for r in found.rejected[:3])
+        if refused:
+            detail += "; " + "; ".join(f"{r.id}: {r.reason}" for r in refused[:3])
         return Check(name, WARN, detail, f"put a supported image-edit model (diffusers folder) in {where}\\<name>")
     model = chosen.model
     loras = [x.id for x in (chosen.angle, chosen.fast) if x is not None]
@@ -493,10 +509,10 @@ def check_image_models(ctx: Context) -> Check:
         return Check(name, WARN, f"{detect.summary(found)}; {used}; in the old layout (used as before): "
                                  + "; ".join(f"{a} -> {b}" for a, b in moves),
                      "move each folder to its new place (" + "; ".join(f"move {a} to {b}" for a, b in moves) + ")")
-    status = WARN if found.rejected else OK
+    status = WARN if refused else OK
     return Check(name, status, f"{detect.summary(found)}; {used}",
-                 "fix or remove the refused folder(s): " + "; ".join(r.where or r.id for r in found.rejected[:3])
-                 if found.rejected else "")  # fmt: skip
+                 "fix or remove the refused folder(s): " + "; ".join(r.where or r.id for r in refused[:3])
+                 if refused else "")  # fmt: skip
 
 
 def check_huggingface(ctx: Context, ltx_installed: bool) -> Check:
@@ -534,8 +550,9 @@ def check_overrides_setting(ctx: Context) -> Check | None:
 
 
 def check_overrides(ctx: Context) -> Check:
-    """The override slots (post-S13 U5: only replacements of the app's own parts; LoRAs and image-edit models found in
-    the old ``overrides\\lora\\`` / ``overrides\\image\\`` are flagged with where they belong)."""
+    """The override slots (post-S13 U5; L6: image-edit models in ``overrides\\image\\<model>\\``, their LoRAs inside
+    them; the LTX LoRAs found in the old ``overrides\\lora\\`` and image models or LoRAs in U5's top-level ``image\\``
+    or ``lora\\<image base>\\`` are flagged with where they belong)."""
     from i_am_the_director_now.models import layout
     from i_am_the_director_now.models.overrides import DISABLED, DISABLED_REASON, SLOTS, disabled_slots, unknown_entries
 
@@ -552,10 +569,17 @@ def check_overrides(ctx: Context) -> Check:
         return Check("overrides", WARN, "; ".join(r.reason for r in unknown[:3]),
                      rf"move or delete it; slots are {', '.join(SLOTS)}")  # fmt: skip
     models = layout.models_root(ctx.settings)
-    old = [(p, d) for p, d in ((layout.legacy_lora_root(root), "lora\\ltx-2.5\\"), (layout.legacy_image_root(root),
-           "image\\ and lora\\<base>\\")) if p.is_dir() and any(p.iterdir())]  # fmt: skip
+    lora_slot = root / layout.LORA
+    old = [(lora_slot, "lora\\ltx-2.5\\")] if lora_slot.is_dir() and any(
+        p.name not in layout.IMAGE_BASES for p in lora_slot.iterdir()) else []  # fmt: skip
+    image_bases = [p for top in (lora_slot, layout.lora_root(models)) for p in (top / b for b in layout.IMAGE_BASES)
+                   if p.is_dir() and any(p.iterdir())]  # fmt: skip
+    old += [(p, f"overrides\\image\\{p.name}\\lora\\") for p in image_bases]
+    legacy_image = layout.legacy_image_root(models)
+    if legacy_image.is_dir() and any(legacy_image.iterdir()):
+        old.append((legacy_image, "overrides\\image\\ (by hand) or downloaded\\image\\ (by the app)"))
     if old:
-        return Check("overrides", WARN, "; ".join(f"{layout.shown(p, models)} is the old layout (used as before; "
+        return Check("overrides", WARN, "; ".join(f"{layout.shown(p, models)} is an old layout (used as before; "
                                                   f"its contents belong in .local\\models\\{d})" for p, d in old),
                      "move the folders as Settings → Models and models.image list them")  # fmt: skip
     off = f"; {DISABLED}: {', '.join(ignored)} ({DISABLED_REASON})" if ignored else ""

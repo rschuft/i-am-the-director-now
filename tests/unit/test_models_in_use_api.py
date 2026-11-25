@@ -32,7 +32,8 @@ from .test_scene_model import SwitchRenderer
 
 
 class ModelsRig(Rig):
-    """The API rig with real model selections: two video VAE overrides, the image models in the old layout."""
+    """The API rig with real model selections: two video VAE overrides, the image models in overrides\\image with
+    the camera-angle LoRA folder directly in it (an old layout, flagged)."""
 
     def __init__(self, root: Path, **site_options) -> None:  # noqa: ANN003
         super().__init__(root)
@@ -41,7 +42,7 @@ class ModelsRig(Rig):
         self.site = tmo.Site(root / "models-clone", **site_options)
         for name in ("b-vae.safetensors", "A-vae.safetensors"):
             tmo.write_safetensors(self.site.slot("video_vae") / name, tmo.STRUCTURES["video_vae"], fill=len(name))
-        fakes.image_slot(self.site.settings.models_overrides_dir)  # the old layout: flagged "move to"
+        fakes.image_slot(self.site.settings.models_overrides_dir)  # its LoRA folder: flagged "move to"
 
     def factory(self, settings):  # noqa: ANN001, ANN201
         store = SqliteSceneStore.open(settings.state_db_file, MediaRoots.of(self.media))
@@ -93,9 +94,12 @@ def test_models_in_use_shows_paths_sources_pickers_and_move_flags(mrig: ModelsRi
     assert video["bundle"]["loaded"] is None and "not running" in video["bundle"]["note"]
     image = _component(view, "image", "image-model")
     assert image["path"] == r".local\models\overrides\image\qwen-image-edit-2511"
-    assert image["move_to"] == r".local\models\image\qwen-image-edit-2511"
+    assert image["move_to"] is None and image["source"] == "override"  # post-S13 L6: overrides\image is its place
+    assert {p["name"]: p["source"] for p in image["parts"]} == {
+        "model_index.json": "override", "scheduler": "override", "text_encoder": "override", "tokenizer": "override",
+        "transformer": "override", "vae": "override"}  # fmt: skip
     assert {"from": r".local\models\overrides\image\qwen-angles",
-            "to": r".local\models\lora\qwen-image-edit-2511\qwen-angles"} in view["moves"]
+            "to": r".local\models\overrides\image\qwen-image-edit-2511\lora\qwen-angles"} in view["moves"]
     director = _component(view, "director", "model.gguf")
     assert director["source"] == "default" and director["loaded"] is True
     helpers = {c["id"]: c for c in next(g for g in view["groups"] if g["id"] == "helpers")["components"]}

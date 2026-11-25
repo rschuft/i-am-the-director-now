@@ -74,11 +74,15 @@ files and never leave the machine.
 `src/i_am_the_director_now/inference/ingredients.py` calls upstream's IC-LoRA reference path (`ltx-pipelines`,
 Apache-2.0) unchanged; no code of the model card's ComfyUI workflow is reproduced.
 
-### Image-edit models for actor reference sheets (placed by the owner, never committed; post-S13 L1c)
+### Image-edit models for actor reference sheets (never committed; post-S13 L1c, L6)
 
-The app ships no image model. The owner drops one into `.local\models\overrides\image\<name>\`; the app detects it
-(`imagegen/detect.py`) and runs it through diffusers' own pipelines. Installed on the target machine (Hub records read
-from each folder's `.cache\huggingface`, licenses from the model cards, read 2026-11-23):
+The app ships no image model. The four below were fetched by the maintainers (Owner-approved) and, since post-S13 L6,
+are recorded in `models.lock.json` as the app's own optional bundles, fetched only on request into
+`.local\models\downloaded\image\<model>\` (a LoRA inside its model, in `lora\<name>\`); one the owner installs by hand
+goes into `.local\models\overrides\image\<model>\`. The app detects them (`imagegen/detect.py`) and runs them through
+diffusers' own pipelines; a FLUX.2 [klein] LoRA in the original FLUX.2 naming is mapped by diffusers' own converter
+(`diffusers.loaders.lora_conversion_utils`, Apache-2.0, called, not copied). Installed on the target machine (Hub records
+read from each folder's `.cache\huggingface`, licenses from the model cards, read 2026-11-23):
 
 | Model | Repository @ revision | Size | License |
 |---|---|---|---|

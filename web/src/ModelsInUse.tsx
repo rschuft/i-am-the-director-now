@@ -137,6 +137,16 @@ function ModelRow({
         </code>
       )}
       {details && <span className="muted models-details">{details}</span>}
+      {c.parts && c.parts.length > 0 && (
+        <ul className="models-parts" data-testid={`model-${c.id}-parts`}>
+          {c.parts.map((p) => (
+            <li key={p.name} data-testid={`model-${c.id}-part-${p.name}`}>
+              <span className="muted">{p.name}</span> <span className="pill">{sourceLabel(p.source)}</span>{" "}
+              <code className="models-path">{p.path}</code>
+            </li>
+          ))}
+        </ul>
+      )}
       {c.picker && (
         <label className="models-picker">
           <span className="muted">Use: </span>

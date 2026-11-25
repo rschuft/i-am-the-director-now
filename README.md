@@ -422,8 +422,8 @@ tabs wrap onto a second line. The sections:
   looks when the action is done, the image model edits the starting image into that end picture (keeping its
   light, face and framing), and the render is guided toward it, so the light, the face and the framing stay put
   over many segments. A direction you render with it off lets its change through: later directions with it on
-  start their end picture from where it ended. It needs FLUX.2 [klein] 4B in `.local\models\image\`
-  (see *Make reference sheet*); it shares the GPU with the video model only while it fits, and is unloaded when
+  start their end picture from where it ended. It needs FLUX.2 [klein] 4B in `.local\models\downloaded\image\` or
+  `.local\models\overrides\image\` (see *Make reference sheet*); it shares the GPU with the video model only while it fits, and is unloaded when
   the scene ends or the switch goes off. When styling cannot be preserved (a direct prompt, the director fell back,
   identity hold is on, no klein, not enough memory, the edit failed) the direction renders as usual and the
   history says why (*styling preserved* / *not preserved*). About 3-4 s per direction once klein is loaded
@@ -518,14 +518,17 @@ or fictional characters. The app detects and proposes; you only correct.
 6. **Make reference sheet** (on this PC; nothing leaves it): renders a reference sheet of the actor from their
    photos with an image-edit model you install: a face close-up and front, three-quarter, side and back
    full-body views, each on a plain light-grey studio background, laid out with black gutters (the card style
-   Lightricks' Ingredients IC-LoRA reads). The app ships no image model: put one in
-   `.local\models\image\<name>\` (a diffusers folder such as `Qwen/Qwen-Image-Edit-2511`, or
+   Lightricks' Ingredients IC-LoRA reads). The image-edit models are not part of the default download: the app's own
+   are fetched on request (`python -m i_am_the_director_now.models fetch --bundle qwen-image-edit-2511`, likewise
+   `flux2-klein-4b`, `qwen-image-edit-2511-multiple-angles`, `qwen-image-edit-2511-lightning`) into
+   `.local\models\downloaded\image\<name>\`, a model's LoRAs inside it in `lora\<name>\`; one you install yourself goes
+   in `.local\models\overrides\image\<name>\` (a diffusers folder such as `Qwen/Qwen-Image-Edit-2511`, or
    `black-forest-labs/FLUX.2-klein-4B`, much faster but less consistent) and its LoRAs in
-   `.local\models\lora\<base>\<name>\` - for Qwen-Image-Edit-2511 `lora\qwen-image-edit-2511\`, e.g. fal's
-   `Qwen-Image-Edit-2511-Multiple-Angles-LoRA` in `lora\qwen-image-edit-2511\multiple-angles\` (the default when
+   `.local\models\overrides\image\<name>\lora\<lora name>\` (see *Model folders*), e.g. fal's
+   `Qwen-Image-Edit-2511-Multiple-Angles-LoRA` in `image\qwen-image-edit-2511\lora\multiple-angles\` (the default when
    installed: it keeps the actor's clothes the same across the views). With lightx2v's
-   `Qwen-Image-Edit-2511-Lightning` LoRAs installed too (e.g. `lora\qwen-image-edit-2511\lightning\`, which may hold
-   both files), Qwen sheets use the 8-step one automatically (the 4-step one if only it is there): about 12 s a view
+   `Qwen-Image-Edit-2511-Lightning` LoRAs installed too (e.g. `image\qwen-image-edit-2511\lora\lightning\`, which may
+   hold both files), Qwen sheets use the 8-step one automatically (the 4-step one if only it is there): about 12 s a view
    instead of about 2 min. Its family is detected from the folder, and
    the panel and the doctor (`models.image`) say what was found. Without one the panel says where to put it. The
    views appear as they finish (about 2 min for the five with Qwen-Image-Edit and Lightning-8, about 10 min
@@ -777,8 +780,9 @@ Nothing below is committed; `.venv\` and `.local\` are Git-ignored.
 | `.local\models\downloaded\<bundle>\` | Verified model files (`face-detector\` holds the Cast's YuNet model) |
 | `.local\models\bundles.json` | Read-only list of the bundles verified on this machine |
 | `.local\models\overrides\<slot>\` | Your replacements of the app's own models (see *Replacing models*); empty = the downloaded defaults |
-| `.local\models\image\<model>\` | Image-edit models you install (Cast reference sheets, *Preserve styling*) |
-| `.local\models\lora\<base>\<name>\` | LoRAs you install, by the base model they are for (`ltx-2.5`, `qwen-image-edit-2511`, `flux2-klein-4b`) |
+| `.local\models\downloaded\image\<model>\` | The app's image-edit models (Cast reference sheets, starting images, *Preserve styling*), their LoRAs in `lora\<name>\` |
+| `.local\models\overrides\image\<model>\` | Image-edit models and LoRAs you install; overlays the app's model of the same name part by part (see *Model folders*) |
+| `.local\models\lora\ltx-2.5\<name>\` | LoRAs for the video model (Ingredients, MSR, identity LoRAs) |
 | `.local\config\ffmpeg.json` | FFmpeg location and hashes recorded by bootstrap |
 | `.local\config\director.system.md`, `appearance.request.md` | Your edits of the built-in prompts (Settings); a missing file means the shipped original. An `idle.prompt.md` left by an earlier version is no longer read |
 | `.local\config\guidance\` | Your own prompting guides for the director (same names as `config\guidance\tasks\` / `models\`); a missing file means the shipped guide where one is in use, an empty file switches it off. Also your own reference-sheet prompts (`tasks\sheet-views.md`, `tasks\sheet-views.<view>.md`; an empty template is not used) |
@@ -852,43 +856,58 @@ first found if no selection has been made."* - *"If no override is found (file d
 found or fall all the way back to the default non-override."* - *"the image editing models have lora folders
 present... that may need a reorganization where lora might need lora\model_name\lora_name to support the specificity
 of lora."* - *"The redo of the layout and the lora directory structure should make it easier to provide default or
-override lora for either the image generation or the video."*
+override lora for either the image generation or the video."* And on 2026-11-25 (post-S13 L6): *"If the system loads
+it, it doesn't go in the overrides directory. If I load it outside of system configuration/download it goes in
+overrides, otherwise the two get into contention. ... Overrides should act like an overlay/replacement when
+available."* - *"I'm just wondering if lora belong as subfolders of the models, if I could still override those it
+would keep everything for a given model contained"*.
+
+Two trees of the same shape, told apart by **who put it there**, not by what it is:
 
 ```text
 .local\models\
-    downloaded\     what the app fetched (never changed)
-    overrides\      only replacements for the app's own parts: transformer\, text_encoder\, video_vae\,
-                    audio_vae\, spatial_upscaler\, director\
-    image\          image-edit models, one folder each: image\<model>\
-    lora\           LoRAs grouped by the base model they are for: lora\<base>\<lora name>\
-        ltx-2.5\                 LoRAs for the video model (Ingredients, MSR, identity LoRAs)
-        qwen-image-edit-2511\    LoRAs for Qwen-Image-Edit-2511 (camera angles, Lightning, ...)
-        flux2-klein-4b\          LoRAs for FLUX.2 [klein] 4B
+    downloaded\     the system: what the app (and its maintainers, recorded in models.lock.json) fetched; never
+                    changed by hand
+        image\<model>\                 an image-edit model (Qwen-Image-Edit-2511, FLUX.2 [klein] 4B)
+            lora\<lora name>\          that model's LoRAs (camera angles, Lightning, ...)
+    overrides\      what you install by hand
+        transformer\, text_encoder\, video_vae\, audio_vae\, spatial_upscaler\, director\
+                                       replacements of the video model's and the director's parts
+        image\<model>\                 your image-edit model, or your parts of the system's model of that name
+            lora\<lora name>\          your LoRAs for that model
+    lora\ltx-2.5\<lora name>\          LoRAs for the video model (Ingredients, MSR, identity LoRAs)
 ```
 
-**The folder names the base.** The base folder names are fixed: `ltx-2.5`, `qwen-image-edit-2511`,
-`flux2-klein-4b`. The app still detects each LoRA's model family from its file and checks it against its folder: a
-Qwen LoRA in `lora\ltx-2.5\` (or an LTX LoRA in an image base) is not used, and Settings and the doctor say where it
-belongs. An unknown base folder is reported, not read. No LoRA is shipped or downloaded by the app, so every LoRA is
-yours.
+**Overrides are an overlay.** `overrides\image\<model>\` lays over `downloaded\image\<model>\` part by part: each
+component folder you put there (`transformer\`, `text_encoder\`, `vae\`, `scheduler\`, `tokenizer\`, ...),
+`model_index.json` and each `lora\<name>\` replaces the system's of the same name, and everything you did not put
+there comes from the system copy. So a folder holding only `lora\my-style\` adds your LoRA to the app's model, and a
+folder holding only `transformer\` swaps in your fine-tuned transformer. A model of a name the system does not have
+must be complete (it is listed as *incomplete* otherwise, and not used). Your entries come first: with no pick, the
+first found is an override. *Settings* → *Models* shows each entry's source (*override* or *system*) and path, and
+for a model each of its parts.
 
-**The old layout keeps working.** Before this version image models and their LoRAs lived in
-`.local\models\overrides\image\` and the video LoRAs in `.local\models\overrides\lora\`. Whatever is still there is
-used exactly as before and flagged **move to <new path>** in *Settings* → *Models* and by the doctor; move the
-folder (a rename on the same drive) and the flag goes. The actors' trained LoRAs stay in the app's own
-`.local\training\loras\`, bound to their actors.
+**The model folder names the base.** The app still detects each LoRA's model family from its file and checks it
+against its model: a Qwen LoRA in the klein model's `lora\` (or an LTX LoRA there) is not used, and Settings and the
+doctor say where it belongs.
+
+**Old layouts keep working.** Image models in the top-level `.local\models\image\`, LoRAs in
+`.local\models\lora\<image base>\<name>\` or `.local\models\overrides\lora\<image base>\<name>\`, a LoRA folder
+directly in an `image\` folder, and video LoRAs in `.local\models\overrides\lora\` are used as before and flagged
+**move to <new path>** in *Settings* → *Models* and by the doctor; move the folder (a rename on the same drive) and
+the flag goes. The actors' trained LoRAs stay in the app's own `.local\training\loras\`, bound to their actors.
 
 **Settings* → *Models** lists every model the app uses: the video model's parts, its LoRAs, the director, the
 image-edit models and their LoRAs, the duration head, BiRefNet and the face detector. For each: the file or folder
-(relative to the clone), its source (*override*, *default (downloaded)*, *image model*, *LoRA*, *trained*), whether
+(relative to the clone), its source (*override*, *system (downloaded)*, *default (downloaded)*, *LoRA*, *trained*), whether
 the running GPU worker (or director) has it **loaded**, what is **planned** when that differs (a pick waiting for the
 next scene), and every refusal or fallback reason. The same is served at `GET /api/settings/models`.
 
 **Picking among several.** When a slot holds more than one candidate - several checkpoints in one override slot,
 several director pairs (each in its own `director\<name>\` folder), several image-edit models, several LoRAs of one
 role (Ingredients, MSR, camera angles, fast sampling) - its row has a dropdown. With no pick the **first found** is
-used: case-insensitive name order (image-edit models by the sheet recipe's family order first, Qwen-Image-Edit then
-FLUX.2 [klein]; a fast-sampling LoRA by its step count, 8 then 4). Picks are saved with the preferences. A video
+used: case-insensitive name order (image-edit models and their LoRAs: yours before the system's, then by the sheet
+recipe's family order, Qwen-Image-Edit then FLUX.2 [klein]; a fast-sampling LoRA by its step count, 8 then 4). Picks are saved with the preferences. A video
 pick applies at the **next scene start** (the scene's model switch; a scene never switches models midway), an
 image pick at the **next reference sheet**, the director pick at the **next launch**.
 
@@ -896,11 +915,13 @@ image pick at the **next reference sheet**, the director pick at the **next laun
 override). It is never silent: the reason is shown in Models in use and recorded with every render
 (`provenance.models` in the segment's part manifest: the picks and each fallback note).
 
-**LoRAs on and off.** Every LoRA in `lora\<base>\` has a switch in Models in use. What the app picks by role is on by
-default (every video LoRA loads, as before; the image LoRA of each role the sheet recipe uses), so nothing changes
-until you switch something. A LoRA of no known role (for example a style LoRA for Qwen-Image-Edit) is **off by
-default** and can be switched on: it is then fused into the next reference sheet at its `image-model.toml` strength
-(1.0 without one); FLUX.2 [klein]'s recipe takes no LoRA. Unsupported formats (LoKr, LoHa, DoRA, ...) stay refused.
+**LoRAs on and off.** Every LoRA has a switch in Models in use. What the app picks by role is on by default (every
+video LoRA loads, as before; the image LoRA of each role the sheet recipe uses). A LoRA of no known role (for example a
+style LoRA) that **you** installed (`overrides\image\<model>\lora\`) is **on by default** - an override is used when it
+is there - and can be switched off; one in the system's folder is off until you switch it on. An image LoRA that is
+on is fused into every job of its model (reference sheets, Fit, Generate) at its `image-model.toml` strength (1.0
+without one); FLUX.2 [klein] takes LoRAs too (post-S13 L6; a LoRA in the original FLUX.2 naming, as ai-toolkit writes
+it, is mapped by diffusers' own converter). The end-frame hold's stills use no LoRA. Unsupported formats (LoKr, LoHa, DoRA, ...) stay refused.
 Video LoRAs are fused when the GPU worker loads, so a switch applies at the next scene start; image LoRAs at the
 next reference sheet.
 
@@ -927,9 +948,11 @@ whichever is used.
 holds a valid file (the Owner's decision of 2026-11-23; it reverses the same day's switch to the official
 transformer by default). To run once on the downloaded official files without moving yours, set
 `IATDN_DISABLE_OVERRIDES=1` (or start with `scripts\start.ps1 -NoOverrides`); the tests and measurements do that.
-Since 2026-11-24 it ignores **only the override slots**: the LoRAs in `lora\` and the image-edit models are not
-override slots and stay in use (before, `1` also switched off the video LoRAs, and so the Ingredients IC-LoRA). To
-leave out the video LoRAs as well, name them: `IATDN_DISABLE_OVERRIDES=lora` (or switch them off in Settings).
+It ignores the override slots and, since post-S13 L6, everything else you installed in the overlay: the image-edit
+models and LoRAs under `overrides\image\` (and in the old places); the system's `downloaded\image\` stays in use.
+The video LoRAs in `lora\ltx-2.5\` stay in use (before 2026-11-24, `1` also switched off the video LoRAs, and so the
+Ingredients IC-LoRA). To leave out the video LoRAs as well, name them: `IATDN_DISABLE_OVERRIDES=lora` (or switch them
+off in Settings); `image` names the image overlay alone.
 
 At startup each non-empty slot is checked without loading any weights:
 
@@ -1130,8 +1153,8 @@ without a LoRA, remove its folder (or `IATDN_DISABLE_OVERRIDES=lora`) and restar
 
 **Running without your replacements (files stay in place):** set
 `IATDN_DISABLE_OVERRIDES` before starting. `1`, `true` or `all` ignores every
-slot; a comma-separated list of slot names ignores just those (for example
-`director` or `transformer,text_encoder`); unset, empty, `0` or `false` is the
+slot and the image overlay (`overrides\image\`); a comma-separated list of names ignores just those (for example
+`director`, `transformer,text_encoder` or `image`); unset, empty, `0` or `false` is the
 normal behaviour. An ignored slot is reported `disabled` with the reason
 "disabled by IATDN_DISABLE_OVERRIDES" (in `diagnostics.models` and in
 `scripts\doctor.ps1`); its files are not read, and the bundle id is exactly the

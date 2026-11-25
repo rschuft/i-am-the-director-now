@@ -320,7 +320,7 @@ def run_fetch(
     manifest = read_bundle_manifest(manifest_path)
     codes: list[int] = []
     for spec in specs:
-        bundle_dir = downloaded_root / spec.name
+        bundle_dir = downloaded_root.joinpath(*spec.directory.split("/"))  # post-S13 L6: a target folder
         try:
             result = fetch_bundle(
                 spec, lock, lambda: lock.save(lock_path), bundle_dir, hub, log=log, disk_free=disk_free

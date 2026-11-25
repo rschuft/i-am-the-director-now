@@ -58,17 +58,26 @@ def test_ltx_loras_are_read_from_the_base_folder_and_the_old_place_with_a_move_f
 
 
 def test_image_models_and_loras_are_found_in_the_new_layout_and_flagged_in_the_old(tmp_path) -> None:
+    """Post-S13 L6: U5's top-level image\\ and lora\\<base>\\<name>\\ are old layouts, read and flagged."""
     models = tmp_path / "models"
-    fakes.image_slot(models / "overrides", lora=True)  # the old layout: models and the angle LoRA in overrides\image
+    fakes.image_slot(models, lora=False)  # U5: models in the top-level image\, the angle LoRA in lora\<base>\
+    fakes.camera_lora(models / "lora" / "qwen-image-edit-2511", "qwen-angles")
     old = detect.scan_installed(models)
-    assert {m.id: m.move_to for m in old.models} == {"flux2-klein-4b": r".local\models\image\flux2-klein-4b",
-                                                     "qwen-image-edit-2511": r".local\models\image\qwen-image-edit-2511"}
-    assert [(x.id, x.move_to) for x in old.loras] == [("qwen-angles", r".local\models\lora\qwen-image-edit-2511\qwen-angles")]
+    assert {m.id: m.move_to for m in old.models} == {
+        "flux2-klein-4b": r".local\models\overrides\image\flux2-klein-4b",
+        "qwen-image-edit-2511": r".local\models\overrides\image\qwen-image-edit-2511"}  # fmt: skip
+    assert [(x.id, x.move_to) for x in old.loras] == [
+        ("qwen-angles", r".local\models\overrides\image\qwen-image-edit-2511\lora\qwen-angles")]
     chosen_old = old.choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS)
-    fakes.move_to_new_layout(models)
+    (models / "overrides" / "image").mkdir(parents=True)
+    for name in ("flux2-klein-4b", "qwen-image-edit-2511"):
+        (models / "image" / name).rename(models / "overrides" / "image" / name)
+    (models / "overrides" / "image" / "qwen-image-edit-2511" / "lora").mkdir()
+    (models / "lora" / "qwen-image-edit-2511" / "qwen-angles").rename(
+        models / "overrides" / "image" / "qwen-image-edit-2511" / "lora" / "qwen-angles")
     new = detect.scan_installed(models)
     assert all(m.move_to is None for m in new.models) and all(x.move_to is None for x in new.loras)
-    assert [x.where for x in new.loras] == [r".local\models\lora\qwen-image-edit-2511\qwen-angles"]
+    assert [x.where for x in new.loras] == [r".local\models\overrides\image\qwen-image-edit-2511\lora\qwen-angles"]
     chosen = new.choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS)
     assert (chosen.model.id, chosen.angle.id) == (chosen_old.model.id, chosen_old.angle.id) == ("qwen-image-edit-2511",
                                                                                                 "qwen-angles")
@@ -92,8 +101,8 @@ def test_an_image_lora_in_another_base_folder_is_refused_with_the_reason(tmp_pat
     found = detect.scan_installed(models)
     assert [(x.id, x.family) for x in found.loras] == [("angles", "qwen-image-edit")]
     reasons = {r.where: r.reason for r in found.rejected}
-    assert "this folder is for FLUX.2 [klein] 4B: it is not used (it belongs in lora\\qwen-image-edit-2511\\)" in \
-        reasons[r".local\models\lora\flux2-klein-4b\angles"]
+    assert ("this folder is for FLUX.2 [klein] 4B: it is not used (it belongs in "
+            r".local\models\overrides\image\qwen-image-edit-2511\lora\angles)") in reasons[r".local\models\lora\flux2-klein-4b\angles"]
     assert "unknown base folder 'sdxl'" in reasons[r".local\models\lora\sdxl"]
 
 
@@ -111,7 +120,7 @@ def test_an_ltx_lora_in_an_image_base_and_an_image_lora_in_ltx_are_refused(site)
                            "transformer.transformer_blocks.0.img_mod.1.lora_B.weight": ("BF16", [8, 2])})  # fmt: skip
     report = slot(select_bundle(site.settings, "ltx", picks={}), "lora/ltx-2.5/qwen-angles")
     assert report.status == ov.REJECTED
-    assert "LoRA, not an LTX-2.5 one: it belongs in lora\\qwen-image-edit-2511\\" in report.reason
+    assert "LoRA, not an LTX-2.5 one: it belongs in image\\qwen-image-edit-2511\\lora\\" in report.reason
 
 
 # --- pickers: the first found, the pick, the chain --------------------------------------------------------------
@@ -216,10 +225,12 @@ def test_ltx_loras_are_on_by_default_and_a_switched_off_one_is_not_fused(site) -
 
 
 def test_an_image_lora_of_no_known_role_is_off_until_switched_on_and_a_role_lora_can_be_switched_off(tmp_path) -> None:
+    """Post-S13 L6: a system LoRA of no known role (downloaded\\image\\<model>\\lora\\) is off until switched on."""
     models = tmp_path / "models"
-    fakes.image_slot(models, lora=False)
-    fakes.camera_lora(models / "lora" / "qwen-image-edit-2511", "style", readme=None)  # no camera tags: role other
-    fakes.camera_lora(models / "lora" / "qwen-image-edit-2511", "angles")
+    fakes.image_slot(models / "downloaded", lora=False)
+    loras = models / "downloaded" / "image" / "qwen-image-edit-2511" / "lora"
+    fakes.camera_lora(loras, "style", readme=None)  # no camera tags: role other
+    fakes.camera_lora(loras, "angles")
     found = detect.scan_installed(models)
     assert {x.id: x.role for x in found.loras} == {"angles": detect.CAMERA_ANGLES, "style": detect.OTHER_ROLE}
     chosen = found.choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS)
@@ -229,20 +240,33 @@ def test_an_image_lora_of_no_known_role_is_off_until_switched_on_and_a_role_lora
     assert chosen.angle is None and [x.id for x in chosen.extra] == ["style"]
 
 
-# --- IATDN_DISABLE_OVERRIDES: the override slots only -----------------------------------------------------------
+# --- IATDN_DISABLE_OVERRIDES: the override slots and the image overlay -------------------------------------------
 
 
-def test_disable_overrides_ignores_the_override_slots_but_not_the_loras_or_image_models(site, monkeypatch) -> None:  # noqa: F811
+def test_disable_overrides_ignores_the_override_slots_and_the_image_overlay_but_not_the_ltx_loras(site, monkeypatch) -> None:  # noqa: F811
+    """Post-S13 L6: ``1`` also ignores the image overlay (overrides\\image\\ and the old places); the system's
+    downloaded\\image\\ stays; the LTX LoRAs (lora\\ltx-2.5\\, unchanged until L7) stay on."""
     two_vaes(site)
     ltx_lora(site, "ic-lora-ingredients")
-    fakes.image_slot(models_root(site), lora=False)
+    models = models_root(site)
+    fakes.image_slot(models / "downloaded", qwen=False, lora=False)  # the system's klein
+    fakes.image_slot(models / "overrides", flux=False, lora=False)  # the Owner's Qwen
+    fakes.camera_lora(models / "overrides" / "image" / "flux2-klein-4b" / "lora", "mine", readme=None)
     monkeypatch.setenv(ov.DISABLE_ENV, "1")
     gpu = select_bundle(site.settings, "ltx", picks={})
     assert all(f.source == ov.DEFAULT for f in gpu.identity) and slot(gpu, "video_vae").status == ov.DISABLED
     assert gpu.reference_sheet is not None and gpu.reference_sheet.id == "ic-lora-ingredients"
-    assert [m.id for m in detect.scan_installed(models_root(site)).models] == ["flux2-klein-4b", "qwen-image-edit-2511"]
+    found = detect.installed(site.settings)
+    assert [(m.id, m.source) for m in found.models] == [("flux2-klein-4b", "system")] and found.loras == ()
+    assert found.note == "the image overrides are ignored (IATDN_DISABLE_OVERRIDES)"
+    monkeypatch.setenv(ov.DISABLE_ENV, "image")  # named: the image overlay only
+    assert slot(select_bundle(site.settings, "ltx", picks={}), "video_vae").status == ov.SELECTED
+    assert [m.id for m in detect.installed(site.settings).models] == ["flux2-klein-4b"]
     monkeypatch.setenv(ov.DISABLE_ENV, "lora")  # named explicitly: the LTX LoRAs too
     assert select_bundle(site.settings, "ltx", picks={}).reference_sheet is None
+    monkeypatch.delenv(ov.DISABLE_ENV)
+    assert [(m.id, m.source) for m in detect.installed(site.settings).models] == [
+        ("qwen-image-edit-2511", "override"), ("flux2-klein-4b", "system")]
 
 
 # --- the GPU worker selects with the app's picks ------------------------------------------------------------------

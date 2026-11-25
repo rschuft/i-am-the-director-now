@@ -14,11 +14,11 @@ Slot                    Holds
 ``spatial_upscaler\\``   one LTX-2.5 x2 latent spatial upscaler ``.safetensors`` (+ optional manifest)
 ======================  =====================================================================
 
-Post-S13 U5 (the Owner's requests of 2026-11-24, :mod:`.layout`): LoRAs live in ``.local\\models\\lora\\<base>\\``
-(the LTX ones in ``lora\\ltx-2.5\\``) and image-edit models in ``.local\\models\\image\\``. The old places,
-``overrides\\lora\\`` (launch-time LoRAs, I3: validated in :mod:`.lora` and fused into the transformer at its RAM
-fill) and ``overrides\\image\\`` (post-S13 L1c, detected by ``imagegen.detect``), keep working and are flagged
-"move to <new path>".
+Post-S13 U5 (the Owner's requests of 2026-11-24, :mod:`.layout`): the LTX LoRAs live in ``.local\\models\\lora\\ltx-2.5\\``;
+the old place, ``overrides\\lora\\`` (launch-time LoRAs, I3: validated in :mod:`.lora` and fused into the transformer
+at its RAM fill), keeps working and is flagged "move to <new path>". Post-S13 L6: image-edit models live in
+``overrides\\image\\<model>\\`` (by hand) overlaid on ``downloaded\\image\\<model>\\`` (the app's), their LoRAs inside
+them (detected by ``imagegen.detect``, never adopted here).
 
 **Candidates and picks (U5).** An LTX slot may hold several checkpoints, and the director slot several pairs (each in
 its own subfolder, ``director\\<name>\\model.gguf`` + ``mmproj.gguf``, or the one pair directly in ``director\\``).
@@ -49,11 +49,12 @@ otherwise it is refused with a reason, and a slot with nothing usable keeps the 
   the director starts on the default instead.
 * ``IATDN_DISABLE_OVERRIDES`` (:func:`disabled_slots`) makes a launch ignore override slots while
   their files stay in place (testing against the defaults): ``1``/``true``/``all`` ignores every
-  override slot (:data:`OVERRIDE_SLOTS`; since U5 not the LoRAs, which are no override: before U5 it also turned off
-  the LTX LoRAs, so the Ingredients IC-LoRA), a comma-separated list of slot names (``director``,
-  ``transformer,text_encoder``) only those (``lora`` still names the LTX LoRAs explicitly); unset, empty, ``0`` or
-  ``false`` is normal behaviour, anything else a startup error. Image models and image LoRAs are never affected. An
-  ignored slot is reported ``disabled`` and its files are neither hashed nor opened: the bundle
+  override slot (:data:`OVERRIDE_SLOTS`) and, since post-S13 L6, the whole image overlay (``image``: the image-edit
+  models and their LoRAs under ``overrides\\image\\`` and in the old places; the system's ``downloaded\\image\\`` stays);
+  the LTX LoRAs stay on (``lora\\ltx-2.5\\`` is no override folder; L7 contains the video model's LoRAs). A
+  comma-separated list of names (``director``, ``transformer,text_encoder``, ``image``) ignores only those (``lora``
+  still names the LTX LoRAs explicitly); unset, empty, ``0`` or ``false`` is normal behaviour, anything else a startup
+  error. An ignored slot is reported ``disabled`` and its files are neither hashed nor opened: the bundle
   id is exactly the one of an empty slot.
 * ``manifest.toml`` is optional provenance. It is validated when present (unknown keys, a wrong
   family/format or another recipe id reject the slot) and can never make a structurally
@@ -114,12 +115,14 @@ DIRECTOR_SLOT = "director"
 LTX_SLOTS: dict[str, str] = dict(
     zip(("transformer", "text_encoder", "video_vae", "audio_vae", "spatial_upscaler"), LTX.files, strict=True)
 )
-OVERRIDE_SLOTS = (DIRECTOR_SLOT, *LTX_SLOTS)  # what IATDN_DISABLE_OVERRIDES=1 ignores (post-S13 U5)
-SLOTS = (*OVERRIDE_SLOTS, LORA_SLOT)  # every name IATDN_DISABLE_OVERRIDES accepts
+OVERRIDE_SLOTS = (DIRECTOR_SLOT, *LTX_SLOTS)  # the override slots of the bundles (post-S13 U5)
+SLOTS = (*OVERRIDE_SLOTS, LORA_SLOT)
 # Post-S13 L1c: the image-edit models for the Cast's reference sheets (``imagegen/detect.py``). Not part of any
 # bundle and never adopted here: known, so it is not reported as an unknown folder.
 IMAGE_SLOT = "image"
 KNOWN_FOLDERS = (*SLOTS, IMAGE_SLOT)
+DISABLE_NAMES = (*SLOTS, IMAGE_SLOT)  # every name IATDN_DISABLE_OVERRIDES accepts (post-S13 L6: + image)
+DISABLE_ALL = (*OVERRIDE_SLOTS, IMAGE_SLOT)  # what IATDN_DISABLE_OVERRIDES=1 ignores (post-S13 L6: + image)
 DECODED_SLOTS = ("transformer", "text_encoder")  # slots whose override may be decoded at load
 # ltx-core 1.6.2 builds the Gemma text encoder from the configuration in its own file's metadata
 # (text_encoders/gemma/gemma_assets.py GemmaAssets.from_single_file, GEMMA_CONFIG_METADATA_KEY).
@@ -186,21 +189,21 @@ def disabled_slots(environ: Any = None) -> frozenset[str]:
     if value in _DISABLE_NONE:
         return frozenset()
     if value in _DISABLE_ALL:
-        return frozenset(OVERRIDE_SLOTS)
+        return frozenset(DISABLE_ALL)
     names = [part.strip() for part in value.split(",")]
-    unknown = [n for n in names if n not in SLOTS]
+    unknown = [n for n in names if n not in DISABLE_NAMES]
     if unknown or not any(names):
         bad = ", ".join(repr(n) for n in unknown) or repr(raw)
         raise OverrideSettingError(
             f"{DISABLE_ENV}={raw!r}: unknown slot or value {bad}. Use 1, true or all (every slot), "
-            f"0, false or empty (none), or a comma-separated list of slots: {', '.join(SLOTS)}"
+            f"0, false or empty (none), or a comma-separated list of slots: {', '.join(DISABLE_NAMES)}"
         )
     return frozenset(names)
 
 
 def disabled_setting(slots: frozenset[str]) -> str:
     """The canonical ``IATDN_DISABLE_OVERRIDES`` value for ``slots`` ("" = none), e.g. for a child process."""
-    return ",".join(s for s in SLOTS if s in slots)
+    return ",".join(s for s in DISABLE_NAMES if s in slots)
 
 
 # --- reports -----------------------------------------------------------------------------------

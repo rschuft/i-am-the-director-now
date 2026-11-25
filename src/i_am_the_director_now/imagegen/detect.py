@@ -1,11 +1,15 @@
 """The image-edit models the user installed for reference sheets (post-S13 L1c; stdlib only, header reads only).
 
-The app ships no image model. The user drops one into ``.local\\models\\image\\<id>\\`` and its LoRAs into
-``.local\\models\\lora\\<base>\\<name>\\`` (post-S13 U5, ``models/layout.py``: the base folder names the model the
-LoRA is for, ``qwen-image-edit-2511`` or ``flux2-klein-4b``; a LoRA whose detected family is another one is not used,
-with the reason shown), and the app detects what each is; nothing is ever written into those folders. Before U5 both
-lived in ``.local\\models\\overrides\\image\\``, which keeps working: what is found there is used as before and
-flagged "move to <new path>" (:func:`scan_installed`).
+Post-S13 L6 (``models/layout.py``): an image-edit model lives in ``<tree>\\image\\<model>\\`` and its LoRAs inside it,
+in ``<tree>\\image\\<model>\\lora\\<name>\\`` (the model folder names the model the LoRA is for; a LoRA whose detected
+family is another one is not used, with the reason shown). The tree is ``downloaded\\`` for what the app (or its
+maintainers, recorded in ``models.lock.json``) fetched and ``overrides\\`` for what the Owner loads by hand.
+``overrides\\image\\<model>\\`` overlays ``downloaded\\image\\<model>\\`` part by part (:func:`scan_installed`): each
+component folder, ``model_index.json`` and each ``lora\\<name>\\`` the override has replaces the system one, the rest
+is the system copy's; an override folder of a model the system does not have must be complete. The app detects what
+each is; nothing is ever written into those folders. The old places (U5's top-level ``image\\`` and
+``lora\\<base>\\<name>\\``, ``overrides\\lora\\<base>\\<name>\\``, a LoRA folder directly in ``image\\``) are read as
+override folders and flagged "move to <new path>".
 
 * **A diffusers folder** (``model_index.json``): its family from ``_class_name`` (:data:`FAMILIES`), its parts from
   the folder (a ``transformer`` with ``config.json`` and weights, ``vae``, ``text_encoder``, ``scheduler``).
@@ -41,7 +45,7 @@ import json
 import re
 import tomllib
 from collections.abc import Iterable, Mapping
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +58,8 @@ IMAGE_SLOT = "image"
 MANIFEST_NAME = "image-model.toml"
 MANIFEST_KEYS = frozenset({"family", "kind", "role", "components", "strength", "steps"})
 HF_CACHE = Path(".cache") / "huggingface" / "download"
+NOT_PARTS = frozenset({".cache", layout.LORA})  # a model folder's subfolders that are no pipeline component (L6)
+REPLACED = "replaced"  # a Rejected's state: another folder's entry of the same name is used (post-S13 L6)
 IGNORED_NAMES = frozenset({".cache", ".gitattributes", "readme.md", "license.md", "license", "license.txt", MANIFEST_NAME})
 MODEL_PREFIXES = ("model.diffusion_model.", "diffusion_model.")
 LORA_PREFIXES = ("transformer.", "diffusion_model.", "base_model.model.")
@@ -109,12 +115,26 @@ FAMILIES: dict[str, Family] = {
              ("double_stream_modulation_img.lin.weight", "single_blocks.0.linear1.weight")),
             (r"^transformer_blocks\.(\d+)\.", r"^double_blocks\.(\d+)\."),
             ("transformer_blocks.0.attn.to_q.weight", "double_blocks.0.img_attn.qkv.weight"),
-            ("single_transformer_blocks", "to_qkv_mlp_proj", "double_stream_modulation", "single_blocks", "linear1"),
+            ("single_transformer_blocks", "to_qkv_mlp_proj", "double_stream_modulation", "single_blocks", "linear1",
+             "double_blocks"),
             "0.37.0",
         ),
     )
 }  # fmt: skip
 PIPELINE_FAMILY = {p: f.id for f in FAMILIES.values() for p in f.pipelines}
+# Post-S13 L6: the order a LoRA's family is read in. FLUX.2 [klein] first: its original naming (ai-toolkit, BFL:
+# ``double_blocks.N.img_mlp.0``, ``txt_mlp``) contains Qwen-Image-Edit's ``img_mlp`` / ``txt_mlp`` markers, while none
+# of klein's markers occurs in Qwen's module names (``transformer_blocks.N.img_mod.1``, ``img_mlp.net.2``, ``attn.to_q``).
+LORA_FAMILY_ORDER = ("flux2-klein", "qwen-image-edit")
+
+
+def lora_family_of_modules(modules: Iterable[str]) -> str | None:
+    """The image family a LoRA's module names target (:data:`LORA_FAMILY_ORDER`), or None."""
+    modules = list(modules)
+    for family in (*LORA_FAMILY_ORDER, *(f for f in FAMILIES if f not in LORA_FAMILY_ORDER)):
+        if any(marker in m for m in modules for marker in FAMILIES[family].lora_markers):
+            return family
+    return None
 
 
 class ImageModelRejected(ValueError):
@@ -135,8 +155,12 @@ class ImageModel:
     bytes: int
     evidence: str  # how it was recognized (plain words)
     pairs: str | None = None  # SINGLE_FILE: the id of the diffusers folder it pairs with
-    where: str = ""  # post-S13 U5: its folder as the page shows it (.local\models\image\<id>)
+    where: str = ""  # post-S13 U5: its folder as the page shows it (.local\models\<tree>\image\<id>)
     move_to: str | None = None  # post-S13 U5: where it belongs when it was found in the old layout
+    # Post-S13 L6: "override" when any of its parts comes from the overrides folder, else "system"; each part
+    # (model_index.json and the component folders the index names) as (name, path, source).
+    source: str = layout.OVERRIDE
+    parts: tuple[tuple[str, str, str], ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -158,8 +182,15 @@ class ImageLora:
     strength: float | None  # the manifest's, else None (the recipe's)
     evidence: str
     steps: int | None = None  # FAST_SAMPLING: the step count it was distilled for
-    where: str = ""  # post-S13 U5: its folder as the page shows it (.local\models\lora\<base>\<name>)
+    where: str = ""  # post-S13 U5: its folder as the page shows it (.local\models\<tree>\image\<model>\lora\<name>)
     move_to: str | None = None  # post-S13 U5: where it belongs when it was found in the old layout
+    source: str = layout.OVERRIDE  # post-S13 L6: "override" or "system"
+    model: str = ""  # post-S13 L6: the model folder it is for (the base); an old layout's: its base folder
+
+    @property
+    def base(self) -> str:
+        """Its model (the switch key's base); a LoRA read without a model: its family's base id."""
+        return self.model or layout.base_for_family(self.family) or self.family
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -181,6 +212,7 @@ class Rejected:
     id: str
     reason: str
     where: str = ""  # post-S13 U5: the folder as the page shows it
+    state: str = "refused"  # post-S13 L6: or REPLACED (an entry of the same name in a higher folder is used)
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -201,29 +233,46 @@ class ImageModels:
                 "rejected": [r.to_json() for r in self.rejected], "note": self.note}  # fmt: skip
 
     def ranked_models(self, order: Iterable[str]) -> list[ImageModel]:
-        """The usable models in "first found" order: the families in ``order`` (the recipe's preference), then any
-        other, each family's models in case-insensitive name order (post-S13 U5)."""
+        """The usable models in "first found" order: override models first (post-S13 L6), then the families in
+        ``order`` (the recipe's preference), then any other, each family's models in case-insensitive name order
+        (post-S13 U5)."""
         order = list(order)
         ranked = order + sorted(f for f in FAMILIES if f not in order)
-        return sorted(self.models, key=lambda m: (ranked.index(m.family) if m.family in ranked else len(ranked),
+        return sorted(self.models, key=lambda m: (m.source != layout.OVERRIDE,
+                                                  ranked.index(m.family) if m.family in ranked else len(ranked),
                                                   m.id.lower(), m.id))  # fmt: skip
 
     def switched(self, picks: Mapping[str, str] | None, lora: ImageLora) -> bool | None:
-        """The Owner's on/off switch of ``lora`` (post-S13 U5), or None when he never switched it."""
-        base = layout.base_for_family(lora.family)
-        value = (picks or {}).get(f"lora-on:{base}:{lora.id}")
+        """The Owner's on/off switch of ``lora`` (post-S13 U5; ``lora-on:<model>:<id>``), or None when he never
+        switched it."""
+        value = (picks or {}).get(switch_key(lora))
         return None if value not in ("on", "off") else value == "on"
 
+    def is_on(self, picks: Mapping[str, str] | None, lora: ImageLora) -> bool:
+        """Whether ``lora`` is on: the Owner's switch, else on for a LoRA of a known role (its role decides whether a
+        job uses it) and for an override LoRA of no known role (post-S13 L6: the overlay is used when it is there);
+        a system LoRA of no known role stays off until switched on."""
+        switched = self.switched(picks, lora)
+        return default_on(lora) if switched is None else switched
+
+    def loras_of(self, model: ImageModel) -> list[ImageLora]:
+        """The LoRAs of ``model`` (post-S13 L6: in its folder; a single file's also those of the folder it pairs
+        with)."""
+        names = {model.id.lower(), (model.pairs or "").lower()} - {""}
+        return [x for x in self.loras if x.family == model.family and x.base.lower() in names]
+
     def lora_candidates(self, family: str, role: str, fast_steps: Iterable[int] = (),
-                        picks: Mapping[str, str] | None = None) -> list[ImageLora]:  # fmt: skip
-        """A family's LoRAs of one role in "first found" order: a fast-sampling LoRA by the recipe's step order
-        (``fast_steps``; others after), then case-insensitive name order (post-S13 U5). One the Owner switched off is
-        no candidate."""
+                        picks: Mapping[str, str] | None = None, model: ImageModel | None = None) -> list[ImageLora]:  # fmt: skip
+        """A family's (or, post-S13 L6, ``model``'s) LoRAs of one role in "first found" order: override LoRAs first,
+        a fast-sampling LoRA by the recipe's step order (``fast_steps``; others after), then case-insensitive name
+        order (post-S13 U5). One the Owner switched off is no candidate."""
         steps = list(fast_steps)
-        found = [x for x in self.loras if x.family == family and x.role == role and self.switched(picks, x) is not False]
+        pool = self.loras_of(model) if model is not None else [x for x in self.loras if x.family == family]
+        found = [x for x in pool if x.role == role and self.switched(picks, x) is not False]
         if role == FAST_SAMPLING:
             found = [x for x in found if x.steps in steps]  # none in the recipe's steps (or no steps): full steps
-        return sorted(found, key=lambda x: (steps.index(x.steps) if x.steps in steps else len(steps), x.id.lower(), x.id))
+        return sorted(found, key=lambda x: (x.source != layout.OVERRIDE, steps.index(x.steps) if x.steps in steps
+                                            else len(steps), x.id.lower(), x.id))  # fmt: skip
 
     def choose(self, order: Iterable[str], fast_steps: Iterable[int] = (),
                picks: Mapping[str, str] | None = None) -> Chosen | None:  # fmt: skip
@@ -249,7 +298,7 @@ class ImageModels:
                 notes.append(f"the picked image model {wanted} is not usable ({why}); using {model.id}, the first found")
         chosen: dict[str, ImageLora | None] = {}
         for role in (CAMERA_ANGLES, FAST_SAMPLING):
-            options = self.lora_candidates(model.family, role, fast_steps if role == FAST_SAMPLING else (), picks)
+            options = self.lora_candidates(model.family, role, fast_steps if role == FAST_SAMPLING else (), picks, model)
             pick = picks.get(lora_pick_key(model.family, role))
             lora = options[0] if options else None
             if pick is not None and (lora is None or pick != lora.id):
@@ -260,9 +309,19 @@ class ImageModels:
                     notes.append(f"the picked {role} LoRA {pick} is not usable with {model.id}; "
                                  + (f"using {lora.id}, the first found" if lora is not None else "none is used"))
             chosen[role] = lora
-        extra = tuple(x for x in sorted(self.loras, key=lambda x: (x.id.lower(), x.id))
-                      if x.family == model.family and x.role == OTHER_ROLE and self.switched(picks, x) is True)  # fmt: skip
+        extra = tuple(x for x in sorted(self.loras_of(model), key=lambda x: (x.source != layout.OVERRIDE, x.id.lower(), x.id))
+                      if x.role == OTHER_ROLE and self.is_on(picks, x))  # fmt: skip
         return Chosen(model, chosen[CAMERA_ANGLES], chosen[FAST_SAMPLING], tuple(notes), extra)
+
+
+def switch_key(lora: ImageLora) -> str:
+    """The Owner's on/off switch of an image LoRA (``models/picks.py``): ``lora-on:<its model>:<its id>``."""
+    return f"lora-on:{lora.base}:{lora.id}"
+
+
+def default_on(lora: ImageLora) -> bool:
+    """Whether a LoRA nobody switched is on (:meth:`ImageModels.is_on`)."""
+    return lora.role != OTHER_ROLE or lora.source == layout.OVERRIDE
 
 
 def _entries(folder: Path) -> list[Path]:
@@ -332,9 +391,9 @@ def _strip(key: str, prefixes: tuple[str, ...]) -> str:
 # --- diffusers folders -----------------------------------------------------------------------------
 
 
-def transformer_shape(folder: Path) -> tuple[int, int]:
-    """(blocks, inner width) of a diffusers folder's transformer, from its config."""
-    config = _json(folder / "transformer" / "config.json")
+def transformer_dir_shape(transformer: Path) -> tuple[int, int]:
+    """(blocks, inner width) of a diffusers transformer folder, from its config."""
+    config = _json(Path(transformer) / "config.json")
     try:
         blocks = int(config["num_layers"])
         width = int(config["num_attention_heads"]) * int(config["attention_head_dim"])
@@ -343,9 +402,32 @@ def transformer_shape(folder: Path) -> tuple[int, int]:
     return blocks, width
 
 
-def detect_diffusers(folder: Path, manifest: Mapping[str, Any]) -> ImageModel:
-    index = _json(folder / "model_index.json")
-    pipeline = str(index.get("_class_name", ""))
+def transformer_shape(folder: Path) -> tuple[int, int]:
+    """(blocks, inner width) of a diffusers folder's transformer, from its config."""
+    return transformer_dir_shape(Path(folder) / "transformer")
+
+
+def part_path(model: ImageModel | Mapping[str, Any], name: str) -> Path:
+    """Where one part (``transformer``, ``vae``, ..., ``model_index.json``) of a model is: its overlay ``parts``
+    (post-S13 L6), else the folder its components come from."""
+    parts = model.parts if isinstance(model, ImageModel) else model.get("parts") or ()
+    for entry in parts:
+        if entry[0] == name:
+            return Path(entry[1])
+    components = model.components if isinstance(model, ImageModel) else model["components"]
+    return Path(components) / name
+
+
+def diffusers_model(name: str, index: tuple[Path, str] | None, parts: Mapping[str, tuple[Path, str]],
+                    manifest: Mapping[str, Any], *, hint: str = "") -> ImageModel:  # fmt: skip
+    """A diffusers model from its ``model_index.json`` and its component folders, each ``(path, source)``: one
+    folder's own, or (post-S13 L6) the overlay of an override folder on a system folder of the same name. ``hint``
+    follows a refusal for a missing part (e.g. that there was no system model to take it from)."""
+    if index is None:
+        raise ImageModelRejected(f"it has no model_index.json{hint}")
+    index_path, index_source = index
+    data = _json(index_path)
+    pipeline = str(data.get("_class_name", ""))
     family = manifest.get("family") or PIPELINE_FAMILY.get(pipeline)
     if family is None:
         raise ImageModelRejected(f"its pipeline {pipeline or 'unknown'} is not one the app can run for reference sheets "
@@ -354,22 +436,39 @@ def detect_diffusers(folder: Path, manifest: Mapping[str, Any]) -> ImageModel:
     if pipeline not in fam.pipelines:
         raise ImageModelRejected(f"its pipeline {pipeline} is not a {fam.label} pipeline")
     for part in ("transformer", "vae", "text_encoder", "scheduler"):
-        if not isinstance(index.get(part), list) or not (folder / part).is_dir():
-            raise ImageModelRejected(f"the diffusers folder has no {part}")
-    transformer = folder / "transformer"
+        if not isinstance(data.get(part), list) or part not in parts:
+            raise ImageModelRejected(f"the diffusers folder has no {part}{hint}")
+    transformer = parts["transformer"][0]
     if not any(p.suffix == ".safetensors" for p in transformer.iterdir()):
         raise ImageModelRejected("transformer/ holds no .safetensors weights")
-    if str(index["transformer"][-1]) != fam.transformer:
-        raise ImageModelRejected(f"its transformer is {index['transformer'][-1]}, not {fam.transformer}")
-    transformer_shape(folder)
-    partial = [p.name for p in folder.rglob("*") if p.suffix in (".part", ".incomplete", ".tmp", ".partial")
+    if str(data["transformer"][-1]) != fam.transformer:
+        raise ImageModelRejected(f"its transformer is {data['transformer'][-1]}, not {fam.transformer}")
+    transformer_dir_shape(transformer)
+    used = {k: v for k, v in parts.items() if isinstance(data.get(k), list)}  # the components the index names
+    partial = [p.name for folder, _ in used.values() for p in folder.rglob("*")
+               if p.suffix in (".part", ".incomplete", ".tmp", ".partial")
                and HF_CACHE.parts[0] not in p.relative_to(folder).parts]  # fmt: skip
     if partial:
         raise ImageModelRejected(f"it holds an unfinished download ({partial[0]})")
-    commit, _ = hf_record(folder, "model_index.json")
+    commit, _ = hf_record(index_path.parent, "model_index.json")
     how = (f"model_index.json _class_name {pipeline}" if "family" not in manifest
            else f"{MANIFEST_NAME} family {family} (model_index.json: {pipeline})")  # fmt: skip
-    return ImageModel(folder.name, family, DIFFUSERS, str(folder), str(folder), pipeline, commit, _size(folder), how)
+    entries = (("model_index.json", str(index_path), index_source),
+               *((k, str(path), source) for k, (path, source) in sorted(used.items())))  # fmt: skip
+    sources = {source for *_, source in entries}
+    if len(sources) > 1:
+        mine = [k for k, _, source in entries if source == layout.OVERRIDE]
+        how += f"; overlay: {', '.join(mine)} from the override, the rest from the system copy"
+    source = layout.OVERRIDE if layout.OVERRIDE in sources else layout.SYSTEM
+    size = index_path.stat().st_size + sum(_size(path) for path, _ in used.values())
+    folder = str(index_path.parent)
+    return ImageModel(name, family, DIFFUSERS, folder, folder, pipeline, commit, size, how, source=source, parts=entries)
+
+
+def detect_diffusers(folder: Path, manifest: Mapping[str, Any], source: str = layout.OVERRIDE) -> ImageModel:
+    """One complete diffusers folder (``model_index.json`` and its component folders)."""
+    parts = {p.name: (p, source) for p in folder.iterdir() if p.is_dir() and p.name.lower() not in NOT_PARTS}
+    return diffusers_model(folder.name, (folder / "model_index.json", source), parts, manifest)
 
 
 # --- single files ----------------------------------------------------------------------------------
@@ -449,8 +548,7 @@ def detect_single(folder: Path, file: Path, manifest: Mapping[str, Any], many: i
         if not lora_keys:
             raise ImageModelRejected(f"{MANIFEST_NAME} says lora, but {file.name} has no LoRA tensors")
         modules = {_strip(k, LORA_PREFIXES) for k in lora_keys}
-        family = manifest.get("family") or next(
-            (f.id for f in FAMILIES.values() if any(marker in m for m in modules for marker in f.lora_markers)), None)
+        family = manifest.get("family") or lora_family_of_modules(modules)
         if family is None:
             if lora_family(lora_keys) == LTX_FAMILY:
                 raise ImageModelRejected(f"{file.name} is an LTX-2.5 LoRA, not an image-edit one: it belongs in "
@@ -497,9 +595,9 @@ def lora_family(keys: Iterable[str]) -> str | None:
     ``ltx`` (LTX-2.5's attention module names), or None."""
     lora_keys = [k for k in keys if _LORA_SUFFIX.search(k)]
     modules = {_strip(k, LORA_PREFIXES) for k in lora_keys}
-    for fam in FAMILIES.values():
-        if any(marker in m for m in modules for marker in fam.lora_markers):
-            return fam.id
+    family = lora_family_of_modules(modules)
+    if family is not None:
+        return family
     if any(marker in m for m in modules for marker in LTX_LORA_MARKERS):
         return LTX_FAMILY
     return None
@@ -512,12 +610,12 @@ def foreign_to_ltx(header: Any) -> str | None:
     if family is None or family == LTX_FAMILY:
         return None
     base = layout.base_for_family(family)
-    where = f"lora\\{base}\\" if base else "an image-edit model's LoRA folder"
+    where = f"image\\{base}\\lora\\ (of overrides\\ or downloaded\\)" if base else "an image-edit model's lora\\ folder"
     return f"is a {FAMILIES[family].label} LoRA, not an LTX-2.5 one: it belongs in {where}"
 
 
 def _pair(model: ImageModel, folders: Mapping[str, ImageModel]) -> ImageModel:
-    """A single transformer file with the diffusers folder of its family it takes its other parts from."""
+    """A single transformer file with the diffusers model of its family it takes its other parts from."""
     fam = FAMILIES[model.family]
     header = read_safetensors_header(Path(model.path))
     stripped = {_strip(k, MODEL_PREFIXES): v for k, v in header.tensors.items()}
@@ -526,9 +624,9 @@ def _pair(model: ImageModel, folders: Mapping[str, ImageModel]) -> ImageModel:
         raise ImageModelRejected(f"{MANIFEST_NAME} components {model.pairs!r} is not a {fam.label} diffusers folder here")
     candidates = [folders[model.pairs]] if model.pairs else [m for m in folders.values() if m.family == model.family]
     for folder in candidates:
-        if transformer_shape(Path(folder.path)) == shape:
-            return ImageModel(model.id, model.family, SINGLE_FILE, model.path, folder.path, folder.pipeline, model.revision,
-                              model.bytes, f"{model.evidence}; encoders, VAE and scheduler from {folder.id}", folder.id)  # fmt: skip
+        if transformer_dir_shape(part_path(folder, "transformer")) == shape:
+            return replace(model, components=folder.components, pipeline=folder.pipeline, pairs=folder.id,
+                           parts=folder.parts, evidence=f"{model.evidence}; encoders, VAE and scheduler from {folder.id}")  # fmt: skip
     if not candidates:
         raise ImageModelRejected(f"a single {fam.label} transformer file needs a {fam.label} diffusers folder in the image "
                                  "slot for its text encoder and VAE")  # fmt: skip
@@ -536,73 +634,136 @@ def _pair(model: ImageModel, folders: Mapping[str, ImageModel]) -> ImageModel:
                              f"({shape[0]} blocks, width {shape[1]})")  # fmt: skip
 
 
-def scan(root: Path, *, models_root: Path | None = None, legacy: bool = False) -> ImageModels:
-    """Detect everything in one image-model folder ``root`` (``.local\\models\\image``).
+# --- the trees (post-S13 L6) -----------------------------------------------------------------------
 
-    Post-S13 U5: with ``models_root`` each model and LoRA records where it is (``where``) and, where it does not belong,
-    where to move it (``move_to``): a LoRA folder belongs in ``lora\\<base>\\<name>\\``; with ``legacy`` (the old
-    ``overrides\\image\\``) a model belongs in ``image\\<id>\\``."""
-    root = Path(root)
-    if not root.is_dir():
-        return ImageModels(str(root), note="no image model is installed")
-    shown = (lambda p: layout.shown(p, models_root)) if models_root is not None else (lambda p: "")  # noqa: E731
-    folders: dict[str, ImageModel] = {}
-    singles: list[ImageModel] = []
+
+@dataclass
+class _Entry:
+    """One model folder of one image folder, read but not yet merged with the same name elsewhere."""
+
+    name: str
+    folder: Path
+    source: str  # layout.OVERRIDE | layout.SYSTEM
+    where: str
+    move_to: str | None  # an old layout: where the folder belongs
+    manifest: dict[str, Any]
+    index: Path | None = None
+    parts: dict[str, Path] = field(default_factory=dict)
+    single: ImageModel | None = None
+
+    @property
+    def has_model(self) -> bool:
+        return self.single is not None or self.index is not None or bool(self.parts)
+
+
+@dataclass
+class _Layer:
+    """One image folder read: its model folders by name (lower case), its LoRAs, what it refused."""
+
+    source: str
+    entries: dict[str, _Entry] = field(default_factory=dict)
+    loras: list[ImageLora] = field(default_factory=list)  # in its models' lora\ folders
+    loose: list[ImageLora] = field(default_factory=list)  # LoRA folders directly in the image folder (old layout)
+    rejected: list[Rejected] = field(default_factory=list)
+
+
+def _lora_folder(folder: Path, manifest: Mapping[str, Any]) -> list[ImageLora]:
+    """Every LoRA file of one LoRA folder (a README and the manifest aside)."""
+    files = [p for p in _entries(folder) if p.is_file()]
+    weights = [p for p in files if p.suffix.lower() == ".safetensors"]
+    if not weights or len(weights) != len(files):
+        raise ImageModelRejected("a LoRA folder holds one or more .safetensors LoRA files (a README and the manifest aside)")
+    found_all = [detect_single(folder, w, manifest, len(weights)) for w in weights]
+    for found in found_all:
+        if isinstance(found, ImageModel):
+            raise ImageModelRejected(f"{Path(found.path).name} is an image model, not a LoRA: it belongs in its own "
+                                     "folder of image\\")  # fmt: skip
+    return found_all  # type: ignore[return-value]
+
+
+def _model_loras(lora_dir: Path, model: str, source: str, show: Any) -> tuple[list[ImageLora], list[Rejected]]:
+    """The LoRAs of one model folder's ``lora\\<name>\\`` folders."""
     loras: list[ImageLora] = []
     rejected: list[Rejected] = []
-    for entry in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+    for entry in sorted(lora_dir.iterdir(), key=lambda p: p.name.lower()):
         if not entry.is_dir():
-            rejected.append(Rejected(entry.name, "put each model in its own folder: image\\<name>\\", shown(entry)))
+            rejected.append(Rejected(entry.name, "put each LoRA in its own folder: lora\\<name>\\", show(entry)))
             continue
         try:
-            manifest = read_manifest(entry)
-            if (entry / "model_index.json").is_file():
-                folders[entry.name] = _placed(detect_diffusers(entry, manifest), entry, models_root, legacy)
-                continue
-            files = [p for p in _entries(entry) if p.is_file()]
-            weights = [p for p in files if p.suffix.lower() == ".safetensors"]
-            if not weights or len(weights) != len(files):
+            found = _lora_folder(entry, read_manifest(entry))
+        except (ImageModelRejected, OSError) as exc:
+            rejected.append(Rejected(entry.name, str(exc), show(entry)))
+            continue
+        loras += [replace(x, model=model, source=source, where=show(entry)) for x in found]
+    return loras, rejected
+
+
+def _read_entry(entry: Path, source: str, show: Any) -> tuple[_Entry, list[ImageLora], list[ImageLora], list[Rejected]]:
+    """One folder of an image folder: (the model folder, its LoRAs, the LoRAs it is itself (an old layout), refused)."""
+    manifest = read_manifest(entry)
+    subdirs = [p for p in entry.iterdir() if p.is_dir() and p.name.lower() != HF_CACHE.parts[0]]
+    lora_dir = next((p for p in subdirs if p.name.lower() == layout.LORA), None)
+    parts = {p.name: p for p in subdirs if p is not lora_dir}
+    index = entry / "model_index.json" if (entry / "model_index.json").is_file() else None
+    found = _Entry(entry.name, entry, source, show(entry), None, manifest, index, parts)
+    loose: list[ImageLora] = []
+    if index is None and not parts:
+        files = [p for p in _entries(entry) if p.is_file()]
+        weights = [p for p in files if p.suffix.lower() == ".safetensors"]
+        if weights:
+            if len(weights) != len(files):
                 raise ImageModelRejected("a model folder holds a diffusers layout (model_index.json), one .safetensors "
                                          "file, or several LoRA files (a README and the manifest aside)")  # fmt: skip
             found_all = [detect_single(entry, w, manifest, len(weights)) for w in weights]
-            if len(found_all) > 1 and not all(isinstance(f, ImageLora) for f in found_all):
+            if all(isinstance(f, ImageLora) for f in found_all):
+                loose = found_all  # type: ignore[assignment]
+            elif len(found_all) > 1:
                 raise ImageModelRejected("a folder of several .safetensors files must hold LoRAs only (a model "
                                          "file needs a folder of its own)")  # fmt: skip
-            for found in found_all:
-                placed = _placed(found, entry, models_root, legacy)
-                (loras if isinstance(found, ImageLora) else singles).append(placed)  # type: ignore[arg-type]
-        except (ImageModelRejected, OSError) as exc:
-            rejected.append(Rejected(entry.name, str(exc), shown(entry)))
-    paired: list[ImageModel] = []
-    for model in singles:
+            else:
+                found.single = found_all[0]  # type: ignore[assignment]
+        elif lora_dir is None:
+            raise ImageModelRejected("the folder is empty: a model folder holds a diffusers layout (model_index.json and "
+                                     "its component folders) or one transformer .safetensors file, and optionally "
+                                     "its LoRAs in lora\\<name>\\")  # fmt: skip
+    loras, rejected = _model_loras(lora_dir, entry.name, source, show) if lora_dir is not None else ([], [])
+    return found, loras, loose, rejected
+
+
+def _read_layer(root: Path, source: str, models_root: Path | None, *, legacy: bool = False) -> _Layer:
+    """Every folder of one image folder (``<tree>\\image\\`` or the old top-level ``image\\``)."""
+    layer = _Layer(source)
+    show = (lambda p: layout.shown(p, models_root)) if models_root is not None else (lambda p: "")  # noqa: E731
+    if not root.is_dir():
+        return layer
+    for entry in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+        if not entry.is_dir():
+            layer.rejected.append(Rejected(entry.name, "put each model in its own folder: image\\<name>\\", show(entry)))
+            continue
         try:
-            paired.append(_pair(model, folders))
-        except (ImageModelRejected, FormatError, OSError) as exc:
-            rejected.append(Rejected(model.id, str(exc), model.where))
-    models = tuple(sorted([*folders.values(), *paired], key=lambda m: m.id.lower()))
-    note = None if models else "no usable image model is installed"
-    return ImageModels(str(root), models, tuple(loras), tuple(rejected), note)
+            found, loras, loose, rejected = _read_entry(entry, source, show)
+        except (ImageModelRejected, OSError) as exc:
+            layer.rejected.append(Rejected(entry.name, str(exc), show(entry)))
+            continue
+        layer.rejected += rejected
+        if legacy and models_root is not None:
+            found.move_to = layout.image_destination(models_root, entry.name)
+        for x in loose:  # a LoRA folder directly in image\: it belongs in its model's lora\ folder
+            base = layout.base_for_family(x.family) or x.family
+            move_to = None
+            if models_root is not None:
+                move_to = layout.image_lora_destination(models_root, base, entry.name,
+                                                        layout.OVERRIDE if legacy else source)  # fmt: skip
+            layer.loose.append(replace(x, model=base, source=source, where=show(entry), move_to=move_to))
+        if found.has_model or loras or not loose:
+            layer.entries.setdefault(entry.name.lower(), found)
+            layer.loras += [replace(x, move_to=None) for x in loras]
+    return layer
 
 
-def _placed(found: Any, entry: Path, models_root: Path | None, legacy: bool) -> Any:
-    """``found`` with its folder (``where``) and, in the wrong place, where it belongs (``move_to``; post-S13 U5)."""
-    if models_root is None:
-        return found
-    move_to = None
-    if isinstance(found, ImageLora):
-        base = layout.base_for_family(found.family)
-        if base is not None:
-            move_to = layout.legacy_lora_destination(models_root, base, entry.name)
-    elif legacy:
-        move_to = layout.image_destination(models_root, entry.name)
-    return replace(found, where=layout.shown(entry, models_root), move_to=move_to)
-
-
-def scan_lora_bases(models_root: Path) -> tuple[list[ImageLora], list[Rejected]]:
-    """The image-edit LoRAs of ``lora\\<base>\\<name>\\`` (post-S13 U5). The base folder names the model: a LoRA
-    whose detected family is another one is refused with the reason; ``lora\\ltx-2.5\\`` is the LTX LoRAs' (read by
-    the LTX selection, ``models/overrides.py``)."""
-    root = layout.lora_root(models_root)
+def _based_loras(root: Path, models_root: Path, *, ltx_slot: bool) -> tuple[list[ImageLora], list[Rejected]]:
+    """The U5 layout ``lora\\<base>\\<name>\\`` (``root``: the top-level ``lora\\``, or ``overrides\\lora\\`` when
+    ``ltx_slot``, whose other folders are the LTX LoRAs'): read, each flagged "move to" its model's ``lora\\``."""
     if not root.is_dir():
         return [], []
     loras: list[ImageLora] = []
@@ -610,11 +771,13 @@ def scan_lora_bases(models_root: Path) -> tuple[list[ImageLora], list[Rejected]]
     known = ", ".join(layout.BASES)
     for base_dir in sorted(root.iterdir(), key=lambda p: p.name.lower()):
         where = layout.shown(base_dir, models_root)
+        base = layout.BASES.get(base_dir.name)
+        if ltx_slot and (base is None or base.family == LTX_FAMILY):
+            continue  # the LTX LoRA slot's own entries (models/overrides.py)
         if not base_dir.is_dir():
             rejected.append(Rejected(base_dir.name, f"a file outside a base folder; LoRAs go in lora\\<base>\\<name>\\ "
                                                     f"(bases: {known})", where))  # fmt: skip
             continue
-        base = layout.BASES.get(base_dir.name)
         if base is None:
             rejected.append(Rejected(base_dir.name, f"unknown base folder {base_dir.name!r}; the bases are {known}", where))
             continue
@@ -623,68 +786,184 @@ def scan_lora_bases(models_root: Path) -> tuple[list[ImageLora], list[Rejected]]
         for entry in sorted(base_dir.iterdir(), key=lambda p: p.name.lower()):
             spot = layout.shown(entry, models_root)
             if not entry.is_dir():
-                rejected.append(Rejected(entry.name, f"put each LoRA in its own folder: lora\\{base.id}\\<name>\\", spot))
+                rejected.append(Rejected(entry.name, f"put each LoRA in its own folder: lora\\<name>\\ of its model",
+                                         spot))  # fmt: skip
                 continue
             try:
-                manifest = read_manifest(entry)
-                files = [p for p in _entries(entry) if p.is_file()]
-                weights = [p for p in files if p.suffix.lower() == ".safetensors"]
-                if not weights or len(weights) != len(files):
-                    raise ImageModelRejected("a LoRA folder holds one or more .safetensors LoRA files (a README and the "
-                                             "manifest aside)")  # fmt: skip
-                found_all = [detect_single(entry, w, manifest, len(weights)) for w in weights]
-                for found in found_all:
-                    if isinstance(found, ImageModel):
-                        raise ImageModelRejected(f"{Path(found.path).name} is an image model, not a LoRA: it belongs in "
-                                                 f"image\\{entry.name}\\")  # fmt: skip
-                    if found.family != base.family:
-                        other = layout.base_for_family(found.family)
-                        raise ImageModelRejected(
-                            f"{Path(found.path).name} is a {FAMILIES[found.family].label} LoRA, but this folder is for "
-                            f"{base.label}: it is not used (it belongs in lora\\{other}\\)")  # fmt: skip
-                loras += [replace(found, where=spot) for found in found_all]  # type: ignore[misc]
+                found = _lora_folder(entry, read_manifest(entry))
             except (ImageModelRejected, OSError) as exc:
                 rejected.append(Rejected(entry.name, str(exc), spot))
+                continue
+            move_to = layout.image_lora_destination(models_root, base.id, entry.name)
+            loras += [replace(x, model=base.id, source=layout.OVERRIDE, where=spot, move_to=move_to) for x in found]
     return loras, rejected
 
 
-def scan_installed(models_root: Path, overrides: Path | None = None) -> ImageModels:
-    """Every image-edit model and image LoRA installed (post-S13 U5): ``image\\``, the LoRA base folders, and the old
-    ``overrides\\image\\`` (used as before, flagged "move to"; ``overrides``: the overrides folder, by default
-    ``<models_root>\\overrides``). A model name found twice is used once (the new place)."""
-    models_root = Path(models_root)
-    overrides = Path(overrides) if overrides is not None else models_root / layout.OVERRIDES
-    new = scan(layout.image_root(models_root), models_root=models_root)
-    old = scan(layout.legacy_image_root(overrides), models_root=models_root, legacy=True)
-    based, based_rejected = scan_lora_bases(models_root)
-    models = list(new.models)
-    rejected = [*new.rejected, *based_rejected, *old.rejected]
-    for model in old.models:
-        if any(m.id.lower() == model.id.lower() for m in models):
-            rejected.append(Rejected(model.id, f"an image model named {model.id} is in image\\ too; that one is used",
-                                     model.where))  # fmt: skip
+def _lora_key(x: ImageLora) -> tuple[str, str]:
+    """A LoRA's place in its model: (model, LoRA folder name), case-insensitive (an old layout's name as it belongs)."""
+    folder = x.id.split("/", 1)[0]
+    return x.model.lower(), layout.lora_name(folder, x.model).lower()
+
+
+def _merge_model(name: str, stack: list[_Entry]) -> ImageModel | None:
+    """The model of one name from its folders, top first (the override, an old override place, the system copy):
+    the first folder with a model file decides a single-file model; a diffusers model takes each part, and
+    ``model_index.json``, from the first folder that has it. None when no folder holds any model part."""
+    content = [e for e in stack if e.has_model]
+    if not content:
+        return None
+    top = content[0]
+    if top.single is not None:
+        return replace(top.single, source=top.source, where=top.where, move_to=top.move_to)
+    manifest: dict[str, Any] = {}
+    for e in reversed(content):
+        manifest.update(e.manifest)
+    diffusers = [e for e in content if e.single is None]
+    index = next(((e.index, e.source) for e in diffusers if e.index is not None), None)
+    parts: dict[str, tuple[Path, str]] = {}
+    for e in diffusers:
+        for part, path in e.parts.items():
+            parts.setdefault(part, (path, e.source))
+    system = any(e.source == layout.SYSTEM for e in stack)
+    hint = "" if system or len(diffusers) > 1 else f" (and no system model named {name} to take the missing parts from)"
+    try:
+        model = diffusers_model(top.name, index, parts, manifest, hint=hint)
+    except ImageModelRejected as exc:
+        raise ImageModelRejected(f"incomplete: {exc}" if hint else str(exc)) from None
+    move_to = next((e.move_to for e in diffusers if e.move_to), None)
+    return replace(model, where=top.where, move_to=move_to)
+
+
+def _assemble(layers: list[_Layer], based: list[ImageLora], root: str, models_root: Path | None,
+              extra_rejected: list[Rejected], note: str | None = None) -> ImageModels:  # fmt: skip
+    """The models and LoRAs of the image folders ``layers`` (top first; post-S13 L6): one model per name, its
+    parts overlaid; the LoRAs of a model and LoRA name from the top folder that has them."""
+    rejected = [r for layer in layers for r in layer.rejected] + list(extra_rejected)
+    names: list[str] = []
+    for layer in layers:
+        names += [n for n in layer.entries if n not in names]
+    folders: dict[str, ImageModel] = {}
+    singles: list[ImageModel] = []
+    for name in names:
+        stack = [layer.entries[name] for layer in layers if name in layer.entries]
+        try:
+            model = _merge_model(name, stack)
+        except (ImageModelRejected, OSError) as exc:
+            rejected.append(Rejected(stack[0].name, str(exc), stack[0].where))
+            continue
+        if model is None:
+            if not any(x.model.lower() == name for layer in layers for x in layer.loras):
+                continue
+            rejected.append(Rejected(stack[0].name, f"holds LoRAs but no model, and no model named {stack[0].name} is "
+                                                    "installed (an override folder adds to the system model of its name)",
+                                     stack[0].where))  # fmt: skip
+            continue
+        if model.layout == SINGLE_FILE:
+            singles.append(model)
         else:
-            models.append(model)
-    loras = [*based, *new.loras, *old.loras]
-    models_sorted = tuple(sorted(models, key=lambda m: (m.id.lower(), m.id)))
-    note = None if models_sorted else "no usable image model is installed"
-    return ImageModels(layout.shown(layout.image_root(models_root), models_root), models_sorted, tuple(loras),
-                       tuple(rejected), note)  # fmt: skip
+            folders[model.id] = model
+    paired: list[ImageModel] = []
+    for model in singles:
+        try:
+            paired.append(_pair(model, folders))
+        except (ImageModelRejected, FormatError, OSError) as exc:
+            rejected.append(Rejected(model.id, str(exc), model.where))
+    models = sorted([*folders.values(), *paired], key=lambda m: (m.source != layout.OVERRIDE, m.id.lower(), m.id))
+    # The LoRAs, top first: the override models' own, then the old override places, then the system's.
+    groups: list[list[ImageLora]] = []
+    for layer in layers:
+        if layer.source == layout.OVERRIDE:
+            groups.append(layer.loras)
+    groups.append([*based, *(x for layer in layers if layer.source == layout.OVERRIDE for x in layer.loose)])
+    for layer in layers:
+        if layer.source == layout.SYSTEM:
+            groups.append([*layer.loras, *layer.loose])
+    owner: dict[tuple[str, str], tuple[int, ImageLora]] = {}
+    loras: list[ImageLora] = []
+    by_id = {m.id.lower(): m for m in models}
+    for g, group in enumerate(groups):
+        for x in group:
+            key = _lora_key(x)
+            held = owner.get(key)
+            if held is not None and held[0] != g:
+                winner = held[1]
+                why = (f"replaced by the override {winner.where}" if x.source == layout.SYSTEM
+                       and winner.source == layout.OVERRIDE else f"{winner.where} has a LoRA of that name too; that one "
+                       "is used")  # fmt: skip
+                rejected.append(Rejected(x.id, why, x.where, REPLACED))
+                continue
+            owner.setdefault(key, (g, x))
+            model = by_id.get(x.model.lower())
+            family = model.family if model is not None else (layout.BASES[x.model].family if x.model in layout.BASES
+                                                             else None)  # fmt: skip
+            if family is not None and family != x.family and family != LTX_FAMILY:
+                other = layout.base_for_family(x.family)
+                label = model.id if model is not None else layout.BASES[x.model].label
+                dest = layout.image_lora_destination(models_root, other, x.id.split("/")[0]) if models_root and other \
+                    else f"image\\{other}\\lora\\"  # fmt: skip
+                rejected.append(Rejected(x.id, f"{Path(x.path).name} is a {FAMILIES[x.family].label} LoRA, but this "
+                                               f"folder is for {label}: it is not used (it belongs in {dest})", x.where))  # fmt: skip
+                continue
+            loras.append(x)
+    if note is None and not models:
+        note = "no usable image model is installed"
+    return ImageModels(root, tuple(models), tuple(loras), tuple(rejected), note)
+
+
+def scan(root: Path, *, models_root: Path | None = None, legacy: bool = False) -> ImageModels:
+    """Detect everything in one image folder ``root`` (its models, their ``lora\\`` folders, and LoRA folders put
+    directly in it, an old layout). With ``models_root`` each entry records where it is (``where``) and, where it
+    does not belong, where to move it (``move_to``); with ``legacy`` (the old top-level ``image\\``) a model belongs in
+    ``overrides\\image\\<id>\\``."""
+    root = Path(root)
+    if not root.is_dir():
+        return ImageModels(str(root), note="no image model is installed")
+    layer = _read_layer(root, layout.OVERRIDE, models_root, legacy=legacy)
+    return _assemble([layer], [], str(root), models_root, [])
+
+
+def scan_installed(models_root: Path, overrides: Path | None = None, *, disabled: Iterable[str] = ()) -> ImageModels:
+    """Every image-edit model and image LoRA installed (post-S13 L6): ``overrides\\image\\`` overlaid on
+    ``downloaded\\image\\`` (:mod:`i_am_the_director_now.models.layout`), and the old places, read as override folders
+    and flagged "move to": the top-level ``image\\`` (U5) and the U5 LoRA folders ``lora\\<base>\\<name>\\`` and
+    ``overrides\\lora\\<base>\\<name>\\``. ``disabled`` (``IATDN_DISABLE_OVERRIDES``): with ``image`` in it, nothing
+    under the overrides folder nor in the old places is read."""
+    models_root = Path(models_root)
+    overrides = Path(overrides) if overrides is not None else layout.overrides_root(models_root)
+    use_overlay = IMAGE_SLOT not in set(disabled)
+    layers: list[_Layer] = []
+    based: list[ImageLora] = []
+    rejected: list[Rejected] = []
+    note = None
+    overlay_roots = (layout.image_root(overrides), layout.legacy_image_root(models_root))
+    if use_overlay:
+        layers.append(_read_layer(overlay_roots[0], layout.OVERRIDE, models_root))
+        layers.append(_read_layer(overlay_roots[1], layout.OVERRIDE, models_root, legacy=True))
+        for root, ltx_slot in ((layout.lora_root(models_root), False), (overrides / layout.LORA, True)):
+            found, refused = _based_loras(root, models_root, ltx_slot=ltx_slot)
+            based += found
+            rejected += refused
+    elif any(p.is_dir() and any(p.iterdir()) for p in overlay_roots):
+        note = "the image overrides are ignored (IATDN_DISABLE_OVERRIDES)"
+    layers.append(_read_layer(layout.image_root(layout.system_root(models_root)), layout.SYSTEM, models_root))
+    return _assemble(layers, based, layout.shown(layout.image_root(overrides), models_root), models_root, rejected, note)
 
 
 def installed(settings: Any) -> ImageModels:
-    """:func:`scan_installed` for the app's settings (``.local\\models``)."""
-    return scan_installed(layout.models_root(settings), Path(settings.models_overrides_dir))
+    """:func:`scan_installed` for the app's settings (``.local\\models``; ``IATDN_DISABLE_OVERRIDES`` read here)."""
+    from i_am_the_director_now.models.overrides import disabled_slots
+
+    return scan_installed(layout.models_root(settings), Path(settings.models_overrides_dir), disabled=disabled_slots())
 
 
 def summary(found: ImageModels) -> str:
     """One plain line for the doctor and the Cast screen."""
-    parts = [f"{m.id} ({FAMILIES[m.family].label}, {m.layout}{', rev ' + m.revision[:8] if m.revision else ''})"
+    parts = [f"{m.id} ({FAMILIES[m.family].label}, {m.layout}, {m.source}{', rev ' + m.revision[:8] if m.revision else ''})"
              for m in found.models]  # fmt: skip
-    parts += [f"LoRA {x.id} ({FAMILIES[x.family].label}, {x.role}{f', {x.steps} steps' if x.steps else ''})"
-              for x in found.loras]
+    parts += [f"LoRA {x.id} of {x.model} ({FAMILIES[x.family].label}, {x.role}{f', {x.steps} steps' if x.steps else ''}, "
+              f"{x.source})" for x in found.loras]  # fmt: skip
     text = "; ".join(parts) if parts else (found.note or "nothing installed")
-    if found.rejected:
-        text += "; not usable: " + "; ".join(f"{r.id}: {r.reason}" for r in found.rejected[:3])
+    refused = [r for r in found.rejected if r.state != REPLACED]
+    if refused:
+        text += "; not usable: " + "; ".join(f"{r.id}: {r.reason}" for r in refused[:3])
     return text
-

@@ -16,6 +16,7 @@ from i_am_the_director_now import doctor, ops
 from i_am_the_director_now.doctor import FAIL, OK, WARN, Check, CommandResult, Context
 from i_am_the_director_now.models.manifest import (
     BUNDLE_SPECS,
+    IMAGE_SPECS,
     VERIFIED,
     LockedBundle,
     LockedFile,
@@ -29,7 +30,9 @@ from i_am_the_director_now.settings import Settings
 REPO = Path(__file__).resolve().parents[2]
 REVISION = {"director": "0314792d7f1f7e229411f620751375812bb9faf2", "ltx": "49b093a39c19169a8a81721dcc541e07e945232f",
             "duration-head": "49b093a39c19169a8a81721dcc541e07e945232f",  # post-S13 D6: optional
-            "birefnet": "e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4"}  # post-S13 C2c: optional
+            "birefnet": "e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4",  # post-S13 C2c: optional
+            # post-S13 L6: the system image-edit models and LoRAs (optional, fetched only on request)
+            **{s.name: s.revision for s in IMAGE_SPECS}}
 
 
 class Runner:
@@ -68,7 +71,7 @@ def _install_models(root: Path, installed=("director", "ltx", "duration-head", "
     entries, paths = {}, {}
     for name, spec in BUNDLE_SPECS.items():
         files, local = [], []
-        bundle_root = root / ".local" / "models" / "downloaded" / name
+        bundle_root = root.joinpath(".local", "models", "downloaded", *spec.directory.split("/"))
         for i, rel in enumerate(spec.files):
             data = f"{name}-{i}".encode() * (i + 1)
             files.append(LockedFile(rel, len(data), hashlib.sha256(data).hexdigest(), VERIFIED))
@@ -111,8 +114,11 @@ def test_models_ok_by_size_and_deep_rehash_finds_a_changed_file(tmp_path) -> Non
     ctx = _ctx(root)
     checks = doctor.check_models(ctx)
     assert [(c.name, c.status) for c in checks] == [("models.director", OK), ("models.ltx", OK),
-                                                    ("models.duration-head", OK), ("models.birefnet", OK)]  # fmt: skip
+                                                    ("models.duration-head", OK), ("models.birefnet", OK),
+                                                    *((f"models.{s.name}", OK) for s in IMAGE_SPECS)]  # fmt: skip
     assert "sizes match" in checks[1].detail
+    # Post-S13 L6: the system image-edit models are fetched only on request: not installed is no problem.
+    assert all("not installed (fetched only on request" in c.detail for c in checks[4:])
     data = paths["ltx"][2].read_bytes()
     paths["ltx"][2].write_bytes(bytes([data[0] ^ 1]) + data[1:])  # same size, different bytes
     assert doctor.check_models(ctx)[1].status == OK  # not re-hashed by default
@@ -129,7 +135,7 @@ def test_missing_ltx_bundle_fails_with_license_and_login_fix_when_not_logged_in(
     ltx = next(s for s in states if s.name == "ltx")
     assert not ltx.installed and ltx.missing_bytes == sum(f.bytes for f in ModelLock.load(root / "models.lock.json")
                                                             .bundles["ltx"].files)  # fmt: skip
-    (director, ltx_check, _head, _birefnet) = doctor.check_models(ctx, states)
+    (director, ltx_check, _head, _birefnet, *_image) = doctor.check_models(ctx, states)
     assert director.status == OK
     assert ltx_check.status == FAIL and "not installed" in ltx_check.detail
     assert "huggingface.co/Lightricks/LTX-2.5" in ltx_check.fix and "hf.exe auth login" in ltx_check.fix
@@ -175,8 +181,8 @@ def test_preflight_prints_only_failures(tmp_path, capsys) -> None:
     _install_models(root, installed=())
     checks = doctor.run_preflight(_ctx(root, Runner({"hf.exe": CommandResult(0, "")}), port=_free_port()),
                                   lambda c: lines.append(c.line()))  # fmt: skip
-    # Post-S13 D6 / C2c: the duration head and BiRefNet are optional (WARN).
-    assert [c.status for c in checks] == [FAIL, FAIL, WARN, WARN, OK]
+    # Post-S13 D6 / C2c: the duration head and BiRefNet are optional (WARN); L6: the image models on request (OK).
+    assert [c.status for c in checks] == [FAIL, FAIL, WARN, WARN, *(OK for _ in IMAGE_SPECS), OK]
     assert len(lines) == 2 and all(line.startswith("FAIL  models.") and "-Models" in line for line in lines)
 
 

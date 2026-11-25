@@ -77,11 +77,12 @@ LOG_NAME = "imagegen.log"
 JOBS_DIR = "sheet-jobs"
 HEADROOM_GIB = 2.0  # VRAM the driver leaves free (torch's cap), so at least 1.5 GiB stays free
 NO_MODEL = ("No image model is installed. Put an image-edit model (a diffusers folder such as Qwen-Image-Edit-2511 or "
-            "FLUX.2 [klein] 4B) in .local\\models\\image\\<name>\\ and press Make reference sheet again.")  # fmt: skip
-# Post-S13 U5: a LoRA of no known role switched on by hand is fused at full strength (its image-model.toml strength
-# when it gives one); only the Qwen-Image-Edit recipe takes LoRAs (the FLUX.2 [klein] driver refuses any).
+            "FLUX.2 [klein] 4B) in .local\\models\\overrides\\image\\<name>\\ and press Make reference sheet again.")  # fmt: skip
+# Post-S13 U5: a LoRA of no known role that is on (post-S13 L6: an override one by default, a system one when
+# switched on) is fused at full strength (its image-model.toml strength when it gives one). Post-S13 L6: both
+# recipes take LoRAs (the FLUX.2 [klein] driver fuses them into its BF16 transformer).
 EXTRA_LORA_STRENGTH = 1.0
-EXTRA_LORA_FAMILIES = ("qwen-image-edit",)
+EXTRA_LORA_FAMILIES = ("qwen-image-edit", "flux2-klein")
 
 
 SAME_OUTFIT = "same"  # post-S13 C2g: a redo keeps the outfit text its view was made with
@@ -162,9 +163,10 @@ def image_picks(stored: Any) -> dict[str, str]:
     preferences mapping). Post-S13 S1: the starting-image jobs read the same picks."""
     from i_am_the_director_now.models import layout, picks
 
-    switch = tuple(f"{picks.LORA_ON_PREFIX}{base}:" for base in layout.IMAGE_BASES)
+    ltx = f"{picks.LORA_ON_PREFIX}{layout.LTX_BASE}:"  # post-S13 L6: an image LoRA's switch names its model
     return picks.subset(picks.normalized((stored or {}).get(picks.PREFERENCE_KEY)),
-                        lambda k: k == picks.IMAGE_MODEL or k.startswith((picks.IMAGE_LORA_PREFIX, *switch)))
+                        lambda k: k == picks.IMAGE_MODEL or k.startswith(picks.IMAGE_LORA_PREFIX)
+                        or (k.startswith(picks.LORA_ON_PREFIX) and not k.startswith(ltx)))
 
 
 def follow_events(events: Path, offset: int, handle: Callable[[dict[str, Any]], None]) -> int:
@@ -267,7 +269,7 @@ class SheetRunner:
         self._cutout_model = cutout_model
         self._cutout_installed = cutout_installed
         self._spawn = spawn
-        self._scan = scan or detect.installed  # post-S13 U5: image\, lora\<base>\ and the old overrides\image\ 
+        self._scan = scan or detect.installed  # post-S13 L6: overrides\image\ over downloaded\image\, the old places
         self._python = python
         self.poll_s = poll_s
         self._lock = threading.RLock()

@@ -2288,6 +2288,11 @@ button.link.danger-link {
   margin: 0;
   padding-left: 18px;
 }
+.models-parts {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+}
 .models-pending {
   font-weight: 600;
 }

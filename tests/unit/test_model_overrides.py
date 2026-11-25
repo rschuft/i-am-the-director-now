@@ -702,10 +702,10 @@ def test_launches_are_recorded_and_the_newest_is_the_last_known_good(tmp_path) -
     ("value", "expected"),
     [
         (None, set()), ("", set()), ("0", set()), (" false ", set()), ("FALSE", set()),
-        # Post-S13 U5: every override slot, not the LoRAs (``lora`` is still accepted by name).
-        ("1", set(ov.OVERRIDE_SLOTS)), ("true", set(ov.OVERRIDE_SLOTS)), ("All", set(ov.OVERRIDE_SLOTS)),
+        # Post-S13 U5: every override slot, not the LoRAs (``lora`` is still accepted by name); L6: + the image overlay.
+        ("1", set(ov.DISABLE_ALL)), ("true", set(ov.DISABLE_ALL)), ("All", set(ov.DISABLE_ALL)),
         ("director", {"director"}), ("Transformer, text_encoder", {"transformer", "text_encoder"}),
-        (" lora ,video_vae", {"lora", "video_vae"}),
+        (" lora ,video_vae", {"lora", "video_vae"}), ("image", {"image"}),
     ],
 )  # fmt: skip
 def test_disable_overrides_values_are_parsed(value, expected) -> None:
@@ -718,7 +718,7 @@ def test_an_unknown_disable_overrides_value_is_an_error_naming_the_slots(value) 
     with pytest.raises(ov.OverrideSettingError) as err:
         ov.disabled_slots({ov.DISABLE_ENV: value})
     message = str(err.value)
-    assert message.startswith(f"IATDN_DISABLE_OVERRIDES={value!r}") and ", ".join(ov.SLOTS) in message
+    assert message.startswith(f"IATDN_DISABLE_OVERRIDES={value!r}") and ", ".join(ov.DISABLE_NAMES) in message
 
 
 def test_disabled_slots_select_exactly_the_default_and_report_disabled_without_reading(site, monkeypatch) -> None:

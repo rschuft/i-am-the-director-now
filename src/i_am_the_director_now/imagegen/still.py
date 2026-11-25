@@ -83,7 +83,8 @@ RESIDENT, UNLOAD = "resident", "unload"
 RESULT_MARK = "RESULT "
 LOG_NAME = "imagegen.log"
 JOB_TIMEOUT_S = 600.0  # a ceiling on one still (load included), not an estimate
-NO_KLEIN = "No image model that can preserve styling is installed: put FLUX.2 [klein] 4B in .local\\models\\image\\<name>\\."
+NO_KLEIN = ("No image model that can preserve styling is installed: put FLUX.2 [klein] 4B in "
+            ".local\\models\\overrides\\image\\<name>\\.")
 ONLY_QWEN = ("Only Qwen-Image-Edit is installed: it does not fit beside the LTX worker, and swapping it in is a later "
              "slice. Install FLUX.2 [klein] 4B to preserve styling.")  # fmt: skip
 
@@ -184,7 +185,7 @@ class KleinStills:
                  timeout_s: float = JOB_TIMEOUT_S) -> None:  # fmt: skip
         self.settings = settings
         self._spawn = spawn
-        self._scan = scan or detect.installed  # post-S13 U5: the first klein found (case-insensitive name order)
+        self._scan = scan or detect.installed  # the first klein found (post-S13 L6: override models first)
         self._python = python
         self._host_available = host_available
         self.timeout_s = timeout_s

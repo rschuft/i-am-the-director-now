@@ -6,6 +6,7 @@ import type { ModelComponent, ModelPicker } from "./api";
 
 export const SOURCE_LABELS: Record<string, string> = {
   override: "override",
+  system: "system (downloaded)",
   default: "default (downloaded)",
   image: "image model",
   lora: "LoRA",

@@ -670,8 +670,8 @@ export interface ModelComponent {
   id: string;
   label: string;
   path: string | null;
-  source: string; // override | default | image | lora | trained | none
-  state: string; // in use | on | off | refused | disabled | not installed | none
+  source: string; // override | system | default | lora | trained | none
+  state: string; // in use | on | off | refused | replaced | disabled | not installed | none
   loaded: boolean | null; // the running process has this file (null: unknown / no process)
   loaded_path: string | null; // what is loaded instead, when it differs
   notes: string[];
@@ -680,6 +680,13 @@ export interface ModelComponent {
   role: string | null;
   strength: number | null;
   switch: LoraSwitch | null;
+  parts?: ModelPart[]; // post-S13 L6: an image model's parts, each from the override or the system folder
+}
+
+export interface ModelPart {
+  name: string; // model_index.json, transformer, text_encoder, vae, ...
+  path: string;
+  source: string; // override | system
 }
 
 export interface ModelBundleLine {

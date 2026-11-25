@@ -8,7 +8,10 @@ from the OpenCV Zoo into ``.local/models/downloaded/face-detector/``. ``duration
 official LTX-2.5 duration head (``models/duration_head.py``, gated like LTX-2.5), into
 ``.local/models/downloaded/duration-head/model_patches/``; it is optional: its failure is a warning only. ``birefnet``
 (post-S13 C2c) is BiRefNet's weights (``models/birefnet.py``, MIT, ungated) for the LoRA training's background step,
-into ``.local/models/downloaded/birefnet/``; optional as well.
+into ``.local/models/downloaded/birefnet/``; optional as well. Post-S13 L6: the system image-edit models and their
+LoRAs (``flux2-klein-4b``, ``qwen-image-edit-2511``, ``qwen-image-edit-2511-multiple-angles``,
+``qwen-image-edit-2511-lightning``) go into ``.local/models/downloaded/image/<model>/`` (a LoRA in its ``lora/<name>/``)
+and are fetched only when named with ``--bundle``.
 Exit codes: 0 all verified, 3 a gated bundle needs license acceptance/login, 1 any other failure.
 """
 
@@ -43,14 +46,14 @@ def main(argv: list[str] | None = None) -> int:
         "--bundle",
         action="append",
         choices=[*BUNDLE_SPECS, face_detector.BUNDLE],
-        help="bundle to fetch (repeatable; default: all)",
+        help="bundle to fetch (repeatable; default: all but the image-edit models, fetched only when named)",
     )
     args = parser.parse_args(argv)
 
     settings = load_settings()
     log = lambda line: print(line, flush=True)  # noqa: E731
     error = lambda line: print(line, file=sys.stderr, flush=True)  # noqa: E731
-    names = args.bundle or [*BUNDLE_SPECS, face_detector.BUNDLE]
+    names = args.bundle or [*(n for n, s in BUNDLE_SPECS.items() if not s.on_request), face_detector.BUNDLE]
     codes = []
     if face_detector.BUNDLE in names:  # small and ungated: first
         codes.append(fetch_face_detector(settings.face_detector_dir, log, error))
