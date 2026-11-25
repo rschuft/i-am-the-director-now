@@ -8,7 +8,9 @@ The words live in ``config/guidance/tasks/`` beside the sheet views' (``imagegen
 * ``start-generate.md`` - the prompt that makes a starting image. Placeholders: ``{text}`` (what the Owner typed),
   ``{photos}`` (the actors' pictures, e.g. "image 1 and image 2") and ``{cast}`` (who is in which picture, e.g.
   "image 1 shows Wren"). A line that starts with ``[actors]`` is kept only when cast actors are sent, ``[no-actors]``
-  only when not.
+  only when not. Post-S13 S1b: ``{count}`` (how many actors, in words: "one person", "two people") and a line that
+  starts with ``[each-actor]``, kept once per actor in order with ``{name}`` (the actor's name) and ``{picture}``
+  (the actor's picture, e.g. "image 1") filled for that actor (no line without actors).
 
 **Overrides** (``steering/guidance.py``): a file at the same relative path under ``<config dir>/guidance/`` replaces the
 shipped one at the next request; an unreadable or invalid override is not used (the shipped file applies and the error
@@ -29,8 +31,10 @@ from i_am_the_director_now.steering.guidance import OVERRIDE, START_FIT, START_G
 FIT_TASK = START_FIT
 GENERATE_TASK = START_GENERATE
 TASKS = (FIT_TASK, GENERATE_TASK)
-CONDITIONS = ("actors", "no-actors")
-PLACEHOLDERS = ("image", "sides", "text", "photos", "cast")
+CONDITIONS = ("actors", "no-actors", "each-actor")
+EACH = "each-actor"  # not a condition of the request: the line is repeated per actor (S1b)
+PLACEHOLDERS = ("image", "sides", "text", "photos", "cast", "count", "name", "picture")
+COUNT_WORDS = {1: "one person", 2: "two people", 3: "three people", 4: "four people"}
 MAX_TEXT_CHARS = 1000  # what the Owner types for Generate (FLUX.2 [klein] reads up to 512 tokens)
 _CONDITION_RE = re.compile(r"^\[(" + "|".join(CONDITIONS) + r")\]\s*")
 _PLACEHOLDER_RE = re.compile(r"\{(" + "|".join(PLACEHOLDERS) + r")\}")
@@ -86,8 +90,10 @@ def text_of(raw: Any) -> str:
     return text
 
 
-def render(template: Template, *, conditions: frozenset[str] = frozenset(), **values: str) -> str:
-    """The template's kept lines joined with one space, its placeholders filled from ``values``."""
+def render(template: Template, *, conditions: frozenset[str] = frozenset(), each: list[dict[str, str]] | None = None,
+           **values: str) -> str:
+    """The template's kept lines joined with one space, its placeholders filled from ``values``; an ``[each-actor]``
+    line once per entry of ``each``, filled from ``values`` and that entry."""
     kept = []
     for raw in template.text.splitlines():
         line = raw.strip()
@@ -100,10 +106,12 @@ def render(template: Template, *, conditions: frozenset[str] = frozenset(), **va
                 break
             needs.append(match.group(1))
             line = line[match.end():]
-        if all(n in conditions for n in needs) and line:
-            kept.append(line)
-    joined = " ".join(kept)
-    return _PLACEHOLDER_RE.sub(lambda m: values.get(m.group(1), m.group(0)), joined).strip()
+        if not line or not all(n in conditions for n in needs if n != EACH):
+            continue
+        for entry in (each or []) if EACH in needs else [{}]:
+            filled = values | entry
+            kept.append(_PLACEHOLDER_RE.sub(lambda m, f=filled: f.get(m.group(1), m.group(0)), line))
+    return " ".join(kept).strip()
 
 
 def names(word: str, count: int, start: int = 1) -> list[str]:
@@ -125,5 +133,6 @@ def generate_prompt(template: Template, word: str, text: str, actor_names: list[
     """``text`` with, for cast actors (one picture each, in order), who is in which picture."""
     pictures = names(word, len(actor_names))
     cast = joined([f"{picture} shows {name}" for picture, name in zip(pictures, actor_names)])
-    return render(template, conditions=frozenset({"actors" if actor_names else "no-actors"}), text=text,
-                  photos=joined(pictures), cast=cast)  # fmt: skip
+    each = [{"name": name, "picture": picture} for picture, name in zip(pictures, actor_names)]
+    return render(template, conditions=frozenset({"actors" if actor_names else "no-actors"}), each=each, text=text,
+                  photos=joined(pictures), cast=cast, count=COUNT_WORDS.get(len(actor_names), str(len(actor_names))))  # fmt: skip

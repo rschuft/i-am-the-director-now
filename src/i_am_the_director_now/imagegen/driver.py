@@ -5,6 +5,8 @@
 (``recipe.ViewPlan`` JSON) to its PNG and ends; the app kills the process tree to cancel. Post-S13 S1: the starting
 image's jobs (``imagegen/start_jobs.py``) use the same command: Fit sends one picture (the photo on a canvas with empty
 margins), Generate none or the actors' pictures; a view without pictures is text-to-image (FLUX.2 [klein] only).
+Post-S13 S1b: a job with ``inpaint`` (Fit) renders each view's one picture through the family's diffusers inpainting
+pipeline with the view's ``mask`` (255 = paint) and ``strength``.
 ``... cutout <request.json> <events.jsonl>`` (post-S13 C2f) cuts the job's photos out onto the studio grey with
 BiRefNet (``imagegen/cutouts.py``, the training's background step) and ends, before ``render`` starts.
 ``... serve`` (post-S13 H1, the end-frame hold's end stills, ``imagegen/still.py``) reads one job file path per stdin
@@ -261,25 +263,43 @@ def transformer_files(model: dict[str, Any]) -> list[Path]:
     return sorted(folder.glob("*.safetensors"))
 
 
+def inpaint_inputs(view: dict[str, Any]) -> tuple[Any, Any]:
+    """An inpainting view's one picture (RGB) and its mask (``L``, 255 = paint; ``imagegen/start_compose.inpaint_mask``)."""
+    from PIL import Image
+
+    if len(view["images"]) != 1:
+        raise ValueError("an inpainting view takes exactly one picture")
+    with Image.open(view["images"][0]) as picture, Image.open(view["mask"]) as mask:
+        image, mask_image = picture.convert("RGB"), mask.convert("L")
+    if mask_image.size != image.size:
+        raise ValueError("the inpainting mask is not the picture's size")
+    return image, mask_image
+
+
 class QwenEdit:
-    """qwen-image-edit: prompts encoded first, then the FP8-stored transformer (see the module)."""
+    """qwen-image-edit: prompts encoded first, then the FP8-stored transformer (see the module). An ``inpaint`` job
+    (post-S13 S1b, Fit) uses diffusers' ``QwenImageEditInpaintPipeline`` instead of the edit-plus pipeline, with its own
+    prompt template and picture size (encoded as its ``__call__`` would encode them)."""
 
     def __init__(self, job: dict[str, Any], events: Events) -> None:
         import torch
-        from diffusers import AutoencoderKLQwenImage, FlowMatchEulerDiscreteScheduler, QwenImageEditPlusPipeline
-        from diffusers import QwenImageTransformer2DModel
+        from diffusers import AutoencoderKLQwenImage, FlowMatchEulerDiscreteScheduler, QwenImageEditInpaintPipeline
+        from diffusers import QwenImageEditPlusPipeline, QwenImageTransformer2DModel
+        from diffusers.pipelines.qwenimage import pipeline_qwenimage_edit_inpaint as inpaint_module
         from diffusers.pipelines.qwenimage.pipeline_qwenimage_edit_plus import CONDITION_IMAGE_SIZE, calculate_dimensions
         from PIL import Image
         from transformers import Qwen2_5_VLForConditionalGeneration, Qwen2Tokenizer, Qwen2VLProcessor
 
         self.events = events
+        self.inpaint = bool(job.get("inpaint"))
         folder = Path(job["model"]["components"])
         bf16 = torch.bfloat16
         events.emit("phase", phase="text_encoder", **memory())
         text_encoder = Qwen2_5_VLForConditionalGeneration.from_pretrained(str(folder / "text_encoder"), dtype=bf16,
                                                                          device_map="cuda")  # fmt: skip
         vae = AutoencoderKLQwenImage.from_pretrained(str(folder / "vae"), torch_dtype=bf16).to("cuda")
-        pipe = QwenImageEditPlusPipeline(
+        pipe_cls = QwenImageEditInpaintPipeline if self.inpaint else QwenImageEditPlusPipeline
+        pipe = pipe_cls(
             scheduler=scheduler_for(job, FlowMatchEulerDiscreteScheduler, folder), vae=vae,
             text_encoder=text_encoder, tokenizer=Qwen2Tokenizer.from_pretrained(str(folder / "tokenizer")),
             processor=Qwen2VLProcessor.from_pretrained(str(folder / "processor")), transformer=None,
@@ -289,11 +309,16 @@ class QwenEdit:
         self.embeds: dict[str, dict[str, Any]] = {}
         with torch.inference_mode():
             for view in job["views"]:
-                images = [Image.open(p).convert("RGB") for p in view["images"]]
-                cond = []
-                for img in images:
-                    w, h = calculate_dimensions(CONDITION_IMAGE_SIZE, img.width / img.height)
-                    cond.append(pipe.image_processor.resize(img, h, w))
+                if self.inpaint:  # the inpainting pipeline's own prompt picture: its one picture at ~1 MP
+                    image, _mask = inpaint_inputs(view)
+                    w, h, _ = inpaint_module.calculate_dimensions(1024 * 1024, image.width / image.height)
+                    cond = pipe.image_processor.resize(image, h, w)
+                else:
+                    images = [Image.open(p).convert("RGB") for p in view["images"]]
+                    cond = []
+                    for img in images:
+                        w, h = calculate_dimensions(CONDITION_IMAGE_SIZE, img.width / img.height)
+                        cond.append(pipe.image_processor.resize(img, h, w))
                 pe, pm = pipe.encode_prompt(prompt=view["prompt"], image=cond, device="cuda")
                 entry = {"prompt_embeds": pe, "prompt_embeds_mask": pm}
                 if view.get("true_cfg") and view.get("negative") is not None:
@@ -315,22 +340,30 @@ class QwenEdit:
         import torch
         from PIL import Image
 
-        images = [Image.open(p).convert("RGB") for p in view["images"]]
         extra = self.embeds[view["kind"]]
         cfg = view.get("true_cfg") or 1.0
+        generator = torch.Generator("cuda").manual_seed(int(view["seed"]))
+        if self.inpaint:  # the pipeline sizes its output from the picture (~1 MP of its shape)
+            image, mask = inpaint_inputs(view)
+            with torch.inference_mode():
+                out = self.pipe(image=image, mask_image=mask, strength=float(view["strength"]),
+                                num_inference_steps=view["steps"], true_cfg_scale=cfg, generator=generator,
+                                callback_on_step_end=on_step, **extra)  # fmt: skip
+            return out.images[0]
+        images = [Image.open(p).convert("RGB") for p in view["images"]]
         with torch.inference_mode():
             out = self.pipe(image=images, height=view["height"], width=view["width"], num_inference_steps=view["steps"],
-                            true_cfg_scale=cfg, generator=torch.Generator("cuda").manual_seed(int(view["seed"])),
-                            callback_on_step_end=on_step, **extra)  # fmt: skip
+                            true_cfg_scale=cfg, generator=generator, callback_on_step_end=on_step, **extra)  # fmt: skip
         return out.images[0]
 
 
 class Flux2Klein:
-    """flux2-klein: the whole pipeline on the GPU (see the module)."""
+    """flux2-klein: the whole pipeline on the GPU (see the module). An ``inpaint`` job (post-S13 S1b, Fit) also builds
+    diffusers' ``Flux2KleinInpaintPipeline`` over the same modules; a view with a ``mask`` renders through it."""
 
     def __init__(self, job: dict[str, Any], events: Events) -> None:
         import torch
-        from diffusers import Flux2KleinPipeline, Flux2Transformer2DModel
+        from diffusers import Flux2KleinInpaintPipeline, Flux2KleinPipeline, Flux2Transformer2DModel
 
         model = job["model"]
         folder = Path(model["components"])
@@ -350,17 +383,33 @@ class Flux2Klein:
         pipe = Flux2KleinPipeline.from_pretrained(str(folder), torch_dtype=bf16, device_map="cuda", **extra)
         pipe.set_progress_bar_config(disable=True)
         self.pipe = pipe
+        self.inpaint = None
+        if job.get("inpaint"):  # post-S13 S1b (Fit): diffusers' inpainting pipeline over the same loaded modules
+            self.inpaint = Flux2KleinInpaintPipeline(scheduler=pipe.scheduler, vae=pipe.vae, text_encoder=pipe.text_encoder,
+                                                     tokenizer=pipe.tokenizer, transformer=pipe.transformer,
+                                                     is_distilled=bool(getattr(pipe.config, "is_distilled", False)))  # fmt: skip
+            self.inpaint.set_progress_bar_config(disable=True)
         events.emit("loaded", part="pipeline", **memory())
 
     def render(self, view: dict[str, Any], on_step: Any) -> Any:
         import torch
         from PIL import Image
 
+        generator = torch.Generator("cuda").manual_seed(int(view["seed"]))
+        if view.get("mask"):  # the pipeline sizes its output from the picture (at most 1 MP of its shape)
+            if self.inpaint is None:
+                raise ValueError("an inpainting view in a job that is not an inpainting job")
+            image, mask = inpaint_inputs(view)
+            with torch.inference_mode():
+                out = self.inpaint(prompt=view["prompt"], image=image, mask_image=mask, strength=float(view["strength"]),
+                                   num_inference_steps=view["steps"], guidance_scale=view.get("guidance") or 1.0,
+                                   generator=generator, callback_on_step_end=on_step)  # fmt: skip
+            return out.images[0]
         images = [Image.open(p).convert("RGB") for p in view["images"]]
         with torch.inference_mode():  # no picture (post-S13 S1, Generate from text): the pipeline's text-to-image
             out = self.pipe(image=images or None, prompt=view["prompt"], height=view["height"], width=view["width"],
                             num_inference_steps=view["steps"], guidance_scale=view.get("guidance") or 1.0,
-                            generator=torch.Generator("cuda").manual_seed(int(view["seed"])), callback_on_step_end=on_step)  # fmt: skip
+                            generator=generator, callback_on_step_end=on_step)  # fmt: skip
         return out.images[0]
 
 

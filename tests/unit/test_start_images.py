@@ -107,14 +107,15 @@ def _settings(tmp_path: Path):
                           "guidance_override_dir": tmp_path / "config" / "guidance"})()  # fmt: skip
 
 
-def _runner(tmp_path, *, script=paints, host=None, slot_kw=None, prefs=None, seen=None, cutout=None, actors=True):
+def _runner(tmp_path, *, script=paints, host=None, slot_kw=None, prefs=None, seen=None, cutout=None, actors=True,
+            fit_inpaint=None):
     slot = fakes.image_slot(tmp_path / "models", **({"lora": False} | (slot_kw or {})))
     host = host or fakes.Host()
     runner = start_jobs.StartImageRunner(
         _settings(tmp_path), host, root=tmp_path / "media" / "start-images",
         actors=Sink(tmp_path / "cast") if actors else None, spawn=fakes.spawner(script, seen=seen),
         scan=lambda s: detect.scan(slot), poll_s=0.01, store=Store(prefs),
-        cutout_model=cutout or (lambda s: fakes.NO_CUTOUT_MODEL))  # fmt: skip
+        cutout_model=cutout or (lambda s: fakes.NO_CUTOUT_MODEL), fit_inpaint=fit_inpaint)  # fmt: skip
     return runner, host
 
 
@@ -198,6 +199,33 @@ def test_the_seam_blend_is_confined_to_the_margin_next_to_the_photo() -> None:
                                                                                     1 / (feather + 1), 0.0]
 
 
+def test_the_inpainting_mask_paints_the_side_margins_and_16_px_into_the_photo() -> None:
+    fit = fit_box(768, 1344, *SIZE)
+    canvas = edit_size(*SIZE)
+    mask = start_compose.inpaint_mask(fit, canvas)
+    assert mask.mode == "L" and mask.size == canvas and set(np.unique(np.asarray(mask))) == {0, 255}
+    left, top, right, bottom = fit.scaled(*canvas)
+    ov = start_compose.INPAINT_OVERLAP_PX
+    assert ov <= 16
+    arr = np.asarray(mask)
+    kept = np.argwhere(arr == 0)
+    assert (kept[:, 1].min(), kept[:, 1].max() + 1) == (left + ov, right - ov)  # the photo, less the overlap
+    assert (kept[:, 0].min(), kept[:, 0].max() + 1) == (0, canvas[1]) and (arr[:, left + ov: right - ov] == 0).all()
+    assert (arr[:, : left + ov] == 255).all() and (arr[:, right - ov:] == 255).all()  # margins + overlap: painted
+
+
+def test_the_inpainting_mask_paints_top_and_bottom_margins_and_never_an_exact_fit() -> None:
+    fit = fit_box(1344, 768, 448, 768)
+    mask = np.asarray(start_compose.inpaint_mask(fit, (448, 768), overlap=8))
+    rows = np.argwhere((mask == 0).all(axis=1))[:, 0]
+    assert (rows.min(), rows.max() + 1) == (fit.y + 8, fit.y + fit.h - 8) and (mask[: fit.y + 8] == 255).all()
+    assert (mask[:, 0][rows] == 0).all()  # the photo spans the canvas across: no overlap at its sides
+    tiny = fit_box(1000, 1001, 768, 448)  # a box narrower than twice the overlap still keeps its middle
+    assert (np.asarray(start_compose.inpaint_mask(tiny, SIZE, overlap=400)) == 0).any()
+    with pytest.raises(ValueError):
+        start_compose.inpaint_mask(fit_box(1536, 896, *SIZE), SIZE)
+
+
 def test_a_matching_model_rendition_leaves_the_margins_as_the_model_drew_them() -> None:
     fit = fit_box(500, 900, 768, 448)
     rng = np.random.default_rng(5)
@@ -236,6 +264,22 @@ def test_the_prompts_come_from_the_guidance_files_and_an_override_replaces_them(
     assert start_prompts.text_of(" a  red\n door ") == "a red door"
 
 
+def test_an_each_actor_line_is_kept_once_per_actor_and_count_says_how_many(tmp_path) -> None:
+    lib = GuideLibrary(SHIPPED, tmp_path / "guidance")
+    (tmp_path / "guidance" / "tasks").mkdir(parents=True)
+    (tmp_path / "guidance" / "tasks" / "start-generate.md").write_text(
+        "<!-- note -->\n{text}\n[actors] This picture shows exactly {count}.\n"
+        "[each-actor] {name} is the person shown in {picture}.\n[actors] Keep {photos} as identity only.\n",
+        encoding="utf-8")  # fmt: skip
+    over = start_prompts.load(lib, start_prompts.GENERATE_TASK)
+    assert start_prompts.generate_prompt(over, "image", "A lake.", []) == "A lake."  # no actor: no actor line
+    assert start_prompts.generate_prompt(over, "image", "A lake.", ["Ada"]) == (
+        "A lake. This picture shows exactly one person. Ada is the person shown in image 1. Keep image 1 as identity only.")
+    assert start_prompts.generate_prompt(over, "Picture", "A {name} lake.", ["Ada", "Bo"]) == (
+        "A {name} lake. This picture shows exactly two people. Ada is the person shown in Picture 1. Bo is the person "
+        "shown in Picture 2. Keep Picture 1 and Picture 2 as identity only.")  # the Owner's braces are kept as typed
+
+
 # --- the jobs ------------------------------------------------------------------------------------------------------
 
 
@@ -272,6 +316,79 @@ def test_fit_runs_the_image_model_on_the_canvas_and_puts_the_original_pixels_bac
     assert record["timings"]["render_s"] == 1.25 and record["timings"]["load_s"] == 2.5 and record["seam"]["feather_px"]
     assert record["prompt_files"] == ["tasks/start-fit.md"] and record["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
     assert not (path.parent / "inputs").exists()  # working files go; the result stays until used
+
+
+def paints_masked(proc) -> None:
+    """:func:`paints`, keeping the mask it was sent (the job's inputs go when it ends)."""
+    plan = proc.job["views"][0]
+    proc.mask = None
+    if plan.get("mask"):
+        with Image.open(plan["mask"]) as mask:
+            proc.mask = mask.copy()
+    paints(proc)
+
+
+@pytest.mark.parametrize("family", ["flux2-klein", "qwen-image-edit"])
+def test_fit_by_inpainting_sends_the_canvas_with_its_margin_mask_and_still_puts_the_original_pixels_back(tmp_path,
+                                                                                                       family) -> None:
+    seen = []
+    only = {"qwen": False} if family == "flux2-klein" else {"flux": False, "lightning": True}
+    runner, _ = _runner(tmp_path, seen=seen, script=paints_masked, slot_kw=only, fit_inpaint=True)
+    photo = _photo(tmp_path / "tall.png")
+    runner.start(start_jobs.FIT, size=SIZE, image=photo)
+    _wait(runner)
+    assert runner.view()["last"]["state"] == "done"
+    job = seen[0].job
+    (plan,) = job["views"]
+    ew, eh = edit_size(*SIZE)
+    fit = fit_box(768, 1344, *SIZE)
+    assert job["family"] == family and job["inpaint"] is True and len(plan["images"]) == 1
+    assert plan["strength"] == start_jobs.INPAINT_STRENGTH == 1.0 and plan["mask"].endswith("mask.png")
+    assert seen[0].mask.tobytes() == start_compose.inpaint_mask(fit, (ew, eh)).tobytes()  # exactly the margin mask
+    assert plan["steps"] == (4 if family == "flux2-klein" else 8)  # the family's own steps (Lightning: 8)
+    path, record = runner.take(runner.view()["result"]["job_id"], SIZE)
+    original = start_compose.original_pixels(anchors.decode_upload(photo), fit)
+    with Image.open(path) as made:
+        assert made.crop(fit.box()).tobytes() == original.tobytes()  # bit for bit, as without inpainting
+    assert record["fit_path"] == "inpaint" and record["inpaint"] == {"strength": 1.0,
+                                                                     "overlap_px": start_compose.INPAINT_OVERLAP_PX}
+    assert not (path.parent / "inputs").exists()
+
+
+def test_the_driver_reads_an_inpainting_views_one_picture_and_its_mask(tmp_path) -> None:
+    from i_am_the_director_now.imagegen import driver
+
+    fit = fit_box(768, 1344, *SIZE)
+    canvas = tmp_path / "canvas.png"
+    Image.new("RGB", (1344, 784), start_compose.FILL).save(canvas)
+    mask = tmp_path / "mask.png"
+    start_compose.inpaint_mask(fit, (1344, 784)).save(mask)
+    image, mask_image = driver.inpaint_inputs({"images": [str(canvas)], "mask": str(mask)})
+    assert image.mode == "RGB" and mask_image.mode == "L" and mask_image.size == image.size == (1344, 784)
+    with pytest.raises(ValueError, match="exactly one picture"):
+        driver.inpaint_inputs({"images": [str(canvas), str(canvas)], "mask": str(mask)})
+    small = tmp_path / "small.png"
+    Image.new("L", (64, 64)).save(small)
+    with pytest.raises(ValueError, match="not the picture's size"):
+        driver.inpaint_inputs({"images": [str(canvas)], "mask": str(small)})
+
+
+def test_fit_edits_the_grey_canvas_without_a_mask_until_inpainting_is_switched_on(tmp_path) -> None:
+    seen = []
+    runner, _ = _runner(tmp_path, seen=seen, script=paints_masked)
+    assert runner.fit_inpaint is start_jobs.FIT_INPAINT
+    runner.start(start_jobs.FIT, size=SIZE, image=_photo(tmp_path / "tall.png"))
+    _wait(runner)
+    job = seen[0].job
+    if start_jobs.FIT_INPAINT:
+        assert job["inpaint"] is True and seen[0].mask is not None
+    else:
+        assert job["inpaint"] is False and "mask" not in job["views"][0] and seen[0].mask is None
+        assert runner.view()["result"] and runner.take(runner.view()["result"]["job_id"], SIZE)[1]["fit_path"] == "edit"
+    off, _ = _runner(tmp_path / "off", seen=seen, script=paints_masked, fit_inpaint=False)
+    off.start(start_jobs.FIT, size=SIZE, image=_photo(tmp_path / "tall.png"))
+    _wait(off)
+    assert seen[-1].job["inpaint"] is False and seen[-1].mask is None
 
 
 def test_fit_prefers_qwen_by_the_measurement_and_says_it_is_experimental(tmp_path) -> None:

@@ -79,6 +79,11 @@ FIT_CAVEAT = ("Experimental: in its test the edge between the photo and the pain
 ACTORS_CAVEAT = ("Experimental with actors: in its test the actor's face matched in 2 of 4 pictures and the actor "
                  "appeared more than once in every picture.")  # fmt: skip
 CAVEATS = {FIT: FIT_CAVEAT}
+# Post-S13 S1b: Fit through the family's inpainting pipeline (``imagegen/driver.py``: the margins masked, the photo's
+# latents kept) instead of an edit of the grey canvas. Off until its predeclared measurement passes
+# (dev/start_s1/PREDECLARED.md, addendum S1b); the measurement switches it on per runner (``fit_inpaint``).
+FIT_INPAINT = False
+INPAINT_STRENGTH = 1.0  # the pipelines' documented inpainting examples: the masked margins start from pure noise
 T2I_FAMILIES = ("flux2-klein",)  # the families whose driver makes a picture from text alone
 BASE_SEED = 20261124
 REDO_STRIDE = 7919
@@ -185,8 +190,10 @@ class StartImageRunner:
     def __init__(self, settings: Any, host: Any, *, root: Path, actors: Any = None,
                  spawn: Callable[..., Any] = ManagedChild, scan: Callable[[Any], detect.ImageModels] | None = None,
                  python: Path | None = None, poll_s: float = 0.5, store: Any = None,
-                 cutout_model: Callable[[Any], Any] = jobs.default_cutout_model) -> None:  # fmt: skip
+                 cutout_model: Callable[[Any], Any] = jobs.default_cutout_model,
+                 fit_inpaint: bool | None = None) -> None:  # fmt: skip
         self.settings = settings
+        self.fit_inpaint = FIT_INPAINT if fit_inpaint is None else bool(fit_inpaint)
         self.host = host
         self.root = Path(root)
         self.actors = actors
@@ -535,6 +542,7 @@ class StartImageRunner:
         inputs.mkdir(parents=True, exist_ok=True)
         images: list[str] = []
         names: list[str] = []
+        inpaint: dict[str, Any] | None = None
         if live.mode == FIT:
             assert live.fit is not None
             template = start_prompts.load(library, start_prompts.FIT_TASK)
@@ -542,6 +550,11 @@ class StartImageRunner:
                 canvas = start_compose.model_canvas(opened.convert("RGB"), live.fit, (ew, eh))
             images.append(str(start_compose.save_png(canvas, inputs / "canvas.png")))
             prompt = start_prompts.fit_prompt(template, fam.picture_word, live.fit.sides or "")
+            if self.fit_inpaint:
+                mask = start_compose.inpaint_mask(live.fit, (ew, eh))
+                mask_path = inputs / "mask.png"
+                mask.save(mask_path, format="PNG")
+                inpaint = {"mask": str(mask_path), "strength": INPAINT_STRENGTH}
         else:
             template = start_prompts.load(library, start_prompts.GENERATE_TASK)
             live.sources_plan = self._sources_plan(live)
@@ -558,7 +571,10 @@ class StartImageRunner:
         view = {"kind": live.mode, "seed": seed, "prompt": prompt, "width": ew, "height": eh, "steps": steps,
                 "true_cfg": true_cfg, "guidance": fam.guidance, "negative": negative, "images": images,
                 "output": str(live.folder / f"model-{live.mode}.png")}  # fmt: skip
+        if inpaint is not None:
+            view.update(inpaint)
         job = {"family": model.family, "model": model.to_json(), "loras": loras, "views": [view],
+               "inpaint": inpaint is not None,
                "scheduler": recipe.LIGHTNING_SCHEDULER if fast is not None else None, "headroom_gib": jobs.HEADROOM_GIB,
                "recipe": {"id": RECIPE_ID, "mode": live.mode, "family": model.family, "steps": steps,
                           "true_cfg": true_cfg, "guidance": fam.guidance},
@@ -577,7 +593,10 @@ class StartImageRunner:
             assert live.fit is not None
             live.record.update(live.fit.record())
             live.record.update(source_sha256=live.source_sha256, fill=list(start_compose.FILL),
-                               canvas_box=list(live.fit.scaled(ew, eh)))  # fmt: skip
+                               canvas_box=list(live.fit.scaled(ew, eh)), fit_path="inpaint" if inpaint else "edit",
+                               inpaint=None if inpaint is None else {
+                                   "strength": inpaint["strength"], "overlap_px": start_compose.INPAINT_OVERLAP_PX}
+                               )  # fmt: skip
         else:
             live.record["text"] = live.text
         return job

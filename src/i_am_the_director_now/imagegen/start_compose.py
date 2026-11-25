@@ -8,6 +8,10 @@
 * *The model's canvas* (:func:`model_canvas`): the scene's shape at the edit size (``imagegen/still.edit_size``, about
   one megapixel), plain :data:`FILL` grey, with the photo scaled into the same box (``FitBox.scaled``). The prompt asks
   the model to fill the grey margins (``config/guidance/tasks/start-fit.md``).
+* *The inpainting mask* (:func:`inpaint_mask`, post-S13 S1b): with an inpainting pipeline (``imagegen/driver.py``) the
+  model repaints only the canvas's margins plus :data:`INPAINT_OVERLAP_PX` pixels into the photo next to each, and
+  keeps the rest of the photo's latents at every step; the masked part starts from noise (``start_jobs``'s strength),
+  not from the grey.
 * *The composite* (:func:`composite`): the model's output scaled to the scene's size, then the original pixels pasted
   back over their box, exactly. The model redraws the photo too, slightly differently; so that its margins meet the
   original pixels without a step, a narrow seam blend works **inside the margins only** (never over an original pixel):
@@ -37,6 +41,7 @@ from i_am_the_director_now.media.fitting import FitBox, fit_box
 FILL = (128, 128, 128)  # the empty margins on the model's canvas: plain mid grey
 FEATHER_PX = 8  # scene pixels into a margin over which the seam blend fades out
 SMOOTH_PX = 9  # the edge difference is averaged over this many pixels along the edge (odd)
+INPAINT_OVERLAP_PX = 16  # S1b: canvas pixels the inpainting mask reaches into the photo along each margin (<= 16)
 
 
 def decoded(source: Path) -> Image.Image:
@@ -61,6 +66,28 @@ def model_canvas(image: Image.Image, fit: FitBox, size: tuple[int, int]) -> Imag
     canvas = Image.new("RGB", size, FILL)
     canvas.paste(image.resize((right - left, bottom - top), Image.Resampling.LANCZOS), (left, top))
     return canvas
+
+
+def inpaint_mask(fit: FitBox, size: tuple[int, int], overlap: int = INPAINT_OVERLAP_PX) -> Image.Image:
+    """The inpainting mask of the model's canvas (post-S13 S1b): ``size``, mode ``L``, 255 (paint) over the margins and
+    ``overlap`` canvas pixels into the photo next to each margin, so that the model blends across the edge; 0 (keep)
+    over the rest of the photo. Only the free axis's edges overlap (the photo spans the canvas along the other)."""
+    if fit.exact:
+        raise ValueError("an exact fit has no margins to paint")
+    if overlap < 0:
+        raise ValueError("the overlap is not negative")
+    left, top, right, bottom = fit.scaled(*size)
+    if fit.axis == "x":
+        room = max(0, (right - left - 1) // 2)
+        keep = (left + min(overlap, room) if left > 0 else left, top,
+                right - min(overlap, room) if right < size[0] else right, bottom)  # fmt: skip
+    else:
+        room = max(0, (bottom - top - 1) // 2)
+        keep = (left, top + min(overlap, room) if top > 0 else top, right,
+                bottom - min(overlap, room) if bottom < size[1] else bottom)  # fmt: skip
+    mask = Image.new("L", size, 255)
+    mask.paste(0, keep)
+    return mask
 
 
 def _smoothed(edge: np.ndarray, k: int = SMOOTH_PX) -> np.ndarray:
