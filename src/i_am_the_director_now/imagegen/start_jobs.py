@@ -122,6 +122,9 @@ FIT_BLEND_PX = start_compose.BLEND_PX  # post-S13 F1b part C: the blend band (ca
 # re-tones the photo, so the restored photo shows as a sky-tone column), so it stays off.
 FIT_GREEN = False
 FIT_GREEN_MAX_MARGIN: float | None = None
+# Post-S13 F3b: the model's output matched to the photo before it is restored (``start_compose.tone_match``: None,
+# "global" or "lowfreq"); set by F3b's predeclared rule (dev/start_s1/PREDECLARED.md, addendum F3b).
+FIT_GREEN_TONE: str | None = None
 FIT_GREEN_BLEND_PX = 64
 GREEN_FAMILY = "flux2-klein"
 _UNSET: Any = object()
@@ -286,8 +289,11 @@ class StartImageRunner:
                  fit_inpaint: bool | None = None, fit_fill: str | None = None,
                  fit_prompt_picture: str | None = None, fit_blend_px: int | None = None,
                  fit_green: bool | None = None, fit_green_max_margin: Any = _UNSET,
-                 fit_green_blend_px: int | None = None) -> None:  # fmt: skip
+                 fit_green_blend_px: int | None = None, fit_green_tone: Any = _UNSET) -> None:  # fmt: skip
         self.settings = settings
+        self.fit_green_tone = FIT_GREEN_TONE if fit_green_tone is _UNSET else fit_green_tone
+        if self.fit_green_tone is not None and self.fit_green_tone not in start_compose.TONE_MODES:
+            raise ValueError(f"no tone match {self.fit_green_tone!r}")
         self.fit_green = FIT_GREEN if fit_green is None else bool(fit_green)
         self.fit_green_max_margin = FIT_GREEN_MAX_MARGIN if fit_green_max_margin is _UNSET else fit_green_max_margin
         if self.fit_green_max_margin is not None and not 0 < float(self.fit_green_max_margin) < 0.5:
@@ -903,9 +909,14 @@ class StartImageRunner:
                 original = start_compose.original_pixels(opened.convert("RGB"), live.fit)
             green = live.record.get("fit_path") == "green"
             blend = self.fit_green_blend_px if green else self.fit_blend_px
-            canvas = (made.width, made.height) if green else edit_size(width, height)
-            band = start_compose.band_px(live.fit, canvas, blend)
-            final, seam = start_compose.composite(made, original, live.fit, band=band)
+            if green:  # post-S13 F3/F3b: scaled to the scene, matched to the photo when FIT_GREEN_TONE says so
+                final, info = start_compose.green_composite(made, original, live.fit, blend, self.fit_green_tone)
+                band, seam = info["band"], info["seam"]
+                if "tone" in info:
+                    live.record["tone"] = info["tone"]
+            else:
+                band = start_compose.band_px(live.fit, edit_size(width, height), blend)
+                final, seam = start_compose.composite(made, original, live.fit, band=band)
             live.record["seam"] = seam
             if blend:  # post-S13 F1b part C / F3 (a record without a band is as before)
                 live.record["blend"] = {"canvas_px": blend, "scene_px": band, "ramp": start_compose.RAMP}

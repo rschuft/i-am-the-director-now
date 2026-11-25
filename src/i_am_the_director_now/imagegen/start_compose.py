@@ -38,7 +38,10 @@ margins are pure green (``recipe.OUTPAINT_FILL``), :func:`green_canvas`, at :fun
 multiples of 16, so that FLUX.2 [klein] takes the canvas as its reference without resizing it and its output lines up
 with it). Margins wider than the LoRA was trained on can be grown in passes (:func:`outpaint_passes`: each pass's
 margins at most ``max_margin`` of its canvas along the free axis; pass k + 1's inner picture is pass k's output). The
-composite is the blend band's (:func:`composite` with ``band``).
+composite is the blend band's (:func:`composite` with ``band``). Post-S13 F3b: the LoRA re-tones the whole picture, the
+photo included, so the restored photo read as a column of another tone; before the composite, the model's output
+(scaled to the scene) can be matched to the photo with the photo's box as the reference (:func:`tone_match`,
+:data:`TONE_MODES`), the margins getting the same correction (:func:`green_composite`).
 
 **Generate**: the model's picture at the edit size, scaled to cover the scene and cut in the middle
 (:func:`generated`; the edit size has the scene's shape within the rounding to multiples of 16).
@@ -412,6 +415,78 @@ def outpaint_passes(fit: FitBox, max_margin: float | None = None) -> list[Outpai
         if nxt == total:
             return passes
         inner = outer
+
+
+# Post-S13 F3b: matching the model's output to the photo before it is restored (:func:`tone_match`).
+GLOBAL, LOWFREQ = "global", "lowfreq"
+TONE_MODES = (GLOBAL, LOWFREQ)
+TONE_SIGMA_PX = 24  # LOWFREQ: the Gaussian's standard deviation in scene pixels (PIL GaussianBlur radius)
+
+
+def _gaussian(arr: np.ndarray, sigma: float) -> np.ndarray:
+    """Each channel of a float picture blurred by PIL's Gaussian (on 8-bit planes; deterministic)."""
+    planes = [np.asarray(Image.fromarray(np.clip(np.rint(arr[..., c]), 0, 255).astype(np.uint8), "L")
+                         .filter(ImageFilter.GaussianBlur(sigma)), dtype=np.float64) for c in range(arr.shape[2])]  # fmt: skip
+    return np.stack(planes, axis=2)
+
+
+def tone_match(scene: Image.Image, original: Image.Image, fit: FitBox, mode: str) -> tuple[Image.Image, dict[str, Any]]:
+    """The model's output at the scene's size (``scene``) matched to the photo (post-S13 F3b), the photo's box the
+    reference (the model's rendition there against ``original``), the whole picture corrected alike:
+
+    * :data:`GLOBAL`: per channel ``rint(clip(a * model + b))`` with ``a``, ``b`` the least-squares fit of
+      ``original ~ a * model + b`` over every pixel of the box;
+    * :data:`LOWFREQ`: per channel ``rint(clip(model + D))``, ``D`` the low-frequency difference
+      ``G(original) - G(model's box)`` (:func:`_gaussian`, sigma :data:`TONE_SIGMA_PX`, each blurred alone), extended
+      outward along the free axis by repeating its outermost column (row): the margins take the correction of the
+      photo's edge at the same height (width).
+
+    Returns the matched picture and what was done (the fit's parameters, the box's mean difference before and after)."""
+    if mode not in TONE_MODES:
+        raise ValueError(f"no tone match {mode!r}")
+    model = np.asarray(scene.convert("RGB"), dtype=np.float64)
+    orig = np.asarray(original.convert("RGB"), dtype=np.float64)
+    if model.shape[:2] != (fit.height, fit.width) or orig.shape[:2] != (fit.h, fit.w):
+        raise ValueError("the pictures are not the scene's and the box's sizes")
+    x, y, w, h = fit.x, fit.y, fit.w, fit.h
+    box = model[y:y + h, x:x + w]
+    info: dict[str, Any] = {"mode": mode, "box_mean_abs_before": round(float(np.abs(box - orig).mean()), 3)}
+    if mode == GLOBAL:
+        params = []
+        out = np.empty_like(model)
+        for c in range(3):
+            m, o = box[..., c].ravel(), orig[..., c].ravel()
+            var = float(m.var())
+            a = float(((m - m.mean()) * (o - o.mean())).mean() / var) if var > 0 else 1.0
+            b = float(o.mean() - a * m.mean())
+            out[..., c] = a * model[..., c] + b
+            params.append([round(a, 6), round(b, 4)])
+        info["gain_offset"] = params
+    else:
+        diff = _gaussian(orig, TONE_SIGMA_PX) - _gaussian(box, TONE_SIGMA_PX)
+        pad = ((y, fit.height - y - h), (x, fit.width - x - w), (0, 0))
+        out = model + np.pad(diff, pad, mode="edge")
+        info["sigma_px"] = TONE_SIGMA_PX
+        info["offset_range"] = [round(float(diff.min()), 2), round(float(diff.max()), 2)]
+    matched = np.clip(np.rint(out), 0, 255).astype(np.uint8)
+    info["box_mean_abs_after"] = round(float(np.abs(matched[y:y + h, x:x + w].astype(np.float64) - orig).mean()), 3)
+    return Image.fromarray(matched, "RGB"), info
+
+
+def green_composite(model_out: Image.Image, original: Image.Image, fit: FitBox, blend_px: int,
+                    tone: str | None = None) -> tuple[Image.Image, dict[str, Any]]:  # fmt: skip
+    """The first frame of Fit's green-border outpaint (post-S13 F3/F3b): the last pass's output scaled to the scene
+    (Lanczos), matched to the photo when ``tone`` names a mode (:func:`tone_match`), then the blend-band composite of
+    ``blend_px`` canvas pixels of that output's canvas (:func:`band_px`, :func:`composite`)."""
+    band = band_px(fit, (model_out.width, model_out.height), blend_px)
+    scene = model_out.convert("RGB")
+    if scene.size != (fit.width, fit.height):
+        scene = scene.resize((fit.width, fit.height), Image.Resampling.LANCZOS)
+    info: dict[str, Any] = {"band": band}
+    if tone is not None:
+        scene, info["tone"] = tone_match(scene, original, fit, tone)
+    final, info["seam"] = composite(scene, original, fit, band=band)
+    return final, info
 
 
 def green_canvas(source: Image.Image, size: tuple[int, int], box: tuple[int, int, int, int],

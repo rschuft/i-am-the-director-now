@@ -354,3 +354,74 @@ def test_the_api_refuses_a_switch_for_the_outpaint_lora(tmp_path) -> None:
         assert c.put("/api/settings/model-pick", json={"key": "lora-use:flux2-klein-4b:t2i:fit",
                                                        "choice": "on"}).status_code == 200  # fmt: skip
         assert rig.runtime.model_picks() == {"lora-use:flux2-klein-4b:t2i:fit": "on"}
+
+
+# --- F3b: the model's output matched to the photo before it is restored ---------------------------------------------
+
+
+def _toned(tmp_path, src=(756, 1344)):
+    fit = fit_box(*src, *SIZE)
+    original = start_compose.original_pixels(anchors.decode_upload(_photo(tmp_path / "p.png", src)), fit)
+    orig = np.asarray(original, dtype=np.float64)
+    return fit, original, orig
+
+
+def test_the_global_match_undoes_a_per_channel_gain_and_offset_and_corrects_the_margins_alike(tmp_path) -> None:
+    fit, original, orig = _toned(tmp_path)
+    scene = np.full((448, 768, 3), 100.0)
+    scene[fit.y:fit.y + fit.h, fit.x:fit.x + fit.w] = orig
+    shifted = np.clip(np.rint(scene * [0.9, 0.95, 0.8] + [20, 5, 30]), 0, 255).astype(np.uint8)
+    matched, info = start_compose.tone_match(Image.fromarray(shifted), original, fit, start_compose.GLOBAL)
+    out = np.asarray(matched, dtype=np.float64)
+    assert info["box_mean_abs_after"] < 1.0 < info["box_mean_abs_before"]
+    assert np.abs(out[:, :fit.x] - 100).max() <= 2  # the margins take the same correction (back to 100)
+    for (a, b), (ga, gb) in zip(info["gain_offset"], ((0.9, 20), (0.95, 5), (0.8, 30))):
+        assert abs(a - 1 / ga) < 0.02 and abs(b + gb / ga) < 2.0
+
+
+def test_the_low_frequency_match_removes_a_smooth_offset_and_extends_the_edges_correction_outward(tmp_path) -> None:
+    fit, original, orig = _toned(tmp_path)
+    ramp = np.linspace(-20, 20, 448)[:, None, None]  # a vertical tone shift (sky vs ground)
+    scene = np.full((448, 768, 3), 120.0) + ramp
+    scene[fit.y:fit.y + fit.h, fit.x:fit.x + fit.w] = np.clip(orig + ramp, 0, 255)
+    model = np.clip(np.rint(scene), 0, 255).astype(np.uint8)
+    matched, info = start_compose.tone_match(Image.fromarray(model), original, fit, start_compose.LOWFREQ)
+    out = np.asarray(matched, dtype=np.float64)
+    assert info["box_mean_abs_after"] < info["box_mean_abs_before"] / 2 and info["sigma_px"] == 24
+    rows = out[:, : fit.x].mean(axis=1)[:, 0]  # the left margin: the ramp removed at each height, as at the edge
+    assert abs(rows[50] - rows[400]) < abs(ramp[50, 0, 0] - ramp[400, 0, 0]) / 2
+    assert (out[:, 0] == out[:, fit.x - 1]).all() or np.abs(out[:, 0] - out[:, fit.x - 1]).max() <= 1
+
+
+def test_no_tone_match_is_f3s_composite_byte_for_byte_and_an_unknown_mode_is_refused(tmp_path) -> None:
+    fit, original, _ = _toned(tmp_path)
+    made = Image.fromarray(np.random.default_rng(3).integers(0, 256, (768, 1328, 3), dtype=np.uint8))
+    band = start_compose.band_px(fit, made.size, 64)
+    plain, info = start_compose.green_composite(made, original, fit, 64)
+    assert "tone" not in info and info["band"] == band == 37
+    assert plain.tobytes() == start_compose.composite(made, original, fit, band=band)[0].tobytes()
+    with pytest.raises(ValueError):
+        start_compose.tone_match(made.resize(SIZE), original, fit, "median")
+    with pytest.raises(ValueError):
+        start_jobs.StartImageRunner(_settings(tmp_path), fakes.Host(), root=tmp_path / "r", fit_green_tone="median")
+
+
+@pytest.mark.parametrize("tone", [start_compose.GLOBAL, start_compose.LOWFREQ])
+def test_the_green_job_matches_the_output_before_it_restores_the_photo_and_records_it(tmp_path, tone) -> None:
+    seen = []
+    found = installed(tmp_path)
+    runner = start_jobs.StartImageRunner(
+        _settings(tmp_path), fakes.Host(), root=tmp_path / "media" / "start-images", actors=None,
+        spawn=fakes.spawner(paints_green, seen=seen), scan=lambda s: found, poll_s=0.01, store=Store(None),
+        cutout_model=lambda s: fakes.NO_CUTOUT_MODEL, fit_green=True, fit_green_tone=tone)  # fmt: skip
+    photo = _photo(tmp_path / "tall.png", (756, 1344))
+    runner.start(start_jobs.FIT, size=SIZE, fit_mode=start_jobs.OUTPAINT, image=photo)
+    view = _done(runner)
+    path, record = runner.take(view["result"]["job_id"], SIZE)
+    fit = fit_box(756, 1344, *SIZE)
+    original = start_compose.original_pixels(anchors.decode_upload(photo), fit)
+    with Image.open(Path(seen[0].job["views"][-1]["output"])) as raw:
+        expected, info = start_compose.green_composite(raw.convert("RGB"), original, fit, 64, tone)
+    with Image.open(path) as made:
+        assert made.convert("RGB").tobytes() == expected.tobytes()
+    assert record["tone"] == info["tone"] and record["tone"]["mode"] == tone and record["blend"]["scene_px"] == 37
