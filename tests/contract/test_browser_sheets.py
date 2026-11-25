@@ -163,7 +163,8 @@ def test_each_view_shows_its_photos_and_a_view_can_be_redone_from_picked_photos(
 
     small = tmp_path / "small.png"
     with Image.open(IMAGES / "portrait.jpg") as opened:
-        opened.convert("RGB").resize((160, round(160 * opened.height / opened.width))).save(small)
+        # 120 px wide: enlarged above 2x whether the box is drawn or proposed by YuNet (installed: 1.9x at 160 px)
+        opened.convert("RGB").resize((120, round(120 * opened.height / opened.width))).save(small)
     with App(tmp_path, clips, models=True) as app:
         page = edge.new_page()
         page.set_viewport_size({"width": 1400, "height": 1900})
