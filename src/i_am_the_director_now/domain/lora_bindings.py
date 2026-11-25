@@ -46,11 +46,18 @@ def _sha(text: str) -> str:
 
 
 def bound_slots(record: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """The bound slots of a revision's reference record, in slot order (``ref_id, label, lora, trigger``)."""
+    """The bound slots of a revision's reference record, in slot order (``ref_id, label, lora, trigger``).
+
+    Post-S13 U3: one entry per person: a person with several photos (the same label) is bound once, by its first
+    bound slot, so its trigger is inserted once per mention.
+    """
     out = []
+    seen: set[str] = set()
     for slot in (record or {}).get("slots", ()):
         lora = slot.get("lora")
-        if lora and lora.get("status") == LORA_BOUND:
+        person = " ".join(str(slot["label"]).split()).casefold()
+        if lora and lora.get("status") == LORA_BOUND and person not in seen:
+            seen.add(person)
             out.append({"ref_id": slot["ref_id"], "label": slot["label"], "lora": lora["id"],
                         "trigger": lora.get("trigger")})  # fmt: skip
     return out

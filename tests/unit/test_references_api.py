@@ -268,8 +268,11 @@ def test_the_limits_and_the_upload_guard(client, rig, monkeypatch) -> None:
     assert len(view["slots"]) == 5 and view["limits"]["references"] == 5
     kitchen = view["slots"][-1]["ref_id"]
     assert _delete(client, kitchen).status_code == 200
-    assert _add(client, "ben", "subject").status_code == 409  # labels are unique (case-insensitive)
-    assert _add(client, "", "subject").status_code == 409
+    # Post-S13 U3: the same name (case-insensitive) is one more photo of that person: five images, four people.
+    assert _add(client, "ben", "subject").status_code == 200
+    assert [label for _, _, label in _slots(client)] == ["Ben", "Carla", "Dora", "Emil", "Ben"]
+    full = _add(client, "", "subject")  # the image cap counts images
+    assert full.status_code == 409 and "at most 5" in full.json()["detail"]
     assert _add(client, "x" * 41).status_code == 409
     assert _add(client, "Room", "prop").status_code == 409
 
@@ -298,10 +301,10 @@ def test_the_limits_and_the_upload_guard(client, rig, monkeypatch) -> None:
     assert client.post("/api/references", files={"image": ("a.jpg", _image(), "image/jpeg")},
                        data={"label": "A", "other": "x"}).status_code == 400  # fmt: skip
 
-    # With the starting image: at most five, a label for each, the guard applies to every image.
+    # With the starting image: at most five, usable labels, the guard applies to every image.
     six = [(label, "subject") for label in LABELS]
     assert _seed_refs(client, six).status_code == 400
-    assert _seed_refs(client, [("", "subject")]).status_code == 422
+    assert _seed_refs(client, [("<b>", "subject")]).status_code == 422  # a blank label is fine since U3
     bad_meta = client.post("/api/seed", files=[("image", ("p.jpg", _jpeg(), "image/jpeg")),
                                                ("reference", ("r.jpg", _image(), "image/jpeg"))])  # fmt: skip
     assert bad_meta.status_code == 422
@@ -309,10 +312,38 @@ def test_the_limits_and_the_upload_guard(client, rig, monkeypatch) -> None:
     junk = client.post("/api/seed", files=files, data={"references": json.dumps([{"label": "Anna"}])})
     assert junk.status_code == 422 and "unusable image" in junk.json()["detail"]
     # Nothing of the refused requests was kept: every upload left is one the scene accepted (its starting
-    # image and the five references added above, two of them removed since).
+    # image and the six references added above, two of them removed since).
     rows = {a["id"].partition(":")[2] for a in rig.runtime.store.assets() if a["kind"] == "upload"}
     kept = {p.stem for p in rig.media.uploads_root.iterdir()}
-    assert kept == rows and len(kept) == 6
+    assert kept == rows and len(kept) == 7
+
+
+def test_blank_and_shared_names_are_accepted_over_the_api(client, rig) -> None:
+    """Post-S13 U3: a blank name is filled ("Person <n>", "Background"); the same name is the same person."""
+    started = _seed_refs(client, [("", "subject"), ("Anna", "subject"), (" anna ", "subject"), ("", "background")])
+    assert started.status_code == 202, started.text
+    opening = rig.wait_published(started.json()["revision"])
+    assert _slots(client) == [(1, "subject", "Person 1"), (2, "subject", "Anna"), (3, "subject", "Anna"),
+                              (4, "background", "Background")]  # fmt: skip
+    kind, kw = rig.director.kwargs[0]  # the director sees the filled names
+    assert kind == "opening" and [r.label for r in kw["references"]] == ["Person 1", "Anna", "Anna", "Background"]
+    assert [s["label"] for s in opening.references["slots"]] == ["Person 1", "Anna", "Anna", "Background"]
+    assert [r.label for r in rig.renderer.requests[0].references] == ["Person 1", "Anna", "Anna", "Background"]
+
+    view = client.get("/api/references").json()["slots"]
+    blank = client.patch(f"/api/references/{view[0]['ref_id']}", json={"label": "  "})  # blank again: named again
+    assert blank.status_code == 200, blank.text
+    assert client.patch(f"/api/references/{view[2]['ref_id']}", json={"label": "Ben"}).status_code == 200
+    assert _add(client, "").status_code == 200  # a fourth person
+    assert _slots(client) == [(1, "subject", "Person 1"), (2, "subject", "Anna"), (3, "subject", "Ben"),
+                              (4, "background", "Background"), (5, "subject", "Person 4")]  # fmt: skip
+    assert client.patch(f"/api/references/{view[2]['ref_id']}", json={"label": "ANNA"}).status_code == 200
+    assert [label for _, _, label in _slots(client)] == ["Person 1", "Anna", "Anna", "Background", "Person 4"]
+    clash = client.patch(f"/api/references/{view[3]['ref_id']}", json={"label": "anna"})
+    assert clash.status_code == 409 and "like a person" in clash.json()["detail"]
+    nxt = _direct(rig, client, "they wave")
+    assert nxt.references["change"] == "user_supplied"
+    assert [s["label"] for s in nxt.references["slots"]] == ["Person 1", "Anna", "Anna", "Background", "Person 4"]
 
 
 # --- the worker request ---------------------------------------------------------------------------

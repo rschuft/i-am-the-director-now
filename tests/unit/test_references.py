@@ -72,7 +72,7 @@ def test_labels_and_roles_are_checked() -> None:
         refs.checked_role("prop")
 
 
-def test_five_slots_four_subjects_one_background_unique_labels() -> None:
+def test_five_slots_four_subjects_one_background() -> None:
     four = tuple(_ref(n) for n in range(1, 5))
     full = refs.added(four, _ref(5, "background", "Kitchen"))
     assert [r.role for r in full] == ["subject"] * 4 + ["background"]
@@ -82,8 +82,8 @@ def test_five_slots_four_subjects_one_background_unique_labels() -> None:
         refs.added(four, _ref(5))
     with pytest.raises(refs.ReferenceRejected, match="one background"):
         refs.added((_ref(1, "background", "Room"),), _ref(2, "background", "Garden"))
-    with pytest.raises(refs.ReferenceRejected, match="labelled"):
-        refs.added((_ref(1, label="Anna"),), _ref(2, label="anna"))
+    # Post-S13 U3: the same label is the same person (one more photo), no longer a refused duplicate.
+    assert [r.label for r in refs.added((_ref(1, label="Anna"),), _ref(2, label="anna"))] == ["Anna", "Anna"]
     with pytest.raises(refs.ReferenceRejected, match="twice"):
         refs.check_set((_ref(1), _ref(1, label="Other")))
 

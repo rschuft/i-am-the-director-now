@@ -53,35 +53,108 @@ export function normalizedLabel(label: string): string {
   return label.split(/\s+/).filter(Boolean).join(" ");
 }
 
-/** Why one label is not acceptable among ``others`` (the other labels of the set), or null. */
-export function labelProblem(label: string, others: string[]): string | null {
+// Post-S13 U3 (the Owner's request of 2026-11-24): the name is optional, and the same name is the same person.
+// The server fills a blank name ("Person 1", "Background") and groups photos by name (domain/references.py);
+// these rules mirror it so the page can show the name a blank gets and the photos of one person.
+
+/** The panel's one line on what the name is for. */
+export const LABEL_HELP =
+  "Optional: the name you'll use for this person in your directions; use the same name for more photos of them.";
+
+/** What makes two names the same person: trimmed, whitespace collapsed, case-insensitive. */
+export function personKey(label: string): string {
+  return normalizedLabel(label).toLocaleLowerCase();
+}
+
+/**
+ * The names the server stores for ``items`` (in order): a typed name as typed, a blank subject "Person <n>" by its
+ * person's place (skipping a number a typed name uses), a blank background "Background".
+ */
+export function filledLabels(items: LabelledRole[]): string[] {
+  const out = items.map((i) => normalizedLabel(i.label));
+  const used = new Set(out.filter(Boolean).map(personKey));
+  const seen = new Set<string>();
+  let place = 0;
+  items.forEach((item, n) => {
+    if (item.role !== "subject") return;
+    const key = personKey(item.label);
+    if (key && seen.has(key)) return; // one more photo of a person already counted
+    if (key) seen.add(key);
+    place += 1;
+    if (key) return;
+    let k = place;
+    while (used.has(personKey(`Person ${k}`))) k += 1;
+    out[n] = `Person ${k}`;
+    used.add(personKey(out[n]));
+  });
+  items.forEach((item, n) => {
+    if (item.role !== "background" || out[n]) return;
+    let label = "Background";
+    for (let k = 2; used.has(personKey(label)); k += 1) label = `Background ${k}`;
+    used.add(personKey(label));
+    out[n] = label;
+  });
+  return out;
+}
+
+/** How many photos the person of each item has (1 for the background and for a person with one photo). */
+export function photoCounts(items: LabelledRole[]): number[] {
+  const labels = filledLabels(items);
+  const counts = new Map<string, number>();
+  items.forEach((item, n) => {
+    if (item.role === "subject") counts.set(personKey(labels[n]), (counts.get(personKey(labels[n])) ?? 0) + 1);
+  });
+  return items.map((item, n) => (item.role === "subject" ? (counts.get(personKey(labels[n])) ?? 1) : 1));
+}
+
+/** The chip of a person with several photos ("2 photos of Anna"), or null. */
+export function personChip(items: LabelledRole[], index: number): string | null {
+  const count = photoCounts(items)[index];
+  return count > 1 ? `${count} photos of ${filledLabels(items)[index]}` : null;
+}
+
+function persons(items: LabelledRole[]): number {
+  const labels = filledLabels(items);
+  return new Set(items.flatMap((item, n) => (item.role === "subject" ? [personKey(labels[n])] : []))).size;
+}
+
+/**
+ * Why one name is not acceptable for a reference of ``role`` among ``others`` (the rest of the set), or null.
+ * Blank is fine (it is filled), and so is a name another subject has (the same person); a background's name is
+ * never a person's.
+ */
+export function labelProblem(label: string, role: ReferenceRole, others: LabelledRole[]): string | null {
   const text = normalizedLabel(label);
-  if (!text) return "Give each reference a short label, for example a name.";
-  if (text.length > MAX_LABEL_CHARS) return `A label is at most ${MAX_LABEL_CHARS} characters.`;
-  if (/[<>{}\u0000-\u001f\u007f]/.test(text)) return "A label cannot contain < > { } or control characters.";
-  const folded = text.toLocaleLowerCase();
-  if (others.some((o) => normalizedLabel(o).toLocaleLowerCase() === folded)) return `Two references are labelled “${text}”.`;
+  if (!text) return null;
+  if (text.length > MAX_LABEL_CHARS) return `A name is at most ${MAX_LABEL_CHARS} characters.`;
+  if (/[<>{}\u0000-\u001f\u007f]/.test(text)) return "A name cannot contain < > { } or control characters.";
+  const key = personKey(text);
+  const clash = others.some((o) => o.role !== role && (o.role === "background" || role === "background") && personKey(o.label) === key);
+  if (clash) return `“${text}” is a person's name: give the background another one.`;
   return null;
 }
 
 /** Why a whole set is not acceptable, or null. */
 export function setProblem(items: LabelledRole[]): string | null {
   if (items.length > MAX_REFERENCES) return `A scene has at most ${MAX_REFERENCES} references.`;
-  if (items.filter((i) => i.role === "subject").length > MAX_SUBJECTS) return `At most ${MAX_SUBJECTS} references are subjects.`;
+  if (persons(items) > MAX_SUBJECTS) return `At most ${MAX_SUBJECTS} people (photos with the same name are one person).`;
   if (items.filter((i) => i.role === "background").length > 1) return "At most one reference is the background.";
   for (let i = 0; i < items.length; i++) {
-    const others = items.filter((_, j) => j !== i).map((o) => o.label);
-    const problem = labelProblem(items[i].label, others);
+    const others = items.filter((_, j) => j !== i);
+    const problem = labelProblem(items[i].label, items[i].role, others);
     if (problem) return problem;
   }
   return null;
 }
 
-/** Whether one more reference of ``role`` fits the set. */
-export function canAdd(items: { role: ReferenceRole }[], role: ReferenceRole): boolean {
+/** Whether one more reference of ``role`` (named ``label``; blank: a new person) fits the set. */
+export function canAdd(items: LabelledRole[], role: ReferenceRole, label = ""): boolean {
   if (items.length >= MAX_REFERENCES) return false;
-  const count = items.filter((i) => i.role === role).length;
-  return role === "subject" ? count < MAX_SUBJECTS : count < 1;
+  if (role === "background") return items.filter((i) => i.role === "background").length < 1;
+  const key = personKey(label);
+  const labels = filledLabels(items);
+  if (key && items.some((item, n) => item.role === "subject" && personKey(labels[n]) === key)) return true;
+  return persons(items) < MAX_SUBJECTS;
 }
 
 /** ``list`` with the item at ``index`` moved by ``delta`` places (clamped); a new array. */
@@ -94,10 +167,20 @@ export function moved<T>(list: readonly T[], index: number, delta: number): T[] 
   return out;
 }
 
-/** The one-line summary of the panel: the labels in slot order, or the default. */
-export function summaryText(slots: { label: string; status: string }[], implicitLabel: string): string {
+/** The one-line summary of the panel: the names in slot order (a person once, with its photos), or the default. */
+export function summaryText(slots: { label: string; status: string; role?: string }[], implicitLabel: string): string {
   if (slots.length === 0) return `None: the ${implicitLabel.toLocaleLowerCase()} is reference 1`;
-  return slots.map((s) => (s.status === "ok" ? s.label : `${s.label} (${s.status})`)).join(" · ");
+  const items = slots.map((s) => ({ label: s.label, role: (s.role ?? "subject") as ReferenceRole }));
+  const counts = photoCounts(items);
+  const shown = new Set<string>();
+  const parts: string[] = [];
+  slots.forEach((s, n) => {
+    const key = `${items[n].role}:${personKey(s.label)}`;
+    if (s.status !== "ok") parts.push(`${s.label} (${s.status})`);
+    else if (!shown.has(key)) parts.push(counts[n] > 1 ? `${s.label} (${counts[n]} photos)` : s.label);
+    shown.add(key);
+  });
+  return parts.join(" · ");
 }
 
 export function roleText(role: string): string {
@@ -136,8 +219,10 @@ export function loraOptionText(lora: LoraLike, boundTo: string | null = null): s
 /** The triggers a direct prompt could carry: each usable subject bound to a loaded LoRA with a trigger. */
 export function boundTriggers(slots: BindableSlot[]): { label: string; trigger: string }[] {
   const out: { label: string; trigger: string }[] = [];
+  const seen = new Set<string>(); // post-S13 U3: a person with several photos once
   for (const s of slots) {
-    if (s.role === "subject" && s.status === "ok" && s.lora?.status === "bound" && s.lora.trigger) {
+    if (s.role === "subject" && s.status === "ok" && s.lora?.status === "bound" && s.lora.trigger && !seen.has(personKey(s.label))) {
+      seen.add(personKey(s.label));
       out.push({ label: s.label, trigger: s.lora.trigger });
     }
   }

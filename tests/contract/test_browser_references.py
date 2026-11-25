@@ -132,7 +132,7 @@ def test_the_reference_panel_in_each_state(edge, clips, tmp_path) -> None:
         page.get_by_test_id("seed-reference-files").set_input_files([str(images["ben"]), str(images["room"])])
         drafts = page.get_by_test_id("draft-item")
         expect(drafts).to_have_count(2)
-        expect(page.get_by_test_id("seed-start")).to_be_disabled()  # every reference needs a label
+        expect(page.get_by_test_id("seed-start")).to_be_enabled()  # post-S13 U3: a name is optional
         drafts.nth(0).get_by_test_id("draft-label").fill("Ben")
         drafts.nth(1).get_by_test_id("draft-label").fill("Room")
         drafts.nth(1).locator("select").select_option("background")
@@ -180,11 +180,12 @@ def test_the_reference_panel_in_each_state(edge, clips, tmp_path) -> None:
         page.wait_for_function("document.querySelectorAll('[data-testid=ref-item] img').length === 3")
         _shot(page, "i4-04-added-labelled-reordered-replaced")
 
-        # 4. A refused label (labels tell references apart) and all five slots in use.
+        # 4. A refused name (the background cannot take a person's name, post-S13 U3) and all five slots in use.
         _add(page, images["plain"], "Carla")
         expect(page.get_by_test_id("ref-item")).to_have_count(4)
-        page.get_by_test_id("ref-add-label").fill("anna")
-        expect(page.get_by_test_id("ref-add")).to_contain_text("Two references are labelled")
+        page.get_by_test_id("ref-add-label").fill("anna")  # post-S13 U3: a person's name for the background
+        page.get_by_test_id("ref-add").locator("select").select_option("background")
+        expect(page.get_by_test_id("ref-add")).to_contain_text("is a person's name")
         expect(page.get_by_test_id("ref-add-submit")).to_be_disabled()
         _shot(page, "i4-05-duplicate-label-refused")
         page.get_by_test_id("ref-add-label").fill("")

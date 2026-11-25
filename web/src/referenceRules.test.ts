@@ -3,7 +3,12 @@ import {
   USE_NOTE,
   canAdd,
   draftKey,
+  filledLabels,
   identityHoldNote,
+  LABEL_HELP,
+  personChip,
+  photoCounts,
+  triggerHint,
   choosableMechanisms,
   labelProblem,
   moved,
@@ -17,11 +22,15 @@ import {
 describe("reference set rules", () => {
   it("normalizes and checks labels", () => {
     expect(normalizedLabel("  Anna   Maria ")).toBe("Anna Maria");
-    expect(labelProblem("Anna", [])).toBeNull();
-    expect(labelProblem("   ", [])).toMatch(/label/);
-    expect(labelProblem("x".repeat(41), [])).toMatch(/40/);
-    expect(labelProblem("<b>", [])).toMatch(/cannot/);
-    expect(labelProblem("anna", ["Anna"])).toMatch(/Two references/);
+    expect(labelProblem("Anna", "subject", [])).toBeNull();
+    expect(labelProblem("x".repeat(41), "subject", [])).toMatch(/40/);
+    expect(labelProblem("<b>", "subject", [])).toMatch(/cannot/);
+    // Post-S13 U3: blank is fine (named automatically) and the same name is the same person.
+    expect(labelProblem("   ", "subject", [])).toBeNull();
+    expect(labelProblem("anna", "subject", [{ label: "Anna", role: "subject" }])).toBeNull();
+    // ... but the background's name is never a person's.
+    expect(labelProblem("anna", "background", [{ label: "Anna", role: "subject" }])).toMatch(/person's name/);
+    expect(labelProblem("Room", "subject", [{ label: "room", role: "background" }])).toMatch(/person's name/);
   });
 
   it("limits a set to five: four subjects and one background", () => {
@@ -33,9 +42,9 @@ describe("reference set rules", () => {
     expect(setProblem(full)).toBeNull();
     expect(canAdd(full, "background")).toBe(false);
     expect(setProblem([...full, { label: "F", role: "subject" }])).toMatch(/at most 5/);
-    expect(setProblem([...subjects, { label: "E", role: "subject" }])).toMatch(/4 references are subjects/);
+    expect(setProblem([...subjects, { label: "E", role: "subject" }])).toMatch(/4 people/);
     expect(setProblem([{ label: "R", role: "background" }, { label: "S", role: "background" }])).toMatch(/one reference/);
-    expect(setProblem([{ label: "", role: "subject" }])).toMatch(/label/);
+    expect(setProblem([{ label: "", role: "subject" }])).toBeNull(); // post-S13 U3: a blank name is filled
   });
 
   it("moves an item and summarizes the set", () => {
@@ -92,5 +101,51 @@ describe("draft reference keys (post-S13 U2)", () => {
     expect(typed.map((d) => draftKey(d.file))).toEqual(keys);
     expect(moved(typed, 1, -1).map((d) => draftKey(d.file))).toEqual([keys[1], keys[0]]);
     expect(typed.filter((d) => d.file !== a).map((d) => draftKey(d.file))).toEqual([keys[1]]);
+  });
+});
+
+describe("optional names, the same name is the same person (post-S13 U3)", () => {
+  const subject = (label: string) => ({ label, role: "subject" as const });
+  const background = (label: string) => ({ label, role: "background" as const });
+
+  it("fills a blank name the way the server does, never with a typed one", () => {
+    expect(filledLabels([subject(""), subject("Anna"), subject(""), background("")])).toEqual([
+      "Person 1",
+      "Anna",
+      "Person 3",
+      "Background",
+    ]);
+    expect(filledLabels([subject("Anna"), subject("anna"), subject("")])).toEqual(["Anna", "anna", "Person 2"]);
+    expect(filledLabels([subject(""), subject("Person 1")])).toEqual(["Person 2", "Person 1"]);
+    expect(filledLabels([subject("background"), background("")])).toEqual(["background", "Background 2"]);
+  });
+
+  it("groups the photos of one person and counts people against the subject cap", () => {
+    const set = [subject("Anna"), subject("Ben"), subject(" ANNA "), background("Kitchen")];
+    expect(photoCounts(set)).toEqual([2, 1, 2, 1]);
+    expect(personChip(set, 0)).toBe("2 photos of Anna");
+    expect(personChip(set, 1)).toBeNull();
+    const fourPeople = [subject("Anna"), subject("Ben"), subject("Carla"), subject("Dora")];
+    expect(setProblem([...fourPeople, subject("anna")])).toBeNull(); // five photos, four people
+    expect(setProblem([...fourPeople, subject("Emil")])).toMatch(/4 people/);
+    expect(setProblem([...fourPeople, subject("")])).toMatch(/4 people/); // a blank name is a new person
+    expect(canAdd(fourPeople, "subject")).toBe(false);
+    expect(canAdd(fourPeople, "subject", "dora")).toBe(true);
+    expect(canAdd([...fourPeople, subject("Dora")], "subject", "dora")).toBe(false); // five images
+    expect(summaryText([...set.map((s) => ({ ...s, status: "ok" }))], "Starting image")).toBe(
+      "Anna (2 photos) · Ben · Kitchen",
+    );
+  });
+
+  it("says what the name is for, and a person's trigger once", () => {
+    expect(LABEL_HELP).toBe(
+      "Optional: the name you'll use for this person in your directions; use the same name for more photos of them.",
+    );
+    const lora = { id: "anna-v1", trigger: "ohwx woman", status: "bound" };
+    const slots = [
+      { label: "Anna", role: "subject", status: "ok", lora },
+      { label: "Anna", role: "subject", status: "ok", lora },
+    ];
+    expect(triggerHint(slots)).toMatch(/type the triggers yourself: Anna: “ohwx woman”\. /);
   });
 });

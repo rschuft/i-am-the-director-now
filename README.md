@@ -276,8 +276,16 @@ and a seed prompt sent this way still starts from your image. *History* marks su
 directions *direct*.
 
 **Reference images.** A scene can have up to five **reference images** that show who is in it
-(up to four people, the *subjects*, and one *background*), each with a short label such as
-"Anna". Add them with the starting image (*Add reference image* in the starting-image panel)
+(up to four people, the *subjects*, and one *background*). Each can have a name, such as "Anna":
+**optional**, it is the name you use for that person in your directions; left blank, the app calls
+them "Person 1", "Person 2", ... (and the background "Background"), and you can keep saying "she"
+or "he". **The same name means the same person**: give two or more photos of someone the same name
+(capital letters do not matter) and they are one person with several photos ("2 photos of Anna");
+five images can then show four people. With identity hold through the reference sheet, a person's
+photos are panels next to each other under the one name; through the reference adapter, consecutive
+images with the same name; with identity hold off, the scene's description has one entry for that
+person written from all of the photos (2026-11-24, at the Owner's request).
+Add them with the starting image (*Add reference image* in the starting-image panel)
 or at any time later in **References**, the one-line summary under the direction box: open
 it to add, rename, change the role, replace, remove or reorder them (the arrows; the number
 on each thumbnail is its slot). A change applies from the next segment you direct. Without
@@ -549,7 +557,7 @@ The page uses the loopback HTTP API (S07):
 | Route | Purpose |
 |---|---|
 | `POST /api/seed` | Multipart `image` plus an optional `seed_prompt` (and `direct=true` to send it to LTX as typed). Image only = the image is the first scene (literal anchor); with a seed prompt, an opening action renders from it first. Starts a new scene at the size chosen in Settings; returns `epoch` and `revision`. |
-| `/api/references` | The current scene's reference images: `GET`; `POST` multipart `image`, `label`, `role` (`subject` or `background`) adds one; `PATCH /api/references/{id}` JSON `{"label", "role"}`; `PUT /api/references/{id}/image` multipart `image` replaces the image; `DELETE /api/references/{id}`; `PUT /api/references/order` JSON `{"order": [ids]}`. `POST /api/seed` also takes up to five `reference` images with a `references` JSON part `[{"label": "Anna", "role": "subject"}]`. A change applies from the next segment. |
+| `/api/references` | The current scene's reference images: `GET`; `POST` multipart `image`, `label` (optional: blank is named "Person N" / "Background"; the same label is the same person), `role` (`subject` or `background`) adds one; `PATCH /api/references/{id}` JSON `{"label", "role"}`; `PUT /api/references/{id}/image` multipart `image` replaces the image; `DELETE /api/references/{id}`; `PUT /api/references/order` JSON `{"order": [ids]}`. `POST /api/seed` also takes up to five `reference` images with a `references` JSON part `[{"label": "Anna", "role": "subject"}]`. A change applies from the next segment. |
 | `/api/cast` | The cast: `GET` (actors, photos, boxes, crops, captions, caption progress); `POST /api/cast/actors` `{"name"}`; `PATCH /api/cast/actors/{id}` `{"name", "trigger", "lora", "lora_training"}`; `DELETE` it; `POST /api/cast/actors/{id}/photos` multipart `image`; `PUT /api/cast/photos/{id}/box` `{"face": n}` or `{"box": {x, y, w, h}}`, plus `framing` (`head`/`body`) and `orientation` (`landscape`/`portrait`); `PATCH /api/cast/photos/{id}` `{"caption", "view"}`; `POST .../caption` drafts again; `DELETE` a photo. `GET /cast/{actor}/{file}` serves a photo or crop. `POST /api/references/actor` `{"actor"}` fills a subject of the current scene; `POST /api/seed` takes a `cast` part (a JSON list of actor ids). `POST /api/cast/actors/{id}/train` trains the actor's identity LoRA (202; 409 with the reason when it cannot start); `POST /api/cast/training/cancel` cancels it; `GET /api/cast` carries `training` (the running job, each actor's last job) and each actor's `training_set`; `GET /api/state` carries `renders_paused` while a LoRA trains. Reference sheets: `POST /api/cast/actors/{id}/sheet` makes every view (optionally `{"outfit": text}`: dressed in that outfit; 202; 409 with the reason, e.g. no image model), `POST .../sheet/views/{kind}/redo` renders one view again (optionally `{"face": photo id, "outfit": photo id or null}`: from the photos picked), `POST .../sheet/views/{kind}/use` uses it (`POST .../sheet/use-all`: every view), `POST /api/cast/sheets/cancel` cancels; `GET /api/cast` carries `sheets` (the job, the image model) and each actor's `sheet` (views with the photos each was made from, card). |
 | `POST /api/scene` | JSON `{"instruction": "...", "direct": false}`: the next direction (kept verbatim, at most 2000 characters; `"direct": true` = director off, sent as typed). Returns its `revision`. Sent before the scene's opening is committed, it waits. |
 | `POST /api/scene/redo` | JSON `{"slot": <the segment's first revision>, "instruction": "...", "direct": false, "hold": null}`: a new take of that segment of the current scene (the latest: a free new take; an earlier one: start and end kept). `202` with `revision` and `mode` (`latest` or `body`); `404` for no such segment; `409` with the reason when it cannot be made now. `GET /api/state` lists each segment's `takes`. |
@@ -960,7 +968,8 @@ trigger = "ohwx woman"
 1. Put the folder in place and (re)start the app; `diagnostics.models` shows it as `selected`.
 2. Give the scene a reference image of Anna as a **subject**, labelled `Anna` (*References*).
 3. In the open *References* panel, choose `anna · "ohwx woman"` in Anna's **Identity LoRA**
-   list. It applies from the next segment you direct, like any reference change.
+   list. It applies from the next segment you direct, like any reference change. Several photos
+   named `Anna` are one person: binding one binds them all, and the trigger goes in once per mention.
 
 **What the trigger does.** With the **director on**, the trigger is inserted, exactly as written
 in the manifest, after every place where the prompt names the person by her label: the scene's

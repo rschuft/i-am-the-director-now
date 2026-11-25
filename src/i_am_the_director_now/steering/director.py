@@ -436,21 +436,35 @@ def compose_reference_appearance(parts: Sequence[tuple[str, str, str]]) -> str:
 
     Subjects become "Label: description" joined with "; " (one sentence), without the sentences about the
     reference photo's surroundings; the background reference describes the setting, "Setting (Label):
-    description". Each description is shortened to its share of :data:`MAX_SCENE_APPEARANCE_CHARS`.
+    description". Each person's entry is shortened to its share of :data:`MAX_SCENE_APPEARANCE_CHARS`.
+
+    Post-S13 U3: subject parts with the same label (trimmed, case-insensitive) are one person with several
+    photos: ONE entry, named once, at the person's first photo, written from all of them (each photo's
+    description shortened to its part of the person's share, joined as sentences). With every label different
+    the text is exactly what it was before.
     """
     if not parts:
         return ""
-    share = max(80, (MAX_SCENE_APPEARANCE_CHARS - 16 * len(parts)) // len(parts) - 48)
-    subjects = []
-    settings = []
+    people: dict[str, list[tuple[str, str]]] = {}
+    places: list[tuple[str, str]] = []
     for role, label, text in parts:
-        short = _shortened(text if role == "background" else _person_only(text), share)
         if role == "background":
-            if not re.search(r"[.!?][\"')\]]*$", short):
-                short += "."
-            settings.append(f"Setting ({label}): {short}")
+            places.append((label, text))
         else:
-            subjects.append(f"{label}: {short.rstrip(' .;')}")
+            people.setdefault(" ".join(label.split()).casefold(), []).append((label, text))
+    entries = len(people) + len(places)
+    share = max(80, (MAX_SCENE_APPEARANCE_CHARS - 16 * entries) // entries - 48)
+    subjects = []
+    for photos in people.values():
+        each = share if len(photos) == 1 else max(80, share // len(photos))
+        texts = [_shortened(_person_only(text), each).rstrip(" .;") for _, text in photos]
+        subjects.append(f"{photos[0][0]}: " + ". ".join(t for t in texts if t))
+    settings = []
+    for label, text in places:
+        short = _shortened(text, share)
+        if not re.search(r"[.!?][\"')\]]*$", short):
+            short += "."
+        settings.append(f"Setting ({label}): {short}")
     out = "; ".join(subjects) + "." if subjects else ""
     return " ".join(part for part in (out, *settings) if part)
 

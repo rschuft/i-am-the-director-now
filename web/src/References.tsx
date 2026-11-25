@@ -21,7 +21,11 @@ import {
 import {
   canAdd,
   draftKey,
+  filledLabels,
+  LABEL_HELP,
   labelProblem,
+  personChip,
+  personKey,
   loraOptionText,
   MAX_LABEL_CHARS,
   MAX_REFERENCES,
@@ -85,6 +89,9 @@ export function ReferencePanel({ view, onChanged }: PanelProps) {
         <p className="field-note" data-testid="references-status">
           {statusLine(view.status)}
         </p>
+        <p className="field-note" data-testid="references-names">
+          Names: {LABEL_HELP}
+        </p>
         {bindings && view.lora_note && (
           <p className="field-note" data-testid="lora-note">
             {view.lora_note}
@@ -96,6 +103,7 @@ export function ReferencePanel({ view, onChanged }: PanelProps) {
               <ReferenceItem
                 key={slot.ref_id}
                 slot={slot}
+                chip={personChip(slots, index)}
                 others={slots.filter((s) => s.ref_id !== slot.ref_id)}
                 first={index === 0}
                 last={index === slots.length - 1}
@@ -123,6 +131,7 @@ export function ReferencePanel({ view, onChanged }: PanelProps) {
 
 interface ItemProps {
   slot: ReferenceSlotView;
+  chip: string | null; // post-S13 U3: "2 photos of Anna" for a person with several photos
   others: ReferenceSlotView[];
   first: boolean;
   last: boolean;
@@ -132,11 +141,12 @@ interface ItemProps {
   onRun: (change: () => Promise<unknown>) => Promise<void>;
 }
 
-function ReferenceItem({ slot, others, first, last, busy, loras, onMove, onRun }: ItemProps) {
+function ReferenceItem({ slot, chip, others, first, last, busy, loras, onMove, onRun }: ItemProps) {
   const [label, setLabel] = useState(slot.label);
   const replaceInput = useRef<HTMLInputElement>(null);
   useEffect(() => setLabel(slot.label), [slot.label]);
-  const problem = label !== slot.label ? labelProblem(label, others.map((o) => o.label)) : null;
+  // Post-S13 U3: blank is fine (the server names it again) and so is another photo's name (the same person).
+  const problem = label !== slot.label ? labelProblem(label, slot.role, others) : null;
   const warning = statusText(slot.status);
   const roleOptions: ReferenceRole[] = ["subject", "background"];
 
@@ -163,6 +173,8 @@ function ReferenceItem({ slot, others, first, last, busy, loras, onMove, onRun }
           data-testid="ref-label"
           value={label}
           maxLength={MAX_LABEL_CHARS}
+          placeholder="Name (optional)"
+          title={LABEL_HELP}
           aria-label={`Label of reference ${slot.slot}`}
           onChange={(e) => setLabel(e.target.value)}
           onBlur={saveLabel}
@@ -180,13 +192,18 @@ function ReferenceItem({ slot, others, first, last, busy, loras, onMove, onRun }
           onChange={(e) => void onRun(() => editReference(slot.ref_id, { role: e.target.value }))}
         >
           {roleOptions.map((role) => (
-            <option key={role} value={role} disabled={role !== slot.role && !canAdd(others, role)}>
+            <option key={role} value={role} disabled={role !== slot.role && !canAdd(others, role, slot.label)}>
               {roleText(role)}
             </option>
           ))}
         </select>
         {slot.role === "subject" && (loras.length > 0 || slot.lora) && (
           <LoraChoice slot={slot} others={others} loras={loras} busy={busy} onRun={onRun} />
+        )}
+        {chip && (
+          <span className="pill" data-testid="ref-person" title="The same name: one person with several photos">
+            {chip}
+          </span>
         )}
         {slot.actor_id && (
           <span className="pill" data-testid="ref-cast" title="Filled from the cast: the actor's photos, views and LoRA">
@@ -261,7 +278,7 @@ function LoraChoice({ slot, others, loras, busy, onRun }: LoraChoiceProps) {
         <option value="">None</option>
         {unavailable && binding && <option value={binding.id}>{binding.id} · not loaded</option>}
         {loras.map((lora) => {
-          const owner = others.find((o) => o.lora?.id === lora.id);
+          const owner = others.find((o) => o.lora?.id === lora.id && personKey(o.label) !== personKey(slot.label));
           return (
             <option key={lora.id} value={lora.id} disabled={owner !== undefined}>
               {loraOptionText(lora, owner?.label ?? null)}
@@ -380,8 +397,9 @@ function AddReference({ slots, busy, onAdd }: AddProps) {
   const [label, setLabel] = useState("");
   const [role, setRole] = useState<ReferenceRole>(canAdd(slots, "subject") ? "subject" : "background");
   const full = slots.length >= MAX_REFERENCES;
-  const problem = label ? labelProblem(label, slots.map((s) => s.label)) : null;
-  const fits = canAdd(slots, role);
+  const problem = labelProblem(label, role, slots);
+  const fits = canAdd(slots, role, label);
+  const named = filledLabels([...slots, { label, role }]).at(-1) ?? "";
 
   if (full) return <p className="field-note">All {MAX_REFERENCES} reference slots are in use.</p>;
   return (
@@ -402,7 +420,8 @@ function AddReference({ slots, busy, onAdd }: AddProps) {
         data-testid="ref-add-label"
         value={label}
         maxLength={MAX_LABEL_CHARS}
-        placeholder="Label, e.g. Anna"
+        placeholder={named}
+        title={LABEL_HELP}
         aria-label="Label of the new reference"
         onChange={(e) => setLabel(e.target.value)}
       />
@@ -414,7 +433,7 @@ function AddReference({ slots, busy, onAdd }: AddProps) {
         type="button"
         className="primary small"
         data-testid="ref-add-submit"
-        disabled={busy || !file || !label.trim() || problem !== null || !fits}
+        disabled={busy || !file || problem !== null || !fits}
         onClick={async () => {
           if (!file) return;
           await onAdd(file, label, role);
@@ -426,7 +445,11 @@ function AddReference({ slots, busy, onAdd }: AddProps) {
         Add
       </button>
       {file && <span className="seed-file ref-add-name">{file.name}</span>}
-      {!fits && <span className="ref-warning">{role === "background" ? "One background at most." : "Four subjects at most."}</span>}
+      {!fits && (
+        <span className="ref-warning">
+          {role === "background" ? "One background at most." : "Four people at most: name this photo like one of them."}
+        </span>
+      )}
       {problem && <span className="ref-warning">{problem}</span>}
     </div>
   );
@@ -441,6 +464,7 @@ interface DraftProps {
 
 export function DraftReferences({ drafts, onChange }: DraftProps) {
   const input = useRef<HTMLInputElement>(null);
+  const names = filledLabels(drafts); // post-S13 U3: what a blank name becomes
   const update = (index: number, patch: Partial<DraftReference>) =>
     onChange(drafts.map((d, i) => (i === index ? { ...d, ...patch } : d)));
 
@@ -449,16 +473,20 @@ export function DraftReferences({ drafts, onChange }: DraftProps) {
       <div className="ref-drafts-head">
         <span className="ref-drafts-title">References (optional)</span>
         <span className="field-note">
-          Up to {MAX_REFERENCES} images that show who is in the scene (and one background), each with a short label. Without
-          any, the starting image is reference 1. With Identity hold on (Settings) they condition every render;
-          otherwise they describe the scene.
+          Up to {MAX_REFERENCES} images that show who is in the scene (and one background). Without any, the starting
+          image is reference 1. With Identity hold on (Settings) they condition every render; otherwise they describe
+          the scene.
+        </span>
+        <span className="field-note" data-testid="seed-references-names">
+          Names: {LABEL_HELP}
         </span>
       </div>
       {drafts.length > 0 && (
         <ol className="ref-list">
           {drafts.map((draft, index) => {
             const others = drafts.filter((_, j) => j !== index);
-            const problem = draft.label ? labelProblem(draft.label, others.map((o) => o.label)) : null;
+            const problem = labelProblem(draft.label, draft.role, others);
+            const chip = personChip(drafts, index);
             return (
               <li key={draftKey(draft.file)} className="ref-item" data-testid="draft-item" data-slot={index + 1}>
                 <span className="ref-thumb">
@@ -471,7 +499,8 @@ export function DraftReferences({ drafts, onChange }: DraftProps) {
                     data-testid="draft-label"
                     value={draft.label}
                     maxLength={MAX_LABEL_CHARS}
-                    placeholder="Label, e.g. Anna"
+                    placeholder={names[index]}
+                    title={LABEL_HELP}
                     aria-label={`Label of reference ${index + 1}`}
                     onChange={(e) => update(index, { label: e.target.value })}
                   />
@@ -484,6 +513,11 @@ export function DraftReferences({ drafts, onChange }: DraftProps) {
                     <option value="subject">Subject</option>
                     <option value="background">Background</option>
                   </select>
+                  {chip && (
+                    <span className="pill" data-testid="draft-person" title="The same name: one person with several photos">
+                      {chip}
+                    </span>
+                  )}
                   {problem && <span className="ref-warning">{problem}</span>}
                 </span>
                 <span className="ref-actions">

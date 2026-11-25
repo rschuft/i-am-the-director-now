@@ -2,11 +2,20 @@
 
 Pure values and functions (no I/O); the coordinator and the runtime share them.
 
-A scene has up to :data:`MAX_REFERENCES` ordered slots: up to :data:`MAX_SUBJECTS` subjects and at most
+A scene has up to :data:`MAX_REFERENCES` ordered slots (images): up to :data:`MAX_SUBJECTS` persons and at most
 one background. Each slot holds one user-supplied image (a managed upload, normalized without metadata),
-a mandatory short label and a role. The slot number is the image's 1-based position: the index a later
+a short label and a role. The slot number is the image's 1-based position: the index a later
 prompt uses ("Image 1: Anna ..."). References are always the user's inputs, never model outputs or
 frames of the scene, and the scene's A0 stays the opening render's last frame.
+
+**Names** (post-S13 U3, the Owner's request of 2026-11-24). The label is optional: the name the user calls the
+person by in directions. A blank label is filled when the set changes (:func:`labelled`): subjects "Person 1",
+"Person 2", ... by the person's place among the set's persons (a number a typed label already uses is skipped),
+the background "Background"; it is then stored like a typed label, so the director and every record see it.
+**The same label means the same person**: subject slots whose labels match (trimmed, case-insensitive) are one
+person with several photos (:func:`persons`), stored with one spelling. The image cap counts slots, the subject cap
+persons; a person is bound to one identity LoRA at most (every one of its slots carries it), holds at most one cast
+actor, and the background's label is never a person's. Sets whose labels are all different read exactly as before.
 
 **Default.** With no references supplied, the starting image is implicitly reference 1 (a subject,
 labelled :data:`IMPLICIT_LABEL`): the scene's appearance description is written from it exactly as
@@ -68,6 +77,10 @@ STATUS_OK = "ok"
 STATUS_MISSING = "missing"
 STATUS_ALTERED = "altered"
 IMPLICIT_LABEL = "Starting image"
+AUTO_SUBJECT_LABEL = "Person {n}"  # post-S13 U3: a blank subject label
+AUTO_BACKGROUND_LABEL = "Background"  # post-S13 U3: a blank background label
+LABEL_HELP = ("Optional: the name you'll use for this person in your directions; use the same name for more photos "
+              "of them.")  # fmt: skip
 SOURCE_USER = "user"
 SOURCE_IMPLICIT = "implicit"
 CHANGE_USER = "user_supplied"
@@ -103,12 +116,17 @@ class ReferenceRejected(ValueError):
     """A reference change cannot be accepted (nothing changed)."""
 
 
-def checked_label(label: Any) -> str:
-    """A label as stored: trimmed, 1..:data:`MAX_LABEL_CHARS` characters, no control characters."""
+def checked_label(label: Any, *, blank: bool = False) -> str:
+    """A label as stored: trimmed, 1..:data:`MAX_LABEL_CHARS` characters, no control characters.
+
+    ``blank``: an empty label is accepted and returned as ``""`` (post-S13 U3: :func:`labelled` fills it).
+    """
     if not isinstance(label, str):
         raise ReferenceRejected("a reference needs a label")
     text = " ".join(label.split())
     if not text:
+        if blank:
+            return ""
         raise ReferenceRejected("a reference needs a short label, for example a name")
     if len(text) > MAX_LABEL_CHARS:
         raise ReferenceRejected(f"a reference label is at most {MAX_LABEL_CHARS} characters")
@@ -123,18 +141,80 @@ def checked_role(role: Any) -> str:
     return str(role)
 
 
+def person_key(label: str) -> str:
+    """What makes two subject labels the same person (post-S13 U3): trimmed, whitespace collapsed, case-folded."""
+    return " ".join(label.split()).casefold()
+
+
+def persons(references: Sequence[ReferenceImage]) -> list[list[ReferenceImage]]:
+    """The subjects grouped by person (post-S13 U3), persons in order of their first slot, photos in slot order.
+
+    A blank label (not yet filled by :func:`labelled`) is a person of its own.
+    """
+    groups: dict[str, list[ReferenceImage]] = {}
+    for n, r in enumerate(references):
+        if r.role == ROLE_SUBJECT:
+            groups.setdefault(person_key(r.label) or f"\x00{n}", []).append(r)
+    return list(groups.values())
+
+
+def labelled(references: Sequence[ReferenceImage], *, spelling_from: str | None = None,
+             newcomer: str | None = None) -> tuple[ReferenceImage, ...]:  # fmt: skip
+    """The set with every blank label filled and each person's slots made consistent (post-S13 U3); not checked.
+
+    Blank subject labels become ``Person <n>``, ``n`` the person's place among the set's persons (skipping a number
+    whose label is already in the set); a blank background label becomes ``Background`` (``Background 2`` ... if a
+    person is called that). A person's slots take one spelling: that of ``spelling_from`` (the slot just edited)
+    when it is one of them, else that of its first slot other than ``newcomer`` (a photo just added joins the
+    person as it is named); a cast actor's slot keeps the actor's spelling. A person whose slots name one identity LoRA between them has it on all of them.
+    """
+    items = list(references)
+    used = {person_key(r.label) for r in items if r.label}
+    filled: dict[str, str] = {}
+    for place, group in enumerate(persons(items), 1):
+        if group[0].label:
+            continue
+        n = place
+        while person_key(AUTO_SUBJECT_LABEL.format(n=n)) in used:
+            n += 1
+        label = AUTO_SUBJECT_LABEL.format(n=n)
+        used.add(person_key(label))
+        filled[group[0].ref_id] = label
+    for r in items:
+        if r.role == ROLE_BACKGROUND and not r.label:
+            n, label = 1, AUTO_BACKGROUND_LABEL
+            while person_key(label) in used:
+                n += 1
+                label = f"{AUTO_BACKGROUND_LABEL} {n}"
+            used.add(person_key(label))
+            filled[r.ref_id] = label
+    items = [replace(r, label=filled[r.ref_id]) if r.ref_id in filled else r for r in items]
+    changes: dict[str, dict[str, Any]] = {}
+    for group in persons(items):
+        source = next((r for r in group if r.ref_id == spelling_from), None)
+        source = source or next((r for r in group if r.actor_id is not None), None)  # a cast actor's name as cast
+        source = source or next((r for r in group if r.ref_id != newcomer), group[0])
+        loras = {r.lora_id for r in group if r.lora_id is not None}
+        for r in group:
+            change: dict[str, Any] = {}
+            if r.label != source.label:
+                change["label"] = source.label
+            if len(loras) == 1 and r.lora_id is None:
+                change["lora_id"] = next(iter(loras))
+            if change:
+                changes[r.ref_id] = change
+    return tuple(replace(r, **changes[r.ref_id]) if r.ref_id in changes else r for r in items)
+
+
 def check_set(references: Sequence[ReferenceImage]) -> tuple[ReferenceImage, ...]:
     """The set as given, if it satisfies every rule (else :class:`ReferenceRejected`)."""
     items = tuple(references)
     if len(items) > MAX_REFERENCES:
         raise ReferenceRejected(f"a scene has at most {MAX_REFERENCES} references")
-    subjects = sum(1 for r in items if r.role == ROLE_SUBJECT)
     backgrounds = sum(1 for r in items if r.role == ROLE_BACKGROUND)
-    if subjects > MAX_SUBJECTS:
-        raise ReferenceRejected(f"a scene has at most {MAX_SUBJECTS} subject references")
     if backgrounds > MAX_BACKGROUNDS:
         raise ReferenceRejected("a scene has at most one background reference")
-    ids, labels = set(), set()
+    ids = set()
     for r in items:
         if not isinstance(r, ReferenceImage):
             raise ReferenceRejected("not a reference image")
@@ -147,10 +227,18 @@ def check_set(references: Sequence[ReferenceImage]) -> tuple[ReferenceImage, ...
             raise ReferenceRejected(f"unknown reference status {r.status!r}")
         if r.ref_id in ids:
             raise ReferenceRejected("a reference image appears twice in the set")
-        if r.label.casefold() in labels:
-            raise ReferenceRejected(f"two references are labelled {r.label!r}; labels tell them apart")
         ids.add(r.ref_id)
-        labels.add(r.label.casefold())
+    people = persons(items)
+    if len(people) > MAX_SUBJECTS:
+        raise ReferenceRejected(f"a scene has at most {MAX_SUBJECTS} subjects (people: photos with the same name are "
+                                "one person)")  # fmt: skip
+    names = {person_key(group[0].label) for group in people}
+    for r in items:
+        if r.role == ROLE_BACKGROUND and person_key(r.label) in names:
+            raise ReferenceRejected(f"the background is labelled {r.label!r} like a person; give it another name")
+    for group in people:
+        if len({r.label for r in group}) > 1:
+            raise ReferenceRejected(f"the photos of {group[0].label!r} must carry the same spelling of the name")
     _check_bindings(items)
     _check_actors(items)
     return items
@@ -171,10 +259,13 @@ def _check_actors(items: Sequence[ReferenceImage]) -> None:
         kinds = [v.kind for v in r.views]
         if len(set(kinds)) != len(kinds) or not all(_SHA_RE.match(v.sha256) and v.path for v in r.views):
             raise ReferenceRejected("an actor's views are one per kind, each with its file and SHA-256")
+    for group in persons(items):  # post-S13 U3: one person is at most one cast actor
+        if len({r.actor_id for r in group if r.actor_id is not None}) > 1:
+            raise ReferenceRejected(f"two cast actors are named {group[0].label!r}; a name is one person")
 
 
 def _check_bindings(items: Sequence[ReferenceImage]) -> None:
-    """One identity LoRA per subject (the field holds one), one subject per LoRA, never a background."""
+    """One identity LoRA per person (on each of its slots), one person per LoRA, never a background."""
     owner: dict[str, str] = {}
     for r in items:
         if r.lora_id is None:
@@ -183,10 +274,14 @@ def _check_bindings(items: Sequence[ReferenceImage]) -> None:
             raise ReferenceRejected("an identity LoRA is named by its LoRA folder name")
         if r.role != ROLE_SUBJECT:
             raise ReferenceRejected(f"the background {r.label!r} cannot be bound to an identity LoRA; unbind it first")
-        if r.lora_id in owner:
+        if r.lora_id in owner and person_key(owner[r.lora_id]) != person_key(r.label):
             raise ReferenceRejected(f"identity LoRA {r.lora_id!r} is already bound to {owner[r.lora_id]!r}; a LoRA is "
-                                    "bound to one subject at a time (unbind it there first)")
-        owner[r.lora_id] = r.label
+                                    "bound to one person at a time (unbind it there first)")
+        owner.setdefault(r.lora_id, r.label)
+    for group in persons(items):  # post-S13 U3: every photo of a person carries the person's binding
+        if len({r.lora_id for r in group}) > 1:
+            raise ReferenceRejected(f"the photos of {group[0].label!r} are bound to different identity LoRAs; "
+                                    "unbind one first")
 
 
 # --- operations (each returns the complete new set; the coordinator checks it again) -------------
@@ -207,20 +302,35 @@ def added(references: Sequence[ReferenceImage], new: ReferenceImage,
         raise ReferenceRejected(f"a scene has at most {MAX_REFERENCES} references")
     at = len(items) if position is None else max(0, min(len(items), int(position) - 1))
     items.insert(at, new)
-    return check_set(items)
+    return check_set(labelled(items, newcomer=new.ref_id))
 
 
 def relabelled(references: Sequence[ReferenceImage], ref_id: str, label: str | None = None,
                role: str | None = None) -> tuple[ReferenceImage, ...]:  # fmt: skip
+    """Slot ``ref_id`` renamed (blank: named again automatically) or given another role (post-S13 U3).
+
+    A photo leaving a person who keeps other photos leaves the person's identity LoRA with them; it takes the
+    binding and the spelling of the person it joins. Another spelling of the same name respells the person.
+    """
     items = list(references)
     i = _index(items, ref_id)
-    changes: dict[str, str] = {}
+    old = items[i]
+    changes: dict[str, Any] = {}
     if label is not None:
-        changes["label"] = checked_label(label)
+        changes["label"] = checked_label(label, blank=True)
     if role is not None:
         changes["role"] = checked_role(role)
-    items[i] = replace(items[i], **changes)
-    return check_set(items)
+    moved_out = (old.role == ROLE_SUBJECT and (person_key(changes.get("label", old.label)) != person_key(old.label)
+                                               or changes.get("role", old.role) != ROLE_SUBJECT))  # fmt: skip
+    if moved_out and old.lora_id is not None:
+        stays = [r for r in items if r.ref_id != ref_id and r.role == ROLE_SUBJECT
+                 and person_key(r.label) == person_key(old.label)]  # fmt: skip
+        if stays:
+            changes["lora_id"] = None
+    items[i] = replace(old, **changes)
+    if moved_out:  # joining a person: that person's spelling; else a new spelling of the same person's name
+        return check_set(labelled(items, newcomer=ref_id))
+    return check_set(labelled(items, spelling_from=ref_id))
 
 
 def replaced(references: Sequence[ReferenceImage], ref_id: str, new: ReferenceImage) -> tuple[ReferenceImage, ...]:
@@ -258,7 +368,12 @@ def bound(references: Sequence[ReferenceImage], ref_id: str, lora_id: str | None
                                 + (", ".join(repr(x) for x in loaded) or "none"))  # fmt: skip
     if lora_id is not None and items[i].role != ROLE_SUBJECT:
         raise ReferenceRejected("only a subject reference can be bound to an identity LoRA")
-    items[i] = replace(items[i], lora_id=lora_id)
+    if items[i].role != ROLE_SUBJECT:
+        items[i] = replace(items[i], lora_id=lora_id)
+        return check_set(items)
+    person = person_key(items[i].label)  # post-S13 U3: the binding is the person's (all of its photos)
+    items = [replace(r, lora_id=lora_id) if r.role == ROLE_SUBJECT and person_key(r.label) == person else r
+             for r in items]  # fmt: skip
     return check_set(items)
 
 
@@ -449,7 +564,13 @@ def msr_slots(user: Sequence[tuple[Any, ReferenceImage]], starting: tuple[str, s
     ``{"slot", "source", "role", "label", "path", "ref_id", "sha256"}``; empty: nothing to send.
     """
     if user:
-        ordered = [u for u in user if u[1].role == ROLE_SUBJECT] + [u for u in user if u[1].role == ROLE_BACKGROUND]
+        # Post-S13 U3: a person's photos next to each other (persons in order of their first photo); with every
+        # label different this is the subjects as given.
+        subjects = [u for u in user if u[1].role == ROLE_SUBJECT]
+        order = {id(image): n for n, group in enumerate(persons([image for _, image in subjects]))
+                 for image in group}  # fmt: skip
+        subjects = sorted(subjects, key=lambda u: order[id(u[1])])  # stable: slot order within a person
+        ordered = subjects + [u for u in user if u[1].role == ROLE_BACKGROUND]
         slots = [{"slot": n, "source": SOURCE_USER, "role": image.role, "label": image.label, "path": str(item.path),
                   "ref_id": image.ref_id, "sha256": image.sha256} for n, (item, image) in enumerate(ordered, 1)]  # fmt: skip
         for slot, (_, image) in zip(slots, ordered, strict=True):

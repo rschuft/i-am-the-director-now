@@ -810,7 +810,7 @@ class SceneRuntime:
             raise SubmissionRejected(f"a scene has at most {refs.MAX_REFERENCES} references")
         for item in references:
             try:
-                refs.checked_label(item.label), refs.checked_role(item.role)
+                refs.checked_label(item.label, blank=True), refs.checked_role(item.role)
             except refs.ReferenceRejected as exc:
                 raise SubmissionRejected(str(exc)) from None
         if size is None:
@@ -828,7 +828,7 @@ class SceneRuntime:
             for actor_id in actors:
                 images.append(self._actor_reference(actor_id))
             try:
-                refs.check_set(images)
+                images = list(refs.check_set(refs.labelled(images)))  # post-S13 U3: blank names filled, persons
             except refs.ReferenceRejected as exc:
                 raise SubmissionRejected(str(exc)) from None
             if not isinstance(hold, bool):
@@ -872,8 +872,8 @@ class SceneRuntime:
         """A received reference image normalized into the managed uploads (raises AnchorError)."""
         ref_id = f"upload_{uuid.uuid4().hex[:16]}"  # see UPLOAD_ID_RE: served like the starting image
         done = self.media.normalize_reference(Path(source), self.media.uploads_root / f"{ref_id}.png")
-        return ReferenceImage(ref_id, refs.checked_role(role), refs.checked_label(label), os.path.realpath(done.path),
-                              done.sha256, done.width, done.height)  # fmt: skip
+        return ReferenceImage(ref_id, refs.checked_role(role), refs.checked_label(label, blank=True),
+                              os.path.realpath(done.path), done.sha256, done.width, done.height)  # fmt: skip
 
     @staticmethod
     def _drop_files(paths: Any) -> None:
@@ -910,7 +910,7 @@ class SceneRuntime:
         """Add a reference image to the current scene (from its next revision on)."""
         self._check_open()
         try:
-            refs.checked_label(label), refs.checked_role(role)
+            refs.checked_label(label, blank=True), refs.checked_role(role)
         except refs.ReferenceRejected as exc:
             raise SubmissionRejected(str(exc)) from None
         if len(self.references()) >= refs.MAX_REFERENCES:
