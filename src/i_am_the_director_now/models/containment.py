@@ -9,7 +9,9 @@ more than one contained video model"; the director is a role, not a model name. 
 LoRAs in ``lora\\<name>\\`` and (overrides only) the actors' trained LoRAs in ``trained\\<actor-n>\\``. A part folder holds
 one checkpoint or several (the U5 per-slot picker chooses; with no pick the first found). The scan reads exactly those
 sub-paths of a model folder and never lists the model folder itself (``trained\\`` is the Owner's private cast data: it is
-read only by the LoRA selection, and not at all when ``IATDN_DISABLE_OVERRIDES`` names ``trained``).
+read only by the LoRA selection, and not at all when ``IATDN_DISABLE_OVERRIDES`` names ``trained``). The system model's
+``training\\`` (post-S13 T1: the trainer's dev transformer, :func:`.layout.training_dir`) is not read here either: it is
+no render part, no LoRA and no part of a bundle's identity.
 
 * **Overlay** (as the image models, L6): ``overrides\\video\\<model>\\`` overlays ``downloaded\\video\\<model>\\`` part by
   part: a part's candidates are the override's files first (case-insensitive name order), then the system's (the

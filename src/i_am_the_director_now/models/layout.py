@@ -22,6 +22,10 @@ model name.
                                                        ``retired\\`` and ``.staging\\`` inside)
 ``<tree>\\video\\<model>\\video-model.toml``              optional: ``base`` (the model it inherits missing parts from),
                                                        ``family``
+``downloaded\\video\\<model>\\training\\``                the checkpoint the trainer starts from for that model (post-S13
+                                                       T1: ``ltx-2.5``'s dev transformer, ``diffusion_models\\...``,
+                                                       verified by ``models/training_assets.py``); training only:
+                                                       never a render part, never a LoRA, not in a bundle's identity
 ``<tree>\\language\\<model>\\``                          a language model (the director): its GGUF and its vision
                                                        projector (mmproj), original file names, told apart by header
 ``<tree>\\image\\<model>\\`` (``lora\\<name>\\`` inside)  an image-edit model and its LoRAs (L6)
@@ -49,6 +53,7 @@ DOWNLOADED, OVERRIDES, IMAGE, LORA = "downloaded", "overrides", "image", "lora"
 VIDEO, LANGUAGE = "video", "language"  # post-S13 L7: the kinds a model folder lives under
 TRAINED = "trained"  # post-S13 L7: overrides\video\<model>\trained\<actor-n>\
 TRAINED_RETIRED, TRAINED_STAGING = "retired", ".staging"  # inside trained\: never LoRAs themselves
+TRAINING = "training"  # post-S13 T1: downloaded\video\<model>\training\, the trainer's base checkpoint (not a part)
 SYSTEM, OVERRIDE = "system", "override"  # an entry's source: the system tree or the overlay (post-S13 L6)
 LTX_FAMILY = "ltx"
 LTX_BASE = "ltx-2.5"
@@ -131,6 +136,14 @@ def trained_dir(models: Path, model: str = TRAINING_BASE) -> Path:
     """Where the actors' LoRAs trained on ``model`` live (post-S13 L7, Owner decision 2026-11-25): an override, since
     the Owner made them; never ``downloaded\\``."""
     return model_dir(models, OVERRIDE, VIDEO, model) / TRAINED
+
+
+def training_dir(models: Path, model: str = TRAINING_BASE) -> Path:
+    """The training-only checkpoint folder of video model ``model`` (post-S13 T1, Owner decision 2026-11-25:
+    ``.local\\models\\training-dev\\`` moved into the system model): ``downloaded\\video\\<model>\\training\\``. A system
+    asset (pinned by the app, placed like the downloaded files), read only by the trainer; the model folder scan
+    (``models/containment.py``) reads named part folders only, so it is never a render part or a LoRA."""
+    return model_dir(models, SYSTEM, VIDEO, model) / TRAINING
 
 
 def lora_root(models: Path) -> Path:

@@ -519,7 +519,7 @@ or fictional characters. The app detects and proposes; you only correct.
    (the panel says so). The first training also prepares the trainer's own Python environment (about 15 s, needs the
    network once) and checks the training model (about 40 s); it needs the LTX-2.5 **dev** transformer
    (`ltx-2.5-22b-dev-transformer-bf16.safetensors`, 42 GB, the gated Lightricks/LTX-2.5 repository at the app's
-   revision) in `.local\models\training-dev\diffusion_models\` (the doctor checks it). Trained LoRAs are derivatives
+   revision) in `.local\models\downloaded\video\ltx-2.5\training\diffusion_models\` (the doctor checks it). Trained LoRAs are derivatives
    of LTX-2.x and fall under its Community License.
    **Photo backgrounds** (next to *Train LoRA*): *Keep the photos' backgrounds*, *Plain grey studio
    background*, *Varied plain backgrounds* or *Mask (learn the person only)* (the default). The middle two cut the person out of
@@ -817,7 +817,7 @@ Nothing below is committed; `.venv\` and `.local\` are Git-ignored.
 | `.local\cast\<actor>\` | The cast's photos and crops (PNG, no metadata); outside the media storage limit |
 | `.local\training\` | Actor LoRA training: `jobs\<job>\` (the copied crops, `dataset.json`, `config.json`, progress events), `results\<actor>-<n>\` (what each training learned: its samples and loss, removed with its LoRA). The trained LoRAs themselves live in the video model they were trained on: `.local\models\overrides\video\ltx-2.5\trained\<actor>-<n>\` (earlier versions in `trained\retired\`) |
 | `.local\tools\training-venv\` | The trainer's own Python environment, built on the first training (the app's `.venv` is unchanged) |
-| `.local\models\training-dev\` | The LTX-2.5 dev transformer, used only to train actor LoRAs |
+| `.local\models\downloaded\video\ltx-2.5\training\` | The LTX-2.5 dev transformer (`diffusion_models\`), used only to train actor LoRAs; contained in the app's video model it trains for, never one of its render parts (before post-S13 T1 `.local\models\training-dev\`, no longer read) |
 | `.local\logs\` | Logs: `gpu-worker.log`, `director-llama-server.log` (a new file at each start; the previous runs are kept as `.log.1` ... `.log.4`, at most 4 MiB each), `update.log`, `training.log` (the trainer's output) |
 
 ## Scene memory and restarts
@@ -899,6 +899,8 @@ contained in its own folder under its kind (`video`, `language`, `image`):
         video\ltx-2.5\                 the video model (LTX-2.5 distilled)
             transformer\  text_encoder\  video_vae\  audio_vae\  spatial_upscaler\
             lora\<lora name>\          its LoRAs (Ingredients, MSR)
+            training\                  the pinned dev transformer the Cast trains actor LoRAs from (training only,
+                                       never rendered with)
         language\gemma-4-E2B\          the director's language model and its vision projector (original names)
         image\<model>\                 an image-edit model (Qwen-Image-Edit-2511, FLUX.2 [klein] 4B)
             lora\<lora name>\          that model's LoRAs (camera angles, Lightning, ...)

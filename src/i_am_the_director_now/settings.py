@@ -171,8 +171,12 @@ class Settings:
 
     @property
     def training_models_dir(self) -> Path:
-        """Training-only model assets (post-S13 L1b): the LTX-2.5 dev transformer the trainer starts from."""
-        return self.local_dir / "models" / "training-dev"
+        """Training-only model assets (post-S13 L1b): the LTX-2.5 dev transformer the trainer starts from. Post-S13 T1
+        (the Owner's decision of 2026-11-25): contained in the system video model it trains for,
+        ``.local\\models\\downloaded\\video\\ltx-2.5\\training\\`` (``models.layout.training_dir``)."""
+        from i_am_the_director_now.models import layout
+
+        return layout.training_dir(self.models_downloaded_dir.parent)
 
     @property
     def face_detector_dir(self) -> Path:

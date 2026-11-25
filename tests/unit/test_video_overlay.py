@@ -361,6 +361,37 @@ def test_a_model_folder_is_never_listed_itself(site, monkeypatch) -> None:  # no
         assert models_of(site) / tree / "video" / "ltx-2.5" not in listed
 
 
+def test_the_training_checkpoint_folder_is_no_part_no_lora_and_keeps_the_bundle_ids(site, monkeypatch) -> None:  # noqa: F811
+    """Post-S13 T1: the trainer's dev transformer lives in the system video model, ``downloaded\\video\\ltx-2.5\\
+    training\\`` (``Settings.training_models_dir``); the model scan never reads that folder, so nothing in it is a render
+    part or a LoRA, and every bundle id stays what it was without it."""
+    from i_am_the_director_now.models import training_assets as assets
+
+    move_to_new_layout(site)
+    models = models_of(site)
+    before = [select_bundle(site.settings, "ltx", picks={}), select_ingredients_bundle(site.settings, picks={})]
+    training = models / "downloaded" / "video" / "ltx-2.5" / "training"
+    assert site.settings.training_models_dir == training == layout.training_dir(models)
+    dev = assets.asset_path(site.settings)
+    assert dev == training / "diffusion_models" / "ltx-2.5-22b-dev-transformer-bf16.safetensors"
+    tmo.write_safetensors(dev, STRUCT["transformer"], fill=5)  # a transformer-shaped checkpoint
+    tmo.write_safetensors(training / "lora" / "x" / "lora.safetensors", GOOD)  # even a LoRA-shaped folder inside
+    (training / ".cache" / "huggingface" / "download").mkdir(parents=True)
+    assert assets.status(site.settings)["state"] == "wrong-size"  # the trainer's check finds it at the new place
+    listed: list[Path] = []
+    real = Path.iterdir
+    monkeypatch.setattr(Path, "iterdir", lambda self: listed.append(self) or real(self))
+    after = [select_bundle(site.settings, "ltx", picks={}), select_ingredients_bundle(site.settings, picks={})]
+    assert [b.bundle_id for b in after] == [b.bundle_id for b in before]
+    assert not [p for p in listed if p == training or training in p.parents]  # never read by the scan
+    files = [f.path for b in after for f in b.identity] + [f.path for m in after[0].catalog for part in m.parts.values()
+                                                            for f in part]  # fmt: skip
+    assert files and not [p for p in files if training in Path(p).parents]
+    assert not [lo for b in after for lo in b.loras if training in Path(lo.path).parents]
+    assert not [f for m in after[0].catalog for f in m.loras if f.path == training or training in f.path.parents]
+    assert [m.name for m in after[0].catalog] == ["ltx-2.5"] and not [s for s in after[0].slots if "training" in s.slot]
+
+
 # --- the downloader places a file in its part folder -----------------------------------------------------------------
 
 

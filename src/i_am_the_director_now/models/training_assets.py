@@ -4,9 +4,11 @@
   the app's LTX bundle (``models.lock.json`` ``ltx``), 42,018,190,584 bytes, SHA-256 from the Hub's LFS record
   (verified against the bytes on the target machine, 2026-11-22). Gated like the rest of LTX-2.5 (the LTX-2 Community
   License). The app renders with the distilled transformer; LoRAs are trained on the dev model, as upstream does.
-* **Location.** ``.local\\models\\training-dev\\diffusion_models\\`` (:attr:`Settings.training_models_dir`), next to the
-  downloaded bundles, never the override folders. The text encoder and the video VAE the trainer also needs are the
-  downloaded LTX bundle's own (``.local\\models\\downloaded\\ltx``), read-only.
+* **Location.** ``.local\\models\\downloaded\\video\\ltx-2.5\\training\\diffusion_models\\``
+  (:attr:`Settings.training_models_dir`, ``models.layout.training_dir``; post-S13 T1, the Owner's decision of
+  2026-11-25: contained in the system video model it trains for, before T1 ``.local\\models\\training-dev\\``, which is
+  no longer read), never the override folders and never a render part. The text encoder and the video VAE the trainer
+  also needs are the downloaded LTX bundle's own (``.local\\models\\downloaded\\video\\ltx-2.5``), read-only.
 * **Verification.** :func:`verified_transformer` checks size and SHA-256 before a training uses the file; the 42 GB
   hash (about 40 s) is done once and remembered in ``.local\\cache\\training-assets.json`` keyed by path, size and
   modification time, so a changed file is hashed again. The doctor reports the asset (``models.training``) from that

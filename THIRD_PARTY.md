@@ -59,7 +59,8 @@ before every use. Licence read 2026-11-22 from the zoo repository at that commit
 Actor LoRA training starts from the LTX-2.5 **dev** transformer, `diffusion_models/ltx-2.5-22b-dev-transformer-bf16.safetensors`
 of `Lightricks/LTX-2.5` (gated) at 49b093a39c19169a8a81721dcc541e07e945232f (the LTX bundle's revision),
 42,018,190,584 bytes, SHA-256 `792a2bad501ca03262c0bc2ce7a2949e85b142ce18e30894aad5bc849c8e7584` (Hub LFS record,
-confirmed against the bytes on the target machine 2026-11-22), in `.local\models\training-dev\`; license: the LTX-2.x
+confirmed against the bytes on the target machine 2026-11-22), in `.local\models\downloaded\video\ltx-2.5\training\`
+(post-S13 T1; before, `.local\models\training-dev\`); license: the LTX-2.x
 Community License Agreement, https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x. **The identity LoRAs the app
 trains (`.local\models\overrides\video\ltx-2.5\trained\`; before post-S13 L7 `.local\training\loras\`) are derivatives of LTX-2.x** and fall under that license; they are the user's own
 files and never leave the machine.

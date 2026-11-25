@@ -265,7 +265,9 @@ def test_the_doctor_reports_the_training_assets(tmp_path, monkeypatch) -> None:
     settings = Settings(repo_root=tmp_path / "clone")
     ctx = SimpleNamespace(settings=settings)
     check = doctor.check_training(ctx)
-    assert check.status == "WARN" and "cannot train actor LoRAs" in check.detail and "training-dev" in check.fix
+    assert check.status == "WARN" and "cannot train actor LoRAs" in check.detail
+    # post-S13 T1: the fix names the folder inside the system video model
+    assert str(Path(".local", "models", "downloaded", "video", "ltx-2.5", "training", "diffusion_models")) in check.fix
     monkeypatch.setattr(assets, "status", lambda s, a=assets.DEV_TRANSFORMER: {"state": "verified"})
     assert doctor.check_training(ctx).status == "OK"
 
