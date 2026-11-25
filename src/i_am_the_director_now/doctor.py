@@ -487,7 +487,7 @@ def check_image_models(ctx: Context) -> Check:
     model = chosen.model
     loras = [x.id for x in (chosen.angle, chosen.fast) if x is not None]
     used = f"sheets use {model.id}" + (f" with LoRA {' + '.join(loras)}" if loras else "")
-    used += " (the first found; a pick in Settings > Models in use replaces it)"
+    used += " (the first found; a pick in Settings → Models replaces it)"
     moves = sorted({(x.where, x.move_to) for x in (*found.models, *found.loras) if x.move_to})
     if moves:
         return Check(name, WARN, f"{detect.summary(found)}; {used}; in the old layout (used as before): "
@@ -557,7 +557,7 @@ def check_overrides(ctx: Context) -> Check:
     if old:
         return Check("overrides", WARN, "; ".join(f"{layout.shown(p, models)} is the old layout (used as before; "
                                                   f"its contents belong in .local\\models\\{d})" for p, d in old),
-                     "move the folders as Settings > Models in use and models.image list them")  # fmt: skip
+                     "move the folders as Settings → Models and models.image list them")  # fmt: skip
     off = f"; {DISABLED}: {', '.join(ignored)} ({DISABLED_REASON})" if ignored else ""
     if not used:
         return Check("overrides", OK, f"none (the downloaded models are used){off}")

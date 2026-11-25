@@ -72,7 +72,7 @@ describe("where and how an actor is used next (post-S13 C2e)", () => {
     const off = sheetUseText(true, { active: false, mechanism: "ingredients" });
     expect(off).toBe(
       "Reference sheet: not used now. Only Identity hold through Ingredients (experimental, off by default) uses it: " +
-        "Settings → Identity hold.",
+        "Settings → Identity and look → Identity hold.",
     );
     expect(sheetUseText(true, null)).toBe(off);
     expect(sheetUseText(true, { active: true, mechanism: "msr" })).toBe(off);

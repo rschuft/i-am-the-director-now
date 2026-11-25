@@ -93,6 +93,7 @@ class App(player.App):
 
 def _open_models(page):  # noqa: ANN001, ANN202
     page.get_by_test_id("settings-open").click()
+    page.get_by_test_id("settings-tab-models").click()  # 2026-11-24: Settings -> Models
     section = page.get_by_test_id("settings-models")
     expect(section.get_by_test_id("model-video_vae")).to_be_visible(timeout=TIMEOUT * 1000)
     section.get_by_test_id("model-video_vae").scroll_into_view_if_needed()

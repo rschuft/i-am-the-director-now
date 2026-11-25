@@ -1,10 +1,12 @@
 // The Settings window (post-S13 D-ui): the render size for the next new scene, identity hold (post-S13
 // I5), hold opening look (post-S13 T1), the models in use with their pickers (post-S13 U5) and the editable
-// built-in prompts, each with "Restore original".
+// built-in prompts, each with "Restore original". Since the Owner's request of 2026-11-24 ("tab navigation for the
+// conceptual groupings of concerns") its sections sit on tabs (settingsTabs.ts): General, Identity and look, Models,
+// Prompts, Storage; the last tab is remembered in this browser and "#settings/<tab>" links open a tab.
 // Everything is read and written through the local API; a prompt edit applies at the next direction,
 // identity hold and hold opening look at the next segment, a size at the next new scene.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
   ApiError,
   fetchSettings,
@@ -23,6 +25,7 @@ import {
   type ToneHold,
 } from "./api";
 import { DeleteButton } from "./Delete";
+import { SETTINGS_TABS, nextTab, rememberTab, rememberedTab, type SettingsTab } from "./settingsTabs";
 import { ModelsInUseSection } from "./ModelsInUse";
 import { splitNote } from "./partRules";
 import { IDENTITY_HOLD_CAVEAT, choosableMechanisms, identityHoldNote } from "./referenceRules";
@@ -43,12 +46,36 @@ interface SettingsDialogProps {
   snapshot: StateSnapshot | null;
   onClose: () => void;
   onToneHold?: () => void; // the switch changed (the page refreshes its direction hint)
+  tab?: SettingsTab | null; // a deep link's tab (null: the tab this viewer last opened)
 }
 
-export function SettingsDialog({ snapshot, onClose, onToneHold }: SettingsDialogProps) {
+function browserStorage(): Storage | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function SettingsDialog({ snapshot, onClose, onToneHold, tab: linked = null }: SettingsDialogProps) {
   const [settings, setSettings] = useState<SettingsView | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<SettingsTab>(() => linked ?? rememberedTab(browserStorage()));
   const dialog = useRef<HTMLDivElement>(null);
+  const tabRefs = useRef<Partial<Record<SettingsTab, HTMLButtonElement | null>>>({});
+
+  useEffect(() => {
+    if (linked) setTab(linked); // a link followed while the window is open
+  }, [linked]);
+  useEffect(() => rememberTab(browserStorage(), tab), [tab]);
+
+  const onTabKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    const next = nextTab(tab, event.key);
+    if (!next) return;
+    event.preventDefault();
+    setTab(next);
+    tabRefs.current[next]?.focus();
+  };
 
   useEffect(() => {
     let live = true;
@@ -89,26 +116,64 @@ export function SettingsDialog({ snapshot, onClose, onToneHold }: SettingsDialog
             Close
           </button>
         </div>
+        <div className="settings-tabs" role="tablist" aria-label="Settings" data-testid="settings-tabs" onKeyDown={onTabKey}>
+          {SETTINGS_TABS.map((t) => (
+            <button
+              key={t.id}
+              ref={(el) => {
+                tabRefs.current[t.id] = el;
+              }}
+              type="button"
+              role="tab"
+              id={`settings-tab-${t.id}`}
+              aria-selected={tab === t.id}
+              aria-controls={`settings-panel-${t.id}`}
+              tabIndex={tab === t.id ? 0 : -1}
+              className={`settings-tab ${tab === t.id ? "on" : ""}`}
+              data-testid={`settings-tab-${t.id}`}
+              title={t.sections.join(", ")}
+              onClick={() => setTab(t.id)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
         {error && <p className="field-error">{error}</p>}
-        {!settings && !error && <p className="field-note">Loading…</p>}
-        {settings && (
-          <>
-            <SizeSection settings={settings} snapshot={snapshot} onChanged={(next) => setSettings({ ...settings, size: { ...settings.size, next } })} />
-            <IdentityHoldSection hold={settings.identity_hold ?? null} onChanged={(hold) => setSettings({ ...settings, identity_hold: hold })} />
-            {settings.split && (
-              <SplitSection split={settings.split} onChanged={(split) => setSettings({ ...settings, split })} />
-            )}
-            {settings.tone_hold && (
-              <ToneHoldSection
-                hold={settings.tone_hold}
-                onChanged={(hold) => {
-                  setSettings({ ...settings, tone_hold: hold });
-                  onToneHold?.();
-                }}
-              />
-            )}
-            <ModelsInUseSection />
-            <section className="settings-section">
+        <div
+          className="settings-panel"
+          role="tabpanel"
+          id={`settings-panel-${tab}`}
+          aria-labelledby={`settings-tab-${tab}`}
+          data-testid="settings-panel"
+          data-tab={tab}
+          tabIndex={0}
+        >
+          {!settings && !error && tab !== "storage" && <p className="field-note">Loading…</p>}
+          {settings && tab === "general" && (
+            <>
+              <SizeSection settings={settings} snapshot={snapshot} onChanged={(next) => setSettings({ ...settings, size: { ...settings.size, next } })} />
+              {settings.split && (
+                <SplitSection split={settings.split} onChanged={(split) => setSettings({ ...settings, split })} />
+              )}
+            </>
+          )}
+          {settings && tab === "identity" && (
+            <>
+              <IdentityHoldSection hold={settings.identity_hold ?? null} onChanged={(hold) => setSettings({ ...settings, identity_hold: hold })} />
+              {settings.tone_hold && (
+                <ToneHoldSection
+                  hold={settings.tone_hold}
+                  onChanged={(hold) => {
+                    setSettings({ ...settings, tone_hold: hold });
+                    onToneHold?.();
+                  }}
+                />
+              )}
+            </>
+          )}
+          {tab === "models" && <ModelsInUseSection />}
+          {settings && tab === "prompts" && (
+            <section className="settings-section" data-testid="settings-prompts">
               <h3>Prompts</h3>
               <p className="field-note">
                 Each prompt starts as the shipped original. An edit applies from the next direction on (never to a
@@ -118,22 +183,24 @@ export function SettingsDialog({ snapshot, onClose, onToneHold }: SettingsDialog
                 <PromptEditor key={p.id} prompt={p} onSaved={replacePrompt} />
               ))}
             </section>
-          </>
-        )}
-        <section className="settings-section" data-testid="settings-scenes">
-          <h3>Scenes</h3>
-          <p className="field-note">
-            Delete every scene, with its history, its videos and its exports, to free their disk space. The cast,
-            actors, trained LoRAs, reference sheets, these settings and the models are kept. You confirm first.
-          </p>
-          <DeleteButton
-            target={{ kind: "all" }}
-            label="Delete all scenes…"
-            title="Delete every scene and its history (asks first)"
-            className="secondary small danger"
-            testId="delete-all"
-          />
-        </section>
+          )}
+          {tab === "storage" && (
+            <section className="settings-section" data-testid="settings-scenes">
+              <h3>Scenes</h3>
+              <p className="field-note">
+                Delete every scene, with its history, its videos and its exports, to free their disk space. The cast,
+                actors, trained LoRAs, reference sheets, these settings and the models are kept. You confirm first.
+              </p>
+              <DeleteButton
+                target={{ kind: "all" }}
+                label="Delete all scenes…"
+                title="Delete every scene and its history (asks first)"
+                className="secondary small danger"
+                testId="delete-all"
+              />
+            </section>
+          )}
+        </div>
       </div>
     </div>
   );

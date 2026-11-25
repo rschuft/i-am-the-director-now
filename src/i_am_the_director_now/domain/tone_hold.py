@@ -54,7 +54,7 @@ CAVEAT = (
 )
 DIRECT_NOTE = (
     "Hold opening look is on: with the director off, a lighting change you type is held back toward the scene's "
-    "look. Turn the director on for it, or switch the hold off in Settings."
+    "look. Turn the director on for it, or switch the hold off in Settings → Identity and look."
 )
 
 

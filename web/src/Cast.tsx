@@ -68,6 +68,8 @@ import {
   loraStatusText,
   loraUseText,
   sceneUseText,
+  SHEET_SETTING,
+  SHEET_SETTING_TAB,
   sheetUseText,
   triggerHelp,
   triggerProblem,
@@ -77,6 +79,7 @@ import {
   type Orientation,
 } from "./castRules";
 import { publishCastActors } from "./castStore";
+import { settingsHash } from "./settingsTabs";
 
 const ACCEPT = "image/png,image/jpeg,image/webp";
 const FRAME_H = 200; // post-S13 C2a: a photo's frame height in the grid (was 360): compact cards
@@ -86,6 +89,21 @@ function message(err: unknown): string {
   if (err instanceof ApiError) return err.message;
   if (err instanceof Error) return err.message;
   return String(err);
+}
+
+/** The actor card's sheet line; where it names the Settings place, that place is a link that opens its tab. */
+function SheetUse({ text }: { text: string }) {
+  const at = text.indexOf(SHEET_SETTING);
+  if (at < 0) return <p data-testid="actor-use-sheet">{text}</p>;
+  return (
+    <p data-testid="actor-use-sheet">
+      {text.slice(0, at)}
+      <a href={settingsHash(SHEET_SETTING_TAB)} data-testid="actor-use-sheet-settings">
+        {SHEET_SETTING}
+      </a>
+      {text.slice(at + SHEET_SETTING.length)}
+    </p>
+  );
 }
 
 function pending(view: CastView | null): boolean {
@@ -430,7 +448,7 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScene, hold
         <p data-testid="actor-use-next">{sceneUseText(actor.name, actor.ready, hasScene)}</p>
         <p data-testid="actor-use-lora">{loraUseText(actor.name, actor.lora_id, actor.lora_loaded)}</p>
         {sheetUseText(Boolean(actor.sheet?.accepted), hold) && (
-          <p data-testid="actor-use-sheet">{sheetUseText(Boolean(actor.sheet?.accepted), hold)}</p>
+          <SheetUse text={sheetUseText(Boolean(actor.sheet?.accepted), hold) ?? ""} />
         )}
       </div>
       <TrainingPanel actor={actor} view={view} busy={busy} run={run} />

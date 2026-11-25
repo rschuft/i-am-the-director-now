@@ -145,7 +145,14 @@ def test_make_use_and_redo_a_reference_sheet(edge, clips, tmp_path) -> None:
         # Post-S13 C2e: the actor card says plainly that the sheet is unused while Identity hold (Ingredients) is off.
         expect(page.get_by_test_id("actor-use-sheet")).to_have_text(
             "Reference sheet: not used now. Only Identity hold through Ingredients (experimental, off by default) uses "
-            "it: Settings → Identity hold.")
+            "it: Settings → Identity and look → Identity hold.")
+        # 2026-11-24: that place is a link that opens Settings on its tab (over the Cast screen).
+        page.get_by_test_id("actor-use-sheet-settings").click()
+        expect(page.get_by_test_id("settings-tab-identity")).to_have_attribute("aria-selected", "true")
+        expect(page.get_by_test_id("settings-panel")).to_have_attribute("data-tab", "identity")
+        page.get_by_test_id("settings-close").click()
+        expect(page.get_by_test_id("settings")).to_have_count(0)
+        assert page.evaluate("location.hash") == ""
         _shot(page, "l1c-05-sheet-used")
 
         side = page.locator('[data-testid="sheet-view"][data-kind="side"]')

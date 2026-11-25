@@ -39,6 +39,7 @@ import { setProblem, triggerHint } from "./referenceRules";
 import { toneDirectHint } from "./toneRules";
 import { SettingsDialog } from "./Settings";
 import { SeedFrame } from "./SeedFrame";
+import { tabFromHash, type SettingsTab } from "./settingsTabs";
 import { StartImage, StartModes, useStartView } from "./StartImage";
 import { canStart, MODE_HELP, type StartMode, type StartResultView } from "./startRules";
 import type { FrameBox } from "./framingRules";
@@ -151,6 +152,25 @@ export function App() {
   const [seedReveal, setSeedReveal] = useState(0);
   const seedChoose = useRef<HTMLButtonElement>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null); // a deep link's tab ("#settings/<tab>")
+  useEffect(() => {
+    const follow = () => {
+      const target = tabFromHash(window.location.hash);
+      if (target === null) return;
+      setSettingsTab(target || null);
+      setSettingsOpen(true);
+    };
+    follow();
+    window.addEventListener("hashchange", follow);
+    return () => window.removeEventListener("hashchange", follow);
+  }, []);
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false);
+    setSettingsTab(null);
+    if (tabFromHash(window.location.hash) !== null) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search); // the link is used
+    }
+  }, []);
   const [castOpen, setCastOpen] = useState(false);
   const [deleting, setDeleting] = useState<DeleteTarget | null>(null); // post-S13 X1: the confirmation dialog
   const [deletions, setDeletions] = useState(0); // bumped after each delete: the lists re-read
@@ -276,7 +296,8 @@ export function App() {
       {settingsOpen && (
         <SettingsDialog
           snapshot={snapshot}
-          onClose={() => setSettingsOpen(false)}
+          tab={settingsTab}
+          onClose={closeSettings}
           onToneHold={() => dispatch({ type: "resync" })}
         />
       )}

@@ -135,7 +135,7 @@ PARTIAL_SUFFIXES = (".part", ".partial", ".tmp", ".crdownload", ".download", ".i
 
 SELECTED, REJECTED, DISABLED = "selected", "rejected", "disabled"
 OFF = "off"  # post-S13 U5: a LoRA the Owner switched off (Settings > Models in use)
-SWITCHED_OFF = "switched off in Settings > Models in use"
+SWITCHED_OFF = "switched off in Settings → Models → Models in use"
 DISABLE_ENV = "IATDN_DISABLE_OVERRIDES"
 DISABLED_REASON = f"disabled by {DISABLE_ENV}"
 _DISABLE_ALL = ("1", "true", "all")

@@ -2225,6 +2225,36 @@ button.link.danger-link {
   margin-top: 14px;
 }
 
+/* The Settings window's tabs (2026-11-24): they wrap onto a second line in a narrow window. */
+.settings-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  border-bottom: 1px solid var(--line);
+  margin: 4px 0 12px;
+}
+
+.settings-tab {
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  padding: 6px 12px;
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.settings-tab.on {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+.settings-tab:focus-visible,
+.settings-panel:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
 /* Settings > Models in use (post-S13 U5) */
 .models-group {
   margin-top: 10px;

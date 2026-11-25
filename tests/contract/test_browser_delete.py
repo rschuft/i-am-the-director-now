@@ -123,6 +123,7 @@ def test_delete_dialogs_for_a_segment_a_scene_and_every_scene(edge, clips, tmp_p
         # Every scene, from Settings: Escape closes only the dialog above the Settings window.
         page.get_by_test_id("settings-open").click()
         settings = page.get_by_test_id("settings")
+        settings.get_by_test_id("settings-tab-storage").click()  # 2026-11-24: Settings -> Storage
         settings.get_by_test_id("delete-all").scroll_into_view_if_needed()
         settings.get_by_test_id("delete-all").click()
         dialog = _dialog(page)

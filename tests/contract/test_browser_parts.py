@@ -130,6 +130,7 @@ def test_a_split_direction_shows_its_parts_as_they_queue_render_and_play(edge, c
         item = page.get_by_test_id("history").locator(f".history-item[data-revision='{parts[1].revision}']")
         expect(item.get_by_test_id("history-part")).to_contain_text("part 2 of 3 of a direction · 3 s (predicted 3.0 s)")
         page.get_by_test_id("settings-open").click()
+        page.get_by_test_id("settings-tab-general").click()  # 2026-11-24: Settings -> General
         switch = page.get_by_test_id("split-switch")
         expect(switch).to_have_attribute("aria-checked", "true")
         expect(page.get_by_test_id("split-note")).to_contain_text("up to 4 parts")

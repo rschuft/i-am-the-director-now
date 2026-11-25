@@ -179,7 +179,7 @@ one large widescreen player with the direction box underneath:
      band of the painted sides next to the photo is blended so the edge does not show. The panel
      shows the result before *Start scene*; *Fill again* paints it again with a new seed, and
      *Fill* goes back to the cut. A photo that already has the scene's shape needs nothing
-     painted. Fit uses your image-model pick in *Settings › Models in use*, else the first one
+     painted. Fit uses your image-model pick in *Settings* → *Models*, else the first one
      found (FLUX.2 [klein] first, until the measurement in `dev/start_s1/` decides).
    - **Generate**: no photo at all: describe the starting image in words and press *Generate*;
      FLUX.2 [klein] makes it (at about one megapixel, scaled down to the scene's size). Actors
@@ -205,7 +205,7 @@ one large widescreen player with the direction box underneath:
    next segment renders, the scene keeps playing. When the new segment is ready it joins
    the scene: it plays right after the segment before it, without a gap.
 5. **Several actions in one direction** ("she stands, walks to the window, then waves"): with
-   *Split directions into parts* on in *Settings* (off by default), the director splits them
+   *Split directions into parts* on in *Settings* → *General* (off by default), the director splits them
    into **parts**, one segment each, up to four. A strip under the direction box shows the
    parts as they queue, render and play, each with its length. A new direction replaces the
    parts that have not started rendering. A prompt sent with the director off is always one
@@ -249,7 +249,7 @@ disk space it frees, and only *Delete* deletes (*Cancel* or Esc change nothing; 
 - *History* → *Delete…* on an entry that holds no video (a failed, refused or replaced direction), and *Delete take…*
   (or *Delete* in a segment's take list) on a take that does not play. The take that plays cannot go alone: delete
   its segment instead.
-- *Settings* → *Scenes* → *Delete all scenes…* clears every scene, its history and exports in one go. It keeps the
+- *Settings* → *Storage* → *Delete all scenes…* clears every scene, its history and exports in one go. It keeps the
   cast (actors, photos, trained LoRAs, reference sheets), your settings and prompts, and the models.
 
 The deleted videos and images are removed from disk at once and free their space. A file that is in use at that
@@ -325,7 +325,7 @@ on each thumbnail is its slot). A change applies from the next segment you direc
 any references the starting image is reference 1 and everything works as before.
 The director describes each one once (cached by the image) and the scene's fixed description
 becomes "Anna: ...; Ben: ...", with the background describing the setting. Whether the
-references also **condition the render** is the *Identity hold* switch in Settings (below); the
+references also **condition the render** is the *Identity hold* switch in *Settings* → *Identity and look* (below); the
 panel's status line says which: *Identity hold is on ...*, *... is off ...*, or *... is unavailable*
 with the reason (no reference adapter installed).
 Asking for a new look in a direction never changes a reference; replace the reference
@@ -338,7 +338,13 @@ the panel; see *Binding an identity LoRA to a person*): with the director on, th
 word is then added to that person's description in every new segment's prompt. Loaded LoRAs
 affect every render; binding only adds the trigger.
 
-**Settings.** *Settings* (top right) opens a window with:
+**Settings.** *Settings* (top right) opens a window whose sections sit on five tabs (2026-11-24, at the Owner's
+request): **General** (render size, split directions into parts), **Identity and look** (identity hold, hold
+opening look), **Models** (models in use, the pickers and the LoRA switches), **Prompts** (the editable prompts)
+and **Storage** (delete all scenes). Use the arrow keys (and Home / End) on the tabs; the window opens on the tab
+you used last (remembered by this browser), and a link such as the actor card's *Settings → Identity and look →
+Identity hold* (or `http://127.0.0.1:8765/#settings/identity`) opens Settings on that tab. In a narrow window the
+tabs wrap onto a second line. The sections:
 
 - **Render size** for the **next new scene**: 576×320 (a 12 s segment renders in about
   18 s), 768×448 (the default, about 27 s), 1024×576 (about 42 s), 1280×704 (about 64 s) or
@@ -789,7 +795,7 @@ and its request is never counted as something that happened.
 
 To start a new scene, upload a starting image: that begins a new scene and the
 previous one is no longer continued. To forget scenes, delete them in the app (*Scenes*, *History*,
-or *Settings* → *Delete all scenes*): that also frees their files and keeps your preferences. Deleting `state.sqlite3` and its
+or *Settings* → *Storage* → *Delete all scenes*): that also frees their files and keeps your preferences. Deleting `state.sqlite3` and its
 `-wal`/`-shm` files (with the app stopped) forgets all scenes and preferences; media already in `.local\media\`
 are left alone. Before a future version changes the database layout it saves a
 copy next to it (`state.sqlite3.v<N>-<time>.bak`).
@@ -855,11 +861,11 @@ yours.
 
 **The old layout keeps working.** Before this version image models and their LoRAs lived in
 `.local\models\overrides\image\` and the video LoRAs in `.local\models\overrides\lora\`. Whatever is still there is
-used exactly as before and flagged **move to <new path>** in *Settings > Models in use* and by the doctor; move the
+used exactly as before and flagged **move to <new path>** in *Settings* → *Models* and by the doctor; move the
 folder (a rename on the same drive) and the flag goes. The actors' trained LoRAs stay in the app's own
 `.local\training\loras\`, bound to their actors.
 
-**Settings > Models in use** lists every model the app uses: the video model's parts, its LoRAs, the director, the
+**Settings* → *Models** lists every model the app uses: the video model's parts, its LoRAs, the director, the
 image-edit models and their LoRAs, the duration head, BiRefNet and the face detector. For each: the file or folder
 (relative to the clone), its source (*override*, *default (downloaded)*, *image model*, *LoRA*, *trained*), whether
 the running GPU worker (or director) has it **loaded**, what is **planned** when that differs (a pick waiting for the
@@ -963,7 +969,7 @@ the same as the configs stored with the layers. A text encoder without its own
 Gemma configuration (no `gemma_config` in the file header, e.g. a ComfyUI-layout
 text encoder) is built from the downloaded encoder's configuration and tokenizer
 with the override's weights, provided its weights match the downloaded encoder's
-exactly; Settings > Models in use then says "weights: override; config and
+exactly; Settings → Models then says "weights: override; config and
 tokenizer: default (override has none)".
 
 A rejected slot keeps the downloaded default for that role; the other slots are
@@ -974,7 +980,7 @@ recipe and weight policy, or the llama.cpp build for the director). A replacemen
 file is hashed once and cached by path, size and modification time, so later
 restarts are quick. Each scene records the bundle ids it was made with.
 
-Where to see what happened: **Settings > Models in use** (above), and `GET /api/state` → `diagnostics.models`
+Where to see what happened: **Settings* → *Models** (above), and `GET /api/state` → `diagnostics.models`
 (selected files, every slot with `selected`/`rejected`/`disabled`/`off` and the reason, its candidates, pick and
 fallback notes, the director fallback, and the previous launch as `last_known_good`) and
 `GET /api/director/status` → `models`. The same report is stored per launch in
@@ -984,7 +990,7 @@ fallback notes, the director fallback, and the previous launch as `last_known_go
 
 A LoRA changes the video transformer a little (for example to keep one person's
 face). Video LoRAs are fused when the GPU worker loads; each has an on/off switch (and Ingredients and MSR a
-picker when there are several) in *Settings > Models in use*, applied at the next scene start. Drop the
+picker when there are several) in *Settings* → *Models*, applied at the next scene start. Drop the
 `.safetensors` file **directly** into `.local\models\lora\ltx-2.5\` (its name without `.safetensors` is its id), or
 into **its own folder** there:
 
@@ -1059,7 +1065,7 @@ notes = "..."                        # free text
   `lora/<name>` with `selected` or `rejected` and the reason. Adding, removing or
   changing a LoRA (or its strength) gives the GPU bundle a new id; an empty `lora\`
   folder keeps the id of a launch without LoRAs.
-- **Turning them off** without moving files: the LoRA's switch in *Settings > Models in use* (from the next
+- **Turning them off** without moving files: the LoRA's switch in *Settings* → *Models* (from the next
   scene), or all of them for one launch with `IATDN_DISABLE_OVERRIDES=lora`.
 
 #### Binding an identity LoRA to a person

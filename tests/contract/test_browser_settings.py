@@ -273,6 +273,7 @@ def test_progress_bar_director_switch_settings_and_size(edge, clips, tmp_path) -
         page.get_by_test_id("settings-open").click()
         dialog = page.get_by_test_id("settings")
         expect(dialog).to_be_visible()
+        page.get_by_test_id("settings-tab-prompts").click()  # 2026-11-24: the sections sit on tabs
         expect(page.get_by_test_id("prompt-idle-text")).to_have_count(0)
         box = page.get_by_test_id("prompt-appearance_request-text")
         original = box.input_value()
@@ -283,7 +284,8 @@ def test_progress_bar_director_switch_settings_and_size(edge, clips, tmp_path) -
         assert (app.settings.config_dir / "appearance.request.md").read_text(encoding="utf-8") == EDITED_APPEARANCE + "\n"
         _shot(page, "d-ui-08-settings-prompt-edited")
         page.get_by_test_id("settings-close").click()
-        page.get_by_test_id("settings-open").click()  # reopened: the edit persisted
+        page.get_by_test_id("settings-open").click()  # reopened on the remembered tab: the edit persisted
+        expect(page.get_by_test_id("settings-tab-prompts")).to_have_attribute("aria-selected", "true")
         expect(page.get_by_test_id("prompt-appearance_request-text")).to_have_value(EDITED_APPEARANCE)
         page.get_by_test_id("prompt-appearance_request-restore").click()
         expect(page.get_by_test_id("prompt-appearance_request-state")).to_have_text("original")
@@ -292,6 +294,7 @@ def test_progress_bar_director_switch_settings_and_size(edge, clips, tmp_path) -
         _shot(page, "d-ui-09-settings-restored")
 
         # 4. Size: 1024x576 for the NEXT scene; this scene keeps 768x448 (the default).
+        page.get_by_test_id("settings-tab-general").click()
         page.get_by_test_id("size-1024x576").check()
         expect(page.get_by_test_id("size-1024x576")).to_be_checked()
         expect(page.get_by_test_id("scene-size")).to_have_text("768×448")
@@ -346,6 +349,7 @@ def test_hold_opening_look_switch_and_direct_mode_hint(edge, clips, tmp_path) ->
         player._upload(page)
         app.published(app.record(lambda r: r.kind == "literal_anchor").revision)
         page.get_by_test_id("settings-open").click()
+        page.get_by_test_id("settings-tab-identity").click()
         section, switch = page.get_by_test_id("settings-tone-hold"), page.get_by_test_id("tone-hold-switch")
         expect(section).to_contain_text("Hold opening look")
         expect(switch).to_have_attribute("aria-checked", "true" if tones.DEFAULT else "false")
@@ -414,6 +418,7 @@ def test_identity_hold_mechanism_choice(edge, clips, tmp_path) -> None:
         page.set_viewport_size({"width": 1280, "height": 900})
         page.goto(app.base + "/")
         page.get_by_test_id("settings-open").click()
+        page.get_by_test_id("settings-tab-identity").click()
         section, switch = page.get_by_test_id("settings-identity-hold"), page.get_by_test_id("identity-hold-switch")
         expect(section).to_contain_text("Identity hold")
         expect(page.get_by_test_id("identity-hold-mechanisms")).to_be_visible()

@@ -1,6 +1,8 @@
 // Pure rules of the Cast screen (post-S13 L1a): box geometry in photo pixels (the bucket aspect is locked; the
 // server applies the same rules, cast/geometry.py), the trainer's caption, and the short status texts.
 
+import { settingsPath, type SettingsTab } from "./settingsTabs";
+
 export type Orientation = "landscape" | "portrait";
 
 export interface Box {
@@ -153,11 +155,12 @@ export function sheetUseText(
   if (hold?.active && hold.mechanism === "ingredients") {
     return "Reference sheet: used, because Identity hold runs through Ingredients.";
   }
-  return (
-    "Reference sheet: not used now. Only Identity hold through Ingredients (experimental, off by default) uses it: " +
-    "Settings → Identity hold."
-  );
+  return `Reference sheet: not used now. Only Identity hold through Ingredients (experimental, off by default) uses it: ${SHEET_SETTING}.`;
 }
+
+/** Where the setting the actor card points to lives (the Settings tab, the link that opens it). */
+export const SHEET_SETTING_TAB: SettingsTab = "identity";
+export const SHEET_SETTING = settingsPath(SHEET_SETTING_TAB, "Identity hold");
 
 export function captionProgressText(c: { pending: number; batch: number; done: number }): string | null {
   if (c.pending <= 0) return null;
