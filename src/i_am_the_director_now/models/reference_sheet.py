@@ -21,13 +21,16 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.models.formats import FormatError, read_safetensors_header
+from i_am_the_director_now.models.manifest import LTX_INGREDIENTS, system_download_note
 
 MODE_INGREDIENTS = "ingredients"
 METHOD = "LTX-2.5 IC-LoRA Ingredients (reference sheet)"
 KIND = "reference-sheet"
+# Post-S13 R1b: Ingredients is a system download (manifest LTX_INGREDIENTS), not a file the Owner places.
+SHEET_LORA_LABEL = "Lightricks' LTX-2.5 IC-LoRA Ingredients"
 UNAVAILABLE_NO_SHEET_LORA = (
-    "No reference-sheet IC-LoRA is installed. Put Lightricks' LTX-2.5 IC-LoRA Ingredients in "
-    ".local\\models\\lora\\ltx-2.5\\<name>\\ (its own folder or the file itself: its kind is detected from the file) and restart the app."
+    f"No reference-sheet IC-LoRA is installed. {system_download_note(SHEET_LORA_LABEL, LTX_INGREDIENTS)}; "
+    "then restart the app."
 )
 
 
@@ -41,7 +44,7 @@ class ReferenceSheetInfo:
 
     id: str  # the LoRA folder name
     sha256: str
-    ref: str  # overrides/lora/<id>/<file>
+    ref: str  # its identity ref: lora/<model>/<id>/<file> (post-S13 L7; overrides/lora/<id>/<file> from the old layout)
     method: str
     strength: float  # the LoRA strength (manifest)
 

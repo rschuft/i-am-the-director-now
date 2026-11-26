@@ -33,7 +33,10 @@ never used). The override overlays the system copy part by part (model, projecto
 **Old layouts** keep working, flagged "move to <new path>": the lock's files in ``downloaded\\ltx\\`` and
 ``downloaded\\director\\``, the slot folders ``overrides\\{transformer, text_encoder, video_vae, audio_vae,
 spatial_upscaler}\\`` (parts of ``ltx-2.5``), ``overrides\\director\\`` (a pair directly in it: the override of
-``gemma-4-E2B``; a pair per subfolder: a model of that name), ``overrides\\lora\\<name>\\`` and ``lora\\ltx-2.5\\<name>\\``.
+``gemma-4-E2B``; a pair per subfolder: a model of that name), and the old LTX LoRA places
+``overrides\\lora\\<name>\\`` (I3) and ``lora\\ltx-2.5\\<name>\\`` (U5), whose LoRAs now belong in
+``<tree>\\video\\ltx-2.5\\lora\\<name>\\`` (the app's own, Ingredients and Licon MSR V2, are system downloads:
+``downloaded\\``; the Owner's go in ``overrides\\``).
 """
 
 from __future__ import annotations

@@ -23,6 +23,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from i_am_the_director_now.models import layout
+
 LOCK_SCHEMA = "i-am-the-director-now.models.v1"
 MANIFEST_SCHEMA = "i-am-the-director-now.bundles.v1"
 VERIFIED = "verified"
@@ -233,6 +235,28 @@ VIDEO_LORA_SPECS = (LTX_INGREDIENTS, LTX_LICON)
 BUNDLE_SPECS: dict[str, BundleSpec] = {
     spec.name: spec for spec in (DIRECTOR, LTX, DURATION_HEAD, BIREFNET, *IMAGE_SPECS, *VIDEO_LORA_SPECS)
 }
+
+# Post-S13 R1b: how a user-facing text says a missing system model is fetched (the app's own bundle, never a file the
+# Owner places by hand; the app never downloads at runtime).
+FETCH_COMMAND = ".venv\\Scripts\\python.exe -I -m i_am_the_director_now.models fetch"
+GATED_NOTE = "gated: accept its license on Hugging Face and log in with hf auth login first"
+
+
+def fetch_command(*specs: BundleSpec) -> str:
+    """The fetch CLI naming ``specs`` (``--bundle`` is repeatable)."""
+    return " ".join((FETCH_COMMAND, *(f"--bundle {spec.name}" for spec in specs)))
+
+
+def downloaded_place(spec: BundleSpec) -> str:
+    """Where ``spec``'s files go, as the page shows it (``.local\\models\\downloaded\\<its folder>\\``)."""
+    return layout.place(layout.SYSTEM, *spec.directory.split("/"))
+
+
+def system_download_note(label: str, spec: BundleSpec) -> str:
+    """``<label> is a system download: fetch it with <command> (it goes into <folder>)`` (post-S13 R1b)."""
+    gated = f" ({GATED_NOTE})" if spec.gated else ""
+    return (f"{label} is a system download{gated}: fetch it with {fetch_command(spec)} "
+            f"(it goes into {downloaded_place(spec)})")
 
 
 def local_file(downloaded_root: Path, spec: BundleSpec, path: str, record: dict[str, Any] | None = None) -> Path:

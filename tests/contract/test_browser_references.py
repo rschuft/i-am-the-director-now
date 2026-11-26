@@ -199,6 +199,20 @@ def test_the_reference_panel_in_each_state(edge, clips, tmp_path) -> None:
         assert _row_box(page) == collapsed
         _shot(page, "i4-06-five-slots-full")
 
+        # R1b: a role a photo cannot change to says why in the option's own text (never a silent disabled choice).
+        rows = page.get_by_test_id("ref-item")
+        ben_role = rows.nth(0).get_by_test_id("ref-role")  # Benjamin, a subject: the scene has its one background
+        expect(ben_role.locator("option[value=subject]")).to_be_enabled()
+        expect(ben_role.locator("option[value=background]")).to_be_disabled()
+        expect(ben_role.locator("option[value=background]")).to_have_text(
+            "Background (not now: this scene already has a background)")
+        room_subject = rows.nth(2).get_by_test_id("ref-role").locator("option[value=subject]")  # Room, the background
+        expect(room_subject).to_be_disabled()
+        expect(room_subject).to_have_text(
+            "Subject (not now: this scene already has 4 people; name this photo like one of them)")
+        page.wait_for_function("[...document.querySelectorAll('[data-testid=ref-role] option')]"
+                               ".every(o => !o.disabled || o.textContent.includes('(not now: '))")  # fmt: skip
+
         # 5. A direction now records the change (applies from the next segment); the history says so.
         player._direct(page, "they look at each other")
         nxt = app.record(lambda r: r.instruction == "they look at each other")

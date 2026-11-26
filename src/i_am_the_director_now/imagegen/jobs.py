@@ -76,8 +76,8 @@ INTERRUPTED = "Interrupted: the app stopped while this reference sheet was made.
 LOG_NAME = "imagegen.log"
 JOBS_DIR = "sheet-jobs"
 HEADROOM_GIB = 2.0  # VRAM the driver leaves free (torch's cap), so at least 1.5 GiB stays free
-NO_MODEL = ("No image model is installed. Put an image-edit model (a diffusers folder such as Qwen-Image-Edit-2511 or "
-            "FLUX.2 [klein] 4B) in .local\\models\\overrides\\image\\<name>\\ and press Make reference sheet again.")  # fmt: skip
+NO_MODEL = (f"No image model is installed. {detect.IMAGE_MODEL_DOWNLOADS}. Then press Make reference sheet "
+            "again.")  # fmt: skip
 # Post-S13 U5: a LoRA of no known role that is on (post-S13 L6: an override one by default, a system one when
 # switched on) is fused at full strength (its image-model.toml strength when it gives one). Post-S13 L6: both
 # recipes take LoRAs (the FLUX.2 [klein] driver fuses them into its BF16 transformer).

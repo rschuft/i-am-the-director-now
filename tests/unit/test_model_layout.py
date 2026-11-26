@@ -117,7 +117,8 @@ def test_an_ltx_lora_in_an_image_base_and_an_image_lora_in_ltx_are_refused(site)
     (models / "lora" / "ltx-2.5" / "x").rename(moved)
     (moved / "manifest.toml").unlink()
     found = detect.scan_installed(models)
-    assert "is an LTX-2.5 LoRA, not an image-edit one: it belongs in lora\\ltx-2.5\\" in found.rejected[0].reason
+    assert ("is an LTX-2.5 LoRA, not an image-edit one: it belongs in .local\\models\\overrides\\video\\ltx-2.5\\lora\\"
+            in found.rejected[0].reason)  # post-S13 R1b: the L7 place, not U5's lora\ltx-2.5\
     tmo.write_safetensors(models / "lora" / "ltx-2.5" / "qwen-angles" / "qwen-angles.safetensors",
                           {"transformer.transformer_blocks.0.img_mod.1.lora_A.weight": ("BF16", [2, 8]),
                            "transformer.transformer_blocks.0.img_mod.1.lora_B.weight": ("BF16", [8, 2])})  # fmt: skip

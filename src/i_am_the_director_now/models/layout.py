@@ -174,6 +174,13 @@ def shown(path: Path | str, models: Path) -> str:
     return "\\".join((".local", "models", *rel.parts))
 
 
+def place(source: str, *parts: str) -> str:
+    """A folder of the layout as the page shows it, without a models root (post-S13 R1b: what a user-facing text names
+    as the place for something, derived from these constants, never typed by hand): ``place(OVERRIDE, VIDEO, LTX_BASE,
+    LORA)`` is ``.local\\models\\overrides\\video\\ltx-2.5\\lora\\``."""
+    return "\\".join((".local", "models", OVERRIDES if source == OVERRIDE else DOWNLOADED, *parts)) + "\\"
+
+
 def shown_ref(ref: str) -> str:
     """A bundle identity ref (``overrides/transformer/x``, ``downloaded/ltx/...``) as a clone-relative path."""
     return "\\".join((".local", "models", *PurePosixPath(ref).parts))

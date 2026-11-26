@@ -13,6 +13,8 @@ import {
   labelProblem,
   moved,
   normalizedLabel,
+  roleChangeReason,
+  roleChoices,
   setProblem,
   statusLine,
   statusText,
@@ -147,5 +149,48 @@ describe("optional names, the same name is the same person (post-S13 U3)", () =>
       { label: "Anna", role: "subject", status: "ok", lora },
     ];
     expect(triggerHint(slots)).toMatch(/type the triggers yourself: Anna: “ohwx woman”\. /);
+  });
+});
+
+describe("a photo's Role choices say why one cannot be chosen (R1b)", () => {
+  const subject = (label: string) => ({ label, role: "subject" as const });
+  const background = (label: string) => ({ label, role: "background" as const });
+  const shown = (choices: ReturnType<typeof roleChoices>) => choices.map((c) => [c.role, c.disabled, c.text]);
+
+  it("leaves both roles open when the set has room", () => {
+    expect(shown(roleChoices([subject("Anna")], "subject", "Ben"))).toEqual([
+      ["subject", false, "Subject"],
+      ["background", false, "Background"],
+    ]);
+  });
+
+  it("names the background that is already there", () => {
+    const choices = roleChoices([background("Kitchen")], "subject", "Anna");
+    expect(shown(choices)[1]).toEqual(["background", true, "Background (not now: this scene already has a background)"]);
+    expect(choices[1].reason).toBe(roleChangeReason([background("Kitchen")], "background", "Anna"));
+    expect(choices[0]).toMatchObject({ disabled: false, reason: null }); // its own role is always open
+  });
+
+  it("names the people limit, and a name of one of them opens it", () => {
+    const four = [subject("Anna"), subject("Ben"), subject("Carla"), subject("Dora")];
+    expect(shown(roleChoices(four, "background", "Kitchen"))[0]).toEqual([
+      "subject",
+      true,
+      "Subject (not now: this scene already has 4 people; name this photo like one of them)",
+    ]);
+    expect(roleChoices(four, "background", "dora")[0]).toMatchObject({ disabled: false, text: "Subject" });
+  });
+
+  it("never disables a choice without a reason in its text", () => {
+    const sets = [[], [background("Room")], [subject("A"), subject("B"), subject("C"), subject("D")],
+      [subject("A"), subject("B"), subject("C"), background("Room")]];
+    for (const others of sets) {
+      for (const current of ["subject", "background"] as const) {
+        for (const c of roleChoices(others, current, "")) {
+          expect(c.disabled).toBe(c.reason !== null);
+          if (c.disabled) expect(c.text).toContain(c.reason!);
+        }
+      }
+    }
   });
 });

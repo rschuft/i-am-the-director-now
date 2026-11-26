@@ -484,7 +484,11 @@ def _slot_path(ctx: ModelsContext, slot: str) -> str:
 
 def _lora_option_path(ctx: ModelsContext, planned: Any, name: str) -> str:
     report = next((s for s in planned.slots if "/" in s.slot and s.slot.rsplit("/", 1)[1] == name), None)
-    return name if report is None else _slot_path(ctx, report.slot)
+    if report is None:
+        return name
+    # Post-S13 R1b: the folder the LoRA was found in (L7: <tree>\video\<model>\lora\<name>); the slot name alone maps
+    # a lora/ltx-2.5/<name> report to U5's old top-level lora\ltx-2.5\ wherever the LoRA really is.
+    return getattr(report, "where", None) or _slot_path(ctx, report.slot)
 
 
 def director_group(ctx: ModelsContext, *, running: Any, planned: Any, fallback: str | None) -> dict[str, Any]:

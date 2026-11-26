@@ -944,6 +944,12 @@ button:disabled {
   max-width: 100%;
 }
 
+/* R1b: a photo's Role select keeps the width of "Background": a choice it cannot take now says why in its option
+   text, which the open list shows whole, but must not widen the row (and push its LoRA onto another line). */
+.ref-item .ref-role {
+  width: 8.5em;
+}
+
 /* A fixed width, so the select's widest option (a LoRA bound to another subject) cannot push it onto its
    own line: the open list still shows the whole text. */
 .ref-lora {

@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.models.formats import FormatError, read_safetensors_header
+from i_am_the_director_now.models.manifest import LTX_LICON, system_download_note
 
 MODE_MSR = "msr"
 METHOD = "Licon MSR (Multiple Subject Reference) for LTX-2.5"
@@ -46,9 +47,9 @@ MAX_SLOTS = 5  # pic1..pic4 + background (nodes.py:621-638, :687-689)
 TOKEN_ORDER = "prepend"
 SLOT_TIME_OFFSETS = "pic1_based_negative_time"
 SLOT_EMBEDDING_TYPE = "fourier_mlp"
+# Post-S13 R1b: Licon MSR V2 is a system download (manifest LTX_LICON), not a file the Owner places.
 UNAVAILABLE_NO_ADAPTER = (
-    "No reference adapter is installed. Put the Licon MSR V2 LoRA in .local\\models\\lora\\ltx-2.5\\<name>\\ "
-    "(its own folder or the file itself: its kind is detected from the file) and restart the app."
+    f"No reference adapter is installed. {system_download_note('Licon MSR V2', LTX_LICON)}; then restart the app."
 )
 
 
@@ -62,7 +63,7 @@ class ReferenceAdapterInfo:
 
     id: str  # the LoRA folder name
     sha256: str
-    ref: str  # overrides/lora/<id>/<file>
+    ref: str  # its identity ref: lora/<model>/<id>/<file> (post-S13 L7; overrides/lora/<id>/<file> from the old layout)
     method: str
     embedding_keys: tuple[tuple[str, str], ...]  # (slot tensor name, raw tensor key), SLOT_TENSORS order
     embedding_dim: int

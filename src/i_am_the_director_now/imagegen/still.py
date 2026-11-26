@@ -99,10 +99,9 @@ RESIDENT, UNLOAD = "resident", "unload"
 RESULT_MARK = "RESULT "
 LOG_NAME = "imagegen.log"
 JOB_TIMEOUT_S = 600.0  # a ceiling on one still (load included), not an estimate
-NO_KLEIN = ("No image model that can preserve styling is installed: put FLUX.2 [klein] 4B in "
-            ".local\\models\\overrides\\image\\<name>\\.")
+NO_KLEIN = f"No image model that can preserve styling is installed. {detect.KLEIN_DOWNLOAD}."
 ONLY_QWEN = ("Only Qwen-Image-Edit is installed: it does not fit beside the LTX worker, and swapping it in is a later "
-             "slice. Install FLUX.2 [klein] 4B to preserve styling.")  # fmt: skip
+             f"slice. To preserve styling, install {detect.KLEIN_LABEL}: {detect.KLEIN_DOWNLOAD}.")  # fmt: skip
 
 
 class StillUnavailable(Exception):

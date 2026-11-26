@@ -20,9 +20,11 @@ Slot                    Holds
 ``spatial_upscaler\\``   one LTX-2.5 x2 latent spatial upscaler ``.safetensors`` (+ optional manifest)
 ======================  =====================================================================
 
-Post-S13 U5 (the Owner's requests of 2026-11-24, :mod:`.layout`): the LTX LoRAs live in ``.local\\models\\lora\\ltx-2.5\\``;
-the old place, ``overrides\\lora\\`` (launch-time LoRAs, I3: validated in :mod:`.lora` and fused into the transformer
-at its RAM fill), keeps working and is flagged "move to <new path>". Post-S13 L6: image-edit models live in
+Post-S13 U5 (the Owner's requests of 2026-11-24, :mod:`.layout`): the LTX LoRAs moved to
+``.local\\models\\lora\\ltx-2.5\\`` from ``overrides\\lora\\`` (launch-time LoRAs, I3: validated in :mod:`.lora` and
+fused into the transformer at its RAM fill); since post-S13 L7 they live in their video model's ``lora\\``
+(``<tree>\\video\\ltx-2.5\\lora\\``, :mod:`.containment`), and both earlier places keep working, flagged "move to <new
+path>". Post-S13 L6: image-edit models live in
 ``overrides\\image\\<model>\\`` (by hand) overlaid on ``downloaded\\image\\<model>\\`` (the app's), their LoRAs inside
 them (detected by ``imagegen.detect``, never adopted here).
 

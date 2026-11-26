@@ -53,8 +53,22 @@ from typing import Any
 
 from i_am_the_director_now.models.formats import FormatError, read_safetensors_header
 from i_am_the_director_now.models import layout
+from i_am_the_director_now.models.manifest import FLUX2_KLEIN, QWEN_IMAGE_EDIT, fetch_command, system_download_note
 
 LTX_FAMILY = layout.LTX_FAMILY
+# Post-S13 R1b: where the Owner puts a LoRA or image model by hand, as the messages name it (from the layout, never
+# the old places), and how a missing system image model is fetched (a system download, never placed by hand).
+LTX_LORA_PLACE = layout.place(layout.OVERRIDE, layout.VIDEO, layout.LTX_BASE, layout.LORA)
+IMAGE_LORA_PLACE = layout.place(layout.OVERRIDE, layout.IMAGE, "<model>", layout.LORA, "<name>")
+OWN_IMAGE_MODEL_PLACE = layout.place(layout.OVERRIDE, layout.IMAGE, "<name>")
+KLEIN_LABEL = layout.BASES[FLUX2_KLEIN.name].label
+QWEN_EDIT_LABEL = layout.BASES[QWEN_IMAGE_EDIT.name].label
+KLEIN_DOWNLOAD = system_download_note(KLEIN_LABEL, FLUX2_KLEIN)
+IMAGE_MODEL_DOWNLOADS = (
+    f"{KLEIN_LABEL} and {QWEN_EDIT_LABEL} are system downloads: fetch one with {fetch_command(FLUX2_KLEIN)} "
+    f"(or --bundle {QWEN_IMAGE_EDIT.name}; they go into {layout.place(layout.SYSTEM, layout.IMAGE, '<model>')}); "
+    f"your own image-edit model (a diffusers folder) goes in {OWN_IMAGE_MODEL_PLACE}"
+)
 
 IMAGE_SLOT = "image"
 MANIFEST_NAME = "image-model.toml"
@@ -687,7 +701,7 @@ def detect_single(folder: Path, file: Path, manifest: Mapping[str, Any], many: i
         if family is None:
             if lora_family(lora_keys) == LTX_FAMILY:
                 raise ImageModelRejected(f"{file.name} is an LTX-2.5 LoRA, not an image-edit one: it belongs in "
-                                         f"lora\\{layout.LTX_BASE}\\")  # fmt: skip
+                                         f"{LTX_LORA_PLACE}")  # fmt: skip
             raise ImageModelRejected(f"{file.name} is a LoRA for no family the app runs")
         peft = all(".lora_A" in k or ".lora_B" in k for k in lora_keys)
         named = all(re.match(r"^[a-z_]+\.\d+\.", _strip(k, LORA_PREFIXES)) for k in lora_keys)  # module paths, not kohya
@@ -912,8 +926,9 @@ def _based_loras(root: Path, models_root: Path, *, ltx_slot: bool) -> tuple[list
         if ltx_slot and (base is None or base.family == LTX_FAMILY):
             continue  # the LTX LoRA slot's own entries (models/overrides.py)
         if not base_dir.is_dir():
-            rejected.append(Rejected(base_dir.name, f"a file outside a base folder; LoRAs go in lora\\<base>\\<name>\\ "
-                                                    f"(bases: {known})", where))  # fmt: skip
+            rejected.append(Rejected(base_dir.name, f"a file outside a base folder; an image LoRA goes in "
+                                                    f"{IMAGE_LORA_PLACE}, an LTX-2.5 one in {LTX_LORA_PLACE}",
+                                     where))  # fmt: skip
             continue
         if base is None:
             rejected.append(Rejected(base_dir.name, f"unknown base folder {base_dir.name!r}; the bases are {known}", where))

@@ -293,6 +293,32 @@ export function addPhotoReason(items: LabelledRole[], role: ReferenceRole, label
   return `${PEOPLE_FULL} Name this photo like one of them, or remove or rename one.`;
 }
 
+/** Why a photo in the set cannot change to ``role`` now, or null (it can); ``others``: the set without that photo. */
+export function roleChangeReason(others: LabelledRole[], role: ReferenceRole, label: string): string | null {
+  if (canAdd(others, role, label)) return null;
+  if (others.length >= MAX_REFERENCES) return `not now: this scene already has ${MAX_REFERENCES} references`;
+  if (role === "background") return "not now: this scene already has a background";
+  return `not now: this scene already has ${MAX_SUBJECTS} people; name this photo like one of them`;
+}
+
+export interface RoleChoice {
+  role: ReferenceRole;
+  text: string; // what the option shows: the role, and why it cannot be chosen now
+  disabled: boolean;
+  reason: string | null;
+}
+
+/**
+ * A photo's Role choices (R1b: never a disabled choice without a visible reason): every role, the photo's own always
+ * open; a role it cannot change to now is disabled and says why in its own text.
+ */
+export function roleChoices(others: LabelledRole[], current: ReferenceRole, label: string): RoleChoice[] {
+  return (["subject", "background"] as ReferenceRole[]).map((role) => {
+    const reason = role === current ? null : roleChangeReason(others, role, label);
+    return { role, text: reason ? `${roleText(role)} (${reason})` : roleText(role), disabled: reason !== null, reason };
+  });
+}
+
 /** What the actor picker offers: the actors that can join now, and those that cannot with the reason. */
 export function actorChoices<A extends { name: string }>(items: LabelledRole[], actors: readonly A[]): { addable: A[]; blocked: { actor: A; reason: string }[] } {
   const addable: A[] = [];

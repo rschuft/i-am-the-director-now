@@ -1,7 +1,11 @@
 """Launch-time LoRAs (I3): the LoRA slot, header-only validation and identity (stdlib only).
 
-Layout: one folder per LoRA, ``.local\\models\\lora\\ltx-2.5\\<id>\\`` (post-S13 U5, :mod:`.layout`; before U5
-``.local\\models\\overrides\\lora\\<id>\\``, which keeps working, flagged "move to") holding exactly one
+Layout: one folder per LoRA in its video model's ``lora\\`` (post-S13 L7, :mod:`.layout`, :mod:`.containment`):
+``.local\\models\\overrides\\video\\ltx-2.5\\lora\\<id>\\`` for the Owner's,
+``.local\\models\\downloaded\\video\\ltx-2.5\\lora\\<id>\\`` for the app's own system downloads (Ingredients, Licon MSR
+V2); the earlier places, U5's
+``.local\\models\\lora\\ltx-2.5\\<id>\\`` and I3's ``.local\\models\\overrides\\lora\\<id>\\``, keep working, flagged
+"move to". A folder holds exactly one
 ``.safetensors`` file and optionally a ``manifest.toml``, or (post-S13 L1a) a ``.safetensors`` file put directly
 in the folder (its id is the file name without the extension)::
 
@@ -68,7 +72,7 @@ from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.models.formats import FormatError, SafetensorsHeader, read_safetensors_header, sniff
 
 LORA_SLOT = "lora"
-LORA_DIR_ENV = "IATDN_LORA_DIR"  # test seam: the LTX LoRA folder elsewhere than lora\ltx-2.5 (+ overrides\lora)
+LORA_DIR_ENV = "IATDN_LORA_DIR"  # test seam: one LTX LoRA folder in place of all (overrides.ltx_lora_folders)
 MANIFEST_NAME = "manifest.toml"
 IDENTITY, REFERENCE_ADAPTER, REFERENCE_SHEET = "identity", "reference-adapter", "reference-sheet"
 KINDS = (IDENTITY, REFERENCE_ADAPTER, REFERENCE_SHEET)

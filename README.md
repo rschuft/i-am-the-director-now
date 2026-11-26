@@ -580,7 +580,8 @@ or fictional characters. The app detects and proposes; you only correct.
    `Qwen-Image-Edit-2511-Lightning` LoRAs installed too (e.g. `image\qwen-image-edit-2511\lora\lightning\`, which may
    hold both files), Qwen sheets use the 8-step one automatically (the 4-step one if only it is there): about 12 s a view
    instead of about 2 min. Its family is detected from the folder, and
-   the panel and the doctor (`models.image`) say what was found. Without one the panel says where to put it. The
+   the panel and the doctor (`models.image`) say what was found. Without one the panel says how to fetch the app's
+   own (a system download) and where one of yours goes. The
    views appear as they finish (about 2 min for the five with Qwen-Image-Edit and Lightning-8, about 10 min
    without it, about 25 s with FLUX.2 [klein] 4B on an RTX 5090); **rendering is paused** meanwhile, as for training, and *Cancel* stops it. Each view has **Redo**
    (a new seed) and **Use**; **Use all** uses every view at once. **Every photo counts:** for each view the app takes
@@ -1012,7 +1013,7 @@ override). It is never silent: the reason is shown in Models in use and recorded
 
 **LoRAs on and off.** Every LoRA has a switch in Models in use. What the app picks by role is on by default
 (Ingredients and MSR by their role; the image LoRA of each role the sheet recipe uses). A LoRA of no known role (for
-example a style LoRA) that **you** installed (`overrides\<kind>\<model>\lora\`, and U5's `lora\ltx-2.5\`) is **on by
+example a style LoRA) that **you** installed (`overrides\<kind>\<model>\lora\`, or the old `lora\ltx-2.5\`) is **on by
 default** - an override is used when it is there - and can be switched off; one in the system's folder is off until you
 switch it on. Unsupported formats (LoKr, LoHa, DoRA, ...) stay refused. A video LoRA has one switch; video LoRAs are
 fused when the GPU worker loads, so a switch applies at the next scene start.
@@ -1193,14 +1194,17 @@ notes = "..."                        # free text
   takes LoRAs). A `reference-adapter` may carry extra tensors; an `identity` LoRA may not.
   The one reference adapter this build can use is **Licon MSR V2**
   (`LiconStudio/LTX-2.5-Multiple-Subject-Reference`, file `LTX-2.5-Licon-MSR-V2.safetensors`,
-  Apache-2.0): its slot embedding drives *Identity hold*. Unlike an `identity` LoRA it is fused
+  Apache-2.0), a system download: `.venv\Scripts\python.exe -I -m i_am_the_director_now.models fetch --bundle
+  licon-msr-v2` puts it in `.local\models\downloaded\video\ltx-2.5\lora\licon-msr-v2\`. Its slot embedding drives
+  *Identity hold*. Unlike an `identity` LoRA it is fused
   **only while Identity hold is on**: with the switch off the renders are exactly those without the
   folder (the same GPU bundle id).
   A `reference-sheet` LoRA (kind `reference-sheet`, factor pairs only, `reference_downscale_factor` 1) is
   **Lightricks' LTX-2.5 IC-LoRA Ingredients** (`Lightricks/LTX-2.5-22b-IC-LoRA-Ingredients`, gated, LTX-2.x
   Community License; file `ltx-2.5-22b-ic-lora-ingredients-0.9.safetensors` in
   `.local\models\downloaded\video\ltx-2.5\lora\ic-lora-ingredients\` with `manifest.toml`: `kind = "reference-sheet"`,
-  `strength = 1.0`). It is Identity hold's **experimental** second mechanism: the scene's references (or the
+  `strength = 1.0`), also a system download (`... models fetch --bundle ic-lora-ingredients`, after accepting its
+  license on Hugging Face and `hf auth login`). It is Identity hold's **experimental** second mechanism: the scene's references (or the
   starting image) are composed into one reference sheet (per person a face close-up and the whole photo, the
   background, on black, no text) that conditions every new segment, and the prompt gets the model's two parts
   ("Reference sheet: ... Generated video: ..."). Like the adapter it is fused only while it is the mechanism in

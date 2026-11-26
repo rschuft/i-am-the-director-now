@@ -40,7 +40,7 @@ import {
   parts,
   personChip,
   photoLora,
-  roleText,
+  roleChoices,
   statusText,
   summaryText,
   statusLine,
@@ -253,7 +253,8 @@ function ReferenceItem({ slot, chip, lora, others, first, last, busy, onMove, on
   // Post-S13 U3: blank is fine (the server names it again) and so is another photo's name (the same person).
   const problem = label !== slot.label ? labelProblem(label, slot.role, others) : null;
   const warning = statusText(slot.status);
-  const roleOptions: ReferenceRole[] = ["subject", "background"];
+  // R1b: a role this photo cannot change to now says why in its own option text (never a silent disabled choice).
+  const roleOptions = roleChoices(others, slot.role as ReferenceRole, slot.label);
 
   const saveLabel = () => {
     if (label === slot.label) return;
@@ -296,9 +297,9 @@ function ReferenceItem({ slot, chip, lora, others, first, last, busy, onMove, on
           disabled={busy}
           onChange={(e) => void onRun(() => editReference(slot.ref_id, { role: e.target.value }))}
         >
-          {roleOptions.map((role) => (
-            <option key={role} value={role} disabled={role !== slot.role && !canAdd(others, role, slot.label)}>
-              {roleText(role)}
+          {roleOptions.map((choice) => (
+            <option key={choice.role} value={choice.role} disabled={choice.disabled} title={choice.reason ?? undefined}>
+              {choice.text}
             </option>
           ))}
         </select>
