@@ -1816,6 +1816,14 @@ def create_app(
 
         return run
 
+    @app.get("/api/uploads/limits")
+    def get_upload_limits() -> JSONResponse:
+        """Post-S13 U2: the size each kind of upload is reduced to in the page before it is sent, and the server's
+        per-image limits (``server/upload_limits.py``)."""
+        from i_am_the_director_now.server import upload_limits
+
+        return _json(upload_limits.limits())
+
     @app.get("/api/references")
     def get_references() -> JSONResponse:
         rt = runtime()

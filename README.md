@@ -382,7 +382,8 @@ panel's status line says which: *Identity hold is on ...*, *... is off ...*, or 
 with the reason (no reference adapter installed).
 Asking for a new look in a direction never changes a reference; replace the reference
 yourself to change how someone looks. References are stored like the starting image (no
-metadata, at most 2048 pixels on the long side, never cropped; 32 MiB / 50 MP per upload),
+metadata, at most 2048 pixels on the long side, never cropped; 32 MiB / 50 MP per upload; a bigger image is
+reduced in the page first, see *Big images*),
 kept for the scene's life and checked again at every start: a missing or altered image is
 marked in the panel and left out of new segments.
 An identity LoRA enters a scene **only with its cast actor** (2026-11-25, the Owner's decision; see *Binding an
@@ -687,6 +688,7 @@ The page uses the loopback HTTP API (S07):
 | Route | Purpose |
 |---|---|
 | `POST /api/seed` | Multipart `image` plus an optional `seed_prompt` (and `direct=true` to send it to LTX as typed). Image only = the image is the first scene (literal anchor); with a seed prompt, an opening action renders from it first. Starts a new scene at the size chosen in Settings; returns `epoch` and `revision`. An optional `frame` JSON part `{"x", "y", "w", "h"}` (the image's pixels, the scene's shape) says where to cut the image; without it the cut is placed around the faces. |
+| `GET /api/uploads/limits` | The size the page reduces each kind of image to before sending it (`start.cover`, `reference.long_side`, `cast.long_side`) and the server's per-image limits (`bytes`, `pixels`); see *Big images*. |
 | `POST /api/seed/frame` | Multipart `image`: where it would be cut for the next scene (`box`, `axis`, `faces`, `reason`: `faces` or `center`, and `note`). Nothing is kept. |
 | `/api/references` | The current scene's reference images: `GET`; `POST` multipart `image`, `label` (optional: blank is named "Person N" / "Background"; the same label is the same person), `role` (`subject` or `background`) adds one; `PATCH /api/references/{id}` JSON `{"label", "role"}`; `PUT /api/references/{id}/image` multipart `image` replaces the image; `DELETE /api/references/{id}`; `PUT /api/references/order` JSON `{"order": [ids]}`. `POST /api/seed` also takes up to five `reference` images with a `references` JSON part `[{"label": "Anna", "role": "subject"}]`. A change applies from the next segment. |
 | `/api/cast` | The cast: `GET` (actors, photos, boxes, crops, captions, caption progress); `POST /api/cast/actors` `{"name"}`; `PATCH /api/cast/actors/{id}` `{"name", "trigger", "lora", "lora_training"}`; `DELETE` it; `POST /api/cast/actors/{id}/photos` multipart `image`; `PUT /api/cast/photos/{id}/box` `{"face": n}` or `{"box": {x, y, w, h}}`, plus `framing` (`head`/`body`) and `orientation` (`landscape`/`portrait`); `PATCH /api/cast/photos/{id}` `{"caption", "view"}`; `POST .../caption` drafts again; `DELETE` a photo. `GET /cast/{actor}/{file}` serves a photo or crop. `POST /api/references/actor` `{"actor"}` fills a subject of the current scene; `POST /api/seed` takes a `cast` part (a JSON list of actor ids). `POST /api/cast/actors/{id}/train` trains the actor's identity LoRA (202; 409 with the reason when it cannot start); `POST /api/cast/training/cancel` cancels it; `GET /api/cast` carries `training` (the running job, each actor's last job) and each actor's `training_set`; `GET /api/state` carries `renders_paused` while a LoRA trains. `PUT /api/cast/actors/{id}/lora-reference` `{"photo_id"}` makes a cropped photo the reference image of the actor's LoRA (each actor carries `lora_reference`, `scene_image`, `can_join`); `GET /api/cast` carries `orphan_loras` and `POST /api/cast/loras/{id}/restore` recreates the actor of one. Reference sheets: `POST /api/cast/actors/{id}/sheet` makes every view (optionally `{"outfit": text}`: dressed in that outfit; 202; 409 with the reason, e.g. no image model), `POST .../sheet/views/{kind}/redo` renders one view again (optionally `{"face": photo id, "outfit": photo id or null}`: from the photos picked), `POST .../sheet/views/{kind}/use` uses it (`POST .../sheet/use-all`: every view), `POST /api/cast/sheets/cancel` cancels; `GET /api/cast` carries `sheets` (the job, the image model) and each actor's `sheet` (views with the photos each was made from, card). |
@@ -884,6 +886,18 @@ and the next direction continues from the end of its last segment, with the same
 director would have had without the restart. A scene that was still rendering
 when the app stopped is not replayed: it is marked interrupted in the history,
 and its request is never counted as something that happened.
+
+**Big images** (2026-11-25, the Owner's requests: "If I use a huge image, the system should just downscale it to
+avoid errors like: the image exceeds 33554432 bytes" and "Shrink it to the size the video or training can use
+then."). The page reduces an image to the largest size the app uses from it before sending it, and says so under the
+picker (*Reduced from 8000×6000 to 1536×1152 to the size the app uses.*); an image already within that size and the
+upload limits is sent exactly as it is. The sizes come from `GET /api/uploads/limits`: a starting image is scaled
+to cover 1536×896, the largest render size (Fill cuts a window of the scene's size from the image scaled to cover it;
+Fit and its image model need less), a reference image to 2048 pixels on its long side and a Cast photo to 4096
+(what the server keeps of each; at 4096 a face only 7 % of a wide photo's height still gives a 768×448 training crop
+without enlarging). The phone's EXIF orientation is applied; an image with transparency stays PNG, any other is sent
+as a high-quality JPEG; a result still over 32 MiB is shrunk further. The server's own limits (32 MiB and 50 MP per
+image) are unchanged.
 
 To start a new scene, upload a starting image: that begins a new scene and the
 previous one is no longer continued. To forget scenes, delete them in the app (*Scenes*, *History*,

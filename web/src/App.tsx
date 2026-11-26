@@ -12,6 +12,7 @@ import {
   fetchScene,
   postScene,
   postSeed,
+  prepareImage,
   putNextScene,
   putSceneHold,
   type DeleteReport,
@@ -43,6 +44,7 @@ import { placeFromHash, tabFromHash, type SettingsTab } from "./settingsTabs";
 import { FitModes, StartImage, StartModes, useStartView } from "./StartImage";
 import { canStart, MODE_HELP, type StartMode, type StartResultView } from "./startRules";
 import type { FrameBox } from "./framingRules";
+import { UploadNotes, uploadNote } from "./UploadNote";
 
 const MAX_TEXT = 2000;
 
@@ -753,6 +755,11 @@ interface SeedPanelProps {
 function SeedPanel({ chooseRef, replacing, directorOn, onDirector, onCancel, onStarted }: SeedPanelProps) {
   const fileInput = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
+  // Post-S13 U2: a big image is reduced to the size the app uses when it is chosen (so the crop window, Fit and the
+  // scene all read the same file); the note says so.
+  const [fileNote, setFileNote] = useState<string | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const picked = useRef(0);
   const [frame, setFrame] = useState<FrameBox | null>(null); // post-S13 U4: the crop window the Owner moved
   const [prompt, setPrompt] = useState("");
   const [drafts, setDrafts] = useState<DraftReference[]>([]);
@@ -781,7 +788,22 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, onCancel, onS
   );
 
   const startRunning = Boolean(startView?.running);
-  const ready = canStart(mode, file, made, startRunning);
+  const ready = canStart(mode, file, made, startRunning) && !preparing;
+  const choose = async (chosen: File | null) => {
+    const turn = ++picked.current;
+    setFile(null);
+    setFileNote(null);
+    if (!chosen) return;
+    setPreparing(true);
+    try {
+      const prepared = await prepareImage(chosen, "start");
+      if (turn !== picked.current) return; // another image was chosen meanwhile
+      setFile(prepared.file);
+      setFileNote(uploadNote(prepared, chosen, false));
+    } finally {
+      if (turn === picked.current) setPreparing(false);
+    }
+  };
   const start = async (event: FormEvent) => {
     event.preventDefault();
     if (!ready || sending) return;
@@ -799,6 +821,7 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, onCancel, onS
           ? await postSeed(file, prompt, direct, drafts, cast, hold, frame)
           : await postSeed(null, prompt, direct, drafts, cast, hold, null, made.job_id); // post-S13 S1
       setFile(null);
+      setFileNote(null);
       setHold(false);
       setMode("fill");
       setJobMode("fit");
@@ -834,14 +857,15 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, onCancel, onS
             accept="image/png,image/jpeg,image/webp,image/bmp,image/tiff"
             data-testid="seed-file"
             className="visually-hidden"
-            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+            onChange={(e) => void choose(e.target.files?.[0] ?? null)}
           />
           <button ref={chooseRef} type="button" className="secondary" onClick={() => fileInput.current?.click()}>
             {file ? "Change image" : "Choose image"}
           </button>
-          <span className="seed-file">{file ? file.name : "No image chosen"}</span>
+          <span className="seed-file">{preparing ? "Preparing the image…" : file ? file.name : "No image chosen"}</span>
         </span>
       </div>
+      {mode !== "generate" && <UploadNotes notes={[fileNote]} testId="seed-file-reduced" />}
       {mode !== "fill" && (
         <p className="field-note" data-testid="start-mode-help">
           {MODE_HELP[mode]}

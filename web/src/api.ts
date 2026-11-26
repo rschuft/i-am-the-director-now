@@ -2,6 +2,7 @@
 
 import type { FrameBox, FrameProposal } from "./framingRules";
 import type { FitMode, StartView } from "./startRules";
+import { prepareUpload, uploadLimits, type PreparedUpload, type UploadLimits, type UploadUse } from "./uploadSizing";
 
 export interface MediaView {
   bundle_id: string;
@@ -330,6 +331,24 @@ async function call<T>(input: string, init?: RequestInit): Promise<T> {
 
 function idempotencyKey(): string {
   return `web-${crypto.randomUUID()}`;
+}
+
+// --- big images reduced before they are sent (post-S13 U2) -------------------------------------------------------
+
+export function fetchUploadLimits(): Promise<UploadLimits> {
+  return call<UploadLimits>("/api/uploads/limits");
+}
+
+/** ``file`` as it is sent for ``use``: reduced in the page to the size the app uses when it is bigger (or over the
+ * server's limits), else the same file. Without the limits (the API could not be asked) it is sent as it is. */
+export async function prepareImage(file: File, use: UploadUse): Promise<PreparedUpload> {
+  let limits: UploadLimits;
+  try {
+    limits = await uploadLimits(fetchUploadLimits);
+  } catch {
+    return { file, note: null, from: null, to: null };
+  }
+  return prepareUpload(file, use, limits);
 }
 
 export function fetchState(): Promise<StateSnapshot> {

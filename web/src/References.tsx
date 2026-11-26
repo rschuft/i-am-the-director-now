@@ -13,6 +13,7 @@ import {
   addReference,
   bindReferenceLora,
   editReference,
+  prepareImage,
   removeReference,
   reorderReferences,
   replaceReference,
@@ -48,6 +49,7 @@ import {
 } from "./referenceRules";
 import { canJoin, castPickerNote, noImageNote } from "./castRules";
 import { useCastActors } from "./castStore";
+import { UploadNotes, uploadNote } from "./UploadNote";
 
 const ACCEPT = "image/png,image/jpeg,image/webp";
 
@@ -249,6 +251,7 @@ interface ItemProps extends MoveRemoveProps {
 function ReferenceItem({ slot, chip, lora, others, first, last, busy, onMove, onRun }: ItemProps) {
   const [label, setLabel] = useState(slot.label);
   const replaceInput = useRef<HTMLInputElement>(null);
+  const [replaceNote, setReplaceNote] = useState<string | null>(null); // post-S13 U2: the new image was reduced
   useEffect(() => setLabel(slot.label), [slot.label]);
   // Post-S13 U3: blank is fine (the server names it again) and so is another photo's name (the same person).
   const problem = label !== slot.label ? labelProblem(label, slot.role, others) : null;
@@ -323,7 +326,13 @@ function ReferenceItem({ slot, chip, lora, others, first, last, busy, onMove, on
           onChange={(e) => {
             const file = e.target.files?.[0];
             e.target.value = "";
-            if (file) void onRun(() => replaceReference(slot.ref_id, file));
+            if (!file) return;
+            setReplaceNote(null);
+            void onRun(async () => {
+              const prepared = await prepareImage(file, "reference"); // post-S13 U2: reduced when bigger
+              setReplaceNote(uploadNote(prepared, file, false));
+              return replaceReference(slot.ref_id, prepared.file);
+            });
           }}
         />
         <button type="button" className="icon" title="Replace image" aria-label="Replace image" disabled={busy} onClick={() => replaceInput.current?.click()}>
@@ -331,6 +340,7 @@ function ReferenceItem({ slot, chip, lora, others, first, last, busy, onMove, on
         </button>
         <RemoveButton slot={slot} busy={busy} onRun={onRun} />
       </span>
+      <UploadNotes notes={[replaceNote]} testId="ref-replace-reduced" />
     </li>
   );
 }
@@ -522,8 +532,23 @@ interface AddProps {
 function AddReference({ slots, busy, onAdd }: AddProps) {
   const input = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
+  const [fileNote, setFileNote] = useState<string | null>(null); // post-S13 U2: the chosen image was reduced
+  const [preparing, setPreparing] = useState(false);
   const [label, setLabel] = useState("");
   const [role, setRole] = useState<ReferenceRole>(canAdd(slots, "subject") ? "subject" : "background");
+  const choose = async (chosen: File | null) => {
+    setFile(null);
+    setFileNote(null);
+    if (!chosen) return;
+    setPreparing(true);
+    try {
+      const prepared = await prepareImage(chosen, "reference");
+      setFile(prepared.file);
+      setFileNote(uploadNote(prepared, chosen, false));
+    } finally {
+      setPreparing(false);
+    }
+  };
   const full = slots.length >= MAX_REFERENCES;
   const problem = labelProblem(label, role, slots);
   const reason = addPhotoReason(slots, role, label); // R1: why it cannot be added now, in plain words
@@ -544,7 +569,7 @@ function AddReference({ slots, busy, onAdd }: AddProps) {
         accept={ACCEPT}
         className="visually-hidden"
         data-testid="ref-add-file"
-        onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+        onChange={(e) => void choose(e.target.files?.[0] ?? null)}
       />
       <button type="button" className="secondary small" onClick={() => input.current?.click()}>
         {file ? "Change image" : "Choose image"}
@@ -567,11 +592,12 @@ function AddReference({ slots, busy, onAdd }: AddProps) {
         type="button"
         className="primary small"
         data-testid="ref-add-submit"
-        disabled={busy || !file || problem !== null || reason !== null}
+        disabled={busy || preparing || !file || problem !== null || reason !== null}
         onClick={async () => {
           if (!file) return;
           await onAdd(file, label, role);
           setFile(null);
+          setFileNote(null);
           setLabel("");
           if (input.current) input.current.value = "";
         }}
@@ -585,6 +611,7 @@ function AddReference({ slots, busy, onAdd }: AddProps) {
         </span>
       )}
       {problem && <span className="ref-warning">{problem}</span>}
+      <UploadNotes notes={[fileNote]} testId="ref-add-reduced" />
     </div>
   );
 }
@@ -598,6 +625,7 @@ interface DraftProps {
 
 export function DraftReferences({ drafts, onChange }: DraftProps) {
   const input = useRef<HTMLInputElement>(null);
+  const [notes, setNotes] = useState<(string | null)[]>([]); // post-S13 U2: the images reduced before they are sent
   const names = filledLabels(drafts); // post-S13 U3: what a blank name becomes
   const update = (index: number, patch: Partial<DraftReference>) =>
     onChange(drafts.map((d, i) => (i === index ? { ...d, ...patch } : d)));
@@ -693,7 +721,11 @@ export function DraftReferences({ drafts, onChange }: DraftProps) {
             if (set.length >= MAX_REFERENCES || !canAdd(set, role)) break;
             added.push({ file, label: "", role });
           }
-          onChange([...drafts, ...added]);
+          void (async () => {
+            const prepared = await Promise.all(added.map((d) => prepareImage(d.file, "reference")));
+            setNotes(prepared.map((p, i) => uploadNote(p, added[i].file, added.length > 1)));
+            onChange([...drafts, ...added.map((d, i) => ({ ...d, file: prepared[i].file }))]);
+          })();
         }}
       />
       {drafts.length < MAX_REFERENCES ? (
@@ -705,6 +737,7 @@ export function DraftReferences({ drafts, onChange }: DraftProps) {
           {fullReason("a photo")}
         </span>
       )}
+      <UploadNotes notes={notes} testId="seed-references-reduced" />
     </div>
   );
 }
