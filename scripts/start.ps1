@@ -11,7 +11,9 @@
 
     Before launching it checks that the environment, the browser build (web\dist)
     and the verified model bundles are present and that the port is free; each
-    problem is one line naming the script that fixes it.
+    problem is one line naming the script that fixes it. When the app is already
+    running on the port, it says so, opens that app's page with -Open and exits
+    without starting a second copy.
 
     At startup the CPU director starts at once and the GPU worker loads in the
     background so the first scene does not pay
@@ -77,6 +79,15 @@ if (Test-Path -LiteralPath 'Env:IATDN_STATE_ROOT') {
 
 # Model bundles and the port: one line per problem, with its fix (python -m ...doctor --preflight).
 & $Py -I -m i_am_the_director_now.doctor --preflight --port $Port
+if ($LASTEXITCODE -eq 3) {
+    # Post-S13 MC1: the app already answers on this port (the preflight printed it): no second copy. Its page opens
+    # the way a normal start opens it (-Open: the app's own --open, which finds the running copy and opens it).
+    Write-Host "[start] The app is already running at http://127.0.0.1:$Port/ - not starting a second copy."
+    if ($Open) {
+        & $Py -I -m i_am_the_director_now --port $Port --open
+    }
+    exit 0
+}
 if ($LASTEXITCODE -ne 0) {
     Stop-Start 'Not started; fix the problem above (pwsh -NoProfile -File scripts\doctor.ps1 checks everything).'
 }

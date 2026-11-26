@@ -4,6 +4,10 @@ Prints the URL and the startup time once the server listens, optionally opens th
 browser there, and by default warms the GPU worker in the background (S13). Ctrl+C in the
 console stops the server gracefully: the lifespan closes the scene runtime, which stops the
 GPU worker (clean ``shutdown``) and the CPU director; the exit code is then 0.
+
+One copy per port (post-S13 MC1): the port is taken before anything else starts (logs, the scene runtime, the
+director, the GPU worker), so a second launch stops at once. When the copy holding the port is this app, it says so,
+opens that app's page with ``--open`` (as a normal start would) and exits 0; any other program on the port: exit 3.
 """
 
 from __future__ import annotations
@@ -14,6 +18,7 @@ _LAUNCHED = time.perf_counter()  # before the heavy imports: startup time includ
 
 import argparse  # noqa: E402
 import logging  # noqa: E402
+import socket  # noqa: E402
 import sys  # noqa: E402
 import threading  # noqa: E402
 import webbrowser  # noqa: E402
@@ -23,6 +28,7 @@ from uvicorn.logging import DefaultFormatter  # noqa: E402
 
 from i_am_the_director_now import __version__  # noqa: E402
 from i_am_the_director_now.childproc import rotate_logs  # noqa: E402
+from i_am_the_director_now.doctor import probe_app  # noqa: E402
 from i_am_the_director_now.models.overrides import OverrideSettingError, disabled_slots  # noqa: E402
 from i_am_the_director_now.server.api import AppServer as _StreamEndingServer  # noqa: E402
 from i_am_the_director_now.server.api import uvicorn_config  # noqa: E402
@@ -49,6 +55,19 @@ class AppServer(_StreamEndingServer):
                 threading.Thread(target=webbrowser.open, args=(self.url,), name="open-browser", daemon=True).start()
 
 
+def claim_port(host: str, port: int) -> socket.socket | None:
+    """The app's listening socket, bound now (not listening yet) so that the port is this launch's before anything
+    starts, or None when it is taken (post-S13 MC1). A plain bind, as asyncio's own on Windows (no ``SO_REUSEADDR``):
+    a second bind of the same address fails while this socket lives; uvicorn listens on it once the app is ready."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind((host, port))
+    except OSError:
+        sock.close()
+        return None
+    return sock
+
+
 def configure_logging() -> None:
     """Application log lines in uvicorn's console format (the GPU worker logs to its own file)."""
     handler = logging.StreamHandler(sys.stderr)
@@ -72,16 +91,24 @@ def main(argv: list[str] | None = None) -> int:
     except (OverrideSettingError, StateRootError) as exc:
         log.error("%s", exc)
         return 2
+    url = f"http://{settings.host}:{settings.port}/"
+    sock = claim_port(settings.host, settings.port)  # post-S13 MC1: before the logs rotate and anything starts
+    if sock is None:
+        version = probe_app(settings.port)
+        if version is not None:
+            log.info("I Am the Director Now %s is already running at %s; not starting a second copy", version, url)
+            if args.open:
+                webbrowser.open(url)
+            return 0
+        log.error("%s:%d is in use by another program (or the app there is still starting); start on another port: "
+                  r"pwsh -NoProfile -File scripts\start.ps1 -Port <port>", settings.host, settings.port)  # fmt: skip
+        return 3
     if settings.state_root is not None:
         log.info("State root %s (%s): database, media, logs and prompt edits", settings.state_root, STATE_ROOT_ENV)
     rotate_logs(settings.run_logs())  # keep the previous runs' logs (bounded) instead of truncating them
-    server = AppServer(
-        uvicorn_config(settings, warm_up=not args.no_warmup),
-        url=f"http://{settings.host}:{settings.port}/",
-        open_browser=args.open,
-    )
+    server = AppServer(uvicorn_config(settings, warm_up=not args.no_warmup), url=url, open_browser=args.open)
     try:
-        server.run()
+        server.run(sockets=[sock])
     except KeyboardInterrupt:  # uvicorn re-raises the Ctrl+C it handled after a graceful shutdown
         pass
     if not server.started:

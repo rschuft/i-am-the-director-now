@@ -89,11 +89,13 @@ def recorder(monkeypatch, tmp_path):
                                                     run_logs=lambda: ("w.log", "d.log")))
     monkeypatch.setattr(entry, "rotate_logs", lambda paths: rec.rotated.append(tuple(paths)))
     monkeypatch.setattr(entry, "configure_logging", lambda: None)
+    # Post-S13 MC1: the entry point takes its port first; here a stand-in (no real port, never the app's 8765).
+    monkeypatch.setattr(entry, "claim_port", lambda host, port: SimpleNamespace(port=port, close=lambda: None))
     return rec
 
 
 def test_main_warms_up_by_default_and_returns_zero_after_ctrl_c(monkeypatch, recorder) -> None:
-    def run(self) -> None:
+    def run(self, sockets=None) -> None:
         self.started = True
         raise KeyboardInterrupt  # uvicorn re-raises the SIGINT it handled after a graceful shutdown
 
@@ -105,7 +107,7 @@ def test_main_warms_up_by_default_and_returns_zero_after_ctrl_c(monkeypatch, rec
 
 
 def test_main_returns_three_when_the_app_never_started(monkeypatch, recorder) -> None:
-    monkeypatch.setattr(entry.AppServer, "run", lambda self: None)
+    monkeypatch.setattr(entry.AppServer, "run", lambda self, sockets=None: None)
     assert entry.main([]) == 3
 
 

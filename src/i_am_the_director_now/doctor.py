@@ -8,7 +8,9 @@ exit code is 1 when any check FAILs. Nothing is installed, downloaded, repaired 
 
 Options: ``--deep`` re-hashes every model file (about 75 GB; the default compares sizes with
 the verified manifest), ``--port N`` (default 8765), ``--preflight`` (start.ps1: only the checks
-a launch cannot survive - model bundles and the port - printed only when they fail).
+a launch cannot survive - model bundles and the port - printed only when they fail; post-S13 MC1: and the app
+already running on the port, printed too, with exit code :data:`EXIT_ALREADY_RUNNING` so that start.ps1 starts no
+second copy).
 ``IATDN_STATE_ROOT`` (a test seam, see :mod:`.settings`) moves the database and media checks to
 that root with the app; set but unusable, it is a FAIL in both modes.
 
@@ -658,7 +660,7 @@ def check_media(ctx: Context) -> Check:
     return Check("media", OK, detail)
 
 
-def _probe_app(port: int) -> str | None:
+def probe_app(port: int) -> str | None:
     """Our app's version when it answers on the port, else None."""
     try:
         with urllib.request.urlopen(f"http://{LOOPBACK_HOST}:{port}/api/health", timeout=3) as response:
@@ -670,7 +672,7 @@ def _probe_app(port: int) -> str | None:
     return None
 
 
-def check_port(ctx: Context, probe: Callable[[int], str | None] = _probe_app) -> Check:
+def check_port(ctx: Context, probe: Callable[[int], str | None] = probe_app) -> Check:
     port = ctx.port
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
@@ -742,12 +744,21 @@ def run_checks(ctx: Context, emit: Callable[[Check], None]) -> list[Check]:
     return results
 
 
+EXIT_ALREADY_RUNNING = 3  # post-S13 MC1: ``--preflight`` found the app answering on the port
+
+
+def already_running(checks: list[Check]) -> bool:
+    """Whether the port check found this app answering there (post-S13 MC1)."""
+    return any(c.name == "port" and c.status == WARN for c in checks)
+
+
 def run_preflight(ctx: Context, emit: Callable[[Check], None]) -> list[Check]:
-    """What start.ps1 needs before launching: the model bundles and the port. Prints only failures."""
+    """What start.ps1 needs before launching: the model bundles and the port. Prints only failures and (post-S13
+    MC1) the app already running on the port, which start.ps1 then does not start again."""
     setting = check_overrides_setting(ctx)
     checks = check_models(ctx) + [check_port(ctx)] + ([setting] if setting is not None else [])
     for check in checks:
-        if check.status == FAIL:
+        if check.status == FAIL or already_running([check]):
             emit(check)
     return checks
 
@@ -770,6 +781,8 @@ def main(argv: list[str] | None = None) -> int:
     ctx = Context(settings, deep=args.deep, port=args.port)
     if args.preflight:
         checks = run_preflight(ctx, emit)
+        if already_running(checks):  # post-S13 MC1: start.ps1 starts no second copy (whatever else failed)
+            return EXIT_ALREADY_RUNNING
     else:
         print(f"I Am the Director Now {__version__} - {ctx.root}", flush=True)
         if settings.state_root is not None:
