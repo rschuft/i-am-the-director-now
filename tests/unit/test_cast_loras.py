@@ -9,6 +9,7 @@ derivation, ``resolver.with_cast``, is tested in ``test_lora_slot.py`` and below
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,7 +31,7 @@ from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from . import test_model_overrides as tmo
 from .byte_scenario import ADAPTER, HOLD_MSR, HOLD_SHEET, SHEET
 from .test_api import BundleMedia
-from .test_lora_slot import CONNECTOR_CONFIG, TRANSFORMER, add_lora
+from .test_lora_slot import CONNECTOR_CONFIG, GOOD, TRANSFORMER, add_lora
 from .test_references_api import RefDirector
 from .test_scene_model import SwitchRenderer
 from .test_scene_runtime import GPU, SEED, TIMEOUT
@@ -74,7 +75,7 @@ class Site:
     """One launch: a runtime with Wren (LoRA wren-0001), Anna (LoRA anna-v1) and Cleo (no LoRA) in its cast."""
 
     def __init__(self, root: Path, *, hold: bool = False, cast_bundles=CAST_BUNDLES,  # noqa: ANN001
-                 actors=None) -> None:  # noqa: ANN001
+                 actors=None, loras=(WREN, ANNA)) -> None:  # noqa: ANN001
         self.root = root
         self.media = BundleMedia(root / "media")
         self.image = root / "table.png"
@@ -89,7 +90,7 @@ class Site:
             hold_kwargs = {"reference_adapter": ADAPTER, "reference_sheet": SHEET,
                            "hold_bundles": {False: GPU, "msr": HOLD_MSR, "ingredients": HOLD_SHEET}}  # fmt: skip
         self.runtime = SceneRuntime(director=RefDirector(), renderer=self.renderer, media=self.media, gpu_bundle_id=GPU,
-                                    store=store, identity_loras=(WREN, ANNA), cast=self.cast,
+                                    store=store, identity_loras=tuple(loras), cast=self.cast,
                                     cast_bundles=cast_bundles, fixed_length=recipe.SEGMENT_FRAMES,
                                     **hold_kwargs)  # fmt: skip
 
@@ -351,6 +352,13 @@ def test_settings_says_an_actor_lora_is_used_by_the_segments_its_actor_is_in(mod
     # Post-S13 L1b: given to no actor, it is fused into every render (not by the worker's current bundle here).
     assert anna["used_by"] == [miu.USED_BY_EVERY_RENDER] and anna["notes"][0] == miu.CAST_LORA_UNBOUND
     assert anna["loaded"] is None
+    # Post-S13 L1c: a trained (person) LoRA given to no actor is used nowhere.
+    tmo.write_safetensors(models.slot("lora") / "kit" / "lora.safetensors", GOOD,
+                          metadata={**CONNECTOR_CONFIG, "iatdn.actor_id": "actor_00000000000000aa"})  # fmt: skip
+    again = select_bundle(models.settings, "ltx")
+    later = miu.video_group(ctx, planned=again, loaded_id=None, scene_id=again.bundle_id, bound={"wren": "Wren"})
+    kit = next(c for c in later["components"] if c["id"] == "lora:kit")
+    assert kit["used_by"] == [] and kit["notes"][0] == miu.CAST_LORA_UNBOUND_PERSON
     assert miu.CAST_LORA_FUSED_NOW not in anna["notes"]  # the same bytes as Wren's file: told apart by its id
     assert group["bundle"]["pending"] is False and group["bundle"]["cast_loras"] == ["wren"]
 
@@ -361,11 +369,72 @@ def test_settings_says_an_actor_lora_is_used_by_the_segments_its_actor_is_in(mod
 def test_the_fused_set_is_every_unbound_lora_plus_the_cast_actors() -> None:
     loaded = [WREN.id, ANNA.id]
     wren = (_ref("upload_0000000000000001", "actor_wren", WREN.id),)
-    assert bindings.fused_lora_ids((), loaded, {WREN.id}) == (ANNA.id,)  # Anna's LoRA is given to no actor
-    assert bindings.fused_lora_ids(wren, loaded, {WREN.id}) == ("anna-v1", "wren-0001")
-    assert bindings.fused_lora_ids(wren, loaded, {WREN.id, ANNA.id}) == (WREN.id,)
-    assert bindings.fused_lora_ids((), loaded, {WREN.id, ANNA.id}) == ()
-    assert bindings.fused_lora_ids((), [], {WREN.id}) == ()  # a LoRA that is not loaded (switched off) is never fused
+    has_wren = {("actor_wren", WREN.id)}
+    assert bindings.fused_lora_ids((), loaded, has_wren) == (ANNA.id,)  # Anna's LoRA is given to no actor
+    assert bindings.fused_lora_ids(wren, loaded, has_wren) == ("anna-v1", "wren-0001")
+    both = has_wren | {("actor_anna", ANNA.id)}
+    assert bindings.fused_lora_ids(wren, loaded, both) == (WREN.id,)
+    assert bindings.fused_lora_ids((), loaded, both) == ()
+    assert bindings.fused_lora_ids((), [], has_wren) == ()  # a LoRA that is not loaded (switched off) is never fused
+
+
+def test_a_trained_lora_without_its_actor_is_fused_nowhere() -> None:
+    """Post-S13 L1c: a trained (person) LoRA is never global; a cast slot brings it only while its actor has it."""
+    loaded = [WREN.id, ANNA.id]
+    person = [WREN.id]
+    slot = (_ref("upload_0000000000000001", "actor_wren", WREN.id),)
+    assert bindings.fused_lora_ids(slot, loaded, {("actor_wren", WREN.id)}, person) == ("anna-v1", "wren-0001")
+    # Wren deleted (or the cast cleared, or her LoRA taken away): not even her old slot in the scene brings it.
+    assert bindings.fused_lora_ids(slot, loaded, set(), person) == (ANNA.id,)
+    assert bindings.fused_lora_ids((), loaded, set(), person) == (ANNA.id,)  # on disk without an actor: nowhere
+    # Given to another actor: only that actor's slot brings it.
+    assert bindings.fused_lora_ids(slot, loaded, {("actor_new", WREN.id)}, person) == (ANNA.id,)
+    new = (_ref("upload_0000000000000002", "actor_new", WREN.id),)
+    assert bindings.fused_lora_ids(new, loaded, {("actor_new", WREN.id)}, person) == ("anna-v1", "wren-0001")
+    # A non-trained LoRA no actor has stays in every render (L1b).
+    assert bindings.fused_lora_ids((), loaded, set(), []) == ("anna-v1", "wren-0001")
+
+
+def test_a_deleted_unbound_or_rebound_trained_lora_follows_only_its_current_actor(tmp_path: Path) -> None:
+    person_wren = dataclasses.replace(WREN, person=True)  # trained for Wren; Anna's is a non-trained LoRA of no actor
+    s = Site(tmp_path, actors={"actor_wren": ("Wren", WREN.id), "actor_cleo": ("Cleo", None)},
+             loras=(person_wren, ANNA))
+    rt = s.runtime
+    try:
+        first = s.published(rt.submit_seed(s.image, SEED, actors=["actor_wren"]))
+        assert s.bundle(first.revision) == GPU_AW
+        del s.cast.actors["actor_wren"]  # Wren deleted: her LoRA is no actor's now
+        after = s.published(rt.submit_instruction("smiles"))
+        assert s.bundle(after.revision) == GPU_A  # her slot remains in the scene, her LoRA is fused nowhere
+        empty = s.published(rt.submit_seed(s.image, SEED))
+        assert s.bundle(empty.revision) == GPU_A  # never in every render either
+        s.cast.actors["actor_cleo"] = ("Cleo", WREN.id)  # restored onto Cleo (the Cast gives it to her)
+        assert s.bundle(s.published(rt.submit_instruction("waits")).revision) == GPU_A  # Cleo is not in the scene
+        rt.add_actor_reference("actor_cleo")
+        with_cleo = s.published(rt.submit_instruction("Cleo waves"))
+        assert s.bundle(with_cleo.revision) == GPU_AW
+        s.cast.actors["actor_cleo"] = ("Cleo", None)  # taken away: nowhere again
+        assert s.bundle(s.published(rt.submit_instruction("Cleo sits")).revision) == GPU_A
+    finally:
+        rt.close()
+    assert rt.faults == []
+
+
+def test_a_trained_lora_is_told_by_its_folder_header_or_sidecar(tmp_path: Path) -> None:
+    from i_am_the_director_now.models.lora import person_lora
+
+    def lora(folder: str, lora_id: str, metadata: dict | None = None, sidecar: bool = False) -> SimpleNamespace:
+        path = tmo.write_safetensors(tmp_path / folder / lora_id / f"{lora_id}.safetensors", {"x": ("BF16", [2, 2])},
+                                     metadata=metadata)  # fmt: skip
+        if sidecar:
+            (path.parent / "actor.json").write_text("{}", encoding="utf-8")
+        return SimpleNamespace(id=lora_id, path=path, ref=f"{folder}/{lora_id}/{lora_id}.safetensors")
+
+    assert person_lora(lora("overrides/video/ltx-2.5/trained", "wren-0001"))
+    assert person_lora(lora("lora", "copied", {"iatdn.actor_id": "actor_0123456789abcdef"}))
+    assert person_lora(lora("lora", "restored", sidecar=True))
+    assert not person_lora(lora("lora", "style"))
+    assert not person_lora(SimpleNamespace(id="x", ref="lora/x/x.safetensors"))
 
 
 def test_an_unbound_lora_is_fused_everywhere_and_follows_its_actor_once_given_one(tmp_path: Path) -> None:

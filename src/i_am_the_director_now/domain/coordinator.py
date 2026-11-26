@@ -204,9 +204,10 @@ class CoordinatorConfig:
     # Post-S13 L1: each base bundle's per-cast bundles (``lora_bindings.CastBundles``); a render fuses the identity
     # LoRAs of its cast actors. None: every render on the base bundle (a runtime that knows no per-cast bundles).
     cast_bundles: Any = None
-    # Post-S13 L1b: the identity LoRAs the cast's actors are given (fused only into their actor's segments); every other
-    # loaded identity LoRA is fused into every render. The runtime observes changes (:class:`ActorLorasObserved`).
-    actor_loras: frozenset[str] = frozenset()
+    # Post-S13 L1b/L1c: the cast's (actor_id, lora_id) pairs (a LoRA is fused only into its actor's segments); every
+    # other loaded non-trained identity LoRA is fused into every render, a trained one nowhere. The runtime observes
+    # changes (:class:`ActorLorasObserved`).
+    actor_loras: frozenset[tuple[str, str]] = frozenset()
     # Post-S13 D6: the published lengths a render may report (the runtime passes recipe.SEGMENT_LENGTHS; empty: any),
     # and the most parts one direction is split into (the runtime passes steering.split.MAX_DIRECTION_PARTS).
     segment_lengths: tuple[int, ...] = ()
@@ -1026,7 +1027,8 @@ class Coordinator:
         """The bundle a render with the reference set ``images`` uses: the scene's base bundle with the identity LoRAs
         of its cast actors fused, and every loaded one given to no actor (post-S13 L1, L1b; checked complete whenever
         the base or the LoRAs change)."""
-        fused = bindings.fused_lora_ids(images, self._loras, self._actor_loras)
+        person = [lora.id for lora in self._loras.values() if lora.person]  # post-S13 L1c: never global
+        fused = bindings.fused_lora_ids(images, self._loras, self._actor_loras, person)
         return bindings.cast_bundle(self._cast_bundles, self._gpu_bundle, fused)
 
     def _active_bundle(self, job: JobSpec) -> str:
@@ -1053,7 +1055,7 @@ class Coordinator:
 
     def _on_actor_loras(self, ev: ActorLorasObserved) -> None:
         """Post-S13 L1b: from the next job on, LoRAs given to an actor are fused only into its segments."""
-        self._actor_loras = frozenset(ev.lora_ids)
+        self._actor_loras = frozenset(ev.bindings)
 
     def _on_prompt(self, ev: DirectorPromptObserved) -> None:
         if ev.sha256 and ev.sha256 != self._prompt_sha:

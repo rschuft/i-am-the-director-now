@@ -175,13 +175,16 @@ class IdentityLora:
 
     ``id`` is its LoRA slot folder name, ``trigger`` the manifest's trigger as declared (``None``: none).
     Post-S13 L1: given to a cast actor, it is fused only into the renders whose cast includes that actor; L1b: given to
-    no actor, into every render (``domain/lora_bindings.py``).
+    no actor, into every render (``domain/lora_bindings.py``) unless it is a trained (person) LoRA (L1c: nowhere).
     """
 
     id: str
     trigger: str | None = None
     sha256: str | None = None
     strength: float | None = None
+    # Post-S13 L1c: a trained (person) LoRA (``models.lora.person_lora``): never fused into every render; only into the
+    # segments of the actor it is given to.
+    person: bool = False
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -435,10 +438,11 @@ class GpuWorkerObserved:
 
 @dataclass(frozen=True)
 class ActorLorasObserved:
-    """The driver saw which identity LoRAs the cast's actors are given now (post-S13 L1b): those are fused only into the
-    segments their actor is in; a loaded LoRA given to no actor is fused into every render."""
+    """The driver saw which identity LoRA each cast actor is given now (post-S13 L1b, L1c: ``(actor_id, lora_id)``
+    pairs): a LoRA is fused only into the segments of the actor that has it; a loaded non-trained LoRA no actor has is
+    fused into every render; a trained (person) LoRA no actor has, nowhere."""
 
-    lora_ids: frozenset[str]
+    bindings: frozenset[tuple[str, str]]
     at: float | None = None
 
 

@@ -64,6 +64,8 @@ CAST_LORA_NOTE = ("fused only into the segments its actor is in (an actor added 
 CAST_LORA_UNBOUND = ("given to no actor, so it is fused into every render (giving it to an actor in the Cast limits it "
                      "to the segments that actor is in)")  # fmt: skip
 USED_BY_EVERY_RENDER = "every render"
+# Post-S13 L1c: a trained (person) LoRA no actor has is fused nowhere.
+CAST_LORA_UNBOUND_PERSON = "not used: given to no actor (give it to an actor in the Cast, or restore its actor)"
 CAST_LORA_FUSED_NOW = "the GPU worker has it fused now (the current segment's cast)"
 
 
@@ -488,9 +490,12 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
         is_fused = any(x is lora for x in planned.loras)
         used_by = None
         if lora.kind == "identity":  # post-S13 L1 (R1): fused only into the segments its actor is in
+            from i_am_the_director_now.models.lora import person_lora
+
             name = bound.get(lora.id)
-            used_by = [f"the segments {name} is in"] if name else [USED_BY_EVERY_RENDER]
-            notes = [CAST_LORA_NOTE if name else CAST_LORA_UNBOUND]
+            person = person_lora(lora)
+            used_by = [f"the segments {name} is in"] if name else ([] if person else [USED_BY_EVERY_RENDER])
+            notes = [CAST_LORA_NOTE if name else CAST_LORA_UNBOUND_PERSON if person else CAST_LORA_UNBOUND]
             if (lora.id, lora.sha256) in fused_now:
                 notes.append(CAST_LORA_FUSED_NOW)
         else:

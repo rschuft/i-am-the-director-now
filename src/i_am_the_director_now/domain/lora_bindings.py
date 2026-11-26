@@ -132,7 +132,9 @@ def direct_record(slots: Sequence[dict[str, Any]]) -> dict[str, Any]:
 # LoRAs fused is derived once per model selection for every base bundle (the plain bundle and each identity-hold bundle)
 # and every set of loaded identity LoRAs (``CastBundles``: base bundle id -> sorted LoRA ids -> bundle id,
 # ``resolver.with_cast``: the id depends only on the set). A change applies from the next revision, like any reference
-# change; the GPU client switches the worker before that render (one reload).
+# change; the GPU client switches the worker before that render (one reload). L1c: a trained (person) LoRA is never
+# global: only the segments of the actor that has it now fuse it (a deleted actor's, an unbound one's or one on disk
+# without an actor: none).
 
 CastBundles = Mapping[str, Mapping[tuple[str, ...], str]]
 
@@ -145,12 +147,20 @@ def cast_lora_ids(images: Iterable[Any], loaded: Iterable[str]) -> tuple[str, ..
     return tuple(sorted({r.lora_id for r in images if getattr(r, "actor_id", None) and r.lora_id in ids}))
 
 
-def fused_lora_ids(images: Iterable[Any], loaded: Iterable[str], actor_loras: Iterable[str]) -> tuple[str, ...]:
-    """The identity LoRAs a render of ``images`` fuses (post-S13 L1b), sorted: every loaded LoRA given to no cast actor
-    (``actor_loras``: the LoRAs the cast's actors are given now), plus those of the cast actors in ``images``."""
+def fused_lora_ids(images: Iterable[Any], loaded: Iterable[str], actor_bindings: Iterable[tuple[str, str]],
+                   person: Iterable[str] = ()) -> tuple[str, ...]:
+    """The identity LoRAs a render of ``images`` fuses (post-S13 L1b, L1c), sorted.
+
+    ``actor_bindings``: the cast's ``(actor_id, lora_id)`` pairs now; ``person``: the loaded trained (person) LoRAs.
+    A cast actor's slot in ``images`` brings the LoRA that actor has now (a deleted actor, or one whose LoRA was taken
+    away or changed, brings none); every loaded LoRA no actor has is fused too, except a trained (person) LoRA, which
+    is never fused into every render."""
     ids = set(loaded)
-    unbound = ids - set(actor_loras)
-    return tuple(sorted(unbound | set(cast_lora_ids(images, ids))))
+    pairs = set(actor_bindings)
+    given = {lora for _, lora in pairs}
+    cast = {r.lora_id for r in images if getattr(r, "actor_id", None) and (r.actor_id, r.lora_id) in pairs
+            and r.lora_id in ids}  # fmt: skip
+    return tuple(sorted((ids - given - set(person)) | cast))
 
 
 def cast_bundle(cast_bundles: CastBundles | None, base: str, lora_ids: Sequence[str]) -> str:

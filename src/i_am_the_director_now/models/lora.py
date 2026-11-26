@@ -72,6 +72,7 @@ from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.models.formats import FormatError, SafetensorsHeader, read_safetensors_header, sniff
 
 LORA_SLOT = "lora"
+TRAINED_DIR = "trained"  # models.layout.TRAINED: overrides\video\<model>\trained\<actor-n>\
 LORA_DIR_ENV = "IATDN_LORA_DIR"  # test seam: one LTX LoRA folder in place of all (overrides.ltx_lora_folders)
 MANIFEST_NAME = "manifest.toml"
 IDENTITY, REFERENCE_ADAPTER, REFERENCE_SHEET = "identity", "reference-adapter", "reference-sheet"
@@ -88,6 +89,27 @@ _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$")
 # Post-S13 P3: the files a TRAINED LoRA's folder may hold beside its .safetensors (``cast/lora_references.py``): the
 # sidecar describing its actor and the reference image with its crop. Only the trained folder accepts them.
 TRAINED_SIDECAR_FILES = frozenset({"actor.json", "reference.png", "reference-crop.png"})
+TRAINED_ACTOR_KEY = "iatdn.actor_id"  # a trained LoRA's header names the actor it was trained for (post-S13 P3)
+
+
+def person_lora(lora: Any) -> bool:
+    """Post-S13 L1c: a trained (person) LoRA: it lies in a trained folder, its header names its actor, or its folder
+    holds the P3 sidecar (``actor.json``). Such a LoRA is fused only into the segments of the actor it is given to,
+    never into every render, whether or not an actor has it now."""
+    ref = str(getattr(lora, "ref", "") or "")
+    if f"/{TRAINED_DIR}/" in f"/{ref}" or ref.startswith("training/"):
+        return True
+    path = getattr(lora, "path", None)
+    if path is None:
+        return False
+    path = Path(path)
+    try:
+        if read_safetensors_header(path).metadata.get(TRAINED_ACTOR_KEY):
+            return True
+    except (OSError, FormatError):
+        pass
+    lora_id = getattr(lora, "id", None)
+    return path.parent.name == lora_id and (path.parent / "actor.json").is_file()
 
 # Transformer checkpoint -> model keys (ltx-core LTXV_MODEL_COMFY_RENAMING_MAP and
 # transformer_checkpoint_selection_ops, model_configurator.py:218-233).

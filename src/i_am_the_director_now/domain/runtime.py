@@ -55,17 +55,17 @@ new key, and without a binding it is exactly what it was.
 Cast LoRAs per segment (post-S13 L1, the Owner's decision R1 "a LoRA enters a scene only with its cast actor" and his
 agreement that "the video model and lora being segment based"): an identity LoRA given to a cast actor is fused only
 into the renders whose revision's reference set holds that actor (``lora_bindings.cast_lora_ids``); post-S13 L1b a
-loaded one given to no actor is fused into every render, as before L1 (the actors' LoRAs are observed from the cast at
-each step, ``ActorLorasObserved``, so giving a LoRA to an actor or taking it away applies from the next render). Every
-model selection derives, for each
-base bundle (the plain one and each identity-hold one, selected without identity LoRAs), the bundle of every set of
-loaded identity LoRAs (``cast_bundles``, ``resolver.with_cast``, the worker variants naming the set in
-``IATDN_GPU_WORKER_CAST_LORAS``); the coordinator names it in each job. The scene's MODEL (its base bundle, I8) still
-never changes inside a scene; an actor added to or removed from a running scene changes the LoRAs from its next revision
-on: before that render the GPU lane reports ``switching_model`` and switches the worker (one reload), exactly like a
-scene-start switch. The reason this is safe: like MSR's per-segment switch (I5b) a transaction renders, validates and
-publishes with one bundle, the switch runs between transactions (the client's job lock; never two workers), and a
-continuation is conditioned on published media (the anchor and the motion prefix), never on worker state.
+loaded one given to no actor is fused into every render, as before L1, except a trained (person) LoRA, which only its
+actor's segments fuse (L1c; the actors' LoRAs are observed from the cast at each step, ``ActorLorasObserved``, so giving
+a LoRA to an actor or taking it away applies from the next render). Every model selection derives, for each base bundle
+(the plain one and each identity-hold one, selected without identity LoRAs), the bundle of every set of loaded identity
+LoRAs (``cast_bundles``, ``resolver.with_cast``, the worker variants naming the set in ``IATDN_GPU_WORKER_CAST_LORAS``);
+the coordinator names it in each job. The scene's MODEL (its base bundle, I8) still never changes inside a scene; an
+actor added to or removed from a running scene changes the LoRAs from its next revision on: before that render the GPU
+lane reports ``switching_model`` and switches the worker (one reload), exactly like a scene-start switch. The reason
+this is safe: like MSR's per-segment switch (I5b) a transaction renders, validates and publishes with one bundle, the
+switch runs between transactions (the client's job lock; never two workers), and a continuation is conditioned on
+published media (the anchor and the motion prefix), never on worker state.
 
 Hold opening look (post-S13 T1): a server-side preference (``preferences`` key ``tone_hold``, default
 ``tone_hold.DEFAULT``, :meth:`SceneRuntime.set_tone_hold`). Every render's tone plan (``domain/tone_hold.py``:
@@ -737,7 +737,7 @@ class SceneRuntime:
         # LoRAs of its cast actors. None: every render on the scene's base bundle (test rigs without per-cast bundles).
         self.cast_bundles = None if cast_bundles is None else {b: dict(m) for b, m in cast_bundles.items()}
         # Post-S13 L1b: the identity LoRAs the cast's actors are given (the rest are fused into every render).
-        self._actor_loras: frozenset[str] = frozenset()
+        self._actor_loras: frozenset[tuple[str, str]] = frozenset()
         self._actor_loras = self._actor_loras_now()
         # Post-S13 I8: why the official-transformer (Ingredients) bundle could not be selected at launch (None: it was,
         # or no reference-sheet LoRA is offered), the scene-start check that it still verifies (``official_check(
@@ -1464,18 +1464,19 @@ class SceneRuntime:
             snap = self._coordinator.snapshot()
             images = refs.usable(snap.references) if snap.epoch and scene else ()
             loaded = [lora.id for lora in self.identity_loras]
+            person = [lora.id for lora in self.identity_loras if lora.person]
             cast_bundles = self.cast_bundles
-        fused = bindings.fused_lora_ids(images, loaded, actor_loras)
+        fused = bindings.fused_lora_ids(images, loaded, actor_loras, person)
         return bindings.cast_bundle(cast_bundles, base or snap.gpu_bundle_id, fused)
 
-    def _actor_loras_now(self) -> frozenset[str]:
-        """The identity LoRAs the cast's actors are given now (post-S13 L1b; read from the cast, the last one seen when
+    def _actor_loras_now(self) -> frozenset[tuple[str, str]]:
+        """The cast's ``(actor_id, lora_id)`` pairs now (post-S13 L1b/L1c; read from the cast, the last ones seen when
         it cannot be read; none without a cast)."""
         rows = getattr(getattr(self.cast, "rows", None), "actors", None)
         if rows is None:
             return frozenset()
         try:
-            return frozenset(a["lora_id"] for a in rows() if a.get("lora_id"))
+            return frozenset((a["actor_id"], a["lora_id"]) for a in rows() if a.get("lora_id"))
         except Exception as exc:  # noqa: BLE001 - keep the last observed set
             _startup_log.warning("the actors' LoRAs could not be read (the last ones seen apply): %s", exc)
             return self._actor_loras
@@ -2688,7 +2689,9 @@ class SceneRuntime:
                    else self.cast_bundles) or {}  # fmt: skip
         loaded_ids = [lora.id for lora in (planned_selection.identity_loras if planned_selection is not None
                                            else self.identity_loras)]  # fmt: skip
-        unbound = bindings.fused_lora_ids((), loaded_ids, self._actor_loras_now())
+        person = [lora.id for lora in (planned_selection.identity_loras if planned_selection is not None
+                                       else self.identity_loras) if lora.person]  # fmt: skip
+        unbound = bindings.fused_lora_ids((), loaded_ids, self._actor_loras_now(), person)
         planned_id = mapping.get(planned_id, {}).get(unbound, planned_id) if unbound else planned_id
         planned = ctx.bundles.get(planned_id) or ctx.bundles.get(ctx.plain)
         bound = {}
@@ -3414,7 +3417,9 @@ def identity_loras_of(gpu: Any) -> tuple[IdentityLora, ...]:
     The reference adapter and the reference-sheet LoRA are not identity LoRAs (each is fused only into its identity-hold
     bundle); a strength-0 identity LoRA is loaded and listed, though it changes no weight.
     """
-    return tuple(IdentityLora(lora.id, lora.trigger, lora.sha256, float(lora.strength))
+    from i_am_the_director_now.models.lora import person_lora
+
+    return tuple(IdentityLora(lora.id, lora.trigger, lora.sha256, float(lora.strength), person_lora(lora))
                  for lora in getattr(gpu, "cast_loras", ()))  # fmt: skip
 
 
