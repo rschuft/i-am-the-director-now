@@ -16,9 +16,10 @@ import {
   editActor,
   editCastPhoto,
   fetchCast,
-  makePortrait,
   makeSheet,
   redoSheetView,
+  restoreLoraActor,
+  setLoraReference,
   redraftCaption,
   removeCastPhoto,
   setCastBox,
@@ -29,6 +30,7 @@ import {
   type CastPhoto,
   type CastView,
   type IdentityHold,
+  type OrphanLora,
   type TrainingJob,
   type PreparedImages,
   type TrainingResult,
@@ -49,11 +51,11 @@ import {
   outfitProblem,
   outfitToSend,
   pickerOffersOutfit,
+  loraReferenceText,
+  orphanLoraText,
   portraitPhotoText,
-  portraitProgressText,
   PORTRAIT_NOT_TRAINED,
   trainingSetText,
-  portraitState,
   sheetFraction,
   sheetOutfitText,
   sheetProgressText,
@@ -118,7 +120,6 @@ function pending(view: CastView | null): boolean {
   if ((view.captions?.pending ?? 0) > 0) return true;
   if (view.training?.running) return true; // post-S13 L1b: follow the training job
   if (view.sheets?.running) return true; // post-S13 L1c: follow the reference sheet job
-  if (view.portraits?.running) return true; // post-S13 P1: follow the portrait job
   return (view.actors ?? []).some((a) => a.photos.some((p) => p.caption_status === "queued" || p.caption_status === "drafting"));
 }
 
@@ -223,7 +224,6 @@ export function CastScreen({ onClose, hasScene = false, hold = null }: CastScree
               <ActorList
                 actors={actors}
                 training={view.training?.running ?? null}
-                portrait={view.portraits?.running?.actor_id ?? null}
                 current={current?.actor_id ?? null}
                 busy={busy}
                 onSelect={setSelected}
@@ -250,6 +250,7 @@ export function CastScreen({ onClose, hasScene = false, hold = null }: CastScree
                 <p className="field-note cast-empty">Add an actor: a name, then a few photos of them.</p>
               )}
             </div>
+            <OrphanLoras loras={view.orphan_loras ?? []} busy={busy} run={run} onRestored={setSelected} />
           </>
         )}
         {error && (
@@ -267,14 +268,13 @@ export function CastScreen({ onClose, hasScene = false, hold = null }: CastScree
 interface ActorListProps {
   actors: CastActor[];
   training?: TrainingJob | null;
-  portrait?: string | null; // post-S13 P1: the actor whose portrait is being made
   current: string | null;
   busy: boolean;
   onSelect: (id: string) => void;
   onCreate: (name: string) => Promise<boolean>;
 }
 
-function ActorList({ actors, training, portrait, current, busy, onSelect, onCreate }: ActorListProps) {
+function ActorList({ actors, training, current, busy, onSelect, onCreate }: ActorListProps) {
   const [name, setName] = useState("");
   return (
     <aside className="cast-actors">
@@ -291,7 +291,7 @@ function ActorList({ actors, training, portrait, current, busy, onSelect, onCrea
             >
               <span className="cast-actor-name">{a.name}</span>
               <span className="cast-actor-meta">
-                {a.photos.length} photo{a.photos.length === 1 ? "" : "s"} · {training?.actor_id === a.actor_id ? "training…" : portrait === a.actor_id ? "portrait…" : a.lora_status}
+                {a.photos.length} photo{a.photos.length === 1 ? "" : "s"} · {training?.actor_id === a.actor_id ? "training…" : a.lora_status}
               </span>
             </button>
           </li>
@@ -347,7 +347,6 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScene, hold
   const loras = view.loras ?? [];
   const loraValue = actor.lora_id ? `bound:${actor.lora_id}` : "none";
   const trainingNow = view.training?.running?.actor_id === actor.actor_id;
-  const portraitNow = view.portraits?.running?.actor_id === actor.actor_id; // post-S13 P1
 
   const upload = async (list: File[]) => {
     for (let i = 0; i < list.length; i += 1) {
@@ -457,14 +456,14 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScene, hold
       </p>
       <div className="field-note cast-use" data-testid="actor-use" data-scene={hasScene ? "running" : "none"}>
         <p data-testid="actor-use-next">
-          {sceneUseText(actor.name, actor.ready, hasScene, { id: actor.lora_id, loaded: actor.lora_loaded, making: portraitNow })}
+          {sceneUseText(actor.name, actor.ready, hasScene, { id: actor.lora_id, reference: actor.lora_reference != null })}
         </p>
-        <p data-testid="actor-use-lora">{loraUseText(actor.name, actor.lora_id, actor.lora_loaded, actor.ready)}</p>
+        <p data-testid="actor-use-lora">{loraUseText(actor.name, actor.lora_id, actor.lora_loaded, actor.can_join)}</p>
         {sheetUseText(Boolean(actor.sheet?.accepted), hold) && (
           <SheetUse text={sheetUseText(Boolean(actor.sheet?.accepted), hold) ?? ""} />
         )}
       </div>
-      <PortraitPanel actor={actor} view={view} busy={busy} run={run} />
+      <LoraReferencePanel actor={actor} busy={busy} run={run} />
       <TrainingPanel actor={actor} view={view} busy={busy} run={run} />
       <SheetPanel actor={actor} view={view} busy={busy} run={run} />
       <p className="field-note">
@@ -495,59 +494,105 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScene, hold
           </span>
         </div>
         {newestFirst(actor.photos).map((p) => (
-          <PhotoCard key={p.photo_id} photo={p} trigger={actor.trigger} detector={view.detector?.available ?? false} busy={busy} run={run} />
+          <PhotoCard
+            key={p.photo_id}
+            photo={p}
+            trigger={actor.trigger}
+            detector={view.detector?.available ?? false}
+            busy={busy}
+            run={run}
+            loraId={actor.lora_id}
+            isReference={actor.lora_reference?.photo_id === p.photo_id && actor.lora_reference?.actor_id === actor.actor_id}
+          />
         ))}
       </div>
     </section>
   );
 }
 
-// --- the portrait made by the LoRA (post-S13 P1) -------------------------------------------------------
+// --- the reference image saved with the actor's LoRA (post-S13 P3) ---------------------------------------
 
-/** "Make portrait": one render with the actor's LoRA, a frame of it added to the photos (cropped). Shown when the actor
- * has a LoRA; after a training the app makes one by itself. */
-function PortraitPanel({ actor, view, busy, run }: TrainingPanelProps) {
+/** The LoRA's reference image: shown when there is one; asked for when there is none (an upload gets its face box as
+ * usual and becomes the reference when its crop is made; or "Use as LoRA reference" on a photo). */
+function LoraReferencePanel({ actor, busy, run }: { actor: CastActor; busy: boolean; run: TrainingPanelProps["run"] }) {
+  const files = useRef<HTMLInputElement>(null);
   if (!actor.lora_id) return null;
-  const portraits = view.portraits;
-  const running = portraits?.running ?? null;
-  const mine = running && running.actor_id === actor.actor_id ? running : null;
-  const last = !mine ? portraits?.last?.[actor.actor_id] ?? null : null;
-  const gate = portraitState(portraits, actor, { training: Boolean(view.training?.running), sheet: Boolean(view.sheets?.running) });
-  const made = actor.photos.some((p) => p.portrait?.lora_id === actor.lora_id);
+  const ref = actor.lora_reference ?? null;
+  const text = loraReferenceText(actor.name, actor.lora_id, ref, actor.ready);
+  const upload = async (file: File) => {
+    const before = new Set(actor.photos.map((p) => p.photo_id));
+    const next = await run(() => addCastPhoto(actor.actor_id, file));
+    const added = next?.actors?.find((a) => a.actor_id === actor.actor_id)?.photos.find((p) => !before.has(p.photo_id));
+    if (added?.crop) await run(() => setLoraReference(actor.actor_id, added.photo_id));
+  };
   return (
-    <div className="cast-portrait" data-testid="actor-portrait" data-state={mine?.state ?? last?.state ?? ""}>
-      <div className="cast-training-head">
-        <button
-          type="button"
-          className={actor.ready === 0 ? "primary small" : "secondary small"}
-          data-testid="actor-make-portrait"
-          disabled={busy || !gate.enabled}
-          title="Render a short clip with this actor's LoRA here on this PC and add its best face frame to the photos, already cropped"
-          onClick={() => void run(() => makePortrait(actor.actor_id))}
-        >
-          {made ? "Make another portrait" : "Make portrait"}
+    <div className="cast-lora-ref" data-testid="actor-lora-reference" data-state={ref ? "set" : "missing"}>
+      {ref && <img className="cast-lora-ref-image" data-testid="actor-lora-reference-image" src={ref.crop_url} alt={`Reference image of LoRA ${actor.lora_id}`} />}
+      <div className="cast-lora-ref-text">
+        <p className={ref ? "field-note" : actor.ready === 0 ? "ref-warning" : "field-note"} data-testid="actor-lora-reference-text">
+          {text}
+        </p>
+        <input
+          ref={files}
+          type="file"
+          accept={ACCEPT}
+          className="visually-hidden"
+          data-testid="actor-lora-reference-file"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) void upload(file);
+          }}
+        />
+        <button type="button" className="secondary small" data-testid="actor-lora-reference-upload" disabled={busy} onClick={() => files.current?.click()}>
+          {ref ? "Replace with a new photo" : "Add a reference photo"}
         </button>
-        <span className="field-note">A photo rendered with LoRA {actor.lora_id}.</span>
       </div>
-      {gate.reason && !mine && (
-        <p className="field-note" data-testid="actor-portrait-note">
-          {gate.reason}
-        </p>
-      )}
-      {mine && (
-        <div className="cast-training-progress" role="status" data-testid="actor-portrait-progress">
-          <span data-testid="actor-portrait-status">{portraitProgressText(mine)}</span>
-          <span className="field-note" data-testid="actor-portrait-paused">
-            {portraits?.paused_note ?? "Rendering is paused while the portrait is made."}
-          </span>
-        </div>
-      )}
-      {last && (
-        <p className={last.state === "done" ? "field-note" : "field-error"} data-testid="actor-portrait-result" data-state={last.state}>
-          {last.message}
-        </p>
-      )}
     </div>
+  );
+}
+
+// --- LoRAs without an actor (post-S13 P3) --------------------------------------------------------------
+
+function OrphanLoras({ loras, busy, run, onRestored }: { loras: OrphanLora[]; busy: boolean; run: TrainingPanelProps["run"]; onRestored: (actorId: string) => void }) {
+  if (loras.length === 0) return null;
+  return (
+    <section className="cast-orphans" data-testid="orphan-loras">
+      <h3>LoRAs without an actor</h3>
+      <p className="field-note">Trained LoRAs found on this PC that no actor uses (for example after the cast was cleared).</p>
+      <ul>
+        {loras.map((l) => (
+          <li key={l.lora_id} className="cast-orphan" data-testid="orphan-lora" data-lora={l.lora_id}>
+            {l.reference ? (
+              <img className="cast-lora-ref-image" src={l.reference.crop_url} alt={`Reference image of LoRA ${l.lora_id}`} />
+            ) : (
+              <span className="cast-lora-ref-image cast-orphan-empty" aria-hidden="true" />
+            )}
+            <span className="cast-orphan-text">
+              <strong>{l.name ?? l.restore_name}</strong> <span className="field-note">LoRA {l.lora_id}</span>
+              <span className="field-note" data-testid="orphan-lora-note">
+                {orphanLoraText(l)}
+              </span>
+            </span>
+            {!l.owner && (
+              <button
+                type="button"
+                className="secondary small"
+                data-testid="orphan-lora-restore"
+                disabled={busy}
+                onClick={async () => {
+                  const next = await run(() => restoreLoraActor(l.lora_id));
+                  const made = next?.actors?.find((a) => a.lora_id === l.lora_id);
+                  if (made) onRestored(made.actor_id);
+                }}
+              >
+                Restore actor
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -579,7 +624,7 @@ function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
           title="Train an identity LoRA from this actor's cropped, captioned photos, here on this PC"
           onClick={() => void run(() => trainActor(actor.actor_id))}
         >
-          {actor.lora_id?.startsWith(`${actor.actor_id}-`) ? "Train again" : "Train LoRA"}
+          {actor.lora_id && (actor.training_result || actor.lora_id.startsWith(`${actor.actor_id}-`)) ? "Train again" : "Train LoRA"}
         </button>
         {set && (
           <span className="field-note" data-testid="actor-training-set">
@@ -587,14 +632,7 @@ function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
           </span>
         )}
         {mine && (
-          <button
-            type="button"
-            className="secondary small"
-            data-testid="actor-train-cancel"
-            disabled={busy || mine.cancellable === false}
-            title={mine.cancel_note ?? undefined}
-            onClick={() => void run(() => cancelTraining())}
-          >
+          <button type="button" className="secondary small" data-testid="actor-train-cancel" disabled={busy} onClick={() => void run(() => cancelTraining())}>
             Cancel
           </button>
         )}
@@ -643,11 +681,6 @@ function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
           {fraction !== null && (
             <span className={mine.health === "wrong" ? "cast-training-bar is-wrong" : "cast-training-bar"} aria-hidden="true">
               <span style={{ width: `${Math.round(fraction * 100)}%` }} />
-            </span>
-          )}
-          {mine.cancel_note && (
-            <span className="field-note" data-testid="actor-train-cancel-note">
-              {mine.cancel_note}
             </span>
           )}
           <span className="field-note" data-testid="actor-train-paused">
@@ -1113,11 +1146,13 @@ interface PhotoCardProps {
   detector: boolean;
   busy: boolean;
   run: (change: () => Promise<CastView>) => Promise<CastView | null>;
+  loraId?: string | null; // post-S13 P3: the actor's LoRA (its reference image can be chosen from the photos)
+  isReference?: boolean; // post-S13 P3: this photo is the LoRA's reference image
 }
 
 type Drag = { mode: "move" | "resize" | "draw"; startX: number; startY: number; origin: Box; moved: boolean; box: Box | null };
 
-function PhotoCard({ photo, trigger, detector, busy, run }: PhotoCardProps) {
+function PhotoCard({ photo, trigger, detector, busy, run, loraId = null, isReference = false }: PhotoCardProps) {
   const frame = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState<Box | null>(null);
   const drag = useRef<Drag | null>(null);
@@ -1201,7 +1236,7 @@ function PhotoCard({ photo, trigger, detector, busy, run }: PhotoCardProps) {
       >
         <img src={photo.url} alt="" draggable={false} />
         {photo.portrait && (
-          <span className="cast-portrait-badge" data-testid="cast-photo-portrait" title={`Rendered with LoRA ${photo.portrait.lora_id}`}>
+          <span className="cast-portrait-badge" data-testid="cast-photo-portrait" title={`Made by LoRA ${photo.portrait.lora_id}`}>
             {portraitPhotoText(photo.portrait)}
           </span>
         )}
@@ -1290,6 +1325,24 @@ function PhotoCard({ photo, trigger, detector, busy, run }: PhotoCardProps) {
           ×
         </button>
       </div>
+      {photo.crop && loraId && (
+        <div className="cast-crop-row" data-testid="cast-photo-reference" data-reference={isReference ? "yes" : "no"}>
+          {isReference ? (
+            <span className="field-note">The reference image of LoRA {loraId}.</span>
+          ) : (
+            <button
+              type="button"
+              className="secondary small"
+              data-testid="cast-use-as-reference"
+              disabled={busy}
+              title={`Save this photo with its box as the reference image of LoRA ${loraId}`}
+              onClick={() => void run(() => setLoraReference(photo.actor_id, photo.photo_id))}
+            >
+              Use as LoRA reference
+            </button>
+          )}
+        </div>
+      )}
       {photo.crop && (
         <div className="cast-crop-row">
           <img className={`cast-crop ${photo.orientation ?? ""}`} data-testid="cast-crop" src={photo.crop.url} alt="Crop" />

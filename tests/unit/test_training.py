@@ -436,21 +436,21 @@ def test_a_job_trains_exports_detects_binds_and_restarts_rendering(job_rig) -> N
     rig = job_rig
     aid = rig.actor()
     trigger = rig.cast.rows.actor(aid)["trigger"]
-    rig.host.loaded = [f"{aid}-1"]
+    rig.host.loaded = ["ada-0001"]
     view = rig.runner.start(aid)
     assert view["state"] in jobs.STATES and view["running"]
     job = rig.wait()
-    assert job["state"] == "done" and job["lora_id"] == f"{aid}-1", job
-    assert job["message"] == f"Bound: {aid}-1. Scenes with Ada use it from the next segment."
+    assert job["state"] == "done" and job["lora_id"] == "ada-0001", job
+    assert job["message"] == f"Bound: ada-0001. Scenes with Ada use it from the next segment."
     assert rig.host.calls == ["pause", "stop", "reload", "resume"] and rig.host.paused is None
     assert [c.command for c in rig.children] == ["preprocess", "train"]
     assert rig.children[1].config["training_strategy"]["data"]["lora_trigger"] == trigger
-    folder = rig.settings.trained_lora_dir / f"{aid}-1"
-    header = read_safetensors_header(folder / f"{aid}-1.safetensors")
+    folder = rig.settings.trained_lora_dir / "ada-0001"
+    header = read_safetensors_header(folder / f"ada-0001.safetensors")
     assert header.metadata["iatdn.trigger"] == trigger and header.metadata["iatdn.actor_id"] == aid
     assert header.metadata["iatdn.base_model"] == "LTX-2.5 dev" and header.metadata["iatdn.kind"] == "identity"
     actor = rig.cast.actor_view(aid)
-    assert actor["lora_id"] == f"{aid}-1" and actor["lora_training"] is False
+    assert actor["lora_id"] == "ada-0001" and actor["lora_training"] is False
     job_dir = rig.settings.training_jobs_dir / job["job_id"]
     assert sorted(p.name for p in job_dir.iterdir()) == ["config.json", "dataset.json", "events.jsonl", "prepared.json",
                                                          "stills"]  # post-S13 C2c: the background record (kept)
@@ -459,10 +459,10 @@ def test_a_job_trains_exports_detects_binds_and_restarts_rendering(job_rig) -> N
     assert job["stats"]["memory"]["max_vram_peak_gib"] == 30.1 and job["stats"]["step_s"] == 0.6
     assert set(job["stats"]["phases_s"]) >= {"preparing", "preprocessing", "loading", "training", "exporting"}
     # Train again: version 2, the first retired.
-    rig.host.loaded = [f"{aid}-2"]
+    rig.host.loaded = ["ada-0002"]
     rig.runner.start(aid)
-    assert rig.wait()["lora_id"] == f"{aid}-2"
-    assert _loras(rig.settings.trained_lora_dir) == [f"{aid}-2"]
+    assert rig.wait()["lora_id"] == "ada-0002"
+    assert _loras(rig.settings.trained_lora_dir) == ["ada-0002"]
     assert header.metadata["iatdn.base_video_model"] == "ltx-2.5" and header.metadata["iatdn.family"] == "ltx"
     assert rig.settings.trained_lora_dir == rig.settings.state_root / "models" / "overrides" / "video" / "ltx-2.5" / "trained"
 
@@ -710,10 +710,10 @@ def test_train_through_the_api_pauses_renders_reloads_models_and_binds(tmp_path)
         gate.set()
         view = _wait_job(c)
         job = view["training"]["last"][aid]
-        assert job["state"] == "done" and job["lora_id"] == f"{aid}-1"
-        assert view["loras"] == [{"id": f"{aid}-1", "trigger": actor["trigger"], "strength": 1.0}]
+        assert job["state"] == "done" and job["lora_id"] == "ada-0001"
+        assert view["loras"] == [{"id": "ada-0001", "trigger": actor["trigger"], "strength": 1.0}]
         actor = next(a for a in view["actors"] if a["actor_id"] == aid)
-        assert actor["lora_id"] == f"{aid}-1" and actor["lora_loaded"] is True
+        assert actor["lora_id"] == "ada-0001" and actor["lora_loaded"] is True
         assert rig.renderer.stopped == 1 and rig.runtime.renders_paused is None
         assert c.get("/api/state").json()["renders_paused"] is None
         # The next scene renders with the re-selected bundle, the actor's trigger bound through I6.

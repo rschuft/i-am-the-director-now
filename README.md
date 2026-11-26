@@ -536,15 +536,15 @@ or fictional characters. The app detects and proposes; you only correct.
    graphics card is the trainer's (the video model and the end-picture model are unloaded first, and the training
    starts only when the memory it needs is free; nothing is loaded or warmed up on the GPU until it ends), a new
    scene or direction is refused with that note, and the GPU worker starts again (and warms up) when it ends
-   (successful, cancelled or failed). A successful training then makes the actor's **portrait** before rendering
-   resumes (*Making a portrait with the new LoRA*; see *Portrait made by the LoRA* below; *Cancel* is unavailable
-   then: the LoRA is already trained and bound, and the one render cannot be stopped). When it is done, **What the training learned** shows a short clip of the same
+   (successful, cancelled or failed). When it is done, **What the training learned** shows a short clip of the same
    prompt and seed without and with the new LoRA, the loss curve, and a sample clip every 500 steps (rendered by
    the trainer on the dev model; they add about 1.5 minutes, 86 s measured, to the training); they are kept with
    the LoRA and removed with it. It takes about 19 minutes on the target PC (measured in `docs\build-provenance.md`,
    "Actor LoRA training (post-S13 L1b)" and "Training loads again, hands the GPU over, shows its result (post-S13
    C2a)"). *Train again* makes a new version; the earlier
-   one is retired. At most two identity LoRAs load at once; a third actor's LoRA is trained and bound but not loaded
+   one is retired. Since 2026-11-25 (the Owner's decision) a new LoRA is named after its actor, plus a short unique
+   suffix (`wren-3f9a`); LoRAs trained before keep their names, and renaming an actor later does not rename its LoRA.
+   Each training also saves the LoRA's **reference image** next to it (see *The LoRA's reference image* below). At most two identity LoRAs load at once; a third actor's LoRA is trained and bound but not loaded
    (the panel says so). The first training also prepares the trainer's own Python environment (about 15 s, needs the
    network once) and checks the training model (about 40 s); it needs the LTX-2.5 **dev** transformer
    (`ltx-2.5-22b-dev-transformer-bf16.safetensors`, 42 GB, the gated Lightricks/LTX-2.5 repository at the app's
@@ -621,22 +621,23 @@ or fictional characters. The app detects and proposes; you only correct.
    the actor's reference sheet when Identity hold runs through Ingredients (still experimental and off by default).
    The views and the sheet are kept with the actor's photos.
 
-**Portrait made by the LoRA** (the Owner's decision of 2026-11-25). A scene takes an actor from a cropped photo, so
-an actor with a LoRA but no cropped photo (a LoRA placed in the models folder and bound, or photos deleted after a
-training) could not be picked. The app therefore renders one **portrait** with the actor's LoRA, here on the GPU with
-the video model (an LTX LoRA is not usable by the image models): after every successful training, and when you press
-**Make portrait** on an actor with a loaded LoRA (*Make another portrait* once it has one). The render is a 5-second
-clip at 1024x576 that starts on a plain grey studio backdrop the app draws, with the actor (called by the LoRA's
-trigger word) stepping in and facing the camera; the app takes the frame where the face detector finds exactly one
-whole face, large enough, with its best score, and adds it to the actor's photos with its head-and-shoulders box and
-crop already chosen, marked *Portrait made by LoRA <id>*. It is a photo for scenes and Generate (deletable like any
-other), and with it the actor is offered in the scene pickers. It is **never used for training** (its tile says *Not
-used for training (made by the LoRA)*): a LoRA trained on its own output would reinforce its errors, so a portrait gets
-no caption and the *Train LoRA* counts leave it out (*1 portrait not counted*). When no frame has a usable face, no photo is added and the panel says so:
-press *Make portrait* again (each try is a new render). Rendering is paused while the portrait is made (about two
-minutes, most of it the video model loading); like the other GPU jobs it does not start while a segment is being made
-or another GPU job runs. Until an actor has a cropped photo, its card says how to get one (or that a portrait is being
-made), and the pickers name actors with a LoRA but no photo instead of leaving them out silently.
+**The LoRA's reference image** (2026-11-25, the Owner's decision). A scene and *Generate* need a picture of the actor
+with its face box; a LoRA alone is not enough. So every LoRA can carry one reference image, kept next to it: a training
+saves one of the photos it trained on (the clearest face: a face close-up before a three-quarter, profile or full-body
+crop, then a crop that was not enlarged, then the face detector's best score), with its box and crop, and a small
+`actor.json` describing the actor (name, trigger word, when and on what it was trained, the image's face box). A LoRA
+without one (trained before, or one of your own LoRA folders) is pointed out on the actor: *This LoRA has no reference
+image: add one so <name> can join scenes*. Add a reference photo there (its face box is chosen as usual) or press *Use as
+LoRA reference* on one of the actor's photos. An actor whose LoRA has a reference image joins scenes and *Generate* even
+without a cropped photo of their own; when they have their own cropped photos, those come first. The reference image is
+never added to a training set by itself (when it was one of the actor's photos, that photo is). Photos made by a LoRA in
+an earlier version (marked *Made by LoRA ...*) stay ordinary photos that are never trained on.
+
+**LoRAs without an actor.** The Cast reads the trained LoRAs on this PC each time it opens: a LoRA no actor is bound to
+(for example after the cast was cleared) is listed under *LoRAs without an actor* with its name and reference image;
+*Restore actor* recreates its actor (name, trigger word, the reference image as its photo with its face box, the LoRA
+bound). A LoRA without its `actor.json` is listed by its name and restored without a photo. Nothing comes back by
+itself: deleting an actor removes its trained LoRAs at the next start, and until then they are not listed.
 
 **Using an actor in a scene.** In the scene's *References* panel, under *Cast in this scene*, choose the actor under
 *Actor from the cast* and press *Add actor* (or, for a new scene, pick actors under *Cast* in the starting-image
@@ -688,7 +689,7 @@ The page uses the loopback HTTP API (S07):
 | `POST /api/seed` | Multipart `image` plus an optional `seed_prompt` (and `direct=true` to send it to LTX as typed). Image only = the image is the first scene (literal anchor); with a seed prompt, an opening action renders from it first. Starts a new scene at the size chosen in Settings; returns `epoch` and `revision`. An optional `frame` JSON part `{"x", "y", "w", "h"}` (the image's pixels, the scene's shape) says where to cut the image; without it the cut is placed around the faces. |
 | `POST /api/seed/frame` | Multipart `image`: where it would be cut for the next scene (`box`, `axis`, `faces`, `reason`: `faces` or `center`, and `note`). Nothing is kept. |
 | `/api/references` | The current scene's reference images: `GET`; `POST` multipart `image`, `label` (optional: blank is named "Person N" / "Background"; the same label is the same person), `role` (`subject` or `background`) adds one; `PATCH /api/references/{id}` JSON `{"label", "role"}`; `PUT /api/references/{id}/image` multipart `image` replaces the image; `DELETE /api/references/{id}`; `PUT /api/references/order` JSON `{"order": [ids]}`. `POST /api/seed` also takes up to five `reference` images with a `references` JSON part `[{"label": "Anna", "role": "subject"}]`. A change applies from the next segment. |
-| `/api/cast` | The cast: `GET` (actors, photos, boxes, crops, captions, caption progress); `POST /api/cast/actors` `{"name"}`; `PATCH /api/cast/actors/{id}` `{"name", "trigger", "lora", "lora_training"}`; `DELETE` it; `POST /api/cast/actors/{id}/photos` multipart `image`; `PUT /api/cast/photos/{id}/box` `{"face": n}` or `{"box": {x, y, w, h}}`, plus `framing` (`head`/`body`) and `orientation` (`landscape`/`portrait`); `PATCH /api/cast/photos/{id}` `{"caption", "view"}`; `POST .../caption` drafts again; `DELETE` a photo. `GET /cast/{actor}/{file}` serves a photo or crop. `POST /api/references/actor` `{"actor"}` fills a subject of the current scene; `POST /api/seed` takes a `cast` part (a JSON list of actor ids). `POST /api/cast/actors/{id}/train` trains the actor's identity LoRA (202; 409 with the reason when it cannot start); `POST /api/cast/training/cancel` cancels it; `GET /api/cast` carries `training` (the running job, each actor's last job) and each actor's `training_set`; `GET /api/state` carries `renders_paused` while a LoRA trains. `POST /api/cast/actors/{id}/portrait` renders a portrait with the actor's LoRA and adds a frame of it to their photos (202; 409 with the reason); `GET /api/cast` carries `portraits` (the job, each actor's last one) and each photo's `portrait` (the LoRA that made it, or null). Reference sheets: `POST /api/cast/actors/{id}/sheet` makes every view (optionally `{"outfit": text}`: dressed in that outfit; 202; 409 with the reason, e.g. no image model), `POST .../sheet/views/{kind}/redo` renders one view again (optionally `{"face": photo id, "outfit": photo id or null}`: from the photos picked), `POST .../sheet/views/{kind}/use` uses it (`POST .../sheet/use-all`: every view), `POST /api/cast/sheets/cancel` cancels; `GET /api/cast` carries `sheets` (the job, the image model) and each actor's `sheet` (views with the photos each was made from, card). |
+| `/api/cast` | The cast: `GET` (actors, photos, boxes, crops, captions, caption progress); `POST /api/cast/actors` `{"name"}`; `PATCH /api/cast/actors/{id}` `{"name", "trigger", "lora", "lora_training"}`; `DELETE` it; `POST /api/cast/actors/{id}/photos` multipart `image`; `PUT /api/cast/photos/{id}/box` `{"face": n}` or `{"box": {x, y, w, h}}`, plus `framing` (`head`/`body`) and `orientation` (`landscape`/`portrait`); `PATCH /api/cast/photos/{id}` `{"caption", "view"}`; `POST .../caption` drafts again; `DELETE` a photo. `GET /cast/{actor}/{file}` serves a photo or crop. `POST /api/references/actor` `{"actor"}` fills a subject of the current scene; `POST /api/seed` takes a `cast` part (a JSON list of actor ids). `POST /api/cast/actors/{id}/train` trains the actor's identity LoRA (202; 409 with the reason when it cannot start); `POST /api/cast/training/cancel` cancels it; `GET /api/cast` carries `training` (the running job, each actor's last job) and each actor's `training_set`; `GET /api/state` carries `renders_paused` while a LoRA trains. `PUT /api/cast/actors/{id}/lora-reference` `{"photo_id"}` makes a cropped photo the reference image of the actor's LoRA (each actor carries `lora_reference`, `scene_image`, `can_join`); `GET /api/cast` carries `orphan_loras` and `POST /api/cast/loras/{id}/restore` recreates the actor of one. Reference sheets: `POST /api/cast/actors/{id}/sheet` makes every view (optionally `{"outfit": text}`: dressed in that outfit; 202; 409 with the reason, e.g. no image model), `POST .../sheet/views/{kind}/redo` renders one view again (optionally `{"face": photo id, "outfit": photo id or null}`: from the photos picked), `POST .../sheet/views/{kind}/use` uses it (`POST .../sheet/use-all`: every view), `POST /api/cast/sheets/cancel` cancels; `GET /api/cast` carries `sheets` (the job, the image model) and each actor's `sheet` (views with the photos each was made from, card). |
 | `POST /api/scene` | JSON `{"instruction": "...", "direct": false}`: the next direction (kept verbatim, at most 2000 characters; `"direct": true` = director off, sent as typed). Returns its `revision`. Sent before the scene's opening is committed, it waits. |
 | `POST /api/scene/redo` | JSON `{"slot": <the segment's first revision>, "instruction": "...", "direct": false, "hold": null}`: a new take of that segment of the current scene (the latest: a free new take; an earlier one: start and end kept). `202` with `revision` and `mode` (`latest` or `body`); `404` for no such segment; `409` with the reason when it cannot be made now. `GET /api/state` lists each segment's `takes`. |
 | `PUT /api/scene/takes/{slot}` | JSON `{"revision": n}`: play that take of the segment (`409` when it cannot switch now, or for an earlier segment's take that ends elsewhere). |
@@ -957,7 +958,8 @@ contained in its own folder under its kind (`video`, `language`, `image`):
         video\<model>\                 your video model, or your parts of the system's model of that name
             transformer\ ...           (any of the five part folders)
             lora\<lora name>\          your LoRAs for that model
-            trained\<actor>-<n>\       the actors' LoRAs the app trained on that model (Cast)
+            trained\<lora name>\       the actors' LoRAs the app trained on that model (Cast), each with its
+                                       actor.json and reference image
             video-model.toml           optional: base = "ltx-2.5" (missing parts come from it), family = "ltx"
         language\<model>\              your director model (GGUF) and projector (mmproj), any file names
         image\<model>\                 your image-edit model, or your parts of the system's model of that name

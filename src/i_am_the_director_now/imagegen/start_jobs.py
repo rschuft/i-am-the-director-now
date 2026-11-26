@@ -561,8 +561,9 @@ class StartImageRunner:
             if mode == GENERATE:
                 for actor_id in actors:
                     name = self.actors.actor_name(actor_id)  # KeyError: no such actor
-                    if not self.actors.sources(actor_id):
-                        raise StartRejected(f"{name} has no cropped photo yet: add one in the Cast first")
+                    if not self._actor_sources(actor_id):
+                        raise StartRejected(f"{name} has no cropped photo yet: add one in the Cast first (or a reference "
+                                            "image for their LoRA)")  # fmt: skip
             live = _Live(f"start_{uuid.uuid4().hex[:16]}", mode, tuple(size), attempt, Path(), text, actors)
             live.folder = self.root / live.job_id
             if mode == FIT:
@@ -854,7 +855,7 @@ class StartImageRunner:
 
     def _actor_picture(self, actor_id: str, dest: Path) -> tuple[sources.SourcePhoto, Path, dict[str, Any]]:
         """The actor's best face picture (a sheet's face close-up picture: ``sources.choose`` / ``prepare``)."""
-        photos = self.actors.sources(actor_id)
+        photos = self._actor_sources(actor_id)
         if not photos:
             raise StartRejected("an actor has no cropped photo")
         quality = {}
@@ -865,6 +866,11 @@ class StartImageRunner:
         first = sources.choose(recipe.FACE, photos, quality)[0]
         prepared = sources.prepare(first.photo, sources.CLOSE, dest)
         return first.photo, dest, sources.record(first, prepared, quality[(first.photo.photo_id, sources.CLOSE)])
+
+    def _actor_sources(self, actor_id: str) -> list[sources.SourcePhoto]:
+        """The actor's cropped photos, else (post-S13 P3) the reference image of their LoRA."""
+        scene_sources = getattr(self.actors, "scene_sources", None)
+        return scene_sources(actor_id) if scene_sources is not None else self.actors.sources(actor_id)
 
     def _cut_out(self, live: _Live) -> None:
         """Generate with actors and the sheet setting ``cutout``: the chosen photos cut out onto the studio grey (the

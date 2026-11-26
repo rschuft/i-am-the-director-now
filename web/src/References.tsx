@@ -46,7 +46,7 @@ import {
   statusLine,
   type ReferenceRole,
 } from "./referenceRules";
-import { castPickerNote, portraitlessNote } from "./castRules";
+import { canJoin, castPickerNote, noImageNote } from "./castRules";
 import { useCastActors } from "./castStore";
 
 const ACCEPT = "image/png,image/jpeg,image/webp";
@@ -379,16 +379,15 @@ interface AddActorProps {
 
 function AddActor({ slots, busy, onAdd }: AddActorProps) {
   const cast = useCastActors(); // post-S13 C2e: the shared, current cast
-  const actors = cast.filter((a) => a.ready > 0);
+  const actors = cast.filter(canJoin); // post-S13 P3: a cropped photo, or the LoRA's reference image
   const [choice, setChoice] = useState("");
   const free = actors.filter((a) => !slots.some((s) => s.actor_id === a.actor_id));
   const { addable, blocked } = actorChoices(slots, free);
   const note = castPickerNote(cast.length, actors.length);
-  // Post-S13 P1: actors with a LoRA but no cropped photo are not offered; the line says how to get them one.
-  const waiting = portraitlessNote(cast);
-  const waitingLine = waiting && (
-    <p className="field-note" data-testid="ref-actor-portraitless">
-      {waiting}
+  const missing = noImageNote(cast); // post-S13 P3: actors with a LoRA and no image say what to add
+  const missingLine = missing && (
+    <p className="field-note" data-testid="ref-actor-no-image">
+      {missing}
     </p>
   );
   useEffect(() => {
@@ -407,7 +406,7 @@ function AddActor({ slots, busy, onAdd }: AddActorProps) {
         <p className="field-note" data-testid="ref-add-actor-note">
           {note}
         </p>
-        {waitingLine}
+        {missingLine}
       </>
     );
   }
@@ -417,7 +416,7 @@ function AddActor({ slots, busy, onAdd }: AddActorProps) {
         <p className="field-note" data-testid="ref-add-actor-note">
           Every actor with a cropped photo is already in this scene.
         </p>
-        {waitingLine}
+        {missingLine}
       </>
     );
   }
@@ -458,7 +457,7 @@ function AddActor({ slots, busy, onAdd }: AddActorProps) {
           Not offered now: {blocked.map((b) => b.actor.name).join(", ")}. {blocked[0].reason}
         </span>
       )}
-      {waitingLine}
+      {missingLine}
     </div>
   );
 }
@@ -467,7 +466,7 @@ function AddActor({ slots, busy, onAdd }: AddActorProps) {
 /** The cast actors a new scene starts with (sent with the starting image, after the reference images). */
 export function DraftActors({ chosen, drafts, onChange }: { chosen: string[]; drafts: DraftReference[]; onChange: (ids: string[]) => void }) {
   const cast = useCastActors(); // post-S13 C2e: the shared, current cast (an actor made meanwhile shows up)
-  const actors = cast.filter((a) => a.ready > 0);
+  const actors = cast.filter(canJoin); // post-S13 P3: a cropped photo, or the LoRA's reference image
   if (cast.length === 0) return null;
   const name = (id: string) => actors.find((a) => a.actor_id === id)?.name ?? "";
   const set = [...drafts, ...chosen.map((id) => ({ label: name(id), role: "subject" as ReferenceRole }))];
@@ -475,7 +474,7 @@ export function DraftActors({ chosen, drafts, onChange }: { chosen: string[]; dr
   const reasons = new Map(actors.map((a) => [a.actor_id, chosen.includes(a.actor_id) ? null : addActorReason(set, a.name)]));
   const reason = [...reasons.values()].find((r) => r !== null) ?? null;
   const note = castPickerNote(cast.length, actors.length);
-  const waiting = portraitlessNote(cast); // post-S13 P1
+  const missing = noImageNote(cast); // post-S13 P3
   return (
     <div className="ref-add cast-draft" data-testid="seed-actors">
       <span className="ref-drafts-title">Cast</span>
@@ -484,9 +483,9 @@ export function DraftActors({ chosen, drafts, onChange }: { chosen: string[]; dr
           {note}
         </span>
       )}
-      {waiting && (
-        <span className="field-note" data-testid="seed-actors-portraitless">
-          {waiting}
+      {missing && (
+        <span className="field-note" data-testid="seed-actors-no-image">
+          {missing}
         </span>
       )}
       {actors.map((a) => {

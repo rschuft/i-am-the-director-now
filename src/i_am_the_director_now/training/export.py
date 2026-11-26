@@ -1,10 +1,15 @@
 """Exporting a trained LoRA into the app-owned trained-LoRA folder (post-S13 L1b); stdlib only, no torch.
 
-* **Id and layout.** ``<actor id>-<n>`` (``n`` counts the actor's trainings), one folder per LoRA in the video model
+* **Id and layout.** Post-S13 P3 (the Owner's decision of 2026-11-25: "leverage the actor name in its own naming"): a
+  filesystem-safe slug of the actor's name and a short unique suffix (``wren-3f9a``, :func:`new_lora_id`); LoRAs trained
+  before keep their ``<actor id>-<n>`` (renaming would change bundle ids and move the Owner's files). Which actor a LoRA
+  belongs to is read from its header (``iatdn.actor_id``) or sidecar, never from its name (:func:`actor_loras`); a
+  renamed actor keeps its LoRA's name. One folder per LoRA in the video model
   it was trained on: ``.local\\models\\overrides\\video\\ltx-2.5\\trained\\`` (post-S13 L7, the Owner's decision of
   2026-11-25; :attr:`Settings.trained_lora_dir`, ``models.layout.trained_dir``; before L7 ``<state>\\training\\loras\\``,
-  no longer written), scanned by the LoRA discovery after the model's LoRA folders, holding ``<id>.safetensors`` only:
-  every value the app needs is in the file's own header.
+  no longer written), scanned by the LoRA discovery after the model's LoRA folders, holding ``<id>.safetensors``
+  (every value the renderer needs is in the file's own header) and, post-S13 P3, its actor's sidecar and reference
+  image (``cast/lora_references.py``, ``models.lora.TRAINED_SIDECAR_FILES``).
 * **Metadata.** The trainer writes the factors without metadata; the export rewrites the safetensors header (the
   tensors' bytes are copied unchanged) with ``iatdn.trigger``, ``iatdn.base_model`` ("LTX-2.5 dev"), ``iatdn.kind``
   (``identity``), ``iatdn.actor_id``, ``iatdn.steps``, ``iatdn.recipe`` (JSON), ``iatdn.job_id``, ``iatdn.trainer``,
@@ -53,7 +58,89 @@ class ExportError(RuntimeError):
 
 
 def lora_id_for(actor_id: str, n: int) -> str:
+    """The id a LoRA got before post-S13 P3 (kept for the LoRAs named so)."""
     return f"{actor_id}-{n}"
+
+
+_SLUG_MAX = 40
+
+
+def slug(name: str) -> str:
+    """A filesystem-safe, lower-case form of an actor's name (ASCII letters and digits joined by '-'); "actor" when
+    nothing is left."""
+    import unicodedata
+
+    text = unicodedata.normalize("NFKD", str(name)).encode("ascii", "ignore").decode("ascii").lower()
+    out = re.sub(r"[^a-z0-9]+", "-", text).strip("-")[:_SLUG_MAX].strip("-")
+    return out or "actor"
+
+
+def _suffix() -> str:
+    """A new LoRA name's unique suffix (4 hex digits; tests replace it)."""
+    import uuid
+
+    return uuid.uuid4().hex[:4]
+
+
+def new_lora_id(loras_dir: Path, name: str, suffix: Any = None) -> str:
+    """Post-S13 P3: ``<slug of the actor's name>-<4 hex>``, unused among the trained folder's current and retired LoRAs
+    (``suffix``: a callable giving the suffix; default :func:`_suffix`)."""
+    make = suffix or _suffix
+    taken: set[str] = set()
+    for folder in (Path(loras_dir), Path(loras_dir) / RETIRED):
+        try:
+            taken |= {p.name.lower() for p in folder.iterdir()}
+        except OSError:
+            continue
+    base = slug(name)
+    for _ in range(1000):
+        candidate = f"{base}-{make()}"
+        if candidate.lower() not in taken:
+            return candidate
+    raise ExportError("no free LoRA name")
+
+
+def header_metadata(path: Path) -> dict[str, str]:
+    """A safetensors file's ``__metadata__`` (stdlib; {} when unreadable)."""
+    try:
+        with open(path, "rb") as src:
+            head = src.read(8)
+            if len(head) != 8:
+                return {}
+            (size,) = struct.unpack("<Q", head)
+            if size > _MAX_HEADER:
+                return {}
+            meta = json.loads(src.read(size)).get("__metadata__") or {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return {str(k): str(v) for k, v in meta.items()} if isinstance(meta, dict) else {}
+
+
+def lora_actor_id(folder: Path) -> str | None:
+    """The actor a trained LoRA folder belongs to: its header's ``iatdn.actor_id``, else its sidecar's, else (a LoRA
+    named before post-S13 P3) its ``<actor id>-<n>`` name."""
+    folder = Path(folder)
+    meta = header_metadata(folder / f"{folder.name}{LORA_SUFFIX}")
+    if meta.get("iatdn.actor_id"):
+        return meta["iatdn.actor_id"]
+    try:
+        side = json.loads((folder / "actor.json").read_text(encoding="utf-8"))
+        actor = (side.get("actor") or {}).get("actor_id") if isinstance(side, dict) else None
+        if isinstance(actor, str) and actor:
+            return actor
+    except (OSError, ValueError, AttributeError):
+        pass
+    match = re.match(r"^(actor_[0-9a-f]{16})-\d+$", folder.name)
+    return match.group(1) if match else None
+
+
+def actor_loras(loras: Path, actor_id: str) -> list[Path]:
+    """The actor's LoRA folders in ``loras`` (a trained folder or its ``retired``), whatever their names (post-S13 P3)."""
+    try:
+        folders = sorted(p for p in Path(loras).iterdir() if p.is_dir() and not p.name.startswith("."))
+    except OSError:
+        return []
+    return [p for p in folders if p.name != RETIRED and lora_actor_id(p) == actor_id]
 
 
 def next_version(loras_dir: Path, actor_id: str) -> int:
@@ -98,8 +185,10 @@ def rewrite_metadata(source: Path, dest: Path, metadata: Mapping[str, str]) -> N
 
 def metadata_for(*, trigger: str, actor_id: str, job_id: str, steps: int, recipe: Mapping[str, Any], trainer: str,
                  dataset: Mapping[str, Any], base_model: str, base_video_model: str = "ltx-2.5",
-                 family: str = "ltx") -> dict[str, str]:  # fmt: skip
+                 family: str = "ltx", actor_name: str | None = None) -> dict[str, str]:  # fmt: skip
+    extra = {} if actor_name is None else {"iatdn.actor_name": actor_name}  # post-S13 P3
     return {
+        **extra,
         "iatdn.base_video_model": base_video_model,
         "iatdn.family": family,
         "iatdn.kind": "identity",
@@ -133,7 +222,7 @@ def install(loras_dir: Path, actor_id: str, lora_id: str, weights: Path, metadat
     tmp.mkdir()
     try:
         rewrite_metadata(Path(weights), tmp / f"{lora_id}{LORA_SUFFIX}", metadata)
-        for older in earlier_loras(loras, actor_id):
+        for older in actor_loras(loras, actor_id):  # post-S13 P3: by its header, whatever its name
             target = retired / older.name
             shutil.rmtree(target, ignore_errors=True)
             os.replace(older, target)
@@ -229,11 +318,13 @@ def purge_scheduled(training_dir: Path, loras_dir: Path) -> list[str]:
     training_dir = Path(training_dir)
     removed = []
     for actor_id in scheduled(training_dir):
-        for folder in (Path(loras_dir), Path(loras_dir) / RETIRED, training_dir / RESULTS):
-            for path in earlier_loras(folder, actor_id):
+        for folder in (Path(loras_dir), Path(loras_dir) / RETIRED):
+            for path in actor_loras(folder, actor_id):  # post-S13 P3: by header or sidecar, whatever the name
+                shutil.rmtree(training_dir / RESULTS / path.name, ignore_errors=True)
                 shutil.rmtree(path, ignore_errors=True)
-                if folder.name != RESULTS:
-                    removed.append(path.name)
+                removed.append(path.name)
+        for path in earlier_loras(training_dir / RESULTS, actor_id):  # an old-named result whose LoRA is gone
+            shutil.rmtree(path, ignore_errors=True)
     (training_dir / REMOVALS).unlink(missing_ok=True)
     shutil.rmtree(training_dir / STAGING, ignore_errors=True)
     return removed

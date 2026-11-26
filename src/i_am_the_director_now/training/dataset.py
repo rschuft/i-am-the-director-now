@@ -38,8 +38,8 @@ class Still:
 
 
 def is_portrait(photo: dict[str, Any]) -> bool:
-    """Post-S13 P1b: a portrait made by the actor's LoRA (``cast/portrait.py``): never part of a training set, since a
-    LoRA trained on its own output would reinforce its errors."""
+    """Post-S13 P1b: a photo made by the actor's LoRA (P1's withdrawn portrait feature, ``portrait_json``): never part
+    of a training set, since a LoRA trained on its own output would reinforce its errors."""
     return bool(photo.get("portrait_json"))
 
 
@@ -51,7 +51,7 @@ def usable(photo: dict[str, Any]) -> bool:
 
 def readiness(photos: list[dict[str, Any]]) -> dict[str, Any]:
     """Whether an actor can be trained now (``photos``: its photo rows), with the user-facing reason. Post-S13 P1b:
-    portraits made by the LoRA count nowhere here (``portraits``: how many were left out, which the note says)."""
+    photos made by the LoRA count nowhere here (``portraits``: how many were left out, which the note says)."""
     portraits = sum(1 for p in photos if is_portrait(p))
     photos = [p for p in photos if not is_portrait(p)]
     cropped = sum(1 for p in photos if p.get("crop_file"))
@@ -67,7 +67,7 @@ def readiness(photos: list[dict[str, Any]]) -> dict[str, Any]:
     else:
         note = f"Add photos: {ready} of the {recipe.MIN_PHOTOS} needed are cropped and captioned."
     if portraits and not can:
-        note += (f" The {portraits} portrait{'s' if portraits > 1 else ''} made by the LoRA "
+        note += (f" The {portraits} photo{'s' if portraits > 1 else ''} made by the LoRA "
                  f"{'do' if portraits > 1 else 'does'} not count: a LoRA is trained on photos of the actor only.")  # fmt: skip
     return {"ready": ready, "cropped": cropped, "needed": recipe.MIN_PHOTOS, "good": recipe.GOOD_PHOTOS,
             "can_train": can, "note": note, "portraits": portraits}  # fmt: skip

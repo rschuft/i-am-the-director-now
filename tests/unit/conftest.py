@@ -16,3 +16,13 @@ INHERITED = ("IATDN_DISABLE_OVERRIDES", "IATDN_MODEL_PICKS")
 def _no_inherited_model_switches(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in INHERITED:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _numbered_loras(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Post-S13 P3: a trained LoRA is named after its actor with a random suffix; in the unit tests the suffixes are
+    0001, 0002, ... in each test's order (a test of the naming passes its own)."""
+    from i_am_the_director_now.training import export
+
+    count = iter(range(1, 10_000))
+    monkeypatch.setattr(export, "_suffix", lambda: f"{next(count):04d}")

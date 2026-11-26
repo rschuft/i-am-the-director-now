@@ -108,6 +108,7 @@ from i_am_the_director_now.models.lora import (
     LORA_SLOT,
     REFERENCE_ADAPTER,
     REFERENCE_SHEET,
+    TRAINED_SIDECAR_FILES,
     LoraCandidate,
     LoraIdentity,
     apply_limits,
@@ -734,7 +735,8 @@ def select_lora_slot(
         for base, folder, its_family in trained:
             try:
                 found = collect_loras(Path(folder), model, hashes.sha256, f"overrides/video/{base}/{layout.TRAINED}",
-                                      group="trained", skip=TRAINED_SKIP)  # fmt: skip
+                                      group="trained", skip=TRAINED_SKIP,
+                                      extra_ok=TRAINED_SIDECAR_FILES)  # post-S13 P3: its actor and reference image  # fmt: skip
             except OSError as exc:
                 reports.append(SlotReport("trained", REJECTED, (), f"unreadable: {exc}"))
                 continue

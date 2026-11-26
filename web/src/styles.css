@@ -1735,15 +1735,65 @@ button.secondary.small.danger {
 
 /* --- actor reference sheets (post-S13 L1c) ---------------------------------------------------- */
 
-/* Post-S13 P1: the portrait made by the actor's LoRA (its panel, and the badge on the photo it added). */
-.cast-portrait {
+/* Post-S13 P3: the reference image saved with the actor's LoRA, and the LoRAs without an actor. */
+.cast-lora-ref {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  gap: 12px;
+  align-items: flex-start;
   margin: 8px 0 0;
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
+}
+
+.cast-lora-ref-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.cast-lora-ref-image {
+  width: 128px;
+  height: 75px;
+  object-fit: cover;
+  border-radius: 6px;
+  flex: none;
+  background: var(--bg);
+}
+
+.cast-orphans {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+}
+
+.cast-orphans h3 {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+
+.cast-orphans ul {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cast-orphan {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.cast-orphan-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
 }
 
 .cast-portrait-badge {

@@ -178,7 +178,7 @@ def test_grey_backgrounds_run_after_the_handoff_and_before_the_encoding(bg_rig) 
     aid = rig.actor()
     assert rig.runner.backgrounds_view()["mode"] == backgrounds.DEFAULT_MODE
     rig.runner.set_background_mode("grey")
-    rig.host.loaded = [f"{aid}-1"]
+    rig.host.loaded = ["ada-0001"]
     rig.runner.start(aid)
     job = rig.wait()
     assert job["state"] == "done", job
@@ -209,7 +209,7 @@ def test_grey_backgrounds_run_after_the_handoff_and_before_the_encoding(bg_rig) 
     assert rig.runner.prepared_file(job["job_id"], "dataset.json") is None
     assert rig.runner.prepared_file("train_" + "0" * 16, f"{first['photo_id']}.png") is None
     assert rig.runner.prepared_file("../x", "y.png") is None
-    result = rig.runner.result_view(aid, f"{aid}-1")
+    result = rig.runner.result_view(aid, "ada-0001")
     assert result["prepared"]["images"] == view["images"]  # shown after training, with what it learned
     assert rig.runner.view()["last"][aid]["prepared"]["used"] == "grey"
 

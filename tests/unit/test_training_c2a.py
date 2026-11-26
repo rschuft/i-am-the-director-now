@@ -294,7 +294,7 @@ def test_the_result_is_saved_with_the_lora_and_removed_with_it(tmp_path) -> None
         rig.runner.start(aid)
         job = rig.wait()
         assert job["state"] == "done", job
-        lora = f"{aid}-1"
+        lora = "ada-0001"
         folder = rig.settings.training_dir / export.RESULTS / lora
         assert sorted(p.name for p in folder.iterdir()) == ["result.json", "step-00000.mp4", "step-00006.mp4"]
         result = export.read_result(rig.settings.training_dir, lora)
@@ -314,11 +314,11 @@ def test_the_result_is_saved_with_the_lora_and_removed_with_it(tmp_path) -> None
             assert export.result_file(rig.settings.training_dir, lora, name) is None
         # Train again: the new LoRA has its own result; the retired one keeps its own.
         rig.runner.start(aid)
-        assert rig.wait()["lora_id"] == f"{aid}-2"
-        assert export.read_result(rig.settings.training_dir, f"{aid}-2") is not None and folder.is_dir()
+        assert rig.wait()["lora_id"] == "ada-0002"
+        assert export.read_result(rig.settings.training_dir, "ada-0002") is not None and folder.is_dir()
         # Removed with the LoRA: a withdrawn export, and the actor's LoRAs purged at the next start.
-        export.withdraw(rig.settings.trained_lora_dir, rig.settings.training_dir, f"{aid}-2")
-        assert not (rig.settings.training_dir / export.RESULTS / f"{aid}-2").exists()
+        export.withdraw(rig.settings.trained_lora_dir, rig.settings.training_dir, "ada-0002")
+        assert not (rig.settings.training_dir / export.RESULTS / "ada-0002").exists()
         export.schedule_removal(rig.settings.training_dir, aid)
         export.purge_scheduled(rig.settings.training_dir, rig.settings.trained_lora_dir)
         assert not folder.exists()
@@ -335,10 +335,10 @@ def test_the_cast_shows_the_result_and_serves_only_its_samples(tmp_path) -> None
         view = _wait_job(c)
         actor = next(a for a in view["actors"] if a["actor_id"] == aid)
         result = actor["training_result"]
-        assert result["lora_id"] == f"{aid}-1" and result["steps"] == 6 and len(result["loss"]) == 6
+        assert result["lora_id"] == "ada-0001" and result["steps"] == 6 and len(result["loss"]) == 6
         assert result["comparison"]["with_step"] == 6 and result["model"] == "LTX-2.5 dev"
         clip = c.get(result["comparison"]["with_url"])
         assert clip.status_code == 200 and clip.headers["content-type"] == "video/mp4" and clip.content[4:8] == b"ftyp"
-        for bad in (f"/training/results/{aid}-1/result.json", f"/training/results/{aid}-1/step-00003.mp4",
+        for bad in (f"/training/results/ada-0001/result.json", f"/training/results/ada-0001/step-00003.mp4",
                     "/training/results/ben-v1/step-00000.mp4", f"/training/results/{aid}-9/step-00000.mp4"):
             assert c.get(bad).status_code == 404, bad

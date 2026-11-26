@@ -561,6 +561,9 @@ _V18 = ("ALTER TABLE sessions ADD COLUMN framing_json TEXT",)
 
 # --- migration 19: an actor's portrait made by their LoRA (post-S13 P1) -------------------------------------------------
 #
+# Post-S13 P3: the portrait feature was withdrawn (the Owner's decision of 2026-11-25); the column stays (migrations go
+# forward only) and marks the photos it made, which stay ordinary photos that are never trained on (``training/dataset``).
+#
 # ``actor_photos.portrait_json``: the photo is a frame of a portrait the app rendered with the actor's identity LoRA
 # (``cast/portrait.py`` ``PortraitRunner``): the LoRA id, the render's seed, size and length, the frame taken and its face
 # score; NULL: a photo the user added.

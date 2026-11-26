@@ -116,10 +116,11 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          the image model or where to put one) and each actor's ``sheet`` (views, card).
                          ``POST /api/references/actor`` ``{"actor"}`` fills a subject of the current scene from
                          an actor; ``POST /api/seed`` takes a ``cast`` part (a JSON list of actor ids).
-                         Post-S13 P1: ``POST /api/cast/actors/{id}/portrait`` renders a portrait with the actor's
-                         LoRA and adds a frame of it to their photos (``cast/portrait.py``; 409 with the reason);
-                         ``GET /api/cast`` carries ``portraits`` (the job, each actor's last one) and each photo's
-                         ``portrait`` (the LoRA that made it, or null).
+                         Post-S13 P3: ``PUT /api/cast/actors/{id}/lora-reference`` ``{"photo_id"}`` makes a cropped
+                         photo the reference image of the actor's LoRA; each actor carries ``lora_reference``,
+                         ``scene_image`` and ``can_join``; ``GET /lora-references/{lora}/{file}`` serves the image;
+                         ``GET /api/cast`` carries ``orphan_loras`` (trained LoRAs no actor is bound to) and
+                         ``POST /api/cast/loras/{lora}/restore`` recreates the actor of one.
 ``GET /api/scenes``      The timeline (post-S13 D7): every scene epoch, newest first (words, starting image,
                          playable and missing segments, duration); ``GET /api/scenes/{epoch}`` one scene's
                          segments (as the player loads them), missing segments and history; ``GET /api/history``
@@ -823,6 +824,13 @@ class ReferenceLora(BaseModel):
 class ActorBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: StrictStr = Field(max_length=200)
+
+
+class LoraReferenceBody(BaseModel):
+    """Post-S13 P3: the actor's cropped photo that becomes their LoRA's reference image."""
+
+    model_config = ConfigDict(extra="forbid")
+    photo_id: StrictStr = Field(max_length=64)
 
 
 class ActorEdit(BaseModel):
@@ -1916,15 +1924,12 @@ def create_app(
 
         runner = getattr(runtime(), "training", None)
         sheets = getattr(runtime(), "sheets", None)
-        portraits = getattr(runtime(), "portraits", None)
 
         def change() -> None:
             if runner is not None and runner.training_actor() == actor_id:
                 raise CastRejected("this actor's LoRA is training; cancel the training first")
             if sheets is not None and sheets.sheet_actor() == actor_id:
                 raise CastRejected("this actor's reference sheet is being made; cancel it first")
-            if portraits is not None and portraits.portrait_actor() == actor_id:  # post-S13 P1
-                raise CastRejected("this actor's portrait is being made; delete the actor when it is done")
             cast_library().delete_actor(actor_id)
             if runner is not None:
                 runner.actor_deleted(actor_id)
@@ -1945,32 +1950,9 @@ def create_app(
             return _json({"detail": str(exc), **cast_body()}, 409)
         return _json(cast_body(), 202)
 
-    @app.post("/api/cast/actors/{actor_id}/portrait")
-    def make_portrait(actor_id: str) -> JSONResponse:
-        """Post-S13 P1: render a portrait with the actor's LoRA and add a frame of it to their photos (in the
-        background; 409 with the reason when it cannot start now)."""
-        from i_am_the_director_now.cast.portrait import PortraitRejected
-
-        runner = getattr(runtime(), "portraits", None)
-        if runner is None:
-            raise HTTPException(409, "portraits are not available in this runtime")
-        try:
-            runner.start(actor_id)
-        except KeyError:
-            return _json({"detail": "no such actor in the cast"}, 404)
-        except PortraitRejected as exc:
-            return _json({"detail": str(exc), **cast_body()}, 409)
-        return _json(cast_body(), 202)
-
     @app.post("/api/cast/training/cancel")
     def cancel_training() -> JSONResponse:
-        from i_am_the_director_now.training.jobs import TrainingRejected
-
-        try:
-            cancelled = training_runner().cancel()
-        except TrainingRejected as exc:  # post-S13 P1b: the trained LoRA's portrait renders (it cannot be stopped)
-            return _json({"detail": str(exc), **cast_body()}, 409)
-        if cancelled is None:
+        if training_runner().cancel() is None:
             return _json({"detail": "no LoRA is training", **cast_body()}, 409)
         return _json(cast_body())
 
@@ -2106,12 +2088,35 @@ def create_app(
             return Response(status_code=304, headers=headers)
         return FileResponse(path, media_type="image/png", headers=headers)
 
+    @app.put("/api/cast/actors/{actor_id}/lora-reference")
+    def set_lora_reference(actor_id: str, body: LoraReferenceBody) -> JSONResponse:
+        """Post-S13 P3: make one of the actor's cropped photos the reference image of their LoRA."""
+        return _cast_change(lambda: cast_library().set_lora_reference(actor_id, body.photo_id))
+
+    @app.post("/api/cast/loras/{lora_id}/restore")
+    def restore_lora_actor(lora_id: str) -> JSONResponse:
+        """Post-S13 P3: "Restore actor" for a trained LoRA no actor is bound to."""
+        return _cast_change(lambda: cast_library().restore_lora_actor(lora_id, loaded_loras()))
+
+    @app.get("/lora-references/{lora_id}/{file_name}")
+    def lora_reference_file(lora_id: str, file_name: str) -> Response:
+        """Post-S13 P3: a LoRA's reference image (the photo or its crop)."""
+        refs = getattr(getattr(runtime(), "cast", None), "lora_refs", None)
+        try:
+            path = None if refs is None else refs.file(lora_id, file_name)
+        except ValueError:
+            path = None
+        if path is None:
+            raise HTTPException(404, "no such reference image")
+        return FileResponse(path, media_type="image/png", headers={"Cache-Control": MEDIA_CACHE_CONTROL,
+                                                                    "X-Content-Type-Options": "nosniff"})  # fmt: skip
+
     @app.get("/training/results/{lora_id}/{file_name}")
     def training_result_file(lora_id: str, file_name: str) -> Response:
         """Post-S13 C2a: a sample clip of a trained LoRA's result (only the files its result.json names)."""
         from i_am_the_director_now.training import export
 
-        if not re.fullmatch(r"actor_[0-9a-f]{16}-\d{1,6}", lora_id):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,63}", lora_id):  # post-S13 P3: any LoRA id
             raise HTTPException(404, "no such training result")
         path = export.result_file(Path(settings.training_dir), lora_id, file_name)
         if path is None:

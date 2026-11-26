@@ -27,7 +27,7 @@ from i_am_the_director_now.domain.types import IdentityLora
 from i_am_the_director_now.models.formats import read_safetensors_header
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.settings import Settings
-from i_am_the_director_now.training import jobs
+from i_am_the_director_now.training import export, jobs
 
 HERE = Path(__file__).resolve().parent
 
@@ -141,7 +141,8 @@ def _photos(tmp_path: Path, count: int) -> list[Path]:
     return out
 
 
-def test_train_an_actor_lora(edge, clips, tmp_path) -> None:
+def test_train_an_actor_lora(edge, clips, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(export, "_suffix", lambda: "0001")  # post-S13 P3: LoRAs are named after their actor
     fakes = training_fakes
     shots = cast_contract._shot
     with App(tmp_path, clips, fakes) as app:
@@ -245,11 +246,11 @@ def test_train_an_actor_lora(edge, clips, tmp_path) -> None:
         result = page.get_by_test_id("actor-train-result")
         expect(result).to_have_attribute("data-state", "done")
         aid = app.runtime.cast.rows.actors()[0]["actor_id"]
-        expect(result).to_contain_text(f"Bound: {aid}-1. Scenes with Ada use it from the next segment.")
-        expect(page.get_by_test_id("actor-lora")).to_have_value(f"bound:{aid}-1")
-        expect(page.get_by_test_id("actor-lora-status")).to_have_text(f"bound {aid}-1")
+        expect(result).to_contain_text("Bound: ada-0001. Scenes with Ada use it from the next segment.")
+        expect(page.get_by_test_id("actor-lora")).to_have_value("bound:ada-0001")
+        expect(page.get_by_test_id("actor-lora-status")).to_have_text("bound ada-0001")
         expect(train).to_have_text("Train again")
-        assert [lo.id for lo in app.runtime.identity_loras] == [f"{aid}-1"]
+        assert [lo.id for lo in app.runtime.identity_loras] == ["ada-0001"]
         assert app.runtime.renders_paused is None
         page.evaluate("window.scrollTo(0, 0)")
         shots(page, "l1b-03-trained-and-bound")
@@ -257,14 +258,14 @@ def test_train_an_actor_lora(edge, clips, tmp_path) -> None:
         # Post-S13 C2a: what the training learned: the with/without pair (step 0 = the base model, the last step = the
         # LoRA; the same prompt and seed), the loss curve and the samples by step, served from the LoRA's result.
         view = page.get_by_test_id("train-result")
-        expect(view).to_have_attribute("data-lora", f"{aid}-1")
+        expect(view).to_have_attribute("data-lora", "ada-0001")
         expect(page.get_by_test_id("train-compare-prompt")).to_contain_text("Same prompt and seed 42")
         for tid, step in (("train-without", 0), ("train-with", 6)):
             src = page.get_by_test_id(tid).get_attribute("src")
-            assert src == f"/training/results/{aid}-1/step-{step:05d}.mp4", src
+            assert src == f"/training/results/ada-0001/step-{step:05d}.mp4", src
             got = page.request.get(app.base + src)
             assert got.status == 200 and got.headers["content-type"] == "video/mp4"
-        assert page.request.get(app.base + f"/training/results/{aid}-1/result.json").status == 404  # samples only
+        assert page.request.get(app.base + f"/training/results/ada-0001/result.json").status == 404  # samples only
         page.wait_for_function("[...document.querySelectorAll('[data-testid=train-compare] video')]"
                                ".every(v => v.readyState >= 2)")  # fmt: skip
         expect(page.get_by_test_id("train-sample")).to_have_count(2)

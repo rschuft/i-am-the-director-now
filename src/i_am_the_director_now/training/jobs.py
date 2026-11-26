@@ -20,8 +20,8 @@ result sample at step 0 and every ``recipe.VALIDATION_EVERY`` steps) -> ``export
 metadata into ``training\\loras\\<actor id>-<n>``, atomically; then the LoRA detection must find an identity LoRA
 with the actor's trigger; post-S13 C2a: the loss curve and the samples into ``training\\results\\<lora id>``) ->
 ``restarting`` (the models re-selected with the new LoRA, the GPU worker started again and warmed, the LoRA bound to
-the actor; post-S13 P1: then, while rendering is still paused, one portrait rendered with the new LoRA on the restarted
-worker, its frame added to the actor's photos, ``cast/portrait.py``) -> ``done``. No worker start, warm-up, bundle switch or klein load happens between ``pausing`` and
+the actor; post-S13 P3: before it, one of the photos it trained on saved as the LoRA's reference image,
+``cast/lora_references.py``) -> ``done``. No worker start, warm-up, bundle switch or klein load happens between ``pausing`` and
 ``restarting``: renders and the runtime's early GPU work are paused, and the warm-up runs with the restart.
 ``cancelled`` (the user, or the app stopping) and ``failed`` (with a plain message) end a job from any state;
 rendering is resumed and the worker restarted either way. A job found unfinished at startup was interrupted by the app stopping and is marked failed.
@@ -148,7 +148,6 @@ class _Live:
     describing: bool = False  # post-S13 C2e: the director describes what is trained
     described: int = 0
     prepared: dict[str, Any] | None = None
-    portrait: bool = False  # post-S13 P1: the portrait made by the new LoRA renders (inside "restarting")
     child: ManagedChild | None = None
     cancel: threading.Event = field(default_factory=threading.Event)
     persisted: float = 0.0
@@ -268,8 +267,8 @@ class TrainingRunner:
         C2c: its jobs' folders (the copied crops and the prepared images) are removed now (none of its jobs runs)."""
         training_dir = Path(self.settings.training_dir)
         loras_dir = Path(self.settings.trained_lora_dir)  # post-S13 L7: in the video model it was trained on
-        if export.earlier_loras(loras_dir, actor_id) or \
-                export.earlier_loras(loras_dir / export.RETIRED, actor_id):  # fmt: skip
+        if export.actor_loras(loras_dir, actor_id) or \
+                export.actor_loras(loras_dir / export.RETIRED, actor_id):  # fmt: skip  # post-S13 P3: any name
             export.schedule_removal(training_dir, actor_id)
         with self._lock:
             running = None if self._live is None else self._live.job_id
@@ -575,8 +574,6 @@ class TrainingRunner:
             live = self._live
         if live is None:
             return None
-        if live.portrait:  # post-S13 P1b: the LoRA is trained and bound; one render on the worker cannot be stopped
-            raise TrainingRejected(PORTRAIT_NO_CANCEL)
         live.message = "Cancelled."
         self._cancel(live)
         return self.job_view(live)
@@ -607,14 +604,11 @@ class TrainingRunner:
             label, step, total = MASKS_LABEL if live.masking else BACKGROUNDS_LABEL, live.matted, live.matte_total
         elif live.describing:  # post-S13 C2e: after the backgrounds, before the encoding
             label, step, total = DESCRIBING_LABEL, live.described, live.matte_total
-        elif live.state == "restarting" and live.portrait:  # post-S13 P1: after the restart, before rendering resumes
-            label = PORTRAIT_LABEL
         return {"job_id": live.job_id, "actor_id": live.actor_id, "state": live.state, "label": label,
                 "step": step, "total": total, "loss": live.loss, "health": training_health(live), "eta_s": eta,
                 "elapsed_s": round(time.time() - live.started, 1), "message": live.message, "lora_id": live.lora_id,
                 "running": live.state in ACTIVE, "rendering_paused": live.state in ACTIVE and live.state != "queued",
-                "prepared": live.prepared,
-                "cancellable": not live.portrait, "cancel_note": PORTRAIT_NO_CANCEL if live.portrait else None}  # fmt: skip
+                "prepared": live.prepared}  # fmt: skip
 
     def view(self) -> dict[str, Any]:
         """The running job (or None) and each actor's last job, for the Cast screen."""
@@ -697,6 +691,7 @@ class TrainingRunner:
             self._check(live)
             self._set(live, "exporting", step=live.total)
             lora_id = self._export(live, done, summary)
+            self._save_reference(live, lora_id, [s.photo_id for s in stills])
             self.cast.bind_trained_lora(live.actor_id, lora_id)
             self._set(live, "restarting", lora_id=lora_id)
             reload = self.host.reload_models()
@@ -708,8 +703,6 @@ class TrainingRunner:
                            "(see Settings → Models).")  # fmt: skip
             if reload.get("worker_error"):
                 message += f" Rendering did not restart ({reload['worker_error']}); the next segment tries again."
-            else:
-                self._make_portrait(live, lora_id)
             outcome = ("done", message)
         except _Cancelled:
             outcome = ("cancelled", live.message or "Cancelled.")
@@ -741,20 +734,22 @@ class TrainingRunner:
                 if self._live is live:
                     self._live = None
 
-    def _make_portrait(self, live: _Live, lora_id: str) -> None:
-        """Post-S13 P1: the portrait made by the new LoRA (``cast/portrait.py``), rendered on the restarted worker while
-        rendering is still paused; its outcome is the portrait job's own (it never fails the training)."""
-        make = getattr(self.host, "make_portrait", None)
-        if make is None:
+    def _save_reference(self, live: _Live, lora_id: str, photo_ids: list[str]) -> None:
+        """Post-S13 P3: the new LoRA's sidecar (its actor) and reference image, one of the photos it trained on (never
+        fails the training)."""
+        save = getattr(self.cast, "save_training_reference", None)
+        if save is None:
             return
-        live.portrait = True
-        self._persist(live, force=True)
+        from i_am_the_director_now.models import layout
+
         try:
-            make(live.actor_id, lora_id)
-        except Exception as exc:  # noqa: BLE001 - the LoRA is trained and bound; only its portrait is missing
-            _log.warning("training job %s: the portrait failed: %s", live.job_id, str(exc)[:300])
-        finally:
-            live.portrait = False
+            saved = save(live.actor_id, lora_id, photo_ids, {
+                "trained_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "job_id": live.job_id,
+                "base_model": recipe.BASE_MODEL_LABEL, "base_video_model": layout.TRAINING_BASE,
+                "family": layout.LTX_FAMILY})  # fmt: skip
+            _log.info("training job %s: reference image %s", live.job_id, "saved" if saved else "none (no cropped photo)")
+        except Exception as exc:  # noqa: BLE001 - the LoRA is good; the Cast asks for a reference image instead
+            _log.warning("training job %s: the reference image was not saved: %s", live.job_id, str(exc)[:300])
 
     def _hand_off(self, live: _Live) -> None:
         """Stop the video model (and klein) and check that what the trainer needs is free (post-S13 C2a)."""
@@ -902,11 +897,12 @@ class TrainingRunner:
         weights = Path(done["checkpoint"])
         training_dir = Path(self.settings.training_dir)
         loras_dir = Path(self.settings.trained_lora_dir)  # post-S13 L7: overrides\video\ltx-2.5\trained
-        lora_id = export.lora_id_for(live.actor_id, export.next_version(loras_dir, live.actor_id))
+        lora_id = export.new_lora_id(loras_dir, live.name)  # post-S13 P3: named after the actor (unique suffix)
         metadata = export.metadata_for(trigger=live.trigger, actor_id=live.actor_id, job_id=live.job_id,
                                        steps=int(done.get("step") or self.steps), recipe=recipe.recipe_summary(self.steps),
                                        trainer=TRAINER, dataset=summary, base_model=recipe.BASE_MODEL_LABEL,
-                                       base_video_model=layout.TRAINING_BASE, family=layout.LTX_FAMILY)  # fmt: skip
+                                       base_video_model=layout.TRAINING_BASE, family=layout.LTX_FAMILY,
+                                       actor_name=live.name)  # fmt: skip
         try:
             folder = export.install(loras_dir, live.actor_id, lora_id, weights, metadata)
         except (OSError, export.ExportError) as exc:
@@ -951,10 +947,10 @@ class TrainingRunner:
     def result_view(self, actor_id: str, lora_id: str | None) -> dict[str, Any] | None:
         """The Cast's view of the training result of ``lora_id`` (the actor's bound LoRA, when one of its own
         trainings made it), with file URLs; None without one (post-S13 C2a)."""
-        if not lora_id or not lora_id.startswith(f"{actor_id}-"):
+        if not lora_id:
             return None
         result = export.read_result(Path(self.settings.training_dir), lora_id)
-        if result is None:
+        if result is None or result.get("actor_id") != actor_id:  # post-S13 P3: by the result, whatever the LoRA's name
             return None
         url = f"/training/results/{lora_id}/"
         loss = [p for p in result.get("loss") or [] if _finite(p[1]) is not None]  # post-S13 T2: JSON-safe
@@ -976,9 +972,6 @@ class TrainingRunner:
 
 
 SAMPLING_LABEL = "Rendering a result sample"
-PORTRAIT_LABEL = "Making a portrait with the new LoRA"  # post-S13 P1
-PORTRAIT_NO_CANCEL = ("The LoRA is trained and bound; its portrait is rendering and cannot be stopped (about two "
-                      "minutes).")  # post-S13 P1b
 BACKGROUNDS_LABEL = "Removing the photos' backgrounds"  # post-S13 C2c
 MASKS_LABEL = "Finding the person in each photo"  # post-S13 C2d: the loss masks
 DESCRIBING_LABEL = "Describing what is trained"  # post-S13 C2e: the captions of the prepared images

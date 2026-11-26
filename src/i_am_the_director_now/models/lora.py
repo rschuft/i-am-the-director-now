@@ -85,6 +85,9 @@ SHEET_METADATA = "reference_downscale_factor"
 LORA_SUFFIX = ".safetensors"
 _PARTIAL = (".part", ".partial", ".tmp", ".crdownload", ".download", ".incomplete", ".aria2")
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$")
+# Post-S13 P3: the files a TRAINED LoRA's folder may hold beside its .safetensors (``cast/lora_references.py``): the
+# sidecar describing its actor and the reference image with its crop. Only the trained folder accepts them.
+TRAINED_SIDECAR_FILES = frozenset({"actor.json", "reference.png", "reference-crop.png"})
 
 # Transformer checkpoint -> model keys (ltx-core LTXV_MODEL_COMFY_RENAMING_MAP and
 # transformer_checkpoint_selection_ops, model_configurator.py:218-233).
@@ -528,7 +531,7 @@ def _identity(lora_id: str, path: Path, manifest: dict[str, Any] | None,
 
 def _validate_folder(
     folder: Path, model: Callable[[], dict[str, tuple[str, tuple[int, ...]]]], sha256: Callable[[Path], str], ref_root: str,
-    foreign: Foreign | None = None,
+    foreign: Foreign | None = None, extra_ok: frozenset[str] = frozenset(),
 ) -> LoraIdentity:
     if not _ID_RE.match(folder.name):
         raise LoraRejected("the folder name must be 1-64 letters, digits, spaces, '.', '_' or '-'")
@@ -541,7 +544,7 @@ def _validate_folder(
             raise LoraRejected(f"{e.name} looks like an unfinished download")
     manifest = [e for e in entries if e.name.lower() == MANIFEST_NAME]
     models = [e for e in entries if e.name.lower().endswith(LORA_SUFFIX)]
-    other = [e.name for e in entries if e not in manifest and e not in models]
+    other = [e.name for e in entries if e not in manifest and e not in models and e.name.lower() not in extra_ok]
     if other:
         raise LoraRejected(f"unexpected file(s) {', '.join(other)}; a LoRA folder holds one .safetensors "
                            "(+ an optional manifest.toml)")  # fmt: skip
@@ -568,7 +571,7 @@ def _validate_file(
 def collect_loras(
     directory: Path, model: Callable[[], dict[str, tuple[str, tuple[int, ...]]]], sha256: Callable[[Path], str],
     ref_root: str = "overrides/lora", *, group: str = "", foreign: Foreign | None = None,
-    skip: frozenset[str] = frozenset(),
+    skip: frozenset[str] = frozenset(), extra_ok: frozenset[str] = frozenset(),
 ) -> list[LoraCandidate]:
     """Every entry of a LoRA folder with its header checks (no limits applied; post-S13 U5). An absent folder: none.
     ``skip`` (post-S13 L7): entry names (lower case) that are not LoRAs of this folder (an image base's old folder in
@@ -592,7 +595,7 @@ def collect_loras(
             names = ()
         try:
             lora = _validate_file(entry, model, sha256, ref_root, folders, foreign) if loose else \
-                _validate_folder(entry, model, sha256, ref_root, foreign)  # fmt: skip
+                _validate_folder(entry, model, sha256, ref_root, foreign, extra_ok)  # fmt: skip
         except LoraRejected as exc:
             found.append(LoraCandidate(entry.name, names, None, str(exc), group))
             continue

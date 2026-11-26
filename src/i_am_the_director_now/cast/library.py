@@ -15,9 +15,10 @@ The app detects and proposes; the user only corrects:
   crop SHA-256 (+ director and request revision); a caption the user edited is never overwritten. The trainer's
   caption is ``"<trigger> " + caption``.
 
-Post-S13 P1: a **portrait** made by the actor's LoRA (``cast/portrait.py``) is a photo too, added by
-:meth:`CastLibrary.add_portrait` exactly as an upload (the detector's box and crop) and marked with its
-``portrait_json`` (the LoRA id and how it was rendered).
+Post-S13 P3: the **reference image of the actor's LoRA** (``cast/lora_references.py``, saved with the LoRA) lets an
+actor bound to a LoRA join scenes and Generate without a cropped photo of their own (:meth:`CastLibrary.scene_material`);
+the actor's own cropped photos win when there are any. A photo marked ``portrait_json`` (made by a LoRA in P1's
+withdrawn portrait feature) stays an ordinary photo, never trained on and never captioned.
 
 Files live in the cast folder only (outside the media tree, so the media reclaimer never removes them); rows in
 SQLite (``persistence/cast.py``). Nothing here logs a name, a caption or a photo path.
@@ -36,12 +37,21 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from PIL import Image
 
 import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.cast import geometry as geo
 from i_am_the_director_now.cast import triggers
+from i_am_the_director_now.cast.lora_references import (
+    CROP_FILE,
+    ORIGIN_CHOSEN,
+    ORIGIN_TRAINING,
+    PHOTO_FILE,
+    best_photo,
+    name_from_id,
+)
 from i_am_the_director_now.domain.types import ReferenceView
 from i_am_the_director_now.media import anchors
 from i_am_the_director_now.persistence.cast import CastRows
@@ -60,7 +70,7 @@ FILE_RE = re.compile(r"^photo_[0-9a-f]{16}(?:\.crop-[0-9a-f]{8})?\.png$")
 PRIMARY_ORDER = (geo.FACE, geo.THREE_QUARTER, geo.PROFILE, geo.FULL)  # the image a scene's subject slot shows
 STATUS_QUEUED, STATUS_DRAFTING = "queued", "drafting"
 NO_DIRECTOR = "captions are drafted by the director, which is not running"
-PORTRAIT_NO_CAPTION = ("a portrait made by the actor's LoRA is not used for training, so it has no caption (captions "
+PORTRAIT_NO_CAPTION = ("a photo made by the actor's LoRA is not used for training, so it has no caption (captions "
                        "are what the trainer reads)")  # post-S13 P1b
 CARD_VIEW = "sheet"  # post-S13 L1c: the view kind of an actor's accepted reference card (media/reference_sheet.CARD)
 _STOP = object()
@@ -113,6 +123,8 @@ class CastLibrary:
             "no face detector in this runtime"  # fmt: skip
         self.captioner = captioner
         self.sheets: Any = None  # post-S13 L1c: the actors' reference sheets (imagegen.sheets.SheetLibrary), set at launch
+        self.lora_refs: Any = None  # post-S13 P3: the LoRAs' sidecars and reference images (cast.lora_references.LoraStore)
+        self.removal_scheduled: Any = None  # post-S13 P3: () -> actor ids whose LoRAs are removed at the next start
         self._queue: queue.Queue[Any] = queue.Queue()
         self._status: dict[str, str] = {}
         self._batch = {"total": 0, "done": 0, "failed": 0}
@@ -257,10 +269,8 @@ class CastLibrary:
     def path_of(self, row: dict[str, Any], key: str = "file") -> Path:
         return self.root / row["actor_id"] / row[key]
 
-    def add_photo(self, actor_id: str, source: Path, *, portrait: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Store one uploaded photo, detect its faces and, with exactly one, choose its box (raises AnchorError).
-        ``portrait`` (post-S13 P1, :meth:`add_portrait`): the photo is a portrait made by the actor's LoRA (recorded
-        from its insert on, so no caption is ever drafted for it: it is never trained on)."""
+    def add_photo(self, actor_id: str, source: Path) -> dict[str, Any]:
+        """Store one uploaded photo, detect its faces and, with exactly one, choose its box (raises AnchorError)."""
         with self._lock:
             self._check_open()
             self._actor_row(actor_id)
@@ -281,26 +291,127 @@ class CastLibrary:
                 raise
             self.rows.insert_photo({"photo_id": photo_id, "actor_id": actor_id, "file": dest.name,
                                     "sha256": image.sha256, "width": image.width, "height": image.height,
-                                    "faces_json": _json(found),
-                                    "portrait_json": None if portrait is None else _json(portrait)})  # fmt: skip
+                                    "faces_json": _json(found)})  # fmt: skip
             if len(faces) == 1:
                 self._set_box(photo_id, face=0, framing=geo.HEAD, origin="proposed")
             return self.photo_view(photo_id)
 
-    def add_portrait(self, actor_id: str, frame: Path, record: dict[str, Any]) -> dict[str, Any] | None:
-        """Add a frame of a portrait rendered with the actor's LoRA (post-S13 P1, ``cast/portrait.py``) as one of their
-        photos, already cropped: stored and boxed exactly as an uploaded photo (:meth:`add_photo`, the face detector
-        choosing its head-and-shoulders box), and marked with ``record`` (the LoRA id and how it was rendered). Returns
-        its view, or None when the detector does not find exactly one face in it (nothing is kept).
+    # -- the reference image of the actor's LoRA (post-S13 P3) ----------------------------------------------
 
-        P1b: a portrait is never part of a training set (a LoRA trained on its own output would reinforce its errors,
-        ``training/dataset.py``), so it gets no caption (captions are the trainer's only)."""
-        photo = self.add_photo(actor_id, frame, portrait=record)
+    def lora_reference(self, lora_id: str | None) -> dict[str, Any] | None:
+        """The LoRA's reference image record (with ``photo_path`` / ``crop_path``), or None."""
+        return None if self.lora_refs is None else self.lora_refs.get(lora_id)
+
+    def set_lora_reference(self, actor_id: str, photo_id: str) -> dict[str, Any]:
+        """Make the actor's cropped photo ``photo_id`` the reference image of the actor's bound LoRA (replacing one);
+        returns the actor's view (raises KeyError / :class:`CastRejected`)."""
         with self._lock:
-            if photo["crop"] is None or len(photo["faces"]) != 1:
-                self.remove_photo(photo["photo_id"])
-                return None
-            return self.photo_view(photo["photo_id"])
+            self._check_open()
+            actor = self._actor_row(actor_id)
+            row = self._photo_row(photo_id)
+            if row["actor_id"] != actor_id:
+                raise KeyError(photo_id)
+            if self.lora_refs is None:
+                raise CastRejected("LoRA reference images are not available in this runtime")
+            if not actor["lora_id"]:
+                raise CastRejected(f"{actor['name']} has no LoRA: a reference image is saved with a LoRA")
+            if not row["crop_file"] or not row["box_json"]:
+                raise CastRejected("choose the photo's box first: the reference image is the photo with its face box")
+            try:
+                self.lora_refs.save_reference(actor["lora_id"], row, self.root / actor_id, self._view_kind(row),
+                                              ORIGIN_CHOSEN, actor=self._sidecar_actor(actor), fill_actor=True)  # fmt: skip
+            except ValueError as exc:
+                raise CastRejected(str(exc)) from None
+            return self.actor_view(actor_id)
+
+    @staticmethod
+    def _sidecar_actor(actor: dict[str, Any]) -> dict[str, Any]:
+        return {"actor_id": actor["actor_id"], "name": actor["name"], "trigger": actor["trigger"]}
+
+    def save_training_reference(self, actor_id: str, lora_id: str, photo_ids: Sequence[str],
+                                extra: dict[str, Any] | None = None) -> dict[str, Any] | None:  # fmt: skip
+        """At the end of a training: the new LoRA's sidecar (the actor, ``extra``: when and on what it was trained) with
+        one of the photos it trained on (``photo_ids``; ``lora_references.best_photo``) as its reference image; the
+        sidecar alone when none of them is still cropped. Returns the sidecar (None without a store)."""
+        if self.lora_refs is None:
+            return None
+        with self._lock:
+            actor = self._actor_row(actor_id)
+            wanted = set(photo_ids)
+            rows = [p for p in self.rows.photos(actor_id) if p["photo_id"] in wanted]
+            best = best_photo(rows, self._view_kind)
+            if best is None:
+                return self.lora_refs.write_sidecar(lora_id, {**(extra or {}), "actor": self._sidecar_actor(actor)})
+            return self.lora_refs.save_reference(lora_id, best, self.root / actor_id, self._view_kind(best),
+                                                 ORIGIN_TRAINING, actor=self._sidecar_actor(actor), extra=extra)  # fmt: skip
+
+    # -- LoRAs without an actor (post-S13 P3) ---------------------------------------------------------------
+
+    def orphan_loras(self) -> list[dict[str, Any]]:
+        """The trained LoRAs on disk no actor is bound to (``LoraStore.scan``), except those of an actor deleted on
+        purpose (their removal is scheduled for the next start): each with its id, the name and trigger it records,
+        whether it has a reference image (and its URL), and the existing actor it belongs to, if any (then it is bound
+        in that actor's LoRA list rather than restored)."""
+        if self.lora_refs is None:
+            return []
+        scheduled = set(self.removal_scheduled() if callable(self.removal_scheduled) else ())
+        actors = {a["actor_id"]: a for a in self.rows.actors()}
+        bound = {a["lora_id"] for a in actors.values() if a["lora_id"]}
+        out = []
+        for entry in self.lora_refs.scan():
+            if entry["lora_id"] in bound or (entry["actor_id"] and entry["actor_id"] in scheduled):
+                continue
+            owner = actors.get(entry["actor_id"]) if entry["actor_id"] else None
+            out.append({**entry, "reference": self._reference_json(entry["lora_id"]),
+                        "owner": None if owner is None else {"actor_id": owner["actor_id"], "name": owner["name"]},
+                        "restore_name": entry["name"] or name_from_id(entry["lora_id"])})  # fmt: skip
+        return out
+
+    def restore_lora_actor(self, lora_id: str, loaded: Sequence[str] = ()) -> dict[str, Any]:
+        """"Restore actor" (raises KeyError / :class:`CastRejected`): a new actor from a LoRA without one - its recorded
+        name (a free one: a number is added when taken) and trigger (when usable and free; else one is generated), its
+        reference image as the actor's photo with the recorded face box, and the LoRA bound."""
+        entry = next((e for e in self.orphan_loras() if e["lora_id"] == lora_id), None)
+        if entry is None:
+            raise KeyError(lora_id)
+        if entry["owner"] is not None:
+            raise CastRejected(f"this LoRA belongs to {entry['owner']['name']}: bind it in their LoRA list")
+        name = entry["restore_name"]
+        with self._lock:
+            taken = {a["name"].casefold() for a in self.rows.actors()}
+            candidate, n = name, 1
+            while candidate.casefold() in taken:
+                n += 1
+                candidate = f"{name} {n}"
+            actor_id = self.create_actor(candidate)["actor_id"]
+            if entry["trigger"]:
+                try:
+                    token = triggers.checked(entry["trigger"], self.rows.triggers(exclude=[actor_id]))
+                    self.rows.update_actor(actor_id, {"trigger": token, "trigger_origin": "edited"})
+                except triggers.TriggerRejected:
+                    pass  # the generated trigger stays (the LoRA's own trigger is what the prompts use)
+            self.bind_trained_lora(actor_id, lora_id)
+        ref = self.lora_reference(lora_id)
+        if ref is not None:
+            photo = self.add_photo(actor_id, ref["photo_path"])
+            try:
+                self.set_box(photo["photo_id"], box=ref["box"], orientation=ref.get("orientation"),
+                             framing=ref.get("framing"))  # fmt: skip
+            except CastRejected:
+                pass  # the detector's own proposal (or none: the box is drawn by hand) stays
+        return self.actor_view(actor_id, loaded)
+
+    def _reference_json(self, lora_id: str | None) -> dict[str, Any] | None:
+        ref = self.lora_reference(lora_id)
+        if ref is None:
+            return None
+        base = f"/lora-references/{quote(str(lora_id))}"
+        v = f"?v={str(ref.get('crop_sha256'))[:12]}"  # a replaced image gets a new URL (the files are cached)
+        return {"lora_id": lora_id, "origin": ref.get("origin"), "photo_id": ref.get("photo_id"),
+                "actor_id": ref.get("actor_id"), "url": f"{base}/{PHOTO_FILE}{v}", "crop_url": f"{base}/{CROP_FILE}{v}",
+                "width": ref.get("width"), "height": ref.get("height"), "crop_width": ref.get("crop_width"),
+                "crop_height": ref.get("crop_height"), "photo_sha256": ref.get("photo_sha256"),
+                "view": ref.get("view"), "upscaled": ref.get("upscaled")}  # fmt: skip
 
     def _detect(self, path: Path) -> tuple[list[geo.Face], str | None, str | None]:
         det = self.detector()
@@ -603,8 +714,8 @@ class CastLibrary:
             "caption_origin": row["caption_origin"], "caption_status": caption_status,
             "caption_error": row["caption_error"],
             "training_caption": f"{trigger} {row['caption']}" if row["caption"] else None,
-            # Post-S13 P1: a frame of a portrait the app rendered with the actor's LoRA (its id, seed, frame), or None;
-            # P1b: never trained on (``training_set`` does not count it) and never captioned.
+            # Post-S13 P1/P1b: a photo made by the actor's LoRA (P1's withdrawn portrait feature: its LoRA id), or None;
+            # never trained on (``training_set`` does not count it) and never captioned.
             "portrait": _loads(row.get("portrait_json"), None),
         }  # fmt: skip
 
@@ -619,13 +730,20 @@ class CastLibrary:
         else:  # post-S13 C2e: the "training later" flag did nothing, so it is no state
             lora_status = "none"
         kinds = sorted({self._view_kind(p) for p in photos if p["crop_file"]}, key=geo.VIEW_KINDS.index)
+        ready = sum(1 for p in photos if p["crop_file"])
+        reference = self._reference_json(row["lora_id"])  # post-S13 P3
         return {
             "actor_id": row["actor_id"], "name": row["name"], "trigger": row["trigger"],
             "trigger_origin": row["trigger_origin"], "lora_id": row["lora_id"],
             "lora_loaded": row["lora_id"] in loaded if row["lora_id"] else None,
             "lora_training": bool(row["lora_training"]), "lora_status": lora_status, "photos": items,
-            "ready": sum(1 for p in photos if p["crop_file"]), "views": kinds,
+            "ready": ready, "views": kinds,
             "training_set": training_set.readiness(photos),  # post-S13 L1b: photos ready to train / needed
+            # Post-S13 P3: the bound LoRA's reference image (None: none, or no LoRA), what a scene takes from the actor
+            # ("photos": their own cropped photos win; "lora_reference": the LoRA's image; None: nothing yet).
+            "lora_reference": reference,
+            "scene_image": "photos" if ready else "lora_reference" if reference is not None else None,
+            "can_join": bool(ready or reference is not None),
         }  # fmt: skip
 
     def view(self, loaded: Sequence[str] = ()) -> dict[str, Any]:
@@ -654,7 +772,12 @@ class CastLibrary:
             crops = [p for p in self.rows.photos(actor_id)
                      if p["crop_file"] and (self.root / actor_id / p["crop_file"]).is_file()]  # fmt: skip
             if not crops:
-                raise CastRejected(f"{row['name']!r} has no cropped photo yet: add a photo and choose its box in the Cast")
+                # Post-S13 P3: no cropped photo of their own: the bound LoRA's reference image, when it has one.
+                ref = self.lora_reference(row["lora_id"])
+                if ref is not None:
+                    return SceneMaterial(row["actor_id"], row["name"], row["trigger"], row["lora_id"], ref["crop_path"], ())
+                raise CastRejected(f"{row['name']!r} has no cropped photo yet: add a photo and choose its box in the Cast"
+                                   + (" (or a reference image for its LoRA)" if row["lora_id"] else ""))  # fmt: skip
             rank = {kind: i for i, kind in enumerate(PRIMARY_ORDER)}
             primary = min(crops, key=lambda p: (rank.get(self._view_kind(p), len(rank)), p["position"]))
             card = None if self.sheets is None else self.sheets.accepted_card(actor_id)

@@ -91,6 +91,22 @@ class SheetLibrary:
             out.append(sources.SourcePhoto(photo["photo_id"], int(photo["position"]), view, path, box, face))
         return out
 
+    def scene_sources(self, actor_id: str) -> list[sources.SourcePhoto]:
+        """Post-S13 P3: the pictures Generate may take of the actor: their cropped photos (they win), else the
+        reference image of their bound LoRA (``cast/lora_references.py``), as one source."""
+        own = self.sources(actor_id)
+        if own:
+            return own
+        actor = self.cast_rows.actor(actor_id)
+        refs = getattr(self, "lora_refs", None)
+        ref = None if actor is None or refs is None else refs.get(actor["lora_id"])
+        if ref is None:
+            return []
+        box = geo.Box.from_json(ref["box"])
+        face = None if ref.get("face") is None else geo.Face.from_json(ref["face"])
+        view = geo.view_of(ref.get("framing"), ref.get("view"), face)
+        return [sources.SourcePhoto(f"lora-reference:{actor['lora_id']}", 0, view, Path(ref["photo_path"]), box, face)]
+
     def _source_items(self, actor_id: str, record: dict[str, Any]) -> list[dict[str, Any]]:
         photos = {p["photo_id"]: p for p in self.cast_rows.photos(actor_id)}
         items = []

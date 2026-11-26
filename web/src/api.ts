@@ -821,34 +821,41 @@ export interface CastPhoto {
   portrait?: PortraitRecord | null; // post-S13 P1: a frame of a portrait rendered with the actor's LoRA
 }
 
-/** Post-S13 P1: how a portrait photo was made (the LoRA, the render's seed and the frame taken). */
+/** Post-S13 P1: a photo made by the actor's LoRA (the withdrawn portrait feature; never trained on). */
 export interface PortraitRecord {
   lora_id: string;
-  seed: number;
+  seed?: number;
   frame?: number;
   score?: number;
 }
 
-/** Post-S13 P1: a portrait job (running, or an actor's last one this launch). */
-export interface PortraitJob {
-  job_id: string;
-  actor_id: string;
+/** Post-S13 P3: the reference image saved with an actor's LoRA (a real photo with its face box and crop). */
+export interface LoraReference {
   lora_id: string;
-  state: "queued" | "pausing" | "rendering" | "choosing" | "done" | "no_face" | "failed";
-  label: string;
-  phase: string | null;
-  step: number | null;
-  steps: number | null;
-  message: string | null;
-  running: boolean;
-  after_training: boolean;
+  origin: "training" | "chosen" | null;
+  photo_id: string | null;
+  actor_id: string | null;
+  url: string;
+  crop_url: string;
+  width: number;
+  height: number;
+  crop_width: number | null;
+  crop_height: number | null;
+  view: string | null;
+  upscaled: boolean | null;
 }
 
-export interface PortraitsView {
-  available: boolean;
-  running: PortraitJob | null;
-  last: Record<string, PortraitJob>;
-  paused_note: string | null;
+/** Post-S13 P3: a trained LoRA on this PC no actor is bound to ("Restore actor"). */
+export interface OrphanLora {
+  lora_id: string;
+  actor_id: string | null;
+  name: string | null;
+  trigger: string | null;
+  trained_at: string | null;
+  sidecar: "ok" | "missing" | "unreadable";
+  reference: LoraReference | null;
+  owner: { actor_id: string; name: string } | null;
+  restore_name: string;
 }
 
 export interface CastActor {
@@ -866,6 +873,9 @@ export interface CastActor {
   training_set?: TrainingSet; // post-S13 L1b: photos ready to train / needed
   sheet?: ActorSheet; // post-S13 L1c: the reference sheet's views and card
   training_result?: TrainingResult | null; // post-S13 C2a: what the actor's current trained LoRA learned
+  lora_reference?: LoraReference | null; // post-S13 P3: the bound LoRA's reference image
+  scene_image?: "photos" | "lora_reference" | null; // post-S13 P3: what a scene takes of the actor
+  can_join?: boolean; // post-S13 P3: a cropped photo, or the LoRA's reference image
 }
 
 /** Post-S13 C2a: one validation sample the trainer rendered at a step (a short silent clip). */
@@ -1056,8 +1066,6 @@ export interface TrainingJob {
   rendering_paused: boolean;
   finished_at?: string | null;
   prepared?: PreparedImages | null; // post-S13 C2c
-  cancellable?: boolean; // post-S13 P1b: false while the new LoRA's portrait renders (it cannot be stopped)
-  cancel_note?: string | null;
 }
 
 export interface TrainingView {
@@ -1081,7 +1089,7 @@ export interface CastView {
   limits?: { actors: number; photos: number; name_chars: number; image_bytes: number; upscale_side: number };
   training?: TrainingView | null; // post-S13 L1b
   sheets?: SheetsView | null; // post-S13 L1c
-  portraits?: PortraitsView | null; // post-S13 P1
+  orphan_loras?: OrphanLora[]; // post-S13 P3: trained LoRAs no actor is bound to
   renders_paused?: string | null;
 }
 
@@ -1148,9 +1156,18 @@ export function trainActor(actorId: string): Promise<CastView> {
   return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/train`, { method: "POST", body: "{}", headers: JSON_HEADERS });
 }
 
-/** Post-S13 P1: render a portrait with the actor's LoRA; a frame of it becomes one of their photos. */
-export function makePortrait(actorId: string): Promise<CastView> {
-  return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/portrait`, { method: "POST", body: "{}", headers: JSON_HEADERS });
+/** Post-S13 P3: one of the actor's cropped photos becomes the reference image of their LoRA. */
+export function setLoraReference(actorId: string, photoId: string): Promise<CastView> {
+  return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/lora-reference`, {
+    method: "PUT",
+    body: JSON.stringify({ photo_id: photoId }),
+    headers: JSON_HEADERS,
+  });
+}
+
+/** Post-S13 P3: "Restore actor" for a trained LoRA no actor is bound to. */
+export function restoreLoraActor(loraId: string): Promise<CastView> {
+  return call<CastView>(`/api/cast/loras/${encodeURIComponent(loraId)}/restore`, { method: "POST", body: "{}", headers: JSON_HEADERS });
 }
 
 export function cancelTraining(): Promise<CastView> {
