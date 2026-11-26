@@ -53,8 +53,11 @@ coordinator inserts the bound triggers into director prompts (``domain/lora_bind
 new key, and without a binding it is exactly what it was.
 
 Cast LoRAs per segment (post-S13 L1, the Owner's decision R1 "a LoRA enters a scene only with its cast actor" and his
-agreement that "the video model and lora being segment based"): an identity LoRA is fused only into the renders whose
-revision's reference set holds its cast actor (``lora_bindings.cast_lora_ids``). Every model selection derives, for each
+agreement that "the video model and lora being segment based"): an identity LoRA given to a cast actor is fused only
+into the renders whose revision's reference set holds that actor (``lora_bindings.cast_lora_ids``); post-S13 L1b a
+loaded one given to no actor is fused into every render, as before L1 (the actors' LoRAs are observed from the cast at
+each step, ``ActorLorasObserved``, so giving a LoRA to an actor or taking it away applies from the next render). Every
+model selection derives, for each
 base bundle (the plain one and each identity-hold one, selected without identity LoRAs), the bundle of every set of
 loaded identity LoRAs (``cast_bundles``, ``resolver.with_cast``, the worker variants naming the set in
 ``IATDN_GPU_WORKER_CAST_LORAS``); the coordinator names it in each job. The scene's MODEL (its base bundle, I8) still
@@ -151,6 +154,7 @@ from i_am_the_director_now.domain.types import (
     TERMINAL_PHASES,
     ActionPackaged,
     ActionRendered,
+    ActorLorasObserved,
     AnchorInfo,
     AnchorStaged,
     BundlePublished,
@@ -732,6 +736,9 @@ class SceneRuntime:
         # Post-S13 L1: each base bundle's per-cast bundles (lora_bindings.CastBundles): a render fuses only the identity
         # LoRAs of its cast actors. None: every render on the scene's base bundle (test rigs without per-cast bundles).
         self.cast_bundles = None if cast_bundles is None else {b: dict(m) for b, m in cast_bundles.items()}
+        # Post-S13 L1b: the identity LoRAs the cast's actors are given (the rest are fused into every render).
+        self._actor_loras: frozenset[str] = frozenset()
+        self._actor_loras = self._actor_loras_now()
         # Post-S13 I8: why the official-transformer (Ingredients) bundle could not be selected at launch (None: it was,
         # or no reference-sheet LoRA is offered), the scene-start check that it still verifies (``official_check(
         # bundle_id)``: None, or why not), and the current scene's bundle choice (restored with the scene).
@@ -756,10 +763,11 @@ class SceneRuntime:
                               first_revision=recovery.first_revision,
                               first_context_revision=recovery.first_context_revision, sizes=recipe.SIZES,
                               identity_loras=self.identity_loras, segment_lengths=recipe.SEGMENT_LENGTHS,
-                              max_parts=MAX_DIRECTION_PARTS, cast_bundles=self.cast_bundles),
+                              max_parts=MAX_DIRECTION_PARTS, cast_bundles=self.cast_bundles,
+                              actor_loras=self._actor_loras),
             recovery.restored,
         )  # fmt: skip
-        if self.cast_bundles:  # post-S13 L1: the warm-up starts the worker the restored scene's cast needs
+        if self.cast_bundles:  # post-S13 L1/L1b: the warm-up starts the worker the restored scene's renders need
             target = self._render_target()
             select = getattr(renderer, "select", None)
             if select is not None and target != gpu_bundle_id:
@@ -1111,10 +1119,10 @@ class SceneRuntime:
     def bind_reference_lora(self, ref_id: str, lora_id: str | None) -> ReferenceImage:
         """Bind subject ``ref_id`` to a loaded identity LoRA (``None``: unbind), from the next revision (post-S13 I6).
 
-        With the director on a binding puts the LoRA's trigger where the prompt names that subject; post-S13 L1 the
-        LoRA is fused into the renders whose cast includes its actor (a binding on a pre-R1 photo fuses nothing). Since
-        R1 a new binding is refused on a reference photo (a LoRA comes with its cast actor); unbinding is always
-        allowed.
+        With the director on a binding puts the LoRA's trigger where the prompt names that subject; post-S13 L1 an
+        actor's LoRA is fused into the renders whose cast includes that actor, and (L1b) a LoRA given to no actor into
+        every render (a binding on a pre-R1 photo changes neither). Since R1 a new binding is refused on a reference
+        photo (a LoRA comes with its cast actor); unbinding is always allowed.
         """
         loaded = [lora.id for lora in self.identity_loras]
         updated = self._change_references("lora", lambda now: refs.bound(now, ref_id, lora_id, loaded))
@@ -1447,15 +1455,39 @@ class SceneRuntime:
             return f"{scene_models.RELEASED_PREFIX}: {model.reason}"
         return scene_models.NEXT_SCENE
 
-    def _render_target(self, base: str | None = None) -> str:
+    def _render_target(self, base: str | None = None, *, scene: bool = True) -> str:
         """The bundle the current scene's next render uses (post-S13 L1): ``base`` (default: the scene's base bundle)
-        with the identity LoRAs of the current reference set's cast actors fused."""
+        with the identity LoRAs of the current reference set's cast actors fused, and (L1b) every loaded one given to no
+        actor. ``scene`` False: a new scene's opening whose cast is not known yet (only the LoRAs of no actor)."""
+        actor_loras = self._actor_loras_now()
         with self._lock:
             snap = self._coordinator.snapshot()
-            images = refs.usable(snap.references) if snap.epoch else ()
+            images = refs.usable(snap.references) if snap.epoch and scene else ()
             loaded = [lora.id for lora in self.identity_loras]
             cast_bundles = self.cast_bundles
-        return bindings.cast_bundle(cast_bundles, base or snap.gpu_bundle_id, bindings.cast_lora_ids(images, loaded))
+        fused = bindings.fused_lora_ids(images, loaded, actor_loras)
+        return bindings.cast_bundle(cast_bundles, base or snap.gpu_bundle_id, fused)
+
+    def _actor_loras_now(self) -> frozenset[str]:
+        """The identity LoRAs the cast's actors are given now (post-S13 L1b; read from the cast, the last one seen when
+        it cannot be read; none without a cast)."""
+        rows = getattr(getattr(self.cast, "rows", None), "actors", None)
+        if rows is None:
+            return frozenset()
+        try:
+            return frozenset(a["lora_id"] for a in rows() if a.get("lora_id"))
+        except Exception as exc:  # noqa: BLE001 - keep the last observed set
+            _startup_log.warning("the actors' LoRAs could not be read (the last ones seen apply): %s", exc)
+            return self._actor_loras
+
+    def _observe_actor_loras(self) -> None:
+        """Post-S13 L1b: tell the coordinator when the actors' LoRAs changed (call under the lock, like the prompt)."""
+        if self.cast is None:
+            return
+        now = self._actor_loras_now()
+        if now != self._actor_loras:
+            self._actor_loras = now
+            self._apply(ActorLorasObserved(now, self._clock()))
 
     def _switch_renderer(self, effect: Any, job: Any) -> dict[str, Any] | None:
         """Before a render on another bundle than the running worker's, when one of the two is the official
@@ -2186,7 +2218,8 @@ class SceneRuntime:
             return None
         view = self.identity_hold_view()
         if view.get("applies_to") == "the next scene" or not self._coordinator.snapshot().epoch:
-            return self._next_scene_bundle(), "identity hold changed for the next scene"
+            return (self._render_target(self._next_scene_bundle(), scene=False),
+                    "identity hold changed for the next scene")  # fmt: skip
         return self._render_target(self._scene_target()), "identity hold changed from the next segment"
 
     def prepare_next_scene(self, preparing: bool, *, hold: bool = False, size: tuple[int, int] | None = None
@@ -2210,7 +2243,8 @@ class SceneRuntime:
                 self._prepare_klein = None
             self._release_stills("the new scene's Hold choice was withdrawn")
         if preparing:
-            bundle = (self._next_scene_bundle(), "the starting-image panel is open") if self.hold_bundles else None
+            bundle = ((self._render_target(self._next_scene_bundle(), scene=False), "the starting-image panel is open")
+                      if self.hold_bundles else None)  # fmt: skip
             self._intend(bundle=bundle, klein=(width, height, "the new scene's Hold choice is on") if hold else None)
         else:
             bundle = None
@@ -2649,6 +2683,13 @@ class SceneRuntime:
             planned_id = self._scene_bundle_with(plan_holds, planned_selection.bundle_id)
         else:
             planned_id = self._scene_bundle_with(hold_bundles, self._plain_bundle)
+        # Post-S13 L1b: the planned files with the LoRAs given to no actor fused (every render carries them).
+        mapping = (getattr(planned_selection.hold, "cast_bundles", None) if planned_selection is not None
+                   else self.cast_bundles) or {}  # fmt: skip
+        loaded_ids = [lora.id for lora in (planned_selection.identity_loras if planned_selection is not None
+                                           else self.identity_loras)]  # fmt: skip
+        unbound = bindings.fused_lora_ids((), loaded_ids, self._actor_loras_now())
+        planned_id = mapping.get(planned_id, {}).get(unbound, planned_id) if unbound else planned_id
         planned = ctx.bundles.get(planned_id) or ctx.bundles.get(ctx.plain)
         bound = {}
         rows = getattr(getattr(self.cast, "rows", None), "actors", None)
@@ -2770,6 +2811,7 @@ class SceneRuntime:
             if self._closed and not isinstance(event, (SeedSubmitted, InstructionSubmitted, RedoSubmitted, TakeSelected)):
                 return Step((), (), ())
             self._observe_prompt()
+            self._observe_actor_loras()  # post-S13 L1b: a LoRA given to an actor or taken away
             step = self._apply(event)
             if self._gc_due is not None and not self._closed:
                 # After the step's commit (one transaction) and inside the same critical section:

@@ -1,4 +1,5 @@
-"""Cast LoRAs per segment (post-S13 L1): an identity LoRA is fused only into the renders whose cast includes its actor.
+"""Cast LoRAs per segment (post-S13 L1, L1b): an identity LoRA given to an actor is fused only into the renders whose
+cast includes that actor; a loaded one given to no actor is fused into every render, as before L1 (L1b).
 
 The Owner's decision R1 ("a LoRA enters a scene only with its cast actor") and his agreement that "the video model and
 lora being segment based". Torch-free: the runtime runs with the fake director/media of the API tests, the switch-port
@@ -72,15 +73,16 @@ class FakeCast:
 class Site:
     """One launch: a runtime with Wren (LoRA wren-0001), Anna (LoRA anna-v1) and Cleo (no LoRA) in its cast."""
 
-    def __init__(self, root: Path, *, hold: bool = False, cast_bundles=CAST_BUNDLES) -> None:  # noqa: ANN001
+    def __init__(self, root: Path, *, hold: bool = False, cast_bundles=CAST_BUNDLES,  # noqa: ANN001
+                 actors=None) -> None:  # noqa: ANN001
         self.root = root
         self.media = BundleMedia(root / "media")
         self.image = root / "table.png"
         Image.new("RGB", (1200, 900), (120, 90, 60)).save(self.image)
         self.log: list = []
         self.renderer = SwitchRenderer(self.log)
-        self.cast = FakeCast(root, {"actor_wren": ("Wren", WREN.id), "actor_anna": ("Anna", ANNA.id),
-                                    "actor_cleo": ("Cleo", None)})  # fmt: skip
+        self.cast = FakeCast(root, actors or {"actor_wren": ("Wren", WREN.id), "actor_anna": ("Anna", ANNA.id),
+                                              "actor_cleo": ("Cleo", None)})  # fmt: skip
         store = SqliteSceneStore.open(root / "state.sqlite3", MediaRoots.of(self.media, self.cast.root))
         hold_kwargs = {}
         if hold:
@@ -327,7 +329,7 @@ def test_a_launch_without_identity_loras_changes_nothing(models) -> None:  # noq
 def test_settings_says_an_actor_lora_is_used_by_the_segments_its_actor_is_in(models) -> None:  # noqa: ANN001
     line = miu._bundle_line(GPU, GPU_W, GPU, CAST_BUNDLES)
     assert line["pending"] is False and line["cast_loras"] == ["wren-0001"]
-    assert "actor LoRA wren-0001 fused for the actors in the current scene" in line["note"]
+    assert "the LoRA wren-0001 fused for the current segment" in line["note"]
     assert "never switches models midway" not in line["note"]
     other = miu._bundle_line(GPU, MSR_W, GPU, CAST_BUNDLES)  # another model: still the scene-start switch
     assert other["pending"] is True and "never switches models midway" in other["note"]
@@ -346,11 +348,98 @@ def test_settings_says_an_actor_lora_is_used_by_the_segments_its_actor_is_in(mod
     wren, anna = rows["lora:wren"], rows["lora:anna"]
     assert wren["used_by"] == ["the segments Wren is in"] and miu.CAST_LORA_NOTE in wren["notes"]
     assert wren["loaded"] is True and miu.CAST_LORA_FUSED_NOW in wren["notes"]
-    assert anna["used_by"] == [] and anna["notes"][0] == miu.CAST_LORA_UNBOUND and anna["loaded"] is None
+    # Post-S13 L1b: given to no actor, it is fused into every render (not by the worker's current bundle here).
+    assert anna["used_by"] == [miu.USED_BY_EVERY_RENDER] and anna["notes"][0] == miu.CAST_LORA_UNBOUND
+    assert anna["loaded"] is None
     assert miu.CAST_LORA_FUSED_NOW not in anna["notes"]  # the same bytes as Wren's file: told apart by its id
     assert group["bundle"]["pending"] is False and group["bundle"]["cast_loras"] == ["wren"]
-    text = " ".join(" ".join(c["notes"]) for c in group["components"])
-    assert "every render" not in text and "fused into every" not in text
+
+
+# --- L1b: a LoRA given to no actor is fused into every render ---------------------------------------------------------
+
+
+def test_the_fused_set_is_every_unbound_lora_plus_the_cast_actors() -> None:
+    loaded = [WREN.id, ANNA.id]
+    wren = (_ref("upload_0000000000000001", "actor_wren", WREN.id),)
+    assert bindings.fused_lora_ids((), loaded, {WREN.id}) == (ANNA.id,)  # Anna's LoRA is given to no actor
+    assert bindings.fused_lora_ids(wren, loaded, {WREN.id}) == ("anna-v1", "wren-0001")
+    assert bindings.fused_lora_ids(wren, loaded, {WREN.id, ANNA.id}) == (WREN.id,)
+    assert bindings.fused_lora_ids((), loaded, {WREN.id, ANNA.id}) == ()
+    assert bindings.fused_lora_ids((), [], {WREN.id}) == ()  # a LoRA that is not loaded (switched off) is never fused
+
+
+def test_an_unbound_lora_is_fused_everywhere_and_follows_its_actor_once_given_one(tmp_path: Path) -> None:
+    """Anna's LoRA (anna-v1) is loaded and given to no actor: every render fuses it (as before L1); Wren's only hers.
+    Giving anna-v1 to Cleo moves it to Cleo's segments; taking it away moves it back to every render."""
+    s = Site(tmp_path, actors={"actor_wren": ("Wren", WREN.id), "actor_cleo": ("Cleo", None)})
+    rt = s.runtime
+    try:
+        plain = s.published(rt.submit_seed(s.image, SEED))
+        assert s.bundle(plain.revision) == GPU_A  # no actor in the scene, the unbound LoRA still fused
+        assert "ohwx woman" not in s.request(plain.revision).prompt  # no trigger: nothing is bound to a person
+        wren = s.published(rt.submit_seed(s.image, SEED, actors=["actor_wren"]))
+        assert s.bundle(wren.revision) == GPU_AW  # hers on top of the unbound one
+        s.cast.actors["actor_cleo"] = ("Cleo", ANNA.id)  # the Cast gives anna-v1 to Cleo
+        without_cleo = s.published(rt.submit_instruction("Wren waves"))
+        assert s.bundle(without_cleo.revision) == GPU_W  # now only in Cleo's segments: Wren's scene drops it
+        rt.add_actor_reference("actor_cleo")
+        with_cleo = s.published(rt.submit_instruction("Cleo sits down"))
+        assert s.bundle(with_cleo.revision) == GPU_AW
+        s.cast.actors["actor_cleo"] = ("Cleo", None)  # taken away again: back to every render
+        third = s.published(rt.submit_seed(s.image, SEED))
+        assert s.bundle(third.revision) == GPU_A
+        assert s.renderer.switches == [(GPU_A, GPU_AW), (GPU_AW, GPU_W), (GPU_W, GPU_AW), (GPU_AW, GPU_A)]
+    finally:
+        rt.close()
+    assert rt.faults == []
+
+
+def test_a_restart_warms_up_with_the_unbound_loras(tmp_path: Path) -> None:
+    s = Site(tmp_path, actors={"actor_wren": ("Wren", WREN.id)})
+    s.runtime.close()
+    store = SqliteSceneStore.open(tmp_path / "state.sqlite3", MediaRoots.of(s.media, s.cast.root))
+    renderer = SwitchRenderer()
+    rt = SceneRuntime(director=RefDirector(), renderer=renderer, media=s.media, gpu_bundle_id=GPU, store=store,
+                      identity_loras=(WREN, ANNA), cast=s.cast, cast_bundles=CAST_BUNDLES,
+                      fixed_length=recipe.SEGMENT_FRAMES)  # fmt: skip
+    try:
+        assert renderer.selected == [GPU_A]  # no scene: the LoRA given to no actor, which every render carries
+    finally:
+        rt.close()
+
+
+def test_a_switched_off_lora_is_never_fused_a_switched_on_unbound_one_always(models, tmp_path: Path) -> None:  # noqa: ANN001
+    """Real selections: an override LoRA folder is on by default (loaded, given to no actor: every render fuses it);
+    switched off in Settings it does not load, and no render fuses it."""
+    from i_am_the_director_now.domain.runtime import identity_loras_of
+    from i_am_the_director_now.models import picks as model_picks
+
+    add_lora(models, "look")
+    off_key = model_picks.lora_switch_key("ltx-2.5", "look")
+    renders = {}
+    for name, picks in (("on", {}), ("off", {off_key: "off"})):
+        gpu = select_bundle(models.settings, "ltx", picks=picks)
+        hold = identity_hold_options(models.settings, gpu, frozenset(), picks)
+        root = tmp_path / name
+        root.mkdir()
+        media = BundleMedia(root / "media")
+        image = root / "table.png"
+        Image.new("RGB", (1200, 900), (120, 90, 60)).save(image)
+        renderer = SwitchRenderer()
+        rt = SceneRuntime(director=RefDirector(), renderer=renderer, media=media, gpu_bundle_id=gpu.bundle_id,
+                          identity_loras=identity_loras_of(gpu), fixed_length=recipe.SEGMENT_FRAMES,
+                          **hold.runtime_kwargs())  # fmt: skip
+        try:
+            record = rt.wait_for_revision(rt.submit_seed(image, SEED), TIMEOUT)
+            assert record.status is Phase.PUBLISHED, record
+            renders[name] = (gpu, renderer.requests[-1].model_bundle_id)
+        finally:
+            rt.close()
+    on_gpu, on_bundle = renders["on"]
+    off_gpu, off_bundle = renders["off"]
+    assert [x.id for x in on_gpu.cast_loras] == ["look"] and off_gpu.cast_loras == ()
+    assert on_bundle == with_cast(on_gpu, ["look"]).bundle_id != on_gpu.bundle_id
+    assert off_bundle == off_gpu.bundle_id == on_gpu.bundle_id  # the base: nothing fused
 
 
 def test_the_lora_texts_no_longer_say_every_render() -> None:

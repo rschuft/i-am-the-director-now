@@ -182,7 +182,8 @@ export interface LoraBinding {
   note?: string;
 }
 
-/** An identity LoRA this launch loaded that a subject can be bound to (fused only into the segments its actor is in). */
+/** An identity LoRA this launch loaded that a subject can be bound to (an actor's: fused only into the segments that
+ * actor is in; given to no actor: fused into every render, post-S13 L1b). */
 export interface LoraOption {
   id: string;
   trigger: string | null;

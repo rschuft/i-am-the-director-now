@@ -42,15 +42,15 @@ ran (``reference_mode``).
 
 **Identity LoRA binding** (post-S13 I6). A subject slot may be bound to one identity LoRA the launch
 loaded (``ReferenceImage.lora_id``, the LoRA slot folder name); a LoRA is bound to at most one subject
-and a background is never bound (:func:`check_set`, :func:`bound`). Post-S13 L1: a LoRA is fused only
-into the renders whose reference set holds its cast actor (``lora_bindings.cast_lora_ids``); a binding on a
-pre-R1 photo only adds the trigger. A binding applies from the next submitted revision, like any other
-reference change, and that revision's record keeps it per slot
+and a background is never bound (:func:`check_set`, :func:`bound`). Post-S13 L1: a LoRA given to a cast actor is fused
+only into the renders whose reference set holds that actor (``lora_bindings.cast_lora_ids``); L1b: a loaded LoRA given
+to no actor is fused into every render. A binding on a pre-R1 photo only adds the trigger. A binding applies from the
+next submitted revision, like any other reference change, and that revision's record keeps it per slot
 (:func:`record_for`: ``lora`` with ``status`` ``bound``, or ``unavailable`` and why when the LoRA is no
 longer loaded); what it does to the prompt is ``domain/lora_bindings.py``. Since R1 (the Owner's decision of
 2026-11-25: a LoRA comes into a scene only with its cast actor) a *new* binding is made only on a cast actor's slot
-(:func:`bound`); a loose photo's binding made earlier is kept (its trigger is added; post-S13 L1 its LoRA is not
-fused), and can be removed.
+(:func:`bound`); a loose photo's binding made earlier is kept (its trigger is added; post-S13 L1 the photo does not
+make its LoRA fused: that LoRA is fused into every render only when no actor has it, L1b), and can be removed.
 
 **Actors** (post-S13 L1a). A subject may be filled from a cast actor (``ReferenceImage.actor_id``): its image is
 the actor's primary crop (a managed upload like any other), its label the actor's name, and ``views`` the actor's

@@ -2,8 +2,9 @@
 
 Pure values and functions (no I/O); the coordinator applies them. A binding ties a subject reference to
 an identity LoRA the launch loaded (``domain/references.py``) and puts its trigger where that person is named.
-Since post-S13 L1 the LoRA is fused only into the renders whose cast includes its actor (see the end of this
-module); a binding on a plain photo (before R1) only adds the trigger.
+Since post-S13 L1 a LoRA given to a cast actor is fused only into the renders whose cast includes that actor, and
+(L1b) a loaded LoRA given to no actor into every render (see the end of this module); a binding on a plain photo
+(before R1) adds the trigger and does not decide where the LoRA is fused.
 
 **What is guaranteed (director on).** For every subject of the revision's usable reference set that is
 bound to a loaded identity LoRA with a usable trigger (:func:`~.references.usable_trigger`), the prompt
@@ -121,24 +122,35 @@ def direct_record(slots: Sequence[dict[str, Any]]) -> dict[str, Any]:
                      if s.get("trigger")]}  # fmt: skip
 
 
-# --- which identity LoRAs a render fuses (post-S13 L1) ---------------------------------------------------------------
+# --- which identity LoRAs a render fuses (post-S13 L1, L1b) ----------------------------------------------------------
 #
-# The Owner's decision R1 ("a LoRA enters a scene only with its cast actor") and his agreement that "the video model
-# and lora being segment based": a render fuses exactly the identity LoRAs of the cast actors in its revision's
-# reference set (an actor's slot whose LoRA this launch loaded); a render without such an actor fuses none. The GPU
-# bundle with those LoRAs fused is derived once per model selection for every base bundle (the plain bundle and each
-# identity-hold bundle) and every set of loaded identity LoRAs (``CastBundles``: base bundle id -> sorted LoRA ids ->
-# bundle id, ``resolver.with_cast``). A reference set changed inside a scene applies from its next revision, like any
-# reference change; the GPU client switches the worker before that render (one reload).
+# The Owner's decision R1 ("a LoRA enters a scene only with its cast actor") and his agreement that "the video model and
+# lora being segment based": a LoRA given to a cast actor is fused only into the renders whose revision's reference set
+# holds that actor (an actor's slot whose LoRA this launch loaded). L1b (the coordinator's fix-forward of L1): a loaded
+# LoRA given to NO actor is fused into every render, as before L1 (its Settings switch decides whether it loads at all);
+# giving it to an actor moves it to that actor's segments, taking it away moves it back. The GPU bundle with a render's
+# LoRAs fused is derived once per model selection for every base bundle (the plain bundle and each identity-hold bundle)
+# and every set of loaded identity LoRAs (``CastBundles``: base bundle id -> sorted LoRA ids -> bundle id,
+# ``resolver.with_cast``: the id depends only on the set). A change applies from the next revision, like any reference
+# change; the GPU client switches the worker before that render (one reload).
 
 CastBundles = Mapping[str, Mapping[tuple[str, ...], str]]
 
 
 def cast_lora_ids(images: Iterable[Any], loaded: Iterable[str]) -> tuple[str, ...]:
     """The identity LoRAs a render of ``images`` (a revision's usable reference set) fuses: those bound to a cast
-    actor's slot and loaded by this launch, sorted. A LoRA bound to a plain photo (before R1) fuses nothing."""
+    actor's slot and loaded by this launch, sorted. A binding on a plain photo (before R1) adds none (the LoRA is then
+    fused into every render only when no actor has it, :func:`fused_lora_ids`)."""
     ids = set(loaded)
     return tuple(sorted({r.lora_id for r in images if getattr(r, "actor_id", None) and r.lora_id in ids}))
+
+
+def fused_lora_ids(images: Iterable[Any], loaded: Iterable[str], actor_loras: Iterable[str]) -> tuple[str, ...]:
+    """The identity LoRAs a render of ``images`` fuses (post-S13 L1b), sorted: every loaded LoRA given to no cast actor
+    (``actor_loras``: the LoRAs the cast's actors are given now), plus those of the cast actors in ``images``."""
+    ids = set(loaded)
+    unbound = ids - set(actor_loras)
+    return tuple(sorted(unbound | set(cast_lora_ids(images, ids))))
 
 
 def cast_bundle(cast_bundles: CastBundles | None, base: str, lora_ids: Sequence[str]) -> str:

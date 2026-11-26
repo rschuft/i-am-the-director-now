@@ -61,8 +61,9 @@ What it owns:
   actor"). The requested bundle is the scene's BASE bundle (no identity LoRA fused); each render's job names the
   base with the identity LoRAs of its revision's cast actors fused (``CoordinatorConfig.cast_bundles``,
   :func:`.lora_bindings.cast_lora_ids`), so an actor added to or removed from the scene changes the bundle from
-  its next revision on (the GPU client switches the worker before that render), and a render without such an
-  actor fuses none. Without ``cast_bundles`` every render uses the base bundle.
+  its next revision on (the GPU client switches the worker before that render). Post-S13 L1b: a loaded identity
+  LoRA given to no actor (``actor_loras``, :class:`ActorLorasObserved`) is fused into every render, as before L1.
+  Without ``cast_bundles`` every render uses the base bundle.
 * **Takes of a segment** (post-S13 R1). A segment's slot is the revision that first published it; a redo
   (:class:`RedoSubmitted`, resolved by the runtime from the stored scene) is a new revision of that slot, queued like a
   direction and published only as a validated bundle while the take it replaces is still the slot's active take. The
@@ -110,6 +111,7 @@ from i_am_the_director_now.domain.types import (
     ActionPackaged,
     ActionRendered,
     ActiveJobView,
+    ActorLorasObserved,
     AnchorInfo,
     AnchorStaged,
     BundlePublished,
@@ -202,6 +204,9 @@ class CoordinatorConfig:
     # Post-S13 L1: each base bundle's per-cast bundles (``lora_bindings.CastBundles``); a render fuses the identity
     # LoRAs of its cast actors. None: every render on the base bundle (a runtime that knows no per-cast bundles).
     cast_bundles: Any = None
+    # Post-S13 L1b: the identity LoRAs the cast's actors are given (fused only into their actor's segments); every other
+    # loaded identity LoRA is fused into every render. The runtime observes changes (:class:`ActorLorasObserved`).
+    actor_loras: frozenset[str] = frozenset()
     # Post-S13 D6: the published lengths a render may report (the runtime passes recipe.SEGMENT_LENGTHS; empty: any),
     # and the most parts one direction is split into (the runtime passes steering.split.MAX_DIRECTION_PARTS).
     segment_lengths: tuple[int, ...] = ()
@@ -384,6 +389,7 @@ class Coordinator:
         self._gpu_bundle = config.gpu_bundle_id  # the scene's base bundle (no identity LoRA fused)
         self._next_gpu_bundle: str | None = None  # a requested bundle switch, applied between transactions
         self._cast_bundles = config.cast_bundles  # post-S13 L1: a render's bundle adds its cast's identity LoRAs
+        self._actor_loras = frozenset(config.actor_loras)  # post-S13 L1b: the rest are fused into every render
         problem = bindings.cast_bundles_problem(self._cast_bundles, self._gpu_bundle, self._loras)
         if problem is not None:
             raise ValueError(problem)
@@ -462,6 +468,7 @@ class Coordinator:
             GpuBundleRequested: self._on_bundle_requested,
             GpuWorkerObserved: self._on_worker_observed,
             DirectorPromptObserved: self._on_prompt,
+            ActorLorasObserved: self._on_actor_loras,
             RenderProgress: self._on_progress,
             DirectionResolved: self._on_direction_resolved,
             DirectionFailed: self._on_direction_failed,
@@ -1017,8 +1024,10 @@ class Coordinator:
 
     def _render_bundle(self, images: tuple[ReferenceImage, ...]) -> str:
         """The bundle a render with the reference set ``images`` uses: the scene's base bundle with the identity LoRAs
-        of its cast actors fused (post-S13 L1; checked complete whenever the base or the LoRAs change)."""
-        return bindings.cast_bundle(self._cast_bundles, self._gpu_bundle, bindings.cast_lora_ids(images, self._loras))
+        of its cast actors fused, and every loaded one given to no actor (post-S13 L1, L1b; checked complete whenever
+        the base or the LoRAs change)."""
+        fused = bindings.fused_lora_ids(images, self._loras, self._actor_loras)
+        return bindings.cast_bundle(self._cast_bundles, self._gpu_bundle, fused)
 
     def _active_bundle(self, job: JobSpec) -> str:
         """The bundle ``job`` must have rendered with to be validated and published now (its cast on the current base;
@@ -1041,6 +1050,10 @@ class Coordinator:
         if wanted != self._gpu_bundle:
             previous, self._gpu_bundle = self._gpu_bundle, wanted
             self._emit("gpu.bundle", None, bundle_id=wanted, previous=previous)
+
+    def _on_actor_loras(self, ev: ActorLorasObserved) -> None:
+        """Post-S13 L1b: from the next job on, LoRAs given to an actor are fused only into its segments."""
+        self._actor_loras = frozenset(ev.lora_ids)
 
     def _on_prompt(self, ev: DirectorPromptObserved) -> None:
         if ev.sha256 and ev.sha256 != self._prompt_sha:

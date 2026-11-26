@@ -174,8 +174,8 @@ class IdentityLora:
     """An identity LoRA this launch loaded and fused (post-S13 I6): what a subject can be bound to.
 
     ``id`` is its LoRA slot folder name, ``trigger`` the manifest's trigger as declared (``None``: none).
-    Post-S13 L1: it is fused only into the renders whose cast includes the actor it is bound to
-    (``domain/lora_bindings.py``).
+    Post-S13 L1: given to a cast actor, it is fused only into the renders whose cast includes that actor; L1b: given to
+    no actor, into every render (``domain/lora_bindings.py``).
     """
 
     id: str
@@ -430,6 +430,15 @@ class GpuWorkerObserved:
     re-reads the state."""
 
     state: str
+    at: float | None = None
+
+
+@dataclass(frozen=True)
+class ActorLorasObserved:
+    """The driver saw which identity LoRAs the cast's actors are given now (post-S13 L1b): those are fused only into the
+    segments their actor is in; a loaded LoRA given to no actor is fused into every render."""
+
+    lora_ids: frozenset[str]
     at: float | None = None
 
 

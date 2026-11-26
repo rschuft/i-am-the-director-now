@@ -340,8 +340,9 @@ class SelectedBundle:
     model: str | None = None
     catalog: tuple[Any, ...] = field(default=(), compare=False, repr=False)
     # Post-S13 L1 (the Owner's decision R1, "a LoRA enters a scene only with its cast actor"): every identity LoRA the
-    # selection loaded, in load order. Only the ones in ``loras`` are fused into this bundle (the LoRAs of the cast
-    # actors of the segments that render on it, ``resolver.with_cast``); the others are part of no id.
+    # selection loaded, in load order. Only the ones in ``loras`` are fused into this bundle (those of the actors of the
+    # segments that render on it and, L1b, those given to no actor; ``resolver.with_cast``); the others are part of no
+    # id.
     cast_loras: tuple[LoraIdentity, ...] = ()
 
     def selection_notes(self) -> list[str]:

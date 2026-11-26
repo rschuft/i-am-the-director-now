@@ -60,7 +60,10 @@ PICKS_NOT_SELECTED = "The new picks could not be selected yet; the next scene st
 # Post-S13 L1 (the Owner's decision R1, "a LoRA enters a scene only with its cast actor"): an actor LoRA row's notes.
 CAST_LORA_NOTE = ("fused only into the segments its actor is in (an actor added to or removed from a scene changes it "
                   "from the next segment: the video model reloads once)")  # fmt: skip
-CAST_LORA_UNBOUND = "used by no segment until it is bound to a cast actor"
+# Post-S13 L1b: a LoRA given to no actor is fused into every render, as before L1.
+CAST_LORA_UNBOUND = ("given to no actor, so it is fused into every render (giving it to an actor in the Cast limits it "
+                     "to the segments that actor is in)")  # fmt: skip
+USED_BY_EVERY_RENDER = "every render"
 CAST_LORA_FUSED_NOW = "the GPU worker has it fused now (the current segment's cast)"
 
 
@@ -438,20 +441,23 @@ def _bundle_line(planned: str, loaded: str | None, scene: str | None, cast_bundl
     from i_am_the_director_now.domain.lora_bindings import cast_of
 
     base, cast = cast_of(cast_bundles, loaded) if loaded is not None else (None, ())
+    planned_base = cast_of(cast_bundles, planned)[0]  # post-S13 L1b: the planned files may carry LoRAs of no actor
     if loaded is None:
         note = "The GPU worker is not running; it starts with the next render, on the planned files."
     elif loaded == planned:
         note = "The GPU worker has these files loaded."
-    elif cast and base == planned:
-        # Post-S13 L1: the planned files with the identity LoRAs of the actors in the segment it renders fused.
+    elif cast and base == planned_base:
+        # Post-S13 L1/L1b: the planned files with the identity LoRAs the current segment fuses (its actors' and every
+        # LoRA given to no actor).
         plural = "s" if len(cast) > 1 else ""
-        note = (f"The GPU worker has these files loaded, with the actor LoRA{plural} {', '.join(cast)} fused for the "
-                f"actors in the current scene ({loaded}).")  # fmt: skip
+        note = (f"The GPU worker has these files loaded, with the LoRA{plural} {', '.join(cast)} fused for the current "
+                f"segment ({loaded}): an actor's LoRA only while that actor is in the scene, a LoRA given to no actor "
+                "in every render.")  # fmt: skip
     else:
         note = (f"The GPU worker has {loaded} loaded; {planned} is planned: the switch is pending until the next "
                 "scene starts (a scene never switches models midway).")  # fmt: skip
     return {"planned": planned, "loaded": loaded, "scene": scene,
-            "pending": loaded is not None and loaded != planned and base != planned, "note": note,
+            "pending": loaded is not None and loaded != planned and base != planned_base, "note": note,
             "cast_loras": list(cast)}  # fmt: skip
 
 
@@ -483,7 +489,7 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
         used_by = None
         if lora.kind == "identity":  # post-S13 L1 (R1): fused only into the segments its actor is in
             name = bound.get(lora.id)
-            used_by = [f"the segments {name} is in"] if name else None
+            used_by = [f"the segments {name} is in"] if name else [USED_BY_EVERY_RENDER]
             notes = [CAST_LORA_NOTE if name else CAST_LORA_UNBOUND]
             if (lora.id, lora.sha256) in fused_now:
                 notes.append(CAST_LORA_FUSED_NOW)

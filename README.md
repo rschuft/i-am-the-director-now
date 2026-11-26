@@ -391,9 +391,10 @@ identity LoRA to a person*): with the director on, the actor's LoRA trigger word
 description in every new segment's prompt. An actor's LoRA is used **only in the segments that actor is in**
 (2026-11-25, post-S13 L1): a scene or segment without the actor renders without it, and adding or removing the actor
 in a running scene changes it from the next segment (the video model reloads once before it, shown as *switching
-model*); a scene with two such actors uses both LoRAs. A reference photo never picks a LoRA; a scene saved earlier
-with a LoRA on a photo keeps its trigger in the prompt (its LoRA is no longer fused: a LoRA comes only with its cast
-actor), shows it as *LoRA <name>* with an × to remove it, and cannot bind it again.
+model*); a scene with two such actors uses both LoRAs. A LoRA given to **no** actor is used in every render, as before
+(post-S13 L1b). A reference photo never picks a LoRA; a scene saved earlier with a LoRA on a photo keeps its trigger
+in the prompt (the photo does not bring its LoRA in: it is used in every render only while no actor has it), shows it
+as *LoRA <name>* with an × to remove it, and cannot bind it again.
 
 **Settings.** *Settings* (top right) opens a window whose sections sit on five tabs (2026-11-24, at the Owner's
 request): **General** (render size, split directions into parts), **Identity and look** (identity hold, hold
@@ -1065,8 +1066,9 @@ example a style LoRA) that **you** installed (`overrides\<kind>\<model>\lora\`, 
 default** - an override is used when it is there - and can be switched off; one in the system's folder is off until you
 switch it on. Unsupported formats (LoKr, LoHa, DoRA, ...) stay refused. A video LoRA has one switch; video LoRAs are
 fused when the GPU worker loads, so a switch applies at the next scene start. A video LoRA that is neither Ingredients
-nor MSR is an actor (`identity`) LoRA - a style LoRA too, since its file cannot say otherwise - and is fused only into
-the segments of the actor it is given to in the *Cast* (post-S13 L1); not given to an actor, it affects no render.
+nor MSR is an actor (`identity`) LoRA - a style LoRA too, since its file cannot say otherwise. Given to an actor in the
+*Cast* it is fused only into the segments that actor is in (post-S13 L1); given to no actor (a style LoRA, say) it is
+fused into every render, as before (post-S13 L1b), as long as its switch is on.
 
 **Image LoRAs per use (post-S13 L8).** An image LoRA has a switch for each use - **Reference sheets**, **Generate**,
 **Fit** and **Hold stills** (the end-frame hold's end pictures) - shown as one row of switches under the LoRA; a use its
@@ -1319,15 +1321,17 @@ description), "Anna (ohwx woman)." goes in front of it. With the **director off*
 sent exactly as you typed it and nothing is added; a hint under the direction box lists the bound
 triggers so you can type them yourself.
 
-**Which renders use a LoRA (post-S13 L1).** LoRAs are loaded at startup (at most two actor LoRAs), but an actor's
-LoRA is fused **only into the segments whose cast includes that actor** - the actor's slot is in the scene's
-references and the LoRA is given to the actor: a segment without the actor renders without it, and a scene with two
-such actors uses both. The bundle each segment rendered with is in its record (`gpu_bundle_id`). Adding or removing an
+**Which renders use a LoRA (post-S13 L1, L1b).** LoRAs are loaded at startup (at most two actor LoRAs; a LoRA whose
+switch is off is not loaded), but an actor's LoRA is fused **only into the segments whose cast includes that actor** -
+the actor's slot is in the scene's references and the LoRA is given to the actor: a segment without the actor renders
+without it, and a scene with two such actors uses both. A loaded LoRA given to **no** actor is fused into **every**
+render, as before L1; giving it to an actor in the *Cast* limits it to that actor's segments from the next render, and
+taking it away makes it apply everywhere again. The bundle each segment rendered with is in its record (`gpu_bundle_id`). Adding or removing an
 actor (or giving the actor another LoRA) inside a running scene applies from the next segment: before it the GPU
 worker reloads once with the new set (the progress line says *switching model*); the scene's model (the transformer,
 Ingredients or not) never changes inside a scene. *Settings* -> *Models* lists each actor LoRA as *used by the
-segments <actor> is in* and says when the running worker has it fused. A LoRA bound to a plain photo by an earlier
-build only adds its trigger. To render without a LoRA everywhere, remove its folder (or
+segments <actor> is in* (or *used by every render* when no actor has it) and says when the running worker has it
+fused. A LoRA bound to a plain photo by an earlier build only adds its trigger. To render without a LoRA everywhere, remove its folder (or
 `IATDN_DISABLE_OVERRIDES=lora`) and restart.
 
 - One LoRA per person and one person per LoRA (the Cast gives each LoRA to one actor); a
