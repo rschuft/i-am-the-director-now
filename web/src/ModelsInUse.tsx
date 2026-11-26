@@ -14,6 +14,7 @@ import {
   arrangeGroup,
   attentionLines,
   detailNotes,
+  groupAttentionLines,
   groupHint,
   groupIds,
   groupLabel,
@@ -215,9 +216,11 @@ function ModelsNotes({ view }: { view: ModelsView }) {
   );
 }
 
-function ModelGroupView({ group, saving, onPick }: { group: ModelGroup; saving: boolean; onPick: OnPick }) {
+/** One group's panel (exported for the tab-mark invariant test: its tab is marked iff this shows something red). */
+export function ModelGroupView({ group, saving, onPick }: { group: ModelGroup; saving: boolean; onPick: OnPick }) {
   const layout = arrangeGroup(group);
   const hint = groupHint(group);
+  const attention = groupAttentionLines(group);
   return (
     <div className="models-group" data-testid={`models-group-${group.id}`}>
       {(hint || group.applies_to || group.bundle) && (
@@ -230,6 +233,15 @@ function ModelGroupView({ group, saving, onPick }: { group: ModelGroup; saving: 
             </span>
           )}
         </p>
+      )}
+      {attention.length > 0 && (
+        <ul className="models-notes models-attention-notes" data-testid={`models-group-${group.id}-attention`}>
+          {attention.map((n, i) => (
+            <li key={i} className="field-error">
+              {n}
+            </li>
+          ))}
+        </ul>
       )}
       <ul className="models-list">
         {layout.rows.map((r) => (

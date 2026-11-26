@@ -52,6 +52,11 @@ ORDER_NOTE = (f"With no pick, the first found is used ({picks_module.ORDER_RULE}
               "recipe's family order first: Qwen-Image-Edit, then FLUX.2 [klein]; a fast-sampling LoRA by its step "
               "count, 8 then 4). A pick that disappears or is refused falls back to the first usable one found, then "
               "to the shipped default.")  # fmt: skip
+# Post-S13 A1: a group's ``attention`` lines are what in it needs the Owner's attention besides its rows' own (shown red;
+# they mark its tab). A pending bundle switch is not one: it resolves itself at the next scene start (or launch). The
+# Owner's video picks that could not be selected are: the files shown are not his picks, and stay so until a selection
+# succeeds (the selection's error is in the app log).
+PICKS_NOT_SELECTED = "The new picks could not be selected yet; the next scene start tries again."
 
 
 class PickRejected(ValueError):

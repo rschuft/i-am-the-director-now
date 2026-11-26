@@ -164,7 +164,9 @@ def test_models_in_use_lists_the_paths_offers_a_pick_and_shows_a_fallback(edge, 
         expect(vae.get_by_test_id("model-video_vae-loaded")).to_have_text("not loaded yet")
         expect(vae.get_by_test_id("model-video_vae-loaded-now")).to_have_text(
             r"Loaded now: .local\models\overrides\video_vae\A-vae.safetensors")
-        expect(section.get_by_test_id("models-tab-video")).to_have_attribute("data-attention", "true")  # pending
+        # Post-S13 A1: a pending switch is information (the bold sentence), not attention: the tab is not marked.
+        expect(section.get_by_test_id("models-tab-video")).not_to_have_attribute("data-attention", "true")
+        expect(section.locator(".models-panel .field-error")).to_have_count(0)
         vae.scroll_into_view_if_needed()
         page.wait_for_function("document.getAnimations().length === 0")
         player._shot(page, "u5-02-picked-pending")

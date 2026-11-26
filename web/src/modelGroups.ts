@@ -169,8 +169,18 @@ export function needsAttention(c: ModelComponent): boolean {
   return attentionLines(c).length > 0 || (c.picker !== null && pickerFallback(c.picker) !== null);
 }
 
+/** The group-wide lines that need the Owner's attention, shown red under the group's status line (post-S13 A1: the
+ * video picks that could not be selected). */
+export function groupAttentionLines(group: Pick<ModelGroup, "attention">): string[] {
+  return (group.attention ?? []).filter((n) => n.trim() !== "");
+}
+
+/** Whether the group's tab is marked: exactly when its panel shows something red, a group-wide attention line or a row
+ * that needs attention (post-S13 A1, the Owner's report of 2026-11-25: the Video tab was marked with nothing on screen
+ * alerting). A pending bundle switch is information (the bold status sentence), not attention: it resolves itself at
+ * the next scene start (the director's, at the next launch). */
 export function groupNeedsAttention(group: ModelGroup): boolean {
-  return !!group.bundle?.pending || group.components.some(needsAttention);
+  return groupAttentionLines(group).length > 0 || group.components.some(needsAttention);
 }
 
 /** Whether the row has anything behind its disclosure. */

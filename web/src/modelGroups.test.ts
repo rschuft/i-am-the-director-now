@@ -7,6 +7,7 @@ import {
   arrangeGroup,
   attentionLines,
   detailNotes,
+  groupAttentionLines,
   groupHint,
   groupIds,
   groupLabel,
@@ -128,11 +129,16 @@ describe("the model group sub-tabs", () => {
     expect(nextGroup([], null, "ArrowRight")).toBeNull();
   });
 
-  it("mark a group whose rows need attention, or whose bundle switch is pending", () => {
+  it("mark a group whose rows need attention or that has a group-wide attention line, never for a pending switch", () => {
     expect(groupNeedsAttention(group("video", "Video", [component("transformer")]))).toBe(false);
     expect(groupNeedsAttention(group("video", "Video", [component("x", { state: "refused", notes: ["bad"] })]))).toBe(true);
+    // post-S13 A1 (the Owner's report of 2026-11-25): a pending bundle switch is information, not attention
     const pending = { ...group("video", "Video"), bundle: { planned: "a", loaded: "b", scene: null, pending: true, note: "pending" } };
-    expect(groupNeedsAttention(pending)).toBe(true);
+    expect(groupNeedsAttention(pending)).toBe(false);
+    expect(groupNeedsAttention({ ...pending, attention: ["The new picks could not be selected yet; the next scene start tries again."] })).toBe(true);
+    expect(groupNeedsAttention({ ...pending, attention: [" "] })).toBe(false);
+    expect(groupAttentionLines({ attention: ["x", ""] })).toEqual(["x"]);
+    expect(groupAttentionLines({})).toEqual([]);
     const picker: ModelPicker = {
       key: "video_vae",
       options: [],

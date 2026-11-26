@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from i_am_the_director_now.domain.models_in_use import ModelsContext
+from i_am_the_director_now.domain.models_in_use import PICKS_NOT_SELECTED, ModelsContext
 from i_am_the_director_now.domain.runtime import GpuSelection, SceneRuntime, identity_hold_options, picks_subset
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.models import picks as model_picks
@@ -134,6 +134,7 @@ def test_a_video_pick_is_pending_until_the_next_scene_then_the_scene_renders_on_
         video = next(g for g in view["groups"] if g["id"] == "video")
         assert video["bundle"]["pending"] is True and video["bundle"]["loaded"] == launch
         assert "pending until the next scene" in video["bundle"]["note"]
+        assert "attention" not in video  # post-S13 A1: a pending switch is information, not attention
         vae = _component(view, "video", "video_vae")
         assert vae["path"] == r".local\models\overrides\video_vae\b-vae.safetensors" and vae["loaded"] is False
         assert vae["loaded_path"] == r".local\models\overrides\video_vae\A-vae.safetensors"
@@ -161,6 +162,28 @@ def test_a_pick_whose_file_disappears_falls_back_to_the_first_found_with_the_rea
     assert "the picked b-vae.safetensors is not there any more" in vae["notes"]
     bundle = mrig.renderer.requests[-1].model_bundle_id
     assert "video_vae: the picked b-vae.safetensors is not there any more" in mrig.runtime.render_model_notes(bundle)["notes"]
+
+
+def test_video_picks_that_could_not_be_selected_are_an_attention_line_of_the_video_group(mrig: ModelsRig) -> None:
+    """Post-S13 A1: when the Owner's video picks cannot be selected, the files shown are not his picks; the video group
+    says so in an attention line (red, it marks the tab), not inside its informational bundle sentence."""
+
+    def fails() -> GpuSelection:
+        raise OSError("the picked file cannot be read")
+
+    with TestClient(mrig.app(web_dist=mrig.settings.repo_root / "no-dist"), base_url=BASE) as c:
+        assert c.get("/").status_code == 200
+        ctx = mrig.runtime.models_context
+        works, ctx.reselect = ctx.reselect, fails
+        view = c.put("/api/settings/model-pick", json={"key": "video_vae", "choice": "b-vae.safetensors"}).json()["models"]
+        video = next(g for g in view["groups"] if g["id"] == "video")
+        assert video["attention"] == [PICKS_NOT_SELECTED]
+        assert PICKS_NOT_SELECTED not in video["bundle"]["note"] and video["bundle"]["pending"] is False
+        assert all("attention" not in g for g in view["groups"] if g["id"] != "video")
+        ctx.reselect = works
+        view = c.put("/api/settings/model-pick", json={"key": "video_vae", "choice": "b-vae.safetensors"}).json()["models"]
+    video = next(g for g in view["groups"] if g["id"] == "video")
+    assert "attention" not in video and video["bundle"]["planned"] != mrig.launch.bundle_id  # the picks, planned
 
 
 def test_an_image_pick_and_a_lora_switch_are_stored_for_the_next_sheet(mrig: ModelsRig) -> None:

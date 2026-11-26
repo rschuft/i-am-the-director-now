@@ -718,7 +718,7 @@ export interface ModelBundleLine {
   planned: string;
   loaded: string | null;
   scene: string | null;
-  pending: boolean;
+  pending: boolean; // information (its note), not something that needs the Owner's attention (post-S13 A1)
   note: string;
 }
 
@@ -728,6 +728,7 @@ export interface ModelGroup {
   applies_to: string | null;
   components: ModelComponent[];
   bundle: ModelBundleLine | null;
+  attention?: string[]; // post-S13 A1: group-wide lines that need the Owner's attention (the video picks not selected)
 }
 
 export interface ModelsView {
