@@ -1035,6 +1035,7 @@ export interface TrainingSet {
   good: number;
   can_train: boolean;
   note: string | null;
+  portraits?: number; // post-S13 P1b: portraits made by the LoRA, never counted (never trained on)
 }
 
 /** Post-S13 L1b: one LoRA training job (the running one, or an actor's last one). */
@@ -1055,6 +1056,8 @@ export interface TrainingJob {
   rendering_paused: boolean;
   finished_at?: string | null;
   prepared?: PreparedImages | null; // post-S13 C2c
+  cancellable?: boolean; // post-S13 P1b: false while the new LoRA's portrait renders (it cannot be stopped)
+  cancel_note?: string | null;
 }
 
 export interface TrainingView {

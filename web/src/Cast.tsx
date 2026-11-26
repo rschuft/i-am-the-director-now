@@ -51,6 +51,8 @@ import {
   pickerOffersOutfit,
   portraitPhotoText,
   portraitProgressText,
+  PORTRAIT_NOT_TRAINED,
+  trainingSetText,
   portraitState,
   sheetFraction,
   sheetOutfitText,
@@ -581,11 +583,18 @@ function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
         </button>
         {set && (
           <span className="field-note" data-testid="actor-training-set">
-            {set.ready} photo{set.ready === 1 ? "" : "s"} ready · {set.needed} needed{set.ready >= set.good ? "" : ` · ${set.good}+ recommended`}
+            {trainingSetText(set)}
           </span>
         )}
         {mine && (
-          <button type="button" className="secondary small" data-testid="actor-train-cancel" disabled={busy} onClick={() => void run(() => cancelTraining())}>
+          <button
+            type="button"
+            className="secondary small"
+            data-testid="actor-train-cancel"
+            disabled={busy || mine.cancellable === false}
+            title={mine.cancel_note ?? undefined}
+            onClick={() => void run(() => cancelTraining())}
+          >
             Cancel
           </button>
         )}
@@ -634,6 +643,11 @@ function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
           {fraction !== null && (
             <span className={mine.health === "wrong" ? "cast-training-bar is-wrong" : "cast-training-bar"} aria-hidden="true">
               <span style={{ width: `${Math.round(fraction * 100)}%` }} />
+            </span>
+          )}
+          {mine.cancel_note && (
+            <span className="field-note" data-testid="actor-train-cancel-note">
+              {mine.cancel_note}
             </span>
           )}
           <span className="field-note" data-testid="actor-train-paused">
@@ -1290,7 +1304,12 @@ function PhotoCard({ photo, trigger, detector, busy, run }: PhotoCardProps) {
           {photo.upscale_note}
         </p>
       )}
-      {photo.crop && (
+      {photo.portrait && (
+        <p className="field-note" data-testid="cast-photo-not-trained">
+          {PORTRAIT_NOT_TRAINED}
+        </p>
+      )}
+      {photo.crop && !photo.portrait && (
         <div className="cast-caption">
           <span className="cast-caption-head">
             <span className="cast-trigger-chip" title="Prepended by the trainer">

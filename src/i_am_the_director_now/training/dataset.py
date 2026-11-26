@@ -37,13 +37,23 @@ class Still:
     origin: str | None = None  # the Cast caption's origin: "drafted" by the director or "edited" (post-S13 C2e)
 
 
+def is_portrait(photo: dict[str, Any]) -> bool:
+    """Post-S13 P1b: a portrait made by the actor's LoRA (``cast/portrait.py``): never part of a training set, since a
+    LoRA trained on its own output would reinforce its errors."""
+    return bool(photo.get("portrait_json"))
+
+
 def usable(photo: dict[str, Any]) -> bool:
-    """A photo row the trainer can use: cropped and captioned."""
-    return bool(photo.get("crop_file") and photo.get("crop_sha256") and (photo.get("caption") or "").strip())
+    """A photo row the trainer can use: cropped and captioned, and not a portrait made by the LoRA (post-S13 P1b)."""
+    return bool(photo.get("crop_file") and photo.get("crop_sha256") and (photo.get("caption") or "").strip()
+                and not is_portrait(photo))  # fmt: skip
 
 
 def readiness(photos: list[dict[str, Any]]) -> dict[str, Any]:
-    """Whether an actor can be trained now (``photos``: its photo rows), with the user-facing reason."""
+    """Whether an actor can be trained now (``photos``: its photo rows), with the user-facing reason. Post-S13 P1b:
+    portraits made by the LoRA count nowhere here (``portraits``: how many were left out, which the note says)."""
+    portraits = sum(1 for p in photos if is_portrait(p))
+    photos = [p for p in photos if not is_portrait(p)]
     cropped = sum(1 for p in photos if p.get("crop_file"))
     ready = sum(1 for p in photos if usable(p))
     can = ready >= recipe.MIN_PHOTOS
@@ -56,8 +66,11 @@ def readiness(photos: list[dict[str, Any]]) -> dict[str, Any]:
                 "(captions are drafted in the background, or type one).")  # fmt: skip
     else:
         note = f"Add photos: {ready} of the {recipe.MIN_PHOTOS} needed are cropped and captioned."
+    if portraits and not can:
+        note += (f" The {portraits} portrait{'s' if portraits > 1 else ''} made by the LoRA "
+                 f"{'do' if portraits > 1 else 'does'} not count: a LoRA is trained on photos of the actor only.")  # fmt: skip
     return {"ready": ready, "cropped": cropped, "needed": recipe.MIN_PHOTOS, "good": recipe.GOOD_PHOTOS,
-            "can_train": can, "note": note}  # fmt: skip
+            "can_train": can, "note": note, "portraits": portraits}  # fmt: skip
 
 
 def stills_of(photos: list[dict[str, Any]], folder: Path) -> list[Still]:

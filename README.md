@@ -537,7 +537,8 @@ or fictional characters. The app detects and proposes; you only correct.
    starts only when the memory it needs is free; nothing is loaded or warmed up on the GPU until it ends), a new
    scene or direction is refused with that note, and the GPU worker starts again (and warms up) when it ends
    (successful, cancelled or failed). A successful training then makes the actor's **portrait** before rendering
-   resumes (*Making a portrait with the new LoRA*; see *Portrait made by the LoRA* below). When it is done, **What the training learned** shows a short clip of the same
+   resumes (*Making a portrait with the new LoRA*; see *Portrait made by the LoRA* below; *Cancel* is unavailable
+   then: the LoRA is already trained and bound, and the one render cannot be stopped). When it is done, **What the training learned** shows a short clip of the same
    prompt and seed without and with the new LoRA, the loss curve, and a sample clip every 500 steps (rendered by
    the trainer on the dev model; they add about 1.5 minutes, 86 s measured, to the training); they are kept with
    the LoRA and removed with it. It takes about 19 minutes on the target PC (measured in `docs\build-provenance.md`,
@@ -628,8 +629,10 @@ the video model (an LTX LoRA is not usable by the image models): after every suc
 clip at 1024x576 that starts on a plain grey studio backdrop the app draws, with the actor (called by the LoRA's
 trigger word) stepping in and facing the camera; the app takes the frame where the face detector finds exactly one
 whole face, large enough, with its best score, and adds it to the actor's photos with its head-and-shoulders box and
-crop already chosen, marked *Portrait made by LoRA <id>*. It is a photo like any other (captioned, deletable), and with
-it the actor is offered in the scene pickers. When no frame has a usable face, no photo is added and the panel says so:
+crop already chosen, marked *Portrait made by LoRA <id>*. It is a photo for scenes and Generate (deletable like any
+other), and with it the actor is offered in the scene pickers. It is **never used for training** (its tile says *Not
+used for training (made by the LoRA)*): a LoRA trained on its own output would reinforce its errors, so a portrait gets
+no caption and the *Train LoRA* counts leave it out (*1 portrait not counted*). When no frame has a usable face, no photo is added and the panel says so:
 press *Make portrait* again (each try is a new render). Rendering is paused while the portrait is made (about two
 minutes, most of it the video model loading); like the other GPU jobs it does not start while a segment is being made
 or another GPU job runs. Until an actor has a cropped photo, its card says how to get one (or that a portrait is being

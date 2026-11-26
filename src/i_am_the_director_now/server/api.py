@@ -1964,7 +1964,13 @@ def create_app(
 
     @app.post("/api/cast/training/cancel")
     def cancel_training() -> JSONResponse:
-        if training_runner().cancel() is None:
+        from i_am_the_director_now.training.jobs import TrainingRejected
+
+        try:
+            cancelled = training_runner().cancel()
+        except TrainingRejected as exc:  # post-S13 P1b: the trained LoRA's portrait renders (it cannot be stopped)
+            return _json({"detail": str(exc), **cast_body()}, 409)
+        if cancelled is None:
             return _json({"detail": "no LoRA is training", **cast_body()}, 409)
         return _json(cast_body())
 

@@ -575,6 +575,8 @@ class TrainingRunner:
             live = self._live
         if live is None:
             return None
+        if live.portrait:  # post-S13 P1b: the LoRA is trained and bound; one render on the worker cannot be stopped
+            raise TrainingRejected(PORTRAIT_NO_CANCEL)
         live.message = "Cancelled."
         self._cancel(live)
         return self.job_view(live)
@@ -611,7 +613,8 @@ class TrainingRunner:
                 "step": step, "total": total, "loss": live.loss, "health": training_health(live), "eta_s": eta,
                 "elapsed_s": round(time.time() - live.started, 1), "message": live.message, "lora_id": live.lora_id,
                 "running": live.state in ACTIVE, "rendering_paused": live.state in ACTIVE and live.state != "queued",
-                "prepared": live.prepared}  # fmt: skip
+                "prepared": live.prepared,
+                "cancellable": not live.portrait, "cancel_note": PORTRAIT_NO_CANCEL if live.portrait else None}  # fmt: skip
 
     def view(self) -> dict[str, Any]:
         """The running job (or None) and each actor's last job, for the Cast screen."""
@@ -974,6 +977,8 @@ class TrainingRunner:
 
 SAMPLING_LABEL = "Rendering a result sample"
 PORTRAIT_LABEL = "Making a portrait with the new LoRA"  # post-S13 P1
+PORTRAIT_NO_CANCEL = ("The LoRA is trained and bound; its portrait is rendering and cannot be stopped (about two "
+                      "minutes).")  # post-S13 P1b
 BACKGROUNDS_LABEL = "Removing the photos' backgrounds"  # post-S13 C2c
 MASKS_LABEL = "Finding the person in each photo"  # post-S13 C2d: the loss masks
 DESCRIBING_LABEL = "Describing what is trained"  # post-S13 C2e: the captions of the prepared images

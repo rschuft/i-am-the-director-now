@@ -2,11 +2,13 @@
 import { describe, expect, it } from "vitest";
 import {
   loraUseText,
+  PORTRAIT_NOT_TRAINED,
   portraitlessNote,
   portraitPhotoText,
   portraitProgressText,
   portraitState,
   sceneUseText,
+  trainingSetText,
 } from "./castRules";
 
 const WREN = { actor_id: "actor_000000000000000a", lora_id: "wren-v1", lora_loaded: true };
@@ -79,5 +81,14 @@ describe("Make portrait", () => {
     expect(portraitProgressText({ ...job, state: "choosing", label: "Choosing a frame" })).toBe("Choosing a frame");
     expect(portraitPhotoText({ lora_id: "wren-v1" })).toBe("Portrait made by LoRA wren-v1");
     expect(portraitPhotoText(null)).toBeNull();
+  });
+});
+
+describe("a portrait is never trained on (post-S13 P1b)", () => {
+  it("the training set line says how many portraits are left out, and the tile says why", () => {
+    expect(trainingSetText({ ready: 9, needed: 8, good: 15 })).toBe("9 photos ready · 8 needed · 15+ recommended");
+    expect(trainingSetText({ ready: 0, needed: 8, good: 15, portraits: 1 })).toBe("0 photos ready · 8 needed · 15+ recommended · 1 portrait not counted");
+    expect(trainingSetText({ ready: 16, needed: 8, good: 15, portraits: 2 })).toBe("16 photos ready · 8 needed · 2 portraits not counted");
+    expect(PORTRAIT_NOT_TRAINED).toBe("Not used for training (made by the LoRA)");
   });
 });

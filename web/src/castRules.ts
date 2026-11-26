@@ -324,6 +324,17 @@ export function displayScale(photoWidth: number, shownWidth: number): number {
 
 // --- the portrait made by the LoRA (post-S13 P1) -----------------------------------------------------
 
+/** Post-S13 P1b: what a portrait photo's tile says about training (a LoRA is never trained on its own output). */
+export const PORTRAIT_NOT_TRAINED = "Not used for training (made by the LoRA)";
+
+/** Post-S13 P1b: the training set's count line ("9 photos ready · 8 needed"), saying how many portraits are left out. */
+export function trainingSetText(set: { ready: number; needed: number; good: number; portraits?: number }): string {
+  const parts = [`${set.ready} photo${set.ready === 1 ? "" : "s"} ready · ${set.needed} needed${set.ready >= set.good ? "" : ` · ${set.good}+ recommended`}`];
+  const n = set.portraits ?? 0;
+  if (n > 0) parts.push(`${n} portrait${n === 1 ? "" : "s"} not counted`);
+  return parts.join(" · ");
+}
+
 /** The text a portrait photo carries in the Cast. */
 export function portraitPhotoText(portrait: { lora_id: string } | null | undefined): string | null {
   return portrait ? `Portrait made by LoRA ${portrait.lora_id}` : null;

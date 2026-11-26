@@ -85,6 +85,11 @@ def test_make_portrait_gives_an_actor_with_a_lora_a_photo(edge, clips, tmp_path)
         expect(page.get_by_test_id("actor-portrait-result")).to_contain_text("Portrait made by LoRA wren-v1 added")
         expect(page.get_by_test_id("cast-photo-portrait")).to_have_text("Portrait made by LoRA wren-v1")
         expect(page.get_by_test_id("cast-crop")).to_be_visible()
+        # Post-S13 P1b: a portrait is never trained on: the tile says so, has no caption, and the set counts it nowhere.
+        expect(page.get_by_test_id("cast-photo-not-trained")).to_have_text("Not used for training (made by the LoRA)")
+        expect(page.get_by_test_id("cast-caption")).to_have_count(0)
+        expect(page.get_by_test_id("actor-training-set")).to_have_text(
+            "0 photos ready · 8 needed · 15+ recommended · 1 portrait not counted")
         expect(page.get_by_test_id("actor-make-portrait")).to_have_text("Make another portrait")
         expect(page.get_by_test_id("actor-use-next")).to_have_text(
             "To use Wren: close the Cast, choose the starting image, pick Wren under Cast below it, then Start scene.")

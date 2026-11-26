@@ -4,6 +4,7 @@ no FFmpeg (``tests/contract/test_portrait_frames.py`` decodes a real clip)."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 import time
@@ -296,3 +297,77 @@ def test_a_stopped_apps_working_files_are_removed(tmp_path) -> None:
     (left / "backdrop.png").write_bytes(_png_bytes((64, 64)))
     runner = portrait.PortraitRunner(None, None, work_root=tmp_path / "portraits", extract=lambda v: [])
     assert not (tmp_path / "portraits").exists() and runner.view()["running"] is None
+
+
+# --- a portrait is never trained on (post-S13 P1b) -----------------------------------------------------------------
+
+
+def _row(i: int, *, portrait: bool = False, caption: str | None = "a person") -> dict:
+    return {"photo_id": f"photo_{i:016x}", "crop_file": f"c{i}.png", "crop_sha256": "ab" * 32, "caption": caption,
+            "crop_width": 768, "crop_height": 448, "portrait_json": '{"lora_id": "wren-v1"}' if portrait else None}
+
+
+def test_portraits_count_nowhere_in_a_training_set(tmp_path) -> None:
+    from i_am_the_director_now.training import dataset
+
+    only = dataset.readiness([_row(1, portrait=True, caption=None)])
+    assert only["ready"] == 0 and only["cropped"] == 0 and only["portraits"] == 1 and not only["can_train"]
+    assert only["note"] == ("Add photos: 0 of the 8 needed are cropped and captioned. The 1 portrait made by the LoRA "
+                            "does not count: a LoRA is trained on photos of the actor only.")
+    eight = dataset.readiness([_row(i) for i in range(8)] + [_row(9, portrait=True), _row(10, portrait=True)])
+    assert eight["ready"] == 8 and eight["can_train"] and eight["portraits"] == 2 and "portrait" not in eight["note"]
+    waiting = dataset.readiness([_row(1), _row(2, caption=None), _row(3, portrait=True, caption=None)])
+    assert waiting["note"].startswith("1 of 8 photos are ready; 1 still wait for a caption")  # the portrait waits for none
+    assert not dataset.usable(_row(1, portrait=True))  # even with a caption (a pre-P1b row)
+    for i in (1, 2):
+        (tmp_path / f"c{i}.png").write_bytes(b"x")
+    rows = [dict(_row(1), crop_sha256=hashlib.sha256(b"x").hexdigest()),
+            dict(_row(2, portrait=True), crop_sha256=hashlib.sha256(b"x").hexdigest())]
+    assert [s.photo_id for s in dataset.stills_of(rows, tmp_path)] == [rows[0]["photo_id"]]
+
+
+def test_a_portrait_gets_no_caption_and_the_training_set_leaves_it_out(tmp_path) -> None:
+    rig = PortraitRig(tmp_path)
+    with _client(rig) as c:
+        assert c.get("/").status_code == 200
+        aid = _actor(c)
+        assert c.post(f"/api/cast/actors/{aid}/portrait").status_code == 202
+        view = _wait_portrait(c)
+        actor = _actor_view(view, aid)
+        photo = actor["photos"][0]
+        assert rig.runtime.cast.wait_captions(TIMEOUT) and rig.captioner.calls == []  # nothing was drafted
+        assert photo["caption"] is None and photo["caption_status"] is None
+        assert actor["training_set"]["ready"] == 0 and actor["training_set"]["portraits"] == 1
+        assert "does not count" in actor["training_set"]["note"]
+        r = c.patch(f"/api/cast/photos/{photo['photo_id']}", json={"caption": "a man in a blue shirt"})
+        assert r.status_code == 409 and "not used for training" in r.json()["detail"]
+        r = c.post(f"/api/cast/photos/{photo['photo_id']}/caption", json={})
+        assert r.status_code == 409 and "not used for training" in r.json()["detail"]
+        r = c.patch(f"/api/cast/photos/{photo['photo_id']}", json={"view": "three_quarter"})  # the view stays editable
+        assert r.status_code == 200, r.text
+
+
+def test_cancel_is_refused_while_the_new_loras_portrait_renders(tmp_path) -> None:
+    rig = TrainPortraitRig(tmp_path)
+    gate = threading.Event()
+    rig.renderer.gates["seeded_opening"] = gate
+    with _client(rig) as c:
+        assert c.get("/").status_code == 200
+        aid = _ready_actor(c, "Wren")["actor_id"]
+        assert c.post(f"/api/cast/actors/{aid}/train").status_code == 202
+        deadline = time.monotonic() + TIMEOUT
+        while True:
+            job = c.get("/api/cast").json()["training"]["running"]
+            if job is not None and job["label"] == "Making a portrait with the new LoRA":
+                break
+            assert time.monotonic() < deadline
+            threading.Event().wait(0.02)
+        assert job["cancellable"] is False and "cannot be stopped" in job["cancel_note"]
+        r = c.post("/api/cast/training/cancel")
+        assert r.status_code == 409 and "cannot be stopped" in r.json()["detail"]
+        gate.set()
+        view = _wait_job(c)
+        assert view["training"]["last"][aid]["state"] == "done"
+        assert view["portraits"]["last"][aid]["state"] == "done"
+        actor = _actor_view(view, aid)
+        assert actor["training_set"]["ready"] == 9 and actor["training_set"]["portraits"] == 1

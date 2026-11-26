@@ -60,6 +60,8 @@ FILE_RE = re.compile(r"^photo_[0-9a-f]{16}(?:\.crop-[0-9a-f]{8})?\.png$")
 PRIMARY_ORDER = (geo.FACE, geo.THREE_QUARTER, geo.PROFILE, geo.FULL)  # the image a scene's subject slot shows
 STATUS_QUEUED, STATUS_DRAFTING = "queued", "drafting"
 NO_DIRECTOR = "captions are drafted by the director, which is not running"
+PORTRAIT_NO_CAPTION = ("a portrait made by the actor's LoRA is not used for training, so it has no caption (captions "
+                       "are what the trainer reads)")  # post-S13 P1b
 CARD_VIEW = "sheet"  # post-S13 L1c: the view kind of an actor's accepted reference card (media/reference_sheet.CARD)
 _STOP = object()
 
@@ -255,8 +257,10 @@ class CastLibrary:
     def path_of(self, row: dict[str, Any], key: str = "file") -> Path:
         return self.root / row["actor_id"] / row[key]
 
-    def add_photo(self, actor_id: str, source: Path) -> dict[str, Any]:
-        """Store one uploaded photo, detect its faces and, with exactly one, choose its box (raises AnchorError)."""
+    def add_photo(self, actor_id: str, source: Path, *, portrait: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Store one uploaded photo, detect its faces and, with exactly one, choose its box (raises AnchorError).
+        ``portrait`` (post-S13 P1, :meth:`add_portrait`): the photo is a portrait made by the actor's LoRA (recorded
+        from its insert on, so no caption is ever drafted for it: it is never trained on)."""
         with self._lock:
             self._check_open()
             self._actor_row(actor_id)
@@ -277,7 +281,8 @@ class CastLibrary:
                 raise
             self.rows.insert_photo({"photo_id": photo_id, "actor_id": actor_id, "file": dest.name,
                                     "sha256": image.sha256, "width": image.width, "height": image.height,
-                                    "faces_json": _json(found)})  # fmt: skip
+                                    "faces_json": _json(found),
+                                    "portrait_json": None if portrait is None else _json(portrait)})  # fmt: skip
             if len(faces) == 1:
                 self._set_box(photo_id, face=0, framing=geo.HEAD, origin="proposed")
             return self.photo_view(photo_id)
@@ -286,13 +291,15 @@ class CastLibrary:
         """Add a frame of a portrait rendered with the actor's LoRA (post-S13 P1, ``cast/portrait.py``) as one of their
         photos, already cropped: stored and boxed exactly as an uploaded photo (:meth:`add_photo`, the face detector
         choosing its head-and-shoulders box), and marked with ``record`` (the LoRA id and how it was rendered). Returns
-        its view, or None when the detector does not find exactly one face in it (nothing is kept)."""
-        photo = self.add_photo(actor_id, frame)
+        its view, or None when the detector does not find exactly one face in it (nothing is kept).
+
+        P1b: a portrait is never part of a training set (a LoRA trained on its own output would reinforce its errors,
+        ``training/dataset.py``), so it gets no caption (captions are the trainer's only)."""
+        photo = self.add_photo(actor_id, frame, portrait=record)
         with self._lock:
             if photo["crop"] is None or len(photo["faces"]) != 1:
                 self.remove_photo(photo["photo_id"])
                 return None
-            self.rows.update_photo(photo["photo_id"], {"portrait_json": _json(record)})
             return self.photo_view(photo["photo_id"])
 
     def _detect(self, path: Path) -> tuple[list[geo.Face], str | None, str | None]:
@@ -389,8 +396,8 @@ class CastLibrary:
         self.rows.update_photo(photo_id, changes)
         if row["crop_file"] and row["crop_file"] != crop_name:
             (self.root / row["actor_id"] / row["crop_file"]).unlink(missing_ok=True)
-        if row["caption_origin"] != "edited" and crop_sha != row["crop_sha256"]:
-            self._enqueue(photo_id)
+        if row["caption_origin"] != "edited" and crop_sha != row["crop_sha256"] and not row.get("portrait_json"):
+            self._enqueue(photo_id)  # post-S13 P1b: a portrait is never trained on, so it gets no caption
 
     def _write_crop(self, row: dict[str, Any], box: geo.Box, size: tuple[int, int]) -> tuple[str, str]:
         with Image.open(self.path_of(row)) as opened:
@@ -421,6 +428,8 @@ class CastLibrary:
                 if view != geo.FULL:
                     changes.update(view=view, view_origin="user")
             redraft = False
+            if caption is not None and row.get("portrait_json"):
+                raise CastRejected(PORTRAIT_NO_CAPTION)
             if caption is not None:
                 text = " ".join(caption.split())
                 if len(text) > 1000 or any(ch in text for ch in "<>{}"):
@@ -440,6 +449,8 @@ class CastLibrary:
         with self._lock:
             self._check_open()
             row = self._photo_row(photo_id)
+            if row.get("portrait_json"):
+                raise CastRejected(PORTRAIT_NO_CAPTION)
             if not row["crop_sha256"]:
                 raise CastRejected("choose the photo's box first: captions describe its crop")
             self.rows.update_photo(photo_id, {"caption": None, "caption_origin": None, "caption_error": None})
@@ -517,7 +528,7 @@ class CastLibrary:
             if self._closed:
                 return
             row = self.rows.photo(photo_id)
-            if row is None or not row["crop_sha256"] or row["caption_origin"] == "edited":
+            if row is None or not row["crop_sha256"] or row["caption_origin"] == "edited" or row.get("portrait_json"):
                 return
             self._status[photo_id] = STATUS_DRAFTING
             crop, crop_sha = self.path_of(row, "crop_file"), row["crop_sha256"]
@@ -592,7 +603,8 @@ class CastLibrary:
             "caption_origin": row["caption_origin"], "caption_status": caption_status,
             "caption_error": row["caption_error"],
             "training_caption": f"{trigger} {row['caption']}" if row["caption"] else None,
-            # Post-S13 P1: a frame of a portrait the app rendered with the actor's LoRA (its id, seed, frame), or None.
+            # Post-S13 P1: a frame of a portrait the app rendered with the actor's LoRA (its id, seed, frame), or None;
+            # P1b: never trained on (``training_set`` does not count it) and never captioned.
             "portrait": _loads(row.get("portrait_json"), None),
         }  # fmt: skip
 
