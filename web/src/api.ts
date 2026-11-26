@@ -706,6 +706,8 @@ export interface ModelComponent {
   switch: LoraSwitch | null;
   uses?: LoraUse[]; // post-S13 L8: an image LoRA's switch per use (sheets, generate, fit, stills)
   parts?: ModelPart[]; // post-S13 L6/L7: a model's parts (image, video, language), each from the override or the system folder
+  part_of?: string | null; // post-S13 S1: the id of the model row this file is a part of (shown under it, listed once)
+  used_by?: string[]; // post-S13 S1: what uses this model ("the director", "scenes", "reference sheets", ...)
 }
 
 export interface ModelPart {

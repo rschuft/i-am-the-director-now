@@ -277,10 +277,16 @@ def test_the_models_tab_is_broken_down_by_group(edge, clips, tmp_path) -> None: 
         expect(transformer.get_by_test_id("model-transformer-state")).to_have_text("in use")
         expect(transformer.get_by_test_id("model-transformer-path")).to_be_hidden()
         expect(section.get_by_test_id("model-video_vae-picker")).to_be_visible()
+        # Post-S13 S1: one row per model; the files of the model in use are its part rows (listed once, with pickers).
         video_model = section.get_by_test_id("model-video-model:ltx-2.5")
-        expect(video_model.get_by_test_id("model-video-model:ltx-2.5-parts")).to_be_hidden()
+        expect(video_model.get_by_test_id("model-video-model:ltx-2.5-used-by")).to_have_text("used by scenes")
+        part_rows = video_model.get_by_test_id("model-video-model:ltx-2.5-part-rows")
+        expect(part_rows.get_by_test_id("model-transformer")).to_be_visible()
+        expect(part_rows.get_by_test_id("model-video_vae-picker")).to_be_visible()
         video_model = _details(section, "video-model:ltx-2.5")
-        expect(video_model.get_by_test_id("model-video-model:ltx-2.5-parts")).to_be_visible()
+        expect(video_model.get_by_test_id("model-video-model:ltx-2.5-parts")).to_have_count(0)  # not listed twice
+        page.wait_for_function("document.getAnimations().length === 0")
+        player._shot(page, "s1-02-video-one-row")
 
         # The keyboard: arrows move selection and focus, wrapping; Home and End; the main tabs stay where they are.
         tabs.first.focus()
@@ -288,6 +294,17 @@ def test_the_models_tab_is_broken_down_by_group(edge, clips, tmp_path) -> None: 
         expect(section.get_by_test_id("models-tab-director")).to_be_focused()
         expect(panel).to_have_attribute("data-group", "director")
         expect(section.get_by_test_id("model-model.gguf")).to_be_visible()
+        # Post-S13 S1 (the Owner's report of 2026-11-25: "Language model and director model both list and seem to show
+        # the same model override"): one row for the director's language model, marked; its two files under it.
+        language = section.get_by_test_id("model-language-model:gemma-4-E2B")
+        expect(language.get_by_test_id("model-language-model:gemma-4-E2B-used-by")).to_have_text("used by the director")
+        expect(language.get_by_test_id("model-language-model:gemma-4-E2B-part-rows").locator(".models-lora-name")).to_have_text(
+            ["model", "vision projector (mmproj)"])
+        expect(section.get_by_test_id("models-panel").locator(".models-row")).to_have_count(1)
+        expect(section.get_by_test_id("models-panel")).not_to_contain_text("Director model")
+        expect(section.get_by_test_id("model-model.gguf-loaded")).to_have_text("loaded")
+        page.wait_for_function("document.getAnimations().length === 0")
+        player._shot(page, "s1-01-language-one-row")
         expect(section.get_by_test_id("models-tab-video")).to_have_attribute("tabindex", "-1")
         page.keyboard.press("End")
         expect(panel).to_have_attribute("data-group", "helpers")

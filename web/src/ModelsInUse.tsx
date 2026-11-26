@@ -6,6 +6,9 @@
 // sub-tab per model group the API returns (remembered in this browser; "#settings/models/<group>" links), compact rows
 // (name, source, state, picker; anything that needs attention) with the rest behind a per-row "Details" disclosure,
 // each model's LoRAs under it, and the group-wide notes in a collapsed "How models are chosen" (modelGroups.ts).
+// Post-S13 S1 (the Owner's report of 2026-11-25: "Language model and director model both list and seem to show the same
+// model override"): one row per model, marked with what uses it; the files of the model in use are its part rows (each
+// with its picker, loaded state and notes), never a second listing.
 
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ApiError, fetchModels, putModelPick, type ModelComponent, type ModelGroup, type ModelsView } from "./api";
@@ -33,6 +36,7 @@ import {
   pickerFallback,
   sourceLabel,
   switchLabel,
+  usedByLabel,
   useNotes,
   useStateLabel,
   useTitle,
@@ -245,7 +249,7 @@ export function ModelGroupView({ group, saving, onPick }: { group: ModelGroup; s
       )}
       <ul className="models-list">
         {layout.rows.map((r) => (
-          <ModelRow key={r.component.id} c={r.component} loras={r.loras} saving={saving} onPick={onPick} />
+          <ModelRow key={r.component.id} c={r.component} parts={r.parts} loras={r.loras} saving={saving} onPick={onPick} />
         ))}
       </ul>
       {layout.loose.length > 0 && (
@@ -371,6 +375,7 @@ function Details({ c }: { c: ModelComponent }) {
 
 function StatePills({ c }: { c: ModelComponent }) {
   const loaded = loadedLabel(c);
+  const usedBy = usedByLabel(c);
   return (
     <>
       <span className="pill" data-testid={`model-${c.id}-source`}>
@@ -382,6 +387,11 @@ function StatePills({ c }: { c: ModelComponent }) {
       >
         {c.state}
       </span>
+      {usedBy && (
+        <span className="pill pill-in-use models-used-by" data-testid={`model-${c.id}-used-by`}>
+          {usedBy}
+        </span>
+      )}
       {loaded && (
         <span className="muted" data-testid={`model-${c.id}-loaded`}>
           {loaded}
@@ -393,11 +403,13 @@ function StatePills({ c }: { c: ModelComponent }) {
 
 function ModelRow({
   c,
+  parts,
   loras,
   saving,
   onPick,
 }: {
   c: ModelComponent;
+  parts: ModelComponent[];
   loras: ModelComponent[];
   saving: boolean;
   onPick: OnPick;
@@ -411,6 +423,13 @@ function ModelRow({
       </div>
       <Attention c={c} />
       <Details c={c} />
+      {parts.length > 0 && (
+        <ul className="models-loras models-part-rows" data-testid={`model-${c.id}-part-rows`} aria-label={`Parts of ${c.label}`}>
+          {parts.map((p) => (
+            <PartRow key={p.id} c={p} saving={saving} onPick={onPick} />
+          ))}
+        </ul>
+      )}
       {loras.length > 0 && (
         <ul className="models-loras" data-testid={`model-${c.id}-loras`} aria-label={`LoRAs of ${c.label}`}>
           {loras.map((l) => (
@@ -418,6 +437,22 @@ function ModelRow({
           ))}
         </ul>
       )}
+    </li>
+  );
+}
+
+/** A part file under its model (post-S13 S1), on one line: its part name, source, state, loaded state and picker; what
+ * needs attention visible; its path, the file loaded instead and its notes behind its "Details". */
+function PartRow({ c, saving, onPick }: { c: ModelComponent; saving: boolean; onPick: OnPick }) {
+  return (
+    <li className={`models-lora models-part state-${c.state.replace(/\s+/g, "-")}`} data-testid={`model-${c.id}`}>
+      <div className="models-head">
+        <span className="models-lora-name">{c.label}</span>
+        <StatePills c={c} />
+        <Picker c={c} saving={saving} onPick={onPick} />
+      </div>
+      <Attention c={c} />
+      <Details c={c} />
     </li>
   );
 }

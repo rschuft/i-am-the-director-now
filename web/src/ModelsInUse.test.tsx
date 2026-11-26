@@ -43,6 +43,23 @@ function video(components: ModelComponent[], over: Partial<ModelGroup> = {}): Mo
   return { id: "video", title: "Video", applies_to: "the next scene", components, bundle: pendingSwitch, ...over };
 }
 
+const inUse = component("video-model:ltx-2.5", { path: ".local\\models\\downloaded\\video\\ltx-2.5", used_by: ["scenes"] });
+const lang = component("language-model:gemma-4-E2B", {
+  label: "Language model gemma-4-E2B",
+  path: ".local\\models\\downloaded\\language\\gemma-4-E2B",
+  used_by: ["the director"],
+});
+
+function director(parts: ModelComponent[], notes: string[] = []): ModelGroup {
+  return {
+    id: "director",
+    title: "Language (the director, on the CPU)",
+    applies_to: "the next launch",
+    components: [{ ...lang, notes }, ...parts],
+    bundle: { planned: "director@a", loaded: "director@a", scene: null, pending: false, note: "The director has these files loaded." },
+  };
+}
+
 function panel(group: ModelGroup): string {
   return renderToStaticMarkup(<ModelGroupView group={group} saving={false} onPick={() => undefined} />);
 }
@@ -75,6 +92,20 @@ const cases: [string, ModelGroup, boolean][] = [
   ["a refused LoRA under its model", video([model("ltx-2.5"), component("refused:lora/x", { state: "refused", notes: ["not used: bad keys"] })]), true],
   ["a refused LoRA of a model not shown", video([component("refused:trained/x", { state: "refused", notes: ["not used: no actor"] })]), true],
   ["video picks that could not be selected", video([component("transformer")], { attention: ["The new picks could not be selected yet; the next scene start tries again."] }), true],
+  // Post-S13 S1: the part files of the model in use are shown under its row; their attention lines stay visible.
+  ["parts of the model in use, nothing wrong", video([inUse, component("transformer", { part_of: inUse.id }), component("video_vae", { part_of: inUse.id })]), false],
+  [
+    "a refused override on a part of the model in use",
+    video([inUse, component("video_vae", { part_of: inUse.id, notes: ["the override is refused: bad header; the shipped default is used"] })]),
+    true,
+  ],
+  [
+    "a part whose pick fell back",
+    video([inUse, component("video_vae", { part_of: inUse.id, picker: { key: "video_vae", options: [], selected: "gone", in_effect: "A", default: "A", applies_to: "the next scene" } })]),
+    true,
+  ],
+  ["a refused director override on the director's model row", director([component("model.gguf", { part_of: lang.id })], ["the override is refused: ambiguous; the shipped default is used"]), true],
+  ["the director's model row with its two files", director([component("model.gguf", { part_of: lang.id }), component("mmproj.gguf", { part_of: lang.id })]), false],
 ];
 
 describe("Settings > Models: a group's tab is marked iff its panel shows an attention element", () => {
@@ -82,6 +113,20 @@ describe("Settings > Models: a group's tab is marked iff its panel shows an atte
     const html = panel(group);
     expect(showsAttention(html)).toBe(expected);
     expect(groupNeedsAttention(group)).toBe(showsAttention(html));
+  });
+
+  it("show the director's model as one row, marked, with its model file and projector under it (post-S13 S1)", () => {
+    const html = panel(
+      director([
+        component("model.gguf", { label: "model", part_of: lang.id, loaded: true, path: ".local\\m\\model.gguf" }),
+        component("mmproj.gguf", { label: "vision projector (mmproj)", part_of: lang.id, loaded: false, loaded_path: ".local\\old\\mmproj.gguf" }),
+      ]),
+    );
+    expect(html.match(/class="models-row /g)).toHaveLength(1);
+    expect(html).toContain('data-testid="model-language-model:gemma-4-E2B-used-by">used by the director</span>');
+    expect(html).toMatch(/data-testid="model-language-model:gemma-4-E2B-part-rows"[^>]*>.*data-testid="model-model\.gguf".*data-testid="model-mmproj\.gguf"/s);
+    expect(html).toContain('data-testid="model-mmproj.gguf-loaded">not loaded yet</span>');
+    expect(html).toContain("Loaded now: ");
   });
 
   it("keep a pending switch's status sentence, informational, and show the picks not selected as a red line", () => {

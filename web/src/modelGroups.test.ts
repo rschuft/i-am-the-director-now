@@ -197,6 +197,41 @@ describe("LoRAs under their model", () => {
     expect(arrangeGroup({ components: [transformer, ingredients] }).loose.map((l) => l.id)).toEqual(["lora:ingredients"]);
   });
 
+  it("put the part files of the model in use under it, listed once, its LoRAs after them (post-S13 S1)", () => {
+    const model = component("video-model:ltx-2.5", { used_by: ["scenes"] }); // its parts are the part rows
+    const other = component("video-model:remix", { parts, state: "available" });
+    const transformer = component("transformer", { part_of: "video-model:ltx-2.5" });
+    const vae = component("video_vae", { part_of: "video-model:ltx-2.5", source: "override" });
+    const ingredients = component("lora:ingredients", { role: "Ingredients" });
+    const layout = arrangeGroup({ components: [model, other, transformer, vae, ingredients] });
+    expect(layout.rows.map((r) => [r.component.id, r.parts.map((p) => p.id), r.loras.map((l) => l.id)])).toEqual([
+      ["video-model:ltx-2.5", ["transformer", "video_vae"], ["lora:ingredients"]],
+      ["video-model:remix", [], []],
+    ]);
+    expect(layout.loose).toEqual([]);
+  });
+
+  it("show a part whose model the group does not show as a row of its own", () => {
+    const orphan = component("transformer", { part_of: "video-model:gone" });
+    const self = component("x", { part_of: "x" });
+    expect(arrangeGroup({ components: [orphan, self] }).rows.map((r) => [r.component.id, r.parts.length])).toEqual([
+      ["transformer", 0],
+      ["x", 0],
+    ]);
+  });
+
+  it("show the director's language model as one row with its model file and projector under it", () => {
+    const lang = component("language-model:gemma-4-E2B", { used_by: ["the director"], path: ".local\\models\\downloaded\\language\\gemma-4-E2B" });
+    const alt = component("language-model:alpha", { parts, state: "available" });
+    const model = component("model.gguf", { label: "model", part_of: lang.id, loaded: true });
+    const mmproj = component("mmproj.gguf", { label: "vision projector (mmproj)", part_of: lang.id, loaded: true });
+    const layout = arrangeGroup({ components: [lang, alt, model, mmproj] });
+    expect(layout.rows.map((r) => [r.component.id, r.parts.map((p) => p.label)])).toEqual([
+      ["language-model:gemma-4-E2B", ["model", "vision projector (mmproj)"]],
+      ["language-model:alpha", []],
+    ]);
+  });
+
   it("drop the model from a LoRA's name under its model (the full label stays the tooltip)", () => {
     expect(
       loraName(component("lora-on:qwen-image-edit-2511:qwen-angles", {

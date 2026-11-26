@@ -26,6 +26,15 @@ export function loadedLabel(c: ModelComponent): string {
   return "";
 }
 
+/** What uses a model (post-S13 S1): "used by the director", "used by reference sheets, Generate and hold stills";
+ * "" when nothing does. */
+export function usedByLabel(c: Pick<ModelComponent, "used_by">): string {
+  const users = (c.used_by ?? []).filter((u) => u.trim() !== "");
+  if (users.length === 0) return "";
+  const list = users.length === 1 ? users[0] : `${users.slice(0, -1).join(", ")} and ${users[users.length - 1]}`;
+  return `used by ${list}`;
+}
+
 export interface PickerChoice {
   value: string; // "" = no pick (the first found)
   label: string;

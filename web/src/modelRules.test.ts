@@ -8,6 +8,7 @@ import {
   pickerFallback,
   sourceLabel,
   switchLabel,
+  usedByLabel,
   useNotes,
   useStateLabel,
   useTitle,
@@ -68,6 +69,15 @@ describe("models in use (post-S13 U5)", () => {
     expect(loadedLabel({ ...component, loaded: false, loaded_path: ".local\\x" })).toBe("not loaded yet"); // U1: path in Details
     expect(loadedLabel({ ...component, loaded: false })).toBe("not loaded");
     expect(loadedLabel({ ...component, loaded: null })).toBe("");
+  });
+
+  it("says what uses a model (post-S13 S1)", () => {
+    expect(usedByLabel({ used_by: ["the director"] })).toBe("used by the director");
+    expect(usedByLabel({ used_by: ["reference sheets", "Generate", "hold stills"] })).toBe(
+      "used by reference sheets, Generate and hold stills",
+    );
+    expect(usedByLabel({ used_by: [] })).toBe("");
+    expect(usedByLabel({})).toBe("");
   });
 
   it("describes a LoRA's role, strength and switch", () => {

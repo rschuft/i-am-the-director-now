@@ -278,10 +278,16 @@ def _component(id_: str, label: str, path: str | None, source: str, *, state: st
                loaded: bool | None = None, notes: list[str] | None = None, move_to: str | None = None,
                picker: dict[str, Any] | None = None, loaded_path: str | None = None, role: str | None = None,
                strength: float | None = None, switch: dict[str, Any] | None = None,
-               parts: list[dict[str, str]] | None = None) -> dict[str, Any]:  # fmt: skip
+               parts: list[dict[str, str]] | None = None, part_of: str | None = None,
+               used_by: list[str] | None = None) -> dict[str, Any]:  # fmt: skip
+    """One row of the view. Post-S13 S1 (the Owner's report of 2026-11-25: "Language model and director model both list
+    and seem to show the same model override"): one row per model. ``part_of``: the id of the model row this file is a
+    part of (the model in use lists its part files as sub-rows, each with its own picker, loaded state and notes, instead
+    of a second listing); ``used_by``: what uses this model (the director, scenes, reference sheets, ...)."""
     return {"id": id_, "label": label, "path": path, "source": source, "state": state, "loaded": loaded,
             "loaded_path": loaded_path, "notes": notes or [], "move_to": move_to, "picker": picker, "role": role,
-            "strength": strength, "switch": switch, "parts": parts or []}  # fmt: skip
+            "strength": strength, "switch": switch, "parts": parts or [], "part_of": part_of,
+            "used_by": used_by or []}  # fmt: skip
 
 
 def image_parts(model: Any, models: Path) -> list[dict[str, str]]:
@@ -311,6 +317,9 @@ def video_group(ctx: ModelsContext, *, planned: Any, loaded_id: str | None, scen
     loaded = ctx.bundles.get(loaded_id) if loaded_id else None
     files = _bundle_files(planned)
     loaded_files = _bundle_files(loaded) if loaded is not None else {}
+    models = video_models(ctx, planned)
+    # Post-S13 S1: the slot files are the parts of the model scenes render on, listed once, under its row.
+    owner = next((m["id"] for m in models if m["used_by"]), None)
     components = []
     for slot, f in files.items():
         if f is None:
@@ -333,8 +342,8 @@ def video_group(ctx: ModelsContext, *, planned: Any, loaded_id: str | None, scen
         loaded_path = None if was is None or is_loaded else _file_entry(ctx, was)[0]
         picker = None if report is None else picker_of(report, _override_options(ctx, slot, report), slot)
         components.append(_component(slot, ROLE_LABELS.get(slot, slot), path, source, state=state, loaded=is_loaded,
-                                     notes=notes, picker=picker, loaded_path=loaded_path))  # fmt: skip
-    components = [*video_models(ctx, planned), *components, *_lora_components(ctx, planned, loaded, bound or {})]
+                                     notes=notes, picker=picker, loaded_path=loaded_path, part_of=owner))  # fmt: skip
+    components = [*models, *components, *_lora_components(ctx, planned, loaded, bound or {})]
     return {"id": "video", "title": "Video", "applies_to": NEXT_SCENE, "components": components,
             "bundle": _bundle_line(planned.bundle_id, loaded_id, scene_id)}  # fmt: skip
 
@@ -347,25 +356,17 @@ def _model_state(name: str, chosen: str | None, refused: str | None) -> str:
 
 
 def video_models(ctx: ModelsContext, planned: Any) -> list[dict[str, Any]]:
-    """Every video model found (post-S13 L7), the one the next scene renders on first: its parts with their sources and
-    paths (the files adopted, for the one in use; the first candidate of each part otherwise), its family, base and every
-    reason it is not used; the video-model picker on the one in use."""
-    from i_am_the_director_now.models.overrides import LTX_SLOTS
-
+    """Every video model found (post-S13 L7), the one the next scene renders on first: its family, base and every
+    reason it is not used; the video-model picker on the one in use. The parts of a model not in use with their sources
+    and paths (the first candidate of each); the parts of the one in use are the slot rows of :func:`video_group` (post-
+    S13 S1: listed once, as its parts, each with its picker, loaded state and notes), and it is marked ``used_by``."""
     catalog = tuple(getattr(planned, "catalog", ()) or ())
     chosen = getattr(planned, "model", None)
     report = _slot(planned, picks_module.VIDEO_MODEL)
-    by_role = {f.role: f for f in getattr(planned, "identity", ())}
-    models = _models(ctx)
     out = []
     for m in sorted(catalog, key=lambda m: m.name != chosen):
         if m.name == chosen:
-            parts = []
-            for slot, role in LTX_SLOTS.items():
-                f = by_role.get(role)
-                if f is not None:
-                    parts.append({"name": slot, "path": layout.shown(f.path, models),
-                                  "source": layout.OVERRIDE if f.source == "override" else layout.SYSTEM})  # fmt: skip
+            parts = []  # the slot rows, part_of this row
         else:
             parts = [{"name": slot, "path": f"{files[0].where}\\{files[0].name}", "source": files[0].source}
                      for slot, files in m.parts.items() if files]  # fmt: skip
@@ -383,27 +384,45 @@ def video_models(ctx: ModelsContext, planned: Any) -> list[dict[str, Any]]:
             notes += list(report.notes)
         out.append(_component(f"video-model:{m.name}", f"Video model {m.name}", m.where, m.source,
                               state=_model_state(m.name, chosen, m.refused), notes=notes, picker=picker, parts=parts,
-                              move_to=m.move_to))  # fmt: skip
+                              move_to=m.move_to, used_by=[USED_BY_SCENES] if m.name == chosen else None))  # fmt: skip
     if catalog and chosen is None and report is not None:
         out.insert(0, _component("video-model", "Video model", None, "default", state="fallback",
-                                 notes=[*report.notes, report.reason or ""]))  # fmt: skip
+                                 notes=[*report.notes, report.reason or ""], used_by=[USED_BY_SCENES]))  # fmt: skip
     return out
 
 
-def language_models(ctx: ModelsContext, planned: Any) -> list[dict[str, Any]]:
-    """Every language model found (post-S13 L7: the director is a role), the one the director runs first."""
+USED_BY_DIRECTOR, USED_BY_SCENES = "the director", "scenes"
+LANGUAGE_PART_LABELS = {"model": "model", "mmproj": "vision projector (mmproj)"}
+
+
+def _director_model(planned: Any) -> Any:
+    """The language model whose files the director runs: the one selected, else (the overrides ignored, or every
+    candidate refused: the shipped files) the one found whose part files are the files used; None when none is."""
     catalog = tuple(getattr(planned, "catalog", ()) or ())
     chosen = getattr(planned, "model", None)
+    by_name = next((m for m in catalog if m.name == chosen), None) if chosen is not None else None
+    if by_name is not None:
+        return by_name
+    used = {Path(f.path) for f in getattr(planned, "identity", ())}
+    return next((m for m in catalog if m.parts and {Path(p.path) for p in m.parts.values()} == used), None)
+
+
+def language_models(ctx: ModelsContext, planned: Any) -> list[dict[str, Any]]:
+    """Every language model found (post-S13 L7: the director is a role), the one the director runs first. Post-S13 S1:
+    that one's parts are the director's file rows of :func:`director_group` (listed once, under it)."""
+    catalog = tuple(getattr(planned, "catalog", ()) or ())
+    director = _director_model(planned)
     out = []
-    for m in sorted(catalog, key=lambda m: m.name != chosen):
-        parts = [{"name": "model" if k == "model" else "vision projector (mmproj)", "path": f"{p.where}\\{p.name}",
-                  "source": p.source} for k, p in sorted(m.parts.items())]  # fmt: skip
+    for m in sorted(catalog, key=lambda m: m is not director):
+        used = m is director
+        parts = [] if used else [{"name": LANGUAGE_PART_LABELS.get(k, k), "path": f"{p.where}\\{p.name}",
+                                  "source": p.source} for k, p in sorted(m.parts.items())]  # fmt: skip
         notes = [f"{'model' if k == 'model' else 'projector'} told by {how}" for k, how in sorted(m.evidence.items())]
         if m.refused:
             notes.append(f"not used: {m.refused}")
         out.append(_component(f"language-model:{m.name}", f"Language model {m.name}", m.where, m.source,
-                              state=_model_state(m.name, chosen, m.refused), notes=notes, parts=parts,
-                              move_to=m.move_to))  # fmt: skip
+                              state="in use" if used else _model_state(m.name, None, m.refused), notes=notes,
+                              parts=parts, move_to=m.move_to, used_by=[USED_BY_DIRECTOR] if used else None))  # fmt: skip
     return out
 
 
@@ -497,6 +516,10 @@ def _lora_option_path(ctx: ModelsContext, planned: Any, name: str) -> str:
 
 
 def director_group(ctx: ModelsContext, *, running: Any, planned: Any, fallback: str | None) -> dict[str, Any]:
+    """The language models found, the one the director runs marked ``used_by`` the director (post-S13 S1, the Owner's
+    report of 2026-11-25: "Language model and director model both list and seem to show the same model override"): one
+    row per model. That row carries the director's picker and its refused-override and fallback notes; its two files
+    (the model and the vision projector) are its parts, each with its source, path and loaded state."""
     from i_am_the_director_now.models.overrides import DIRECTOR_PARTS
 
     planned = planned or running
@@ -504,23 +527,30 @@ def director_group(ctx: ModelsContext, *, running: Any, planned: Any, fallback: 
     plan_files = {f.role: f for f in planned.identity}
     report = _slot(planned, "director")
     components = language_models(ctx, planned)
+    notes = list(report.notes) if report is not None else []
+    if report is not None and report.status == "rejected":
+        notes.append(f"the override is refused: {report.reason}; the shipped default is used")
+    if fallback and planned is running:
+        notes.append(fallback)
+    picker = None if report is None else picker_of(report, _override_options(ctx, "director", report), "director")
+    owner = next((c for c in components if c["used_by"]), None)
+    if owner is None:  # no model found holds the files used (the shipped default)
+        model_file = plan_files[DIRECTOR_PARTS["model.gguf"]]
+        owner = _component("language-model", "Language model (the shipped default)",
+                           layout.shown(Path(model_file.path).parent, _models(ctx)), "default",
+                           used_by=[USED_BY_DIRECTOR])  # fmt: skip
+        components.insert(0, owner)
+    owner["notes"] = [*notes, *owner["notes"]]
+    owner["picker"] = picker
+    labels = {"model.gguf": LANGUAGE_PART_LABELS["model"]}
     for name, role in DIRECTOR_PARTS.items():
         f = plan_files[role]
         path, source = _file_entry(ctx, f)
-        notes = list(report.notes) if report is not None else []
-        if report is not None and report.status == "rejected":
-            notes.append(f"the override is refused: {report.reason}; the shipped default is used")
-        if fallback and planned is running:
-            notes.append(fallback)
         now = files.get(role)
         same = now is not None and now.path == f.path
-        picker = None
-        if report is not None and name == "model.gguf":
-            picker = picker_of(report, _override_options(ctx, "director", report), "director")
-        components.append(_component(name, "Director model" if name == "model.gguf" else "Director vision projector",
-                                     path, source, loaded=same,
+        components.append(_component(name, labels.get(name, LANGUAGE_PART_LABELS["mmproj"]), path, source, loaded=same,
                                      loaded_path=None if same or now is None else _file_entry(ctx, now)[0],
-                                     notes=notes, picker=picker))  # fmt: skip
+                                     part_of=owner["id"]))  # fmt: skip
     pending = planned.bundle_id != running.bundle_id
     return {"id": "director", "title": "Language (the director, on the CPU)", "applies_to": NEXT_LAUNCH,
             "components": components,
@@ -542,12 +572,30 @@ def uses_chosen(found: Any, picks: Mapping[str, str], stills: bool) -> dict[str,
     return out
 
 
+IMAGE_USED_BY = {"sheets": "reference sheets", "generate": "Generate", "fit": "Fit", "stills": "hold stills"}
+
+
+def image_uses(model: Any, per_use: Mapping[str, Any]) -> list[str]:
+    """What uses this image model next (post-S13 S1): each use whose next job's model is in its folder."""
+    from i_am_the_director_now.imagegen import detect
+
+    return [IMAGE_USED_BY[use] for use in detect.USES
+            if per_use.get(use) is not None and per_use[use].model.where == model.where]  # fmt: skip
+
+
 def image_group(ctx: ModelsContext, found: Any, picks: Mapping[str, str], stills_model: Any = None) -> dict[str, Any]:
     from i_am_the_director_now.imagegen import detect, recipe
 
     per_use = uses_chosen(found, picks, stills_model is not None)
     chosen = per_use[detect.SHEETS]
     components = []
+    # Post-S13 S1: one row per model; the end-frame hold's model is its own row only when it is another model.
+    stills_shared = stills_model is not None and chosen is not None and stills_model.where == chosen.model.where
+    stills_notes = []
+    if stills_model is not None:
+        held = per_use.get(detect.STILLS)
+        fused = [x.id for x in held.applied] if held is not None else []
+        stills_notes = ["the first FLUX.2 [klein] model found", "LoRAs fused: " + (", ".join(fused) or "none")]
     if chosen is None:
         components.append(_component("image-model", "Image-edit model (reference sheets)", None, "none",
                                      state="not installed", notes=[found.note or "no usable image-edit model"]))  # fmt: skip
@@ -556,9 +604,14 @@ def image_group(ctx: ModelsContext, found: Any, picks: Mapping[str, str], stills
         model = chosen.model
         picker = _image_picker(picks_module.IMAGE_MODEL, [(m.id, m.where) for m in ranked], picks, model.id)
         notes = [n for n in chosen.notes if "image model" in n]
-        components.append(_component("image-model", "Image-edit model (reference sheets)", model.where, model.source,
+        label = "Image-edit model (reference sheets)"
+        if stills_shared:
+            label = "Image-edit model (reference sheets, end-frame hold)"
+            notes += [f"end-frame hold: {n}" for n in stills_notes]
+        components.append(_component("image-model", label, model.where, model.source,
                                      loaded=None, notes=notes, move_to=model.move_to, picker=picker,
-                                     parts=image_parts(model, _models(ctx))))  # fmt: skip
+                                     parts=image_parts(model, _models(ctx)),
+                                     used_by=image_uses(model, per_use)))  # fmt: skip
         for role, item, label in ((detect.CAMERA_ANGLES, chosen.angle, "Camera-angle LoRA"),
                                   (detect.FAST_SAMPLING, chosen.fast, "Fast-sampling LoRA")):  # fmt: skip
             notes = [n for n in chosen.notes if f"{role} LoRA" in n]
@@ -566,13 +619,11 @@ def image_group(ctx: ModelsContext, found: Any, picks: Mapping[str, str], stills
                 components.append(_component(detect.lora_pick_key(model.family, role), label, None, "none",
                                              state="none", notes=notes))  # fmt: skip
     components += image_lora_components(found, per_use, picks)
-    if stills_model is not None:
-        held = per_use.get(detect.STILLS)
-        fused = [x.id for x in held.applied] if held is not None else []
+    if stills_model is not None and not stills_shared:
         components.append(_component("stills-model", "End-frame hold model (FLUX.2 [klein])", stills_model.where,
-                                     stills_model.source, notes=["the first FLUX.2 [klein] model found",
-                                                                 "LoRAs fused: " + (", ".join(fused) or "none")],
-                                     move_to=stills_model.move_to, parts=image_parts(stills_model, _models(ctx))))  # fmt: skip
+                                     stills_model.source, notes=stills_notes, move_to=stills_model.move_to,
+                                     parts=image_parts(stills_model, _models(ctx)),
+                                     used_by=image_uses(stills_model, per_use) or [IMAGE_USED_BY[detect.STILLS]]))  # fmt: skip
     for r in found.rejected:
         source = layout.SYSTEM if r.where.startswith(layout.shown(layout.system_root(_models(ctx)), _models(ctx))) \
             else layout.OVERRIDE  # fmt: skip

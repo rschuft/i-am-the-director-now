@@ -235,17 +235,155 @@ def test_the_video_image_and_language_sections_list_every_model_with_its_parts_a
                               "Image (Cast reference sheets, starting images, end-frame hold)"]  # fmt: skip
         ltx = _component(view, "video", "video-model:ltx-2.5")
         assert ltx["state"] == "in use" and ltx["source"] == "override"  # the old overrides\video_vae overlays it
-        parts = {p["name"]: (p["source"], p["path"]) for p in ltx["parts"]}
+        assert ltx["used_by"] == ["scenes"] and ltx["parts"] == []  # post-S13 S1: its parts are the slot rows
+        video = next(g for g in view["groups"] if g["id"] == "video")
+        parts = {c["id"]: (c["source"], c["path"]) for c in video["components"] if c["part_of"] == ltx["id"]}
+        assert set(parts) == {"transformer", "text_encoder", "video_vae", "audio_vae", "spatial_upscaler"}
         assert parts["video_vae"] == ("override", r".local\models\overrides\video_vae\A-vae.safetensors")
-        assert parts["transformer"][0] == "system" and parts["transformer"][1].startswith(r".local\models\downloaded\ltx")
+        assert parts["transformer"][0] == "default" and parts["transformer"][1].startswith(r".local\models\downloaded\ltx")
         assert any(r"move to .local\models\downloaded\video\ltx-2.5\transformer" in n for n in ltx["notes"])
         assert [o["name"] for o in ltx["picker"]["options"]] == ["ltx-2.5", "ltx-remix"]
         remix = _component(view, "video", "video-model:ltx-remix")
         assert remix["state"] == "available" and remix["source"] == "system"
         lang = _component(view, "director", "language-model:gemma-4-E2B")
-        assert {p["name"] for p in lang["parts"]} == {"model", "vision projector (mmproj)"}
+        assert lang["used_by"] == ["the director"] and lang["parts"] == []  # post-S13 S1: its files are its part rows
+        director = next(g for g in view["groups"] if g["id"] == "director")
+        assert {c["label"] for c in director["components"] if c["part_of"] == lang["id"]} == {
+            "model", "vision projector (mmproj)"}  # fmt: skip
+        assert remix["parts"] and remix["used_by"] == []  # a model not in use lists its parts itself
         r = c.put("/api/settings/model-pick", json={"key": "video-model", "choice": "ltx-remix"})
         assert r.status_code == 200
         video = next(g for g in r.json()["models"]["groups"] if g["id"] == "video")
         assert video["bundle"]["pending"] is False or video["bundle"]["loaded"] is None
         assert _component(r.json()["models"], "video", "video-model:ltx-remix")["state"] == "in use"
+
+
+
+# --- post-S13 S1: one row per model ------------------------------------------------------------------------------------
+
+
+def _listed_paths(group: dict) -> list[str]:
+    """Every path a group lists: each row's own and each part a model row lists itself."""
+    return [c["path"] for c in group["components"] if c["path"]] + [
+        p["path"] for c in group["components"] for p in c["parts"]]  # fmt: skip
+
+
+def _director_site(tmp_path: Path) -> tuple[tmo.Site, Path]:
+    site = tmo.Site(tmp_path / "site")
+    d = site.slot("director")
+    for sub in ("zeta", "alpha"):
+        tmo.write_model(d / sub / "model.gguf")
+        tmo.write_mmproj(d / sub / "mmproj.gguf")
+    return site, d
+
+
+def _director_view(site: tmo.Site, running, planned=None, fallback=None, disabled=frozenset()) -> dict:  # noqa: ANN001
+    from i_am_the_director_now.domain.models_in_use import director_group
+
+    ctx = ModelsContext(site.settings, disabled, dict, lambda picks: None, running, fallback, {}, "gpu", {})
+    return director_group(ctx, running=running, planned=planned, fallback=fallback)
+
+
+def test_the_director_s_language_model_is_one_row_carrying_its_picker_files_and_loaded_state(tmp_path: Path) -> None:
+    """The Owner's report of 2026-11-25: "Language model and director model both list and seem to show the same model
+    override". The model the director runs is one row, marked; it carries the director picker and its notes; its model
+    file and vision projector are its parts, each with source, path and loaded state; no file is listed twice."""
+    site, _ = _director_site(tmp_path)
+    running = select_bundle(site.settings, "director", picks={})
+    group = _director_view(site, running, fallback="the probe failed: the shipped default is used")
+    rows = {c["id"]: c for c in group["components"]}
+    used = [c for c in group["components"] if c["used_by"]]
+    assert [c["id"] for c in used] == ["language-model:alpha"] and used[0]["used_by"] == ["the director"]
+    alpha = rows["language-model:alpha"]
+    assert alpha["state"] == "in use" and alpha["parts"] == [] and group["components"][0] is alpha
+    assert alpha["picker"]["key"] == "director" and alpha["picker"]["in_effect"] == "alpha"
+    assert [o["name"] for o in alpha["picker"]["options"]] == ["alpha", "zeta", "gemma-4-E2B"]
+    assert "the probe failed: the shipped default is used" in alpha["notes"]
+    assert [c["picker"] for c in group["components"] if c is not alpha] == [None] * (len(rows) - 1)
+    files = {c["id"]: c for c in group["components"] if c["part_of"] == alpha["id"]}
+    assert {i: (c["label"], c["path"], c["source"], c["loaded"]) for i, c in files.items()} == {
+        "model.gguf": ("model", r".local\models\overrides\director\alpha\model.gguf", "override", True),
+        "mmproj.gguf": ("vision projector (mmproj)", r".local\models\overrides\director\alpha\mmproj.gguf", "override",
+                        True),
+    }  # fmt: skip
+    assert all(c["notes"] == [] and c["picker"] is None for c in files.values())  # said once, on the model's row
+    assert not any(c["label"].startswith("Director") for c in group["components"])
+    assert rows["language-model:zeta"]["state"] == "available" and rows["language-model:zeta"]["parts"]
+    paths = _listed_paths(group)
+    assert len(paths) == len(set(paths)), paths
+
+
+def test_a_pending_director_pick_marks_the_planned_model_and_says_what_is_loaded_now(tmp_path: Path) -> None:
+    site, _ = _director_site(tmp_path)
+    running = select_bundle(site.settings, "director", picks={}, disabled=frozenset({"director"}))
+    planned = select_bundle(site.settings, "director", picks={"director": "zeta"})
+    group = _director_view(site, running, planned)
+    zeta = next(c for c in group["components"] if c["used_by"])
+    assert zeta["id"] == "language-model:zeta" and zeta["picker"]["selected"] == "zeta"
+    files = {c["id"]: c for c in group["components"] if c["part_of"] == zeta["id"]}
+    assert files["model.gguf"]["loaded"] is False and files["mmproj.gguf"]["loaded"] is False
+    assert files["model.gguf"]["loaded_path"].endswith("gemma-4-E2B-it-UD-Q4_K_XL.gguf")
+    assert files["mmproj.gguf"]["loaded_path"].endswith("mmproj-F16.gguf")
+    assert group["bundle"]["pending"] is True
+
+
+def test_a_refused_director_override_is_said_once_on_the_row_of_the_model_used_instead(tmp_path: Path) -> None:
+    site, d = _director_site(tmp_path)
+    for sub in ("zeta", "alpha"):  # the projector posing as the model: ambiguous
+        (d / sub / "model.gguf").unlink()
+        tmo.write_mmproj(d / sub / "model.gguf")
+    group = _director_view(site, select_bundle(site.settings, "director", picks={}))
+    gemma = next(c for c in group["components"] if c["used_by"])
+    assert gemma["id"] == "language-model:gemma-4-E2B" and gemma["state"] == "in use"
+    refused = [n for c in group["components"] for n in c["notes"] if n.startswith("the override is refused")]
+    assert len(refused) == 1 and refused[0] in gemma["notes"]
+    assert {c["id"] for c in group["components"] if c["part_of"] == gemma["id"]} == {"model.gguf", "mmproj.gguf"}
+
+
+def test_with_the_overrides_ignored_the_model_whose_files_are_used_is_marked(tmp_path: Path) -> None:
+    site, _ = _director_site(tmp_path)
+    off = frozenset({"director"})
+    group = _director_view(site, select_bundle(site.settings, "director", picks={}, disabled=off), disabled=off)
+    used = [c for c in group["components"] if c["used_by"]]
+    assert [c["id"] for c in used] == ["language-model:gemma-4-E2B"]
+    assert {c["part_of"] for c in group["components"] if c["id"] in ("model.gguf", "mmproj.gguf")} == {used[0]["id"]}
+
+
+def test_no_group_lists_a_file_twice(mrig: ModelsRig) -> None:
+    """Post-S13 S1: the video model in use lists its part files once (as its part rows, each with its picker); the
+    language model the director runs too."""
+    with TestClient(mrig.app(web_dist=mrig.settings.repo_root / "no-dist"), base_url=BASE) as c:
+        assert c.get("/").status_code == 200
+        view = c.get("/api/settings/models").json()["models"]
+    for group in view["groups"]:
+        paths = _listed_paths(group)
+        assert len(paths) == len(set(paths)), (group["id"], paths)
+    video = next(g for g in view["groups"] if g["id"] == "video")
+    owner = next(c for c in video["components"] if c["used_by"])
+    vae = _component(view, "video", "video_vae")
+    assert vae["part_of"] == owner["id"] and vae["picker"]["in_effect"] == "A-vae.safetensors"
+
+
+def test_one_image_model_used_for_sheets_and_the_end_frame_hold_is_one_row(mrig: ModelsRig) -> None:
+    """Post-S13 S1: the end-frame hold's klein is its own row only when the sheets use another model."""
+    from i_am_the_director_now.domain import models_in_use as miu
+    from i_am_the_director_now.imagegen import detect
+
+    settings = mrig.site.settings
+    ctx = ModelsContext(settings, frozenset(), dict, lambda picks: None, None, None, {}, "gpu", {})
+    found = detect.installed(settings)
+    klein = next(m for m in found.models if m.family == "flux2-klein")
+    both = miu.image_group(ctx, found, {"image-model": klein.id}, klein)
+    rows = {c["id"]: c for c in both["components"]}
+    assert "stills-model" not in rows
+    image = rows["image-model"]
+    assert image["path"] == klein.where and image["label"] == "Image-edit model (reference sheets, end-frame hold)"
+    assert {"reference sheets", "hold stills"} <= set(image["used_by"])
+    assert "end-frame hold: the first FLUX.2 [klein] model found" in image["notes"]
+    assert any(n.startswith("end-frame hold: LoRAs fused: ") for n in image["notes"])
+    paths = _listed_paths(both)
+    assert len(paths) == len(set(paths)), paths
+    apart = {c["id"]: c for c in miu.image_group(ctx, found, {}, klein)["components"]}
+    assert apart["image-model"]["path"] != klein.where and apart["stills-model"]["path"] == klein.where
+    assert "hold stills" in apart["stills-model"]["used_by"] and "hold stills" not in apart["image-model"]["used_by"]
+    assert apart["stills-model"]["notes"][0] == "the first FLUX.2 [klein] model found"

@@ -4,6 +4,7 @@
 // and what a row shows at a glance (name, source, state, picker, anything that needs the Owner's attention) versus what
 // waits behind its "Details" disclosure (paths, parts, notes, moves, LoRA details). No new semantics: every word comes
 // from the API's view (domain/models_in_use.py) or modelRules.ts.
+// Post-S13 S1: the part files of the model in use (``part_of``) are shown under its row, listed once.
 
 import type { ModelComponent, ModelGroup, ModelsView } from "./api";
 import { loraDetails, pickerFallback, useNotes } from "./modelRules";
@@ -96,32 +97,49 @@ function folderName(path: string | null): string | null {
   return parts.length ? parts[parts.length - 1] : null;
 }
 
-/** A model (not a single file): a component with parts. */
-function isModel(c: ModelComponent): boolean {
-  return !isLora(c) && (c.parts?.length ?? 0) > 0;
+/** A model (not a single file): a component with parts, listed by itself or as part rows (post-S13 S1). */
+function isModel(c: ModelComponent, owners: Set<string>): boolean {
+  return !isLora(c) && ((c.parts?.length ?? 0) > 0 || owners.has(c.id));
 }
 
 export interface ModelRowItem {
   component: ModelComponent;
+  parts: ModelComponent[]; // post-S13 S1: its part files (each with its picker, loaded state, notes), in the API's order
   loras: ModelComponent[]; // its LoRAs, in the API's order
 }
 
 export interface GroupLayout {
-  rows: ModelRowItem[]; // every component that is not a LoRA, in the API's order
+  rows: ModelRowItem[]; // every component that is neither a LoRA nor a part of a model shown, in the API's order
   loose: ModelComponent[]; // LoRAs of a model this group does not show
 }
 
-/** A group's rows, each LoRA under its model: an image LoRA under the model whose folder its key names, any other
- * LoRA under the group's model in use (a video LoRA is fused into the bundle of the video model in use; an image LoRA
- * role without a LoRA is the image model's). A LoRA whose model is not shown stays in ``loose``. */
+/** A part file shown under its model (post-S13 S1, the Owner's report of 2026-11-25: "Language model and director
+ * model both list and seem to show the same model override"): the model row the API names exists in the group. */
+function partOwner(c: ModelComponent, ids: Set<string>): string | null {
+  return c.part_of && ids.has(c.part_of) && c.part_of !== c.id ? c.part_of : null;
+}
+
+/** A group's rows, each part file and LoRA under its model: a part file under the model the API names (``part_of``;
+ * a part whose model is not shown is a row of its own), an image LoRA under the model whose folder its key names, any
+ * other LoRA under the group's model in use (a video LoRA is fused into the bundle of the video model in use; an image
+ * LoRA role without a LoRA is the image model's). A LoRA whose model is not shown stays in ``loose``. */
 export function arrangeGroup(group: Pick<ModelGroup, "components">): GroupLayout {
-  const rows: ModelRowItem[] = group.components.filter((c) => !isLora(c)).map((c) => ({ component: c, loras: [] }));
-  const primary = rows.find((r) => isModel(r.component) && r.component.state === "in use");
+  const ids = new Set(group.components.map((c) => c.id));
+  const owners = new Set(group.components.map((c) => partOwner(c, ids)).filter((o): o is string => o !== null));
+  const rows: ModelRowItem[] = group.components
+    .filter((c) => !isLora(c) && partOwner(c, ids) === null)
+    .map((c) => ({ component: c, parts: [], loras: [] }));
+  for (const c of group.components) {
+    const owner = isLora(c) ? null : partOwner(c, ids);
+    if (owner !== null) rows.find((r) => r.component.id === owner)?.parts.push(c);
+  }
+  const primary = rows.find((r) => isModel(r.component, owners) && r.component.state === "in use");
   const loose: ModelComponent[] = [];
   for (const c of group.components) {
     if (!isLora(c)) continue;
     const base = loraBase(c);
-    const owner = base !== null ? rows.find((r) => isModel(r.component) && folderName(r.component.path) === base) : primary;
+    const owner =
+      base !== null ? rows.find((r) => isModel(r.component, owners) && folderName(r.component.path) === base) : primary;
     if (owner) owner.loras.push(c);
     else loose.push(c);
   }

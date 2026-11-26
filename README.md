@@ -1017,7 +1017,12 @@ time (a sub-tab each; a group with something shown in red that needs attention, 
 pick, a missing model or video picks that could not be selected, is marked with **!**; a pending switch is only noted in
 the group's status line). Each row shows the name, the source, the state, whether it is loaded
 and its dropdown; paths, parts, notes and "move to" wait behind the row's **Details**, while a refusal, a fallen-back
-pick or a missing model stays visible. A model's LoRAs are listed under it, one line each with their switches. The
+pick or a missing model stays visible. A model's LoRAs are listed under it, one line each with their switches. Each
+model is one row (the Owner's report of 2026-11-25: "Language model and director model both list and seem to show the
+same model override"), marked with what uses it (*used by the director*, *used by scenes*, *used by reference sheets,
+Generate and hold stills*); the files of the model in use are listed once, as its parts under its row, each with its
+source, loaded state and its own dropdown (a video slot), while the director's dropdown and notes sit on its language
+model's row. An image model that makes both the reference sheets and the end-frame hold's stills is one row too. The
 rules for choosing and the old-layout / not-used lists are collapsed under **How models are chosen** (a short line
 above says when there is something in them).
 
