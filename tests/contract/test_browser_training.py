@@ -15,6 +15,7 @@ transitions and animations have settled).
 """
 
 import importlib.util
+import re
 import sys
 import threading
 from pathlib import Path
@@ -262,7 +263,7 @@ def test_train_an_actor_lora(edge, clips, tmp_path, monkeypatch) -> None:
         expect(page.get_by_test_id("train-compare-prompt")).to_contain_text("Same prompt and seed 42")
         for tid, step in (("train-without", 0), ("train-with", 6)):
             src = page.get_by_test_id(tid).get_attribute("src")
-            assert src == f"/training/results/ada-0001/step-{step:05d}.mp4", src
+            assert re.fullmatch(rf"/training/results/ada-0001/step-{step:05d}\.mp4\?v=[0-9a-f]{{16}}", src), src  # MC1
             got = page.request.get(app.base + src)
             assert got.status == 200 and got.headers["content-type"] == "video/mp4"
         assert page.request.get(app.base + f"/training/results/ada-0001/result.json").status == 404  # samples only

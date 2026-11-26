@@ -208,6 +208,14 @@ describe("leases", () => {
     expect(mediaKey("/media/x/action.fmp4")).toBe("x/action.fmp4");
     expect(mediaKey("https://elsewhere/x")).toBeNull();
   });
+
+  it("name a file by its id whether or not its URL carries the content tag (post-S13 MC1)", () => {
+    expect(mediaKey("/media/upload_0123456789abcdef/0123456789abcdef/image.png")).toBe("upload_0123456789abcdef/image.png");
+    expect(mediaKey("/media/e0001-r000001-opening/fedcba9876543210/action.fmp4")).toBe("e0001-r000001-opening/action.fmp4");
+    expect(mediaKey("/media/x/NOT-A-TAG/action.fmp4")).toBeNull();
+    const tagged = apply(initialPlayback, { type: "epoch", epoch: 1, previewUrl: "/media/up/0123456789abcdef/image.png" });
+    expect(heldMedia(tagged)).toEqual(["up/image.png"]);
+  });
 });
 
 describe("pause and play from here (post-S13 D7)", () => {

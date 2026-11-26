@@ -53,7 +53,7 @@ from i_am_the_director_now.cast.lora_references import (
     name_from_id,
 )
 from i_am_the_director_now.domain.types import ReferenceView
-from i_am_the_director_now.media import anchors
+from i_am_the_director_now.media import anchors, cache_policy
 from i_am_the_director_now.persistence.cast import CastRows
 from i_am_the_director_now.training import dataset as training_set
 
@@ -66,7 +66,8 @@ MAX_ACTORS = 64
 MAX_PHOTOS = 48  # per actor
 ACTOR_ID_RE = re.compile(r"^actor_[0-9a-f]{16}$")
 PHOTO_ID_RE = re.compile(r"^photo_[0-9a-f]{16}$")
-FILE_RE = re.compile(r"^photo_[0-9a-f]{16}(?:\.crop-[0-9a-f]{8})?\.png$")
+# A crop's token: 16 hex digits since post-S13 MC1 (8 before; such names stay valid).
+FILE_RE = re.compile(r"^photo_[0-9a-f]{16}(?:\.crop-(?:[0-9a-f]{8}|[0-9a-f]{16}))?\.png$")
 PRIMARY_ORDER = (geo.FACE, geo.THREE_QUARTER, geo.PROFILE, geo.FULL)  # the image a scene's subject slot shows
 STATUS_QUEUED, STATUS_DRAFTING = "queued", "drafting"
 NO_DIRECTOR = "captions are drafted by the director, which is not running"
@@ -406,9 +407,12 @@ class CastLibrary:
         if ref is None:
             return None
         base = f"/lora-references/{quote(str(lora_id))}"
-        v = f"?v={str(ref.get('crop_sha256'))[:12]}"  # a replaced image gets a new URL (the files are cached)
+        # Post-S13 MC1: each file's URL carries that file's content tag (the route serves it immutable only under it):
+        # a LoRA id can come back with another image (a replaced reference, a reset, another install).
+        url = cache_policy.versioned(f"{base}/{PHOTO_FILE}", ref["photo_sha256"])
+        crop_url = cache_policy.versioned(f"{base}/{CROP_FILE}", ref["crop_sha256"])
         return {"lora_id": lora_id, "origin": ref.get("origin"), "photo_id": ref.get("photo_id"),
-                "actor_id": ref.get("actor_id"), "url": f"{base}/{PHOTO_FILE}{v}", "crop_url": f"{base}/{CROP_FILE}{v}",
+                "actor_id": ref.get("actor_id"), "url": url, "crop_url": crop_url,
                 "width": ref.get("width"), "height": ref.get("height"), "crop_width": ref.get("crop_width"),
                 "crop_height": ref.get("crop_height"), "photo_sha256": ref.get("photo_sha256"),
                 "view": ref.get("view"), "upscaled": ref.get("upscaled")}  # fmt: skip
@@ -514,7 +518,8 @@ class CastLibrary:
         with Image.open(self.path_of(row)) as opened:
             crop = opened.convert("RGB").crop((box.x, box.y, box.x + box.w, box.y + box.h))
             crop = crop.resize(size, Image.Resampling.LANCZOS)
-        name = f"{row['photo_id']}.crop-{uuid.uuid4().hex[:8]}.png"
+        # Post-S13 MC1: 64 random bits (was 32), so a crop's name, served immutable, is never reused with other pixels.
+        name = f"{row['photo_id']}.crop-{uuid.uuid4().hex[:16]}.png"
         sha, _ = anchors._write_png_once(crop.tobytes(), crop.size, self.root / row["actor_id"] / name)
         return name, sha
 

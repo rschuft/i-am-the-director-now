@@ -295,7 +295,8 @@ def test_an_earlier_scene_opens_with_its_segments_and_history(app_client, rig) -
     assert body["scene"]["view_only"] is True and body["missing"] == []
     assert [s["bundle_id"] for s in body["segments"]] == [r.result.bundle_id for r in made["first"]]
     first = body["segments"][0]
-    assert first["stream_url"] == f"/media/{first['bundle_id']}/action.fmp4" and first["frames"] == 288
+    tag = first["action_url"].split("/")[3]  # post-S13 MC1: the action's content tag, which the remux carries too
+    assert first["stream_url"] == f"/media/{first['bundle_id']}/{tag}/action.fmp4" and first["frames"] == 288
     assert [r["revision"] for r in body["revisions"]] == [r.revision for r in made["first"]]
     assert all(r["segment"] is True and r["bundle_id"] for r in body["revisions"])
     assert all(r["media"] is None for r in body["revisions"])  # history lists never hash media

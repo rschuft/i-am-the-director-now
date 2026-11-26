@@ -10,6 +10,7 @@ streams never end on their own.
 import hashlib
 import io
 import os
+import re
 import shutil
 import socket
 import struct
@@ -315,7 +316,7 @@ def test_literal_anchor_upload_publishes_its_anchor_and_strips_metadata(client, 
     body = response.json()
     assert body["mode"] == "literal_anchor" and body["epoch"] == 1 and body["status"] in ("queued", "rendering")
     preview = body["preview"]
-    assert preview["url"] == f"/media/{preview['id']}/image.png"
+    assert preview["url"] == f"/media/{preview['id']}/{preview['sha256'][:16]}/image.png"  # post-S13 MC1: its tag
 
     still = client.get(preview["url"])  # immediately previewable
     assert still.status_code == 200 and still.headers["content-type"] == "image/png"
@@ -691,7 +692,8 @@ def test_settings_writes_need_the_launch_token(rig) -> None:
 def test_playback_leases_are_idempotent_and_media_must_exist(client, rig) -> None:
     body = _seed(client).json()
     rig.wait_published(body["revision"])
-    anchor = client.get("/api/state").json()["current"]["anchor_url"].removeprefix("/media/")
+    bundle, _tag, name = client.get("/api/state").json()["current"]["anchor_url"].removeprefix("/media/").split("/")
+    anchor = f"{bundle}/{name}"  # a lease names the file by its id (post-S13 MC1: the URL also carries its tag)
     beat = {"holder": "tab-1", "action": "heartbeat", "media": [anchor]}
     assert client.post("/api/playback", json=beat).json() == {"holder": "tab-1", "leases": [anchor]}
     assert client.post("/api/playback", json=beat).json() == {"holder": "tab-1", "leases": [anchor]}
@@ -761,7 +763,9 @@ def test_the_segments_list_is_the_whole_scene_in_order(client, rig) -> None:
     segments = state["segments"]
     assert [s["bundle_id"] for s in segments] == [opening.result.bundle_id, second.result.bundle_id]
     first = segments[0]
-    assert first["stream_url"] == f"/media/{first['bundle_id']}/action.fmp4" and first["frames"] == 288
+    action_tag = hashlib.sha256(ACTION_BYTES).hexdigest()[:16]  # post-S13 MC1: the remux carries its source's tag
+    assert first["action_url"] == f"/media/{first['bundle_id']}/{action_tag}/action.mp4"
+    assert first["stream_url"] == f"/media/{first['bundle_id']}/{action_tag}/action.fmp4" and first["frames"] == 288
     assert first["fps"] == 24 and first["duration_s"] == 12.0 and first["revision"] == opening.revision
     assert client.get(first["action_url"]).status_code == 200
     # This rig's fake media has no FFmpeg tools; the real remux is covered by the browser contract.
@@ -785,7 +789,8 @@ def test_media_ranges_etag_and_cache_headers(client, published) -> None:
     full = client.get(url)
     assert full.status_code == 200 and full.content == ACTION_BYTES
     assert full.headers["content-type"] == "video/mp4" and full.headers["accept-ranges"] == "bytes"
-    assert full.headers["etag"] == f'"{sha}"' and full.headers["cache-control"].startswith("private")
+    assert full.headers["etag"] == f'"{sha}"' and full.headers["cache-control"] == "private, max-age=31536000, immutable"
+    assert url == f"/media/{published['bundle_id']}/{sha[:16]}/action.mp4"  # post-S13 MC1: the URL names the bytes
 
     part = client.get(url, headers={"Range": "bytes=100-1123"})
     assert part.status_code == 206 and part.content == ACTION_BYTES[100:1124]
@@ -813,6 +818,58 @@ def test_media_ranges_etag_and_cache_headers(client, published) -> None:
     assert anchor.headers["etag"] == f'"{published["anchor_sha256"]}"'
 
 
+def test_media_urls_carry_their_content_tag_and_the_old_shape_is_only_revalidated(client, published) -> None:
+    """Post-S13 MC1: ids like e0001-r000001 restart after a reset, so only a URL naming the bytes is immutable."""
+    sha = hashlib.sha256(ACTION_BYTES).hexdigest()
+    bundle, tag, name = published["action_url"].removeprefix("/media/").split("/")
+    assert (bundle, tag, name) == (published["bundle_id"], sha[:16], "action.mp4")
+    assert published["anchor_url"] == f"/media/{bundle}/{published['anchor_sha256'][:16]}/anchor.png"
+
+    old = client.get(f"/media/{bundle}/action.mp4")  # the shape before MC1: still answers, never immutable
+    assert old.status_code == 200 and old.content == ACTION_BYTES
+    assert old.headers["cache-control"] == "no-cache" and old.headers["etag"] == f'"{sha}"'
+    assert client.get(f"/media/{bundle}/action.mp4", headers={"If-None-Match": f'"{sha}"'}).status_code == 304
+    assert client.head(f"/media/{bundle}/action.mp4").headers["cache-control"] == "no-cache"
+    head = client.head(published["action_url"])
+    assert head.status_code == 200 and head.headers["cache-control"] == "private, max-age=31536000, immutable"
+
+    preview = client.get("/api/state").json()["preview"]
+    image = client.get(preview["url"])
+    assert image.status_code == 200 and hashlib.sha256(image.content).hexdigest() == preview["sha256"]
+    assert image.headers["cache-control"] == "private, max-age=31536000, immutable"
+    plain = client.get(f"/media/{preview['id']}/image.png")
+    assert plain.status_code == 200 and plain.headers["cache-control"] == "no-cache"
+
+
+def _urls(value) -> list[str]:
+    if isinstance(value, dict):
+        return [u for v in value.values() for u in _urls(v)]
+    if isinstance(value, list):
+        return [u for v in value for u in _urls(v)]
+    return [value] if isinstance(value, str) and value.startswith(("/media/", "/cast/", "/lora-references/",
+                                                                    "/training/")) else []  # fmt: skip
+
+
+def test_every_immutable_response_is_named_by_its_url(client, rig, published) -> None:
+    """Post-S13 MC1, the rule: a response marked immutable has a URL that names exactly its bytes (their content tag);
+    every media URL the views hand out carries one."""
+    rig.wait_published(client.post("/api/scene", json={"instruction": "set the table"}).json()["revision"])
+    views = [client.get("/api/state").json(), client.get("/api/scenes").json()]
+    views += [client.get(f"/api/scenes/{s['epoch']}").json() for s in views[1]["scenes"]]
+    urls = sorted({u for view in views for u in _urls(view)})
+    assert any(u.endswith("/action.mp4") for u in urls) and any(u.endswith("/anchor.png") for u in urls)
+    assert any(u.endswith("/image.png") for u in urls) and any(u.endswith("/action.fmp4") for u in urls)
+    for url in urls:
+        assert re.fullmatch(r"/media/[A-Za-z0-9_-]+/[0-9a-f]{16}/[A-Za-z0-9][A-Za-z0-9._-]*", url), url
+        got = client.get(url)
+        if url.endswith("/action.fmp4"):
+            assert got.status_code == 503  # this rig has no FFmpeg (the remux is the browser contract's)
+            continue
+        assert got.status_code == 200, url
+        assert got.headers["cache-control"] == "private, max-age=31536000, immutable", url
+        assert url.split("/")[3] == hashlib.sha256(got.content).hexdigest()[:16], url
+
+
 @pytest.mark.parametrize(
     "path",
     [
@@ -834,11 +891,23 @@ def test_media_ranges_etag_and_cache_headers(client, published) -> None:
         "/media/{upload}.png/image.png",
         "/media/incoming_x/image.png",
         "/media/C:%5CWindows/win.ini",
+        # Post-S13 MC1: a tag names one file's bytes: another file's, another tag, a malformed one is not served.
+        "/media/{bundle}/{tag}/manifest.json",
+        "/media/{bundle}/{tag}/anchor.png",
+        "/media/{upload}/{tag}/image.png",
+        "/media/{bundle}/0000000000000000/action.mp4",
+        "/media/{bundle}/{TAG}/action.mp4",
+        "/media/{bundle}/{tag}0/action.mp4",
+        "/media/{bundle}/{short}/action.mp4",
+        "/media/{bundle}/{tag}/..%2Fmanifest.json",
+        "/media/e9999-r000001-action/{tag}/action.mp4",
+        "/media/{bundle}/{tag}/action.mp4/extra",
     ],
 )
 def test_media_rejects_unknown_ids_files_and_traversal(client, published, path) -> None:
     upload = client.get("/api/state").json()["preview"]["id"]
-    url = path.format(bundle=published["bundle_id"], upload=upload)
+    tag = published["action_url"].split("/")[3]
+    url = path.format(bundle=published["bundle_id"], upload=upload, tag=tag, TAG=tag.upper(), short=tag[:15])
     response = client.get(url)
     assert response.status_code == 404, (url, response.status_code)
 

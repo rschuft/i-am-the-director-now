@@ -254,6 +254,19 @@ def test_an_older_lora_gets_a_reference_image_chosen_in_the_cast(tmp_path) -> No
         ref = _actor_of(r.json(), aid)["lora_reference"]
         assert ref["origin"] == "chosen" and ref["photo_id"] == photo["photo_id"]
         assert c.get(ref["crop_url"]).content == c.get(photo["crop"]["url"]).content
+        # Post-S13 MC1: each file's URL carries its own content tag (a LoRA id can come back with another image) and
+        # is served immutable only under it; untagged it is revalidated; under another tag it is not served.
+        for key, name in (("url", "reference.png"), ("crop_url", "reference-crop.png")):
+            got = c.get(ref[key])
+            sha = hashlib.sha256(got.content).hexdigest()
+            assert ref[key] == f"/lora-references/actor_00000000000000ee-1/{name}?v={sha[:16]}"
+            assert got.headers["cache-control"] == "private, max-age=31536000, immutable"
+            assert got.headers["etag"] == f'"{sha}"'
+            plain = c.get(ref[key].split("?")[0])
+            assert plain.status_code == 200 and plain.headers["cache-control"] == "no-cache"
+            assert c.get(ref[key].split("?")[0], headers={"If-None-Match": f'"{sha}"'}).status_code == 304
+            assert c.get(ref[key].split("?")[0] + "?v=" + "f" * 16).status_code == 404
+        assert ref["url"] != ref["crop_url"].replace("reference-crop.png", "reference.png")  # each its own tag
         side = json.loads((rig.settings.trained_lora_dir / "actor_00000000000000ee-1" / "actor.json").read_text("utf-8"))
         assert side["actor"]["name"] == "Wren"  # filled where the sidecar had none
         # Deleting the photo: Wren still joins scenes with the LoRA's image.

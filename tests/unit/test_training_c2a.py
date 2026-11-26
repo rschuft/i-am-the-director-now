@@ -14,6 +14,7 @@ No GPU, no trainer: the driver processes are ``training_fakes.FakeChild``; the r
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import sys
@@ -306,8 +307,12 @@ def test_the_result_is_saved_with_the_lora_and_removed_with_it(tmp_path) -> None
         assert result["added_s"] == 15.5  # the prompt caching 12.5 s + two samples of 1.5 s
         assert job["stats"]["samples_added_s"] == 15.5 and job["stats"]["validation_setup_s"] == 12.5
         view = rig.runner.result_view(aid, lora)
-        assert view["comparison"]["without_url"] == f"/training/results/{lora}/step-00000.mp4"
-        assert [s["url"] for s in view["samples"]] == [f"/training/results/{lora}/step-0000{n}.mp4" for n in (0, 6)]
+
+        def tagged(name: str) -> str:  # post-S13 MC1: a sample's URL carries its content tag (the LoRA id may recur)
+            return f"/training/results/{lora}/{name}?v={hashlib.sha256((folder / name).read_bytes()).hexdigest()[:16]}"
+
+        assert view["comparison"]["without_url"] == tagged("step-00000.mp4")
+        assert [s["url"] for s in view["samples"]] == [tagged(f"step-0000{n}.mp4") for n in (0, 6)]
         assert rig.runner.result_view(aid, None) is None and rig.runner.result_view(aid, "ben-v1") is None
         assert export.result_file(rig.settings.training_dir, lora, "step-00006.mp4") == folder / "step-00006.mp4"
         for name in ("result.json", "../result.json", "step-00003.mp4", "step-00006.mp4.tmp"):
@@ -339,6 +344,15 @@ def test_the_cast_shows_the_result_and_serves_only_its_samples(tmp_path) -> None
         assert result["comparison"]["with_step"] == 6 and result["model"] == "LTX-2.5 dev"
         clip = c.get(result["comparison"]["with_url"])
         assert clip.status_code == 200 and clip.headers["content-type"] == "video/mp4" and clip.content[4:8] == b"ftyp"
+        # Post-S13 MC1: immutable only under the tag of exactly these bytes; untagged: revalidated; another tag: 404.
+        sha = hashlib.sha256(clip.content).hexdigest()
+        assert result["comparison"]["with_url"].endswith(f"?v={sha[:16]}")
+        assert clip.headers["cache-control"] == "private, max-age=31536000, immutable" and clip.headers["etag"] == f'"{sha}"'
+        plain = result["comparison"]["with_url"].split("?")[0]
+        untagged = c.get(plain)
+        assert untagged.status_code == 200 and untagged.headers["cache-control"] == "no-cache"
+        assert c.get(plain, headers={"If-None-Match": f'"{sha}"'}).status_code == 304
+        assert c.get(f"{plain}?v={'0' * 16}").status_code == 404 and c.get(f"{plain}?v=nothex").status_code == 404
         for bad in (f"/training/results/ada-0001/result.json", f"/training/results/ada-0001/step-00003.mp4",
                     "/training/results/ben-v1/step-00000.mp4", f"/training/results/{aid}-9/step-00000.mp4"):
             assert c.get(bad).status_code == 404, bad

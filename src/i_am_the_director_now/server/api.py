@@ -82,10 +82,14 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          its words, the worker's warm-up and the last early action).
 ``POST /api/playback``   Browser lease heartbeat/release (:mod:`..media.leases`), journaled
                          in SQLite by the runtime; the S12 reclaimer never retires leased media.
-``GET /media/{id}/{file}`` Published bundle files (manifest-listed names only) and the
-                         normalized upload (``upload_<hex>/image.png``); HTTP ranges,
-                         SHA-256 ETag, ``Cache-Control: private``. ``action.fmp4`` is the bundle's
-                         action remuxed for the player's gapless buffer (:mod:`..media.stream`).
+``GET /media/{id}/{tag}/{file}`` Published bundle files (manifest-listed names only) and the
+                         normalized upload (``upload_<hex>/image.png``); HTTP ranges, SHA-256 ETag.
+                         Post-S13 MC1: ``tag`` is the file's content tag (:mod:`..media.cache_policy`, the first 16
+                         hex digits of its SHA-256; ``action.fmp4``: of ``action.mp4``), the only URL shape the views
+                         hand out, served ``immutable`` and only while the file has that hash (else 404). The old
+                         ``/media/{id}/{file}`` still answers, ``no-cache`` (its ids restart after a reset).
+                         ``action.fmp4`` is the bundle's action remuxed for the player's gapless buffer
+                         (:mod:`..media.stream`).
 ``/api/cast``             The cast (post-S13 L1a): ``GET`` every actor with its photos, boxes, crops,
                          captions and caption progress; ``POST /api/cast/actors`` ``{"name"}``; ``PATCH
                          /api/cast/actors/{id}`` ``{"name", "trigger", "lora", "lora_training"}``; ``DELETE``
@@ -191,6 +195,7 @@ from i_am_the_director_now.media.anchors import (
     AnchorError,
     sha256_file,
 )
+from i_am_the_director_now.media import cache_policy
 from i_am_the_director_now.media.bundle import BundleError, read_published_bundle
 from i_am_the_director_now.media.export import (
     EXPORT_DIR,
@@ -233,7 +238,6 @@ _KEY_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")  # media.bundle publish rule
 _FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 UPLOAD_FILE = "image.png"
-MEDIA_CACHE_CONTROL = "private, max-age=31536000, immutable"  # content ids are immutable
 ACTION_FILE = "action.mp4"
 CONTENT_TYPES = {".mp4": "video/mp4", ".png": "image/png"}
 NO_STORE = {"Cache-Control": "no-store"}
@@ -275,8 +279,10 @@ def _json(body: Any, status: int = 200, headers: dict[str, str] | None = None) -
     return JSONResponse(body, status_code=status, headers={**NO_STORE, **(headers or {})})
 
 
-def media_url(media_id: str, file_name: str) -> str:
-    return f"/media/{media_id}/{file_name}"
+def media_url(media_id: str, file_name: str, sha256: str) -> str:
+    """The URL of a media file whose bytes have the SHA-256 ``sha256`` (post-S13 MC1: it carries their content tag;
+    ``action.fmp4``: the tag of ``action.mp4``, the bytes it is remuxed from)."""
+    return f"/media/{media_id}/{cache_policy.tag(sha256)}/{file_name}"
 
 
 # --- media resolution --------------------------------------------------------------------
@@ -385,14 +391,15 @@ class MediaLibrary:
         manifest = self.manifest(bundle_id)
         if manifest is None:
             return None
-        by_role = {record.get("role"): name for name, record in manifest["files"].items()}
+        files = manifest["files"]
+        by_role = {record.get("role"): name for name, record in files.items()}
         action = by_role.get("action_video")
         anchor = manifest["anchor"]
         return {
             "bundle_id": bundle_id,
             "kind": manifest["kind"],
-            "action_url": media_url(bundle_id, action) if action else None,
-            "anchor_url": media_url(bundle_id, anchor["file"]),
+            "action_url": media_url(bundle_id, action, files[action]["sha256"]) if action else None,
+            "anchor_url": media_url(bundle_id, anchor["file"], anchor["sha256"]),
             "anchor_sha256": anchor["sha256"],
         }
 
@@ -402,11 +409,14 @@ class MediaLibrary:
         if view is None or view["action_url"] is None:
             return None
         timing = self._action_timing(bundle_id)
-        if timing is None:
+        manifest = self.manifest(bundle_id)
+        if timing is None or manifest is None:
             return None
         frames, fps = timing
+        # Post-S13 MC1: the fragmented MP4 is remuxed from the action file, so its URL carries that file's content tag.
+        action_sha = next(r["sha256"] for r in manifest["files"].values() if r.get("role") == "action_video")
         return {"bundle_id": bundle_id, "revision": revision, "action_url": view["action_url"],
-                "stream_url": media_url(bundle_id, STREAM_FILE), "frames": frames, "fps": fps,
+                "stream_url": media_url(bundle_id, STREAM_FILE, action_sha), "frames": frames, "fps": fps,
                 "duration_s": frames / fps}  # fmt: skip
 
     def segment_timing(self, bundle_id: str) -> tuple[int, int] | None:
@@ -444,9 +454,9 @@ class MediaLibrary:
         upload_id = Path(preview.path).stem
         if not UPLOAD_ID_RE.match(upload_id) or Path(preview.path).name != f"{upload_id}.png":
             return None
-        with self._lock:
-            self._upload_sha[upload_id] = preview.sha256
-        return {"id": upload_id, "url": media_url(upload_id, UPLOAD_FILE), "sha256": preview.sha256}
+        # Post-S13 MC1: the record's hash only names the URL; what is served under it is hashed from the file itself
+        # (once per upload, :meth:`_resolve_upload`), so an upload that no longer has that hash is not served there.
+        return {"id": upload_id, "url": media_url(upload_id, UPLOAD_FILE, preview.sha256), "sha256": preview.sha256}
 
 
 # --- idempotent submissions --------------------------------------------------------------
@@ -989,7 +999,7 @@ def _reference_fields(slot: int, ref: ReferenceImage, loras: dict[str, IdentityL
     return {
         "ref_id": ref.ref_id, "slot": slot, "role": ref.role, "label": ref.label, "sha256": ref.sha256,
         "width": ref.width, "height": ref.height, "status": ref.status,
-        "url": None if ref.status == refs.STATUS_MISSING else media_url(ref.ref_id, UPLOAD_FILE),
+        "url": None if ref.status == refs.STATUS_MISSING else media_url(ref.ref_id, UPLOAD_FILE, ref.sha256),
         # Post-S13 I6: the bound identity LoRA (bound with its trigger, or unavailable and why); None: unbound.
         "lora": None if ref.lora_id is None else refs.binding_record(ref.lora_id, loras or {}),
     }  # fmt: skip
@@ -2091,9 +2101,12 @@ def create_app(
         if found is None:
             raise HTTPException(404, "no such cast image")
         path, sha = found
-        headers = {"ETag": f'"{sha}"', "Cache-Control": MEDIA_CACHE_CONTROL, "X-Content-Type-Options": "nosniff"}
-        tags = {t.strip().removeprefix("W/") for t in (request.headers.get("if-none-match") or "").split(",")}
-        if f'"{sha}"' in tags:
+        # Post-S13 MC1: immutable as before: every name the cast serves is written once and never reused (an actor's
+        # id and a photo's are 64 random bits; a crop's and a view's file name adds 64 more since MC1, 32 before; a
+        # card's names 64 bits of its hash), and it is served only while the cast's record names it with this hash.
+        etag = f'"{sha}"'
+        headers = cache_policy.headers(etag, immutable=True)
+        if cache_policy.not_modified(request.headers.get("if-none-match"), etag):
             return Response(status_code=304, headers=headers)
         return FileResponse(path, media_type="image/png", headers=headers)
 
@@ -2108,31 +2121,54 @@ def create_app(
         return _cast_change(lambda: cast_library().restore_lora_actor(lora_id, loaded_loras()))
 
     @app.get("/lora-references/{lora_id}/{file_name}")
-    def lora_reference_file(lora_id: str, file_name: str) -> Response:
-        """Post-S13 P3: a LoRA's reference image (the photo or its crop)."""
-        refs = getattr(getattr(runtime(), "cast", None), "lora_refs", None)
+    def lora_reference_file(lora_id: str, file_name: str, request: Request) -> Response:
+        """Post-S13 P3: a LoRA's reference image (the photo or its crop).
+
+        Post-S13 MC1: a LoRA's id can come back with another image (another install, a reset, a replaced reference), so
+        the URL the views hand out carries the file's content tag (``?v=<tag>``, ``cast/library.py``): served
+        immutable only under the tag of the file's current hash (another tag: 404); without one, ``no-cache``."""
+        from i_am_the_director_now.cast.lora_references import PHOTO_FILE
+
+        lora_refs = getattr(getattr(runtime(), "cast", None), "lora_refs", None)
         try:
-            path = None if refs is None else refs.file(lora_id, file_name)
+            path = None if lora_refs is None else lora_refs.file(lora_id, file_name)
+            ref = None if path is None else lora_refs.get(lora_id)  # the sidecar's hashes, verified against the files
         except ValueError:
-            path = None
-        if path is None:
+            path = ref = None
+        sha = None if ref is None else ref.get("photo_sha256" if file_name == PHOTO_FILE else "crop_sha256")
+        if path is None or not isinstance(sha, str):
             raise HTTPException(404, "no such reference image")
-        return FileResponse(path, media_type="image/png", headers={"Cache-Control": MEDIA_CACHE_CONTROL,
-                                                                    "X-Content-Type-Options": "nosniff"})  # fmt: skip
+        return _tagged_file(request, path, "image/png", sha)
+
+    def _tagged_file(request: Request, path: Path, media_type: str, sha256: str) -> Response:
+        """A file whose URL may carry its content tag as ``?v=`` (post-S13 MC1): with the tag of ``sha256``,
+        immutable; without one, revalidated (``no-cache``); with another tag, 404 (the URL names other bytes)."""
+        version = request.query_params.get(cache_policy.VERSION_PARAM)
+        if version is not None and not cache_policy.names(version, sha256):
+            raise HTTPException(404, "no such file version")
+        etag = f'"{sha256}"'
+        headers = cache_policy.headers(etag, immutable=version is not None)
+        if cache_policy.not_modified(request.headers.get("if-none-match"), etag):
+            return Response(status_code=304, headers=headers)
+        return FileResponse(path, media_type=media_type, headers=headers)
 
     @app.get("/training/results/{lora_id}/{file_name}")
-    def training_result_file(lora_id: str, file_name: str) -> Response:
-        """Post-S13 C2a: a sample clip of a trained LoRA's result (only the files its result.json names)."""
+    def training_result_file(lora_id: str, file_name: str, request: Request) -> Response:
+        """Post-S13 C2a: a sample clip of a trained LoRA's result (only the files its result.json names).
+
+        Post-S13 MC1: a LoRA id (``<name>-<4 hex>``) can come back with other samples after a reset or on another
+        install, so the views' URLs carry the clip's content tag (``?v=``, ``training/jobs.py``); the clip served is
+        hashed here, so a tag is honoured only for exactly these bytes (:func:`_tagged_file`)."""
         from i_am_the_director_now.training import export
 
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,63}", lora_id):  # post-S13 P3: any LoRA id
             raise HTTPException(404, "no such training result")
         path = export.result_file(Path(settings.training_dir), lora_id, file_name)
-        if path is None:
+        sha = None if path is None else cache_policy.sha256_file(path)
+        if path is None or sha is None:
             raise HTTPException(404, "no such training result")
         media = "video/mp4" if path.suffix == ".mp4" else "image/png"
-        return FileResponse(path, media_type=media, headers={"Cache-Control": MEDIA_CACHE_CONTROL,
-                                                             "X-Content-Type-Options": "nosniff"})  # fmt: skip
+        return _tagged_file(request, path, media, sha)
 
     @app.get("/training/jobs/{job_id}/prepared/{file_name}")
     def training_prepared_file(job_id: str, file_name: str) -> Response:
@@ -2144,7 +2180,9 @@ def create_app(
         path = runner.prepared_file(job_id, file_name)
         if path is None:
             raise HTTPException(404, "no such prepared image")
-        return FileResponse(path, media_type="image/png", headers={"Cache-Control": MEDIA_CACHE_CONTROL,
+        # Post-S13 MC1: immutable as before: a job id is 64 random bits and its prepared images are written once by its
+        # own background step (removed with the job, never rewritten), so the URL names these bytes on any state.
+        return FileResponse(path, media_type="image/png", headers={"Cache-Control": cache_policy.IMMUTABLE,
                                                                    "X-Content-Type-Options": "nosniff"})  # fmt: skip
 
     # -- preferences and playback ---------------------------------------------------------
@@ -2479,19 +2517,27 @@ def create_app(
 
     # -- media -----------------------------------------------------------------------------
 
+    @app.api_route("/media/{media_id}/{content}/{file_name}", methods=["GET", "HEAD"])
+    def media(media_id: str, content: str, file_name: str, request: Request) -> Response:
+        """Post-S13 MC1: the URL the views hand out; ``content`` is the file's content tag (``action.fmp4``: of
+        ``action.mp4``). Immutable, and served only while the file has that hash."""
+        return _media(media_id, file_name, request, content)
+
     @app.api_route("/media/{media_id}/{file_name}", methods=["GET", "HEAD"])
-    def media(media_id: str, file_name: str, request: Request) -> Response:
+    def media_untagged(media_id: str, file_name: str, request: Request) -> Response:
+        """The URL shape before MC1 (no content tag): still served, but revalidated (``no-cache``), never immutable,
+        because its ids are unique only within one database and media tree."""
+        return _media(media_id, file_name, request, None)
+
+    def _media(media_id: str, file_name: str, request: Request, content: str | None) -> Response:
         stream = file_name == STREAM_FILE
         resolved = library().resolve(media_id, ACTION_FILE if stream else file_name)
-        if resolved is None:
+        if resolved is None or (content is not None and not cache_policy.names(content, resolved.sha256)):
             raise HTTPException(404, "no such media")
         etag = f'"{resolved.sha256}-fmp4"' if stream else f'"{resolved.sha256}"'
-        headers = {"ETag": etag, "Cache-Control": MEDIA_CACHE_CONTROL, "X-Content-Type-Options": "nosniff"}
-        if_none_match = request.headers.get("if-none-match")
-        if if_none_match is not None:
-            tags = {t.strip().removeprefix("W/") for t in if_none_match.split(",")}
-            if etag in tags or "*" in tags:
-                return Response(status_code=304, headers=headers)
+        headers = cache_policy.headers(etag, immutable=content is not None)
+        if cache_policy.not_modified(request.headers.get("if-none-match"), etag):
+            return Response(status_code=304, headers=headers)
         if stream:
             tools = getattr(runtime().media, "tools", None)
             if tools is None:

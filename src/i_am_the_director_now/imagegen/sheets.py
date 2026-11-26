@@ -42,7 +42,8 @@ from i_am_the_director_now.persistence.cast import CastRows
 from i_am_the_director_now.persistence.sheets import SheetRows
 
 ACTOR_ID_RE = re.compile(r"^actor_[0-9a-f]{16}$")
-FILE_RE = re.compile(r"^sheet-(face|front|three_quarter|side|back|card)-[0-9a-f]{8}\.png$")
+# A view's or card's token: 16 hex digits since post-S13 MC1 (8 before; such names stay valid).
+FILE_RE = re.compile(r"^sheet-(face|front|three_quarter|side|back|card)-(?:[0-9a-f]{8}|[0-9a-f]{16})\.png$")
 CARD = "card"
 
 
@@ -132,7 +133,7 @@ class SheetLibrary:
         with self._lock:
             self.actor_name(actor_id)
             folder = self.actor_folder(actor_id)
-            name = f"sheet-{kind}-{uuid.uuid4().hex[:8]}.png"
+            name = f"sheet-{kind}-{uuid.uuid4().hex[:16]}.png"  # post-S13 MC1: 64 random bits (served immutable)
             target = folder / name
             tmp = target.with_name(name + ".tmp")
             shutil.copyfile(png, tmp)
@@ -193,7 +194,7 @@ class SheetLibrary:
         image, boxes = cards.compose({k: folder / views[k]["file"] for k in recipe.VIEWS})
         data = cards.png_bytes(image)
         sha = hashlib.sha256(data).hexdigest()
-        name = f"sheet-{CARD}-{sha[:8]}.png"
+        name = f"sheet-{CARD}-{sha[:16]}.png"  # post-S13 MC1: 64 bits of its hash (served immutable)
         tmp = folder / (name + ".tmp")
         tmp.write_bytes(data)
         os.replace(tmp, folder / name)

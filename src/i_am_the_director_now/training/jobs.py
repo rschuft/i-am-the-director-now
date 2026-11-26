@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from i_am_the_director_now.childproc import ManagedChild, child_environment, crash_excerpt, describe_exit_code
+from i_am_the_director_now.media import cache_policy
 from i_am_the_director_now.persistence.training import TERMINAL, TrainingRows
 from i_am_the_director_now.training import backgrounds, dataset, export, health, recipe
 
@@ -952,16 +953,25 @@ class TrainingRunner:
         result = export.read_result(Path(self.settings.training_dir), lora_id)
         if result is None or result.get("actor_id") != actor_id:  # post-S13 P3: by the result, whatever the LoRA's name
             return None
-        url = f"/training/results/{lora_id}/"
+        training_dir = Path(self.settings.training_dir)
+
+        def url(name: str) -> str:
+            # Post-S13 MC1: the clip's content tag in its URL (the route serves it immutable only for these bytes): a
+            # LoRA id can come back with other samples after a reset or on another install.
+            plain = f"/training/results/{lora_id}/{name}"
+            path = export.result_file(training_dir, lora_id, name)
+            sha = None if path is None else _RESULT_DIGESTS.sha256(path)
+            return plain if sha is None else cache_policy.versioned(plain, sha)
+
         loss = [p for p in result.get("loss") or [] if _finite(p[1]) is not None]  # post-S13 T2: JSON-safe
         stride = max(1, len(loss) // RESULT_LOSS_POINTS)
         comparison = result.get("comparison")
         if comparison:
             comparison = {**{k: v for k, v in comparison.items() if k not in ("with", "without")},
-                          "without_url": url + comparison["without"], "with_url": url + comparison["with"]}  # fmt: skip
+                          "without_url": url(comparison["without"]), "with_url": url(comparison["with"])}  # fmt: skip
         return {"lora_id": lora_id, "job_id": result.get("job_id"), "steps": result.get("steps"),
                 "prepared": self.prepared_view(result.get("job_id")),  # post-S13 C2c: the images it trained on
-                "loss": loss[::stride], "samples": [{"step": s["step"], "url": url + s["file"]}
+                "loss": loss[::stride], "samples": [{"step": s["step"], "url": url(s["file"])}
                                                     for s in result.get("samples") or ()],
                 "comparison": comparison, "added_s": result.get("added_s"), "model": result.get("model")}  # fmt: skip
 
@@ -977,6 +987,7 @@ MASKS_LABEL = "Finding the person in each photo"  # post-S13 C2d: the loss masks
 DESCRIBING_LABEL = "Describing what is trained"  # post-S13 C2e: the captions of the prepared images
 JOB_ID = re.compile(r"^train_[0-9a-f]{16}$")
 RESULT_LOSS_POINTS = 300  # loss points the Cast's curve gets
+_RESULT_DIGESTS = cache_policy.FileDigests()  # post-S13 MC1: the samples' content tags for their URLs
 
 
 def samples_added_s(live: _Live) -> float | None:

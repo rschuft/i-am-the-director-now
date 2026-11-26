@@ -236,19 +236,21 @@ export function position(state: PlaybackState): { index: number; total: number }
   return at < 0 ? null : { index: at + 1, total: state.segments.length };
 }
 
-/** ``/media/<id>/<file>`` -> ``<id>/<file>`` (the playback lease key), else null. */
+/** ``/media/<id>/<tag>/<file>`` -> ``<id>/<file>`` (the playback lease key), else null. Post-S13 MC1: a media URL
+ *  carries its file's content tag (16 hex digits); the lease key names the file by its id alone. */
 export function mediaKey(url: string | null): string | null {
   if (!url) return null;
-  const match = /^\/media\/([A-Za-z0-9_-]+)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/.exec(url);
+  const match = /^\/media\/([A-Za-z0-9_-]+)\/(?:[0-9a-f]{16}\/)?([A-Za-z0-9][A-Za-z0-9._-]*)$/.exec(url);
   return match ? `${match[1]}/${match[2]}` : null;
 }
 
 /** Media the page holds now: the preview, the segment on screen and the one after it. */
 export function heldMedia(state: PlaybackState): string[] {
-  const held: (string | null)[] = [state.current === null ? state.preview : null];
+  const keys: string[] = [];
+  const preview = state.current === null ? mediaKey(state.preview) : null;
+  if (preview !== null) keys.push(preview);
   for (const segment of [currentSegment(state), nextSegment(state)]) {
-    if (segment) held.push(`/media/${segment.bundleId}/action.mp4`);
+    if (segment) keys.push(`${segment.bundleId}/action.mp4`); // the lease names the bundle's action file
   }
-  const keys = held.map(mediaKey).filter((k): k is string => k !== null);
   return [...new Set(keys)];
 }
