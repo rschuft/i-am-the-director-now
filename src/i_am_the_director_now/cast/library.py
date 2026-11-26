@@ -15,6 +15,10 @@ The app detects and proposes; the user only corrects:
   crop SHA-256 (+ director and request revision); a caption the user edited is never overwritten. The trainer's
   caption is ``"<trigger> " + caption``.
 
+Post-S13 P1: a **portrait** made by the actor's LoRA (``cast/portrait.py``) is a photo too, added by
+:meth:`CastLibrary.add_portrait` exactly as an upload (the detector's box and crop) and marked with its
+``portrait_json`` (the LoRA id and how it was rendered).
+
 Files live in the cast folder only (outside the media tree, so the media reclaimer never removes them); rows in
 SQLite (``persistence/cast.py``). Nothing here logs a name, a caption or a photo path.
 """
@@ -277,6 +281,19 @@ class CastLibrary:
             if len(faces) == 1:
                 self._set_box(photo_id, face=0, framing=geo.HEAD, origin="proposed")
             return self.photo_view(photo_id)
+
+    def add_portrait(self, actor_id: str, frame: Path, record: dict[str, Any]) -> dict[str, Any] | None:
+        """Add a frame of a portrait rendered with the actor's LoRA (post-S13 P1, ``cast/portrait.py``) as one of their
+        photos, already cropped: stored and boxed exactly as an uploaded photo (:meth:`add_photo`, the face detector
+        choosing its head-and-shoulders box), and marked with ``record`` (the LoRA id and how it was rendered). Returns
+        its view, or None when the detector does not find exactly one face in it (nothing is kept)."""
+        photo = self.add_photo(actor_id, frame)
+        with self._lock:
+            if photo["crop"] is None or len(photo["faces"]) != 1:
+                self.remove_photo(photo["photo_id"])
+                return None
+            self.rows.update_photo(photo["photo_id"], {"portrait_json": _json(record)})
+            return self.photo_view(photo["photo_id"])
 
     def _detect(self, path: Path) -> tuple[list[geo.Face], str | None, str | None]:
         det = self.detector()
@@ -575,6 +592,8 @@ class CastLibrary:
             "caption_origin": row["caption_origin"], "caption_status": caption_status,
             "caption_error": row["caption_error"],
             "training_caption": f"{trigger} {row['caption']}" if row["caption"] else None,
+            # Post-S13 P1: a frame of a portrait the app rendered with the actor's LoRA (its id, seed, frame), or None.
+            "portrait": _loads(row.get("portrait_json"), None),
         }  # fmt: skip
 
     def actor_view(self, actor_id: str, loaded: Sequence[str] = ()) -> dict[str, Any]:

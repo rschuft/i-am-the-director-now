@@ -818,6 +818,37 @@ export interface CastPhoto {
   caption_status: "queued" | "drafting" | "failed" | "done" | null;
   caption_error: string | null;
   training_caption: string | null;
+  portrait?: PortraitRecord | null; // post-S13 P1: a frame of a portrait rendered with the actor's LoRA
+}
+
+/** Post-S13 P1: how a portrait photo was made (the LoRA, the render's seed and the frame taken). */
+export interface PortraitRecord {
+  lora_id: string;
+  seed: number;
+  frame?: number;
+  score?: number;
+}
+
+/** Post-S13 P1: a portrait job (running, or an actor's last one this launch). */
+export interface PortraitJob {
+  job_id: string;
+  actor_id: string;
+  lora_id: string;
+  state: "queued" | "pausing" | "rendering" | "choosing" | "done" | "no_face" | "failed";
+  label: string;
+  phase: string | null;
+  step: number | null;
+  steps: number | null;
+  message: string | null;
+  running: boolean;
+  after_training: boolean;
+}
+
+export interface PortraitsView {
+  available: boolean;
+  running: PortraitJob | null;
+  last: Record<string, PortraitJob>;
+  paused_note: string | null;
 }
 
 export interface CastActor {
@@ -1047,6 +1078,7 @@ export interface CastView {
   limits?: { actors: number; photos: number; name_chars: number; image_bytes: number; upscale_side: number };
   training?: TrainingView | null; // post-S13 L1b
   sheets?: SheetsView | null; // post-S13 L1c
+  portraits?: PortraitsView | null; // post-S13 P1
   renders_paused?: string | null;
 }
 
@@ -1111,6 +1143,11 @@ export function removeCastPhoto(photoId: string): Promise<CastView> {
 /** Post-S13 L1b: train the actor's identity LoRA (the job runs in the background; the cast view reports it). */
 export function trainActor(actorId: string): Promise<CastView> {
   return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/train`, { method: "POST", body: "{}", headers: JSON_HEADERS });
+}
+
+/** Post-S13 P1: render a portrait with the actor's LoRA; a frame of it becomes one of their photos. */
+export function makePortrait(actorId: string): Promise<CastView> {
+  return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/portrait`, { method: "POST", body: "{}", headers: JSON_HEADERS });
 }
 
 export function cancelTraining(): Promise<CastView> {

@@ -116,6 +116,10 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          the image model or where to put one) and each actor's ``sheet`` (views, card).
                          ``POST /api/references/actor`` ``{"actor"}`` fills a subject of the current scene from
                          an actor; ``POST /api/seed`` takes a ``cast`` part (a JSON list of actor ids).
+                         Post-S13 P1: ``POST /api/cast/actors/{id}/portrait`` renders a portrait with the actor's
+                         LoRA and adds a frame of it to their photos (``cast/portrait.py``; 409 with the reason);
+                         ``GET /api/cast`` carries ``portraits`` (the job, each actor's last one) and each photo's
+                         ``portrait`` (the LoRA that made it, or null).
 ``GET /api/scenes``      The timeline (post-S13 D7): every scene epoch, newest first (words, starting image,
                          playable and missing segments, duration); ``GET /api/scenes/{epoch}`` one scene's
                          segments (as the player loads them), missing segments and history; ``GET /api/history``
@@ -1912,12 +1916,15 @@ def create_app(
 
         runner = getattr(runtime(), "training", None)
         sheets = getattr(runtime(), "sheets", None)
+        portraits = getattr(runtime(), "portraits", None)
 
         def change() -> None:
             if runner is not None and runner.training_actor() == actor_id:
                 raise CastRejected("this actor's LoRA is training; cancel the training first")
             if sheets is not None and sheets.sheet_actor() == actor_id:
                 raise CastRejected("this actor's reference sheet is being made; cancel it first")
+            if portraits is not None and portraits.portrait_actor() == actor_id:  # post-S13 P1
+                raise CastRejected("this actor's portrait is being made; delete the actor when it is done")
             cast_library().delete_actor(actor_id)
             if runner is not None:
                 runner.actor_deleted(actor_id)
@@ -1935,6 +1942,23 @@ def create_app(
         except KeyError:
             return _json({"detail": "no such actor in the cast"}, 404)
         except TrainingRejected as exc:
+            return _json({"detail": str(exc), **cast_body()}, 409)
+        return _json(cast_body(), 202)
+
+    @app.post("/api/cast/actors/{actor_id}/portrait")
+    def make_portrait(actor_id: str) -> JSONResponse:
+        """Post-S13 P1: render a portrait with the actor's LoRA and add a frame of it to their photos (in the
+        background; 409 with the reason when it cannot start now)."""
+        from i_am_the_director_now.cast.portrait import PortraitRejected
+
+        runner = getattr(runtime(), "portraits", None)
+        if runner is None:
+            raise HTTPException(409, "portraits are not available in this runtime")
+        try:
+            runner.start(actor_id)
+        except KeyError:
+            return _json({"detail": "no such actor in the cast"}, 404)
+        except PortraitRejected as exc:
             return _json({"detail": str(exc), **cast_body()}, 409)
         return _json(cast_body(), 202)
 

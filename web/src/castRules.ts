@@ -125,9 +125,34 @@ export function castPickerNote(total: number, ready: number): string | null {
     : `None of the ${total} actors has a cropped photo yet: open Cast and choose a photo's box to use one here.`;
 }
 
+/** Post-S13 P1: the scene pickers' line for actors with a LoRA but no cropped photo (they are not offered: a scene slot
+ * is filled from a cropped photo); null when there are none. */
+export function portraitlessNote(actors: { name: string; ready: number; lora_id: string | null }[]): string | null {
+  const names = actors.filter((a) => a.ready === 0 && a.lora_id).map((a) => a.name);
+  if (names.length === 0) return null;
+  const who = names.length === 1 ? `${names[0]} has` : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]} have`;
+  return `${who} a LoRA but no cropped photo yet, so ${names.length === 1 ? "is" : "are"} not offered here: open Cast and press Make portrait to render one with the LoRA.`;
+}
+
+/** Post-S13 P1: an actor's LoRA as far as a portrait is concerned: bound, loaded in this launch, a portrait being made. */
+export interface PortraitLora {
+  id: string | null;
+  loaded: boolean | null;
+  making: boolean;
+}
+
 /** Where and how an actor is used next (post-S13 C2e; the Owner: "Once closed, the cast modal closes and I have the
- * option of loading a reference image, but it's otherwise not clear"). ``hasScene``: a scene is running. */
-export function sceneUseText(name: string, ready: number, hasScene: boolean): string {
+ * option of loading a reference image, but it's otherwise not clear"). ``hasScene``: a scene is running. Post-S13 P1
+ * (the Owner: "When there's a lora to bind, but no reference photos, the Cast gets confused"): an actor with a LoRA and
+ * no cropped photo is told how to get a portrait from the LoRA, or that one is being made. */
+export function sceneUseText(name: string, ready: number, hasScene: boolean, lora?: PortraitLora): string {
+  if (ready === 0 && lora?.id) {
+    if (lora.making) return `A portrait of ${name} is being made with their LoRA: once it is added to the photos, ${name} can join a scene.`;
+    if (lora.loaded) {
+      return `${name} has a LoRA but no cropped photo yet, and a scene needs one: press Make portrait to render a photo with the LoRA (or add a photo and choose its box).`;
+    }
+    return `${name} can join a scene once a photo is cropped (choose its box above). Their LoRA is not loaded in this launch, so no portrait can be made with it now.`;
+  }
   if (ready === 0) return `${name} can join a scene once a photo is cropped (choose its box above).`;
   if (!hasScene) {
     return `To use ${name}: close the Cast, choose the starting image, pick ${name} under Cast below it, then Start scene.`;
@@ -138,9 +163,11 @@ export function sceneUseText(name: string, ready: number, hasScene: boolean): st
   );
 }
 
-/** What a scene with the actor uses of their LoRA (post-S13 C2e). ``loaded``: loaded in this launch. */
-export function loraUseText(name: string, loraId: string | null, loaded: boolean | null): string {
+/** What a scene with the actor uses of their LoRA (post-S13 C2e). ``loaded``: loaded in this launch. Post-S13 P1:
+ * without a cropped photo (``ready`` 0) the actor joins no scene yet, so the line does not promise one. */
+export function loraUseText(name: string, loraId: string | null, loaded: boolean | null, ready?: number): string {
   if (!loraId) return `LoRA: none, so scenes with ${name} use the photos only (Train LoRA below makes one).`;
+  if (loaded && ready === 0) return `LoRA ${loraId}: loaded; the scenes ${name} joins will use it, once ${name} has a cropped photo.`;
   if (loaded) return `LoRA ${loraId}: loaded, so every scene ${name} joins uses it (the app adds the trigger word).`;
   return `LoRA ${loraId}: bound but not loaded in this launch, so scenes do not use it yet: restart the app to load it.`;
 }
@@ -293,6 +320,45 @@ export function trainState(
 /** Photo pixels -> displayed pixels (and back) for an image shown ``shownWidth`` wide. */
 export function displayScale(photoWidth: number, shownWidth: number): number {
   return photoWidth > 0 ? shownWidth / photoWidth : 1;
+}
+
+// --- the portrait made by the LoRA (post-S13 P1) -----------------------------------------------------
+
+/** The text a portrait photo carries in the Cast. */
+export function portraitPhotoText(portrait: { lora_id: string } | null | undefined): string | null {
+  return portrait ? `Portrait made by LoRA ${portrait.lora_id}` : null;
+}
+
+interface PortraitJobLike {
+  state: string;
+  label: string;
+  phase: string | null;
+  step: number | null;
+  steps: number | null;
+}
+
+/** The running portrait's one-line progress: the phase, then the denoising step while the video model renders. */
+export function portraitProgressText(job: PortraitJobLike): string {
+  const parts = [job.label];
+  if (job.state === "rendering" && job.phase === "diffusion" && job.step !== null && job.steps) parts.push(`step ${job.step} of ${job.steps}`);
+  return parts.join(" · ");
+}
+
+/** Whether "Make portrait" can be pressed for an actor, and why not (null reason: nothing to say). */
+export function portraitState(
+  portraits: { available: boolean; running: { actor_id: string } | null } | null | undefined,
+  actor: { actor_id: string; lora_id: string | null; lora_loaded: boolean | null },
+  others: { training: boolean; sheet: boolean },
+): { enabled: boolean; reason: string | null } {
+  if (!actor.lora_id) return { enabled: false, reason: null };
+  if (!portraits?.available) return { enabled: false, reason: "Portraits are not available in this runtime." };
+  if (!actor.lora_loaded) return { enabled: false, reason: `LoRA ${actor.lora_id} is not loaded in this launch, so no portrait can be made with it now.` };
+  if (portraits.running) {
+    return { enabled: false, reason: portraits.running.actor_id === actor.actor_id ? null : "Another actor's portrait is being made; one is made at a time." };
+  }
+  if (others.training) return { enabled: false, reason: "A LoRA is training; make the portrait after it." };
+  if (others.sheet) return { enabled: false, reason: "A reference sheet is being made; make the portrait after it." };
+  return { enabled: true, reason: null };
 }
 
 // --- reference sheets (post-S13 L1c) -----------------------------------------------------------------

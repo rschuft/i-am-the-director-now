@@ -25,7 +25,7 @@ from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
 from i_am_the_director_now.persistence.sheets import SheetRows
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 
-from .schema_undo import UNDO_V18, UNDO_V12, UNDO_V13, UNDO_V14, UNDO_V15, UNDO_V16, UNDO_V17
+from .schema_undo import UNDO_V19, UNDO_V18, UNDO_V12, UNDO_V13, UNDO_V14, UNDO_V15, UNDO_V16, UNDO_V17
 from .test_cast import FakeDetector, PORTRAIT
 
 _spec = importlib.util.spec_from_file_location("imagegen_fakes", Path(__file__).with_name("imagegen_fakes.py"))
@@ -248,15 +248,15 @@ def test_a_changed_card_file_is_left_out(site) -> None:
 
 def test_migration_12_adds_the_sheet_tables_to_a_schema_11_database(tmp_path) -> None:
     store = _store(tmp_path)
-    assert store.schema_version() == SCHEMA_VERSION == 18
+    assert store.schema_version() == SCHEMA_VERSION == 19
     store.close()
     conn = sqlite3.connect(tmp_path / "data" / "state.sqlite3", isolation_level=None)
-    for statement in (*UNDO_V18, *UNDO_V17, *UNDO_V16, *UNDO_V15, *UNDO_V14, *UNDO_V13, *UNDO_V12):
+    for statement in (*UNDO_V19, *UNDO_V18, *UNDO_V17, *UNDO_V16, *UNDO_V15, *UNDO_V14, *UNDO_V13, *UNDO_V12):
         conn.execute(statement)
     conn.close()
     store = _store(tmp_path)
     try:
-        assert store.migration.from_version == 11 and store.migration.applied == (12, 13, 14, 15, 16, 17, 18)
+        assert store.migration.from_version == 11 and store.migration.applied == (12, 13, 14, 15, 16, 17, 18, 19)
         assert store.migration.backup is not None and store.migration.backup.name.startswith("state.sqlite3.v11-")
         tables = {r[0] for r in store._query("SELECT name FROM sqlite_master WHERE type = 'table'")}
         assert {"actor_sheet_views", "actor_sheets"} <= tables

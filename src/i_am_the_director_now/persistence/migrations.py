@@ -559,6 +559,14 @@ _V17 = (
 
 _V18 = ("ALTER TABLE sessions ADD COLUMN framing_json TEXT",)
 
+# --- migration 19: an actor's portrait made by their LoRA (post-S13 P1) -------------------------------------------------
+#
+# ``actor_photos.portrait_json``: the photo is a frame of a portrait the app rendered with the actor's identity LoRA
+# (``cast/portrait.py`` ``PortraitRunner``): the LoRA id, the render's seed, size and length, the frame taken and its face
+# score; NULL: a photo the user added.
+
+_V19 = ("ALTER TABLE actor_photos ADD COLUMN portrait_json TEXT",)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
     Migration(2, "model bundle selection per launch", _V2),
@@ -578,6 +586,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(16, "parts of a direction: each part's direction, index and count, and how it was split", _V16),
     Migration(17, "user deletes of scenes, segments and history: what went, id floors, the live scene ended", _V17),
     Migration(18, "where each scene's starting image was cut: the window and why (faces, centre or dragged)", _V18),
+    Migration(19, "an actor's portrait made by their LoRA: which photo is one, and how it was rendered", _V19),
 )
 SCHEMA_VERSION = MIGRATIONS[-1].version
 

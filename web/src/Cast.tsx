@@ -16,6 +16,7 @@ import {
   editActor,
   editCastPhoto,
   fetchCast,
+  makePortrait,
   makeSheet,
   redoSheetView,
   redraftCaption,
@@ -48,6 +49,9 @@ import {
   outfitProblem,
   outfitToSend,
   pickerOffersOutfit,
+  portraitPhotoText,
+  portraitProgressText,
+  portraitState,
   sheetFraction,
   sheetOutfitText,
   sheetProgressText,
@@ -112,6 +116,7 @@ function pending(view: CastView | null): boolean {
   if ((view.captions?.pending ?? 0) > 0) return true;
   if (view.training?.running) return true; // post-S13 L1b: follow the training job
   if (view.sheets?.running) return true; // post-S13 L1c: follow the reference sheet job
+  if (view.portraits?.running) return true; // post-S13 P1: follow the portrait job
   return (view.actors ?? []).some((a) => a.photos.some((p) => p.caption_status === "queued" || p.caption_status === "drafting"));
 }
 
@@ -216,6 +221,7 @@ export function CastScreen({ onClose, hasScene = false, hold = null }: CastScree
               <ActorList
                 actors={actors}
                 training={view.training?.running ?? null}
+                portrait={view.portraits?.running?.actor_id ?? null}
                 current={current?.actor_id ?? null}
                 busy={busy}
                 onSelect={setSelected}
@@ -259,13 +265,14 @@ export function CastScreen({ onClose, hasScene = false, hold = null }: CastScree
 interface ActorListProps {
   actors: CastActor[];
   training?: TrainingJob | null;
+  portrait?: string | null; // post-S13 P1: the actor whose portrait is being made
   current: string | null;
   busy: boolean;
   onSelect: (id: string) => void;
   onCreate: (name: string) => Promise<boolean>;
 }
 
-function ActorList({ actors, training, current, busy, onSelect, onCreate }: ActorListProps) {
+function ActorList({ actors, training, portrait, current, busy, onSelect, onCreate }: ActorListProps) {
   const [name, setName] = useState("");
   return (
     <aside className="cast-actors">
@@ -282,7 +289,7 @@ function ActorList({ actors, training, current, busy, onSelect, onCreate }: Acto
             >
               <span className="cast-actor-name">{a.name}</span>
               <span className="cast-actor-meta">
-                {a.photos.length} photo{a.photos.length === 1 ? "" : "s"} · {training?.actor_id === a.actor_id ? "training…" : a.lora_status}
+                {a.photos.length} photo{a.photos.length === 1 ? "" : "s"} · {training?.actor_id === a.actor_id ? "training…" : portrait === a.actor_id ? "portrait…" : a.lora_status}
               </span>
             </button>
           </li>
@@ -338,6 +345,7 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScene, hold
   const loras = view.loras ?? [];
   const loraValue = actor.lora_id ? `bound:${actor.lora_id}` : "none";
   const trainingNow = view.training?.running?.actor_id === actor.actor_id;
+  const portraitNow = view.portraits?.running?.actor_id === actor.actor_id; // post-S13 P1
 
   const upload = async (list: File[]) => {
     for (let i = 0; i < list.length; i += 1) {
@@ -446,12 +454,15 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScene, hold
         Trigger word <code>{actor.trigger}</code>: {triggerHelp(actor.name)}
       </p>
       <div className="field-note cast-use" data-testid="actor-use" data-scene={hasScene ? "running" : "none"}>
-        <p data-testid="actor-use-next">{sceneUseText(actor.name, actor.ready, hasScene)}</p>
-        <p data-testid="actor-use-lora">{loraUseText(actor.name, actor.lora_id, actor.lora_loaded)}</p>
+        <p data-testid="actor-use-next">
+          {sceneUseText(actor.name, actor.ready, hasScene, { id: actor.lora_id, loaded: actor.lora_loaded, making: portraitNow })}
+        </p>
+        <p data-testid="actor-use-lora">{loraUseText(actor.name, actor.lora_id, actor.lora_loaded, actor.ready)}</p>
         {sheetUseText(Boolean(actor.sheet?.accepted), hold) && (
           <SheetUse text={sheetUseText(Boolean(actor.sheet?.accepted), hold) ?? ""} />
         )}
       </div>
+      <PortraitPanel actor={actor} view={view} busy={busy} run={run} />
       <TrainingPanel actor={actor} view={view} busy={busy} run={run} />
       <SheetPanel actor={actor} view={view} busy={busy} run={run} />
       <p className="field-note">
@@ -486,6 +497,55 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScene, hold
         ))}
       </div>
     </section>
+  );
+}
+
+// --- the portrait made by the LoRA (post-S13 P1) -------------------------------------------------------
+
+/** "Make portrait": one render with the actor's LoRA, a frame of it added to the photos (cropped). Shown when the actor
+ * has a LoRA; after a training the app makes one by itself. */
+function PortraitPanel({ actor, view, busy, run }: TrainingPanelProps) {
+  if (!actor.lora_id) return null;
+  const portraits = view.portraits;
+  const running = portraits?.running ?? null;
+  const mine = running && running.actor_id === actor.actor_id ? running : null;
+  const last = !mine ? portraits?.last?.[actor.actor_id] ?? null : null;
+  const gate = portraitState(portraits, actor, { training: Boolean(view.training?.running), sheet: Boolean(view.sheets?.running) });
+  const made = actor.photos.some((p) => p.portrait?.lora_id === actor.lora_id);
+  return (
+    <div className="cast-portrait" data-testid="actor-portrait" data-state={mine?.state ?? last?.state ?? ""}>
+      <div className="cast-training-head">
+        <button
+          type="button"
+          className={actor.ready === 0 ? "primary small" : "secondary small"}
+          data-testid="actor-make-portrait"
+          disabled={busy || !gate.enabled}
+          title="Render a short clip with this actor's LoRA here on this PC and add its best face frame to the photos, already cropped"
+          onClick={() => void run(() => makePortrait(actor.actor_id))}
+        >
+          {made ? "Make another portrait" : "Make portrait"}
+        </button>
+        <span className="field-note">A photo rendered with LoRA {actor.lora_id}.</span>
+      </div>
+      {gate.reason && !mine && (
+        <p className="field-note" data-testid="actor-portrait-note">
+          {gate.reason}
+        </p>
+      )}
+      {mine && (
+        <div className="cast-training-progress" role="status" data-testid="actor-portrait-progress">
+          <span data-testid="actor-portrait-status">{portraitProgressText(mine)}</span>
+          <span className="field-note" data-testid="actor-portrait-paused">
+            {portraits?.paused_note ?? "Rendering is paused while the portrait is made."}
+          </span>
+        </div>
+      )}
+      {last && (
+        <p className={last.state === "done" ? "field-note" : "field-error"} data-testid="actor-portrait-result" data-state={last.state}>
+          {last.message}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -1126,6 +1186,11 @@ function PhotoCard({ photo, trigger, detector, busy, run }: PhotoCardProps) {
         onPointerCancel={end}
       >
         <img src={photo.url} alt="" draggable={false} />
+        {photo.portrait && (
+          <span className="cast-portrait-badge" data-testid="cast-photo-portrait" title={`Rendered with LoRA ${photo.portrait.lora_id}`}>
+            {portraitPhotoText(photo.portrait)}
+          </span>
+        )}
         {photo.faces.map((f, i) => (
           <button
             key={i}

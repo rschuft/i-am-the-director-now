@@ -16,7 +16,7 @@ from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 
-from .schema_undo import UNDO_V18, UNDO_V14, UNDO_V15, UNDO_V16, UNDO_V17
+from .schema_undo import UNDO_V19, UNDO_V18, UNDO_V14, UNDO_V15, UNDO_V16, UNDO_V17
 from .test_scene_runtime import GPU, PNG_MAGIC, SEED, TIMEOUT, FakeDirector, FakeMedia, FakeRenderer, Site
 
 TAIL_DIRECTION = "set the plates down more slowly"
@@ -215,7 +215,7 @@ def test_migration_14_adds_takes_and_an_earlier_scene_plays_its_first_takes(tmp_
     db = tmp_path / "data" / "state.sqlite3"
     media = TailMedia(tmp_path / "media")
     store = SqliteSceneStore.open(db, MediaRoots.of(media))
-    assert store.schema_version() == SCHEMA_VERSION == 18
+    assert store.schema_version() == SCHEMA_VERSION == 19
     rt = SceneRuntime(director=FakeDirector(), renderer=FakeRenderer(), media=media, gpu_bundle_id=GPU, store=store,
                       fixed_length=recipe.SEGMENT_FRAMES)  # fmt: skip
     image = tmp_path / "p.png"
@@ -226,12 +226,12 @@ def test_migration_14_adds_takes_and_an_earlier_scene_plays_its_first_takes(tmp_
     finally:
         rt.close()
     conn = sqlite3.connect(db, isolation_level=None)
-    for statement in (*UNDO_V18, *UNDO_V17, *UNDO_V16, *UNDO_V15, *UNDO_V14):
+    for statement in (*UNDO_V19, *UNDO_V18, *UNDO_V17, *UNDO_V16, *UNDO_V15, *UNDO_V14):
         conn.execute(statement)
     conn.close()
     store = SqliteSceneStore.open(db, MediaRoots.of(media))
     try:
-        assert store.migration.from_version == 13 and store.migration.applied == (14, 15, 16, 17, 18)
+        assert store.migration.from_version == 13 and store.migration.applied == (14, 15, 16, 17, 18, 19)
         assert store.epoch_bundles(a.epoch) == [a.result.bundle_id, b.result.bundle_id]
         assert store.active_takes() == {} and store.load_record(b.revision).slot is None
         assert store.load_record(b.revision).kind is RevisionKind.CONTINUATION

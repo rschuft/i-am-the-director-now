@@ -94,6 +94,10 @@ server-side preference (``preferences`` key ``split_directions``, default :data:
 :meth:`SceneRuntime.set_split_directions`) makes each director-on direction a split request first
 (``Director.split_direction``); the coordinator makes the beats parts (see ``domain/coordinator.py``).
 
+An actor's portrait (post-S13 P1, ``cast/portrait.py``): :meth:`SceneRuntime.render_portrait` is one render outside any
+scene on the plain GPU bundle, only while rendering is paused (after a training, or by "Make portrait"); its frame
+becomes one of the actor's photos, so an actor with a LoRA and no photo can join scenes.
+
 Scene memory (S10) is SQLite (:class:`~..persistence.store.SqliteSceneStore`): every step's
 changes are saved in one transaction inside the same critical section, so a publish (the
 rename) is followed by its commit before any other event is handled. On construction,
@@ -670,6 +674,10 @@ class SceneRuntime:
         # Post-S13 S1: the starting image's Fit and Generate jobs (imagegen.start_jobs.StartImageRunner, set by
         # start_scene_runtime); the third GPU job of that kind: it pauses rendering and excludes the other two.
         self.start_images: Any = None
+        # Post-S13 P1: an actor's portrait made by their LoRA (cast.portrait.PortraitRunner, set by start_scene_runtime):
+        # one render on the GPU worker outside any scene, while rendering is paused (after a training, or "Make
+        # portrait"); the fourth GPU job of that kind.
+        self.portraits: Any = None
         self._reselect = reselect
         # Post-S13 U5: the plain GPU bundle now adopted (the launch's, or a later selection's: a pick applied at a scene
         # start, a LoRA trained) and what Settings > Models in use reads (domain.models_in_use.ModelsContext, set by
@@ -1056,6 +1064,8 @@ class SceneRuntime:
                 actor["sheet"] = library.actor_view(actor["actor_id"])
         else:
             view["sheets"] = None
+        # Post-S13 P1: the portrait made by an actor's LoRA (the running job, each actor's last one this launch).
+        view["portraits"] = None if self.portraits is None else self.portraits.view()
         view["renders_paused"] = self.renders_paused
         return view
 
@@ -2393,6 +2403,8 @@ class SceneRuntime:
             return "a reference sheet is being made; wait for it to finish"
         if self.start_images is not None and self.start_images.running:  # post-S13 S1
             return "a starting image is being made; wait for it to finish"
+        if self.portraits is not None and self.portraits.running:  # post-S13 P1
+            return "an actor's portrait is being made; wait for it to finish"
         return self._renders_busy_reason()
 
     def _renders_busy_reason(self) -> str | None:
@@ -2453,6 +2465,40 @@ class SceneRuntime:
             _startup_log.warning("GPU worker restart after a reference sheet failed (the next render retries): %s", error)
             return error
         return None
+
+    def render_portrait(self, job_id: str, prompt: str, image: Path, out_dir: Path, *, seed: int, size: tuple[int, int],
+                        frames: int, on_progress: Callable[[Progress], None] | None = None) -> Path:  # fmt: skip
+        """One render outside any scene (post-S13 P1, an actor's portrait, ``cast/portrait.py``): a seeded opening from
+        ``image`` with ``prompt`` on the plain GPU bundle (the launch's models with the identity LoRAs fused), ``frames``
+        published frames at ``size``. Only while rendering is paused (by a training or the portrait job itself): early
+        GPU work in flight ends first and none starts, so the worker runs nothing else. Returns the rendered video."""
+        with self._lock:
+            self._check_open()
+            if not self._renders_paused:
+                raise RuntimeError("a portrait renders only while rendering is paused")
+            bundle = self._plain_bundle
+        with self._changed:
+            self._changed.wait_for(lambda: self._closed or (not self._prepare_queued and self._gpu_activity is None),
+                                   GPU_HANDOFF_WAIT_S)  # fmt: skip
+        serving = getattr(self.renderer, "serving", lambda: None)()
+        if serving is not None and serving != bundle:
+            self._release_stills("the video model is switching")  # klein out before the worker restarts (as an I8 switch)
+        width, height = recipe.check_size(*size)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        request = RenderRequest.seeded_opening(
+            image_path=os.path.realpath(image), job_id=job_id, revision=0, model_bundle_id=bundle, prompt=prompt,
+            seed=seed, output_dir=os.path.realpath(out_dir), width=width, height=height, fps=recipe.FPS,
+            output_frames=frames,
+        )  # fmt: skip
+        complete = self.renderer.render(request, timeout_s=self.render_timeout_s, on_progress=on_progress)
+        return Path(complete.media_path)
+
+    def make_portrait(self, actor_id: str, lora_id: str) -> dict[str, Any] | None:
+        """Post-S13 P1: the portrait after a training (called by the training job while it holds the render pause,
+        after the worker restarted with the new LoRA); None without a portrait runner."""
+        if self.portraits is None:
+            return None
+        return self.portraits.make_now(actor_id, lora_id)
 
     def reload_models(self) -> dict[str, Any]:
         """Re-select the GPU models (a trained LoRA joined the trained-LoRA folder) and start the worker on them.
@@ -2668,6 +2714,8 @@ class SceneRuntime:
             self.sheets.close()  # likewise a reference sheet's render (post-S13 L1c)
         if self.start_images is not None:
             self.start_images.close()  # and a starting image's (post-S13 S1)
+        if self.portraits is not None:
+            self.portraits.close(timeout_s=0)  # post-S13 P1: no new portrait; a render in flight ends with the worker
         with self._changed:
             self._closed = True
             self._changed.notify_all()
@@ -2686,6 +2734,8 @@ class SceneRuntime:
                 close()
             except Exception:  # noqa: BLE001 - best effort; each owner logs its own failure
                 pass
+        if self.portraits is not None:
+            self.portraits.close(timeout_s)  # its render ended with the worker: let it finish before the store closes
         with self._lock:
             self.store.close()
 
@@ -3426,6 +3476,12 @@ def start_scene_runtime(
 
         runtime.start_images = StartImageRunner(settings, runtime, root=Path(media.uploads_root).parent / ROOT_DIR,
                                                 actors=cast.sheets, store=store)  # post-S13 S1: Fit and Generate
+        from i_am_the_director_now.cast import portrait
+
+        # Post-S13 P1: an actor's portrait made by their LoRA (after a training, or "Make portrait").
+        runtime.portraits = portrait.PortraitRunner(
+            cast, runtime, work_root=Path(media.uploads_root).parent / portrait.ROOT_DIR,
+            extract=lambda video: portrait.sample_frames(tools, video))  # fmt: skip
         from i_am_the_director_now.imagegen.still import KleinStills
 
         from i_am_the_director_now.imagegen.jobs import image_picks

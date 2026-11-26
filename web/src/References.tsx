@@ -46,7 +46,7 @@ import {
   statusLine,
   type ReferenceRole,
 } from "./referenceRules";
-import { castPickerNote } from "./castRules";
+import { castPickerNote, portraitlessNote } from "./castRules";
 import { useCastActors } from "./castStore";
 
 const ACCEPT = "image/png,image/jpeg,image/webp";
@@ -384,6 +384,13 @@ function AddActor({ slots, busy, onAdd }: AddActorProps) {
   const free = actors.filter((a) => !slots.some((s) => s.actor_id === a.actor_id));
   const { addable, blocked } = actorChoices(slots, free);
   const note = castPickerNote(cast.length, actors.length);
+  // Post-S13 P1: actors with a LoRA but no cropped photo are not offered; the line says how to get them one.
+  const waiting = portraitlessNote(cast);
+  const waitingLine = waiting && (
+    <p className="field-note" data-testid="ref-actor-portraitless">
+      {waiting}
+    </p>
+  );
   useEffect(() => {
     if (choice && !addable.some((a) => a.actor_id === choice)) setChoice("");
   }, [choice, addable]);
@@ -396,16 +403,22 @@ function AddActor({ slots, busy, onAdd }: AddActorProps) {
   }
   if (note) {
     return (
-      <p className="field-note" data-testid="ref-add-actor-note">
-        {note}
-      </p>
+      <>
+        <p className="field-note" data-testid="ref-add-actor-note">
+          {note}
+        </p>
+        {waitingLine}
+      </>
     );
   }
   if (free.length === 0) {
     return (
-      <p className="field-note" data-testid="ref-add-actor-note">
-        Every actor with a cropped photo is already in this scene.
-      </p>
+      <>
+        <p className="field-note" data-testid="ref-add-actor-note">
+          Every actor with a cropped photo is already in this scene.
+        </p>
+        {waitingLine}
+      </>
     );
   }
   // R1: a picker that cannot add says why (never a disabled choice without a visible reason).
@@ -445,6 +458,7 @@ function AddActor({ slots, busy, onAdd }: AddActorProps) {
           Not offered now: {blocked.map((b) => b.actor.name).join(", ")}. {blocked[0].reason}
         </span>
       )}
+      {waitingLine}
     </div>
   );
 }
@@ -461,12 +475,18 @@ export function DraftActors({ chosen, drafts, onChange }: { chosen: string[]; dr
   const reasons = new Map(actors.map((a) => [a.actor_id, chosen.includes(a.actor_id) ? null : addActorReason(set, a.name)]));
   const reason = [...reasons.values()].find((r) => r !== null) ?? null;
   const note = castPickerNote(cast.length, actors.length);
+  const waiting = portraitlessNote(cast); // post-S13 P1
   return (
     <div className="ref-add cast-draft" data-testid="seed-actors">
       <span className="ref-drafts-title">Cast</span>
       {note && (
         <span className="field-note" data-testid="seed-actors-note">
           {note}
+        </span>
+      )}
+      {waiting && (
+        <span className="field-note" data-testid="seed-actors-portraitless">
+          {waiting}
         </span>
       )}
       {actors.map((a) => {
