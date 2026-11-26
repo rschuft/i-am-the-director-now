@@ -44,7 +44,8 @@ import { placeFromHash, tabFromHash, type SettingsTab } from "./settingsTabs";
 import { FitModes, StartImage, StartModes, useStartView } from "./StartImage";
 import { canStart, MODE_HELP, type StartMode, type StartResultView } from "./startRules";
 import type { FrameBox } from "./framingRules";
-import { UploadNotes, uploadNote } from "./UploadNote";
+import { UploadNotes, uploadNote, uploadProblem } from "./UploadNote";
+import { PICKER_ACCEPT } from "./uploadSizing";
 
 const MAX_TEXT = 2000;
 
@@ -758,6 +759,7 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, onCancel, onS
   // Post-S13 U2: a big image is reduced to the size the app uses when it is chosen (so the crop window, Fit and the
   // scene all read the same file); the note says so.
   const [fileNote, setFileNote] = useState<string | null>(null);
+  const [fileProblem, setFileProblem] = useState<string | null>(null); // post-S13 U2b: a file the page cannot use
   const [preparing, setPreparing] = useState(false);
   const picked = useRef(0);
   const [frame, setFrame] = useState<FrameBox | null>(null); // post-S13 U4: the crop window the Owner moved
@@ -793,11 +795,14 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, onCancel, onS
     const turn = ++picked.current;
     setFile(null);
     setFileNote(null);
+    setFileProblem(null);
     if (!chosen) return;
     setPreparing(true);
     try {
       const prepared = await prepareImage(chosen, "start");
       if (turn !== picked.current) return; // another image was chosen meanwhile
+      setFileProblem(uploadProblem(prepared, chosen, false));
+      if (prepared.error) return; // not sent: the page says which formats work
       setFile(prepared.file);
       setFileNote(uploadNote(prepared, chosen, false));
     } finally {
@@ -854,7 +859,7 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, onCancel, onS
           <input
             ref={fileInput}
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/bmp,image/tiff"
+            accept={PICKER_ACCEPT}
             data-testid="seed-file"
             className="visually-hidden"
             onChange={(e) => void choose(e.target.files?.[0] ?? null)}
@@ -865,7 +870,7 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, onCancel, onS
           <span className="seed-file">{preparing ? "Preparing the image…" : file ? file.name : "No image chosen"}</span>
         </span>
       </div>
-      {mode !== "generate" && <UploadNotes notes={[fileNote]} testId="seed-file-reduced" />}
+      {mode !== "generate" && <UploadNotes notes={[fileNote]} problems={[fileProblem]} testId="seed-file-reduced" />}
       {mode !== "fill" && (
         <p className="field-note" data-testid="start-mode-help">
           {MODE_HELP[mode]}

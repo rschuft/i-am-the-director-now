@@ -13,8 +13,13 @@ import {
   shrinkStep,
   targetSize,
   uploadLimits,
+  CONVERTED_TYPES,
+  PICKER_ACCEPT,
+  formatList,
+  pickerTypes,
+  sniffType,
 } from "./uploadSizing";
-import { uploadNote } from "./UploadNote";
+import { uploadNote, uploadProblem } from "./UploadNote";
 
 // Post-S13 U2 (the Owner's requests of 2026-11-25): big images are reduced to the size the app uses before they are
 // sent. The limits are the API's (these are the values GET /api/uploads/limits serves at the time of writing).
@@ -25,6 +30,7 @@ const LIMITS: UploadLimits = {
   start: { cover: { width: 1536, height: 896 } },
   reference: { long_side: 2048 },
   cast: { long_side: 4096 },
+  formats: ["image/png", "image/jpeg", "image/webp"],
 };
 
 describe("the size each use reduces to", () => {
@@ -96,8 +102,21 @@ function fakeCodec(size: Size, bytesPerPixel = 3, alpha = false): ImageCodec & {
   return codec;
 }
 
-function fileOf(bytes: number, name: string, type: string): File {
-  return new File([new Uint8Array(bytes)], name, { type, lastModified: 1 });
+// Each format's first bytes (what the server reads the format from).
+const SIGNATURES: Record<string, number[]> = {
+  "image/png": [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+  "image/jpeg": [0xff, 0xd8, 0xff, 0xe0],
+  "image/webp": [0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50],
+  "image/bmp": [0x42, 0x4d],
+  "image/gif": [0x47, 0x49, 0x46, 0x38, 0x39, 0x61],
+  "image/tiff": [0x49, 0x49, 0x2a, 0x00],
+};
+
+/** A file of ``bytes`` bytes starting with ``signature``'s format bytes (default: the one ``type`` names). */
+function fileOf(bytes: number, name: string, type: string, signature: string = type): File {
+  const data = new Uint8Array(bytes);
+  data.set((SIGNATURES[signature] ?? []).slice(0, bytes));
+  return new File([data], name, { type, lastModified: 1 });
 }
 
 describe("preparing an upload", () => {
@@ -139,12 +158,14 @@ describe("preparing an upload", () => {
     expect(out.note).toBe("Re-encoded 2000×1500 to fit the upload limit");
   });
 
-  it("never asks for alpha from a JPEG, and sends a file the browser cannot decode as it is", async () => {
+  it("never asks for alpha from a JPEG, and sends a server format the browser cannot decode as it is", async () => {
     const jpeg = await prepareUpload(fileOf(10, "p.jpg", "image/jpeg"), "cast", LIMITS, fakeCodec({ width: 9000, height: 6000 }, 3, true));
     expect(jpeg.file.type).toBe("image/jpeg");
     const broken: ImageCodec = { decode: () => Promise.reject(new Error("no")), encode: () => Promise.reject(new Error("no")) };
-    const tiff = fileOf(10, "scan.tiff", "image/tiff");
-    expect((await prepareUpload(tiff, "start", LIMITS, broken)).file).toBe(tiff);
+    const png = fileOf(10, "damaged.png", "image/png");
+    const out = await prepareUpload(png, "start", LIMITS, broken);
+    expect(out.file).toBe(png); // the server says what is wrong with it
+    expect(out.error ?? null).toBeNull();
   });
 
   it("words the note under the picker, with the file's name when several were picked", () => {
@@ -161,5 +182,56 @@ describe("preparing an upload", () => {
     expect(await uploadLimits(() => (calls += 1, Promise.resolve(LIMITS)))).toBe(LIMITS);
     expect(await uploadLimits(() => (calls += 1, Promise.resolve(LIMITS)))).toBe(LIMITS);
     expect(calls).toBe(2);
+  });
+});
+
+// Post-S13 U2b (fix-forward): no picker offers a file the server then refuses.
+describe("formats the server does not take", () => {
+  it("offers in every picker only the server's formats and the ones the page converts", () => {
+    expect(PICKER_ACCEPT.split(",")).toEqual(pickerTypes(LIMITS.formats));
+    expect(PICKER_ACCEPT).not.toContain("tiff");
+    for (const t of PICKER_ACCEPT.split(",")) expect(LIMITS.formats.includes(t) || CONVERTED_TYPES.includes(t)).toBe(true);
+    expect(formatList(LIMITS.formats)).toBe("PNG, JPEG, WebP, BMP or GIF");
+  });
+
+  it("reads the format from the file's first bytes, as the server does", () => {
+    for (const [type, bytes] of Object.entries(SIGNATURES)) expect(sniffType(new Uint8Array([...bytes, 0, 0, 0, 0]))).toBe(type);
+    expect(sniffType(new Uint8Array(16))).toBeNull();
+  });
+
+  it("converts a small BMP whatever its size (JPEG without transparency), and says so", async () => {
+    const codec = fakeCodec({ width: 800, height: 600 });
+    const out = await prepareUpload(fileOf(1440054, "scan.bmp", "image/bmp"), "start", LIMITS, codec);
+    expect(codec.encoded).toEqual([{ width: 800, height: 600 }]);
+    expect(out.file.type).toBe("image/jpeg");
+    expect(out.file.name).toBe("scan.jpg");
+    expect(out.note).toBe("Converted from BMP to JPEG");
+    expect(out.error ?? null).toBeNull();
+  });
+
+  it("keeps a GIF's transparency as PNG, and a big BMP is converted and reduced by the same rule", async () => {
+    const gif = await prepareUpload(fileOf(500, "logo.gif", "image/gif"), "reference", LIMITS, fakeCodec({ width: 300, height: 200 }, 4, true));
+    expect(gif.file.type).toBe("image/png");
+    expect(gif.note).toBe("Converted from GIF to PNG");
+    const big = await prepareUpload(fileOf(500, "big.bmp", "image/bmp"), "cast", LIMITS, fakeCodec({ width: 6000, height: 4000 }, 1));
+    expect(big.to).toEqual({ width: 4096, height: 2731 });
+    expect(big.note).toBe("Converted from BMP to JPEG and reduced from 6000×4000 to 4096×2731 to the size the app uses");
+  });
+
+  it("converts by the bytes, not the name: a BMP named .png is converted", async () => {
+    const out = await prepareUpload(fileOf(500, "renamed.png", "image/png", "image/bmp"), "start", LIMITS, fakeCodec({ width: 640, height: 480 }));
+    expect(out.note).toBe("Converted from BMP to JPEG");
+  });
+
+  it("does not send a file the browser cannot decode in a format the server does not take, and says which work", async () => {
+    const broken: ImageCodec = { decode: () => Promise.reject(new Error("no")), encode: () => Promise.reject(new Error("no")) };
+    const tiff = fileOf(10, "scan.tiff", "image/tiff");
+    const out = await prepareUpload(tiff, "cast", LIMITS, broken);
+    expect(out.error).toBe("TIFF images cannot be used here: choose a PNG, JPEG, WebP, BMP or GIF image instead.");
+    expect(uploadNote(out, tiff, false)).toBeNull();
+    expect(uploadProblem(out, tiff, false)).toBe(out.error);
+    expect(uploadProblem(out, tiff, true)).toBe(`scan.tiff: ${out.error}`);
+    const unknown = await prepareUpload(fileOf(10, "photo.heic", ""), "start", LIMITS, broken);
+    expect(unknown.error).toBe("HEIC images cannot be used here: choose a PNG, JPEG, WebP, BMP or GIF image instead.");
   });
 });

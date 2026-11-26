@@ -12,6 +12,12 @@
 // one is decoded with its EXIF orientation applied, scaled, and encoded as PNG when it has transparency (alpha kept,
 // as the server receives it today) or else as JPEG at high quality; a result still over the byte limit shrinks further
 // until it fits. The server's guards stay as they are.
+//
+// Post-S13 U2b (fix-forward): no picker offers a file the server then refuses. The pickers offer the formats the
+// server takes (served by the API, ``formats``) and the ones this page converts (:data:`CONVERTED_TYPES`, which every
+// Chromium-based browser decodes). An image whose bytes are not in a format the server takes is converted whatever its
+// size (PNG with transparency, else JPEG), then sized like any other. A file the browser cannot decode in such a
+// format (a TIFF dropped in anyway) is not sent: the page says which formats work.
 
 export type UploadUse = "start" | "reference" | "cast";
 
@@ -21,6 +27,63 @@ export interface UploadLimits {
   start: { cover: { width: number; height: number } };
   reference: { long_side: number };
   cast: { long_side: number };
+  formats: string[]; // post-S13 U2b: the MIME types the server takes (anchors.UPLOAD_FORMATS)
+}
+
+/** Formats the page converts before sending (the server takes none of them; every Chromium-based browser decodes
+ * them). */
+export const CONVERTED_TYPES = ["image/bmp", "image/gif"];
+
+const FORMAT_NAMES: Record<string, string> = {
+  "image/png": "PNG",
+  "image/jpeg": "JPEG",
+  "image/webp": "WebP",
+  "image/bmp": "BMP",
+  "image/gif": "GIF",
+  "image/tiff": "TIFF",
+};
+
+/** The ``accept`` list of every image picker (pickers render before the API answers, so it is written out here):
+ * the server's formats and :data:`CONVERTED_TYPES`. tests/unit/test_upload_limits.py checks it against the server's
+ * formats; nothing else (TIFF, which this browser cannot decode) is offered. */
+export const PICKER_ACCEPT = "image/png,image/jpeg,image/webp,image/bmp,image/gif";
+
+/** The formats a picker may take given the server's: its own and the converted ones. */
+export function pickerTypes(formats: string[]): string[] {
+  return [...formats, ...CONVERTED_TYPES.filter((t) => !formats.includes(t))];
+}
+
+/** "PNG, JPEG, WebP, BMP or GIF": the formats a picker takes, in words. */
+export function formatList(formats: string[]): string {
+  const names = pickerTypes(formats).map((t) => FORMAT_NAMES[t] ?? t.replace(/^image\//, "").toUpperCase());
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}` : names.join("");
+}
+
+/** The format the server would read from a file's first bytes (its signature, not its name): a MIME type, or null. */
+export function sniffType(head: Uint8Array): string | null {
+  const starts = (...bytes: number[]) => bytes.every((b, i) => head[i] === b);
+  if (starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return "image/png";
+  if (starts(0xff, 0xd8, 0xff)) return "image/jpeg";
+  if (starts(0x52, 0x49, 0x46, 0x46) && head[8] === 0x57 && head[9] === 0x45 && head[10] === 0x42 && head[11] === 0x50) {
+    return "image/webp";
+  }
+  if (starts(0x42, 0x4d)) return "image/bmp";
+  if (starts(0x47, 0x49, 0x46, 0x38)) return "image/gif";
+  if (starts(0x49, 0x49, 0x2a, 0x00) || starts(0x4d, 0x4d, 0x00, 0x2a)) return "image/tiff";
+  return null;
+}
+
+/** A file's format in words for the notes ("BMP"), from its bytes, else its type, else its name. */
+function formatName(sniffed: string | null, file: File): string {
+  const type = sniffed ?? file.type;
+  if (FORMAT_NAMES[type]) return FORMAT_NAMES[type];
+  const ext = /\.([A-Za-z0-9]{1,5})$/.exec(file.name)?.[1];
+  return ext ? ext.toUpperCase() : "this format";
+}
+
+/** What the page says instead of sending a file it cannot use. */
+export function unsupportedText(name: string, formats: string[]): string {
+  return `${name} images cannot be used here: choose a ${formatList(formats)} image instead.`;
 }
 
 export interface Size {
@@ -84,6 +147,12 @@ export function reducedNote(from: Size, to: Size): string {
   return `Reduced from ${from.width}×${from.height} to ${to.width}×${to.height} to the size the app uses`;
 }
 
+/** Post-S13 U2b: the note of a converted image (and reduced, when it was bigger than the app uses). */
+export function convertedNote(fromFormat: string, toFormat: string, from: Size, to: Size): string {
+  if (from.width === to.width && from.height === to.height) return `Converted from ${fromFormat} to ${toFormat}`;
+  return `Converted from ${fromFormat} to ${toFormat} and reduced from ${from.width}×${from.height} to ${to.width}×${to.height} to the size the app uses`;
+}
+
 /** The name of a re-encoded file: its stem with the new type's extension. */
 export function reducedName(name: string, type: string): string {
   const stem = (name || "image").replace(/\.[A-Za-z0-9]{1,5}$/, "") || "image";
@@ -109,26 +178,31 @@ export interface PreparedUpload {
   note: string | null; // what was done, for the page; null: sent unchanged
   from: Size | null;
   to: Size | null;
+  error?: string | null; // post-S13 U2b: the file cannot be used (not sent); the page shows this instead
 }
 
-/** ``file`` as it is sent for ``use``: unchanged when within its size and the limits, else reduced (see the module).
- * A file the browser cannot decode is sent unchanged (the server says what is wrong with it). */
+/** ``file`` as it is sent for ``use``: unchanged when the server takes its format and it is within its size and the
+ * limits, else converted and/or reduced (see the module). A file in a format the server takes that the browser cannot
+ * decode is sent unchanged (the server says what is wrong with it); one in another format is refused here, in words. */
 export async function prepareUpload(
   file: File,
   use: UploadUse,
   limits: UploadLimits,
   codec: ImageCodec = browserCodec,
 ): Promise<PreparedUpload> {
+  const sniffed = sniffType(new Uint8Array(await file.slice(0, 16).arrayBuffer()));
+  const taken = sniffed !== null && limits.formats.includes(sniffed);
   let image: DecodedImage;
   try {
     image = await codec.decode(file);
   } catch {
-    return { file, note: null, from: null, to: null };
+    if (taken) return { file, note: null, from: null, to: null };
+    return { file, note: null, from: null, to: null, error: unsupportedText(formatName(sniffed, file), limits.formats) };
   }
   try {
     const from = { width: image.width, height: image.height };
-    if (sentUnchanged(from, file.size, use, limits)) return { file, note: null, from, to: null };
-    const mayHaveAlpha = file.type !== "image/jpeg";
+    if (taken && sentUnchanged(from, file.size, use, limits)) return { file, note: null, from, to: null };
+    const mayHaveAlpha = sniffed !== "image/jpeg";
     let size = targetSize(from, use, limits) ?? from;
     let blob = await codec.encode(image, size, mayHaveAlpha);
     for (let step = 0; blob.size > limits.bytes && step < SHRINK_MAX_STEPS; step += 1) {
@@ -136,7 +210,8 @@ export async function prepareUpload(
       blob = await codec.encode(image, size, mayHaveAlpha);
     }
     const reduced = new File([blob], reducedName(file.name, blob.type), { type: blob.type, lastModified: file.lastModified });
-    return { file: reduced, note: reducedNote(from, size), from, to: size };
+    const note = taken ? reducedNote(from, size) : convertedNote(formatName(sniffed, file), FORMAT_NAMES[blob.type] ?? blob.type, from, size);
+    return { file: reduced, note, from, to: size };
   } finally {
     image.close();
   }

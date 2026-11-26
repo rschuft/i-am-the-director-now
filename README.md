@@ -897,7 +897,11 @@ Fit and its image model need less), a reference image to 2048 pixels on its long
 (what the server keeps of each; at 4096 a face only 7 % of a wide photo's height still gives a 768×448 training crop
 without enlarging). The phone's EXIF orientation is applied; an image with transparency stays PNG, any other is sent
 as a high-quality JPEG; a result still over 32 MiB is shrunk further. The server's own limits (32 MiB and 50 MP per
-image) are unchanged.
+image) are unchanged. Every image picker (starting image, references, Cast photos, a LoRA's reference photo) offers
+PNG, JPEG, WebP, BMP and GIF: the server takes the first three (`formats` in `GET /api/uploads/limits`), and a BMP or
+GIF, or any other image the browser can open, is converted first whatever its size (PNG with transparency, else JPEG;
+the note says *Converted from BMP to JPEG.*). A file the browser cannot open in another format (a TIFF dropped in
+anyway) is not sent; the page says which formats work.
 
 To start a new scene, upload a starting image: that begins a new scene and the
 previous one is no longer continued. To forget scenes, delete them in the app (*Scenes*, *History*,

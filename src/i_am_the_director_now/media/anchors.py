@@ -50,6 +50,8 @@ from i_am_the_director_now.media.ffmpeg import DEFAULT_TIMEOUT_S, FFmpegTools, f
 ANCHOR_SUFFIX = ".png"
 MAX_UPLOAD_BYTES = 32 << 20
 MAX_UPLOAD_PIXELS = 50_000_000
+# The formats an upload may be in (PIL's name -> MIME type; post-S13 U2b: the page converts any other it can decode).
+UPLOAD_FORMATS = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp"}
 MIN_UPLOAD_SIDE = 64
 MAX_REFERENCE_SIDE = 2048  # a reference image's long side after normalization (post-S13 I4)
 PNG_COMPRESS_LEVEL = 6
@@ -208,7 +210,7 @@ def _decoded_upload(source: Path) -> Image.Image:
         raise AnchorError(f"upload must be 1..{MAX_UPLOAD_BYTES} bytes, got {size}")
     try:
         with Image.open(source) as opened:
-            if opened.format not in ("PNG", "JPEG", "WEBP"):
+            if opened.format not in UPLOAD_FORMATS:
                 raise AnchorError(f"upload must be PNG, JPEG or WebP, got {opened.format}")
             src_w, src_h = opened.size
             if src_w * src_h > MAX_UPLOAD_PIXELS:

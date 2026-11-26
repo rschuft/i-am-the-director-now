@@ -49,9 +49,10 @@ import {
 } from "./referenceRules";
 import { canJoin, castPickerNote, noImageNote } from "./castRules";
 import { useCastActors } from "./castStore";
-import { UploadNotes, uploadNote } from "./UploadNote";
+import { UploadNotes, uploadNote, uploadProblem } from "./UploadNote";
+import { PICKER_ACCEPT } from "./uploadSizing";
 
-const ACCEPT = "image/png,image/jpeg,image/webp";
+const ACCEPT = PICKER_ACCEPT; // post-S13 U2b: the server's formats and the ones the page converts
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -252,6 +253,7 @@ function ReferenceItem({ slot, chip, lora, others, first, last, busy, onMove, on
   const [label, setLabel] = useState(slot.label);
   const replaceInput = useRef<HTMLInputElement>(null);
   const [replaceNote, setReplaceNote] = useState<string | null>(null); // post-S13 U2: the new image was reduced
+  const [replaceProblem, setReplaceProblem] = useState<string | null>(null); // post-S13 U2b: a file it cannot use
   useEffect(() => setLabel(slot.label), [slot.label]);
   // Post-S13 U3: blank is fine (the server names it again) and so is another photo's name (the same person).
   const problem = label !== slot.label ? labelProblem(label, slot.role, others) : null;
@@ -328,11 +330,14 @@ function ReferenceItem({ slot, chip, lora, others, first, last, busy, onMove, on
             e.target.value = "";
             if (!file) return;
             setReplaceNote(null);
-            void onRun(async () => {
+            setReplaceProblem(null);
+            void (async () => {
               const prepared = await prepareImage(file, "reference"); // post-S13 U2: reduced when bigger
+              setReplaceProblem(uploadProblem(prepared, file, false));
+              if (prepared.error) return; // post-S13 U2b: not sent
               setReplaceNote(uploadNote(prepared, file, false));
-              return replaceReference(slot.ref_id, prepared.file);
-            });
+              await onRun(() => replaceReference(slot.ref_id, prepared.file));
+            })();
           }}
         />
         <button type="button" className="icon" title="Replace image" aria-label="Replace image" disabled={busy} onClick={() => replaceInput.current?.click()}>
@@ -340,7 +345,7 @@ function ReferenceItem({ slot, chip, lora, others, first, last, busy, onMove, on
         </button>
         <RemoveButton slot={slot} busy={busy} onRun={onRun} />
       </span>
-      <UploadNotes notes={[replaceNote]} testId="ref-replace-reduced" />
+      <UploadNotes notes={[replaceNote]} problems={[replaceProblem]} testId="ref-replace-reduced" />
     </li>
   );
 }
@@ -533,16 +538,20 @@ function AddReference({ slots, busy, onAdd }: AddProps) {
   const input = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [fileNote, setFileNote] = useState<string | null>(null); // post-S13 U2: the chosen image was reduced
+  const [fileProblem, setFileProblem] = useState<string | null>(null); // post-S13 U2b: a file it cannot use
   const [preparing, setPreparing] = useState(false);
   const [label, setLabel] = useState("");
   const [role, setRole] = useState<ReferenceRole>(canAdd(slots, "subject") ? "subject" : "background");
   const choose = async (chosen: File | null) => {
     setFile(null);
     setFileNote(null);
+    setFileProblem(null);
     if (!chosen) return;
     setPreparing(true);
     try {
       const prepared = await prepareImage(chosen, "reference");
+      setFileProblem(uploadProblem(prepared, chosen, false));
+      if (prepared.error) return;
       setFile(prepared.file);
       setFileNote(uploadNote(prepared, chosen, false));
     } finally {
@@ -611,7 +620,7 @@ function AddReference({ slots, busy, onAdd }: AddProps) {
         </span>
       )}
       {problem && <span className="ref-warning">{problem}</span>}
-      <UploadNotes notes={[fileNote]} testId="ref-add-reduced" />
+      <UploadNotes notes={[fileNote]} problems={[fileProblem]} testId="ref-add-reduced" />
     </div>
   );
 }
@@ -626,6 +635,7 @@ interface DraftProps {
 export function DraftReferences({ drafts, onChange }: DraftProps) {
   const input = useRef<HTMLInputElement>(null);
   const [notes, setNotes] = useState<(string | null)[]>([]); // post-S13 U2: the images reduced before they are sent
+  const [problems, setProblems] = useState<(string | null)[]>([]); // post-S13 U2b: files it cannot use (left out)
   const names = filledLabels(drafts); // post-S13 U3: what a blank name becomes
   const update = (index: number, patch: Partial<DraftReference>) =>
     onChange(drafts.map((d, i) => (i === index ? { ...d, ...patch } : d)));
@@ -724,7 +734,9 @@ export function DraftReferences({ drafts, onChange }: DraftProps) {
           void (async () => {
             const prepared = await Promise.all(added.map((d) => prepareImage(d.file, "reference")));
             setNotes(prepared.map((p, i) => uploadNote(p, added[i].file, added.length > 1)));
-            onChange([...drafts, ...added.map((d, i) => ({ ...d, file: prepared[i].file }))]);
+            setProblems(prepared.map((p, i) => uploadProblem(p, added[i].file, added.length > 1)));
+            const usable = added.map((d, i) => ({ ...d, file: prepared[i].file })).filter((_, i) => !prepared[i].error);
+            onChange([...drafts, ...usable]);
           })();
         }}
       />
@@ -737,7 +749,7 @@ export function DraftReferences({ drafts, onChange }: DraftProps) {
           {fullReason("a photo")}
         </span>
       )}
-      <UploadNotes notes={notes} testId="seed-references-reduced" />
+      <UploadNotes notes={notes} problems={problems} testId="seed-references-reduced" />
     </div>
   );
 }

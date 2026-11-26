@@ -77,4 +77,47 @@ def test_the_api_serves_the_limits(tmp_path) -> None:
         r = c.get("/api/uploads/limits")
     assert r.status_code == 200
     assert r.json() == {"bytes": 32 << 20, "pixels": 50_000_000, "start": {"cover": {"width": 1536, "height": 896}},
-                        "reference": {"long_side": 2048}, "cast": {"long_side": 4096}}  # fmt: skip
+                        "reference": {"long_side": 2048}, "cast": {"long_side": 4096},
+                        "formats": ["image/png", "image/jpeg", "image/webp"]}  # fmt: skip
+
+
+def test_the_formats_served_are_the_ones_the_upload_guard_takes(tmp_path) -> None:
+    """Post-S13 U2b: the page converts every other format; a BMP sent anyway is still refused by the guard."""
+    from PIL import Image
+
+    assert upload_limits.limits()["formats"] == list(anchors.UPLOAD_FORMATS.values())
+    bmp = tmp_path / "photo.bmp"
+    Image.new("RGB", (80, 80), (10, 20, 30)).save(bmp, "BMP")
+    try:
+        anchors.decode_upload(bmp)
+    except anchors.AnchorError as exc:
+        assert "must be PNG, JPEG or WebP, got BMP" in str(exc)
+    else:
+        raise AssertionError("a BMP upload was accepted")
+
+
+
+def test_every_image_picker_offers_the_server_s_formats_and_the_converted_ones_only() -> None:
+    """Post-S13 U2b: the pickers' list (written out in the page, which renders before the API answers) is the served
+    formats plus the ones the page converts; no picker writes its own list (TIFF, which the browser cannot decode,
+    was offered by the starting-image picker before)."""
+    import re
+    from pathlib import Path
+
+    web = Path(__file__).resolve().parents[2] / "web" / "src"
+    source = (web / "uploadSizing.ts").read_text(encoding="utf-8")
+    accept = re.search(r'export const PICKER_ACCEPT = "([^"]+)"', source).group(1).split(",")
+    converted = re.findall(r'"(image/[a-z]+)"', re.search(r"export const CONVERTED_TYPES = \[([^\]]*)\]", source).group(1))
+    formats = upload_limits.limits()["formats"]
+    assert accept == formats + [t for t in converted if t not in formats]
+    assert "image/tiff" not in accept and set(converted) == {"image/bmp", "image/gif"}
+    pickers = []
+    for path in sorted(web.glob("*.tsx")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if 'type="file"' in line or "accept=" in line:
+                pickers.append((path.name, line.strip()))
+    accepts = [line for _, line in pickers if "accept=" in line]
+    assert len([line for _, line in pickers if 'type="file"' in line]) == len(accepts) == 6, pickers
+    assert all(line in ("accept={ACCEPT}", "accept={PICKER_ACCEPT}") for line in accepts), accepts
+    for name in ("Cast.tsx", "References.tsx"):
+        assert "const ACCEPT = PICKER_ACCEPT;" in (web / name).read_text(encoding="utf-8")

@@ -90,9 +90,10 @@ import {
 } from "./castRules";
 import { publishCastActors } from "./castStore";
 import { settingsHash } from "./settingsTabs";
-import { UploadNotes, uploadNote } from "./UploadNote";
+import { UploadNotes, uploadNote, uploadProblem } from "./UploadNote";
+import { PICKER_ACCEPT } from "./uploadSizing";
 
-const ACCEPT = "image/png,image/jpeg,image/webp";
+const ACCEPT = PICKER_ACCEPT; // post-S13 U2b: the server's formats and the ones the page converts
 const FRAME_H = 200; // post-S13 C2a: a photo's frame height in the grid (was 360): compact cards
 const POLL_MS = 1500;
 
@@ -343,6 +344,7 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScene, hold
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [uploading, setUploading] = useState<string | null>(null);
   const [reduced, setReduced] = useState<(string | null)[]>([]); // post-S13 U2: photos reduced before they were sent
+  const [problems, setProblems] = useState<(string | null)[]>([]); // post-S13 U2b: files it cannot use (not sent)
   const files = useRef<HTMLInputElement>(null);
   useEffect(() => setName(actor.name), [actor.name]);
   useEffect(() => setTrigger(actor.trigger), [actor.trigger]);
@@ -353,12 +355,19 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScene, hold
 
   const upload = async (list: File[]) => {
     const notes: (string | null)[] = [];
+    const wrong: (string | null)[] = [];
     setReduced([]);
+    setProblems([]);
     for (let i = 0; i < list.length; i += 1) {
       setUploading(`Adding photo ${i + 1} of ${list.length}…`);
       const prepared = await prepareImage(list[i], "cast"); // post-S13 U2: reduced to the size the app keeps
       notes.push(uploadNote(prepared, list[i], list.length > 1));
       setReduced([...notes]);
+      if (prepared.error) {
+        wrong.push(uploadProblem(prepared, list[i], list.length > 1)); // post-S13 U2b: not sent; the others are
+        setProblems([...wrong]);
+        continue;
+      }
       const done = await run(() => addCastPhoto(actor.actor_id, prepared.file));
       if (done === null) break;
     }
@@ -500,7 +509,7 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScene, hold
           <span className="field-note" data-testid={uploading ? "cast-uploading" : undefined}>
             {uploading ?? "New photos appear here, newest first."}
           </span>
-          <UploadNotes notes={reduced} testId="cast-photos-reduced" />
+          <UploadNotes notes={reduced} problems={problems} testId="cast-photos-reduced" />
         </div>
         {newestFirst(actor.photos).map((p) => (
           <PhotoCard
@@ -526,6 +535,7 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScene, hold
 function LoraReferencePanel({ actor, busy, run }: { actor: CastActor; busy: boolean; run: TrainingPanelProps["run"] }) {
   const files = useRef<HTMLInputElement>(null);
   const [reduced, setReduced] = useState<string | null>(null); // post-S13 U2: the photo was reduced before it was sent
+  const [problem, setProblem] = useState<string | null>(null); // post-S13 U2b: a file it cannot use (not sent)
   if (!actor.lora_id) return null;
   const ref = actor.lora_reference ?? null;
   const text = loraReferenceText(actor.name, actor.lora_id, ref, actor.ready);
@@ -533,6 +543,8 @@ function LoraReferencePanel({ actor, busy, run }: { actor: CastActor; busy: bool
     const before = new Set(actor.photos.map((p) => p.photo_id));
     const prepared = await prepareImage(file, "cast");
     setReduced(uploadNote(prepared, file, false));
+    setProblem(uploadProblem(prepared, file, false));
+    if (prepared.error) return;
     const next = await run(() => addCastPhoto(actor.actor_id, prepared.file));
     const added = next?.actors?.find((a) => a.actor_id === actor.actor_id)?.photos.find((p) => !before.has(p.photo_id));
     if (added?.crop) await run(() => setLoraReference(actor.actor_id, added.photo_id));
@@ -559,7 +571,7 @@ function LoraReferencePanel({ actor, busy, run }: { actor: CastActor; busy: bool
         <button type="button" className="secondary small" data-testid="actor-lora-reference-upload" disabled={busy} onClick={() => files.current?.click()}>
           {ref ? "Replace with a new photo" : "Add a reference photo"}
         </button>
-        <UploadNotes notes={[reduced]} testId="actor-lora-reference-reduced" />
+        <UploadNotes notes={[reduced]} problems={[problem]} testId="actor-lora-reference-reduced" />
       </div>
     </div>
   );

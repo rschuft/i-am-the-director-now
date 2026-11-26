@@ -25,6 +25,9 @@ code that reads the image, so the page never repeats a constant:
   are faces of 7 % and 12.5 % of the photo's height (a full-body photo's face is about 7-10 %, a half-body one's
   15-25 %); at half that side (2048) they would be 14 % and 25 %, and most full-body photos would give enlarged
   crops. So the kept side is also the side a photo needs.
+
+Post-S13 U2b: ``formats``, the MIME types the server takes (:data:`~i_am_the_director_now.media.anchors.UPLOAD_FORMATS`);
+the page converts any other image it can decode before sending it, and offers no other in its pickers.
 """
 
 from __future__ import annotations
@@ -47,10 +50,11 @@ def start_cover() -> tuple[int, int]:
 def limits() -> dict[str, Any]:
     """What ``GET /api/uploads/limits`` serves: the server's per-image limits and the size each use keeps."""
     from i_am_the_director_now.cast.library import MAX_PHOTO_SIDE
-    from i_am_the_director_now.media.anchors import MAX_REFERENCE_SIDE, MAX_UPLOAD_BYTES, MAX_UPLOAD_PIXELS
+    from i_am_the_director_now.media.anchors import MAX_REFERENCE_SIDE, MAX_UPLOAD_BYTES, MAX_UPLOAD_PIXELS, UPLOAD_FORMATS
 
     width, height = start_cover()
     return {"bytes": MAX_UPLOAD_BYTES, "pixels": MAX_UPLOAD_PIXELS,
             "start": {"cover": {"width": width, "height": height}},
             "reference": {"long_side": MAX_REFERENCE_SIDE},
-            "cast": {"long_side": MAX_PHOTO_SIDE}}  # fmt: skip
+            "cast": {"long_side": MAX_PHOTO_SIDE},
+            "formats": list(UPLOAD_FORMATS.values())}  # fmt: skip
