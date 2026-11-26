@@ -127,8 +127,10 @@ def test_a_photo_picks_no_lora_and_an_earlier_binding_still_applies(edge, clips,
         expect(rows.nth(0).get_by_test_id("ref-lora")).to_have_text("LoRA anna-v1")
         expect(rows.nth(0).get_by_test_id("ref-lora-remove")).to_be_visible()
         expect(rows.nth(1).get_by_test_id("ref-lora")).to_have_count(0)
-        expect(page.get_by_test_id("lora-note")).to_have_text(
-            "Loaded LoRAs affect every render; binding adds the trigger to that person's description (director on).")
+        expect(page.get_by_test_id("lora-note")).to_have_text(  # post-S13 L1: only the segments the actor is in
+            "An actor's LoRA is used only in the segments that actor is in (adding or removing such an actor reloads "
+            "the video model once, before the next segment); binding adds the trigger to that person's description "
+            "(director on).")  # fmt: skip
         assert references._row_box(page) == collapsed  # the prompt bar keeps its one row
         label_box = rows.nth(0).get_by_test_id("ref-label").bounding_box()
         lora_box = rows.nth(0).get_by_test_id("ref-lora").bounding_box()  # inline on its row
@@ -146,7 +148,9 @@ def test_a_photo_picks_no_lora_and_an_earlier_binding_still_applies(edge, clips,
         _director(page, False)
         hint = page.get_by_test_id("trigger-hint")
         expect(hint).to_contain_text("Anna: “ohwx woman”")
-        expect(hint).to_contain_text("Loaded LoRAs affect every render; binding adds the trigger to that person's description.")
+        expect(hint).to_contain_text("An actor's LoRA is used only in the segments that actor is in (adding or removing "
+                                     "such an actor reloads the video model once, before the next segment); binding "
+                                     "adds the trigger to that person's description.")  # fmt: skip
         references._shot(page, "i6-02-direct-mode-hint")
         player._direct(page, "Anna walks to the window")
         record, request = _sent(app, "Anna walks to the window")

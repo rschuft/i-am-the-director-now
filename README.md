@@ -388,9 +388,12 @@ kept for the scene's life and checked again at every start: a missing or altered
 marked in the panel and left out of new segments.
 An identity LoRA enters a scene **only with its cast actor** (2026-11-25, the Owner's decision; see *Binding an
 identity LoRA to a person*): with the director on, the actor's LoRA trigger word is then added to that person's
-description in every new segment's prompt. Loaded LoRAs affect every render; binding only adds the trigger. A
-reference photo never picks a LoRA; a scene saved earlier with a LoRA on a photo keeps rendering with it, shows it
-as *LoRA <name>* with an × to remove it, and cannot bind it again.
+description in every new segment's prompt. An actor's LoRA is used **only in the segments that actor is in**
+(2026-11-25, post-S13 L1): a scene or segment without the actor renders without it, and adding or removing the actor
+in a running scene changes it from the next segment (the video model reloads once before it, shown as *switching
+model*); a scene with two such actors uses both LoRAs. A reference photo never picks a LoRA; a scene saved earlier
+with a LoRA on a photo keeps its trigger in the prompt (its LoRA is no longer fused: a LoRA comes only with its cast
+actor), shows it as *LoRA <name>* with an × to remove it, and cannot bind it again.
 
 **Settings.** *Settings* (top right) opens a window whose sections sit on five tabs (2026-11-24, at the Owner's
 request): **General** (render size, split directions into parts), **Identity and look** (identity hold, hold
@@ -1061,7 +1064,9 @@ override). It is never silent: the reason is shown in Models in use and recorded
 example a style LoRA) that **you** installed (`overrides\<kind>\<model>\lora\`, or the old `lora\ltx-2.5\`) is **on by
 default** - an override is used when it is there - and can be switched off; one in the system's folder is off until you
 switch it on. Unsupported formats (LoKr, LoHa, DoRA, ...) stay refused. A video LoRA has one switch; video LoRAs are
-fused when the GPU worker loads, so a switch applies at the next scene start.
+fused when the GPU worker loads, so a switch applies at the next scene start. A video LoRA that is neither Ingredients
+nor MSR is an actor (`identity`) LoRA - a style LoRA too, since its file cannot say otherwise - and is fused only into
+the segments of the actor it is given to in the *Cast* (post-S13 L1); not given to an actor, it affects no render.
 
 **Image LoRAs per use (post-S13 L8).** An image LoRA has a switch for each use - **Reference sheets**, **Generate**,
 **Fit** and **Hold stills** (the end-frame hold's end pictures) - shown as one row of switches under the LoRA; a use its
@@ -1191,7 +1196,8 @@ fallback notes, the director fallback, and the previous launch as `last_known_go
 ### LoRAs
 
 A LoRA changes the video transformer a little (for example to keep one person's
-face). Video LoRAs are fused when the GPU worker loads; each has an on/off switch (and Ingredients and MSR a
+face). Video LoRAs are fused when the GPU worker loads (an actor LoRA only into the segments its actor is in, see
+*Binding an identity LoRA to a person*); each has an on/off switch (and Ingredients and MSR a
 picker when there are several) in *Settings* → *Models*, applied at the next scene start. A video model's LoRAs are
 inside it: drop the `.safetensors` file **directly** into `.local\models\overrides\video\ltx-2.5\lora\` (its name
 without `.safetensors` is its id), or into **its own folder** there:
@@ -1241,7 +1247,7 @@ notes = "..."                        # free text
   (`LiconStudio/LTX-2.5-Multiple-Subject-Reference`, file `LTX-2.5-Licon-MSR-V2.safetensors`,
   Apache-2.0), a system download: `.venv\Scripts\python.exe -I -m i_am_the_director_now.models fetch --bundle
   licon-msr-v2` puts it in `.local\models\downloaded\video\ltx-2.5\lora\licon-msr-v2\`. Its slot embedding drives
-  *Identity hold*. Unlike an `identity` LoRA it is fused
+  *Identity hold*. Like an `identity` LoRA (fused only into its actor's segments) it is fused only where it is used:
   **only while Identity hold is on**: with the switch off the renders are exactly those without the
   folder (the same GPU bundle id).
   A `reference-sheet` LoRA (kind `reference-sheet`, factor pairs only, `reference_downscale_factor` 1) is
@@ -1313,9 +1319,16 @@ description), "Anna (ohwx woman)." goes in front of it. With the **director off*
 sent exactly as you typed it and nothing is added; a hint under the direction box lists the bound
 triggers so you can type them yourself.
 
-**What binding does not do.** LoRAs are loaded at startup and **every loaded LoRA affects every
-render**, bound or not: binding only adds the trigger to that person's description. To render
-without a LoRA, remove its folder (or `IATDN_DISABLE_OVERRIDES=lora`) and restart.
+**Which renders use a LoRA (post-S13 L1).** LoRAs are loaded at startup (at most two actor LoRAs), but an actor's
+LoRA is fused **only into the segments whose cast includes that actor** - the actor's slot is in the scene's
+references and the LoRA is given to the actor: a segment without the actor renders without it, and a scene with two
+such actors uses both. The bundle each segment rendered with is in its record (`gpu_bundle_id`). Adding or removing an
+actor (or giving the actor another LoRA) inside a running scene applies from the next segment: before it the GPU
+worker reloads once with the new set (the progress line says *switching model*); the scene's model (the transformer,
+Ingredients or not) never changes inside a scene. *Settings* -> *Models* lists each actor LoRA as *used by the
+segments <actor> is in* and says when the running worker has it fused. A LoRA bound to a plain photo by an earlier
+build only adds its trigger. To render without a LoRA everywhere, remove its folder (or
+`IATDN_DISABLE_OVERRIDES=lora`) and restart.
 
 - One LoRA per person and one person per LoRA (the Cast gives each LoRA to one actor); a
   background is never bound.

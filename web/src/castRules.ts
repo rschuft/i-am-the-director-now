@@ -162,7 +162,8 @@ export function sceneUseText(name: string, ready: number, hasScene: boolean, lor
 export function loraUseText(name: string, loraId: string | null, loaded: boolean | null, canJoin = true): string {
   if (!loraId) return `LoRA: none, so scenes with ${name} use the photos only (Train LoRA below makes one).`;
   if (loaded && !canJoin) return `LoRA ${loraId}: loaded; the scenes ${name} joins will use it, once ${name} has an image (see above).`;
-  if (loaded) return `LoRA ${loraId}: loaded, so every scene ${name} joins uses it (the app adds the trigger word).`;
+  // Post-S13 L1: the LoRA shapes only the segments the actor is in.
+  if (loaded) return `LoRA ${loraId}: loaded, so the segments ${name} is in use it, and only those (the app adds the trigger word).`;
   return `LoRA ${loraId}: bound but not loaded in this launch, so scenes do not use it yet: restart the app to load it.`;
 }
 

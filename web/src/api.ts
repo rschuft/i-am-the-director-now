@@ -182,7 +182,7 @@ export interface LoraBinding {
   note?: string;
 }
 
-/** An identity LoRA this launch loaded (fused into every render) that a subject can be bound to. */
+/** An identity LoRA this launch loaded that a subject can be bound to (fused only into the segments its actor is in). */
 export interface LoraOption {
   id: string;
   trigger: string | null;
@@ -741,6 +741,7 @@ export interface ModelBundleLine {
   scene: string | null;
   pending: boolean; // information (its note), not something that needs the Owner's attention (post-S13 A1)
   note: string;
+  cast_loras?: string[]; // post-S13 L1: the actor LoRAs the running worker has fused for the current segment's cast
 }
 
 export interface ModelGroup {

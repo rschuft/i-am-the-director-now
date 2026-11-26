@@ -57,6 +57,12 @@ What it owns:
 * **GPU bundle switch** (post-S13 I5b). :class:`GpuBundleRequested` names the bundle later renders use
   (identity hold on or off). It takes effect only while no GPU transaction is active, i.e. before the next
   render is dispatched: a transaction always renders, validates and publishes with one bundle.
+* **Cast LoRAs per render** (post-S13 L1, the Owner's decision R1: "a LoRA enters a scene only with its cast
+  actor"). The requested bundle is the scene's BASE bundle (no identity LoRA fused); each render's job names the
+  base with the identity LoRAs of its revision's cast actors fused (``CoordinatorConfig.cast_bundles``,
+  :func:`.lora_bindings.cast_lora_ids`), so an actor added to or removed from the scene changes the bundle from
+  its next revision on (the GPU client switches the worker before that render), and a render without such an
+  actor fuses none. Without ``cast_bundles`` every render uses the base bundle.
 * **Takes of a segment** (post-S13 R1). A segment's slot is the revision that first published it; a redo
   (:class:`RedoSubmitted`, resolved by the runtime from the stored scene) is a new revision of that slot, queued like a
   direction and published only as a validated bundle while the take it replaces is still the slot's active take. The
@@ -191,8 +197,11 @@ class CoordinatorConfig:
     # The render sizes a new scene may choose (the runtime passes recipe.SIZES); empty: the
     # default profile's size only.
     sizes: tuple[tuple[int, int], ...] = ()
-    # Post-S13 I6: the identity LoRAs this launch loaded (fused into every render): what a subject can be bound to.
+    # Post-S13 I6: the identity LoRAs this launch loaded: what a subject can be bound to.
     identity_loras: tuple[IdentityLora, ...] = ()
+    # Post-S13 L1: each base bundle's per-cast bundles (``lora_bindings.CastBundles``); a render fuses the identity
+    # LoRAs of its cast actors. None: every render on the base bundle (a runtime that knows no per-cast bundles).
+    cast_bundles: Any = None
     # Post-S13 D6: the published lengths a render may report (the runtime passes recipe.SEGMENT_LENGTHS; empty: any),
     # and the most parts one direction is split into (the runtime passes steering.split.MAX_DIRECTION_PARTS).
     segment_lengths: tuple[int, ...] = ()
@@ -372,8 +381,12 @@ class Coordinator:
         self._prompt_sha = config.prompt_sha256
         self._profile = config.profile  # the current scene's render profile
         self._director_id = config.director_id
-        self._gpu_bundle = config.gpu_bundle_id
+        self._gpu_bundle = config.gpu_bundle_id  # the scene's base bundle (no identity LoRA fused)
         self._next_gpu_bundle: str | None = None  # a requested bundle switch, applied between transactions
+        self._cast_bundles = config.cast_bundles  # post-S13 L1: a render's bundle adds its cast's identity LoRAs
+        problem = bindings.cast_bundles_problem(self._cast_bundles, self._gpu_bundle, self._loras)
+        if problem is not None:
+            raise ValueError(problem)
         self._last_error: str | None = None
         self._effects: list[Effect] = []
         self._events: list[StateEvent] = []
@@ -986,9 +999,13 @@ class Coordinator:
     def _on_bundle_requested(self, ev: GpuBundleRequested) -> None:
         if not isinstance(ev.bundle_id, str) or not ev.bundle_id:
             raise SubmissionRejected("a GPU bundle id is required")
+        loras = self._loras if ev.identity_loras is None else {lora.id: lora for lora in ev.identity_loras}
+        cast_bundles = self._cast_bundles if ev.cast_bundles is None else ev.cast_bundles
+        problem = bindings.cast_bundles_problem(cast_bundles, ev.bundle_id, loras)
+        if problem is not None:
+            raise SubmissionRejected(problem)
         self._next_gpu_bundle = ev.bundle_id
-        if ev.identity_loras is not None:  # post-S13 L1b: the models were re-selected (a trained LoRA was added)
-            self._loras = {lora.id: lora for lora in ev.identity_loras}
+        self._loras, self._cast_bundles = loras, cast_bundles  # post-S13 L1b / L1: the models were re-selected
         self._emit("gpu.bundle_requested", None, bundle_id=ev.bundle_id, reason=ev.reason)
         self._apply_bundle()
 
@@ -997,6 +1014,23 @@ class Coordinator:
         if not isinstance(ev.state, str) or not ev.state:
             raise SubmissionRejected("a GPU worker state is required")
         self._emit("gpu.worker", None, state=ev.state)
+
+    def _render_bundle(self, images: tuple[ReferenceImage, ...]) -> str:
+        """The bundle a render with the reference set ``images`` uses: the scene's base bundle with the identity LoRAs
+        of its cast actors fused (post-S13 L1; checked complete whenever the base or the LoRAs change)."""
+        return bindings.cast_bundle(self._cast_bundles, self._gpu_bundle, bindings.cast_lora_ids(images, self._loras))
+
+    def _active_bundle(self, job: JobSpec) -> str:
+        """The bundle ``job`` must have rendered with to be validated and published now (its cast on the current base;
+        a set the re-selected models no longer know names the base, which then cannot match)."""
+        try:
+            return self._render_bundle(job.references)
+        except ValueError:
+            return self._gpu_bundle
+
+    def render_bundle(self, images: tuple[ReferenceImage, ...]) -> str:
+        """:meth:`_render_bundle` for the runtime (the bundle the next render of ``images`` needs, post-S13 L1)."""
+        return self._render_bundle(images)
 
     def _apply_bundle(self) -> None:
         """Switch to the requested GPU bundle when no transaction is active (none renders with two bundles)."""
@@ -1260,11 +1294,11 @@ class Coordinator:
              reference_note: str | None = None) -> JobSpec:  # fmt: skip
         job_id = job_id_for(rec.epoch, rec.revision, rec.kind)
         rec.job_id = job_id
-        rec.gpu_bundle_id = self._gpu_bundle
+        rec.gpu_bundle_id = self._render_bundle(rec.ref_images)  # post-S13 L1: the base + its cast's identity LoRAs
         rec.boundary_anchor_id, rec.boundary_anchor_sha256 = cond_anchor, cond_sha
         return JobSpec(
             job_id, rec.epoch, rec.revision, rec.kind, render_mode, prompt, cond_path, cond_sha, cond_anchor,
-            job_seed(job_id, prompt), self._gpu_bundle, rec.profile, reference, reference_note, rec.ref_images,
+            job_seed(job_id, prompt), rec.gpu_bundle_id, rec.profile, reference, reference_note, rec.ref_images,
             self._preview, rec.hold_requested, rec.redo_spec,
         )  # fmt: skip
 
@@ -1410,8 +1444,9 @@ class Coordinator:
             problems.append(f"result {out.job_id}/r{out.revision} is not job {job.job_id}/r{job.revision}")
         if out.mode != job.render_mode:
             problems.append(f"mode {out.mode} != {job.render_mode}")
-        if out.model_bundle_id != job.gpu_bundle_id or job.gpu_bundle_id != self._gpu_bundle:
-            problems.append(f"model bundle {out.model_bundle_id} is not the active {self._gpu_bundle}")
+        active_bundle = self._active_bundle(job)
+        if out.model_bundle_id != job.gpu_bundle_id or job.gpu_bundle_id != active_bundle:
+            problems.append(f"model bundle {out.model_bundle_id} is not the active {active_bundle}")
         size = lambda p: (p.width, p.height, p.fps)  # noqa: E731 - post-S13 D6: the length is per segment
         if size(out.profile) != size(job.profile) or size(job.profile) != size(self._profile):
             problems.append(f"render profile {out.profile} is not the scene's {self._profile}")
@@ -1514,8 +1549,9 @@ class Coordinator:
         problems = []
         if job.epoch != self._epoch:
             problems.append(f"job of epoch {job.epoch}, scene is epoch {self._epoch}")
-        if job.gpu_bundle_id != self._gpu_bundle:
-            problems.append(f"rendered with {job.gpu_bundle_id}, active model bundle is {self._gpu_bundle}")
+        active_bundle = self._active_bundle(job)
+        if job.gpu_bundle_id != active_bundle:
+            problems.append(f"rendered with {job.gpu_bundle_id}, active model bundle is {active_bundle}")
         if job.redo is not None:
             problems += self._redo_problems(job)
         elif job.kind is RevisionKind.CONTINUATION:

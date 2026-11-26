@@ -66,7 +66,7 @@ describe("where and how an actor is used next (post-S13 C2e)", () => {
 
   it("says what is used of the LoRA", () => {
     expect(loraUseText("Ada", null, null)).toMatch(/^LoRA: none, so scenes with Ada use the photos only/);
-    expect(loraUseText("Ada", "ada-1", true)).toMatch(/^LoRA ada-1: loaded, so every scene Ada joins uses it/);
+    expect(loraUseText("Ada", "ada-1", true)).toMatch(/^LoRA ada-1: loaded, so the segments Ada is in use it, and only those/);
     expect(loraUseText("Ada", "ada-1", false)).toMatch(/bound but not loaded in this launch.*restart the app/);
   });
 

@@ -432,6 +432,7 @@ def test_the_ingredients_bundle_is_the_official_transformer_with_every_other_slo
 
     monkeypatch.setattr(resolver, "select_bundle", spy)
     resolver.select_ingredients_bundle(SimpleNamespace(), disabled=frozenset({"director"}))
+    assert seen.pop("cast_loras") == ()  # post-S13 L1: no cast LoRAs unless named
     assert seen == {"disabled": frozenset({"director"}), "reference_sheet": True, "official_transformer": True,
                     "picks": None}  # fmt: skip
 
@@ -445,14 +446,22 @@ def test_the_worker_selects_the_official_bundle_for_the_ingredients_variant(monk
     settings = SimpleNamespace(models_overrides_dir=Path("models") / "overrides")
     monkeypatch.setattr("i_am_the_director_now.settings.load_settings", lambda: settings)
     monkeypatch.setattr(resolver, "select_ingredients_bundle",
-                        lambda settings: made.append("official") or SimpleNamespace(bundle_id="b@1", identity=(), model=None))  # fmt: skip
+                        lambda settings, **kw: made.append(("official", kw)) or SimpleNamespace(bundle_id="b@1", identity=(), model=None))  # fmt: skip
     monkeypatch.setattr(resolver, "select_bundle",
                         lambda settings, name, **kw: made.append(kw) or SimpleNamespace(bundle_id="b@2", identity=(), model=None))  # fmt: skip
+    monkeypatch.delenv(worker.CAST_LORAS_ENV, raising=False)
     monkeypatch.setenv(worker.REFERENCE_ADAPTER_ENV, worker.HOLD_ENV_INGREDIENTS)
     assert worker.verify_ltx_bundle("b@1").bundle_id == "b@1"
     monkeypatch.setenv(worker.REFERENCE_ADAPTER_ENV, worker.HOLD_ENV_MSR)
     assert worker.verify_ltx_bundle("b@2").bundle_id == "b@2"
-    assert made == ["official", {"reference_adapter": True}]
+    # Post-S13 L1: the client names the segment cast's identity LoRAs; the worker fuses exactly those.
+    monkeypatch.setenv(worker.CAST_LORAS_ENV, worker.cast_loras_env(["wren", "anna"]))
+    assert worker.verify_ltx_bundle("b@2").bundle_id == "b@2"
+    monkeypatch.setenv(worker.REFERENCE_ADAPTER_ENV, worker.HOLD_ENV_INGREDIENTS)
+    assert worker.verify_ltx_bundle("b@1").bundle_id == "b@1"
+    assert made == [("official", {"cast_loras": ()}), {"reference_adapter": True, "cast_loras": ()},
+                    {"reference_adapter": True, "cast_loras": ("anna", "wren")},
+                    ("official", {"cast_loras": ("anna", "wren")})]  # fmt: skip
 
 
 def test_identity_hold_options_keep_ingredients_offered_when_the_official_bundle_is_missing(monkeypatch) -> None:

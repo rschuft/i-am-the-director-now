@@ -197,7 +197,8 @@ export function statusText(status: string): string | null {
 // --- identity LoRA bindings (post-S13 I6) ---------------------------------------------------------
 
 /** What binding does, in the page's words (the server's ``references.LORA_EFFECT_NOTE`` without "director on"). */
-export const LORA_EFFECT_NOTE = "Loaded LoRAs affect every render; binding adds the trigger to that person's description.";
+export const LORA_EFFECT_NOTE =
+  "An actor's LoRA is used only in the segments that actor is in (adding or removing such an actor reloads the video model once, before the next segment); binding adds the trigger to that person's description.";
 
 interface BindableSlot {
   label: string;

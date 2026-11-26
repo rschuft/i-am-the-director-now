@@ -57,6 +57,11 @@ ORDER_NOTE = (f"With no pick, the first found is used ({picks_module.ORDER_RULE}
 # Owner's video picks that could not be selected are: the files shown are not his picks, and stay so until a selection
 # succeeds (the selection's error is in the app log).
 PICKS_NOT_SELECTED = "The new picks could not be selected yet; the next scene start tries again."
+# Post-S13 L1 (the Owner's decision R1, "a LoRA enters a scene only with its cast actor"): an actor LoRA row's notes.
+CAST_LORA_NOTE = ("fused only into the segments its actor is in (an actor added to or removed from a scene changes it "
+                  "from the next segment: the video model reloads once)")  # fmt: skip
+CAST_LORA_UNBOUND = "used by no segment until it is bound to a cast actor"
+CAST_LORA_FUSED_NOW = "the GPU worker has it fused now (the current segment's cast)"
 
 
 class PickRejected(ValueError):
@@ -310,8 +315,11 @@ def _bundle_files(bundle: Any) -> dict[str, Any]:
 
 
 def video_group(ctx: ModelsContext, *, planned: Any, loaded_id: str | None, scene_id: str | None,
-                bound: Mapping[str, str] | None = None) -> dict[str, Any]:  # fmt: skip
-    """The LTX components of ``planned`` (the bundle a scene started now renders on) against the worker's."""
+                bound: Mapping[str, str] | None = None, cast_bundles: Any = None) -> dict[str, Any]:  # fmt: skip
+    """The LTX components of ``planned`` (the bundle a scene started now renders on) against the worker's.
+
+    Post-S13 L1: ``cast_bundles`` (``lora_bindings.CastBundles``) tells a worker that serves a base bundle with a
+    segment cast's identity LoRAs fused from one that serves another model."""
     from i_am_the_director_now.models.overrides import ASSETS_NOTE
 
     loaded = ctx.bundles.get(loaded_id) if loaded_id else None
@@ -345,7 +353,7 @@ def video_group(ctx: ModelsContext, *, planned: Any, loaded_id: str | None, scen
                                      notes=notes, picker=picker, loaded_path=loaded_path, part_of=owner))  # fmt: skip
     components = [*models, *components, *_lora_components(ctx, planned, loaded, bound or {})]
     return {"id": "video", "title": "Video", "applies_to": NEXT_SCENE, "components": components,
-            "bundle": _bundle_line(planned.bundle_id, loaded_id, scene_id)}  # fmt: skip
+            "bundle": _bundle_line(planned.bundle_id, loaded_id, scene_id, cast_bundles)}  # fmt: skip
 
 
 FAMILY_NAMES = {"ltx": "LTX"}
@@ -426,16 +434,25 @@ def language_models(ctx: ModelsContext, planned: Any) -> list[dict[str, Any]]:
     return out
 
 
-def _bundle_line(planned: str, loaded: str | None, scene: str | None) -> dict[str, Any]:
+def _bundle_line(planned: str, loaded: str | None, scene: str | None, cast_bundles: Any = None) -> dict[str, Any]:
+    from i_am_the_director_now.domain.lora_bindings import cast_of
+
+    base, cast = cast_of(cast_bundles, loaded) if loaded is not None else (None, ())
     if loaded is None:
         note = "The GPU worker is not running; it starts with the next render, on the planned files."
     elif loaded == planned:
         note = "The GPU worker has these files loaded."
+    elif cast and base == planned:
+        # Post-S13 L1: the planned files with the identity LoRAs of the actors in the segment it renders fused.
+        plural = "s" if len(cast) > 1 else ""
+        note = (f"The GPU worker has these files loaded, with the actor LoRA{plural} {', '.join(cast)} fused for the "
+                f"actors in the current scene ({loaded}).")  # fmt: skip
     else:
         note = (f"The GPU worker has {loaded} loaded; {planned} is planned: the switch is pending until the next "
                 "scene starts (a scene never switches models midway).")  # fmt: skip
-    return {"planned": planned, "loaded": loaded, "scene": scene, "pending": loaded is not None and loaded != planned,
-            "note": note}  # fmt: skip
+    return {"planned": planned, "loaded": loaded, "scene": scene,
+            "pending": loaded is not None and loaded != planned and base != planned, "note": note,
+            "cast_loras": list(cast)}  # fmt: skip
 
 
 def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mapping[str, str]) -> list[dict[str, Any]]:
@@ -443,10 +460,13 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
 
     picks = ctx.picks()
     fused = {lora.sha256 for lora in getattr(loaded, "loras", ())} if loaded is not None else None
+    # Post-S13 L1: an actor LoRA is fused now when the worker's bundle carries that very LoRA (two LoRA folders may
+    # hold the same bytes: the id tells them apart).
+    fused_now = {(lora.id, lora.sha256) for lora in getattr(loaded, "loras", ())} if loaded is not None else set()
     listed = []
     seen: set[str] = set()
-    for lora in (*getattr(planned, "loras", ()), getattr(planned, "reference_sheet", None),
-                 getattr(planned, "reference_adapter", None)):  # fmt: skip
+    for lora in (*getattr(planned, "loras", ()), *getattr(planned, "cast_loras", ()),
+                 getattr(planned, "reference_sheet", None), getattr(planned, "reference_adapter", None)):  # fmt: skip
         if lora is None or lora.sha256 + lora.id in seen:
             continue
         seen.add(lora.sha256 + lora.id)
@@ -460,7 +480,15 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
             if lora.trigger:
                 label += f", trigger {lora.trigger!r}"
         is_fused = any(x is lora for x in planned.loras)
-        notes = [] if is_fused else ["loaded only into the bundle of a scene that uses it (identity hold)"]
+        used_by = None
+        if lora.kind == "identity":  # post-S13 L1 (R1): fused only into the segments its actor is in
+            name = bound.get(lora.id)
+            used_by = [f"the segments {name} is in"] if name else None
+            notes = [CAST_LORA_NOTE if name else CAST_LORA_UNBOUND]
+            if (lora.id, lora.sha256) in fused_now:
+                notes.append(CAST_LORA_FUSED_NOW)
+        else:
+            notes = [] if is_fused else ["loaded only into the bundle of a scene that uses it (identity hold)"]
         move_to = None if report is None else report.move_to
         if move_to:
             notes.append(f"found in the old layout: move to {move_to}")
@@ -471,13 +499,15 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
             picker = picker_of(pick_report, options, pick_report.slot)
             notes += list(pick_report.notes)
         components_loaded = None if fused is None else (lora.sha256 in fused if is_fused else None)
+        if lora.kind == "identity" and fused is not None:  # post-S13 L1: fused into the worker's bundle right now
+            components_loaded = True if (lora.id, lora.sha256) in fused_now else None
         switch = None
         if report is not None and source != "trained":
             key = LTX_SWITCH + report.slot.rsplit("/", 1)[1]
             switch = _switch(key, True, True, picks, NEXT_SCENE)
         listed.append(_component(f"lora:{lora.id}", label, path, source, loaded=components_loaded, notes=notes,
                                  move_to=move_to, picker=picker, role=ROLE_NAMES.get(lora.kind, lora.kind),
-                                 strength=float(lora.strength), switch=switch))  # fmt: skip
+                                 strength=float(lora.strength), switch=switch, used_by=used_by))  # fmt: skip
     for s in planned.slots:
         if s.status == "selected" or not (s.slot == "lora" or s.slot.startswith(("lora/", "trained/"))):
             continue

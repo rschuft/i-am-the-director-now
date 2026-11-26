@@ -225,9 +225,12 @@ def test_image_picks_and_their_fallback(tmp_path) -> None:
 def test_ltx_loras_are_on_by_default_and_a_switched_off_one_is_not_fused(site) -> None:  # noqa: F811
     ltx_lora(site, "me", kind="identity")
     on = select_bundle(site.settings, "ltx", picks={})
-    assert [lora.id for lora in on.loras] == ["me"]
+    assert [lora.id for lora in on.cast_loras] == ["me"]  # post-S13 L1: loaded; fused for a cast that carries it
     off = select_bundle(site.settings, "ltx", picks={picks.lora_switch_key("ltx-2.5", "me"): "off"})
-    assert off.loras == () and slot(off, "lora/ltx-2.5/me").status == ov.OFF and off.bundle_id != on.bundle_id
+    assert off.cast_loras == () and slot(off, "lora/ltx-2.5/me").status == ov.OFF
+    # An identity LoRA enters only its cast's bundle: the base bundle is the same either way, the cast's is not.
+    assert off.bundle_id == on.bundle_id and on.loras == off.loras == ()
+    assert select_bundle(site.settings, "ltx", picks={}, cast_loras=["me"]).bundle_id != on.bundle_id
     assert off.picks == {"lora-on:ltx-2.5:me": "off"}
 
 

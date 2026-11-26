@@ -22,6 +22,8 @@ describe("identity LoRA bindings (post-S13 I6)", () => {
     expect(hint).toContain("Anna: “ohwx woman” · Ben: “sks man”");
     expect(hint).toContain("exactly as typed");
     expect(hint).toContain(LORA_EFFECT_NOTE);
-    expect(LORA_EFFECT_NOTE).toBe("Loaded LoRAs affect every render; binding adds the trigger to that person's description.");
+    expect(LORA_EFFECT_NOTE).toBe(
+      "An actor's LoRA is used only in the segments that actor is in (adding or removing such an actor reloads the video model once, before the next segment); binding adds the trigger to that person's description.",
+    );
   });
 });

@@ -20,6 +20,7 @@ Revisions are monotonic across epochs; an epoch is one uploaded starting image.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from typing import Any, ClassVar
@@ -173,7 +174,8 @@ class IdentityLora:
     """An identity LoRA this launch loaded and fused (post-S13 I6): what a subject can be bound to.
 
     ``id`` is its LoRA slot folder name, ``trigger`` the manifest's trigger as declared (``None``: none).
-    It is fused into every render of the launch whether or not a subject is bound to it (I3).
+    Post-S13 L1: it is fused only into the renders whose cast includes the actor it is bound to
+    (``domain/lora_bindings.py``).
     """
 
     id: str
@@ -383,12 +385,15 @@ class GpuBundleRequested:
     switched between the plain bundle and the one with the reference adapter fused).
 
     ``identity_loras`` (post-S13 L1b): the models were re-selected (a trained LoRA was added): the identity LoRAs
-    subjects can be bound to from now on (None: unchanged)."""
+    subjects can be bound to from now on (None: unchanged). ``cast_bundles`` (post-S13 L1): the per-cast bundles of
+    each base bundle from now on (``lora_bindings.CastBundles``; None: unchanged). ``bundle_id`` is always a base
+    bundle (no identity LoRA fused): each render adds its cast's LoRAs."""
 
     bundle_id: str
     reason: str = ""
     at: float | None = None
     identity_loras: tuple[IdentityLora, ...] | None = None
+    cast_bundles: Mapping[str, Mapping[tuple[str, ...], str]] | None = None
 
 
 @dataclass(frozen=True)

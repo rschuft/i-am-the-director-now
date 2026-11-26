@@ -199,9 +199,10 @@ def test_the_launch_lists_only_its_identity_loras() -> None:
         sha256: str
         strength: float
 
-    bundle = type("Bundle", (), {"loras": (Lora("anna-v1", "identity", "ohwx woman", SHA, 0.8),
-                                           Lora("licon-msr-v2", "reference-adapter", None, SHA, 1.0),
-                                           Lora("zero", "identity", None, SHA, 0.0))})()  # fmt: skip
+    # Post-S13 L1: the identity LoRAs a selection loaded are its cast_loras (fused per segment cast, never in loras).
+    bundle = type("Bundle", (), {"loras": (Lora("licon-msr-v2", "reference-adapter", None, SHA, 1.0),),
+                                 "cast_loras": (Lora("anna-v1", "identity", "ohwx woman", SHA, 0.8),
+                                                Lora("zero", "identity", None, SHA, 0.0))})()  # fmt: skip
     assert identity_loras_of(bundle) == (IdentityLora("anna-v1", "ohwx woman", SHA, 0.8), IdentityLora("zero", None, SHA, 0.0))
     assert identity_loras_of(object()) == ()
 

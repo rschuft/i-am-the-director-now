@@ -326,7 +326,7 @@ class SelectedBundle:
     identity: tuple[FileIdentity, ...]
     slots: tuple[SlotReport, ...] = ()
     identity_extra: dict[str, str] = field(default_factory=dict)
-    loras: tuple[LoraIdentity, ...] = ()  # launch-time LoRAs (I3) FUSED into this bundle, in load order
+    loras: tuple[LoraIdentity, ...] = ()  # the LoRAs FUSED into this bundle (I3); see ``cast_loras`` for the order
     # Post-S13 I5b: the slot's reference adapter, fused only into the identity-hold bundle
     # (select_bundle(reference_adapter=True)); listed here in both, so the app knows it can offer it.
     reference_adapter: LoraIdentity | None = None
@@ -339,6 +339,10 @@ class SelectedBundle:
     # every model refused) and every model found (models.containment; part of no id).
     model: str | None = None
     catalog: tuple[Any, ...] = field(default=(), compare=False, repr=False)
+    # Post-S13 L1 (the Owner's decision R1, "a LoRA enters a scene only with its cast actor"): every identity LoRA the
+    # selection loaded, in load order. Only the ones in ``loras`` are fused into this bundle (the LoRAs of the cast
+    # actors of the segments that render on it, ``resolver.with_cast``); the others are part of no id.
+    cast_loras: tuple[LoraIdentity, ...] = ()
 
     def selection_notes(self) -> list[str]:
         """Every fallback/pick note and "move to" flag of this selection (recorded with each render, post-S13 U5)."""
@@ -372,6 +376,7 @@ class SelectedBundle:
                 **self.reference_sheet.to_json(),
                 "fused": any(lora is self.reference_sheet for lora in self.loras)},
             "slots": [s.to_json() for s in self.slots],
+            **({"cast_loras": [lora.to_json() for lora in self.cast_loras]} if self.cast_loras else {}),
             **({"picks": dict(self.picks)} if self.picks else {}),
             **({"model": self.model} if self.model is not None else {}),
         }

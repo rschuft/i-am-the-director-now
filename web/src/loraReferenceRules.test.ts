@@ -26,7 +26,7 @@ describe("an actor with a LoRA and no image (the Owner: the Cast gets confused)"
     const withRef = { id: "wren-3f9a", reference: true };
     expect(sceneUseText("Wren", 0, false, withRef)).toBe(sceneUseText("Wren", 1, false));
     expect(sceneUseText("Wren", 0, true, withRef)).toMatch(/^To use Wren in this scene/);
-    expect(loraUseText("Wren", "wren-3f9a", true, true)).toMatch(/^LoRA wren-3f9a: loaded, so every scene Wren joins uses it/);
+    expect(loraUseText("Wren", "wren-3f9a", true, true)).toMatch(/^LoRA wren-3f9a: loaded, so the segments Wren is in use it, and only those/);
     expect(sceneUseText("Bea", 0, false, { id: null, reference: false })).toBe("Bea can join a scene once a photo is cropped (choose its box above).");
   });
 

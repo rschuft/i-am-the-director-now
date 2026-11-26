@@ -47,10 +47,22 @@ named in the request's ``reference_sheet`` key, with the card's two-part prompt;
 reference guide stay) and ``msr`` (I5's Licon MSR adapter, as above). The Owner chooses which when both are
 installed (``preferences`` key ``identity_hold_mechanism``); Ingredients is preferred when it is present.
 
-Identity LoRA bindings (post-S13 I6): ``identity_loras`` are the identity LoRAs the launch loaded (fused into every
-render, I3); :meth:`SceneRuntime.bind_reference_lora` binds one to a subject reference from the next revision. The
+Identity LoRA bindings (post-S13 I6): ``identity_loras`` are the identity LoRAs the launch loaded;
+:meth:`SceneRuntime.bind_reference_lora` binds one to a subject reference from the next revision. The
 coordinator inserts the bound triggers into director prompts (``domain/lora_bindings.py``); the worker request has no
 new key, and without a binding it is exactly what it was.
+
+Cast LoRAs per segment (post-S13 L1, the Owner's decision R1 "a LoRA enters a scene only with its cast actor" and his
+agreement that "the video model and lora being segment based"): an identity LoRA is fused only into the renders whose
+revision's reference set holds its cast actor (``lora_bindings.cast_lora_ids``). Every model selection derives, for each
+base bundle (the plain one and each identity-hold one, selected without identity LoRAs), the bundle of every set of
+loaded identity LoRAs (``cast_bundles``, ``resolver.with_cast``, the worker variants naming the set in
+``IATDN_GPU_WORKER_CAST_LORAS``); the coordinator names it in each job. The scene's MODEL (its base bundle, I8) still
+never changes inside a scene; an actor added to or removed from a running scene changes the LoRAs from its next revision
+on: before that render the GPU lane reports ``switching_model`` and switches the worker (one reload), exactly like a
+scene-start switch. The reason this is safe: like MSR's per-segment switch (I5b) a transaction renders, validates and
+publishes with one bundle, the switch runs between transactions (the client's job lock; never two workers), and a
+continuation is conditioned on published media (the anchor and the motion prefix), never on worker state.
 
 Hold opening look (post-S13 T1): a server-side preference (``preferences`` key ``tone_hold``, default
 ``tone_hold.DEFAULT``, :meth:`SceneRuntime.set_tone_hold`). Every render's tone plan (``domain/tone_hold.py``:
@@ -120,6 +132,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import i_am_the_director_now.domain.end_hold as end_hold
+import i_am_the_director_now.domain.lora_bindings as bindings
 import i_am_the_director_now.domain.references as refs
 import i_am_the_director_now.domain.scene_model as scene_models
 import i_am_the_director_now.domain.tone_hold as tones
@@ -647,6 +660,7 @@ class SceneRuntime:
         official_check: Callable[[str], str | None] | None = None,
         official_note: str | None = None,
         fixed_length: int | None = None,
+        cast_bundles: Mapping[str, Mapping[tuple[str, ...], str]] | None = None,
     ) -> None:
         self.director = director
         # Post-S13 D6: every new segment at this published length (tests and harnesses; None: the duration head).
@@ -713,8 +727,11 @@ class SceneRuntime:
         # mechanism's bundle (True is accepted for "msr", the I5b form).
         self.hold_bundles = None if hold_bundles is None else {
             (refs.MECHANISM_MSR if k is True else k): v for k, v in hold_bundles.items()}
-        # Post-S13 I6: the identity LoRAs this launch loaded (fused into every render), what subjects can be bound to.
+        # Post-S13 I6: the identity LoRAs this launch loaded, what subjects can be bound to.
         self.identity_loras = tuple(identity_loras)
+        # Post-S13 L1: each base bundle's per-cast bundles (lora_bindings.CastBundles): a render fuses only the identity
+        # LoRAs of its cast actors. None: every render on the scene's base bundle (test rigs without per-cast bundles).
+        self.cast_bundles = None if cast_bundles is None else {b: dict(m) for b, m in cast_bundles.items()}
         # Post-S13 I8: why the official-transformer (Ingredients) bundle could not be selected at launch (None: it was,
         # or no reference-sheet LoRA is offered), the scene-start check that it still verifies (``official_check(
         # bundle_id)``: None, or why not), and the current scene's bundle choice (restored with the scene).
@@ -739,9 +756,14 @@ class SceneRuntime:
                               first_revision=recovery.first_revision,
                               first_context_revision=recovery.first_context_revision, sizes=recipe.SIZES,
                               identity_loras=self.identity_loras, segment_lengths=recipe.SEGMENT_LENGTHS,
-                              max_parts=MAX_DIRECTION_PARTS),
+                              max_parts=MAX_DIRECTION_PARTS, cast_bundles=self.cast_bundles),
             recovery.restored,
         )  # fmt: skip
+        if self.cast_bundles:  # post-S13 L1: the warm-up starts the worker the restored scene's cast needs
+            target = self._render_target()
+            select = getattr(renderer, "select", None)
+            if select is not None and target != gpu_bundle_id:
+                select(target)
         self._directions: dict[int, DirectorResult] = {}
         self._descriptions = StoreDescriptionCache(self)
         # Post-S13 H1: the current scene's "Hold" switch (persisted per scene) and where the stills are kept.
@@ -865,14 +887,18 @@ class SceneRuntime:
                 raise SubmissionRejected(str(exc)) from None
             if not isinstance(hold, bool):
                 raise SubmissionRejected("the scene's Preserve styling switch is on or off")
-            self._apply_model_picks()  # post-S13 U5: a video-model pick applies at the scene start (outside the lock)
+            applied = self._apply_model_picks()  # post-S13 U5: a video-model pick applies at the scene start
             chosen = self._choose_scene_model()  # post-S13 I8: may check the official files (outside the lock)
             with self._lock:
                 switch = None
-                if chosen.bundle_id != self._coordinator.snapshot().gpu_bundle_id:
+                if chosen.bundle_id != self._coordinator.snapshot().gpu_bundle_id or applied:
                     switch = self._coordinator.snapshot().gpu_bundle_id
-                    self._deliver(GpuBundleRequested(chosen.bundle_id, f"scene start ({chosen.model} model)",
-                                                     self._clock()))  # fmt: skip
+                    # Post-S13 L1: re-selected models may load other identity LoRAs (a LoRA switched off or on) with the
+                    # same base bundle: the coordinator gets them and their per-cast bundles with the request.
+                    self._deliver(GpuBundleRequested(
+                        chosen.bundle_id, f"scene start ({chosen.model} model)", self._clock(),
+                        tuple(self.identity_loras) if applied else None,
+                        self._cast_bundles_now() if applied else None))  # fmt: skip
                 try:
                     step = self._deliver(SeedSubmitted(os.path.realpath(upload.path), upload.sha256, seed_prompt,
                                                        self._clock(), (width, height), direct, tuple(images), hold))  # fmt: skip
@@ -1085,9 +1111,10 @@ class SceneRuntime:
     def bind_reference_lora(self, ref_id: str, lora_id: str | None) -> ReferenceImage:
         """Bind subject ``ref_id`` to a loaded identity LoRA (``None``: unbind), from the next revision (post-S13 I6).
 
-        Binding fuses nothing (every loaded LoRA is fused at launch); with the director on it puts the LoRA's
-        trigger where the prompt names that subject. Since R1 a new binding is refused on a reference photo (a LoRA
-        comes with its cast actor); unbinding is always allowed.
+        With the director on a binding puts the LoRA's trigger where the prompt names that subject; post-S13 L1 the
+        LoRA is fused into the renders whose cast includes its actor (a binding on a pre-R1 photo fuses nothing). Since
+        R1 a new binding is refused on a reference photo (a LoRA comes with its cast actor); unbinding is always
+        allowed.
         """
         loaded = [lora.id for lora in self.identity_loras]
         updated = self._change_references("lora", lambda now: refs.bound(now, ref_id, lora_id, loaded))
@@ -1420,19 +1447,34 @@ class SceneRuntime:
             return f"{scene_models.RELEASED_PREFIX}: {model.reason}"
         return scene_models.NEXT_SCENE
 
+    def _render_target(self, base: str | None = None) -> str:
+        """The bundle the current scene's next render uses (post-S13 L1): ``base`` (default: the scene's base bundle)
+        with the identity LoRAs of the current reference set's cast actors fused."""
+        with self._lock:
+            snap = self._coordinator.snapshot()
+            images = refs.usable(snap.references) if snap.epoch else ()
+            loaded = [lora.id for lora in self.identity_loras]
+            cast_bundles = self.cast_bundles
+        return bindings.cast_bundle(cast_bundles, base or snap.gpu_bundle_id, bindings.cast_lora_ids(images, loaded))
+
     def _switch_renderer(self, effect: Any, job: Any) -> dict[str, Any] | None:
         """Before a render on another bundle than the running worker's, when one of the two is the official
-        (Ingredients) bundle: report ``switching_model``, release the image model and switch the worker (stop it, start
-        one on the job's bundle). Returns the switch's record, or None. Every other switch (MSR's identity hold on or
-        off) stays the GPU client's own, inside its render, exactly as before I8."""
+        (Ingredients) bundle (I8) or the two fuse different identity LoRAs (post-S13 L1: the segment's cast changed):
+        report ``switching_model``, release the image model and switch the worker (stop it, start one on the job's
+        bundle). Returns the switch's record, or None. Every other switch (MSR's identity hold on or off) stays the GPU
+        client's own, inside its render, exactly as before I8."""
         serving = getattr(self.renderer, "serving", None)
         switch = getattr(self.renderer, "switch_to", None)
         official = None if self.hold_bundles is None else self.hold_bundles.get(refs.MECHANISM_INGREDIENTS)
-        if serving is None or switch is None or official is None:
+        if serving is None or switch is None or (official is None and not self.cast_bundles):
             return None
         running = serving()
-        if running is None or running == job.gpu_bundle_id or official not in (running, job.gpu_bundle_id):
-            return None  # no worker up (the render starts the right one), already the scene's bundle, or not I8's
+        if running is None or running == job.gpu_bundle_id:
+            return None  # no worker up (the render starts the right one), or already the render's bundle
+        (running_base, running_cast), (job_base, job_cast) = (bindings.cast_of(self.cast_bundles, b)
+                                                              for b in (running, job.gpu_bundle_id))  # fmt: skip
+        if (official is None or official not in (running_base, job_base)) and running_cast == job_cast:
+            return None  # not I8's, and the same cast LoRAs: MSR's own switch
         self._progress_reporter(effect.effect_id, job.job_id, "action")(Progress(job.job_id, scene_models.SWITCHING_PHASE))
         started = self._clock()
         self._release_stills("the video model is switching")  # klein out before the worker restarts (H1)
@@ -2145,7 +2187,7 @@ class SceneRuntime:
         view = self.identity_hold_view()
         if view.get("applies_to") == "the next scene" or not self._coordinator.snapshot().epoch:
             return self._next_scene_bundle(), "identity hold changed for the next scene"
-        return self._scene_target(), "identity hold changed from the next segment"
+        return self._render_target(self._scene_target()), "identity hold changed from the next segment"
 
     def prepare_next_scene(self, preparing: bool, *, hold: bool = False, size: tuple[int, int] | None = None
                            ) -> dict[str, Any]:  # fmt: skip
@@ -2173,7 +2215,7 @@ class SceneRuntime:
         else:
             bundle = None
             if self.hold_bundles is not None and snap.epoch:
-                bundle = (self._scene_target(), "the starting-image panel closed")
+                bundle = (self._render_target(self._scene_target()), "the starting-image panel closed")
             self._intend(bundle=bundle)
         return self.gpu_view()
 
@@ -2259,7 +2301,10 @@ class SceneRuntime:
         serving = getattr(self.renderer, "serving", lambda: None)()
         switch = getattr(self.renderer, "switch_to", None)
         official = None if self.hold_bundles is None else self.hold_bundles.get(refs.MECHANISM_INGREDIENTS)
-        if serving is None or serving == target or switch is None or official not in (serving, target):
+        # Post-S13 L1: a bundle with a cast's identity LoRAs counts as its base here. Only I8's model change switches
+        # early; a cast change waits for the render that needs it (the next scene's cast is not known yet).
+        bases = tuple(bindings.cast_of(self.cast_bundles, b)[0] if b is not None else None for b in (serving, target))
+        if serving is None or serving == target or switch is None or official not in bases:
             # Nothing to switch: a worker that is not running starts with the next render, as before, and every other
             # switch (MSR's identity hold, from the next segment) stays the GPU client's own, inside its render (I5b).
             return
@@ -2469,11 +2514,11 @@ class SceneRuntime:
             selection = self._reselect()
             self._adopt_selection(selection, "after a LoRA trained")
             target = self._scene_target() if self.hold_bundles is not None else selection.bundle_id
-            select = getattr(self.renderer, "select", None)
-            if select is not None and self.hold_bundles is not None:
-                select(target)
             self._deliver(GpuBundleRequested(target, "models re-selected (trained LoRA)", self._clock(),
-                                             tuple(self.identity_loras)))  # fmt: skip
+                                             tuple(self.identity_loras), self._cast_bundles_now()))  # fmt: skip
+            select = getattr(self.renderer, "select", None)
+            if select is not None and (self.hold_bundles is not None or self.cast_bundles):
+                select(self._render_target(target))  # post-S13 L1: with the current scene's cast LoRAs
         start = getattr(self.renderer, "start", None)
         error = None
         if start is not None:
@@ -2492,6 +2537,10 @@ class SceneRuntime:
         hold = selection.hold
         with self._lock:
             self.identity_loras = tuple(selection.identity_loras)
+            cast = None if hold is None else getattr(hold, "cast_bundles", None)
+            if cast is not None or self.cast_bundles is not None:  # post-S13 L1: the new selection's per-cast bundles
+                fresh = {b: dict(m) for b, m in (cast or {}).items()}
+                self.cast_bundles = {**(self.cast_bundles or {}), **fresh} if keep else fresh
             if hold is not None:
                 self.reference_adapter, self.reference_adapter_note = hold.adapter, hold.adapter_note
                 self.reference_sheet, self.reference_sheet_note = hold.sheet, hold.sheet_note
@@ -2516,21 +2565,21 @@ class SceneRuntime:
             else:
                 adopt(selection.bundle_id, None if hold is None else hold.variants)
 
-    def _apply_model_picks(self) -> None:
+    def _apply_model_picks(self) -> bool:
         """Post-S13 U5: at a scene start, the video-model picks made since the last selection are adopted: the GPU
         models are selected again with them (each slot's chain: the pick, else the first usable candidate, else the
         default) and the scene starts on that bundle (the scene-start switch). A failed selection keeps the current
-        models, logged and shown in Models in use."""
+        models, logged and shown in Models in use. Returns whether a selection was adopted."""
         ctx = self.models_context
         if ctx is None or ctx.reselect is None or not ctx.dirty:
-            return
+            return False
         previous_plain, previous_picks = self._plain_bundle, dict(ctx.adopted_picks)
         try:
             selection = ctx.reselect()
         except Exception as exc:  # noqa: BLE001 - the scene starts on the current models
             ctx.planned = None
             _startup_log.warning("model picks not applied (the current models stay): %s", str(exc).splitlines()[0][:300])
-            return
+            return False
         from i_am_the_director_now.models import picks as model_picks
 
         # A render of the scene still running on the previous plain bundle can switch back to it (its own picks).
@@ -2538,6 +2587,12 @@ class SceneRuntime:
             if previous_plain and previous_plain != selection.bundle_id else {}  # fmt: skip
         self._adopt_selection(selection, "model picks applied at a scene start", keep=True, previous=previous)
         _startup_log.info("model picks applied at a scene start: GPU bundle %s", selection.bundle_id)
+        return True
+
+    def _cast_bundles_now(self) -> dict[str, dict[tuple[str, ...], str]] | None:
+        """A copy of the per-cast bundles the runtime knows (post-S13 L1), for the coordinator."""
+        with self._lock:
+            return None if self.cast_bundles is None else {b: dict(m) for b, m in self.cast_bundles.items()}
 
     # -- Settings > Models in use (post-S13 U5) ---------------------------------------------------------------------
 
@@ -2604,7 +2659,8 @@ class SceneRuntime:
                 bound = {}
         groups = []
         if planned is not None:
-            group = miu.video_group(ctx, planned=planned, loaded_id=loaded, scene_id=scene or None, bound=bound)
+            group = miu.video_group(ctx, planned=planned, loaded_id=loaded, scene_id=scene or None, bound=bound,
+                                    cast_bundles=self.cast_bundles)  # fmt: skip
             if ctx.dirty and planned_selection is None:  # post-S13 A1: the Owner's picks are not in effect
                 group["attention"] = [miu.PICKS_NOT_SELECTED]
             groups.append(group)
@@ -3028,7 +3084,9 @@ class SceneRuntime:
         available = mechanism is not None
         if self.hold_bundles is not None:
             # The job's bundle decides (post-S13 I5b/I7): only a mechanism's own bundle has its LoRA fused.
-            of_job = [m for m in refs.HOLD_MECHANISMS if self.hold_bundles.get(m) == job.gpu_bundle_id]
+            # Post-S13 L1: a bundle with a cast's identity LoRAs fused counts as its base (the hold LoRA is the base's).
+            base = bindings.cast_of(self.cast_bundles, job.gpu_bundle_id)[0]
+            of_job = [m for m in refs.HOLD_MECHANISMS if self.hold_bundles.get(m) == base]
             job_mechanism = of_job[0] if of_job and of_job[0] in self._mechanisms() else None
             enabled_now = job_mechanism is not None
             if enabled_now != enabled:
@@ -3183,11 +3241,14 @@ class HoldOptions:
     variants: dict[str, tuple[tuple[str, str], ...]] | None  # bundle id -> the worker environment that selects it
     official_note: str | None = None  # post-S13 I8: why the official-transformer (Ingredients) bundle is unavailable
     bundles: dict[str, Any] = field(default_factory=dict)  # post-S13 U5: the hold bundles' SelectedBundle, by id
+    # Post-S13 L1: each base bundle's per-cast bundles (lora_bindings.CastBundles); empty: no identity LoRA loaded.
+    cast_bundles: dict[str, dict[tuple[str, ...], str]] = field(default_factory=dict)
 
     def runtime_kwargs(self) -> dict[str, Any]:
         return {"reference_adapter": self.adapter, "reference_adapter_note": self.adapter_note,
                 "reference_sheet": self.sheet, "reference_sheet_note": self.sheet_note,
-                "hold_bundles": self.hold_bundles, "official_note": self.official_note}  # fmt: skip
+                "hold_bundles": self.hold_bundles, "official_note": self.official_note,
+                "cast_bundles": self.cast_bundles}  # fmt: skip
 
 
 def picks_subset(picks: Mapping[str, str], bundle: str) -> dict[str, str]:
@@ -3224,7 +3285,14 @@ def identity_hold_options(settings: Any, gpu: Any, disabled: frozenset[str],
     if sheet is not None and not recipe.INGREDIENTS_OFFERED:  # withheld by its measurement (post-S13 I7)
         sheet, sheet_note = None, recipe.INGREDIENTS_WITHHELD
     if adapter is None and sheet is None:
-        return HoldOptions(None, adapter_note, None, sheet_note, None, None, bundles={gpu.bundle_id: gpu})
+        if not getattr(gpu, "cast_loras", ()):
+            return HoldOptions(None, adapter_note, None, sheet_note, None, None, bundles={gpu.bundle_id: gpu})
+        # Post-S13 L1: no identity hold, but identity LoRAs: the plain bundle and its per-cast bundles are variants.
+        variants = {gpu.bundle_id: ((REFERENCE_ADAPTER_ENV, "0"), env)}
+        selected = {gpu.bundle_id: gpu}
+        cast_bundles = add_cast_variants(variants, selected)
+        return HoldOptions(None, adapter_note, None, sheet_note, None, variants, bundles=selected,
+                           cast_bundles=cast_bundles)  # fmt: skip
     hold_bundles: dict[Any, str] = {False: gpu.bundle_id}
     variants = {gpu.bundle_id: ((REFERENCE_ADAPTER_ENV, "0"), env)}
     selected = {gpu.bundle_id: gpu}
@@ -3244,7 +3312,31 @@ def identity_hold_options(settings: Any, gpu: Any, disabled: frozenset[str],
             hold_bundles[refs.MECHANISM_INGREDIENTS] = on.bundle_id
             variants[on.bundle_id] = ((REFERENCE_ADAPTER_ENV, HOLD_ENV_INGREDIENTS), env)
             selected[on.bundle_id] = on
-    return HoldOptions(adapter, adapter_note, sheet, sheet_note, hold_bundles, variants, official_note, selected)
+    cast_bundles = add_cast_variants(variants, selected) if getattr(gpu, "cast_loras", ()) else {}
+    return HoldOptions(adapter, adapter_note, sheet, sheet_note, hold_bundles, variants, official_note, selected,
+                       cast_bundles)  # fmt: skip
+
+
+def add_cast_variants(variants: dict[str, tuple[tuple[str, str], ...]],
+                      selected: dict[str, Any]) -> dict[str, dict[tuple[str, ...], str]]:  # fmt: skip
+    """Post-S13 L1 (the Owner's decision R1): for each base bundle in ``variants`` (the plain bundle and each identity-
+    hold bundle, selected without identity LoRAs) its bundle for every set of loaded identity LoRAs a segment's cast can
+    carry (``resolver.with_cast``), added to ``variants`` (the worker environment names the set) and ``selected``.
+    Returns base bundle id -> sorted LoRA ids -> bundle id. The bases' environment names the empty set."""
+    from i_am_the_director_now.inference.worker import CAST_LORAS_ENV, cast_loras_env
+    from i_am_the_director_now.models.resolver import cast_subsets, with_cast
+
+    out: dict[str, dict[tuple[str, ...], str]] = {}
+    for base_id in list(variants):
+        base, env = selected[base_id], variants[base_id]
+        variants[base_id] = (*env, (CAST_LORAS_ENV, ""))
+        out[base_id] = {}
+        for key in cast_subsets(base):
+            derived = with_cast(base, key)
+            variants[derived.bundle_id] = (*env, (CAST_LORAS_ENV, cast_loras_env(key)))
+            selected[derived.bundle_id] = derived
+            out[base_id][key] = derived.bundle_id
+    return out
 
 
 def official_problem(exc: BaseException) -> str:
@@ -3274,13 +3366,14 @@ def official_checker(settings: Any, disabled: frozenset[str],
 
 
 def identity_loras_of(gpu: Any) -> tuple[IdentityLora, ...]:
-    """The identity LoRAs fused into the launch's LTX bundle (post-S13 I6), in load order.
+    """The identity LoRAs the launch's LTX selection loaded (post-S13 I6), in load order; post-S13 L1 each is fused only
+    into the renders whose cast includes its actor (``SelectedBundle.cast_loras``).
 
-    The reference adapter and the reference-sheet LoRA are not (each is fused only into its identity-hold bundle); a strength-0 identity
-    LoRA is loaded and listed, though it changes no weight.
+    The reference adapter and the reference-sheet LoRA are not identity LoRAs (each is fused only into its identity-hold
+    bundle); a strength-0 identity LoRA is loaded and listed, though it changes no weight.
     """
     return tuple(IdentityLora(lora.id, lora.trigger, lora.sha256, float(lora.strength))
-                 for lora in getattr(gpu, "loras", ()) if lora.kind == "identity")  # fmt: skip
+                 for lora in getattr(gpu, "cast_loras", ()))  # fmt: skip
 
 
 def start_cast(settings: Any, store: SqliteSceneStore, *, captioner: Any = None) -> Any:
@@ -3309,7 +3402,8 @@ def record_lora_detections(store: SqliteSceneStore, gpu: Any) -> None:
     folders, so detected kinds, base models and triggers live in app-owned state."""
     from i_am_the_director_now.persistence.cast import CastRows
 
-    found = {lora.sha256: lora for lora in (*getattr(gpu, "loras", ()), getattr(gpu, "reference_adapter", None),
+    found = {lora.sha256: lora for lora in (*getattr(gpu, "loras", ()), *getattr(gpu, "cast_loras", ()),
+                                            getattr(gpu, "reference_adapter", None),
                                             getattr(gpu, "reference_sheet", None)) if lora is not None}  # fmt: skip
     CastRows(store).save_lora_detections(lora.detection_row() for lora in found.values()
                                          if hasattr(lora, "detection_row"))  # fmt: skip

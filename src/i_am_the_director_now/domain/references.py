@@ -42,13 +42,15 @@ ran (``reference_mode``).
 
 **Identity LoRA binding** (post-S13 I6). A subject slot may be bound to one identity LoRA the launch
 loaded (``ReferenceImage.lora_id``, the LoRA slot folder name); a LoRA is bound to at most one subject
-and a background is never bound (:func:`check_set`, :func:`bound`). Binding never changes what is
-fused: every loaded LoRA is fused at launch for every render (I3). A binding applies from the next
-submitted revision, like any other reference change, and that revision's record keeps it per slot
+and a background is never bound (:func:`check_set`, :func:`bound`). Post-S13 L1: a LoRA is fused only
+into the renders whose reference set holds its cast actor (``lora_bindings.cast_lora_ids``); a binding on a
+pre-R1 photo only adds the trigger. A binding applies from the next submitted revision, like any other
+reference change, and that revision's record keeps it per slot
 (:func:`record_for`: ``lora`` with ``status`` ``bound``, or ``unavailable`` and why when the LoRA is no
 longer loaded); what it does to the prompt is ``domain/lora_bindings.py``. Since R1 (the Owner's decision of
 2026-11-25: a LoRA comes into a scene only with its cast actor) a *new* binding is made only on a cast actor's slot
-(:func:`bound`); a loose photo's binding made earlier is kept, applied as before, and can be removed.
+(:func:`bound`); a loose photo's binding made earlier is kept (its trigger is added; post-S13 L1 its LoRA is not
+fused), and can be removed.
 
 **Actors** (post-S13 L1a). A subject may be filled from a cast actor (``ReferenceImage.actor_id``): its image is
 the actor's primary crop (a managed upload like any other), its label the actor's name, and ``views`` the actor's
@@ -424,8 +426,11 @@ _REASONS = {
 # --- identity LoRA bindings (post-S13 I6) ----------------------------------------------------------
 
 MAX_TRIGGER_CHARS = 80
-LORA_EFFECT_NOTE = ("Loaded LoRAs affect every render; binding adds the trigger to that person's description "
-                    "(director on).")  # fmt: skip
+# Post-S13 L1 (the Owner's decision R1, "a LoRA enters a scene only with its cast actor"): an actor's LoRA shapes only
+# the segments that actor is in.
+LORA_EFFECT_NOTE = ("An actor's LoRA is used only in the segments that actor is in (adding or removing such an actor "
+                    "reloads the video model once, before the next segment); binding adds the trigger to that "
+                    "person's description (director on).")  # fmt: skip
 UNAVAILABLE_LORA = ("identity LoRA {id!r} is not loaded in this launch (removed, refused or disabled); renders "
                     "continue without it and its trigger is not added")  # fmt: skip
 

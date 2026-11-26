@@ -298,7 +298,7 @@ def test_the_cast_flow(edge, clips, tmp_path) -> None:
             'To use Ben in this scene: close the Cast, open References below the direction bar, choose Ben under '
             '"Actor from the cast" and press Add actor. For a new scene: Add image, then pick Ben under Cast.')
         expect(page.get_by_test_id("actor-use-lora")).to_have_text(
-            "LoRA ben-v1: loaded, so every scene Ben joins uses it (the app adds the trigger word).")
+            "LoRA ben-v1: loaded, so the segments Ben is in use it, and only those (the app adds the trigger word).")
         expect(page.get_by_test_id("actor-use-sheet")).to_have_count(0)  # no accepted sheet: nothing to say
         page.close()
 

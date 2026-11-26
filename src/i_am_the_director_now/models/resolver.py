@@ -12,7 +12,7 @@ the same bundle id.
 from __future__ import annotations
 
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -38,7 +38,7 @@ from i_am_the_director_now.models.overrides import (
     unknown_entries,
 )
 from i_am_the_director_now.settings import Settings
-from i_am_the_director_now.models.lora import REFERENCE_ADAPTER, REFERENCE_SHEET
+from i_am_the_director_now.models.lora import IDENTITY, REFERENCE_ADAPTER, REFERENCE_SHEET
 
 TRANSFORMER_SLOT = "transformer"  # the override slot an Ingredients scene does without (post-S13 I8)
 
@@ -111,7 +111,7 @@ def _default_identities(settings: Settings, name: str, base: ResolvedBundle) -> 
 def select_bundle(
     settings: Settings, name: str, *, use_overrides: bool = True, disabled: frozenset[str] | None = None,
     reference_adapter: bool = False, reference_sheet: bool = False, official_transformer: bool = False,
-    picks: dict[str, str] | None = None,
+    picks: dict[str, str] | None = None, cast_loras: Iterable[str] = (),
 ) -> SelectedBundle:
     """The effective bundle ``name`` for this launch (defaults + validated overrides).
 
@@ -121,7 +121,9 @@ def select_bundle(
     ``reference_adapter`` (post-S13 I5b): fuse the LoRA slot's reference-adapter LoRA too (the identity-hold
     bundle). Without it the adapter is only recorded (``SelectedBundle.reference_adapter``): neither fused nor
     part of the bundle id, so with identity hold off the bundle is exactly the one without the adapter folder.
-    Identity LoRAs are fused either way (I3).
+    Post-S13 L1 (the Owner's decision R1): identity LoRAs are loaded (``SelectedBundle.cast_loras``) but fused only
+    when named in ``cast_loras`` (the identity LoRAs of a segment's cast actors, :func:`with_cast`); without it the
+    bundle has none, and its id is exactly that of a selection without identity LoRAs.
 
     ``reference_sheet`` (post-S13 I7): the same for the slot's reference-sheet IC-LoRA (the Ingredients
     identity-hold bundle); recorded as ``SelectedBundle.reference_sheet`` either way. At most one of the two
@@ -180,6 +182,8 @@ def select_bundle(
         hashes.save()
     adapters = [lora for lora in loras if lora.kind == REFERENCE_ADAPTER]
     sheets = [lora for lora in loras if lora.kind == REFERENCE_SHEET]
+    cast = tuple(lora for lora in loras if lora.kind == IDENTITY)  # post-S13 L1: fused per segment cast (with_cast)
+    loras = tuple(lora for lora in loras if lora.kind != IDENTITY)
     if not reference_adapter:
         loras = tuple(lora for lora in loras if lora.kind != REFERENCE_ADAPTER)
     if not reference_sheet:
@@ -187,7 +191,7 @@ def select_bundle(
     label = BUNDLE_SPECS[name].label
     extra = identity_inputs(settings, name)
     identity = tuple(files[role] for role in BUNDLE_SPECS[name].files)
-    return SelectedBundle(
+    selected = SelectedBundle(
         name=name,
         label=label,
         bundle_id=compute_bundle_id(label, base.revision, identity, extra, loras),
@@ -203,7 +207,48 @@ def select_bundle(
         picks=picks_module.subset(picks, used_pick_keys(name)),
         model=chosen_model,
         catalog=catalog,
+        cast_loras=cast,
     )
+    return with_cast(selected, cast_loras) if cast_loras else selected
+
+
+def with_cast(bundle: SelectedBundle, lora_ids: Iterable[str]) -> SelectedBundle:
+    """``bundle`` (selected without identity LoRAs) with the identity LoRAs ``lora_ids`` fused: the bundle a segment
+    whose cast actors carry those LoRAs renders on (post-S13 L1, the Owner's decision R1: "a LoRA enters a scene only
+    with its cast actor").
+
+    Pure: the fused LoRAs are the bundle's own (its identity-hold LoRA, if any) followed by the chosen identity LoRAs in
+    load order (``bundle.cast_loras``), and the id is computed from them as for any bundle, so the app (deriving every
+    cast's bundle once per selection) and the GPU worker (``select_bundle(cast_loras=...)``) arrive at the same id.
+    No id: ``bundle`` itself. An id the selection did not load raises :class:`BundleUnavailableError`.
+    """
+    wanted = set(lora_ids)
+    if not wanted:
+        return bundle
+    if any(lora.kind == IDENTITY for lora in bundle.loras):
+        raise ValueError("with_cast starts from a bundle without identity LoRAs")
+    loaded = {lora.id for lora in bundle.cast_loras}
+    missing = sorted(wanted - loaded)
+    if missing:
+        raise BundleUnavailableError(f"identity LoRA(s) {', '.join(missing)} are not loaded by this selection")
+    chosen = tuple(lora for lora in bundle.cast_loras if lora.id in wanted)
+    fused = (*bundle.loras, *chosen)
+    return replace(bundle, loras=fused, bundle_id=compute_bundle_id(bundle.label, bundle.revision, bundle.identity,
+                                                                     bundle.identity_extra, fused))  # fmt: skip
+
+
+def cast_key(lora_ids: Iterable[str]) -> tuple[str, ...]:
+    """The canonical key of a cast's identity LoRAs (sorted ids; post-S13 L1)."""
+    return tuple(sorted(set(lora_ids)))
+
+
+def cast_subsets(bundle: SelectedBundle) -> list[tuple[str, ...]]:
+    """Every non-empty set of the selection's identity LoRAs a segment's cast can carry (at most 2 load: 3 sets)."""
+    ids = [lora.id for lora in bundle.cast_loras]
+    out: list[tuple[str, ...]] = []
+    for mask in range(1, 1 << len(ids)):
+        out.append(cast_key(ids[i] for i in range(len(ids)) if mask >> i & 1))
+    return out
 
 
 def trained_sources(catalog: tuple, settings: Any) -> list[tuple[str, Path, str | None]]:
@@ -224,14 +269,16 @@ def used_pick_keys(name: str) -> Callable[[str], bool]:
 
 
 def select_ingredients_bundle(settings: Settings, *, disabled: frozenset[str] | None = None,
-                              picks: dict[str, str] | None = None) -> SelectedBundle:
+                              picks: dict[str, str] | None = None, cast_loras: Iterable[str] = ()) -> SelectedBundle:
     """The GPU bundle a scene that uses Ingredients renders on (post-S13 I8, Owner decision 2026-11-23).
 
     The official (downloaded) LTX transformer, because Ingredients works only there (X5: the remix transformer pastes
     the sheet's face panel in as an inset); every other slot exactly as :func:`select_bundle` adopts it (the text
     encoder override included); the reference-sheet IC-LoRA fused. The app and the worker both select it here.
+    ``cast_loras`` (post-S13 L1): the identity LoRAs of the segment's cast actors, fused too (:func:`with_cast`).
     """
-    return select_bundle(settings, "ltx", disabled=disabled, reference_sheet=True, official_transformer=True, picks=picks)
+    return select_bundle(settings, "ltx", disabled=disabled, reference_sheet=True, official_transformer=True,
+                         picks=picks, cast_loras=cast_loras)  # fmt: skip
 
 
 def launch_report(

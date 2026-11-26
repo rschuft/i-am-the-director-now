@@ -1061,7 +1061,8 @@ def references_view(snap: SceneSnapshot, library: MediaLibrary, hold: dict[str, 
         "status": hold.get("status", refs.USE_NOTE),
         "identity_hold": hold,
         "applies_to": "the next segment",
-        # Post-S13 I6: the identity LoRAs this launch loaded (fused into every render) a subject can be bound to.
+        # Post-S13 I6: the identity LoRAs this launch loaded a subject can be bound to (post-S13 L1: each is fused only
+        # into the segments its actor is in).
         "loras": [{"id": lora.id, "trigger": refs.usable_trigger(lora.trigger)[0], "strength": lora.strength,
                    "note": refs.usable_trigger(lora.trigger)[1]} for lora in loras],
         "lora_note": refs.LORA_EFFECT_NOTE,

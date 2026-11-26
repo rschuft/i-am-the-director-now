@@ -214,11 +214,11 @@ def test_system_loras_of_no_known_role_are_off_until_switched_and_override_ones_
     tmo.write_safetensors(models / "overrides" / "video" / "ltx-2.5" / "lora" / "my-look" / "b.safetensors",
                           {**GOOD, **pair("transformer_blocks.0.attn1.to_k")})  # fmt: skip
     gpu = select_bundle(site.settings, "ltx", picks={})
-    assert [lo.id for lo in gpu.loras] == ["my-look"]
+    assert [lo.id for lo in gpu.cast_loras] == ["my-look"]  # identity kind: fused per segment cast (post-S13 L1)
     off = slot(gpu, "lora/ltx-2.5/sys-look")
     assert off.status == ov.OFF and off.reason == ov.SWITCHED_OFF_DEFAULT and off.source == "system"
     on = select_bundle(site.settings, "ltx", picks={"lora-on:ltx-2.5:sys-look": "on"})
-    assert [lo.id for lo in on.loras] == ["my-look", "sys-look"]
+    assert [lo.id for lo in on.cast_loras] == ["my-look", "sys-look"]
 
 
 def test_an_override_lora_of_the_same_name_replaces_the_system_one(site) -> None:  # noqa: F811
@@ -258,8 +258,8 @@ def test_trained_loras_are_offered_only_for_a_video_model_of_their_family(site) 
     _trained(site.settings.trained_lora_dir, "actor_bb", "wan")  # its header says another family
     _trained(site.settings.trained_lora_dir, "actor_cc", "ltx")  # retires nothing: another actor
     gpu = select_bundle(site.settings, "ltx", picks={})
-    assert [lo.id for lo in gpu.loras] == ["actor_aa-1", "actor_cc-1"]
-    assert gpu.loras[0].ref == "overrides/video/ltx-2.5/trained/actor_aa-1/actor_aa-1.safetensors"
+    assert [lo.id for lo in gpu.cast_loras] == ["actor_aa-1", "actor_cc-1"] and gpu.loras == ()
+    assert gpu.cast_loras[0].ref == "overrides/video/ltx-2.5/trained/actor_aa-1/actor_aa-1.safetensors"
     assert "offered only for a video model of that family" in slot(gpu, "trained/actor_bb-1").reason
     _trained(site.settings.trained_lora_dir, "actor_aa", "ltx", 2)  # a second training retires the first
     assert (site.settings.trained_lora_dir / "retired" / "actor_aa-1").is_dir()

@@ -56,6 +56,10 @@ LTX_BUNDLE = "ltx"
 REFERENCE_ADAPTER_ENV = "IATDN_REFERENCE_ADAPTER"
 HOLD_ENV_MSR = "1"
 HOLD_ENV_INGREDIENTS = "ingredients"
+# Post-S13 L1: the identity LoRAs fused into the bundle this worker serves (the LoRAs of the cast actors of the segments
+# that render on it), comma-separated LoRA ids, set by the client per generation; absent or empty: none. An
+# IATDN_GPU_WORKER_ name: the client never passes an inherited one on (client.worker_environment), only its variant's.
+CAST_LORAS_ENV = "IATDN_GPU_WORKER_CAST_LORAS"
 MAX_CONDITIONING_IMAGE_BYTES = 64 << 20
 MAX_CONDITIONING_VIDEO_BYTES = 256 << 20  # a motion prefix source (a published 12 s action is a few MB)
 
@@ -159,6 +163,15 @@ def check_reference_adapter(request: RenderRequest, engine: Engine) -> None:
                          f"this worker holds {held[0]} ({held[1][:12]})")
 
 
+def cast_loras_env(lora_ids) -> str:
+    """The worker environment value naming a cast's identity LoRAs (post-S13 L1; LoRA ids never hold a comma)."""
+    return ",".join(sorted(set(lora_ids)))
+
+
+def cast_loras_from_env(value: str | None) -> tuple[str, ...]:
+    return tuple(x for x in (value or "").split(",") if x)
+
+
 def verify_ltx_bundle(expected_bundle_id: str):
     """Re-resolve the effective LTX bundle and require the id the app selected at launch.
 
@@ -174,10 +187,11 @@ def verify_ltx_bundle(expected_bundle_id: str):
         # Post-S13 I5b: the client says per generation whether this is the identity-hold bundle (the reference
         # adapter fused) or the plain one. Post-S13 I8: the Ingredients bundle is the official transformer's.
         hold = os.environ.get(REFERENCE_ADAPTER_ENV)
+        cast = cast_loras_from_env(os.environ.get(CAST_LORAS_ENV))  # post-S13 L1: the segment cast's identity LoRAs
         if hold == HOLD_ENV_INGREDIENTS:
-            bundle = select_ingredients_bundle(settings)
+            bundle = select_ingredients_bundle(settings, cast_loras=cast)
         else:
-            bundle = select_bundle(settings, LTX_BUNDLE, reference_adapter=hold == HOLD_ENV_MSR)
+            bundle = select_bundle(settings, LTX_BUNDLE, reference_adapter=hold == HOLD_ENV_MSR, cast_loras=cast)
     except BundleUnavailableError as exc:
         raise StartupFailure(str(exc), code="BUNDLE_UNAVAILABLE") from None
     if bundle.bundle_id != expected_bundle_id:

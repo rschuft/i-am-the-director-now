@@ -42,7 +42,8 @@ def _file(site, name: str, tensors: dict, metadata: dict | None = None, folder: 
 
 def _loaded(site, **kw) -> dict:
     gpu = select_bundle(site.settings, "ltx", **kw)
-    return {lora.id: lora for lora in (*gpu.loras, gpu.reference_adapter, gpu.reference_sheet) if lora is not None}
+    return {lora.id: lora for lora in (*gpu.loras, *gpu.cast_loras, gpu.reference_adapter, gpu.reference_sheet)
+            if lora is not None}  # fmt: skip
 
 
 def test_detect_reads_kind_base_model_and_trigger_from_the_header(tmp_path) -> None:
@@ -104,7 +105,7 @@ def test_manifest_free_folders_and_loose_files_load_with_detected_values(site) -
 def test_a_full_manifest_keeps_its_values_and_the_bundle_id(site) -> None:
     folder = add_lora(site, "anna", kind="identity", strength=0.8)
     tmo.write_safetensors(folder / "lora.safetensors", GOOD, metadata=KOHYA)  # its metadata says otherwise
-    lora = select_bundle(site.settings, "ltx").loras[0]
+    lora = select_bundle(site.settings, "ltx").cast_loras[0]  # post-S13 L1: loaded, fused per segment cast
     assert (lora.trigger, lora.strength, lora.base_model) == ("ohwx", 0.8, "LTX-2.5 distilled")  # the manifest's
     assert all(source == "manifest.toml" for _, source in lora.detected) and "detected" not in lora.to_json()
     # The bundle identity entry is I3's, field for field: a LoRA with a full manifest keeps its bundle id.
