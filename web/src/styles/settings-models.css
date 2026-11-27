@@ -215,3 +215,56 @@
   list-style: none;
   padding-left: 0;
 }
+
+/* W12: a LoRA's strength control (slider, number box, Reset) under its row, and on an actor's card. */
+.lora-strength {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 4px 0 2px;
+  font-size: 12px;
+}
+.lora-strength-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.lora-strength-row input[type="range"] {
+  width: 160px;
+  accent-color: var(--accent);
+}
+.lora-strength-number {
+  width: 5.5em;
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 2px 4px;
+}
+.lora-strength .link-button {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+  font-size: 12px;
+}
+.lora-strength .link-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.lora-strength-note {
+  flex-basis: 100%;
+}
+.cast-lora-strength {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 2px 0 6px;
+}
+.lora-strength-name {
+  font-weight: 600;
+}

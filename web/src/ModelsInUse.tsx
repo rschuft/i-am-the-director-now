@@ -11,7 +11,15 @@
 // with its picker, loaded state and notes), never a second listing.
 
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { ApiError, fetchModels, putModelPick, type ModelComponent, type ModelGroup, type ModelsView } from "./api";
+import {
+  ApiError,
+  fetchModels,
+  putLoraStrength,
+  putModelPick,
+  type ModelComponent,
+  type ModelGroup,
+  type ModelsView,
+} from "./api";
 import {
   activeGroup,
   arrangeGroup,
@@ -41,6 +49,7 @@ import {
   useStateLabel,
   useTitle,
 } from "./modelRules";
+import { StrengthInput } from "./StrengthControl";
 
 function message(err: unknown): string {
   if (err instanceof ApiError) return err.message;
@@ -57,6 +66,7 @@ function browserStorage(): Storage | null {
 }
 
 type OnPick = (key: string, choice: string | null) => void;
+type OnStrength = (key: string, value: number | null) => void; // W12: a LoRA's strength (null: Reset)
 
 export function ModelsInUseSection({ group: linked = null }: { group?: string | null }) {
   const [view, setView] = useState<ModelsView | null>(null);
@@ -92,6 +102,19 @@ export function ModelsInUseSection({ group: linked = null }: { group?: string | 
     setError(null);
     try {
       const r = await putModelPick(key, choice);
+      setView(r.models);
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const strength = async (key: string, value: number | null) => {
+    setSaving(true);
+    setError(null);
+    try {
+      const r = await putLoraStrength(key, value);
       setView(r.models);
     } catch (err) {
       setError(message(err));
@@ -167,7 +190,7 @@ export function ModelsInUseSection({ group: linked = null }: { group?: string | 
               data-testid="models-panel"
               data-group={shown.id}
             >
-              <ModelGroupView key={shown.id} group={shown} saving={saving} onPick={pick} />
+              <ModelGroupView key={shown.id} group={shown} saving={saving} onPick={pick} onStrength={strength} />
             </div>
           )}
         </>
@@ -221,7 +244,17 @@ function ModelsNotes({ view }: { view: ModelsView }) {
 }
 
 /** One group's panel (exported for the tab-mark invariant test: its tab is marked iff this shows something red). */
-export function ModelGroupView({ group, saving, onPick }: { group: ModelGroup; saving: boolean; onPick: OnPick }) {
+export function ModelGroupView({
+  group,
+  saving,
+  onPick,
+  onStrength,
+}: {
+  group: ModelGroup;
+  saving: boolean;
+  onPick: OnPick;
+  onStrength?: OnStrength;
+}) {
   const layout = arrangeGroup(group);
   const hint = groupHint(group);
   const attention = groupAttentionLines(group);
@@ -258,7 +291,15 @@ export function ModelGroupView({ group, saving, onPick }: { group: ModelGroup; s
       )}
       <ul className="models-list">
         {layout.rows.map((r) => (
-          <ModelRow key={r.component.id} c={r.component} parts={r.parts} loras={r.loras} saving={saving} onPick={onPick} />
+          <ModelRow
+            key={r.component.id}
+            c={r.component}
+            parts={r.parts}
+            loras={r.loras}
+            saving={saving}
+            onPick={onPick}
+            onStrength={onStrength}
+          />
         ))}
       </ul>
       {layout.loose.length > 0 && (
@@ -266,7 +307,7 @@ export function ModelGroupView({ group, saving, onPick }: { group: ModelGroup; s
           <h4 className="models-sub-title">LoRAs of a model not shown here</h4>
           <ul className="models-loras">
             {layout.loose.map((l) => (
-              <LoraRow key={l.id} c={l} name={l.label} saving={saving} onPick={onPick} />
+              <LoraRow key={l.id} c={l} name={l.label} saving={saving} onPick={onPick} onStrength={onStrength} />
             ))}
           </ul>
         </div>
@@ -416,12 +457,14 @@ function ModelRow({
   loras,
   saving,
   onPick,
+  onStrength,
 }: {
   c: ModelComponent;
   parts: ModelComponent[];
   loras: ModelComponent[];
   saving: boolean;
   onPick: OnPick;
+  onStrength?: OnStrength;
 }) {
   return (
     <li className={`models-row state-${c.state.replace(/\s+/g, "-")}`} data-testid={`model-${c.id}`}>
@@ -442,7 +485,7 @@ function ModelRow({
       {loras.length > 0 && (
         <ul className="models-loras" data-testid={`model-${c.id}-loras`} aria-label={`LoRAs of ${c.label}`}>
           {loras.map((l) => (
-            <LoraRow key={l.id} c={l} name={loraName(l)} saving={saving} onPick={onPick} />
+            <LoraRow key={l.id} c={l} name={loraName(l)} saving={saving} onPick={onPick} onStrength={onStrength} />
           ))}
         </ul>
       )}
@@ -467,7 +510,19 @@ function PartRow({ c, saving, onPick }: { c: ModelComponent; saving: boolean; on
 }
 
 /** A LoRA under its model, on one line: its name, source, state, its picker, its switch or its switches per use. */
-function LoraRow({ c, name, saving, onPick }: { c: ModelComponent; name: string; saving: boolean; onPick: OnPick }) {
+function LoraRow({
+  c,
+  name,
+  saving,
+  onPick,
+  onStrength,
+}: {
+  c: ModelComponent;
+  name: string;
+  saving: boolean;
+  onPick: OnPick;
+  onStrength?: OnStrength;
+}) {
   return (
     <li className={`models-lora state-${c.state.replace(/\s+/g, "-")}`} data-testid={`model-${c.id}`}>
       <div className="models-head">
@@ -515,6 +570,9 @@ function LoraRow({ c, name, saving, onPick }: { c: ModelComponent; name: string;
           </span>
         )}
       </div>
+      {c.strength_control && onStrength && (
+        <StrengthInput control={c.strength_control} testId={`model-${c.id}-strength`} busy={saving} onSet={onStrength} />
+      )}
       <Attention c={c} />
       <Details c={c} />
     </li>

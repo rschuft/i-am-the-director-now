@@ -1,6 +1,7 @@
 // The cast: actors, photos, reference sheets and LoRA training.
 
 import { call, JSON_HEADERS } from "./apiCore";
+import type { StrengthControl } from "./apiModels";
 
 // --- the cast --------------------------------------------------------------------
 
@@ -95,6 +96,7 @@ export interface CastActor {
   training_result?: TrainingResult | null; // what the actor's current trained LoRA learned
   lora_reference?: LoraReference | null; // the bound LoRA's reference image
   scene_image?: "photos" | "lora_reference" | null; // what a scene takes of the actor
+  lora_strength?: StrengthControl | null; // W12: the strength of the actor's LoRA, kept by actor (none: no LoRA)
   can_join?: boolean; // a cropped photo, or the LoRA's reference image
 }
 

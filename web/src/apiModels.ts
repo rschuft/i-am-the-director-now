@@ -47,6 +47,23 @@ export interface LoraUse {
   applies_to: string;
 }
 
+/** A LoRA's strength set in the app (W12): the value in effect and where it comes from ("app": set here,
+ * "file": the LoRA's file, "default"), the range and step, and when a change applies. Reset removes the app's value. */
+export interface StrengthControl {
+  key: string; // lora-strength:<model>:<name> | actor-strength:<actor id>
+  value: number;
+  app: number | null;
+  file: number | null;
+  default: number;
+  source: "app" | "file" | "default";
+  source_label: string;
+  min: number;
+  max: number;
+  step: number;
+  applies_to: string;
+  note: string;
+}
+
 export interface ModelComponent {
   id: string;
   label: string;
@@ -65,6 +82,7 @@ export interface ModelComponent {
   parts?: ModelPart[]; // a model's parts (image, video, language), each from the override or the system folder
   part_of?: string | null; // the id of the model row this file is a part of (shown under it, listed once)
   used_by?: string[]; // what uses this model ("the director", "scenes", "reference sheets", ...)
+  strength_control?: StrengthControl | null; // a LoRA's strength, adjusted here (W12)
 }
 
 export interface ModelPart {
@@ -102,6 +120,15 @@ export interface ModelsView {
 
 export function fetchModels(): Promise<{ models: ModelsView | null }> {
   return call<{ models: ModelsView | null }>("/api/settings/models");
+}
+
+/** A LoRA's strength set in the app (null: Reset; the LoRA's file or the default applies). */
+export function putLoraStrength(key: string, value: number | null): Promise<{ models: ModelsView | null }> {
+  return call<{ models: ModelsView | null }>("/api/settings/lora-strength", {
+    method: "PUT",
+    body: JSON.stringify({ key, value }),
+    headers: { "Content-Type": "application/json" },
+  });
 }
 
 export function putModelPick(key: string, choice: string | null): Promise<{ models: ModelsView | null }> {

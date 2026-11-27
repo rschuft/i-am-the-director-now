@@ -7,8 +7,10 @@ import {
   type CastView,
   deleteActor,
   editActor,
+  fetchCast,
   type IdentityHold,
   prepareImage,
+  putLoraStrength,
   type TrainingJob,
 } from "./api";
 import {
@@ -31,6 +33,7 @@ import { PhotoCard } from "./CastPhoto";
 import { SheetPanel } from "./CastSheet";
 import { TrainingPanel } from "./CastTraining";
 import { ACCEPT } from "./castShared";
+import { StrengthInput } from "./StrengthControl";
 
 /** The actor card's sheet line; where it names the Settings place, that place is a link that opens its tab. */
 function SheetUse({ text }: { text: string }) {
@@ -250,6 +253,22 @@ export function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScen
           )}
         </span>
       </div>
+      {actor.lora_strength && (
+        <div className="cast-lora-strength" data-testid="actor-lora-strength-row">
+          <StrengthInput
+            control={actor.lora_strength}
+            testId="actor-lora-strength"
+            name={`LoRA ${actor.lora_id ?? ""}`}
+            busy={busy}
+            onSet={(key, value) =>
+              void run(async () => {
+                await putLoraStrength(key, value); // kept by actor: a retrained LoRA keeps it
+                return fetchCast();
+              })
+            }
+          />
+        </div>
+      )}
       {problem && <p className="ref-warning">{problem}</p>}
       <p className="field-note" data-testid="actor-trigger-help">
         Trigger word <code>{actor.trigger}</code>: {triggerHelp(actor.name)}
