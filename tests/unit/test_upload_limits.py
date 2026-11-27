@@ -119,5 +119,5 @@ def test_every_image_picker_offers_the_server_s_formats_and_the_converted_ones_o
     accepts = [line for _, line in pickers if "accept=" in line]
     assert len([line for _, line in pickers if 'type="file"' in line]) == len(accepts) == 6, pickers
     assert all(line in ("accept={ACCEPT}", "accept={PICKER_ACCEPT}") for line in accepts), accepts
-    for name in ("Cast.tsx", "References.tsx"):
+    for name in ("castShared.ts", "References.tsx"):
         assert "const ACCEPT = PICKER_ACCEPT;" in (web / name).read_text(encoding="utf-8")
