@@ -738,26 +738,45 @@ def select_lora_slot(
         if isinstance(trained, (str, Path)):
             trained = [(layout.TRAINING_BASE, Path(trained), layout.LTX_FAMILY)]
         more: list[LoraCandidate] = []
+        # W4: where each trained LoRA really is (its model's trained\<id>\), for the page; the slot name alone says
+        # nothing about the folder (the page showed the folder of before post-S13 L7 for a refused one).
+        trained_where: dict[int, str] = {}
         for base, folder, its_family in trained:
             try:
                 found = collect_loras(Path(folder), model, hashes.sha256, f"overrides/video/{base}/{layout.TRAINED}",
                                       group="trained", skip=TRAINED_SKIP,
                                       extra_ok=TRAINED_SIDECAR_FILES)  # post-S13 P3: its actor and reference image  # fmt: skip
             except OSError as exc:
-                reports.append(SlotReport("trained", REJECTED, (), f"unreadable: {exc}"))
+                reports.append(SlotReport("trained", REJECTED, (), f"unreadable: {exc}",
+                                          where=_trained_spot(Path(folder), models)))  # fmt: skip
                 continue
             for c in found:
+                spot = _trained_spot(Path(folder) / c.name, models)
                 reason = _trained_family_problem(c, base, its_family, family)
                 if reason is not None:
                     reports.append(SlotReport(f"trained/{c.name}", REJECTED, c.files, reason,
-                                              kind=None if c.lora is None else c.lora.kind))  # fmt: skip
+                                              kind=None if c.lora is None else c.lora.kind, where=spot))  # fmt: skip
                     continue
+                trained_where[id(c)] = spot
                 more.append(c)
         added, entries = apply_limits(more, loras)
         loras = (*loras, *added)
         reports += [SlotReport(f"trained/{e.name}", SELECTED if e.status == "selected" else REJECTED, e.files, e.reason,
-                               e.manifest, format=e.format, kind=e.kind, source=TRAINED_SLOT) for _, e in entries]  # fmt: skip
+                               e.manifest, format=e.format, kind=e.kind, source=TRAINED_SLOT,
+                               where=trained_where.get(id(c))) for c, e in entries]  # fmt: skip
     return loras, tuple(reports)
+
+
+def _trained_spot(path: Path, models: Path) -> str:
+    """A trained LoRA's folder as the page shows it (W4): under the models root ``.local\\models\\overrides\\video\\
+    <model>\\trained\\<id>``; under a state root (``Settings.trained_models_root``) the same place below
+    ``<state>\\models`` (relative refs only, as every other entry)."""
+    shown = layout.shown(path, models)
+    if shown != str(path):
+        return shown
+    parts = path.parts
+    at = max((i for i, part in enumerate(parts) if part.lower() == layout.OVERRIDES), default=None)
+    return "\\".join(("<state>", "models", *parts[at:])) if at is not None else path.name
 
 
 def _trained_family_problem(c: LoraCandidate, base: str, its_family: str | None, family: str) -> str | None:

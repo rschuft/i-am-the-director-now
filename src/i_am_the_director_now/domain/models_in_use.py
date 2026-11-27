@@ -320,11 +320,14 @@ def _bundle_files(bundle: Any) -> dict[str, Any]:
 
 
 def video_group(ctx: ModelsContext, *, planned: Any, loaded_id: str | None, scene_id: str | None,
-                bound: Mapping[str, str] | None = None, cast_bundles: Any = None) -> dict[str, Any]:  # fmt: skip
+                bound: Mapping[str, str] | None = None, cast_bundles: Any = None,
+                identity_hold: tuple[bool, str | None] | None = None) -> dict[str, Any]:  # fmt: skip
     """The LTX components of ``planned`` (the bundle a scene started now renders on) against the worker's.
 
     Post-S13 L1: ``cast_bundles`` (``lora_bindings.CastBundles``) tells a worker that serves a base bundle with a
-    segment cast's identity LoRAs fused from one that serves another model."""
+    segment cast's identity LoRAs fused from one that serves another model. ``identity_hold`` (W4): ``(on, the
+    mechanism it uses)``; the Ingredients IC-LoRA and the MSR adapter are in use only while identity hold is on and uses
+    them (None: not known, they read as before)."""
     from i_am_the_director_now.models.overrides import ASSETS_NOTE
 
     loaded = ctx.bundles.get(loaded_id) if loaded_id else None
@@ -356,7 +359,7 @@ def video_group(ctx: ModelsContext, *, planned: Any, loaded_id: str | None, scen
         picker = None if report is None else picker_of(report, _override_options(ctx, slot, report), slot)
         components.append(_component(slot, ROLE_LABELS.get(slot, slot), path, source, state=state, loaded=is_loaded,
                                      notes=notes, picker=picker, loaded_path=loaded_path, part_of=owner))  # fmt: skip
-    components = [*models, *components, *_lora_components(ctx, planned, loaded, bound or {})]
+    components = [*models, *components, *_lora_components(ctx, planned, loaded, bound or {}, identity_hold)]
     return {"id": "video", "title": "Video", "applies_to": NEXT_SCENE, "components": components,
             "bundle": _bundle_line(planned.bundle_id, loaded_id, scene_id, cast_bundles)}  # fmt: skip
 
@@ -463,7 +466,29 @@ def _bundle_line(planned: str, loaded: str | None, scene: str | None, cast_bundl
             "cast_loras": list(cast)}  # fmt: skip
 
 
-def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mapping[str, str]) -> list[dict[str, Any]]:
+HOLD_MECHANISM_OF_KIND = {"reference-sheet": "ingredients", "reference-adapter": "msr"}  # domain.references MECHANISM_*
+HOLD_OFF_NOTE = "not used: identity hold is off (Settings > Identity hold); it loads only while identity hold uses it"
+
+
+def _hold_state(kind: str, is_fused: bool, identity_hold: tuple[bool, str | None] | None) -> tuple[str, list[str]]:
+    """The state and notes of the Ingredients IC-LoRA or the MSR adapter (W4): in use while identity hold is on and uses
+    it; otherwise not used, and why (it is fused only into the bundle of a scene with identity hold)."""
+    if is_fused:
+        return "in use", []
+    if identity_hold is None:
+        return "in use", ["loaded only into the bundle of a scene that uses it (identity hold)"]
+    on, mechanism = identity_hold
+    if not on:
+        return "not used", [HOLD_OFF_NOTE]
+    if mechanism != HOLD_MECHANISM_OF_KIND.get(kind):
+        other = next((k for k, m in HOLD_MECHANISM_OF_KIND.items() if m == mechanism), None)
+        return "not used", [f"not used: identity hold uses the {KIND_LABELS[other]}" if other is not None
+                            else "not used: identity hold has no usable way to hold faces now"]  # fmt: skip
+    return "in use", ["loaded into the bundle of each scene with identity hold on"]
+
+
+def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mapping[str, str],
+                     identity_hold: tuple[bool, str | None] | None = None) -> list[dict[str, Any]]:  # fmt: skip
     from i_am_the_director_now.models.overrides import SWITCHED_OFF_DEFAULT, lora_pick_key
 
     picks = ctx.picks()
@@ -498,7 +523,10 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
             notes = [CAST_LORA_NOTE if name else CAST_LORA_UNBOUND_PERSON if person else CAST_LORA_UNBOUND]
             if (lora.id, lora.sha256) in fused_now:
                 notes.append(CAST_LORA_FUSED_NOW)
-        else:
+        state = "in use"
+        if lora.kind in HOLD_MECHANISM_OF_KIND:
+            state, notes = _hold_state(lora.kind, is_fused, identity_hold)
+        elif lora.kind != "identity":
             notes = [] if is_fused else ["loaded only into the bundle of a scene that uses it (identity hold)"]
         move_to = None if report is None else report.move_to
         if move_to:
@@ -516,7 +544,7 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
         if report is not None and source != "trained":
             key = LTX_SWITCH + report.slot.rsplit("/", 1)[1]
             switch = _switch(key, True, True, picks, NEXT_SCENE)
-        listed.append(_component(f"lora:{lora.id}", label, path, source, loaded=components_loaded, notes=notes,
+        listed.append(_component(f"lora:{lora.id}", label, path, source, state=state, loaded=components_loaded, notes=notes,
                                  move_to=move_to, picker=picker, role=ROLE_NAMES.get(lora.kind, lora.kind),
                                  strength=float(lora.strength), switch=switch, used_by=used_by))  # fmt: skip
     for s in planned.slots:
@@ -538,8 +566,8 @@ def _slot_path(ctx: ModelsContext, slot: str) -> str:
     """A LoRA report's entry as a clone-relative path (``lora/<name>`` is the old ``overrides\\lora``)."""
     models = _models(ctx)
     parts = slot.split("/")
-    if parts[0] == "trained":
-        return "\\".join(("<state>", "training", "loras", *parts[1:]))
+    if parts[0] == "trained":  # W4: the trained\ folder of the video model (post-S13 L7), never the old training\loras
+        return layout.place(layout.OVERRIDE, layout.VIDEO, layout.TRAINING_BASE, layout.TRAINED, *parts[1:])
     if parts[0] != "lora":
         return slot
     if len(parts) >= 2 and parts[1] in layout.BASES:

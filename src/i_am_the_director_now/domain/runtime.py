@@ -2860,8 +2860,11 @@ class SceneRuntime:
                 bound = {}
         groups = []
         if planned is not None:
+            with self._lock:
+                hold_on = self._identity_hold
             group = miu.video_group(ctx, planned=planned, loaded_id=loaded, scene_id=scene or None, bound=bound,
-                                    cast_bundles=self.cast_bundles)  # fmt: skip
+                                    cast_bundles=self.cast_bundles,
+                                    identity_hold=(hold_on, self._mechanism()))  # W4  # fmt: skip
             if ctx.dirty and planned_selection is None:  # post-S13 A1: the Owner's picks are not in effect
                 group["attention"] = [miu.PICKS_NOT_SELECTED]
             groups.append(group)

@@ -266,6 +266,62 @@ def test_trained_loras_are_offered_only_for_a_video_model_of_their_family(site) 
     assert "retired" not in {s.slot.split("/")[-1] for s in select_bundle(site.settings, "ltx", picks={}).slots}
 
 
+def _video_rows(site, planned, identity_hold=None) -> dict:  # noqa: ANN001, F811
+    from i_am_the_director_now.domain.models_in_use import ModelsContext, video_group
+
+    ctx = ModelsContext(site.settings, frozenset(), dict, lambda picks: None, None, None,
+                        {planned.bundle_id: planned}, planned.bundle_id, {})  # fmt: skip
+    group = video_group(ctx, planned=planned, loaded_id=None, scene_id=None, identity_hold=identity_hold)
+    return {c["id"]: c for c in group["components"]}
+
+
+def test_a_refused_trained_lora_shows_the_folder_it_really_is_in(site) -> None:  # noqa: F811
+    """W4 (review at de5dbc5): Settings > Models showed <state>\\training\\loras\\<id> (the folder of before post-S13 L7)
+    for a refused trained LoRA; it is in the video model's trained\\<id>\\, like the offered ones."""
+    move_to_new_layout(site)
+    _trained(site.settings.trained_lora_dir, "actor_aa", "ltx")
+    _trained(site.settings.trained_lora_dir, "actor_bb", "wan")  # refused: trained on another family
+    gpu = select_bundle(site.settings, "ltx", picks={})
+    trained = r".local\models\overrides\video\ltx-2.5\trained"
+    assert slot(gpu, "trained/actor_bb-1").where == trained + r"\actor_bb-1"
+    assert slot(gpu, "trained/actor_aa-1").where == trained + r"\actor_aa-1"
+    rows = _video_rows(site, gpu)
+    refused = rows["refused:trained/actor_bb-1"]
+    assert refused["path"] == trained + r"\actor_bb-1" and refused["source"] == "trained"
+    assert refused["state"] == "refused" and "training" not in refused["path"].split("\\")
+    assert rows["lora:actor_aa-1"]["path"].startswith(trained + r"\actor_aa-1")
+
+
+def test_under_a_state_root_a_trained_lora_is_shown_below_it_never_as_an_absolute_path(site, tmp_path) -> None:  # noqa: F811
+    move_to_new_layout(site)
+    folder = tmp_path / "state" / "models" / "overrides" / "video" / "ltx-2.5" / "trained"
+    assert ov._trained_spot(folder / "actor_x-1", models_of(site)) == \
+        r"<state>\models\overrides\video\ltx-2.5\trained\actor_x-1"  # fmt: skip
+
+
+def test_the_identity_hold_loras_are_in_use_only_while_identity_hold_uses_them(site) -> None:  # noqa: F811
+    """W4 (review at de5dbc5): with identity hold off, the Ingredients IC-LoRA and the MSR adapter read "in use"
+    (green) although no scene loads them; the row says what is true."""
+    from i_am_the_director_now.domain.models_in_use import HOLD_OFF_NOTE
+
+    move_to_new_layout(site)
+    models = models_of(site)
+    sheet_lora(models / "overrides" / "video" / "ltx-2.5" / "lora" / "ic-lora-ingredients")
+    sheet_lora(models / "overrides" / "video" / "ltx-2.5" / "lora" / "licon-msr", "reference-adapter")
+    plain = select_bundle(site.settings, "ltx", picks={})
+    sheet, adapter = f"lora:{plain.reference_sheet.id}", f"lora:{plain.reference_adapter.id}"
+    off = _video_rows(site, plain, (False, "ingredients"))
+    for row in (off[sheet], off[adapter]):
+        assert row["state"] == "not used" and row["notes"] == [HOLD_OFF_NOTE]
+    msr = _video_rows(site, plain, (True, "msr"))
+    assert msr[sheet]["state"] == "not used" and msr[sheet]["notes"] == ["not used: identity hold uses the MSR reference adapter"]
+    assert msr[adapter]["state"] == "in use"
+    held = select_ingredients_bundle(site.settings, picks={})
+    on = _video_rows(site, held, (True, "ingredients"))
+    assert on[sheet]["state"] == "in use" and on[sheet]["notes"] == []  # fused into the bundle the scene renders on
+    assert _video_rows(site, plain)[sheet]["state"] == "in use"  # not told: as before
+
+
 # --- the language model --------------------------------------------------------------------------------------------
 
 
