@@ -59,7 +59,7 @@ Switches:
 
 | Switch | Effect |
 |---|---|
-| `-Dev` | Also install the dev group (pytest, httpx, playwright). Without it, a sync removes them, so pass `-Dev` on every run if you want to run tests (`update.ps1` keeps the dev group when it is installed). |
+| `-Dev` | Also install the dev group (pytest, pytest-xdist, httpx, playwright). Without it, a sync removes them, so pass `-Dev` on every run if you want to run tests (`update.ps1` keeps the dev group when it is installed). |
 | `-Models` | Download (only missing or corrupt files) and hash-verify the model bundles; see step 3. |
 | `-FFmpegDir <folder>` | Folder that holds `ffmpeg.exe` and `ffprobe.exe`. Overrides the default from `components.lock.toml` (`[ffmpeg].default_dir`) and is remembered for later runs. |
 | `-Lock` | Maintainers only: re-resolve `uv.lock` from `pyproject.toml` before syncing. |
@@ -819,6 +819,17 @@ real app with fake rendering; it skips without Edge or a built `web\dist`. No
 browser is downloaded. `npm --prefix web test` runs the frontend unit tests
 (vitest; set `npm_config_cache` to `.local\cache\npm` to keep npm's cache in
 the clone).
+
+Running on several processes is opt-in (pytest-xdist, in the dev group). A
+parallel run leaves out the tests marked `serial` (the browser join timings
+and the machine-wide FFmpeg process check) and says how many; run them
+alone afterwards:
+
+```powershell
+.venv\Scripts\python.exe -I -m pytest -q -n auto
+.venv\Scripts\python.exe -I -m pytest -q -m serial
+```
+
 A run always tests the checkout it runs in: it stops before collecting if
 the test process, or the `python -I -m i_am_the_director_now...` children it
 starts (the GPU worker, the image and training drivers), would import another

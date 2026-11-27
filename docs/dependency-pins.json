@@ -49,7 +49,8 @@
     "npm": "11.17.0",
     "ffmpeg": "8.0.1",
     "windows_native_build_preconditions": "MSVC 19.50 + CUDA 13.2 available; upstream nvfp4_cpp requires a Windows source/build-system adaptation",
-    "torchaudio": "not a direct dependency; only install when required by resolved LTX graph and matched to torch 2.13.0 CUDA 13.2"
+    "torchaudio": "not a direct dependency; only install when required by resolved LTX graph and matched to torch 2.13.0 CUDA 13.2",
+    "pytest_xdist": "3.8.0 (dev group only, opt-in parallel tests; with execnet 2.1.2; wheel SHA-256 pytest_xdist-3.8.0-py3-none-any.whl 202ca578cfeb7370784a8c33d6d05bc6e13b4f25b5053c30a152269fd10f0b88, execnet-2.1.2-py3-none-any.whl 67fba928dd5a544b783f6056f449e5e3931a5c378b128bc18501f7ea79e296ec, as in uv.lock and on PyPI)"
   },
   "recipe": {
     "ltx": "distilled-2.5-two-stage",

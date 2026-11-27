@@ -439,5 +439,6 @@ def test_upload_guards(tmp_path) -> None:
         normalize_upload(IMAGES / "portrait.jpg", good.path, width=W, height=H)
 
 
+@pytest.mark.serial  # a census of every FFmpeg process on the machine: other tests' FFmpeg runs would show
 def test_no_ffmpeg_children_survive(sources) -> None:
     assert _ffmpeg_pids() <= BASELINE_FFMPEG_PIDS, "an FFmpeg/ffprobe child outlived its call"

@@ -1,9 +1,13 @@
-"""Every test run exercises the checkout it runs in.
+"""Every test run exercises the checkout it runs in, and parallel runs leave the serial tests to a serial run.
 
 A run stops before collecting when the test process, or the isolated ``python -I`` children its interpreter starts
 (the GPU worker, the image and training drivers), would import another checkout's ``src``: a second clone that
 shares an installed ``.venv`` imports that ``.venv``'s editable install unless it has its own ``.venv``, made in one
 command by ``tests/checkout_venv.py`` (see ``tests/checkout.py``).
+
+``pytest -n auto`` (pytest-xdist, dev group) runs the suite on several processes. Tests marked ``serial`` (timing
+measured in a headless browser, or a whole-machine check such as the FFmpeg process census) are left out of a
+parallel run and named in its summary; ``pytest -m serial`` runs them alone afterwards.
 """
 
 from __future__ import annotations
@@ -17,6 +21,13 @@ _spec = importlib.util.spec_from_file_location("iatdn_tests_checkout", Path(__fi
 checkout = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(checkout)
 
+SERIAL_LEFT_OUT = pytest.StashKey[int]()
+
+
+def _parallel(config: pytest.Config) -> bool:
+    """True in the controller and the workers of a ``-n`` run (``-n 0`` runs serially in one process)."""
+    return bool(getattr(config.option, "numprocesses", None)) or hasattr(config, "workerinput")
+
 
 def pytest_configure(config: pytest.Config) -> None:
     if hasattr(config, "workerinput"):
@@ -29,3 +40,28 @@ def pytest_configure(config: pytest.Config) -> None:
             "-I -m pytest from it"
         )  # fmt: skip
 
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    if not _parallel(config):
+        return
+    serial = [item for item in items if item.get_closest_marker("serial") is not None]
+    if serial:
+        config.hook.pytest_deselected(items=serial)
+        items[:] = [item for item in items if item.get_closest_marker("serial") is None]
+    config.stash[SERIAL_LEFT_OUT] = len(serial)
+    if hasattr(config, "workeroutput"):
+        config.workeroutput["serial_left_out"] = len(serial)  # every worker collects the same items
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node, error) -> None:
+    """pytest-xdist: the controller learns from the workers how many serial tests they left out."""
+    left_out = getattr(node, "workeroutput", {}).get("serial_left_out", 0)
+    node.config.stash[SERIAL_LEFT_OUT] = max(node.config.stash.get(SERIAL_LEFT_OUT, 0), left_out)
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus: int, config: pytest.Config) -> None:
+    left_out = config.stash.get(SERIAL_LEFT_OUT, 0)
+    if left_out:
+        terminalreporter.write_line(f"serial tests left out of this parallel run: {left_out}; run them alone with: "
+                                    "python -I -m pytest -q -m serial")  # fmt: skip

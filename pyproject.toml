@@ -37,6 +37,8 @@ dev = [
     # headless; no browser binaries are downloaded.
     "playwright>=1.65",
     "pytest>=8.3",
+    # Opt-in parallel test runs (pytest -n auto); exact version, hashes in uv.lock.
+    "pytest-xdist==3.8.0",
 ]
 
 [build-system]
@@ -75,4 +77,5 @@ addopts = ["--import-mode=importlib", "-p", "no:cacheprovider", "-m", "not windo
 markers = [
     "windows_gpu: real RTX 5090 / CUDA contract; run explicitly with -m windows_gpu",
     "director_live: real CPU llama-server + Gemma director bundle; run explicitly with -m director_live",
+    "serial: must not share the machine with other tests (browser timing, process census); left out of -n runs, run with -m serial",
 ]

@@ -532,6 +532,7 @@ def _scene(page, app: App, directions: int) -> list[str]:
     return bundles
 
 
+@pytest.mark.serial  # the join check measures wall-clock gaps: other browsers on the GPU stall it
 def test_every_join_is_gapless_and_repeat_scene_wraps_through_all_segments(edge, clips, tmp_path) -> None:
     with App(tmp_path, clips) as app:
         page = edge.new_page()
@@ -559,6 +560,7 @@ def test_every_join_is_gapless_and_repeat_scene_wraps_through_all_segments(edge,
         page.close()
 
 
+@pytest.mark.serial  # the join check measures wall-clock gaps: other browsers on the GPU stall it
 def test_repeat_segment_loops_and_a_new_segment_takes_over_after_the_pass(edge, clips, tmp_path) -> None:
     with App(tmp_path, clips) as app:
         page = edge.new_page()
@@ -592,6 +594,7 @@ def test_repeat_segment_loops_and_a_new_segment_takes_over_after_the_pass(edge, 
         page.close()
 
 
+@pytest.mark.serial  # the join check measures wall-clock gaps: other browsers on the GPU stall it
 def test_a_segment_published_during_repeat_scene_plays_when_the_pass_reaches_it(edge, clips, tmp_path) -> None:
     with App(tmp_path, clips) as app:
         page = edge.new_page()
@@ -635,6 +638,7 @@ def test_a_segment_published_during_repeat_scene_plays_when_the_pass_reaches_it(
         page.close()
 
 
+@pytest.mark.serial  # the join check measures wall-clock gaps: other browsers on the GPU stall it
 def test_playback_never_stops_while_the_next_segment_renders(edge, clips, tmp_path) -> None:
     with App(tmp_path, clips) as app:
         page = edge.new_page()
@@ -657,6 +661,7 @@ def test_playback_never_stops_while_the_next_segment_renders(edge, clips, tmp_pa
         page.close()
 
 
+@pytest.mark.serial  # the join check measures wall-clock gaps: other browsers on the GPU stall it
 def test_image_only_shows_the_still_until_the_first_direction_plays(edge, clips, tmp_path) -> None:
     with App(tmp_path, clips) as app:
         app.media.anchor_gate = anchor_gate = threading.Event()
@@ -702,6 +707,7 @@ def test_image_only_shows_the_still_until_the_first_direction_plays(edge, clips,
         page.close()
 
 
+@pytest.mark.serial  # the join check measures wall-clock gaps: other browsers on the GPU stall it
 def test_the_repeat_toggle_is_remembered_and_a_restart_resumes_the_whole_scene(edge, clips, tmp_path) -> None:
     app = App(tmp_path, clips, persistent=True)
     with app:
