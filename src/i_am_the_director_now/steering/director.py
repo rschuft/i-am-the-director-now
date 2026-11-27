@@ -1071,8 +1071,9 @@ def _typed_sentence(line: str | None) -> str | None:
 # The applied sentence becomes part of the scene description, which starts every later prompt: an action in it ("...
 # and puts on a bright red scarf") would be asked for again in every later segment. A look's change verbs become the
 # state they lead to ("puts on" / "changes into" -> "wears", "takes off" / "removes" -> "is without"); any other action
-# ends a new person's words before the verb and a look's sentence before the clause holding it; a light sentence with
-# an action, or a sentence left without a usable state, is not applied (the scene keeps its description).
+# ends a new person's words before the verb and a look's sentence before the clause holding it; a light sentence that
+# describes the change itself ("the lights dim to ..."; "takes on a glow" -> "has a glow"), or a sentence left without a
+# usable state, is not applied (the scene keeps its description).
 _PUT_ON_RE = re.compile(
     r"\b(?:is\s+|has\s+)?(?:(?:putting|puts|put|pulling|pulls|pulled|slipping|slips|slipped)\s+on"
     r"|(?:changing|changes|changed)\s+(?:into|to)|dons|donning|donned)\b",
@@ -1097,6 +1098,7 @@ _LIGHT_CHANGE_RE = re.compile(
     r"|(?:dim|brighten|fade|darken|turn|change|shift|go|grow)\s+(?:to|into|down|up)\b)\b",
     re.IGNORECASE,
 )
+_TAKES_ON_RE = re.compile(r"\b(?:is\s+)?(?:takes|taking|took)\s+on\b", re.IGNORECASE)
 _CLAUSE_START_RE = re.compile(r"(?:,\s*(?:and\s+|then\s+|while\s+|as\s+)?|\s+(?:and|then|while|as|who|that)\s+)", re.I)
 _MIN_STATE_WORDS = 3
 
@@ -1110,12 +1112,11 @@ def state_sentence(kind: str, sentence: str | None) -> str | None:
     body, tail = (text[: end.start()], text[end.start() :]) if end else (text, ".")
     if kind == CHANGED_LOOK:
         body = _TAKE_OFF_RE.sub("is without", _PUT_ON_RE.sub("wears", body))
-    if kind == CHANGED_LIGHT and _LIGHT_CHANGE_RE.search(body):  # the change itself, not the place after it
-        return None
+    if kind == CHANGED_LIGHT:  # a place's light: only the change itself is no state ("takes on a glow" is one)
+        body = _TAKES_ON_RE.sub("has", body)
+        return None if _LIGHT_CHANGE_RE.search(body) or len(body.split()) < _MIN_STATE_WORDS else body + tail
     verb = _ACTION_VERB_RE.search(body)
     if verb is not None:
-        if kind == CHANGED_LIGHT:
-            return None
         if kind == NEW_PERSON:
             cut = verb.start()
         else:  # the start of the clause that holds the verb

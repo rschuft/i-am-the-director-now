@@ -212,6 +212,8 @@ def test_a_light_change_is_applied_to_the_place_and_keeps_the_count(prompts, png
         (NEW_PERSON, "a woman in a green coat", "A woman in a green coat."),
         (CHANGED_LIGHT, "The room is bathed in a warm evening glow.", "The room is bathed in a warm evening glow."),
         (CHANGED_LIGHT, "The lights dim to a warm evening glow.", None),  # the change itself, not a state
+        (CHANGED_LIGHT, "The light brown wall takes on a warm evening glow.",
+         "The light brown wall has a warm evening glow."),  # sampled (default director): applied as the state
     ],
 )  # fmt: skip
 def test_the_applied_sentence_is_a_state(kind, line, state) -> None:
