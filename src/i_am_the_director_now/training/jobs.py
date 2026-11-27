@@ -100,6 +100,15 @@ class TrainingRejected(ValueError):
     """A training cannot start (nothing changed); the message is user-facing."""
 
 
+class ModelsNeeded(TrainingRejected):
+    """The training needs models that are not downloaded: ``offer`` is the question to ask
+    (``training/downloads.py``); nothing was created, queued or downloaded."""
+
+    def __init__(self, offer: dict[str, Any]) -> None:
+        super().__init__(offer["text"] if offer["enough_space"] else f"{offer['text']} {offer['space_text']}")
+        self.offer = offer
+
+
 class TrainingFailed(RuntimeError):
     """A step of the job failed; the message is user-facing."""
 
@@ -205,6 +214,7 @@ class TrainingRunner:
                  detect: Callable[[Any, Path], Any] = default_detect,
                  measure: Callable[[], dict[str, Any]] | None = None,
                  backgrounds_model: Callable[[Any], Any] = default_backgrounds_model,
+                 downloads: Any = None,
                  steps: int | None = None, checkpoint_every: int | None = None,
                  poll_s: float = 0.5) -> None:  # fmt: skip
         self.settings = settings
@@ -229,6 +239,11 @@ class TrainingRunner:
         self._thread: threading.Thread | None = None
         self._closed = False
         self.recovered = self._recover()
+        if downloads is None:  # the models a training needs, downloaded after the Owner says yes
+            from i_am_the_director_now.training.downloads import ModelDownloads
+
+            downloads = ModelDownloads(settings)
+        self.downloads = downloads
 
     # -- lifecycle -------------------------------------------------------------------------------
 
@@ -246,6 +261,7 @@ class TrainingRunner:
         with self._lock:
             self._closed = True
             live = self._live
+        self.downloads.close()  # a download is stopped (nothing installed half-way) and never trains later
         if live is not None:
             live.message = INTERRUPTED
             self._cancel(live)
@@ -300,10 +316,8 @@ class TrainingRunner:
             size = None
         available = pin is not None and size == pin[0]
         mode = self.background_mode()
-        effect = ("trainings learn the whole photo (unmasked)" if mode == backgrounds.MASK
-                  else "trainings keep the photos' backgrounds")  # fmt: skip
-        note = None if available else (f"The background-removal model is not installed, so {effect}; to install it, "
-                                       + birefnet.FETCH_HINT + ".")  # fmt: skip
+        note = None if available else ("The background-removal model is not downloaded yet: Train asks to download it "
+                                       "first.")  # fmt: skip
         return {"mode": mode, "default": backgrounds.DEFAULT_MODE, "available": available,
                 "note": note, "modes": [{"id": m, "label": backgrounds.LABELS[m]} for m in backgrounds.MODES]}  # fmt: skip
 
@@ -544,13 +558,17 @@ class TrainingRunner:
 
     # -- commands ------------------------------------------------------------------------------
 
-    def start(self, actor_id: str) -> dict[str, Any]:
-        """Start training ``actor_id``'s identity LoRA (raises KeyError / :class:`TrainingRejected`)."""
+    def start(self, actor_id: str, *, download: bool = False) -> dict[str, Any]:
+        """Start training ``actor_id``'s identity LoRA (raises KeyError / :class:`TrainingRejected`). When the
+        training needs models that are not downloaded it raises :class:`ModelsNeeded` (the question), unless
+        ``download`` (the Owner said yes): then they download and the training starts when they verify."""
         with self._lock:
             if self._closed:
                 raise TrainingRejected("the app is stopping")
             if self._live is not None:
                 raise TrainingRejected("a LoRA is training already; one training runs at a time")
+            if self.downloads.running:
+                raise TrainingRejected(self.downloads.busy_text())
             actor = self.cast.rows.actor(actor_id)
             if actor is None:
                 raise KeyError(actor_id)
@@ -560,6 +578,12 @@ class TrainingRunner:
             busy = self.host.training_busy_reason()
             if busy:
                 raise TrainingRejected(busy)
+            mode = self.background_mode()
+            offer = self.downloads.offer(mode)
+            if offer is not None:
+                if not download or not offer["enough_space"]:
+                    raise ModelsNeeded(offer)
+                return {"download": self.downloads.start(actor_id, actor["name"], mode, self._downloaded)}
             job_id = f"train_{uuid.uuid4().hex[:16]}"
             self.rows.insert(job_id, actor_id, recipe.recipe_summary(self.steps))
             live = _Live(job_id, actor_id, actor["name"], actor["trigger"], total=self.steps)
@@ -569,12 +593,21 @@ class TrainingRunner:
             _log.info("training job %s started", job_id)
             return self.job_view(live)
 
+    def _downloaded(self, actor_id: str) -> None:
+        """Every model the training needed verified: start it as Train would have (raises TrainingRejected)."""
+        try:
+            self.start(actor_id)
+        except KeyError:
+            raise TrainingRejected("the actor was deleted") from None
+
     def cancel(self) -> dict[str, Any] | None:
-        """Cancel the running job (its process tree is killed); returns its view, None when none runs."""
+        """Cancel the running job (its process tree is killed), or the models' download before it (or forget the
+        last download's failure); returns its view, None when there is nothing."""
         with self._lock:
             live = self._live
         if live is None:
-            return None
+            download = self.downloads.cancel()
+            return None if download is None else {"download": download}
         live.message = "Cancelled."
         self._cancel(live)
         return self.job_view(live)
@@ -624,7 +657,7 @@ class TrainingRunner:
         if latest is not None:
             last[latest["actor_id"]] = latest
         return {"running": current, "last": last, "recipe": recipe.recipe_summary(self.steps),
-                "backgrounds": self.backgrounds_view(),
+                "backgrounds": self.backgrounds_view(), "download": self.downloads.view(),
                 "min_photos": recipe.MIN_PHOTOS, "good_photos": recipe.GOOD_PHOTOS,
                 "paused_note": None if current is None else PAUSED_NOTE.format(name=current_name(live),
                                                                               minutes=minutes(self.steps))}  # fmt: skip

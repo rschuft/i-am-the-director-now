@@ -196,6 +196,13 @@ class BackgroundsBody(BaseModel):
     mode: Literal["keep", "grey", "varied", "mask"]  # mask
 
 
+class TrainBody(BaseModel):
+    """Train: ``download`` is the Owner's yes to downloading the models the training needs first."""
+
+    model_config = ConfigDict(extra="forbid")
+    download: StrictBool = False
+
+
 class FitModeBody(BaseModel):
     """How Fit fills the sides (the Owner's last choice, a preference)."""
 

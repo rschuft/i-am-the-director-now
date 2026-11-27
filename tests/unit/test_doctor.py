@@ -484,13 +484,15 @@ def test_the_duration_head_is_optional_a_warn_naming_the_fallback_length(tmp_pat
     assert deep.status == WARN and "SHA-256 differs" in deep.detail
 
 
-def test_birefnet_is_optional_a_warn_naming_the_kept_backgrounds(tmp_path) -> None:
-    """Post-S13 C2c: without BiRefNet a LoRA training keeps the photos' backgrounds: the doctor warns, never fails."""
+def test_birefnet_is_optional_a_warn_naming_the_download_when_training(tmp_path) -> None:
+    """Post-S13 C2c: BiRefNet is optional: the doctor warns, never fails; since W11 the Cast downloads it when a
+    training needs it, after asking (the fetch stays the fix's fallback)."""
     root = _clone(tmp_path)
     paths = _install_models(root, installed=("director", "ltx", "duration-head"))
     check = doctor.check_models(_ctx(root))[3]
     assert check.name == "models.birefnet" and check.status == WARN and check.fix.endswith("-Models")
-    assert "keep the photos' backgrounds" in check.detail and "missing" in check.detail
+    assert "downloads it when a training first removes backgrounds, after asking" in check.detail
+    assert "missing" in check.detail
     paths["birefnet"][0].parent.mkdir(parents=True, exist_ok=True)
     paths["birefnet"][0].write_bytes(b"birefnet-0")  # the lock's bytes (no bundles.json entry needed)
     assert doctor.check_models(_ctx(root))[3].status == OK

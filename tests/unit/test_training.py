@@ -35,8 +35,8 @@ from i_am_the_director_now.steering.prompts import PromptCatalog
 from i_am_the_director_now.training import dataset, environment, export, jobs, recipe
 
 from .test_api import BASE, GPU, REPO, TIMEOUT, _jpeg, _seed
-from .training_fakes import (MODEL, TARGETS, FakeChild, fake_detect, lora_tensors, plenty_memory, train_ok,
-                             write_safetensors)
+from .training_fakes import (MODEL, TARGETS, FakeChild, fake_detect, lora_tensors, no_downloads, plenty_memory,
+                             train_ok, write_safetensors)
 from .test_cast import CastRig, FakeDetector, _png_bytes
 
 # --- the recipe and the training set --------------------------------------------------------------------------
@@ -238,7 +238,7 @@ def test_the_dev_transformer_is_hashed_once_and_refused_when_wrong(tmp_path) -> 
     small = assets.TrainingAsset("t", "diffusion_models/t.safetensors", "0" * 40, 4, "", "test")
     path = assets.asset_path(settings, small)
     assert assets.status(settings, small)["state"] == "missing"
-    with pytest.raises(assets.TrainingAssetUnavailable, match="put t.safetensors"):
+    with pytest.raises(assets.TrainingAssetUnavailable, match="not downloaded: press Train again"):
         assets.verified_transformer(settings, small)
     path.parent.mkdir(parents=True)
     path.write_bytes(b"abcd")
@@ -265,7 +265,8 @@ def test_the_doctor_reports_the_training_assets(tmp_path, monkeypatch) -> None:
     settings = Settings(repo_root=tmp_path / "clone")
     ctx = SimpleNamespace(settings=settings)
     check = doctor.check_training(ctx)
-    assert check.status == "WARN" and "cannot train actor LoRAs" in check.detail
+    assert check.status == "WARN" and "downloads it (about 42 GB) when an actor LoRA is first trained" in check.detail
+    assert "after asking" in check.detail and check.fix.startswith("or fetch it now with")  # the fallback
     # post-S13 T1: the fix names the folder inside the system video model
     assert str(Path(".local", "models", "downloaded", "video", "ltx-2.5", "training", "diffusion_models")) in check.fix
     monkeypatch.setattr(assets, "status", lambda s, a=assets.DEV_TRANSFORMER: {"state": "verified"})
@@ -399,7 +400,7 @@ class JobRig:
         return jobs.TrainingRunner(
             self.settings, self.store, self.cast, self.host, spawn=spawn, environment=lambda s, log: Path("python.exe"),
             assets=lambda s: Path("dev.safetensors"), base_files=lambda s: (Path("te"), Path("vae")), detect=fake_detect,
-            measure=self.measure, steps=self.steps, checkpoint_every=3, poll_s=0.01,
+            measure=self.measure, steps=self.steps, checkpoint_every=3, poll_s=0.01, downloads=no_downloads(self.settings),
         )  # fmt: skip
 
     def actor(self, photos: int = 9, name: str = "Ada") -> str:
@@ -646,7 +647,7 @@ class TrainRig(CastRig):
         self.runtime.training = jobs.TrainingRunner(
             settings, store, cast, self.runtime, spawn=spawn, environment=lambda s, log: Path("python.exe"),
             assets=lambda s: Path("dev.safetensors"), base_files=lambda s: (Path("te"), Path("vae")), detect=fake_detect,
-            measure=plenty_memory, steps=6, checkpoint_every=3, poll_s=0.01,
+            measure=plenty_memory, steps=6, checkpoint_every=3, poll_s=0.01, downloads=no_downloads(settings),
         )  # fmt: skip
         return self.runtime
 

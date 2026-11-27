@@ -363,7 +363,8 @@ def test_by_default_without_the_model_it_trains_unmasked_and_says_so(tmp_path) -
     try:
         view = rig.runner.backgrounds_view()  # the rig's clone has no model file
         assert view["mode"] == "mask" and view["available"] is False
-        assert "so trainings learn the whole photo (unmasked)" in view["note"]
+        assert view["note"] == "The background-removal model is not downloaded yet: Train asks to download it first."
+        # (this rig's training needs no download: the job's own fallback when the model is missing after all)
         aid = rig.actor()
         rig.runner.start(aid)
         job = rig.wait()
@@ -374,7 +375,7 @@ def test_by_default_without_the_model_it_trains_unmasked_and_says_so(tmp_path) -
         prepared = rig.runner.prepared_view(job["job_id"])
         assert (prepared["mode"], prepared["used"], prepared["images"]) == ("mask", "keep", [])
         rig.store.save_preferences({backgrounds.PREFERENCE_KEY: "grey"})
-        assert "so trainings keep the photos' backgrounds" in rig.runner.backgrounds_view()["note"]
+        assert "Train asks to download it" in rig.runner.backgrounds_view()["note"]
     finally:
         rig.close()
 

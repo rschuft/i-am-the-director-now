@@ -194,6 +194,13 @@ def train_ok(child: FakeChild) -> None:
     child.exit(0)
 
 
+def no_downloads(settings):
+    """The training's model downloads with nothing ever missing (the rigs' trainings need no download)."""
+    from i_am_the_director_now.training.downloads import ModelDownloads
+
+    return ModelDownloads(settings, requirements=())
+
+
 def fake_detect(settings, folder):
     file = next(Path(folder).glob("*.safetensors"))
     return loras.detect(read_safetensors_header(file))

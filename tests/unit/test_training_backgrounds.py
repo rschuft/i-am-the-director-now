@@ -28,7 +28,7 @@ from i_am_the_director_now.settings import Settings
 from i_am_the_director_now.training import backgrounds, jobs
 
 from .test_training import TIMEOUT, JobRig, TrainRig, _client, _ready_actor, _wait_job
-from .training_fakes import FakeChild, fake_detect, plenty_memory, train_ok
+from .training_fakes import FakeChild, fake_detect, no_downloads, plenty_memory, train_ok
 
 REPO = Path(__file__).resolve().parents[2]
 VENDORED = REPO / "src" / "i_am_the_director_now" / "vendored"
@@ -158,7 +158,7 @@ class BgRig(JobRig):
             self.settings, self.store, self.cast, self.host, spawn=spawn, environment=lambda s, log: Path("python.exe"),
             assets=lambda s: Path("dev.safetensors"), base_files=lambda s: (Path("te"), Path("vae")), detect=fake_detect,
             measure=self.measure, backgrounds_model=lambda s: self.model, steps=self.steps, checkpoint_every=3,
-            poll_s=0.01,
+            poll_s=0.01, downloads=no_downloads(self.settings),
         )  # fmt: skip
 
 
@@ -326,7 +326,7 @@ def test_the_setting_and_the_prepared_images_through_the_api(tmp_path) -> None:
         assert c.get("/").status_code == 200
         view = c.get("/api/cast").json()["training"]["backgrounds"]
         assert view["mode"] == backgrounds.DEFAULT_MODE and [m["id"] for m in view["modes"]] == list(backgrounds.MODES)
-        assert view["available"] is False and "not installed" in view["note"]  # the rig's clone has no model
+        assert view["available"] is False and "Train asks to download it" in view["note"]  # the rig has no model
         r = c.put("/api/cast/training/backgrounds", json={"mode": "grey"})
         assert r.status_code == 200 and r.json()["training"]["backgrounds"]["mode"] == "grey"
         assert c.put("/api/cast/training/backgrounds", json={"mode": "blue"}).status_code == 422

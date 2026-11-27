@@ -24,6 +24,7 @@ from i_am_the_director_now.server.bodies import (
     SheetMakeBody,
     SheetRedoBody,
     SheetSourcesBody,
+    TrainBody,
 )
 from i_am_the_director_now.server.forms import read_reference_form
 from i_am_the_director_now.server.routes_common import RouteContext, _json
@@ -109,21 +110,26 @@ def register(app: FastAPI, context: RouteContext) -> None:
         return _cast_change(change)
 
     @app.post("/api/cast/actors/{actor_id}/train")
-    def train_actor(actor_id: str) -> JSONResponse:
-        """Train the actor's identity LoRA (the job runs in the background)."""
-        from i_am_the_director_now.training.jobs import TrainingRejected
+    def train_actor(actor_id: str, body: TrainBody | None = None) -> JSONResponse:
+        """Train the actor's identity LoRA (the job runs in the background). When it needs models that are not
+        downloaded: 409 with ``models_needed`` (the question; nothing started), or with ``download`` the models download
+        first and the training starts when they verify (``training/downloads.py``)."""
+        from i_am_the_director_now.training.jobs import ModelsNeeded, TrainingRejected
 
         runner = training_runner()
         try:
-            runner.start(actor_id)
+            runner.start(actor_id, download=body is not None and body.download)
         except KeyError:
             return _json({"detail": "no such actor in the cast"}, 404)
+        except ModelsNeeded as exc:
+            return _json({"detail": str(exc), "models_needed": exc.offer, **cast_body()}, 409)
         except TrainingRejected as exc:
             return _json({"detail": str(exc), **cast_body()}, 409)
         return _json(cast_body(), 202)
 
     @app.post("/api/cast/training/cancel")
     def cancel_training() -> JSONResponse:
+        """Cancel the training, or the download of the models it needs (or dismiss that download's failure)."""
         if training_runner().cancel() is None:
             return _json({"detail": "no LoRA is training", **cast_body()}, 409)
         return _json(cast_body())

@@ -9,7 +9,8 @@
   2026-11-25: contained in the system video model it trains for, before T1 ``.local\\models\\training-dev\\``, which is
   no longer read), never the override folders and never a render part. Since W10 a system download fetched only on
   request (``models fetch --bundle ltx-dev-transformer``, ``manifest.LTX_DEV_TRANSFORMER``); a file placed by hand is the
-  same file. The text encoder and the video VAE the trainer
+  same file. Since W11 the Cast downloads it when a training needs it, after asking (``training/downloads.py``).
+  The text encoder and the video VAE the trainer
   also needs are the downloaded LTX bundle's own (``.local\\models\\downloaded\\video\\ltx-2.5``), read-only.
 * **Verification.** :func:`verified_transformer` checks size and SHA-256 before a training uses the file; the 42 GB
   hash (about 40 s) is done once and remembered in ``.local\\cache\\training-assets.json`` keyed by path, size and
@@ -111,16 +112,13 @@ def status(settings: Any, asset: TrainingAsset = DEV_TRANSFORMER) -> dict[str, A
 def verified_transformer(settings: Any, asset: TrainingAsset = DEV_TRANSFORMER, *,
                          hasher: Callable[[Path], str] = sha256_file) -> Path:  # fmt: skip
     """The asset's path when it matches its pin (hashed once per unchanged file), else :class:`TrainingAssetUnavailable`."""
-    from i_am_the_director_now.models.manifest import LTX_DEV_TRANSFORMER, fetch_command
-
     path = asset_path(settings, asset)
-    hint = (f"fetch it with {fetch_command(LTX_DEV_TRANSFORMER)} (about 42 GB), or put {asset.path.split('/')[-1]} "
-            f"({asset.size:,} bytes, {REPOSITORY} at {asset.revision[:12]}) in "
-            f"{Path(settings.training_models_dir) / 'diffusion_models'}")  # fmt: skip
+    hint = "press Train again: it asks to download it (about 42 GB)"
     try:
         st = os.stat(path)
     except OSError:
-        raise TrainingAssetUnavailable(f"training needs the LTX-2.5 dev transformer: {hint}") from None
+        raise TrainingAssetUnavailable(f"training needs the LTX-2.5 dev transformer, which is not downloaded: "
+                                       f"{hint}") from None  # fmt: skip
     if st.st_size != asset.size:
         raise TrainingAssetUnavailable(f"{path.name} is {st.st_size:,} bytes, not {asset.size:,}: {hint}")
     key = _key(path, st)

@@ -431,9 +431,10 @@ def check_models(ctx: Context, states: Sequence[BundleState] | None = None) -> l
             checks.append(Check(name, WARN, f"LTX-2.5 duration head: {state.detail}; every segment renders the "
                                             "10 s fallback length", f"run {BOOTSTRAP} -Models"))  # fmt: skip
             continue
-        if state.name == "birefnet" and not state.installed:  # optional, the backgrounds are kept
-            checks.append(Check(name, WARN, f"BiRefNet background removal: {state.detail}; LoRA trainings keep the "
-                                            "photos' backgrounds", f"run {BOOTSTRAP} -Models"))  # fmt: skip
+        if state.name == "birefnet" and not state.installed:  # optional: the Cast downloads it when a training needs it
+            checks.append(Check(name, WARN, f"BiRefNet background removal: {state.detail}; the app downloads it when a "
+                                            "training first removes backgrounds, after asking",
+                                f"or fetch it now: run {BOOTSTRAP} -Models"))  # fmt: skip
             continue
         if state.installed:
             checks.append(Check(name, OK, state.detail))
@@ -466,7 +467,8 @@ def check_face_detector(ctx: Context) -> Check:
 
 def check_training(ctx: Context) -> Check:
     """Actor LoRA training: the dev transformer and the training environment. WARN when the transformer
-    is missing (only training needs it); never hashes the 42 GB file (the app verifies it once at first training)."""
+    is missing (only training needs it, and the Cast downloads it after asking); never hashes the 42 GB file (the app
+    verifies it once at first training)."""
     from i_am_the_director_now.models.manifest import GATED_NOTE, LTX_DEV_TRANSFORMER, fetch_command
     from i_am_the_director_now.models.training_assets import DEV_TRANSFORMER, status
     from i_am_the_director_now.training.environment import is_current
@@ -475,15 +477,15 @@ def check_training(ctx: Context) -> Check:
     state = status(ctx.settings)
     file_name = DEV_TRANSFORMER.path.split("/")[-1]
     env = "the training environment is built" if is_current(ctx.settings) else         "the training environment is built at the first training (needs the network once)"  # fmt: skip
+    fallback = (f"or fetch it now with {fetch_command(LTX_DEV_TRANSFORMER)} ({GATED_NOTE}), or put {file_name} "
+                f"({DEV_TRANSFORMER.size:,} bytes, Lightricks/LTX-2.5 at {DEV_TRANSFORMER.revision[:12]}) in "
+                f"{ctx.settings.training_models_dir / 'diffusion_models'}")  # fmt: skip
     if state["state"] == "missing":
-        return Check(name, WARN, f"{file_name} is not installed: the Cast screen cannot train actor LoRAs ({env})",
-                     f"fetch it with {fetch_command(LTX_DEV_TRANSFORMER)} (about 42 GB; {GATED_NOTE}), or put "
-                     f"{file_name} ({DEV_TRANSFORMER.size:,} bytes, Lightricks/LTX-2.5 at "
-                     f"{DEV_TRANSFORMER.revision[:12]}) in {ctx.settings.training_models_dir / 'diffusion_models'}")  # fmt: skip
+        return Check(name, WARN, f"{file_name} is not downloaded yet: the app downloads it (about 42 GB) when an actor "
+                                 f"LoRA is first trained, after asking; {env}", fallback)  # fmt: skip
     if state["state"] in ("wrong-size", "mismatch"):
-        return Check(name, WARN, f"{file_name} does not match its pin (training refuses it)",
-                     f"replace it with the {DEV_TRANSFORMER.size:,}-byte file of Lightricks/LTX-2.5 at "
-                     f"{DEV_TRANSFORMER.revision[:12]}")  # fmt: skip
+        return Check(name, WARN, f"{file_name} does not match its pin: the app downloads it again (about 42 GB) when "
+                                 f"an actor LoRA is next trained, after asking; {env}", fallback)  # fmt: skip
     how = "SHA-256 verified" if state["state"] == "verified" else "size matches (SHA-256 checked at the first training)"
     return Check(name, OK, f"{file_name}: {how}; {env}")
 
