@@ -1,5 +1,12 @@
 """SQL that turns a current database back into an older build's (tests of the numbered migrations)."""
 
+# Migration 23 (the person a reference picture is for, and Face only) undone; run it before undoing older ones.
+UNDO_V23 = (
+    "ALTER TABLE scene_references DROP COLUMN person_json",
+    "DELETE FROM schema_version WHERE version >= 23",
+    "PRAGMA user_version = 22",
+)
+
 # Migration 22 (post-S13 W3: each direction's reference set) undone; run it before undoing older ones.
 UNDO_V22 = (
     "ALTER TABLE scenes DROP COLUMN reference_set_json",

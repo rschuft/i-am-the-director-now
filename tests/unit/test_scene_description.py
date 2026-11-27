@@ -240,7 +240,7 @@ def test_the_count_survives_a_restart_per_context_and_revision(tmp_path, roots) 
 
 
 def test_migration_20_only_adds_null_columns_and_keeps_every_existing_value(tmp_path, roots) -> None:  # noqa: F811
-    from .schema_undo import UNDO_V22, UNDO_V21, UNDO_V20
+    from .schema_undo import UNDO_V23, UNDO_V22, UNDO_V21, UNDO_V20
 
     db = tmp_path / "state.sqlite3"
     store = SqliteSceneStore.open(db, roots)
@@ -249,7 +249,7 @@ def test_migration_20_only_adds_null_columns_and_keeps_every_existing_value(tmp_
     finally:
         store.close()
     conn = sqlite3.connect(db)
-    for statement in (*UNDO_V22, *UNDO_V21, *UNDO_V20):
+    for statement in (*UNDO_V23, *UNDO_V22, *UNDO_V21, *UNDO_V20):
         conn.execute(statement)
     conn.commit()
     conn.row_factory = sqlite3.Row
@@ -258,8 +258,8 @@ def test_migration_20_only_adds_null_columns_and_keeps_every_existing_value(tmp_
     assert before["contexts"] and before["scenes"] and "appearance_people" not in before["scenes"][0]
     store = SqliteSceneStore.open(db, roots)
     try:
-        assert store.schema_version() == SCHEMA_VERSION == 22 == MIGRATIONS[-1].version
-        assert store.migration.applied == (20, 21, 22) and Path(store.migration.backup).is_file()
+        assert store.schema_version() == SCHEMA_VERSION == 23 == MIGRATIONS[-1].version
+        assert store.migration.applied == (20, 21, 22, 23) and Path(store.migration.backup).is_file()
         assert store.scene_context(1).appearance_people is None and store.load_record(2).appearance_people is None
     finally:
         store.close()

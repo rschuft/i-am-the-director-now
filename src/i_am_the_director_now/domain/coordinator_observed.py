@@ -28,7 +28,7 @@ class ObservedMixin:
         assert self._preview is not None
         rec.ref_set = self._references  # kept while it waits, whatever changes after it
         self._ref_sets_step.append((rec.revision, rec.ref_set))  # persisted (Retry, a re-run)
-        rec.ref_images = refs.usable(self._references)
+        rec.ref_images = refs.used(self._references)
         rec.references = refs.record_for(self._references, self._preview.path, self._preview.sha256,
                                          self._references_last, previous_bindings=self._bindings_last,
                                          loras=self._loras, previous_views=self._views_last)  # fmt: skip

@@ -81,11 +81,6 @@ class CastRejected(ValueError):
     """A cast change cannot be accepted (nothing changed); the message is user-facing."""
 
 
-def _size_text(orientation: str) -> str:
-    w, h = geo.BUCKETS[orientation]
-    return f"{w}x{h}"
-
-
 @dataclass(frozen=True)
 class SceneMaterial:
     """What a scene takes from an actor: its name, primary crop, views and LoRA."""
@@ -97,6 +92,23 @@ class SceneMaterial:
     primary: Path  # the primary crop
     views: tuple[ReferenceView, ...]  # one crop per view kind (empty with fewer than two kinds), or the accepted card
     sheet: tuple[str, str] | None = None  # the accepted reference card (path, SHA-256), else None
+    face: tuple[float, float, float, float] | None = None  # the actor's face in the primary crop (fractions), if known
+
+
+def detect_faces(detector: Any, path: Path, unavailable: str | None = None
+                 ) -> tuple[list[geo.Face], str | None, str | None]:  # fmt: skip
+    """The Cast's detection of one stored picture: ``(faces largest first, detector id, note)``. No detector: no faces
+    and ``unavailable`` (why); a failed detection: no faces and a note (the box is then drawn by hand). Used for cast
+    photos and for a scene's reference pictures alike."""
+    if detector is None:
+        return [], None, unavailable
+    try:
+        with Image.open(path) as opened:
+            faces = detector.detect(opened.convert("RGB"))
+    except Exception as exc:  # noqa: BLE001 - a failed detection leaves the box to the user
+        _log.warning("face detection failed: %s: %s", type(exc).__name__, exc)
+        return [], getattr(detector, "model_id", None), "face detection failed on this photo: draw the box by hand"
+    return list(faces), getattr(detector, "model_id", None), None
 
 
 def _json(value: Any) -> str:
@@ -418,16 +430,7 @@ class CastLibrary:
                 "view": ref.get("view"), "upscaled": ref.get("upscaled")}  # fmt: skip
 
     def _detect(self, path: Path) -> tuple[list[geo.Face], str | None, str | None]:
-        det = self.detector()
-        if det is None:
-            return [], None, self._detector_note
-        try:
-            with Image.open(path) as opened:
-                faces = det.detect(opened.convert("RGB"))
-        except Exception as exc:  # noqa: BLE001 - a failed detection leaves the box to the user
-            _log.warning("face detection failed: %s: %s", type(exc).__name__, exc)
-            return [], getattr(det, "model_id", None), "face detection failed on this photo: draw the box by hand"
-        return faces, getattr(det, "model_id", None), None
+        return detect_faces(self.detector(), path, self._detector_note)
 
     @staticmethod
     def faces_of(row: dict[str, Any]) -> list[geo.Face]:
@@ -459,41 +462,18 @@ class CastLibrary:
             raise CastRejected(f"a crop is {' or '.join(geo.ORIENTATIONS)}")
         if face is not None and not 0 <= face < len(faces):
             raise CastRejected("no such face in this photo")
-        subject: geo.Face | None
+        drawn = None
         if box is not None:
             try:
                 drawn = geo.Box.from_json(box)
             except (KeyError, TypeError, ValueError):
                 raise CastRejected("a box is {x, y, w, h} in photo pixels") from None
-            if drawn.w <= 0 or drawn.h <= 0:
-                raise CastRejected("a box needs a width and a height")
-            kind = orientation or geo.orientation_of(drawn)
-            if framing == geo.BODY and kind == geo.LANDSCAPE:
-                framing = geo.HEAD  # a wide box drawn on a full body: a head-and-shoulders crop (full body is portrait)
-            chosen = geo.normalized_box(drawn, width, height, kind)
-            subject = geo.face_in(chosen, faces)
-            if subject is not None:
-                chosen = geo.hold_face(chosen, subject, width, height, kind)  # the crop holds the face it was drawn on
-                if not geo.holds_face(chosen, subject):
-                    raise CastRejected(geo.FACE_TOO_LARGE.format(size=_size_text(kind)))
-        else:
-            if face is not None:
-                subject = faces[face]
-            elif current is not None:
-                subject = geo.face_in(current, faces)
-            else:
-                subject = faces[0] if len(faces) == 1 else None
-            if subject is None:
-                if current is None:
-                    raise CastRejected("click a face, or draw a box around the person")
-                kind = geo.PORTRAIT if framing == geo.BODY else orientation or (row["orientation"] or geo.orientation_of(current))
-                chosen = geo.normalized_box(current, width, height, kind)  # no face: the box itself, re-bucketed
-            else:
-                others = [f for f in faces if f != subject]
-                proposal = geo.propose(subject, width, height, framing, orientation, others)
-                chosen, kind = proposal.box, proposal.orientation
-                if orientation is not None and not geo.holds_face(chosen, subject):
-                    raise CastRejected(geo.FACE_TOO_LARGE.format(size=_size_text(kind)))
+        try:  # the Cast's box rules (shared with a scene reference's person pick)
+            chosen, kind, framing, subject = geo.choose_box(
+                faces, width, height, framing=framing, orientation=orientation, face=face, drawn=drawn,
+                current=current, current_orientation=row["orientation"])  # fmt: skip
+        except geo.BoxRejected as exc:
+            raise CastRejected(str(exc)) from None
         plan = geo.crop_plan(chosen, kind)
         crop_name, crop_sha = self._write_crop(row, chosen, plan.size)
         changes: dict[str, Any] = {
@@ -804,7 +784,8 @@ class CastLibrary:
                 path, sha = card
                 return SceneMaterial(row["actor_id"], row["name"], row["trigger"], row["lora_id"],
                                      self.path_of(primary, "crop_file"),
-                                     (ReferenceView(CARD_VIEW, os.path.realpath(path), sha),), (str(path), sha))  # fmt: skip
+                                     (ReferenceView(CARD_VIEW, os.path.realpath(path), sha),), (str(path), sha),
+                                     self._crop_face(primary))  # fmt: skip
             views: list[ReferenceView] = []
             for kind in geo.VIEW_KINDS:
                 first = next((p for p in crops if self._view_kind(p) == kind), None)
@@ -812,7 +793,18 @@ class CastLibrary:
                     views.append(ReferenceView(kind, os.path.realpath(self.path_of(first, "crop_file")),
                                                first["crop_sha256"]))  # fmt: skip
             return SceneMaterial(row["actor_id"], row["name"], row["trigger"], row["lora_id"],
-                                 self.path_of(primary, "crop_file"), tuple(views) if len(views) >= 2 else ())  # fmt: skip
+                                 self.path_of(primary, "crop_file"), tuple(views) if len(views) >= 2 else (),
+                                 face=self._crop_face(primary))  # fmt: skip
+
+    def _crop_face(self, row: dict[str, Any]) -> tuple[float, float, float, float] | None:
+        """The face a photo's box holds, in fractions of its crop (``x, y, w, h``); None: no box or no face in it."""
+        if row["box_json"] is None:
+            return None
+        box = geo.Box.from_json(_loads(row["box_json"], {}))
+        face = geo.face_in(box, self.faces_of(row))
+        if face is None or box.w <= 0 or box.h <= 0:
+            return None
+        return ((face.x - box.x) / box.w, (face.y - box.y) / box.h, face.w / box.w, face.h / box.h)
 
     # -- internals ----------------------------------------------------------------------------
 

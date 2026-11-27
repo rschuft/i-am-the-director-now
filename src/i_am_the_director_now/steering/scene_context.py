@@ -53,6 +53,15 @@ def reference_set_sha256(items: Iterable[tuple[str, str, str]]) -> str:
     return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
 
+FACE_ONLY_MARK = "+face-only"
+
+
+def reference_key(sha256: str, face_only: bool) -> str:
+    """A slot's image in :func:`reference_set_sha256`: the SHA-256 of the image used, marked when the slot is Face only
+    (described without clothing); without the switch exactly the image's SHA-256, as before."""
+    return f"{sha256}{FACE_ONLY_MARK}" if face_only else sha256
+
+
 def _clip(text: str, limit: int) -> str:
     text = " ".join(text.split())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"

@@ -95,13 +95,16 @@ class SeedMixin:
         try:
             for item in references:
                 images.append(self._normalized_reference(item.source, item.label, item.role))
+                images[-1] = self._with_found(images[-1])  # the faces in it, the only one chosen at once
             for actor_id in actors:
                 images.append(self._actor_reference(actor_id))
             loaded = {lora.id for lora in self.identity_loras}
             for item in carried:  # W6: an earlier scene's images, each a new managed copy
                 copy = self._normalized_reference(Path(item.path), item.label, item.role)
-                images.append(dataclasses.replace(copy, actor_id=item.actor_id, views=item.views,
-                                                  lora_id=item.lora_id if item.lora_id in loaded else None))  # fmt: skip
+                images.append(copy)
+                images[-1] = self._carried_person(copy, item)  # with its pick and Face only switch
+                images[-1] = dataclasses.replace(images[-1], actor_id=item.actor_id, views=item.views,
+                                                 lora_id=item.lora_id if item.lora_id in loaded else None)  # fmt: skip
             try:
                 images = list(refs.check_set(refs.labelled(images)))  # blank names filled, persons
             except refs.ReferenceRejected as exc:
@@ -137,8 +140,8 @@ class SeedMixin:
                 self._scene_model = chosen
         except (AnchorError, SubmissionRejected, KeyError):
             # Nothing was accepted: the images normalized for this submission are not kept.
-            self._drop_files([upload.path, *(r.path for r in images)] if references or actors or carried else
-                             [r.path for r in images])  # fmt: skip
+            files = [path for r in images for path in self._files_of(r)]
+            self._drop_files([upload.path, *files] if references or actors or carried else files)
             raise
         assert step.revision is not None
         with self._lock:  # the next scene started; its render switches (I8) and holds as before

@@ -101,6 +101,8 @@ class MediaMixin:
         for reference in snap.references:  # the scene's reference images, for the scene's life
             if reference.status != refs.STATUS_MISSING:
                 hold("reference-image", reference.path)
+            for crop in reference.person.crops() if reference.person is not None else ():
+                hold("reference-image", crop.path)  # the person and face crops of its pick
         if snap.epoch:
             opening = self.store.epoch_opening_bundle(snap.epoch)
             if opening:

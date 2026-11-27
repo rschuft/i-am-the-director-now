@@ -59,7 +59,9 @@ from i_am_the_director_now.domain.types import (
     Phase,
     QueuedDirection,
     QueueState,
+    ReferenceCrop,
     ReferenceImage,
+    ReferencePerson,
     RestoredScene,
     RenderProfile,
     RevisionKind,
@@ -337,15 +339,29 @@ def _sha256(path: Path) -> str:
 
 
 def verified_references(references: tuple[ReferenceImage, ...]) -> tuple[ReferenceImage, ...]:
-    """Each reference re-verified on disk: ``ok``, ``missing`` or ``altered`` (its SHA-256 differs)."""
+    """Each reference re-verified on disk: ``ok``, ``missing`` or ``altered`` (its SHA-256 differs). A person or face
+    crop that no longer verifies is dropped (the pick then uses the whole picture, or the person crop)."""
     out = []
     for ref in references:
         try:
             status = "ok" if _sha256(Path(ref.path)) == ref.sha256 else "altered"
         except OSError:
             status = "missing"
-        out.append(dataclasses.replace(ref, status=status))
+        out.append(dataclasses.replace(ref, status=status, person=_verified_person(ref.person)))
     return tuple(out)
+
+
+def _verified_person(person: ReferencePerson | None) -> ReferencePerson | None:
+    if person is None:
+        return None
+
+    def kept(crop: ReferenceCrop | None) -> ReferenceCrop | None:
+        try:
+            return crop if crop is not None and _sha256(Path(crop.path)) == crop.sha256 else None
+        except OSError:
+            return None
+
+    return dataclasses.replace(person, person=kept(person.person), head=kept(person.head))
 
 
 def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:

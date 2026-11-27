@@ -303,6 +303,24 @@ def normalize_reference(source: Path, dest: Path, *, max_side: int = MAX_REFEREN
     return AnchorImage(Path(dest), sha, image.width, image.height, out_bytes, "reference", None, elapsed)
 
 
+def cut_reference(source: Path, box: tuple[int, int, int, int], dest: Path) -> AnchorImage:
+    """The box ``(x, y, w, h)`` of a stored reference picture, stored as a PNG of its own: the picture's own pixels,
+    never scaled (a person or face crop of a scene reference). Raises AnchorError for an unreadable picture or a box
+    outside it."""
+    started = time.perf_counter()
+    x, y, w, h = (int(v) for v in box)
+    try:
+        with Image.open(source) as opened:
+            if w <= 0 or h <= 0 or x < 0 or y < 0 or x + w > opened.width or y + h > opened.height:
+                raise AnchorError(f"the box {box} is not inside the picture")
+            crop = opened.convert("RGB").crop((x, y, x + w, y + h))
+    except (OSError, UnidentifiedImageError) as exc:
+        raise AnchorError(f"the picture cannot be read: {type(exc).__name__}") from None
+    sha, out_bytes = _write_png_once(crop.tobytes(), crop.size, dest)
+    elapsed = (time.perf_counter() - started) * 1000.0
+    return AnchorImage(Path(dest), sha, crop.width, crop.height, out_bytes, "reference", None, elapsed)
+
+
 def _to_srgb_rgb(image: Image.Image, icc: bytes | None) -> Image.Image:
     """Mirror upstream ``decode_image``: RGBA/LA drop alpha, ICC -> sRGB, else plain RGB."""
     if image.mode == "RGBA":

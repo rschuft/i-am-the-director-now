@@ -57,6 +57,24 @@ the actor's primary crop (a managed upload like any other), its label the actor'
 crops by view kind, which the reference sheet uses (:func:`msr_slots` carries them as the slot's ``views``). An
 actor appears at most once in a set and is always a subject. A revision's record keeps each such slot's actor and
 view fingerprints (:func:`record_for`); without actors the record is exactly what it was before.
+
+**Person** (the Owner's request of 2026-11-27: "pick a face from multiple people"). When a subject's picture is added,
+the Cast's face detector looks for faces in it (``ReferenceImage.person``; the same detection as a cast photo). One
+face: it is chosen at once; several: the Owner clicks the person the picture is for, and until then the whole picture
+is used, as before, with the hint :data:`PICK_HINT` (it never blocks a direction); none (or no detector): the Owner can
+draw a box. The chosen face gives the Cast's *full body* proposal (``cast/geometry.choose_box``, the box kept clear of
+the other faces); a drawn box follows the Cast's rules for a drawn box. The **person crop** cut from it (a managed
+upload of its own) is what the director describes and identity hold uses (:func:`as_used`): they see only that person.
+A cast actor's slot is already the actor's crop: it gets no person crop, only the actor's face (for Face only). A
+pick or a new box is a reference-set change: it applies from the next segment.
+
+**Face only** (the Owner's request of 2026-11-27: "just preserving the face ... if I don't want the outfits to bleed
+into the scene"). A subject's switch, off by default. On, the director describes only the person's face, hair, age,
+build and glasses (a request of its own, ``director.FACE_ONLY_ROLE``, and the code rule ``steering/clothing.py`` that
+strips any clothing it still writes), and identity hold uses the **face crop**: the chosen face widened to hold the
+hair (``cast/geometry.face_and_hair``), without the actor's other views (they show the outfit). The switch and the
+pick are kept with the set, so each revision records them (:func:`record_for`: ``person``, ``face_only``,
+``used_sha256``); without them the record is exactly what it was before.
 """
 
 from __future__ import annotations
@@ -67,8 +85,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
-from i_am_the_director_now.domain.types import IdentityLora, ReferenceImage
-from i_am_the_director_now.steering.scene_context import reference_set_sha256
+from i_am_the_director_now.domain.types import IdentityLora, ReferenceImage, ReferencePerson
+from i_am_the_director_now.steering.scene_context import reference_key, reference_set_sha256
 
 MAX_REFERENCES = 5
 MAX_SUBJECTS = 4
@@ -107,7 +125,14 @@ def mechanism_label(mechanism: str, experimental: bool = False) -> str:
     return MECHANISM_LABELS[mechanism] + (" - experimental" if experimental else "")
 PROMPT_CONVENTION = "msr-image-slots-v1"
 MAX_PROMPT_CHARS = 4000  # recipe.MAX_LTX_PROMPT_CHARS (kept torch- and inference-free here; a test pins it)
-CHANGES = ("add", "label", "replace", "remove", "reorder", "lora")
+CHANGES = ("add", "label", "replace", "remove", "reorder", "lora", "person", "face_only")
+# The person a subject's picture is for (see the module): the hints the reference card shows.
+PICK_HINT = "Several people: pick the one this is for"
+DRAW_HINT = "No face found: draw a box around the person"
+NO_DETECTOR_HINT = "Draw a box around the person (no face detector)"
+ORIGIN_PROPOSED, ORIGIN_USER, ORIGIN_CAST = "proposed", "user", "cast"
+NOT_A_SUBJECT = "only a person (a subject) has a face to pick or a Face only switch"
+ACTOR_PICK = "an actor's picture is already the actor's crop: choose the actor's box in the Cast"
 _REF_ID_RE = re.compile(r"^upload_[0-9a-f]{16}$")
 _LORA_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$")  # models/lora.py: a LoRA slot folder name
 # R1 (the Owner's decision of 2026-11-25): why a new LoRA binding on a reference photo is refused.
@@ -248,7 +273,23 @@ def check_set(references: Sequence[ReferenceImage]) -> tuple[ReferenceImage, ...
             raise ReferenceRejected(f"the photos of {group[0].label!r} must carry the same spelling of the name")
     _check_bindings(items)
     _check_actors(items)
+    _check_persons(items)
     return items
+
+
+def _check_persons(items: Sequence[ReferenceImage]) -> None:
+    """Face only is a subject's switch; a pick names a face that was found; each crop is a managed upload."""
+    for r in items:
+        if r.face_only and r.role != ROLE_SUBJECT:
+            raise ReferenceRejected(f"the background {r.label!r} has no Face only switch")
+        p = r.person
+        if p is None:
+            continue
+        if p.face is not None and not 0 <= p.face < len(p.faces):
+            raise ReferenceRejected("no such face in this picture")
+        for crop in p.crops():
+            if not _REF_ID_RE.match(crop.ref_id) or not _SHA_RE.match(crop.sha256) or not crop.path:
+                raise ReferenceRejected("a reference's crop needs its managed upload id, path and SHA-256")
 
 
 def _check_actors(items: Sequence[ReferenceImage]) -> None:
@@ -327,7 +368,9 @@ def relabelled(references: Sequence[ReferenceImage], ref_id: str, label: str | N
         changes["label"] = checked_label(label, blank=True)
     if role is not None:
         changes["role"] = checked_role(role)
-    moved_out = (old.role == ROLE_SUBJECT and (person_key(changes.get("label", old.label)) != person_key(old.label)
+        if changes["role"] != ROLE_SUBJECT:
+            changes["face_only"] = False  # a background has no face to keep
+    moved_out =(old.role == ROLE_SUBJECT and (person_key(changes.get("label", old.label)) != person_key(old.label)
                                                or changes.get("role", old.role) != ROLE_SUBJECT))  # fmt: skip
     if moved_out and old.lora_id is not None:
         stays = [r for r in items if r.ref_id != ref_id and r.role == ROLE_SUBJECT
@@ -341,10 +384,33 @@ def relabelled(references: Sequence[ReferenceImage], ref_id: str, label: str | N
 
 
 def replaced(references: Sequence[ReferenceImage], ref_id: str, new: ReferenceImage) -> tuple[ReferenceImage, ...]:
-    """The image of slot ``ref_id`` replaced by ``new``'s (the slot keeps its label and role)."""
+    """The image of slot ``ref_id`` replaced by ``new``'s (the slot keeps its label, role and Face only switch; the
+    faces found and the pick are the new picture's)."""
     items = list(references)
     i = _index(items, ref_id)
-    items[i] = replace(new, label=items[i].label, role=items[i].role, lora_id=items[i].lora_id)
+    items[i] = replace(new, label=items[i].label, role=items[i].role, lora_id=items[i].lora_id,
+                       face_only=items[i].face_only)  # fmt: skip
+    return check_set(items)
+
+
+def with_person(references: Sequence[ReferenceImage], ref_id: str,
+                person: ReferencePerson) -> tuple[ReferenceImage, ...]:  # fmt: skip
+    """Subject ``ref_id``'s picture with ``person`` (a pick, a drawn box, or the faces found again)."""
+    items = list(references)
+    i = _index(items, ref_id)
+    if items[i].role != ROLE_SUBJECT:
+        raise ReferenceRejected(NOT_A_SUBJECT)
+    items[i] = replace(items[i], person=person)
+    return check_set(items)
+
+
+def with_face_only(references: Sequence[ReferenceImage], ref_id: str, on: bool) -> tuple[ReferenceImage, ...]:
+    """Subject ``ref_id``'s Face only switch turned on or off."""
+    items = list(references)
+    i = _index(items, ref_id)
+    if items[i].role != ROLE_SUBJECT:
+        raise ReferenceRejected(NOT_A_SUBJECT)
+    items[i] = replace(items[i], face_only=bool(on))
     return check_set(items)
 
 
@@ -398,9 +464,37 @@ def usable(references: Sequence[ReferenceImage]) -> tuple[ReferenceImage, ...]:
     return tuple(r for r in references if r.status == STATUS_OK)
 
 
+def face_only(r: ReferenceImage) -> bool:
+    """Whether ``r`` is described and held by its face only (a subject with the switch on)."""
+    return r.face_only and r.role == ROLE_SUBJECT
+
+
+def as_used(r: ReferenceImage) -> ReferenceImage:
+    """``r`` as the director and identity hold use it: a subject's face crop when Face only is on and a face is known,
+    else its person crop when one was chosen, else its picture; Face only also drops an actor's other views (they show
+    the outfit). The slot keeps its id, label, role, LoRA and actor. Without a pick or the switch: ``r`` itself."""
+    if r.role != ROLE_SUBJECT or (r.person is None and not r.face_only):
+        return r
+    crop = None
+    if r.person is not None:
+        crop = r.person.head if r.face_only and r.person.head is not None else r.person.person
+    out = r if crop is None else replace(r, path=crop.path, sha256=crop.sha256, width=crop.width, height=crop.height)
+    return replace(out, views=()) if r.face_only else out
+
+
+def used(references: Sequence[ReferenceImage]) -> tuple[ReferenceImage, ...]:
+    """The usable references as a revision's director and renders use them (:func:`as_used`), in slot order."""
+    return tuple(as_used(r) for r in usable(references))
+
+
+def _key(r: ReferenceImage) -> str:
+    return reference_key(as_used(r).sha256, face_only(r))
+
+
 def set_sha256(references: Sequence[ReferenceImage]) -> str:
-    """The fingerprint of an effective set (role, label, image SHA-256 per slot, in order)."""
-    return reference_set_sha256((r.role, r.label, r.sha256) for r in references)
+    """The fingerprint of an effective set (role, label, image SHA-256 per slot, in order). The image is the one used
+    (a person or face crop), marked when Face only is on: a pick or the switch is a change of the set."""
+    return reference_set_sha256((r.role, r.label, _key(r)) for r in references)
 
 
 def implicit_slot(upload_path: str, upload_sha256: str) -> dict[str, Any]:
@@ -505,6 +599,7 @@ def record_for(references: Sequence[ReferenceImage], upload_path: str, upload_sh
                 slot["actor_id"] = r.actor_id
             if r.views:
                 slot["views"] = [{"kind": v.kind, "sha256": v.sha256} for v in r.views]
+            slot.update(person_record(r))
         source = SOURCE_USER
     else:
         slots = [implicit_slot(upload_path, upload_sha256)]
@@ -539,11 +634,70 @@ def record_for(references: Sequence[ReferenceImage], upload_path: str, upload_sh
     return record
 
 
+def person_record(r: ReferenceImage) -> dict[str, Any]:
+    """A slot's pick and Face only switch as a revision records them (empty without either: the slot as before).
+
+    ``person``: the chosen face (its index among ``faces`` found, None for a drawn box), how it was chosen, the box
+    and its crop's SHA-256 (none while nobody is picked: the whole picture); ``face_only`` with the face crop's box and
+    SHA-256 when a face is known; ``used_sha256``: the image the director and identity hold used, when it is not the
+    picture itself."""
+    out: dict[str, Any] = {}
+    p = r.person if r.role == ROLE_SUBJECT else None
+    if p is not None and (p.person is not None or len(p.faces) > 1):
+        out["person"] = {"faces": len(p.faces), "face": p.face, "origin": p.origin,
+                         "box": None if p.person is None else list(p.person.box),
+                         "sha256": None if p.person is None else p.person.sha256}  # fmt: skip
+    if face_only(r):
+        head = None if p is None else p.head
+        out["face_only"] = {"box": None if head is None else list(head.box),
+                            "sha256": None if head is None else head.sha256}  # fmt: skip
+    used_sha = as_used(r).sha256
+    if used_sha != r.sha256:
+        out["used_sha256"] = used_sha
+    return out
+
+
+def pick_hint(r: ReferenceImage) -> str | None:
+    """What the reference card asks of the Owner about the person, or None (nothing to do)."""
+    p = r.person
+    if r.role != ROLE_SUBJECT or r.actor_id is not None or p is None or p.person is not None:
+        return None
+    if len(p.faces) > 1:
+        return PICK_HINT
+    if not p.faces:
+        return DRAW_HINT if p.detector is not None else NO_DETECTOR_HINT
+    return None
+
+
+def person_view(r: ReferenceImage) -> dict[str, Any]:
+    """A reference's person as the page shows it: the faces found, the face picked, the boxes, the Face only switch and
+    the hint (boxes ``{x, y, w, h}`` in the picture's pixels)."""
+    p = r.person
+
+    def box(values: Sequence[float] | None) -> dict[str, float] | None:
+        return None if values is None else {"x": values[0], "y": values[1], "w": values[2], "h": values[3]}
+
+    return {
+        "faces": [] if p is None else [box(f) for f in p.faces],
+        "face": None if p is None else p.face,
+        "origin": None if p is None else p.origin,
+        "box": None if p is None or p.person is None else box(p.person.box),
+        "head": None if p is None or p.head is None else box(p.head.box),
+        "detected": p is not None and p.detector is not None,
+        "hint": pick_hint(r),
+        "face_only": face_only(r),
+        "uses": "face" if face_only(r) and p is not None and p.head is not None
+        else "person" if p is not None and p.person is not None and r.actor_id is None else "picture",
+    }  # fmt: skip
+
+
 def with_descriptions(record: dict[str, Any] | None, descriptions: dict[str, str] | None) -> dict[str, Any] | None:
-    """``record`` with each slot's description fingerprint (by image SHA-256) the director reported."""
+    """``record`` with each slot's description fingerprint (by the SHA-256 of the image described) the director
+    reported."""
     if record is None or not descriptions:
         return record
-    slots = [{**slot, "description_sha256": descriptions.get(slot["sha256"], slot.get("description_sha256"))}
+    slots = [{**slot, "description_sha256": descriptions.get(slot.get("used_sha256", slot["sha256"]),
+                                                             slot.get("description_sha256"))}
              for slot in record.get("slots", ())]  # fmt: skip
     return {**record, "slots": slots}
 

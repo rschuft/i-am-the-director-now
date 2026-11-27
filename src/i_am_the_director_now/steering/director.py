@@ -73,6 +73,7 @@ from i_am_the_director_now.steering.llama_server import (
     image_data_url,
     resolve_llama_server,
 )
+from i_am_the_director_now.steering.clothing import without_clothing
 from i_am_the_director_now.steering.guidance import HOLD_END_STILL, GuideLibrary
 from i_am_the_director_now.steering.prompt_loader import SPECIAL_TOKEN_RE, PromptLoader
 from i_am_the_director_now.steering.scene_context import (
@@ -81,6 +82,7 @@ from i_am_the_director_now.steering.scene_context import (
     MAX_APPEARANCE_CHARS,
     MAX_SCENE_APPEARANCE_CHARS,
     SceneContext,
+    reference_key,
     reference_set_sha256,
 )
 
@@ -145,13 +147,15 @@ class AnchorRef:
 
 @dataclass(frozen=True)
 class DirectorReference:
-    """One user-supplied reference image; ``sha256`` is the recorded, verified identity."""
+    """One user-supplied reference image; ``sha256`` is the recorded, verified identity. ``face_only``: a subject
+    described by its face, hair, age and build only (:data:`FACE_ONLY_ROLE`), never its clothing."""
 
     slot: int
     role: str  # "subject" | "background"
     label: str
     path: Path
     sha256: str
+    face_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -353,6 +357,21 @@ DESCRIBE_TEXT = {
         "only, leaving out any people. The reference image is not a frame of the scene."
     ),
 }
+# A subject with Face only on (``domain/references.py``): its own request and cache role. The person's clothing comes
+# from the scene's frames or the user's words, never from this picture; the code rule ``clothing.without_clothing``
+# takes out whatever clothing the reply still names (the shared description request asks for each garment).
+FACE_ONLY_ROLE = "face_only"
+DESCRIBE_TEXT[FACE_ONLY_ROLE] = (
+    "Write the fixed appearance description of the person in this reference image: only that person's face, hair, "
+    "apparent age, build and glasses. For this person, leave out everything they wear, even though the task asks for "
+    "garments: no clothes, hats, jewellery, bags or other accessories. Leave out the background: the reference image "
+    "is not a frame of the scene."
+)
+
+
+def _description_role(ref: DirectorReference) -> str:
+    """The request (and cache role) a reference is described with."""
+    return FACE_ONLY_ROLE if ref.face_only and ref.role == "subject" else ref.role
 ROLE_SCENE = "scene"  # the cache role of a description of the starting image (the implicit reference 1)
 LABELS_NOTE = "A name before a colon is the user's label for the person described after it."
 
@@ -639,8 +658,10 @@ def continuation_task_text(context: SceneContext, appearance: str | None = None,
 
 
 def references_sha256(references: Sequence[DirectorReference]) -> str:
-    """The fingerprint of the ordered reference set (as ``SceneContext.appearance_references`` holds it)."""
-    return reference_set_sha256((r.role, r.label, r.sha256) for r in references)
+    """The fingerprint of the ordered reference set (as ``SceneContext.appearance_references`` holds it); a Face only
+    subject is marked, so that switching it composes the description again."""
+    return reference_set_sha256((r.role, r.label, reference_key(r.sha256, r.face_only and r.role == "subject"))
+                                for r in references)  # fmt: skip
 
 
 def _shortened(text: str, limit: int) -> str:
@@ -711,7 +732,8 @@ def compose_reference_appearance(parts: Sequence[tuple[str, str, str]]) -> str:
     for photos in people.values():
         each = share if len(photos) == 1 else max(80, share // len(photos))
         texts = [_shortened(_person_only(text), each).rstrip(" .;") for _, text in photos]
-        subjects.append(f"{photos[0][0]}: " + ". ".join(t for t in texts if t))
+        body = ". ".join(t for t in texts if t)
+        subjects.append(f"{photos[0][0]}: {body}" if body else photos[0][0])  # Face only can leave nothing to say
     settings = []
     for label, text in places:
         short = _shortened(_place_only(text), share)
@@ -1499,7 +1521,7 @@ class Director:
         _, task_sha = self._request()
         found = {}
         for ref in references:
-            text = cache.get(DescriptionKey(ref.sha256, ref.role, task_sha, self.bundle_id))
+            text = cache.get(DescriptionKey(ref.sha256, _description_role(ref), task_sha, self.bundle_id))
             if text is not None:
                 found[ref.sha256] = _text_sha(text)
         return found
@@ -1537,14 +1559,17 @@ class Director:
         failures: list[str] = []
         ms = 0.0
         for ref in references:
-            text, failure, spent = self._describe_one(system_prompt, Path(ref.path), ref.sha256, ref.role, cache,
+            role = _description_role(ref)
+            text, failure, spent = self._describe_one(system_prompt, Path(ref.path), ref.sha256, role, cache,
                                                       timeout_s, area)  # fmt: skip
             ms += spent
             if text is None:
                 failures.append(f"reference {ref.slot}: {failure}")
                 continue
-            parts.append((ref.role, ref.label, text))
             descriptions[ref.sha256] = _text_sha(text)
+            if role == FACE_ONLY_ROLE:  # the code rule: no clothing from this picture, whatever the reply says
+                text = without_clothing(_person_only(text))
+            parts.append((ref.role, ref.label, text))
         failure = "; ".join(failures)[:300] or None
         composed = compose_reference_appearance(parts)
         if not composed:

@@ -141,6 +141,8 @@ def _reference_fields(slot: int, ref: ReferenceImage, loras: dict[str, IdentityL
         "url": None if ref.status == refs.STATUS_MISSING else media_url(ref.ref_id, UPLOAD_FILE, ref.sha256),
         # The bound identity LoRA (bound with its trigger, or unavailable and why); None: unbound.
         "lora": None if ref.lora_id is None else refs.binding_record(ref.lora_id, loras or {}),
+        # The person the picture is for (the faces found, the pick, the boxes) and the Face only switch.
+        "person": refs.person_view(ref),
     }  # fmt: skip
 
 

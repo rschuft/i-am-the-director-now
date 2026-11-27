@@ -300,7 +300,7 @@ class Coordinator(DirectionsMixin, TakesMixin, ObservedMixin, DirectorLaneMixin,
                     or record.redo is not None or record.revision >= self._next_revision):  # fmt: skip
                 raise ValueError(f"restored waiting revision {record.revision} cannot wait again")
             rec = _Revision.restored(record)
-            rec.ref_set, rec.ref_images = w.entry.references, refs.usable(w.entry.references)
+            rec.ref_set, rec.ref_images = w.entry.references, refs.used(w.entry.references)
             rec.split_wanted = w.entry.split and not rec.direct and self.config.max_parts > 1 and rec.part is None
             self._revisions[record.revision] = rec
             line.append(record.revision)

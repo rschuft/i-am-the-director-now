@@ -153,6 +153,19 @@ class ReferenceLora(BaseModel):
     lora: str | None = Field(max_length=64)  # a loaded identity LoRA's id (its folder name); null: unbind
 
 
+class ReferencePersonBody(BaseModel):
+    """The person a reference picture is for: a face found in it, or a box drawn on it (picture pixels)."""
+
+    model_config = ConfigDict(extra="forbid")
+    face: StrictInt | None = Field(default=None, ge=0, le=999)
+    box: dict[str, float] | None = None
+
+
+class ReferenceFaceOnlyBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    on: StrictBool
+
+
 class ActorBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: StrictStr = Field(max_length=200)

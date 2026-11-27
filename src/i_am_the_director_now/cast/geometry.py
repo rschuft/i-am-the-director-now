@@ -266,6 +266,79 @@ def propose(face: Face, width: int, height: int, framing: str = HEAD, orientatio
     return Proposal(box, kind, framing, fits)
 
 
+class BoxRejected(ValueError):
+    """A box cannot be chosen (the message is user-facing)."""
+
+
+def size_text(orientation: str) -> str:
+    w, h = BUCKETS[orientation]
+    return f"{w}x{h}"
+
+
+def choose_box(faces: list[Face], width: int, height: int, *, framing: str, orientation: str | None = None,
+               face: int | None = None, drawn: Box | None = None, current: Box | None = None,
+               current_orientation: str | None = None) -> tuple[Box, str, str, Face | None]:  # fmt: skip
+    """The box the Cast's rules give a photo: ``(box, orientation, framing, the face it holds or None)``.
+
+    ``face``: the clicked face (its ``framing`` proposal); ``drawn``: a box the user drew (put at its bucket's aspect, and
+    grown to hold the face drawn on); neither: the face the current box holds, else the only face, else the current
+    box itself re-bucketed. A drawn wide box on a full body is head and shoulders (a full body is portrait). Raises
+    :class:`BoxRejected` (no such face, nothing to choose, a face too large for the bucket asked for).
+    """
+    if face is not None and not 0 <= face < len(faces):
+        raise BoxRejected("no such face in this photo")
+    subject: Face | None
+    if drawn is not None:
+        if drawn.w <= 0 or drawn.h <= 0:
+            raise BoxRejected("a box needs a width and a height")
+        kind = orientation or orientation_of(drawn)
+        if framing == BODY and kind == LANDSCAPE:
+            framing = HEAD  # a wide box drawn on a full body: a head-and-shoulders crop (full body is portrait)
+        chosen = normalized_box(drawn, width, height, kind)
+        subject = face_in(chosen, faces)
+        if subject is not None:
+            chosen = hold_face(chosen, subject, width, height, kind)  # the crop holds the face it was drawn on
+            if not holds_face(chosen, subject):
+                raise BoxRejected(FACE_TOO_LARGE.format(size=size_text(kind)))
+        return chosen, kind, framing, subject
+    if face is not None:
+        subject = faces[face]
+    elif current is not None:
+        subject = face_in(current, faces)
+    else:
+        subject = faces[0] if len(faces) == 1 else None
+    if subject is None:
+        if current is None:
+            raise BoxRejected("click a face, or draw a box around the person")
+        kind = PORTRAIT if framing == BODY else orientation or (current_orientation or orientation_of(current))
+        return normalized_box(current, width, height, kind), kind, framing, None  # no face: the box itself, re-bucketed
+    others = [f for f in faces if f != subject]
+    proposal = propose(subject, width, height, framing, orientation, others)
+    if orientation is not None and not holds_face(proposal.box, subject):
+        raise BoxRejected(FACE_TOO_LARGE.format(size=size_text(proposal.orientation)))
+    return proposal.box, proposal.orientation, framing, subject
+
+
+# The face widened to hold the hair (a reference's Face only crop): the head room above the face box that a crop always
+# keeps (``_HEAD[0]``), a little chin below (:data:`HOLD_FACE_CHIN`) and this many face widths across.
+FACE_AND_HAIR_WIDTH = 1.8
+
+
+def face_and_hair(face: Face, width: int, height: int) -> Box:
+    """The face box widened to hold the hair: ``_HEAD[0]`` face heights above it, :data:`HOLD_FACE_CHIN` below,
+    :data:`FACE_AND_HAIR_WIDTH` face widths across around its centre; inside the photo (no bucket aspect: a face crop
+    is never trained on)."""
+    cx = face.x + face.w / 2
+    left = max(0.0, cx - FACE_AND_HAIR_WIDTH * face.w / 2)
+    right = min(float(width), cx + FACE_AND_HAIR_WIDTH * face.w / 2)
+    top = max(0.0, face.y - _HEAD[0] * face.h)
+    bottom = min(float(height), face.y + face.h + HOLD_FACE_CHIN * face.h)
+    x, y = int(round(left)), int(round(top))
+    w = max(1, min(width - x, int(round(right)) - x))
+    h = max(1, min(height - y, int(round(bottom)) - y))
+    return Box(x, y, w, h)
+
+
 def normalized_box(box: Box, width: int, height: int, orientation: str) -> Box:
     """A user's box at the bucket aspect (its centre and height kept where possible), inside the photo."""
     h = max(box.h, 1)

@@ -13,7 +13,14 @@ from starlette.concurrency import run_in_threadpool
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.domain.runtime import UPLOAD_ID_RE
 from i_am_the_director_now.media.anchors import AnchorError
-from i_am_the_director_now.server.bodies import ActorReferenceBody, ReferenceEdit, ReferenceLora, ReferenceOrder
+from i_am_the_director_now.server.bodies import (
+    ActorReferenceBody,
+    ReferenceEdit,
+    ReferenceFaceOnlyBody,
+    ReferenceLora,
+    ReferenceOrder,
+    ReferencePersonBody,
+)
 from i_am_the_director_now.server.forms import read_reference_form
 from i_am_the_director_now.server.routes_common import RouteContext, _json
 from i_am_the_director_now.server.views import identity_hold_view, identity_loras, references_view
@@ -96,6 +103,18 @@ def register(app: FastAPI, context: RouteContext) -> None:
     @app.put("/api/references/{ref_id}/lora")
     def bind_reference_lora(ref_id: str, body: ReferenceLora) -> JSONResponse:
         return _reference_change(lambda: runtime().bind_reference_lora(ref_id, body.lora))
+
+    @app.put("/api/references/{ref_id}/person")
+    def pick_reference_person(ref_id: str, body: ReferencePersonBody) -> JSONResponse:
+        """Choose the person the picture is for (a face, or a drawn box), from the next segment."""
+        if (body.face is None) == (body.box is None):
+            raise HTTPException(422, "give a face or a box")
+        return _reference_change(lambda: runtime().pick_reference_person(ref_id, face=body.face, box=body.box))
+
+    @app.put("/api/references/{ref_id}/face-only")
+    def set_reference_face_only(ref_id: str, body: ReferenceFaceOnlyBody) -> JSONResponse:
+        """A subject's Face only switch, from the next segment."""
+        return _reference_change(lambda: runtime().set_reference_face_only(ref_id, body.on))
 
     @app.post("/api/references/actor")
     def add_actor_reference(body: ActorReferenceBody) -> JSONResponse:

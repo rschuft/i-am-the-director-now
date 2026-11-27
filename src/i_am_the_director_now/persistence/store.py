@@ -73,7 +73,9 @@ from i_am_the_director_now.domain.types import (
     Phase,
     QueuedDirection,
     QueueState,
+    ReferenceCrop,
     ReferenceImage,
+    ReferencePerson,
     ReferenceView,
     RenderProfile,
     RevisionKind,
@@ -420,6 +422,10 @@ class SqliteSceneStore:
             item["actor_id"] = ref.actor_id
         if ref.views:
             item["views"] = [{"kind": v.kind, "ref": self.roots.ref(v.path), "sha256": v.sha256} for v in ref.views]
+        if ref.person is not None:
+            item["person"] = self._person_json(ref.person)
+        if ref.face_only:
+            item["face_only"] = True
         return item
 
     def _image_from(self, item: Mapping[str, Any]) -> ReferenceImage:
@@ -427,7 +433,36 @@ class SqliteSceneStore:
                       for v in item.get("views") or ())  # fmt: skip
         return ReferenceImage(item["ref_id"], item["role"], item["label"], str(self.roots.path(item["ref"])),
                               item["sha256"], int(item["width"]), int(item["height"]), lora_id=item.get("lora_id"),
-                              actor_id=item.get("actor_id"), views=views)  # fmt: skip
+                              actor_id=item.get("actor_id"), views=views, person=self._person_from(item.get("person")),
+                              face_only=bool(item.get("face_only")))  # fmt: skip
+
+    # A subject's faces, pick and crops (paths relative to the roots), as the live set, the queue and each revision's
+    # reference set keep them.
+
+    def _person_json(self, person: ReferencePerson) -> dict[str, Any]:
+        def crop(c: ReferenceCrop | None) -> dict[str, Any] | None:
+            return None if c is None else {"ref_id": c.ref_id, "ref": self.roots.ref(c.path), "sha256": c.sha256,
+                                           "width": c.width, "height": c.height, "box": list(c.box)}  # fmt: skip
+
+        return {"faces": [[round(v, 1) for v in f] for f in person.faces], "detector": person.detector,
+                "note": person.note, "face": person.face, "origin": person.origin, "person": crop(person.person),
+                "head": crop(person.head)}  # fmt: skip
+
+    def _person_from(self, data: Any) -> ReferencePerson | None:
+        if not isinstance(data, Mapping):
+            return None
+
+        def crop(c: Any) -> ReferenceCrop | None:
+            if not isinstance(c, Mapping):
+                return None
+            box = tuple(int(v) for v in c["box"])
+            return ReferenceCrop(c["ref_id"], str(self.roots.path(c["ref"])), c["sha256"], int(c["width"]),
+                                 int(c["height"]), (box[0], box[1], box[2], box[3]))  # fmt: skip
+
+        faces = tuple((float(f[0]), float(f[1]), float(f[2]), float(f[3])) for f in data.get("faces") or ())
+        face = data.get("face")
+        return ReferencePerson(faces, data.get("detector"), data.get("note"), None if face is None else int(face),
+                               data.get("origin"), crop(data.get("person")), crop(data.get("head")))  # fmt: skip
 
     def reference_set(self, revision: int) -> tuple[ReferenceImage, ...] | None:
         """The reference set a revision was made with (``scenes.reference_set_json``); None when none
@@ -496,18 +531,27 @@ class SqliteSceneStore:
             upload_ref = self.roots.ref(ref.path)
             views = None if not ref.views else _json(
                 [{"kind": v.kind, "ref": self.roots.ref(v.path), "sha256": v.sha256} for v in ref.views])  # fmt: skip
+            person = None
+            if ref.person is not None or ref.face_only:
+                person = _json({"person": None if ref.person is None else self._person_json(ref.person),
+                                "face_only": ref.face_only})  # fmt: skip
             db.execute(
                 "INSERT INTO scene_references (epoch, slot, ref_id, role, label, upload_ref, sha256, width, height,"
-                " updated_at, lora_id, actor_id, views_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " updated_at, lora_id, actor_id, views_json, person_json)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (epoch, slot, ref.ref_id, ref.role, ref.label, upload_ref, ref.sha256, ref.width, ref.height, now,
-                 ref.lora_id, ref.actor_id, views),
+                 ref.lora_id, ref.actor_id, views, person),
             )  # fmt: skip
-            db.execute(
-                "INSERT OR IGNORE INTO assets (id, kind, path, state, epoch, revision, note, updated_at)"
-                " VALUES (?, 'upload', ?, 'active', ?, (SELECT opening_revision FROM sessions WHERE epoch = ?),"
-                " 'scene reference image', ?)",
-                (f"upload:{ref.ref_id}", upload_ref, epoch, epoch, now),
-            )
+            uploads = [(ref.ref_id, upload_ref, "scene reference image")]
+            uploads += [(c.ref_id, self.roots.ref(c.path), "scene reference crop")
+                        for c in (ref.person.crops() if ref.person is not None else ())]  # fmt: skip
+            for ref_id, ref_path, note in uploads:
+                db.execute(
+                    "INSERT OR IGNORE INTO assets (id, kind, path, state, epoch, revision, note, updated_at)"
+                    " VALUES (?, 'upload', ?, 'active', ?, (SELECT opening_revision FROM sessions WHERE epoch = ?),"
+                    " ?, ?)",
+                    (f"upload:{ref_id}", ref_path, epoch, epoch, note, now),
+                )
 
     def _insert_context(self, db: sqlite3.Connection, ctx: SceneContext, now: str) -> None:
         inserted = db.execute(
@@ -849,8 +893,9 @@ class SqliteSceneStore:
                 (gone_shas if row["epoch"] in epochs else kept_shas).update(found)
         shas: set[str] = set()
         if epochs:
-            for row in self._query("SELECT epoch, sha256 FROM scene_references"):
-                (gone_shas if row["epoch"] in epochs else kept_shas).add(row["sha256"])
+            for row in self._query("SELECT epoch, sha256, person_json FROM scene_references"):
+                found = {row["sha256"], *(v for v in _walk(_loads(row["person_json"]), "sha256") if isinstance(v, str))}
+                (gone_shas if row["epoch"] in epochs else kept_shas).update(found)
             cached = {row["sha256"] for row in self._query("SELECT DISTINCT sha256 FROM reference_descriptions")}
             shas = {s for s in gone_shas - kept_shas if _SHA_RE.match(s)} & cached
         return tuple(sorted(gone_keys - kept_keys)), tuple(sorted(shas))
@@ -924,9 +969,20 @@ class SqliteSceneStore:
         return tuple(
             ReferenceImage(row["ref_id"], row["role"], row["label"], str(self.roots.path(row["upload_ref"])),
                            row["sha256"], row["width"], row["height"], lora_id=row["lora_id"],
-                           actor_id=row["actor_id"], views=self._views(row["views_json"]))  # fmt: skip
+                           actor_id=row["actor_id"], views=self._views(row["views_json"]),
+                           **self._person_row(row["person_json"]))  # fmt: skip
             for row in rows
         )
+
+    def _person_row(self, raw: str | None) -> dict[str, Any]:
+        """A live reference's faces, pick and Face only switch as stored (none: as before); unreadable: none."""
+        data = _loads(raw)
+        if not isinstance(data, Mapping):
+            return {}
+        try:
+            return {"person": self._person_from(data.get("person")), "face_only": bool(data.get("face_only"))}
+        except (KeyError, TypeError, ValueError, IndexError):
+            return {"face_only": bool(data.get("face_only"))}
 
     def _views(self, raw: str | None) -> tuple[ReferenceView, ...]:
         """An actor reference's views as stored; a view whose cast folder is unknown here is left out."""

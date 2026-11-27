@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.types import Effect, Proposal, ReferenceImage, ReferenceView, SessionRecord
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.protocol import Complete, RenderRequest
@@ -136,7 +137,10 @@ class StoreDescriptionCache:
 
 
 def director_references(references: Sequence[ReferenceImage]) -> tuple[DirectorReference, ...]:
-    return tuple(DirectorReference(slot, r.role, r.label, Path(r.path), r.sha256) for slot, r in enumerate(references, 1))
+    """The director's view of a revision's references (as used: a person or face crop), each marked Face only when its
+    switch is on."""
+    return tuple(DirectorReference(slot, r.role, r.label, Path(r.path), r.sha256, refs.face_only(r))
+                 for slot, r in enumerate(references, 1))  # fmt: skip
 
 
 # --- runtime -----------------------------------------------------------------------------

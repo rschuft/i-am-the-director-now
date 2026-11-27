@@ -609,6 +609,17 @@ _V21 = (
 
 _V22 = ("ALTER TABLE scenes ADD COLUMN reference_set_json TEXT",)
 
+# --- migration 23: the person a reference picture is for, and Face only -------------------------------
+#
+# ``scene_references.person_json``: a reference's faces as the Cast's face detector found them, the person the Owner
+# picked (a face, or a box he drew) with the person crop and the face crop cut from the picture (managed uploads of
+# their own, paths relative to the media roots), and the Face only switch ({"person": {...} | null, "face_only": bool}).
+# NULL: nothing was looked for and the switch is off (every earlier build's row): the whole picture, exactly as before.
+# Each revision's own set (``scenes.reference_set_json``) and the queue keep the same fields in their JSON. Additive
+# only: existing rows keep every value and get NULL.
+
+_V23 = ("ALTER TABLE scene_references ADD COLUMN person_json TEXT",)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
     Migration(2, "model bundle selection per launch", _V2),
@@ -632,6 +643,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(20, "how many people the scene's appearance anchor describes (the typed count)", _V20),
     Migration(21, "the direction queue: each scene's waiting directions in order, and what the queue did with each", _V21),
     Migration(22, "the reference set each direction renders with (Retry and the re-run of an interrupted render)", _V22),
+    Migration(23, "the person a scene reference picture is for (its pick and crops) and its Face only switch", _V23),
 )
 SCHEMA_VERSION = MIGRATIONS[-1].version
 

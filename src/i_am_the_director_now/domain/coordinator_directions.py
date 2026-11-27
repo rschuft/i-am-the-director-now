@@ -297,7 +297,7 @@ class DirectionsMixin:
         rec.hold_requested = hold
         rec.part = None if part is None else dict(part)
         rec.queue = dict(note)
-        rec.ref_set, rec.ref_images = tuple(ref_set), refs.usable(tuple(ref_set))
+        rec.ref_set, rec.ref_images = tuple(ref_set), refs.used(tuple(ref_set))
         rec.references = refs.record_for(rec.ref_set, self._preview.path, self._preview.sha256, self._references_last,
                                          previous_bindings=self._bindings_last, loras=self._loras,
                                          previous_views=self._views_last)  # fmt: skip

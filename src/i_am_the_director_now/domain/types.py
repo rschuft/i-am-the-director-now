@@ -140,6 +140,53 @@ class ReferenceView:
 
 
 @dataclass(frozen=True)
+class ReferenceCrop:
+    """A cut of a reference picture: a managed upload of its own (``upload_<16 hex>``), and the box it was cut
+    from, ``(x, y, w, h)`` in the picture's pixels."""
+
+    ref_id: str
+    path: str
+    sha256: str
+    width: int
+    height: int
+    box: tuple[int, int, int, int]
+
+    def to_json(self) -> dict[str, Any]:
+        return {"ref_id": self.ref_id, "path": self.path, "sha256": self.sha256, "width": self.width,
+                "height": self.height, "box": list(self.box)}  # fmt: skip
+
+
+@dataclass(frozen=True)
+class ReferencePerson:
+    """Who a subject's picture is for: the faces the Cast's face detector found in it, the Owner's pick and the
+    crops the pick gives (``domain/references.py`` "Person").
+
+    ``faces``: ``(x, y, w, h)`` per face in the picture's pixels, largest first; ``detector``: the detector's model
+    id (None: none ran, ``note`` says why). ``face``: the chosen face's index (None: a drawn box, or nothing chosen
+    yet). ``origin``: ``proposed`` (the only face, chosen by the app), ``user`` (picked or drawn) or ``cast`` (an
+    actor's face as the Cast chose it). ``person``: the person crop (None: the whole picture is used). ``head``: the
+    face widened to hold the hair, which Face only uses (None: no face is known).
+    """
+
+    faces: tuple[tuple[float, float, float, float], ...] = ()
+    detector: str | None = None
+    note: str | None = None
+    face: int | None = None
+    origin: str | None = None
+    person: ReferenceCrop | None = None
+    head: ReferenceCrop | None = None
+
+    def crops(self) -> tuple[ReferenceCrop, ...]:
+        return tuple(c for c in (self.person, self.head) if c is not None)
+
+    def to_json(self) -> dict[str, Any]:
+        return {"faces": [list(f) for f in self.faces], "detector": self.detector, "note": self.note,
+                "face": self.face, "origin": self.origin,
+                "person": None if self.person is None else self.person.to_json(),
+                "head": None if self.head is None else self.head.to_json()}  # fmt: skip
+
+
+@dataclass(frozen=True)
 class ReferenceImage:
     """One reference slot of a scene: a user-supplied image, never a frame of the scene.
 
@@ -148,6 +195,8 @@ class ReferenceImage:
     the identity LoRA bound to this subject (its LoRA slot folder name), or ``None``.
     ``actor_id`` / ``views``: the cast actor the subject was filled from and the actor's views
     (cast crops) the reference sheet uses; without an actor both are empty and nothing differs from before.
+    ``person``: the faces found in a subject's picture and the person picked (None: none was looked for, as before);
+    ``face_only``: the subject's Face only switch (off: as before).
     """
 
     ref_id: str  # the managed upload id (``upload_<16 hex>``); also its media id
@@ -161,6 +210,8 @@ class ReferenceImage:
     lora_id: str | None = None  # the bound identity LoRA; a background is never bound
     actor_id: str | None = None  # the cast actor this subject was filled from
     views: tuple[ReferenceView, ...] = ()  # the actor's views, in VIEW_KINDS order
+    person: ReferencePerson | None = None  # the faces found and the person picked
+    face_only: bool = False  # describe and hold only the face and hair
 
     def to_json(self) -> dict[str, Any]:
         out = asdict(self)
@@ -168,6 +219,12 @@ class ReferenceImage:
             del out["actor_id"]
         if not self.views:
             del out["views"]
+        if self.person is None:
+            del out["person"]
+        else:
+            out["person"] = self.person.to_json()
+        if not self.face_only:
+            del out["face_only"]
         return out
 
 
