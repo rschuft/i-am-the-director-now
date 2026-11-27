@@ -7,8 +7,8 @@ Upstream facts this recipe relies on (pinned LTX-2 f0f2f860, ltx-pipelines 1.6.2
 
 * ``DistilledPipeline`` takes the FINAL decoded ``height``/``width`` and derives stage 1
   itself as ``width // 2`` x ``height // 2`` (``distilled.py`` ``_prepare_run``), then
-  upsamples x2 with the spatial upscaler. Requests therefore carry the final size (576x320
-  by default) and the worker never doubles them; stage 1 is 288x160 at the default size.
+  upsamples x2 with the spatial upscaler. Requests therefore carry the final size (768x448
+  by default) and the worker never doubles them; stage 1 is 384x224 at the default size.
 * Two-stage sizes must be multiples of 64 (``helpers.assert_resolution``); frame counts
   must sit on the causal grid ``8k + 1`` (``helpers.snap_frames_to_grid``): 289 = 8*36 + 1
   (a segment without a motion prefix) and 313 = 8*39 + 1 (a continuation with one).
