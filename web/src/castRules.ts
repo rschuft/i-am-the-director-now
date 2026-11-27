@@ -579,11 +579,17 @@ export function lossSummary(points: [number, number][], window: number): string 
 
 /** The headline of a training job's prepared images ("now": the running job, else a finished one).
  * ``mask`` trains on the photos as they are with the loss on the person only. */
-/** The caption under one masked training image (dimmed: what the loss ignores). */
-export function maskCaption(mask: { fraction: number; guarded: boolean } | null | undefined): string | null {
+/** The caption under one masked training image (dimmed: what the loss ignores); ``mode`` "face": the face and hair. */
+export function maskCaption(mask: { fraction: number; guarded: boolean } | null | undefined, mode?: string): string | null {
   if (!mask) return null;
   const pct = Math.round(mask.fraction * 100);
+  if (mode === "face") return `face and hair ${pct}% · rest ignored`;
   return mask.guarded ? `unmasked: person ${pct}% (under 5%)` : `person ${pct}% · rest ignored`;
+}
+
+/** The Cast's line about the photos Face and hair only leaves out (the server's note), or null. */
+export function leftOutText(plan: { note: string | null } | null | undefined): string | null {
+  return plan?.note ?? null;
 }
 
 export function preparedHeadline(
@@ -591,11 +597,15 @@ export function preparedHeadline(
   when: "now" | "last" | "result",
 ): string {
   if (prepared.used === "keep") {
+    if (prepared.mode === "face") return `Nothing trained: the face and hair could not be found${prepared.reason ? ` (${prepared.reason})` : ""}`;
     const what = prepared.mode === "mask" ? (when === "now" ? "Training unmasked" : "Trained unmasked") : "The photos' backgrounds were kept";
     return `${what}${prepared.reason ? `: ${prepared.reason}` : ""}`;
   }
   const n = prepared.images.length;
   const took = prepared.s !== null ? ` · prepared in ${Math.round(prepared.s)} s` : "";
+  if (prepared.used === "face") {
+    return `${when === "now" ? "Training on" : "Trained on"} ${n} photo${n === 1 ? "" : "s"}, learning the face and hair only${took}`;
+  }
   if (prepared.used === "mask") {
     const guarded = prepared.images.filter((i) => i.mask?.guarded).length;
     const plain = guarded ? ` (${guarded} unmasked: too little of the person found)` : "";

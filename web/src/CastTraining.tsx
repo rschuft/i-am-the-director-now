@@ -17,6 +17,7 @@ import {
   downloadFraction,
   downloadProgressText,
   HEALTH_TEXT,
+  leftOutText,
   lossPath,
   lossSummary,
   maskCaption,
@@ -171,7 +172,7 @@ export function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
             value={training.backgrounds.mode}
             data-testid="actor-train-backgrounds-mode"
             disabled={busy || Boolean(running) || Boolean(download?.running)}
-            title="How a training treats the photos' backgrounds: replacing or masking them keeps the LoRA from learning the places the photos were taken"
+            title="How a training treats the photos' backgrounds: replacing or masking them keeps the LoRA from learning the places the photos were taken; Face and hair only also keeps it from learning the clothes"
             onChange={(e) => {
               const mode = e.currentTarget.value;
               void run(() => setTrainingBackgrounds(mode));
@@ -191,6 +192,11 @@ export function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
             </span>
           )}
         </label>
+      )}
+      {!mine && training?.backgrounds?.mode === "face" && leftOutText(training.face_plans?.[actor.actor_id]) && (
+        <p className="ref-warning" data-testid="actor-train-left-out">
+          {leftOutText(training.face_plans?.[actor.actor_id])}
+        </p>
       )}
       {mine && (
         <div className="cast-training-progress" role="status" data-testid="actor-train-progress">
@@ -250,6 +256,11 @@ function PreparedView({ prepared, when }: { prepared: PreparedImages; when: "now
       <p className={replaced || !prepared.reason ? "field-note" : "ref-warning"} data-testid="train-prepared-head">
         {preparedHeadline(prepared, when)}
       </p>
+      {prepared.left_out_note && (
+        <p className="ref-warning" data-testid="train-prepared-left-out">
+          {prepared.left_out_note}
+        </p>
+      )}
       {replaced && (
         <div className="cast-prepared-grid">
           {prepared.images.map((img) => (
@@ -260,7 +271,7 @@ function PreparedView({ prepared, when }: { prepared: PreparedImages; when: "now
               data-guarded={img.mask ? String(img.mask.guarded) : undefined}
             >
               <img src={img.url} alt={`${img.mask ? "Loss mask of training image" : "Prepared training image"} ${img.photo_id}`} loading="lazy" />
-              {(img.background ?? maskCaption(img.mask)) && <figcaption>{img.background ?? maskCaption(img.mask)}</figcaption>}
+              {(img.background ?? maskCaption(img.mask, prepared.used)) && <figcaption>{img.background ?? maskCaption(img.mask, prepared.used)}</figcaption>}
             </figure>
           ))}
         </div>

@@ -139,6 +139,25 @@ export interface PreparedImages {
   s: number | null;
   images: { photo_id: string; url: string; background: string | null; mask?: LossMask | null }[];
   loss_masks?: { guarded: string[]; person_fraction_mean: number; person_fraction_min: number } | null;
+  left_out?: LeftOutPhoto[] | null; // Face and hair only: each photo left out, and why
+  left_out_note?: string | null; // "N photos left out: the face is too small or not found"
+}
+
+/** A photo Face and hair only leaves out of the training (never trained unmasked). */
+export interface LeftOutPhoto {
+  photo_id: string;
+  reason: string; // no_face | too_small | not_found
+  text?: string; // the reason in plain words
+}
+
+/** What Face and hair only would do with an actor's photos now (before the training). */
+export interface FacePlan {
+  photos: number;
+  kept: number;
+  left_out: LeftOutPhoto[];
+  note: string | null;
+  can_train: boolean;
+  refusal: string | null;
 }
 
 /** One training image's loss mask (the person's latent cells; guarded: too few, trained unmasked). */
@@ -148,6 +167,8 @@ export interface LossMask {
   loss_tokens: number; // the cells the loss counts (every cell when guarded)
   tokens: number;
   guarded: boolean;
+  head_tokens?: number; // Face and hair only: the head region's cells
+  left_out?: boolean;
 }
 
 export interface BackgroundsView {
@@ -335,6 +356,7 @@ export interface TrainingView {
   good_photos: number;
   paused_note: string | null;
   backgrounds?: BackgroundsView;
+  face_plans?: Record<string, FacePlan> | null; // while the setting is Face and hair only
   download?: TrainingDownload | null;
 }
 
