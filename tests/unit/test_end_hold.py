@@ -769,3 +769,9 @@ def test_holds_never_overlap_two_gpu_jobs(hrig: HoldRig) -> None:
     hrig.published(first)
     hrig.published(second)
     assert hrig.renderer.overlaps == 0 and len(hrig.stills.jobs) == 3
+
+
+def test_the_end_still_keeps_the_pictures_own_style() -> None:
+    """Post-S13 W1e: the product accepts artwork as a starting image; the edit asks for image 1's style."""
+    prompt = stills.edit_prompt("she sits down")
+    assert "photorealistic" not in prompt.lower() and prompt.endswith("the same style as image 1.")

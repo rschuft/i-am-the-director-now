@@ -61,9 +61,11 @@ _log = logging.getLogger("i_am_the_director_now.imagegen.still")
 FAMILY = "flux2-klein"
 RECIPE_ID = "iatdn-end-still-v1"
 # DC's edit prompt (dev/darkness_dc/dc.py EDIT_PROMPT) with the input named as klein's pipeline names it (AM).
+# Post-S13 W1e: the style follows the picture (the product accepts artwork as a starting image): "the same style as
+# image 1" instead of a fixed "Photorealistic.", which turned a drawn or painted scene into a photograph.
 EDIT_PROMPT = ("Show the same scene as in image 1 a few seconds later: {end}. Keep the same lighting, the same "
-               "exposure and colours, the same framing and camera position, the same person, the same clothing and "
-               "the same background. Photorealistic.")  # fmt: skip
+               "exposure and colours, the same framing and camera position, the same person, the same clothing, "
+               "the same background and the same style as image 1.")  # fmt: skip
 EDIT_AREA = 1344 * 784  # DK/DC/AM's edit size for 768x448 (about one megapixel, the family's native area)
 SIZE_MULTIPLE = 16
 # Memory (GiB). HEADROOM / HOST_FLOOR: the Owner's rule. KLEIN_LOAD_PEAK (device) measured in AM M2 beside the idle LTX
