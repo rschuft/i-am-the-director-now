@@ -267,7 +267,7 @@ NOT_LIGHTING = ("she smiles softly and nods", "she looks at the lamp", "he puts 
 def test_a_lighting_direction_is_a_requested_change(text: str) -> None:
     assert changes_lighting(text)
     note = direction_notes(text)
-    assert "Updated appearance:" in note and "light" in note
+    assert '"Changed light:"' in note and "light" in note
     assert note in continuation_task_text(SceneContext(appearance="One woman.", appearance_origin="observed"), None, text)
 
 

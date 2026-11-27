@@ -16,9 +16,14 @@ user's words second. No tools, no JSON mode, no thinking turn.
 Appearance anchor. A scene's LTX prompts all begin with the same fixed description of its
 people and setting (:class:`SceneContext.appearance`): the first director call of a scene writes
 it from the scene's opening image (a separate, short request), and every action request then
-writes only the action, which is appended to that description verbatim. Only a direction that
-explicitly changes appearance, clothing or setting returns an updated description (a leading
-``Updated appearance:`` section); that update is ``requested``, the first one ``observed``.
+writes only the action, which is appended to that description verbatim. Post-S13 W1: the description
+reply is counted and typed ("People: N", one sentence per person, "Place:"; the count is kept per
+context and revision); the action task shows the description once, as something the video model
+already has; a direction that brings in a new person, changes a look or the light gets a note asking
+for ONE typed line ("New person:", "Changed look:", "Changed light:") that the application applies to
+the description itself; that change is ``requested``, the first description ``observed``. The camera
+sentences and the closing shot are the application's constants, appended after the director's action
+(:func:`with_constants`; ``DirectorResult.action`` stays the director's text).
 
 Scene references (post-S13 I4). When the user supplied reference images, the appearance anchor is
 composed of one short description per reference instead: each reference is described through the same
@@ -371,28 +376,36 @@ def parse_scene_description(content: str) -> SceneDescription | None:
     return SceneDescription(people, tuple(persons), " ".join(place))
 
 
-def _fixed_appearance(appearance: str | None, labelled: bool = False) -> str:
-    if not appearance:
-        return (
-            "\n\nNo fixed appearance description is available for this scene: begin your paragraph by "
-            "establishing the shot as the image shows it (the people in frame, if any, the place and the light)."
-        )
-    note = f" {LABELS_NOTE}" if labelled else ""
-    return (
-        "\n\nThe application places this fixed appearance description, verbatim, directly before your "
-        "paragraph. Write only the action part: do not repeat, rephrase or add to the people's appearance, "
-        f"clothing or the setting.{note}\n{neutralize_markup(appearance)}"
-    )
+NO_DESCRIPTION_NOTE = (
+    "\n\nNo fixed appearance description is available for this scene: begin your paragraph by "
+    "establishing the shot as the image shows it (the people in frame, if any, the place and the light)."
+)
+# Post-S13 W1 (the description echo): the description is shown ONCE, as something the video model already has, and
+# the task closes by asking for the action alone; without it the small director re-wrote the description first.
+SCENE_DESCRIPTION_HEADER = "Scene description (the video model already has it; for your reference only):"
+ACTION_ONLY = ("Your reply is the action paragraph alone. Never write the scene description again, in these or in other "
+               "words: start directly with what happens.")
 
 
 def opening_task_text(appearance: str | None = None, labelled: bool = False, seed_prompt: str = "",
                       people: int | None = None) -> str:  # fmt: skip
-    """``people``: the scene description's typed count (None: unknown); with 0 a people-free note may follow."""
+    """The opening task: the scene description first (when there is one), then the request for the action alone.
+
+    ``people``: the scene description's typed count (None: unknown); ``seed_prompt`` selects the notes."""
+    notes = direction_notes(seed_prompt, people, opening=True)
+    if not appearance:
+        return (
+            "## Current task: opening mode\n"
+            "The attached image is the uploaded image and the exact first frame of the opening scene; there is "
+            "no prior scene context. Write the prompt for the opening action requested by the user's seed prompt."
+            + NO_DESCRIPTION_NOTE + notes
+        )
+    labels = f"\n{LABELS_NOTE}" if labelled else ""
     return (
-        "## Current task: opening mode\n"
-        "The attached image is the uploaded image and the exact first frame of the opening scene; there is "
-        "no prior scene context. Write the prompt for the opening action requested by the user's seed prompt."
-        + _fixed_appearance(appearance, labelled) + direction_notes(seed_prompt, people, opening=True)
+        f"## Current task: opening mode\n{SCENE_DESCRIPTION_HEADER}\n{neutralize_markup(appearance)}{labels}\n\n"
+        "The attached image is the uploaded image and the exact first frame of the opening scene; there is no prior "
+        f"scene context. Write the action paragraph for the opening action requested by the user's seed prompt. "
+        f"{ACTION_ONLY}{notes}"
     )
 
 
@@ -421,10 +434,12 @@ def nobody_scene(people: int | None, user_text: str) -> bool:
 
 # A direction that brings a new person into the scene (post-S13 D5c): "a second person walks in",
 # "a woman steps into the frame", "a child enters". A new person is a requested appearance change.
+# Post-S13 W1: a modifier phrase may stand between the person and the verb ("a woman in a green coat walks in").
 _NEWCOMER_RE = re.compile(
     r"\b(?:a|an|another|second|third|new|some|two|three)\s+(?:[a-z-]+\s+){0,2}?"
     r"(?:person|people|man|men|woman|women|girl|boy|child|children|kid|stranger|friend|waiter|waitress|figure|guest)"
-    r"\s+(?:[a-z]+ly\s+)?(?:walk|enter|step|come|run|appear|join|arrive|rush|wander|stroll|burst|hurr|sneak|move|lean)"
+    r"(?:\s+(?:in|with|wearing|carrying|holding)\s+(?:[a-z-]+\s+){1,6}?|\s+)"
+    r"(?:[a-z]+ly\s+)?(?:walk|enter|step|come|run|appear|join|arrive|rush|wander|stroll|burst|hurr|sneak|move|lean)"
     r"[a-z]*\b",
     re.IGNORECASE,
 )
@@ -479,40 +494,58 @@ def changes_a_look(user_text: str) -> bool:
     return bool(_LOOK_CHANGE_RE.search(user_text))
 
 
-def direction_notes(user_text: str, people: int | None = None, *, opening: bool = False) -> str:
-    """Notes the application adds for directions the small director tends to get wrong (D5c).
+# Post-S13 W1: a direction that changes who is in the scene or how they look gets ONE typed line before the action,
+# which the application applies to the scene description itself (apply_typed_line); the whole description is never
+# rewritten (without the echo the small director dropped the place from a rewrite).
+NEW_PERSON = "new person"
+CHANGED_LOOK = "changed look"
+CHANGED_LIGHT = "changed light"
+NEWCOMER_NOTE = (
+    "The user's direction brings a new person into the scene. Begin your reply with one line \"New person:\" followed "
+    "by a few words that name that person exactly as the user's words describe them (who they are and what they wear; "
+    "nothing the user did not say, and nothing they do), then an empty line, then the action paragraph. In the action, "
+    "each person does exactly what the user's words say they do: the one the words name as acting acts, the one it "
+    "happens to receives it; never swap them."
+)
+LOOK_NOTE = (
+    "The user's direction changes what a person wears or looks like. Begin your reply with one line \"Changed look:\" "
+    "followed by ONE sentence that describes that person completely as they look after the change (their sentence of "
+    "the scene description with only that change applied), then an empty line, then the action paragraph."
+)
+# The light (post-S13 T1) the same way: one sentence for the place (the consultation's look note, applied to the place).
+LIGHT_NOTE = (
+    "The user's direction changes the light or the colour of the scene. Begin your reply with one line \"Changed "
+    "light:\" followed by ONE sentence that describes the place completely as it looks after the change (the place of "
+    "the scene description with only its light changed as the user asks), then an empty line, then the action "
+    "paragraph, which shows the light changing."
+)
+CAMERA_NOTE = (
+    "The user's direction asks for a camera move or a change of framing: describe exactly that move in one plain "
+    "sentence, and do not write that the camera holds or that the framing stays. A camera move changes nothing about "
+    "the people or the place. If the user's words ask for nothing else, write only the move and the sound."
+)
 
-    ``people``: the scene description's typed count (post-S13 W1; None: unknown, no people-free note). An opening
-    gets only the people-free note."""
-    notes = []
-    if opening:
-        return f"\n\n{NOBODY_NOTE}" if nobody_scene(people, user_text) else ""
+
+def note_lines(user_text: str, *, opening: bool = False) -> frozenset[str]:
+    """The typed lines the notes ask for (an opening never changes the light: a seed prompt keeps the setting)."""
+    lines = set()
     if brings_new_person(user_text):
-        notes.append(
-            "The user's direction brings a new person into the scene. This is an appearance change: begin your "
-            "reply with the \"Updated appearance:\" line holding the complete fixed description with that new "
-            "person added (who they are as they appear, their hair and clothing in plain words), then an empty "
-            "line, then the action. In the action, each person does exactly what the user's words say they do: "
-            "the one the words name as acting acts, the one it happens to receives it; never swap them."
-        )
+        lines.add(NEW_PERSON)
     elif changes_a_look(user_text):
-        notes.append(
-            "The user's direction changes what a person wears or looks like. This is an appearance change: begin "
-            "your reply with the \"Updated appearance:\" line holding the complete fixed description with only that "
-            "change applied, then an empty line, then the action."
-        )
-    if changes_lighting(user_text):
-        notes.append(
-            "The user's direction changes the light or the colour of the scene. This is a requested change of the "
-            "setting: begin your reply with the \"Updated appearance:\" line holding the complete fixed description "
-            "with only its light changed as the user asks (and any other change the direction makes), then an empty "
-            "line, then the action, which shows the light changing."
-        )
+        lines.add(CHANGED_LOOK)
+    if not opening and changes_lighting(user_text):
+        lines.add(CHANGED_LIGHT)
+    return frozenset(lines)
+
+
+def direction_notes(user_text: str, people: int | None = None, *, opening: bool = False) -> str:
+    """Notes the application adds for directions the small director tends to get wrong (D5c; post-S13 W1 the typed
+    lines, the opening's notes and, with ``people`` 0 (the description's typed count), the people-free note)."""
+    lines = note_lines(user_text, opening=opening)
+    notes = [note for line, note in ((NEW_PERSON, NEWCOMER_NOTE), (CHANGED_LOOK, LOOK_NOTE), (CHANGED_LIGHT, LIGHT_NOTE))
+             if line in lines]  # fmt: skip
     if asks_for_camera_move(user_text):
-        notes.append(
-            "The user's direction asks for a camera move or a change of framing: describe exactly that move in "
-            "one plain sentence, and do not write that the camera holds or that the framing stays."
-        )
+        notes.append(CAMERA_NOTE)
     if nobody_scene(people, user_text):
         notes.append(NOBODY_NOTE)
     return "".join(f"\n\n{note}" for note in notes)
@@ -521,14 +554,26 @@ def direction_notes(user_text: str, people: int | None = None, *, opening: bool 
 def continuation_task_text(context: SceneContext, appearance: str | None = None, instruction: str = "",
                            labelled: bool = False, people: int | None = None) -> str:  # fmt: skip
     """``appearance``: the anchor the prompt will start with (default: the context's); ``people``: its typed count
-    (default: the context's)."""
+    (default: the context's). The description is shown once, in the scene context (post-S13 W1)."""
     if appearance is None:
         appearance, people = context.appearance, context.appearance_people
+    notes = direction_notes(instruction, people)
+    if not appearance:
+        return (
+            "## Current task: continuation mode\n"
+            "The attached image is the current committed visual anchor. Write the prompt for the next "
+            "action beat requested by the user's direction.\n\n" + neutralize_markup(context.render())
+            + NO_DESCRIPTION_NOTE + notes
+        )
+    if appearance != context.appearance:  # composed now (references): the context shows the one the prompt uses
+        context = replace(context, appearance=appearance, appearance_origin=APPEARANCE_OBSERVED, appearance_people=people,
+                          appearance_references="labelled" if labelled else "")  # fmt: skip
+    labels = f" {LABELS_NOTE}" if labelled else ""
     return (
-        "## Current task: continuation mode\n"
-        "The attached image is the current committed visual anchor. Write the prompt for the next "
-        "action beat requested by the user's direction.\n\n" + neutralize_markup(context.render())
-        + _fixed_appearance(appearance, labelled) + direction_notes(instruction, people)
+        "## Current task: continuation mode\n" + neutralize_markup(context.render()) + "\n\n"
+        "The attached image is the current committed visual anchor. The video model already has the fixed appearance "
+        f"description above.{labels} Write the action paragraph for the next action beat requested by the user's "
+        f"direction. {ACTION_ONLY}{notes}"
     )
 
 
@@ -932,6 +977,133 @@ def without_static_camera(action: str) -> str:
     return text
 
 
+# -- the constant sentences (post-S13 W1) ------------------------------------------------
+#
+# The application appends the camera sentences and the closing shot itself: the director writes only the action and
+# its sound. The static-camera pair is left out when a camera move is asked for, by the user's words or by the
+# action the director wrote (a move phrase such as "the camera pulls back" or "zoom", never the bare word "camera").
+# The closing shot names the typed people: "the scene" with nobody, "them" with several.
+STATIC_CAMERA = "The camera holds a static frame. The framing stays exactly as in the first frame."
+_CLOSING_RE = re.compile(r"\blingering shot\b", re.IGNORECASE)
+_CLOSING_NOUN_RE = re.compile(r"\b(teenage girl|teenage boy|woman|man|girl|boy|person)\b", re.IGNORECASE)
+
+
+def closing_sentence(people: int | None, appearance: str | None) -> str:
+    """The closing shot for ``people`` (the description's typed count; None: from the description's own nouns)."""
+    nouns = [n.lower() for n in _CLOSING_NOUN_RE.findall(appearance or "")]
+    if people is None:
+        people = len(set(nouns))
+    if people <= 0 or not nouns and people == 1:
+        return "A lingering shot holds on the scene."
+    if people > 1:
+        return "A lingering shot holds on them."
+    return f"A lingering shot holds on the {nouns[0]}."
+
+
+def with_constants(action: str, user_text: str, people: int | None, appearance: str | None) -> tuple[str, str]:
+    """``(the director's action, the prompt's action part)``: the action without any camera-hold or closing sentence
+    it wrote anyway, then the application's static-camera pair (no move asked for) and closing shot."""
+    kept = [s for s in _SENTENCE_SPLIT_RE.split(action.strip())
+            if s.strip() and not _STATIC_CAMERA_RE.search(s) and not _CLOSING_RE.search(s)]  # fmt: skip
+    text = " ".join(kept)
+    if len(text.split()) < _MIN_WORDS:
+        raise GuardRejected("constants_only")
+    if not re.search(r"[.!?][\"')\]]*$", text):
+        text += "."
+    moved = asks_for_camera_move(user_text) or asks_for_camera_move(text)
+    return text, " ".join([text, *([] if moved else [STATIC_CAMERA]), closing_sentence(people, appearance)])
+
+
+# -- typed lines (post-S13 W1) -----------------------------------------------------------
+
+# "New person: ...", "Changed look: ...", "Changed light: ..." where a line or a sentence starts (it may follow an
+# echoed description), then the action.
+_TYPED_LINE_RE = re.compile(
+    r"(?:^[ \t*_#>-]{0,4}|(?<=[.!?])[ \t]+[*_]{0,2})(?P<kind>new\s+person|changed\s+look|changed\s+light)"
+    r"[ \t*_]{0,4}:[ \t*_]*",
+    re.IGNORECASE | re.MULTILINE,
+)
+MAX_TYPED_LINE_CHARS = 400
+
+
+def split_typed_lines(content: str) -> tuple[tuple[tuple[str, str], ...], str]:
+    """``(((kind, line), ...), action)`` of a reply; ``((), content)`` without a typed line.
+
+    A line ends at its line break (or, written on one line with the action, at its first sentence end); text before
+    a label stays in front of the action, where the echo guard removes what only repeats the description. A label
+    never reaches the action. Raises :class:`GuardRejected` (``typed_line``) when a line cannot be split off.
+    """
+    if not isinstance(content, str):
+        return (), content
+    text = _THOUGHT_BLOCK_RE.sub("", content).strip()
+    found: list[tuple[str, str]] = []
+    while (match := _TYPED_LINE_RE.search(text)) is not None:
+        if len(found) == 3:
+            raise GuardRejected("typed_line")
+        before, after = text[: match.start()].strip(), text[match.end() :]
+        newline = after.find("\n")
+        if newline >= 0:
+            line, rest = after[:newline], after[newline + 1 :]
+        else:
+            end = _SENTENCE_END_RE.search(after)
+            if end is None:
+                raise GuardRejected("typed_line")
+            line, rest = after[: end.end()], after[end.end() :]
+        found.append((" ".join(match.group("kind").lower().split()), line.strip()))
+        rest = rest.strip()
+        text = f"{before} {rest}".strip() if before else rest
+    return (tuple(found), text) if found else ((), content)
+
+
+def _typed_sentence(line: str | None) -> str | None:
+    """A typed line's words as one clean sentence, or ``None`` when they are unusable."""
+    text = " ".join((line or "").replace("**", " ").replace("__", " ").split()).strip(" \"'“”*_-")
+    if len(text.split()) < 2 or len(text) > MAX_TYPED_LINE_CHARS or "{" in text or "}" in text:
+        return None
+    if SPECIAL_TOKEN_RE.search(text) or _MARKUP_TAG_RE.search(text) or "<|" in text or "|>" in text:
+        return None
+    text = text[:1].upper() + text[1:]
+    return text if re.search(r"[.!?][\"')\]]*$", text) else text + "."
+
+
+def _overlap(a: str, b: str) -> int:
+    return len((set(_words(a)) & set(_words(b))) - _STATIVE_WORDS)
+
+
+def apply_typed_line(appearance: str, people: int | None, kind: str, line: str | None,
+                     labelled: bool = False) -> tuple[str | None, int | None]:  # fmt: skip
+    """The scene description with one typed line applied, and its count (``(None, people)``: not applicable).
+
+    A new person's entry goes after the people's sentences and before the place (the count tells where; unknown:
+    at the end; a labelled reference description: before its first "Setting (...)" entry); a changed look replaces
+    that person's sentence (the one sharing the most words with it); a changed light replaces the place. A labelled
+    reference description takes only new people (its entries are not one sentence per person).
+    """
+    sentence = _typed_sentence(line)
+    if sentence is None or not appearance:
+        return None, people
+    units = [u for u in _SENTENCE_SPLIT_RE.split(appearance.strip()) if u.strip()]
+    known = people is not None and people <= len(units)
+    if kind == NEW_PERSON:
+        grown = None if people is None else people + 1
+        if labelled:
+            at = appearance.find(" Setting (")
+            text = f"{appearance} {sentence}" if at < 0 else f"{appearance[:at]} {sentence}{appearance[at:]}"
+            return text, grown
+        units.insert(people if known else len(units), sentence)
+        return " ".join(units), grown
+    if labelled:
+        return None, people
+    if kind == CHANGED_LIGHT and known:
+        return " ".join([*units[:people], sentence]), people
+    pool = list(range(people)) if kind == CHANGED_LOOK and known else list(range(len(units)))
+    if not pool:
+        return None, people
+    best = max(pool, key=lambda i: _overlap(units[i], sentence))
+    units[best] = sentence
+    return " ".join(units), people
+
+
 # Required sentences of an action prompt: a "description" holding them is a whole video prompt.
 _ACTION_PROMPT_RE = re.compile(r"\bholds a static frame\b|\bframing stays exactly\b|\blingering shot holds on\b", re.I)
 
@@ -1274,29 +1446,39 @@ class Director:
         reply: ChatReply | None = None
         failure: str | None = None
         action = original
+        spoken = original  # the prompt's action part: the literal user text on fallback
         appearance, origin, people = described.text, described.origin, described.people
+        limit = MAX_SCENE_APPEARANCE_CHARS if described.references else MAX_APPEARANCE_CHARS
+        asked = note_lines(original, opening=mode == MODE_OPENING)
         try:
             reply = self._transport.chat(payload, self.request_timeout_s if timeout_s is None else timeout_s)
-            update, body = split_appearance_update(reply.content)
+            typed, body = split_typed_lines(reply.content)
+            update, body = split_appearance_update(body)
             action = guard_output(body, reply.finish_reason)
-            if update is not None:
-                limit = MAX_SCENE_APPEARANCE_CHARS if described.references else MAX_APPEARANCE_CHARS
+            for kind, line in typed:
+                if kind not in asked or not appearance:  # a line no note asked for is only dropped
+                    continue
+                updated, counted = apply_typed_line(appearance, people, kind, line, labelled=bool(described.references))
+                if updated and updated != appearance and len(updated) <= limit:
+                    try:
+                        appearance = guard_appearance(updated, max_chars=limit)
+                        origin, people = APPEARANCE_REQUESTED, counted
+                    except GuardRejected:
+                        pass  # an unusable update keeps the scene's anchor
+            if update is not None and not typed:  # a whole rewrite (no note asks for one since W1): applied as before
                 try:
                     updated = guard_appearance(update, max_chars=limit)
                 except GuardRejected:
                     updated = None  # an unusable update keeps the scene's anchor
                 if updated and updated != appearance:
-                    appearance, origin = updated, APPEARANCE_REQUESTED
-                    # A whole rewritten description may count other people (W1): only a light change keeps the count.
-                    people = people if lighting_requested else None
+                    appearance, origin, people = updated, APPEARANCE_REQUESTED, None  # it may count other people
             for written in {described.text, appearance} - {None, ""}:
                 action = without_echo(action, written)
-            if asks_for_camera_move(original):
-                action = without_static_camera(action)  # the requested move, never "holds a static frame"
             if nobody_scene(described.people, original) and names_a_person(action):
                 # Post-S13 W1 backstop: the description counts nobody, the user's words bring nobody in, yet the
                 # action names a person: the literal user text renders instead of an invented person.
                 raise GuardRejected("person_in_empty_scene")
+            action, spoken = with_constants(action, original, people, appearance)
         except LlamaRequestTimeout:
             failure = "timeout"
         except LlamaServerError as exc:
@@ -1304,7 +1486,7 @@ class Director:
         except GuardRejected as exc:
             failure = f"guard: {exc.reason}"
         if failure is not None:
-            action = original
+            action = spoken = original
         total_ms = round((self._clock() - started) * 1000.0, 1)
         t = reply.timings if reply is not None else {}
         timings = DirectorTimings(
@@ -1319,7 +1501,7 @@ class Director:
         return DirectorResult(
             mode=mode,
             original_text=original,
-            prompt=compose_prompt(appearance, action),
+            prompt=compose_prompt(appearance, spoken),
             enhanced=failure is None,
             diagnostic=ENHANCEMENT_FAILED if failure is not None else None,
             failure_reason=failure,

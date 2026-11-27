@@ -45,6 +45,9 @@ APPEARANCE = (
     "light grey hooded parka with a fur-trimmed hood. Empty chairs and a wooden railing fill the background."
 )
 ANCHORED = SceneContext(appearance=APPEARANCE, appearance_origin="observed", appearance_revision=1)
+# Post-S13 W1: the application's constant sentences after every directed action (the APPEARANCE names one woman).
+STATIC = "The camera holds a static frame. The framing stays exactly as in the first frame."
+TAIL = f" {STATIC} A lingering shot holds on the woman."
 
 
 class FakeTransport:
@@ -120,12 +123,13 @@ def test_continuation_message_order_and_payload(prompts, png) -> None:
     assert timeout == director.request_timeout_s
 
     assert len(transport.calls) == 1  # the scene's anchor exists: one action request
-    assert APPEARANCE in system["content"] and "do not repeat, rephrase or add to" in system["content"]
+    assert system["content"].count(APPEARANCE) == 1  # the description once, in the scene context (post-S13 W1)
+    assert "Never write the scene description again" in system["content"]
     assert "observed by the director in the scene's opening image (revision 12)" in system["content"]
     assert result.mode == MODE_CONTINUATION
     assert result.enhanced and result.diagnostic is None
     assert result.original_text == "set the table" and result.action == GOOD
-    assert result.prompt == f"{APPEARANCE} {GOOD}"  # the anchor verbatim, then the action, one paragraph
+    assert result.prompt == f"{APPEARANCE} {GOOD}{TAIL}"  # the anchor verbatim, the action, the constants
     assert (result.appearance, result.appearance_origin, result.appearance_failure) == (APPEARANCE, "kept", None)
     src = result.source
     assert (src.image_role, src.anchor_id, src.anchor_revision, src.epoch, src.context_revision) == (
@@ -159,7 +163,8 @@ def test_opening_uses_the_uploaded_image_and_seed(prompts, tmp_path) -> None:
     assert result.source.anchor_id is None
     # The anchor is written once from the opening image ("The image shows" framing stripped).
     assert (result.appearance, result.appearance_origin) == (APPEARANCE, "observed")
-    assert result.prompt == f"{APPEARANCE} {action}" and result.timings.appearance_ms is not None
+    assert result.prompt == f"{APPEARANCE} {action}{TAIL}" and result.timings.appearance_ms is not None
+    assert result.action == action  # the director's text (the constants are the application's)
 
 
 @pytest.mark.parametrize(
@@ -195,25 +200,32 @@ def test_a_failed_description_leaves_the_scene_without_an_anchor_and_the_action_
     result = Director(transport, prompts, BUNDLE).resolve_direction(
         AnchorRef("a", png, 1), "set the table", SceneContext(), prompts.current().sha256
     )
-    assert result.enhanced and result.prompt == GOOD == result.action
+    assert result.enhanced and result.action == GOOD
+    assert result.prompt == f"{GOOD} {STATIC} A lingering shot holds on the scene."
     assert (result.appearance, result.appearance_origin, result.appearance_failure) == (None, None, "guard: empty")
     assert "No fixed appearance description is available" in transport.calls[1][0]["messages"][0]["content"]
 
 
 def test_only_an_explicit_change_updates_the_anchor_as_requested(prompts, png) -> None:
+    look = "She has long dark hair and wears a long red wool coat."
     coat = APPEARANCE.replace("light grey hooded parka with a fur-trimmed hood", "long red wool coat")
     sha = prompts.current().sha256
     transport = FakeTransport(
-        f"Updated appearance: {coat}\n\n{GOOD}",
-        f"**Updated appearance:** {APPEARANCE}\nAction: {GOOD}",  # "updated" to the same text: kept
+        f"Changed look: {look}\n\n{GOOD}",  # the typed line the note asks for (post-S13 W1)
+        f"Changed look: {look} {GOOD}",  # on one line with the action: split at its first sentence end
+        f"Changed look: {look}\n\n{GOOD}",  # a line no note asked for: dropped, never applied
+        f"**Updated appearance:** {APPEARANCE}\nAction: {GOOD}",  # a whole rewrite to the same text: kept
         f"Updated appearance: {coat} {GOOD}",  # no separation: cannot be split -> literal fallback
     )
     director = Director(transport, prompts, BUNDLE)
-    changed = director.resolve_direction(AnchorRef("a", png, 1), "she puts on a red coat", ANCHORED, sha)
-    assert (changed.appearance, changed.appearance_origin) == (coat, "requested")
-    assert changed.prompt == f"{coat} {GOOD}" and changed.action == GOOD and changed.enhanced
+    for _ in range(2):
+        changed = director.resolve_direction(AnchorRef("a", png, 1), "she puts on a red coat", ANCHORED, sha)
+        assert (changed.appearance, changed.appearance_origin) == (coat, "requested")
+        assert changed.prompt == f"{coat} {GOOD}{TAIL}" and changed.action == GOOD and changed.enhanced
+    unasked = director.resolve_direction(AnchorRef("a", png, 1), "she smiles", ANCHORED, sha)
+    assert (unasked.appearance, unasked.appearance_origin, unasked.action) == (APPEARANCE, "kept", GOOD)
     same = director.resolve_direction(AnchorRef("a", png, 1), "she smiles", ANCHORED, sha)
-    assert (same.appearance, same.appearance_origin, same.prompt) == (APPEARANCE, "kept", f"{APPEARANCE} {GOOD}")
+    assert (same.appearance, same.appearance_origin, same.prompt) == (APPEARANCE, "kept", f"{APPEARANCE} {GOOD}{TAIL}")
     broken = director.resolve_direction(AnchorRef("a", png, 1), "she puts on a red coat", ANCHORED, sha)
     assert broken.failure_reason == "guard: appearance_update" and broken.appearance_origin == "kept"
     assert broken.prompt == f"{APPEARANCE} She puts on a red coat"  # the literal words, as a new sentence
@@ -435,7 +447,7 @@ def test_a_description_that_is_a_whole_video_prompt_is_not_an_anchor(prompts, pn
         AnchorRef("a", png, 1), "she smiles", SceneContext(), prompts.current().sha256
     )
     assert result.appearance is None and result.appearance_failure == "guard: not_a_description"
-    assert result.prompt == GOOD and result.enhanced  # the scene renders as before; the next direction retries
+    assert result.action == GOOD and result.enhanced  # the scene renders as before; the next direction retries
     described = transport.calls[0][0]["messages"][0]["content"]
     assert "It is not a video prompt" in described  # self-contained even with an older edited policy
 
@@ -446,7 +458,7 @@ def test_an_action_that_repeats_the_description_keeps_only_the_action(prompts, p
     director = Director(transport, prompts, BUNDLE)
     sha = prompts.current().sha256
     result = director.resolve_direction(AnchorRef("a", png, 1), "set the table", ANCHORED, sha)
-    assert result.action == GOOD and result.prompt == f"{APPEARANCE} {GOOD}"  # the description once
+    assert result.action == GOOD and result.prompt == f"{APPEARANCE} {GOOD}{TAIL}"  # the description once
     only = director.resolve_direction(AnchorRef("a", png, 1), "set the table", ANCHORED, sha)
     assert only.failure_reason == "guard: echo" and only.prompt == f"{APPEARANCE} Set the table"
     first = APPEARANCE.split(". ")[0] + "."
@@ -485,9 +497,6 @@ def test_action_content_is_never_taken_for_an_echo(sentence: str) -> None:
     assert without_echo(f"{sentence} She settles.", APPEARANCE) == f"{sentence} She settles."
 
 
-STATIC = "The camera holds a static frame. The framing stays exactly as in the first frame."
-
-
 @pytest.mark.parametrize(
     "words, asks",
     [
@@ -508,26 +517,37 @@ def test_a_requested_camera_move_is_recognised(words: str, asks: bool) -> None:
 def test_a_requested_camera_move_drops_the_static_camera_sentences(prompts, png) -> None:
     move = "The camera slowly pulls back to show more of the room."
     reply = f"She turns her head toward the door. {move} {STATIC} A lingering shot holds on the woman."
-    director = Director(FakeTransport(reply, reply), prompts, BUNDLE)
+    turn = "She turns her head toward the door and looks back at the camera."
+    director = Director(FakeTransport(reply, turn, reply), prompts, BUNDLE)
     sha = prompts.current().sha256
     asked = director.resolve_direction(AnchorRef("a", png, 1), "the camera pulls back a little", ANCHORED, sha)
-    assert asked.enhanced and move in asked.action and "static" not in asked.action and "framing stays" not in asked.action
+    assert asked.enhanced and asked.action == f"She turns her head toward the door. {move}"
+    assert "static" not in asked.prompt and "framing stays" not in asked.prompt
+    assert asked.prompt.endswith(f"{move} A lingering shot holds on the woman.")  # the closing once, the app's
+    # The bare word "camera" is no move: the default stays a static camera, appended by the application.
     plain = director.resolve_direction(AnchorRef("a", png, 1), "she turns toward the door", ANCHORED, sha)
-    assert STATIC in plain.action  # the default stays a static camera
+    assert plain.action == turn and plain.prompt == f"{APPEARANCE} {turn}{TAIL}"
+    # A move the director wrote without being asked: no static pair contradicts it.
+    unasked = director.resolve_direction(AnchorRef("a", png, 1), "she turns toward the door", ANCHORED, sha)
+    assert STATIC not in unasked.prompt and unasked.prompt.count("lingering shot") == 1
 
 
 NEWCOMER = "A second person walks in and nudges the first one out of the frame"
-WITH_GUEST = APPEARANCE + " A second woman in a red coat stands beside the table."
+WITH_GUEST = APPEARANCE + " A second woman in a red coat stands beside the table."  # a whole rewrite (before W1)
+GUEST = APPEARANCE + " A second person."  # the typed "New person:" line applied (post-S13 W1)
 NUDGE = "The second woman walks in and nudges the first woman out of the frame, then steps back."
 
 
 def test_a_direction_that_brings_a_new_person_asks_for_an_appearance_update(prompts, png) -> None:
-    transport = FakeTransport(f"Updated appearance: {WITH_GUEST}\n\n{NUDGE}")
+    transport = FakeTransport(f"New person: a second person\n\n{NUDGE}")
     result = Director(transport, prompts, BUNDLE).resolve_direction(
         AnchorRef("a", png, 1), NEWCOMER, ANCHORED, prompts.current().sha256)
-    assert result.appearance_origin == "requested" and result.appearance == WITH_GUEST and result.action == NUDGE
+    assert result.appearance_origin == "requested" and result.appearance == GUEST and result.action == NUDGE
+    assert result.prompt.endswith("A lingering shot holds on them.")
     task = transport.calls[0][0]["messages"][0]["content"]
-    assert "brings a new person into the scene" in task and "never swap them" in task
+    assert "brings a new person into the scene" in task and "never swap them" in task and '"New person:"' in task
+    assert brings_new_person("A woman in a green coat walks in from the left")  # a modifier before the verb
+    assert brings_new_person("a man wearing a yellow raincoat steps into the frame")
     assert brings_new_person(NEWCOMER) and brings_new_person("a child runs in")
     assert not brings_new_person("she walks to the window") and not brings_new_person("he waves at a man")
     plain = continuation_task_text(ANCHORED, None, "she smiles")
@@ -536,6 +556,11 @@ def test_a_direction_that_brings_a_new_person_asks_for_an_appearance_update(prom
 
 
 def test_an_update_after_an_echoed_description_is_still_an_update(prompts, png) -> None:
+    typed = f"{APPEARANCE} New person: a second person\n\n{NUDGE}"
+    result = Director(FakeTransport(typed), prompts, BUNDLE).resolve_direction(
+        AnchorRef("a", png, 1), NEWCOMER, ANCHORED, prompts.current().sha256)
+    assert result.appearance == GUEST and result.action == NUDGE and "New person" not in result.prompt
+    # A whole "Updated appearance:" rewrite (an older edited policy) is still applied as before W1.
     echoed = f"{APPEARANCE} Updated appearance: {WITH_GUEST}\n\n{NUDGE}"
     assert split_appearance_update(echoed) == (WITH_GUEST, f"{APPEARANCE} {NUDGE}")
     result = Director(FakeTransport(echoed), prompts, BUNDLE).resolve_direction(
@@ -550,9 +575,9 @@ def test_an_update_after_an_echoed_description_is_still_an_update(prompts, png) 
 
 def test_a_direction_that_changes_clothing_asks_for_an_appearance_update() -> None:
     for words in ("she puts on a bright red scarf", "he takes off his glasses", "she changes into a blue dress"):
-        assert changes_a_look(words) and "Updated appearance" in continuation_task_text(ANCHORED, None, words)
+        assert changes_a_look(words) and '"Changed look:"' in continuation_task_text(ANCHORED, None, words)
     for words in ("she puts the cup on the table", "she takes the cup off the table", "he removes his hand"):
-        assert not changes_a_look(words) and "Updated appearance" not in continuation_task_text(ANCHORED, None, words)
+        assert not changes_a_look(words) and "Changed look" not in continuation_task_text(ANCHORED, None, words)
 
 
 def test_an_update_line_followed_by_the_action_on_the_next_line_is_split() -> None:
