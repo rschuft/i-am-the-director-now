@@ -159,7 +159,8 @@ use: yourself, people who agreed, or fictional characters.
 - **Make reference sheet** (needs an image model): five views of the actor for identity hold through
   Ingredients.
 - An actor's LoRA is used only in the segments that actor is in. Its **strength** is set on the actor's card
-  (a slider and a number box, -2 to 2; *Reset* goes back to the LoRA's file or 1.0); it stays with the actor
+  (a number field, -10 to 10 with up to 3 decimals, saved on Enter or when you leave it; *Reset* goes back to the
+  LoRA's file or 1.00); it stays with the actor
   when the LoRA is retrained, and applies from the next segment. You can also drop your own LoRAs into
   the model folders; see [docs/models.md](docs/models.md).
 

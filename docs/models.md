@@ -277,7 +277,7 @@ values:
 
 ```toml
 base_model = "LTX-2.5 distilled"   # what the LoRA was trained for (reported, not checked)
-strength = 0.8                       # optional fallback; -2 .. 2 (the app's own setting wins)
+strength = 0.8                       # optional fallback; -10 .. 10 (the app's own setting wins)
 kind = "identity"                    # "identity", "reference-adapter" or "reference-sheet"
 trigger = "ohwx man"                 # the word it was trained with (see "Binding" below)
 source = "https://..."               # provenance
@@ -335,12 +335,15 @@ notes = "..."                        # free text
 
 ### Strength
 
-Every LoRA's strength is set in the app: a slider and a number box (-2 to 2, steps of 0.05) under each LoRA in
-*Settings* → *Models* (video and image LoRAs, yours and the system's, such as Ingredients and MSR), and on an actor's
-card in the *Cast* for the actor's LoRA. The control says where the value comes from: *set here*, *from the LoRA's
-file* (a `manifest.toml` or `image-model.toml` strength) or *default* (1.0; an image LoRA's role default). *Reset*
-removes the app's value, so the file's (or the default) applies again. The app keeps the value with its model picks
-in its own database, never in your folders; a value outside -2..2 is clamped.
+Every LoRA's strength is set in the app: a number field under each LoRA in *Settings* → *Models* (video and image
+LoRAs, yours and the system's, such as Ingredients and MSR), and on an actor's card in the *Cast* for the actor's LoRA.
+Type a number from -10 to 10 with up to 3 decimals (most LoRAs work within -2 to 2; some slider-concept LoRAs expect
+the wider range, with values such as 0.097) and press Enter, or leave the field: that saves it. The field shows two
+decimals (1.00, 0.80), and three when the value has a third (0.097). An entry that is not such a number is not saved:
+the field says so under it, and nothing is rounded into the range for you. The control says where the value comes
+from: *set here*, *from the LoRA's file* (a `manifest.toml` or `image-model.toml` strength) or *default* (1.00 for a
+video LoRA; an image LoRA's role default). *Reset* removes the app's value, so the file's (or the default) applies
+again. The app keeps the value with its model picks in its own database, never in your folders.
 
 - **When it applies:** a video LoRA's change from the next segment; the video model reloads for it, so that segment
   starts later. A render already running keeps its strength. An image LoRA's change applies from the next image job.
