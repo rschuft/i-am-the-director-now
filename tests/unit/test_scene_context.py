@@ -37,4 +37,5 @@ def test_render_labels_requested_and_observed_separately() -> None:
 
 def test_new_scene_renders_empty_sections() -> None:
     text = SceneContext.new_scene(epoch=1).render()
-    assert text.count("- none") == 3 and "Summary: none" in text
+    # Post-S13 W1e: an empty section is left out of the director's input.
+    assert text == "Scene context (epoch 1, anchor revision 0):" and "none" not in text

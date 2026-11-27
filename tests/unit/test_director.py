@@ -151,13 +151,17 @@ def test_opening_uses_the_uploaded_image_and_seed(prompts, tmp_path) -> None:
     seed = "he smiles and slowly turns his head toward the window"
     result = director.resolve_opening(jpeg, seed, prompts.current().sha256)
     described, opening = (call[0]["messages"] for call in transport.calls)
-    assert "appearance description mode" in described[0]["content"] and "opening mode" not in described[0]["content"]
+    # Post-S13 W1e: both opening requests are image-first: the system prompt alone, then the image, then the task.
+    assert described[0]["content"] == opening[0]["content"] == prompts.current().text
+    asked = described[1]["content"][1]["text"]
+    assert "appearance description mode" in asked and "opening mode" not in asked
     assert described[1]["content"][0]["image_url"] == opening[1]["content"][0]["image_url"]  # the same upload
     system, user = opening
-    assert "opening mode" in system["content"] and "Scene context" not in system["content"]
-    assert APPEARANCE in system["content"]
+    task = user["content"][1]["text"]
+    assert task.startswith("## Current task: opening mode") and "Scene context" not in task
+    assert APPEARANCE in task
     assert user["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
-    assert user["content"][1]["text"].endswith(seed)
+    assert task.endswith(seed)
     assert result.mode == MODE_OPENING and result.enhanced
     assert result.original_text == seed and result.source.image_role == "upload"
     assert result.source.anchor_id is None
@@ -240,7 +244,7 @@ def test_appearance_update_split_and_prompt_composition() -> None:
     assert compose_prompt("One man sits at a desk", "He nods.") == "One man sits at a desk. He nods."
     assert compose_prompt("One man sits at a desk.", " he nods.") == "One man sits at a desk. He nods."
     no_anchor = continuation_task_text(SceneContext())
-    assert "No fixed appearance description is available" in no_anchor and "appearance description (none)" in no_anchor
+    assert "No fixed appearance description is available" in no_anchor and "appearance description (" not in no_anchor
 
 
 def test_timeout_override_is_passed_through(prompts, png) -> None:
@@ -448,7 +452,7 @@ def test_a_description_that_is_a_whole_video_prompt_is_not_an_anchor(prompts, pn
     )
     assert result.appearance is None and result.appearance_failure == "guard: not_a_description"
     assert result.action == GOOD and result.enhanced  # the scene renders as before; the next direction retries
-    described = transport.calls[0][0]["messages"][0]["content"]
+    described = transport.calls[0][0]["messages"][1]["content"][1]["text"]
     assert "It is not a video prompt" in described  # self-contained even with an older edited policy
 
 
@@ -598,8 +602,8 @@ def test_the_appearance_request_is_editable_and_its_revision_recorded(prompts, t
     transport = FakeTransport(APPEARANCE, "He smiles and slowly turns his head toward the window, then holds still.")
     result = Director(transport, prompts, BUNDLE, appearance=request).resolve_opening(jpeg, "he smiles",
                                                                                      prompts.current().sha256)  # fmt: skip
-    described = transport.calls[0][0]["messages"][0]["content"]
-    assert described.endswith("Describe the people's faces only.") and APPEARANCE_TASK not in described
+    described = transport.calls[0][0]["messages"][1]["content"][1]["text"]
+    assert "Describe the people's faces only.\n\nTask: " in described and APPEARANCE_TASK not in described
     assert result.appearance_prompt_sha256 == edited.sha256 and result.appearance == APPEARANCE
     # A scene that already has its description sends no appearance request.
     png = tmp_path / "anchor.png"

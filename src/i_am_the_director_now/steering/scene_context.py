@@ -189,19 +189,24 @@ class SceneContext:
         return f"observed by the director in the scene's opening image (revision {self.appearance_revision})"
 
     def render(self) -> str:
-        """Plain text for the director; labels keep requested and observed apart."""
+        """Plain text for the director; labels keep requested and observed apart.
+
+        Post-S13 W1e: an empty section is left out (no "none" lines), so the director reads only what the scene has.
+        """
         lines = [f"Scene context (epoch {self.epoch}, anchor revision {self.anchor_revision}):"]
-        lines.append(f"Summary: {self.summary or 'none'}")
-        lines.append(f"Fixed appearance description ({self.appearance_label()}): {self.appearance or 'none'}")
-        lines.append("User-stated constraints (requested by the user, not visually verified):")
-        lines += [f"- {c}" for c in self.user_constraints] or ["- none"]
-        lines.append("Visually observed facts (probabilistic; the attached frame wins on conflict):")
-        lines += [f"- {o.fact} [{o.confidence}]" for o in self.observed] or ["- none"]
-        lines.append("Recent directions, oldest first (a request is not proof that it happened):")
+        if self.summary:
+            lines.append(f"Summary: {self.summary}")
+        if self.appearance:
+            lines.append(f"Fixed appearance description ({self.appearance_label()}): {self.appearance}")
+        if self.user_constraints:
+            lines.append("User-stated constraints (requested by the user, not visually verified):")
+            lines += [f"- {c}" for c in self.user_constraints]
+        if self.observed:
+            lines.append("Visually observed facts (probabilistic; the attached frame wins on conflict):")
+            lines += [f"- {o.fact} [{o.confidence}]" for o in self.observed]
         if self.recent_beats:
+            lines.append("Recent directions, oldest first (a request is not proof that it happened):")
             for b in self.recent_beats:
                 seen = b.observed if b.observed else "not visually checked"
                 lines.append(f'- revision {b.revision}: requested "{b.requested}"; outcome {b.outcome}; observed: {seen}')
-        else:
-            lines.append("- none")
         return "\n".join(lines)

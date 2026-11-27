@@ -576,7 +576,8 @@ def test_seeded_opening_with_the_director_off(client, rig) -> None:
     record = state["revisions"][-1]
     assert record["direct"] is True and record["resolved_prompt"] == SEED
     # No scene description was written; the next director-on direction describes the anchor itself.
-    assert client.get("/api/director/context").json()["director_input"].count("Fixed appearance description") == 1
+    # (post-S13 W1e: the scene context leaves an empty section out, so no description line at all.)
+    assert "Fixed appearance description" not in client.get("/api/director/context").json()["director_input"]
     files = {"image": ("photo.jpg", _jpeg(), "image/jpeg")}
     bad = client.post("/api/seed", files=files, data={"seed_prompt": SEED, "direct": "maybe"})
     assert bad.status_code == 422 and "direct" in bad.json()["detail"]

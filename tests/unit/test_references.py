@@ -179,7 +179,7 @@ class Script:
     def chat(self, payload: dict, timeout_s: float) -> ChatReply:
         self.calls.append(payload)
         user = payload["messages"][1]["content"]
-        text = user[1]["text"]
+        text = user[1]["text"].rsplit("\n\n", 1)[-1]  # post-S13 W1e: "<task>\n\nTask: <words>" (image-first)
         if text.startswith("Task:"):
             import base64
 
@@ -188,7 +188,8 @@ class Script:
         return ChatReply(ACTION, "stop", {}, 1)
 
     def describe_calls(self) -> list[str]:
-        return [p["messages"][1]["content"][1]["text"] for p in self.calls if p["messages"][1]["content"][1]["text"].startswith("Task:")]
+        said = [p["messages"][1]["content"][1]["text"].rsplit("\n\n", 1)[-1] for p in self.calls]
+        return [text for text in said if text.startswith("Task:")]
 
 
 def _png(path: Path, color: tuple[int, int, int]) -> tuple[Path, str]:
@@ -236,7 +237,7 @@ def test_each_reference_is_described_once_and_the_scene_description_is_labelled(
     assert asked == [f"Task: {DESCRIBE_TEXT['subject']}"] * 2 + [f"Task: {DESCRIBE_TEXT['background']}"]
     for payload in transport.calls[:3]:
         assert sum(1 for part in payload["messages"][1]["content"] if part["type"] == "image_url") == 1
-    assert LABELS_NOTE in transport.calls[-1]["messages"][0]["content"]
+    assert LABELS_NOTE in transport.calls[-1]["messages"][1]["content"][1]["text"]  # the opening task (image-first)
     assert set(result.reference_descriptions) == {r.sha256 for r in references}
 
     # Cached by SHA-256: the next scene with the same images asks for no description at all.
@@ -267,7 +268,7 @@ def test_without_references_the_director_calls_are_unchanged(scene) -> None:
     sha = director._prompts.current().sha256
     result = director.resolve_opening(images["frame"][0], "they greet each other", sha)
     assert transport.describe_calls() == [f"Task: {DESCRIBE_SCENE_TEXT}"]
-    assert LABELS_NOTE not in transport.calls[-1]["messages"][0]["content"]
+    assert LABELS_NOTE not in transport.calls[-1]["messages"][1]["content"][1]["text"]
     assert result.appearance == "A woman and a man stand in a bright kitchen." and not result.appearance_references
     assert result.reference_descriptions == {images["frame"][1]: hashlib.sha256(result.appearance.encode()).hexdigest()}
 

@@ -177,7 +177,7 @@ def test_a_requested_newcomer_enters_an_empty_scene_in_the_users_words(prompts, 
     assert result.action == f"{GREEN} Soft footsteps sound on the floor."
     assert result.prompt == (f"A woman in a green coat. {ROOM} {GREEN} Soft footsteps sound on the floor. "
                              f"{STATIC_CAMERA} A lingering shot holds on the woman.")  # fmt: skip
-    task = transport.calls[0][0]["messages"][0]["content"]
+    task = transport.calls[0][0]["messages"][0]["content"]  # a continuation: the task in the system turn
     assert "Nobody is in this scene" not in task and '"New person:"' in task
 
 

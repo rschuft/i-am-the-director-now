@@ -11,7 +11,12 @@ Two narrow tasks, both served by one resident CPU llama.cpp service:
 Messages use the model's native chat template through llama.cpp's multimodal chat path:
 a system turn holding the editable system prompt, then the (stable-per-scene) task mode
 and scene context, followed by one user turn whose content is the image first and the
-user's words second. No tools, no JSON mode, no thinking turn.
+user's words second. Post-S13 W1e: what stays the same comes before what changes, so the
+server's prompt cache can reuse it: an opening's two requests (the description and the
+action) send the system prompt alone, then the image they share, then the task text and
+the words (``build_messages(image_first=True)``); a continuation keeps the scene context in
+the system turn; one tiny pre-warm request after the startup probe caches the system
+prompt (:meth:`Director.prewarm`). No tools, no JSON mode, no thinking turn.
 
 Appearance anchor. A scene's LTX prompts all begin with the same fixed description of its
 people and setting (:class:`SceneContext.appearance`): the first director call of a scene writes
@@ -223,6 +228,8 @@ class DirectorResult:
 # (media/anchors.MAX_REFERENCE_SIDE) for the image models; the director sees a copy at about the scene's size (the
 # area of the frame it is grounded on: the normalized upload or the anchor), never enlarged.
 DEFAULT_IMAGE_AREA = 768 * 448
+PREWARM_TEXT = "Ready."
+PREWARM_TIMEOUT_S = 60.0
 
 
 def image_area(data: bytes) -> int | None:
@@ -712,8 +719,25 @@ def compose_prompt(appearance: str | None, action: str) -> str:
     return f"{head} {action[:1].upper()}{action[1:]}"
 
 
-def build_messages(system_prompt: str, task_text: str, image_url: str, user_label: str, user_text: str) -> list[dict]:
-    """System turn (stable prompt, then mode/context) before one image-first user turn."""
+def build_messages(system_prompt: str, task_text: str, image_url: str, user_label: str, user_text: str, *,
+                   image_first: bool = False) -> list[dict]:  # fmt: skip
+    """System turn (stable prompt, then mode/context) before one image-first user turn.
+
+    ``image_first`` (post-S13 W1e): the system turn holds the stable prompt alone and the user turn the image, then the
+    task text and the user's words, so requests that share the image (an opening's description and action) share
+    everything up to the end of the image and the server reuses it (prompt cache) instead of encoding it again.
+    """
+    if image_first:
+        return [
+            {"role": "system", "content": system_prompt},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": image_url}},
+                    {"type": "text", "text": f"{task_text}\n\n{user_label}: {neutralize_markup(user_text)}"},
+                ],
+            },
+        ]
     return [
         {"role": "system", "content": f"{system_prompt}\n\n{task_text}"},
         {
@@ -1329,7 +1353,8 @@ class Director:
             described = self._observed(self._describe(revision.text, url, timeout_s), source.image_sha256)
         task = opening_task_text(described.text, labelled=bool(described.references), seed_prompt=seed,
                                  people=described.people)  # fmt: skip
-        messages = build_messages(revision.text, task, url, "Seed prompt (the user's exact words)", seed)
+        messages = build_messages(revision.text, task, url, "Seed prompt (the user's exact words)", seed,
+                                  image_first=True)  # fmt: skip
         return self._resolve(MODE_OPENING, seed, messages, source, timeout_s, described, started)
 
     def resolve_direction(
@@ -1384,6 +1409,19 @@ class Director:
         )
         return self._resolve(MODE_CONTINUATION, instruction, messages, source, timeout_s, described, started,
                              lighting_requested=changes_lighting(instruction))
+
+    def prewarm(self, timeout_s: float = PREWARM_TIMEOUT_S) -> float | None:
+        """One tiny request after the startup probe (post-S13 W1e): the stable system prompt, a one-word user turn and
+        one output token, so the first real request finds the system prompt in the server's prompt cache instead of
+        processing it. Best effort: the milliseconds it took, or ``None`` when it failed (the start never fails)."""
+        prompt = self._prompts.current().text
+        messages = [{"role": "system", "content": prompt}, {"role": "user", "content": PREWARM_TEXT}]
+        started = self._clock()
+        try:
+            self._transport.chat(build_payload(self.bundle_id, messages, 1), timeout_s)
+        except Exception:  # noqa: BLE001 - best effort: a failed pre-warm never fails the start
+            return None
+        return round((self._clock() - started) * 1000.0, 1)
 
     def caption_image(self, image: Path, previous: str | None = None, *, note: str | None = None,
                       timeout_s: float | None = None) -> CaptionResult:  # fmt: skip
@@ -1524,7 +1562,7 @@ class Director:
                   user_text: str = DESCRIBE_SCENE_TEXT) -> _Described:  # fmt: skip
         """The scene's appearance anchor from its opening image (one short request), or why not."""
         task, task_sha = self._request()
-        messages = build_messages(system_prompt, task, image_url, "Task", user_text)
+        messages = build_messages(system_prompt, task, image_url, "Task", user_text, image_first=True)
         payload = build_payload(self.bundle_id, messages, self.max_output_tokens)
         started = self._clock()
         try:
@@ -1824,6 +1862,7 @@ class DirectorService:
         self.director = director
         self.selection = selection  # the SelectedBundle the server runs (S11)
         self.fallback_reason = fallback_reason
+        self.prewarm_ms: float | None = None  # post-S13 W1e: the pre-warm request (None: none, or it failed)
 
     def status(self) -> DirectorStatus:
         revision = self.prompts.current()
@@ -1864,6 +1903,7 @@ def start_director_service(
     disabled: frozenset[str] | None = None,
     catalog: Any = None,
     picks: dict[str, str] | None = None,
+    prewarm: bool = True,
     **director_options: Any,
 ) -> DirectorService:
     """Select the director bundle (overrides read once, here), start and validate the service.
@@ -1911,7 +1951,10 @@ def start_director_service(
                                           picks=picks or {}), slots=slots)  # fmt: skip
         server = _start_server(settings, exe, selection, threads, server_factory)
     director = Director(server, prompts, selection.bundle_id, **director_options)
-    return DirectorService(server, prompts, director, selection=selection, fallback_reason=fallback_reason)
+    service = DirectorService(server, prompts, director, selection=selection, fallback_reason=fallback_reason)
+    if prewarm:
+        service.prewarm_ms = director.prewarm()  # post-S13 W1e: after the startup probe, before any real request
+    return service
 
 
 def _start_server(settings: Any, exe: Path, selection: Any, threads: int | None, factory: Any) -> LlamaServer:

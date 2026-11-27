@@ -1,4 +1,4 @@
-"""Post-S13 W1e: what the director is sent of a reference image: a copy at about the scene's size."""
+"""Post-S13 W1e: what the director is sent: references at about the scene's size, image-first openings, a pre-warm."""
 
 import base64
 import hashlib
@@ -8,12 +8,15 @@ from pathlib import Path
 from PIL import Image
 
 from i_am_the_director_now.steering.director import (
+    PREWARM_TEXT,
     Director,
     DirectorReference,
     MemoryDescriptionCache,
+    build_messages,
     image_area,
     scaled_for_director,
 )
+from i_am_the_director_now.steering.llama_server import LlamaRequestTimeout
 
 from .test_director import BUNDLE, FakeTransport, prompts  # noqa: F401  (the prompts fixture)
 
@@ -54,3 +57,26 @@ def test_the_director_describes_a_large_reference_from_a_scaled_copy(prompts, tm
     assert abs(w * h - 1024 * 576) < 0.01 * 1024 * 576 and w < h  # the scene's area, the reference's shape
     assert result.appearance == "Wren: The woman has brown hair and wears a blue top."  # the people part, by role
     assert next(iter(cache._items)).sha256 == sha  # cached by the stored reference's identity
+
+
+def test_an_opening_sends_the_image_right_after_the_system_prompt(prompts, tmp_path) -> None:
+    frame = _png(tmp_path / "frame.png", (768, 448))
+    transport = FakeTransport("People: 0\nPlace: A quiet room with a table.", "Dust drifts slowly in the light.")
+    Director(transport, prompts, BUNDLE).resolve_opening(frame, "dust drifts", prompts.current().sha256)
+    described, action = (call[0]["messages"] for call in transport.calls)
+    for messages in (described, action):  # the same prefix: system prompt, then the same image
+        assert messages[0] == {"role": "system", "content": prompts.current().text}
+        assert messages[1]["content"][0] == described[1]["content"][0]
+    assert action[1]["content"][1]["text"].startswith("## Current task: opening mode")
+    plain = build_messages("S", "T", "data:x", "L", "w")
+    assert plain[0]["content"] == "S\n\nT" and plain[1]["content"][1]["text"] == "L: w"  # a continuation's order
+
+
+def test_the_pre_warm_is_one_tiny_request_and_never_fails(prompts) -> None:
+    transport = FakeTransport("ok", LlamaRequestTimeout("slow"))
+    director = Director(transport, prompts, BUNDLE)
+    assert director.prewarm() is not None
+    payload = transport.calls[0][0]
+    assert payload["max_tokens"] == 1 and payload["messages"] == [
+        {"role": "system", "content": prompts.current().text}, {"role": "user", "content": PREWARM_TEXT}]
+    assert director.prewarm() is None  # a timeout is only recorded

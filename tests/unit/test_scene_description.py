@@ -111,14 +111,14 @@ def test_the_opening_records_the_count_and_the_ltx_text(prompts, png) -> None:
     assert (result.appearance, result.appearance_people, result.appearance_origin) == (f"{MAN} {ROOM}", 1, "observed")
     assert result.prompt.startswith(f"{MAN} {ROOM} He waves")
     described = transport.calls[0][0]["messages"]
-    assert described[1]["content"][1]["text"] == f"Task: {DESCRIBE_SCENE_TEXT}"
+    assert described[1]["content"][1]["text"] == f"{APPEARANCE_TASK}\n\nTask: {DESCRIBE_SCENE_TEXT}"
 
 
 def test_a_free_prose_description_keeps_the_count_unknown(prompts, png) -> None:
     transport = FakeTransport(f"{MAN} {ROOM}", "He waves slowly at the window with his right hand.")
     result = Director(transport, prompts, BUNDLE).resolve_opening(png, "he waves", prompts.current().sha256)
     assert (result.appearance, result.appearance_people) == (f"{MAN} {ROOM}", None)
-    assert NOBODY_NOTE not in transport.calls[1][0]["messages"][0]["content"]
+    assert NOBODY_NOTE not in transport.calls[1][0]["messages"][1]["content"][1]["text"]
 
 
 def test_a_continuation_keeps_the_contexts_count(prompts, png) -> None:
