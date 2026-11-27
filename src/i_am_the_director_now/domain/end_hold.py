@@ -21,7 +21,8 @@ only; it is never published as a frame and never recorded as an observed change)
 shown, when the direction is not held; it is a direct prompt or a director fallback (no end state); the director
 wrote no usable end state; identity hold (MSR or Ingredients) is active (the two holds are not combined yet); the
 reference does not verify; no hold-capable image model is installed; the memory does not fit; or the still job
-fails. There is no automatic accept check of the still (the Owner's planned segment redo is the safety net).
+fails; or (post-S13 W1e) the scene's description counts nobody: the end state is a person's final pose and the edit
+keeps "the same person", so a people-free scene would only get an invented person. There is no automatic accept check of the still (the Owner's planned segment redo is the safety net).
 
 Every render's choice is recorded under ``recipe_json["hold"]`` (:func:`record`). Pure: stdlib only.
 """
@@ -59,7 +60,9 @@ NO_IMAGE_MODEL = "no_image_model"
 MEMORY = "memory"
 STILL_FAILED = "still_failed"
 PINNED_END = "pinned_end"  # post-S13 R1: a body redo keeps the old take's last frames
+NO_PERSON = "no_person"  # post-S13 W1e: the scene's description counts nobody (no pose to end on)
 REASONS = {
+    NO_PERSON: "Styling not preserved: nobody is in this scene, and the end picture is made from a person's end pose.",
     PINNED_END: "Styling not preserved: this redo keeps the segment's own end, so no end picture is needed.",
     NOT_HELD: "Styling not preserved: Preserve styling was off for this direction.",
     DIRECT_PROMPT: "Styling not preserved: a direct prompt (director off) has no end state.",

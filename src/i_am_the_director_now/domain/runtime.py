@@ -1693,6 +1693,10 @@ class SceneRuntime:
             return release(end_hold.DIRECT_PROMPT)
         if not direction.enhanced or not (direction.action or "").strip():
             return release(end_hold.DIRECTOR_FALLBACK, direction.failure_reason)
+        if getattr(direction, "appearance_people", None) == 0:
+            # Post-S13 W1e: the end state is a person's final pose and the edit keeps "the same person"; in a scene
+            # whose description counts nobody (after this direction: a requested newcomer counts) it would invent one.
+            return release(end_hold.NO_PERSON)
         if identity_active:
             return release(end_hold.IDENTITY_HOLD)
         reference = self._hold_reference(job)

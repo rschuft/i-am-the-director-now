@@ -308,6 +308,27 @@ def test_every_release_reason_renders_unheld_and_is_recorded(tmp_path) -> None:
         assert rec["reason"] == end_hold.NO_IMAGE_MODEL and req.end_guide is None
     finally:
         none.runtime.close()
+    # Post-S13 W1e: a scene whose description counts nobody never asks for a person's end pose.
+    empty = HoldRig(tmp_path / "d")
+    real_result = empty.director._result
+    empty.director._result = lambda *a: dataclasses.replace(real_result(*a), appearance="An empty room.",
+                                                            appearance_people=0)  # fmt: skip
+    empty.start()
+    try:
+        rec, req = run(empty)
+        assert rec["reason"] == end_hold.NO_PERSON and req.end_guide is None and rec["reason_text"]
+        assert empty.director.end_states == [] and empty.stills.jobs == []
+    finally:
+        empty.runtime.close()
+    counted = HoldRig(tmp_path / "e")  # a scene of one person holds as before
+    real_one = counted.director._result
+    counted.director._result = lambda *a: dataclasses.replace(real_one(*a), appearance="A man.", appearance_people=1)
+    counted.start()
+    try:
+        rec, req = run(counted)
+        assert rec["held"] and req.end_guide is not None
+    finally:
+        counted.runtime.close()
 
 
 def test_identity_hold_releases_the_end_frame_hold(hrig: HoldRig) -> None:
