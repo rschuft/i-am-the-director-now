@@ -1,7 +1,8 @@
 """Browser contract for the LoRA strength controls (W12), in headless Microsoft Edge.
 
 The Owner's decision of 2026-11-27: "I need the strength to be adjustable in the app, not with flat files." Every LoRA
-in Settings > Models (video and image) and each Cast actor's LoRA has a slider, a number box (-2..2, step 0.05) and
+in Settings > Models (video and image) and each Cast actor's LoRA has one number field (W12b: -10..10, up to 3 decimals,
+saved on Enter or when it loses focus; a refused entry shows a message and is not saved) and
 "Reset"; the control says where the value comes from ("from the LoRA's file" / "default" / "set here") and that a video
 LoRA's change reloads the video model at the next segment.
 
@@ -105,7 +106,34 @@ def _settled(page) -> None:  # noqa: ANN001
     page.wait_for_function("document.getAnimations().length === 0")
 
 
-def test_settings_models_offers_a_strength_control_for_every_lora(edge, clips, tmp_path, lora_structures) -> None:  # noqa: ANN001, ARG001
+
+PROBLEM = "Type a number from -10 to 10, with up to 3 decimals."
+PLAIN = "lora-strength:ltx-2.5:plain"
+
+
+def _type(field, text: str, *, then: str) -> None:  # noqa: ANN001
+    """Type ``text`` into the strength field as the Owner does (key by key), then save with Enter or by leaving it."""
+    field.click()
+    field.press("Control+A")
+    field.press_sequentially(text)
+    if then == "enter":
+        field.press("Enter")
+    else:
+        field.press("Tab")  # the field loses focus
+
+
+def _stored(page, app, key: str, expected: str | None) -> None:  # noqa: ANN001
+    """Wait (with a deadline) until the app has stored ``expected`` for ``key`` (None: no value), then for the field to
+    be enabled again (it is disabled while a change is being saved)."""
+    deadline = TIMEOUT * 1000
+    while app.runtime.model_picks().get(key) != expected and deadline > 0:
+        page.wait_for_timeout(25)  # polls the stored value: the save is the page's own request
+        deadline -= 25
+    assert app.runtime.model_picks().get(key) == expected, (key, app.runtime.model_picks())
+    page.wait_for_function("[...document.querySelectorAll('.lora-strength input')].every(x => !x.disabled)")
+
+
+def test_settings_models_offers_a_strength_field_for_every_lora(edge, clips, tmp_path, lora_structures) -> None:  # noqa: ANN001, ARG001
     with App(tmp_path, clips) as app:
         page = edge.new_page()
         page.set_viewport_size({"width": 1280, "height": 1000})
@@ -113,65 +141,66 @@ def test_settings_models_offers_a_strength_control_for_every_lora(edge, clips, t
         section = models_tests._open_models(page)
         look = section.get_by_test_id("model-lora:look-strength")
         plain = section.get_by_test_id("model-lora:plain-strength")
-        expect(look.get_by_test_id("model-lora:look-strength-line")).to_have_text("Strength 0.80 · from the LoRA's file")
-        expect(plain.get_by_test_id("model-lora:plain-strength-line")).to_have_text("Strength 1.00 · default")
+        expect(look.get_by_test_id("model-lora:look-strength-number")).to_have_value("0.80")
+        expect(look.get_by_test_id("model-lora:look-strength-source")).to_have_text("from the LoRA's file")
+        number = plain.get_by_test_id("model-lora:plain-strength-number")
+        expect(number).to_have_value("1.00")  # a LoRA with no value of its own
+        expect(plain.get_by_test_id("model-lora:plain-strength-source")).to_have_text("default")
         expect(plain.get_by_test_id("model-lora:plain-strength-note")).to_contain_text(
             "Changing it reloads the video model at the next segment, so that segment starts later.")
-        slider = plain.get_by_test_id("model-lora:plain-strength-slider")
-        expect(slider).to_have_attribute("min", "-2")
-        expect(slider).to_have_attribute("max", "2")
-        expect(slider).to_have_attribute("step", "0.05")
+        expect(section.locator("input[type=range]")).to_have_count(0)  # W12b: no slider
+        expect(plain.locator("input")).to_have_count(1)
         expect(plain.get_by_test_id("model-lora:plain-strength-reset")).to_have_count(0)
 
-        # The number box: typed, clamped by the page, stored by the app; Reset appears.
-        number = plain.get_by_test_id("model-lora:plain-strength-number")
-        number.fill("1.35")
-        number.press("Enter")
-        expect(plain.get_by_test_id("model-lora:plain-strength-line")).to_have_text("Strength 1.35 · set here")
+        # Enter saves: 3 decimals stored and shown exactly; Reset appears.
+        _type(number, "0.097", then="enter")
         expect(plain).to_have_attribute("data-source", "app")
-        assert app.runtime.model_picks()["lora-strength:ltx-2.5:plain"] == "1.35"
-        # The slider: one step up with the keyboard.
-        slider.focus()
-        slider.press("ArrowRight")
-        expect(plain.get_by_test_id("model-lora:plain-strength-line")).to_have_text("Strength 1.40 · set here")
-        expect(plain.get_by_test_id("model-lora:plain-strength-number")).to_have_value("1.40")
-        page.wait_for_function("document.querySelector('[data-testid=\"model-lora:plain-strength-number\"]')"
-                               ".disabled === false")  # fmt: skip
-        assert abs(float(app.runtime.model_picks()["lora-strength:ltx-2.5:plain"]) - 1.4) < 1e-9
-        # Anna's LoRA: kept by actor (the same value as on her card).
+        expect(number).to_have_value("0.097")
+        expect(plain.get_by_test_id("model-lora:plain-strength-source")).to_have_text("set here")
+        _stored(page, app, PLAIN, "0.097")
+        # Leaving the field saves too; beyond 2 needs no switch and shows no warning.
+        _type(number, "-7.5", then="blur")
+        expect(number).to_have_value("-7.50")
+        _stored(page, app, PLAIN, "-7.5")
+        expect(plain).not_to_contain_text("±")
+        # Refused entries: a short message, nothing stored, the typed text left as it was (never clamped).
+        for bad in ("10.5", "-10.001", "abc"):
+            _type(number, bad, then="enter")
+            expect(plain.get_by_test_id("model-lora:plain-strength-problem")).to_have_text(PROBLEM)
+            expect(number).to_have_value(bad)
+            assert app.runtime.model_picks()[PLAIN] == "-7.5", bad
+        _type(number, "10", then="enter")
+        expect(number).to_have_value("10.00")
+        expect(plain.get_by_test_id("model-lora:plain-strength-problem")).to_have_count(0)
+        _stored(page, app, PLAIN, "10.0")
         expect(look).to_have_attribute("data-source", "file")
+        _type(look.get_by_test_id("model-lora:look-strength-number"), "abc", then="blur")  # shown, as refused
+        expect(look.get_by_test_id("model-lora:look-strength-problem")).to_have_text(PROBLEM)
         plain.scroll_into_view_if_needed()
         _settled(page)
-        player._shot(page, "w12-01-settings-video-loras")
+        player._shot(page, "w12b-01-settings-video-loras")
 
+        # Reset: back to the default, 1.00.
         plain.get_by_test_id("model-lora:plain-strength-reset").click()
-        expect(plain.get_by_test_id("model-lora:plain-strength-line")).to_have_text("Strength 1.00 · default")
+        expect(number).to_have_value("1.00")
+        expect(plain.get_by_test_id("model-lora:plain-strength-source")).to_have_text("default")
         expect(plain.get_by_test_id("model-lora:plain-strength-reset")).to_have_count(0)
-        assert "lora-strength:ltx-2.5:plain" not in app.runtime.model_picks()
-        number = plain.get_by_test_id("model-lora:plain-strength-number")
-        number.fill("7")
-        number.press("Enter")  # clamped into the range
-        expect(plain.get_by_test_id("model-lora:plain-strength-line")).to_have_text("Strength 2.00 · set here")
-        number = plain.get_by_test_id("model-lora:plain-strength-number")
-        number.fill("")  # a number box takes no letters; an empty one is refused
-        number.press("Enter")
-        expect(plain).to_contain_text("Type a number from -2 to 2.")
-        assert app.runtime.model_picks()["lora-strength:ltx-2.5:plain"] == "2.0"
+        _stored(page, app, PLAIN, None)
 
-        # The image LoRAs: their own controls (a change applies at the next image job).
+        # The image LoRAs: their own fields (a change applies at the next image job).
         section.get_by_test_id("models-tab-image").click()
         angles = section.get_by_test_id("model-lora-on:qwen-image-edit-2511:qwen-angles-strength")
         expect(angles.get_by_test_id("model-lora-on:qwen-image-edit-2511:qwen-angles-strength-note")).to_contain_text(
             "A change applies from the next image job")
         number = angles.get_by_test_id("model-lora-on:qwen-image-edit-2511:qwen-angles-strength-number")
-        number.fill("0.6")
-        number.press("Enter")
-        expect(angles.get_by_test_id("model-lora-on:qwen-image-edit-2511:qwen-angles-strength-line")).to_have_text(
-            "Strength 0.60 · set here")
-        assert app.runtime.model_picks()["lora-strength:qwen-image-edit-2511:qwen-angles"] == "0.6"
+        _type(number, "0.6", then="enter")
+        expect(angles.get_by_test_id("model-lora-on:qwen-image-edit-2511:qwen-angles-strength-source")).to_have_text(
+            "set here")
+        expect(number).to_have_value("0.60")
+        _stored(page, app, "lora-strength:qwen-image-edit-2511:qwen-angles", "0.6")
         angles.scroll_into_view_if_needed()
         _settled(page)
-        player._shot(page, "w12-02-settings-image-loras")
+        player._shot(page, "w12b-02-settings-image-loras")
         page.close()
 
 
@@ -183,24 +212,37 @@ def test_an_actors_card_shows_the_strength_of_the_actors_lora_kept_by_actor(edge
         expect(page.get_by_test_id("seed-panel")).to_be_visible()
         page.get_by_test_id("cast-open").click()
         card = page.get_by_test_id("actor-lora-strength")
-        expect(card.get_by_test_id("actor-lora-strength-line")).to_have_text("Strength 0.80 · from the LoRA's file")
-        expect(page.get_by_test_id("actor-lora-strength-row")).to_contain_text("LoRA look")
         number = card.get_by_test_id("actor-lora-strength-number")
-        number.fill("1.6")
-        number.press("Enter")
-        expect(card.get_by_test_id("actor-lora-strength-line")).to_have_text("Strength 1.60 · set here")
+        expect(number).to_have_value("0.80")
+        expect(card.get_by_test_id("actor-lora-strength-source")).to_have_text("from the LoRA's file")
+        expect(page.get_by_test_id("actor-lora-strength-row")).to_contain_text("LoRA look")
+        expect(card.locator("input[type=range]")).to_have_count(0)
+        _type(number, "1.6", then="blur")
+        expect(card.get_by_test_id("actor-lora-strength-source")).to_have_text("set here")
+        expect(number).to_have_value("1.60")
         assert app.runtime.model_picks() == {f"actor-strength:{app.actor_id}": "1.6"}
         assert {x.id: x.strength for x in app.runtime.identity_loras} == {"look": 1.6, "plain": 1.0}
+        _stored(page, app, f"actor-strength:{app.actor_id}", "1.6")
+        _type(number, "-10.001", then="enter")
+        expect(card.get_by_test_id("actor-lora-strength-problem")).to_have_text(PROBLEM)
+        assert app.runtime.model_picks() == {f"actor-strength:{app.actor_id}": "1.6"}
+        _type(number, "9.125", then="enter")
+        expect(number).to_have_value("9.125")
+        expect(card.get_by_test_id("actor-lora-strength-problem")).to_have_count(0)
+        _stored(page, app, f"actor-strength:{app.actor_id}", "9.125")
+        assert app.runtime.model_picks() == {f"actor-strength:{app.actor_id}": "9.125"}
+        assert {x.id: x.strength for x in app.runtime.identity_loras} == {"look": 9.125, "plain": 1.0}
         card.scroll_into_view_if_needed()
         _settled(page)
-        player._shot(page, "w12-03-cast-actor-card")
+        player._shot(page, "w12b-03-cast-actor-card")
         page.get_by_test_id("cast-close").click()
 
         # The same value in Settings > Models, on Anna's LoRA row (the same key).
         section = models_tests._open_models(page)
         look = section.get_by_test_id("model-lora:look-strength")
-        expect(look.get_by_test_id("model-lora:look-strength-line")).to_have_text("Strength 1.60 · set here")
+        expect(look.get_by_test_id("model-lora:look-strength-number")).to_have_value("9.125")
         look.get_by_test_id("model-lora:look-strength-reset").click()
-        expect(look.get_by_test_id("model-lora:look-strength-line")).to_have_text("Strength 0.80 · from the LoRA's file")
+        expect(look.get_by_test_id("model-lora:look-strength-number")).to_have_value("0.80")
+        expect(look.get_by_test_id("model-lora:look-strength-source")).to_have_text("from the LoRA's file")
         assert app.runtime.model_picks() == {}
         page.close()

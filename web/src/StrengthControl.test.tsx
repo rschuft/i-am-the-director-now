@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 import type { StrengthControl } from "./api";
 import { StrengthInput } from "./StrengthControl";
 
-// W12: the strength control rendered in memory (static markup): a slider and a number box over -2..2 in steps of
-// 0.05, the source of the value, the reload note, and "Reset" only while the app's own value is set.
+// W12b: the strength control rendered in memory (static markup): one number field (no slider), the source of the
+// value, the reload note, and "Reset" only while the app's own value is set.
 
 const fromFile: StrengthControl = {
   key: "lora-strength:ltx-2.5:look",
@@ -15,9 +15,9 @@ const fromFile: StrengthControl = {
   default: 1,
   source: "file",
   source_label: "from the LoRA's file",
-  min: -2,
-  max: 2,
-  step: 0.05,
+  min: -10,
+  max: 10,
+  decimals: 3,
   applies_to: "the next segment",
   note: "Changing it reloads the video model at the next segment, so that segment starts later.",
 };
@@ -26,22 +26,39 @@ const render = (control: StrengthControl) =>
   renderToStaticMarkup(<StrengthInput control={control} testId="s" busy={false} onSet={() => undefined} />);
 
 describe("the strength control", () => {
-  it("offers a slider and a number box over the range, with the source and the reload note", () => {
+  it("is one number field with the source and the reload note, and no slider", () => {
     const html = render(fromFile);
-    expect(html).toContain('type="range"');
-    expect(html).toContain('min="-2"');
-    expect(html).toContain('max="2"');
-    expect(html).toContain('step="0.05"');
-    expect(html).toContain('type="number"');
+    expect(html).not.toContain('type="range"');
+    expect(html).not.toContain("slider");
+    expect(html.match(/<input/g)).toHaveLength(1);
+    expect(html).toContain('inputMode="decimal"');
     expect(html).toContain('value="0.80"');
-    expect(html).toContain("Strength 0.80 · from the LoRA&#x27;s file");
+    expect(html).toContain('data-testid="s-source"');
+    expect(html).toContain("from the LoRA&#x27;s file");
     expect(html).toContain("reloads the video model at the next segment, so that segment starts later");
     expect(html).not.toContain("Reset");
+    expect(html).not.toContain("±2");
+  });
+
+  it("shows 1.00 for a LoRA with no value of its own", () => {
+    const html = render({ ...fromFile, value: 1, file: null, source: "default", source_label: "default" });
+    expect(html).toContain('value="1.00"');
+    expect(html).toContain(">default<");
+  });
+
+  it("shows a third decimal only when the value has one", () => {
+    expect(render({ ...fromFile, value: 0.097, app: 0.097, source: "app", source_label: "set here" })).toContain(
+      'value="0.097"',
+    );
+    expect(render({ ...fromFile, value: -10, app: -10, source: "app", source_label: "set here" })).toContain(
+      'value="-10.00"',
+    );
   });
 
   it("shows Reset while the app's value is set", () => {
     const html = render({ ...fromFile, value: 1.35, app: 1.35, source: "app", source_label: "set here" });
-    expect(html).toContain("Strength 1.35 · set here");
+    expect(html).toContain('value="1.35"');
+    expect(html).toContain("set here");
     expect(html).toContain('data-testid="s-reset"');
     expect(html).toContain("Back to the LoRA&#x27;s file: 0.80");
   });

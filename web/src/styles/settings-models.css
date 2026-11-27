@@ -230,12 +230,9 @@
   align-items: center;
   gap: 8px;
 }
-.lora-strength-row input[type="range"] {
-  width: 160px;
-  accent-color: var(--accent);
-}
 .lora-strength-number {
   width: 5.5em;
+  font-variant-numeric: tabular-nums;
   background: var(--panel-2);
   color: var(--text);
   border: 1px solid var(--line);

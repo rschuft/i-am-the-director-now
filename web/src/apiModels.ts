@@ -48,7 +48,8 @@ export interface LoraUse {
 }
 
 /** A LoRA's strength set in the app (W12): the value in effect and where it comes from ("app": set here,
- * "file": the LoRA's file, "default"), the range and step, and when a change applies. Reset removes the app's value. */
+ * "file": the LoRA's file, "default"), the range and its decimals (W12b), and when a change applies. Reset removes the
+ * app's value. */
 export interface StrengthControl {
   key: string; // lora-strength:<model>:<name> | actor-strength:<actor id>
   value: number;
@@ -59,7 +60,7 @@ export interface StrengthControl {
   source_label: string;
   min: number;
   max: number;
-  step: number;
+  decimals: number; // W12b: up to 3
   applies_to: string;
   note: string;
 }

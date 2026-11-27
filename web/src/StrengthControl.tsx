@@ -1,9 +1,10 @@
-// A LoRA's strength control (W12): a slider and a number box (-2..2, step 0.05) and "Reset", which removes the
-// app's value so that the LoRA's file (or the default) applies again. Used in Settings > Models and on an actor's card.
+// A LoRA's strength control (W12, one number field since W12b): -10..10 with up to 3 decimals, saved on Enter or
+// when the field loses focus; a refused entry shows a short message and is not saved. "Reset" removes the app's value
+// so that the LoRA's file (or the default) applies again. Used in Settings > Models and on an actor's card.
 
 import { useEffect, useState } from "react";
 import type { StrengthControl } from "./apiModels";
-import { formatStrength, parseStrength, resetTitle, strengthChanged, strengthLine } from "./strengthRules";
+import { formatStrength, parseStrength, resetTitle, strengthChanged } from "./strengthRules";
 
 interface Props {
   control: StrengthControl;
@@ -15,17 +16,12 @@ interface Props {
 
 export function StrengthInput({ control, testId, name, busy, onSet }: Props) {
   const [draft, setDraft] = useState(formatStrength(control.value));
-  const [slider, setSlider] = useState(control.value);
   const [problem, setProblem] = useState<string | null>(null);
   useEffect(() => {
     setDraft(formatStrength(control.value));
-    setSlider(control.value);
     setProblem(null);
   }, [control.value, control.source]);
 
-  const commit = (value: number) => {
-    if (strengthChanged(control, value)) onSet(control.key, value);
-  };
   const commitDraft = () => {
     const parsed = parseStrength(draft, control);
     if ("error" in parsed) {
@@ -34,49 +30,33 @@ export function StrengthInput({ control, testId, name, busy, onSet }: Props) {
     }
     setProblem(null);
     setDraft(formatStrength(parsed.value));
-    setSlider(parsed.value);
-    commit(parsed.value);
+    if (strengthChanged(control, parsed.value)) onSet(control.key, parsed.value);
   };
 
   return (
     <div className="lora-strength" data-testid={testId} data-source={control.source}>
+      {name && <span className="lora-strength-name">{name}</span>}
       <label className="lora-strength-row">
-        {name && <span className="lora-strength-name">{name}</span>}
-        <span className="muted" data-testid={`${testId}-line`}>
-          {strengthLine({ ...control, value: slider })}
-        </span>
+        <span>Strength</span>
         <input
-          type="range"
-          min={control.min}
-          max={control.max}
-          step={control.step}
-          value={slider}
+          type="text"
+          inputMode="decimal"
+          className="lora-strength-number"
+          value={draft}
           disabled={busy}
+          spellCheck={false}
+          autoComplete="off"
           aria-label="LoRA strength"
-          data-testid={`${testId}-slider`}
-          onChange={(e) => {
-            const value = Number(e.target.value);
-            setSlider(value);
-            setDraft(formatStrength(value));
-          }}
-          onPointerUp={() => commit(slider)}
-          onKeyUp={() => commit(slider)}
+          aria-invalid={problem !== null}
+          data-testid={`${testId}-number`}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commitDraft}
+          onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
         />
       </label>
-      <input
-        type="number"
-        className="lora-strength-number"
-        min={control.min}
-        max={control.max}
-        step={control.step}
-        value={draft}
-        disabled={busy}
-        aria-label="LoRA strength (number)"
-        data-testid={`${testId}-number`}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={commitDraft}
-        onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
-      />
+      <span className="muted" data-testid={`${testId}-source`}>
+        {control.source_label}
+      </span>
       {control.source === "app" && (
         <button
           type="button"
@@ -89,10 +69,14 @@ export function StrengthInput({ control, testId, name, busy, onSet }: Props) {
           Reset
         </button>
       )}
+      {problem && (
+        <span className="field-error" data-testid={`${testId}-problem`}>
+          {problem}
+        </span>
+      )}
       <span className="field-note lora-strength-note" data-testid={`${testId}-note`}>
         {control.note}
       </span>
-      {problem && <span className="field-error">{problem}</span>}
     </div>
   );
 }

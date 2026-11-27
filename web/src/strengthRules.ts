@@ -1,16 +1,15 @@
 // A LoRA's strength control (W12; the Owner's decision of 2026-11-27: "I need the strength to be adjustable in the
 // app, not with flat files."): the words it shows and how a typed value is read. Pure.
+// W12b (the Owner, 2026-11-27: "Just use an input field and default to 1.00."): one number field, -10..10, up to 3
+// decimals; a typed value outside the range is refused with a message, never clamped.
 
 import type { StrengthControl } from "./apiModels";
 
-/** A strength as the control shows it: two decimals ("0.80", "-1.25"). */
+/** A strength as the field shows it: two decimals ("1.00", "-1.25"), three when it has a third ("0.097"). */
 export function formatStrength(value: number): string {
-  return value.toFixed(2);
-}
-
-/** "Strength 0.80 · from the LoRA's file" / "· set here" / "· default". */
-export function strengthLine(c: StrengthControl): string {
-  return `Strength ${formatStrength(c.value)} · ${c.source_label}`;
+  const thousandths = Math.round(value * 1000);
+  const text = thousandths % 10 === 0 ? (thousandths / 1000).toFixed(2) : (thousandths / 1000).toFixed(3);
+  return text === "-0.00" ? "0.00" : text;
 }
 
 /** What "Reset" brings back: the LoRA's file value, else the default. */
@@ -20,15 +19,26 @@ export function resetTitle(c: StrengthControl): string {
     : `Back to the default: ${formatStrength(c.default)}`;
 }
 
-export type ParsedStrength = { value: number; clamped: boolean } | { error: string };
+/** The message under a refused entry. */
+export function strengthProblem(c: Pick<StrengthControl, "min" | "max" | "decimals">): string {
+  return `Type a number from ${c.min} to ${c.max}, with up to ${c.decimals} decimals.`;
+}
 
-/** A typed strength: a number, clamped into the control's range (the server clamps the same way). */
-export function parseStrength(text: string, c: Pick<StrengthControl, "min" | "max">): ParsedStrength {
+export type ParsedStrength = { value: number } | { error: string };
+
+const NUMBER = /^[-+]?(\d+(\.\d*)?|\.\d+)$/;
+
+/** A typed strength: a plain number in the control's range with up to its decimals ("0,75" reads as 0.75). Anything
+ * else is refused, never clamped or rounded: the server would refuse it the same way. */
+export function parseStrength(text: string, c: Pick<StrengthControl, "min" | "max" | "decimals">): ParsedStrength {
   const trimmed = text.trim().replace(",", ".");
-  const value = trimmed === "" ? Number.NaN : Number(trimmed);
-  if (!Number.isFinite(value)) return { error: `Type a number from ${c.min} to ${c.max}.` };
-  const clamped = Math.min(c.max, Math.max(c.min, value));
-  return { value: clamped, clamped: clamped !== value };
+  if (!NUMBER.test(trimmed)) return { error: strengthProblem(c) };
+  const decimals = trimmed.includes(".") ? trimmed.split(".")[1].length : 0;
+  const value = Number(trimmed);
+  if (!Number.isFinite(value) || decimals > c.decimals || value < c.min || value > c.max) {
+    return { error: strengthProblem(c) };
+  }
+  return { value: value === 0 ? 0 : value };
 }
 
 /** Whether a new value differs from the one in effect (nothing to send otherwise). */
