@@ -74,8 +74,8 @@ describe("the models a training needs", () => {
 
 describe("W17: the director's model and the training environment", () => {
   it("asks for the director with Cancel (the operation does not run without it) and names it in the bar", () => {
-    expect(declineLabel({ operation: "director", models: [], enough_space: true, text: "" })).toBe("Cancel");
-    expect(downloadPurpose({ subject: "The director" })).toBe("For the director");
+    expect(declineLabel({ operation: "director", models: [], enough_space: true, text: "", space_text: null })).toBe("Cancel");
+    expect(downloadPurpose({ running: true, state: "downloading", subject: "The director" })).toBe("For the director");
   });
   it("shows the environment's estimated size as the server words it", () => {
     const env = { label: "Training environment (Python packages and the LTX-2 trainer)", size_text: "about 80 MB", drive: "D:", free_bytes: 120_300_000_000 };
