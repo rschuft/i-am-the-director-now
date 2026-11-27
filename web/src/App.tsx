@@ -14,6 +14,7 @@ import {
   postScene,
   postSeed,
   postStartAgain,
+  discardStartImage,
   prepareImage,
   putNextScene,
   putSceneHold,
@@ -1192,7 +1193,15 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector,
       <div className="seed-actions">
         {replacing && <span className="field-note">Starting a new scene replaces the current one.</span>}
         {onCancel && (
-          <button type="button" className="secondary" onClick={onCancel}>
+          <button
+            type="button"
+            className="secondary"
+            data-testid="seed-cancel"
+            onClick={() => {
+              if (made) void discardStartImage(made.job_id).catch(() => undefined); // W7: not kept until the next launch
+              onCancel();
+            }}
+          >
             Cancel
           </button>
         )}

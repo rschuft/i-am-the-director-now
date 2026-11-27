@@ -26,6 +26,7 @@ import {
   type ToneHold,
 } from "./api";
 import { DeleteButton } from "./Delete";
+import { StoragePanel } from "./Storage";
 import { SETTINGS_TABS, nextTab, rememberTab, rememberedTab, type SettingsTab } from "./settingsTabs";
 import { ModelsInUseSection } from "./ModelsInUse";
 import { splitNote } from "./partRules";
@@ -186,6 +187,7 @@ export function SettingsDialog({ snapshot, onClose, onToneHold, tab: linked = nu
               ))}
             </section>
           )}
+          {tab === "storage" && <StoragePanel />}
           {tab === "storage" && (
             <section className="settings-section" data-testid="settings-scenes">
               <h3>Scenes</h3>

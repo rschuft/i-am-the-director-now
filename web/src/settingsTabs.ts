@@ -16,7 +16,7 @@ export const SETTINGS_TABS: SettingsTabInfo[] = [
   { id: "identity", label: "Identity and look", sections: ["Identity hold", "Hold opening look"] },
   { id: "models", label: "Models", sections: ["Models in use"] },
   { id: "prompts", label: "Prompts", sections: ["Prompts"] },
-  { id: "storage", label: "Storage", sections: ["Scenes"] },
+  { id: "storage", label: "Storage", sections: ["Disk space", "Scenes"] },
 ];
 
 export const DEFAULT_TAB: SettingsTab = "general";

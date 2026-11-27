@@ -503,6 +503,52 @@ export function removeQueued(revision: number): Promise<{ removed: number[]; que
   });
 }
 
+/** W7: the starting-image preview the Owner did not use (the panel was closed): removed now. */
+export function discardStartImage(jobId: string): Promise<StartView> {
+  return call<StartView>("/api/seed/start-image/discard", { method: "POST", body: JSON.stringify({ job_id: jobId }), headers: JSON_HEADERS });
+}
+
+// --- Settings > Storage (W7) -----------------------------------------------------------------------------------
+
+export interface StorageCategory {
+  id: string;
+  label: string;
+  purpose: string; // what it is for, in plain words
+  bytes: number;
+  files: number;
+  count: number;
+  unit: string; // what count counts (scenes, actors, trainings, versions, ...)
+  action: string | null; // the cleanup that removes from it (null: none is offered)
+  note: string | null;
+}
+
+export interface StoragePlan {
+  action: string;
+  title: string;
+  items: { label: string; bytes: number }[];
+  bytes: number;
+  kept: { label: string; reason: string }[];
+  blocked: string | null;
+}
+
+export interface StorageReport extends StoragePlan {
+  removed: number;
+  freed: number;
+  failed: string[];
+}
+
+export function fetchStorage(): Promise<{ categories: StorageCategory[]; measured_ms: number }> {
+  return call("/api/settings/storage");
+}
+
+export function fetchStoragePlan(action: string): Promise<StoragePlan> {
+  return call(`/api/settings/storage/clean/${encodeURIComponent(action)}`);
+}
+
+export function runStorageClean(action: string): Promise<StorageReport> {
+  return call("/api/settings/storage/clean", { method: "POST", body: JSON.stringify({ action }), headers: JSON_HEADERS });
+}
+
 /** W6: a scene whose opening failed starts again as a new scene (the same image, words and settings). */
 export function postStartAgain(): Promise<SeedAccepted & { direct: boolean | null; instruction: string | null }> {
   return call("/api/scene/start-again", { method: "POST", body: "{}", headers: { "Content-Type": "application/json" } });

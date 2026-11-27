@@ -2742,3 +2742,30 @@ button.link.danger-link {
   display: block;
   margin-top: 4px;
 }
+
+/* W7: Settings > Storage. */
+.storage-list {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+}
+.storage-row {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line, #2a2f37);
+}
+.storage-row > p {
+  margin: 2px 0 0;
+}
+.storage-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+.storage-size {
+  color: var(--muted, #9aa3ad);
+  font-variant-numeric: tabular-nums;
+}
+.storage-head > button {
+  margin-left: auto;
+}

@@ -285,6 +285,24 @@ def test_built_web_dist_is_served_with_the_cookie(rig, tmp_path) -> None:
     assert asset.status_code == 200 and asset.text == "console.log(1)"
 
 
+def test_storage_is_measured_on_request_and_a_cleanup_says_what_goes_then_removes_it(client, rig) -> None:
+    """W7: Settings > Storage over the API (tests/unit/test_storage.py covers each category and cleanup)."""
+    media = Path(rig.runtime.media.published_root).parent
+    preview = media / "start-images" / "start_0123456789abcdef" / "image.png"
+    preview.parent.mkdir(parents=True)
+    preview.write_bytes(b"x" * 1234)
+    view = client.get("/api/settings/storage").json()
+    got = {c["id"]: c for c in view["categories"]}
+    assert got["previews"]["bytes"] == 1234 and got["previews"]["action"] == "previews-caches"
+    assert got["trained-loras"]["action"] is None and view["measured_ms"] >= 0
+    plan = client.get("/api/settings/storage/clean/previews-caches").json()
+    assert plan["title"] == "Clear previews and caches" and plan["bytes"] == 1234 and preview.is_file()  # only listed
+    assert client.get("/api/settings/storage/clean/everything").status_code == 404
+    done = client.post("/api/settings/storage/clean", json={"action": "previews-caches"}).json()
+    assert done["removed"] == 1 and done["freed"] == 1234 and not preview.exists()
+    assert client.post("/api/settings/storage/clean", json={"action": "everything"}).status_code == 404
+
+
 def test_start_again_is_refused_plainly_without_a_failed_opening(client) -> None:
     """W6: POST /api/scene/start-again (tests/unit/test_start_again.py covers the runtime)."""
     r = client.post("/api/scene/start-again", json={})
