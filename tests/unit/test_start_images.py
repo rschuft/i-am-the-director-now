@@ -454,9 +454,7 @@ def test_the_prompts_come_from_the_guidance_files_and_an_override_replaces_them(
     fit = start_prompts.load(lib, start_prompts.FIT_TASK)
     assert fit.file == "tasks/start-fit.md" and not fit.errors
     words = start_prompts.fit_prompt(fit, "image", "left and right")
-    assert words.startswith("image 1 is a picture") and "grey bands at the left and right" in words
-    # Post-S13 W1e: the style follows the picture (a starting image may be artwork): no fixed "Photorealistic".
-    assert "photo" not in words.lower() and words.endswith("The same style as image 1 throughout.")
+    assert words.startswith("image 1 is a photograph") and "grey bands at the left and right" in words
     assert "{" not in words and "<!--" not in words
     gen = start_prompts.load(lib, start_prompts.GENERATE_TASK)
     assert start_prompts.generate_prompt(gen, "image", "A woman on a pier at dawn.", []) == "A woman on a pier at dawn."
@@ -522,7 +520,7 @@ def test_fit_runs_the_image_model_on_the_canvas_and_puts_the_original_pixels_bac
     (plan,) = job["views"]
     ew, eh = edit_size(*SIZE)
     assert (plan["width"], plan["height"]) == (ew, eh) and len(plan["images"]) == 1 and plan["steps"] == 4
-    assert plan["prompt"].startswith("image 1 is a picture") and "left and right" in plan["prompt"]
+    assert plan["prompt"].startswith("image 1 is a photograph") and "left and right" in plan["prompt"]
     result = view["result"]
     assert result["mode"] == "fit" and result["url"] == f"/api/seed/start-image/{started['job_id']}/image.png"
     assert result["box"] == {"x": 256, "y": 0, "w": 256, "h": 448} and result["size"] == list(SIZE)
@@ -838,7 +836,7 @@ def test_with_only_qwen_fit_uses_its_words_steps_and_fast_lora_but_never_the_cam
     _wait(runner)
     job = seen[0].job
     plan = job["views"][0]
-    assert job["family"] == "qwen-image-edit" and plan["prompt"].startswith("Picture 1 is a picture")
+    assert job["family"] == "qwen-image-edit" and plan["prompt"].startswith("Picture 1 is a photograph")
     assert [x["role"] for x in job["loras"]] == ["fast-sampling"] and plan["steps"] == 8 and plan["true_cfg"] == 1.0
     assert job["scheduler"] == recipe.LIGHTNING_SCHEDULER
 

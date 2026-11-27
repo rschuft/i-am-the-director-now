@@ -4,10 +4,9 @@ How this file works (imagegen/start_prompts.py): the lines below are joined with
 photo on its canvas: "image 1" for FLUX.2 [klein], "Picture 1" for Qwen-Image-Edit) and {sides} ("left and right" or
 "top and bottom"). Override: a file at the same path under <config dir>/guidance/ (an empty override is not used).
 -->
-<!-- Post-S13 W1e: the style follows the picture (a starting image may be a photograph or artwork): "picture" for
-"photograph" and "the same style as {image}" for a fixed "Photorealistic.". -->
-{image} is a picture placed on a plain grey background, with grey bands at the {sides}.
-Replace the grey bands with the rest of the same scene, continuing the picture outward to the edges of the canvas: the same place, the same ground, walls or landscape, the same light, colours, focus and camera.
-Keep everything inside the picture exactly as it is, and make its edges invisible, so that the result is one seamless picture.
+{image} is a photograph placed on a plain grey background, with grey bands at the {sides}.
+Replace the grey bands with the rest of the same scene, continuing the photograph outward to the edges of the picture: the same place, the same ground, walls or landscape, the same light, colours, focus and camera.
+Keep everything inside the photograph exactly as it is, and make its edges invisible, so that the result is one seamless photograph.
 Each person in {image} appears exactly once, where they are now.
-The same style as {image} throughout.
+Photorealistic.
+<!-- Post-S13 W1e measured a neutral wording ("picture" for "photograph", "The same style as {image} throughout." for "Photorealistic."): with Qwen-Image-Edit (Lightning-8) it left the grey bands of C2b's generated full-body photograph unpainted at both seeds tried, where this wording painted them; and this wording kept a drawn picture drawn (.local/cache/pr1/evidence/w1e). It stays until a wording passes both. -->
