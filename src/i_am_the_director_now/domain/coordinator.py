@@ -273,6 +273,7 @@ class _Revision:
     timings: dict[str, float] = field(default_factory=dict)
     appearance: str | None = None
     appearance_origin: str | None = None
+    appearance_people: int | None = None  # post-S13 W1: the appearance's typed count of people (None: unknown)
     conditioning: dict[str, Any] | None = None
     direct: bool = False  # the director is off for this submission (post-S13 D-ui)
     prompts: dict[str, str] = field(default_factory=dict)  # prompt id -> SHA-256 of what it used
@@ -318,6 +319,7 @@ class _Revision:
             slot=self.slot,
             redo=self.redo,
             part=self.part,
+            appearance_people=self.appearance_people,
         )
 
     @classmethod
@@ -333,6 +335,7 @@ class _Revision:
             appearance=r.appearance, appearance_origin=r.appearance_origin, conditioning=r.conditioning,
             direct=r.direction_mode is DirectionMode.DIRECT, prompts=dict(r.prompts or {}), references=r.references,
             recipe=r.recipe, hold_requested=r.hold_requested, slot=r.slot, redo=r.redo, part=r.part,
+            appearance_people=r.appearance_people,
         )  # fmt: skip
 
 
@@ -844,6 +847,7 @@ class Coordinator:
                 context_revision=self._take_context_revision(), revision=take.revision, requested=take.instruction,
                 appearance=take.appearance, appearance_origin=take.appearance_origin,
                 appearance_references=(take.references or {}).get("appearance_references"),
+                appearance_people=take.appearance_people,
             )  # fmt: skip
             self._set_reference_after(anchor, take.kind is RevisionKind.SEEDED_OPENING, take.appearance_origin,
                                       ev.reference, ev.reference_note)  # fmt: skip
@@ -1108,6 +1112,7 @@ class Coordinator:
         rec.director_prompt_sha256 = p.prompt_sha256
         rec.context_revision = p.context_revision
         rec.appearance, rec.appearance_origin = p.appearance, p.appearance_origin
+        rec.appearance_people = p.appearance_people
         rec.appearance_references = p.appearance_references
         rec.references = refs.with_descriptions(rec.references, p.reference_descriptions)
         if rec.references is not None and p.appearance_references:
@@ -1620,7 +1625,7 @@ class Coordinator:
             self._context = self._context.with_committed_beat(
                 context_revision=self._take_context_revision(), revision=rec.revision, requested=rec.instruction,
                 appearance=rec.appearance, appearance_origin=rec.appearance_origin,
-                appearance_references=rec.appearance_references,
+                appearance_references=rec.appearance_references, appearance_people=rec.appearance_people,
             )  # fmt: skip
         has_action = job.kind is not RevisionKind.LITERAL_ANCHOR
         rec.result = published_result(ev.bundle_id, has_action, anchor)
@@ -1658,7 +1663,7 @@ class Coordinator:
             self._context = spec.base_context.with_committed_beat(
                 context_revision=self._take_context_revision(), revision=rec.revision, requested=rec.instruction,
                 appearance=rec.appearance, appearance_origin=rec.appearance_origin,
-                appearance_references=rec.appearance_references,
+                appearance_references=rec.appearance_references, appearance_people=rec.appearance_people,
             )  # fmt: skip
             self._set_reference_after(anchor, spec.base is None, rec.appearance_origin, spec.reference,
                                       spec.reference_note)  # fmt: skip

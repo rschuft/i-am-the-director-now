@@ -570,6 +570,20 @@ _V18 = ("ALTER TABLE sessions ADD COLUMN framing_json TEXT",)
 
 _V19 = ("ALTER TABLE actor_photos ADD COLUMN portrait_json TEXT",)
 
+# --- migration 20: how many people the scene's appearance anchor describes (post-S13 W1) --------------------------------
+#
+# The appearance request asks for a typed count ("People: N", director.parse_scene_description). ``contexts`` and
+# ``scenes`` carry it next to their ``appearance``: the count of the anchor that context holds and that revision's prompt
+# started with. NULL: unknown (a free-prose description, a whole rewritten one, or an anchor of an earlier build), which
+# behaves exactly as before W1. Additive only: existing rows keep every value and get NULL.
+
+_V20 = (
+    "ALTER TABLE contexts ADD COLUMN appearance_people INTEGER"
+    " CHECK (appearance_people IS NULL OR appearance_people >= 0)",
+    "ALTER TABLE scenes ADD COLUMN appearance_people INTEGER"
+    " CHECK (appearance_people IS NULL OR appearance_people >= 0)",
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
     Migration(2, "model bundle selection per launch", _V2),
@@ -590,6 +604,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(17, "user deletes of scenes, segments and history: what went, id floors, the live scene ended", _V17),
     Migration(18, "where each scene's starting image was cut: the window and why (faces, centre or dragged)", _V18),
     Migration(19, "an actor's portrait made by their LoRA: which photo is one, and how it was rendered", _V19),
+    Migration(20, "how many people the scene's appearance anchor describes (the typed count)", _V20),
 )
 SCHEMA_VERSION = MIGRATIONS[-1].version
 

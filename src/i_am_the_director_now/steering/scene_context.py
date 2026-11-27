@@ -87,6 +87,9 @@ class SceneContext:
     # The reference set the anchor was composed from (reference_set_sha256; post-S13 I4). "": written
     # the original way, from the scene's opening image (no references supplied).
     appearance_references: str = ""
+    # Post-S13 W1: how many people the anchor describes, as the description request typed it (None: unknown, as
+    # every anchor before W1, a free-prose description and a whole rewrite are).
+    appearance_people: int | None = None
 
     def __post_init__(self) -> None:
         # Enforce the memory budget at construction; keep the most recent items.
@@ -95,6 +98,11 @@ class SceneContext:
         object.__setattr__(self, "appearance", appearance)
         if self.appearance and self.appearance_origin not in (APPEARANCE_OBSERVED, APPEARANCE_REQUESTED):
             raise ValueError(f"appearance origin must be observed or requested, not {self.appearance_origin!r}")
+        if self.appearance_people is not None and (not isinstance(self.appearance_people, int)
+                                                   or self.appearance_people < 0):  # fmt: skip
+            raise ValueError(f"appearance people must be a count or None, not {self.appearance_people!r}")
+        if not self.appearance:
+            object.__setattr__(self, "appearance_people", None)
         object.__setattr__(
             self, "user_constraints", tuple(_clip(c, MAX_ITEM_CHARS) for c in self.user_constraints[-MAX_ITEMS:])
         )
@@ -133,6 +141,7 @@ class SceneContext:
         appearance: str | None = None,
         appearance_origin: str | None = None,
         appearance_references: str | None = None,
+        appearance_people: int | None = None,
     ) -> SceneContext:
         """The next context revision after an accepted render of ``requested`` at ``revision``.
 
@@ -140,7 +149,8 @@ class SceneContext:
         to an observed fact (``observed`` stays unset until a visual check fills it). A new or
         updated appearance anchor (``appearance`` with its origin) is committed with it;
         otherwise the scene's anchor is kept unchanged. ``appearance_references``: the reference set
-        a new anchor was composed from ("" or None: none).
+        a new anchor was composed from ("" or None: none); ``appearance_people``: its typed count of people
+        (None: unknown).
         """
         changed = bool(appearance) and appearance_origin in (APPEARANCE_OBSERVED, APPEARANCE_REQUESTED)
         return SceneContext(
@@ -155,6 +165,7 @@ class SceneContext:
             appearance_origin=appearance_origin if changed else self.appearance_origin,
             appearance_revision=revision if changed else self.appearance_revision,
             appearance_references=(appearance_references or "") if changed else self.appearance_references,
+            appearance_people=appearance_people if changed else self.appearance_people,
         )
 
     def with_replaced_beat(self, *, context_revision: int, replaced: int, revision: int, requested: str) -> SceneContext:

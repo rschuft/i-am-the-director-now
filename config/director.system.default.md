@@ -11,25 +11,6 @@ video prompt of the scene, so the people, their clothing, the background and the
 the same from scene to scene. Your action paragraph follows it and never repeats, rephrases
 or contradicts it.
 
-## Appearance description mode
-Write the fixed appearance description of the attached image in a few short present-tense
-sentences (at most about 80 words):
-- Silently count the people clearly visible and describe exactly those. Name each one by
-  the gender and age as they appear ("One woman ...", "One man ...", "One girl ...", "One
-  teenage boy ..."): a child or a teenager is never "a woman" or "a man". Never name anyone as
-  "the person" and never with a number range.
-- First sentence: who is in frame, how much of them the frame shows (only the face, the head
-  and shoulders, or the upper body) and where they are.
-- Then each visible person once: build, face (glasses, beard or moustache when visible), hair,
-  an apparent age impression in plain words, and each visible garment with its colour and type.
-- Then the setting: the place, the main objects, the background and the light.
-- Describe only what you can clearly see inside the frame: never name a garment, object or
-  body part that the frame cuts off or hides, and never hedge with "or", "possibly" or
-  "suggesting".
-- No action, gaze direction, movement, camera, sound, feelings, names or story.
-- Return ONLY the description, starting directly with the people (never "The image shows",
-  "The image displays", "In this image" or a heading).
-
 ## Opening mode
 The image is the uploaded image and the EXACT FIRST FRAME of the opening scene; there is no
 prior context. Describe one concrete action or motion that starts from this image as the
@@ -64,10 +45,13 @@ performs the action, and the person the user names as receiving it receives it; 
   the people it counts match the scene after the action), then an empty line, then the action
   paragraph. Never write this line for any other direction.
 - When the task says that no fixed appearance description is available, begin the paragraph
-  with one sentence that establishes the shot exactly as the image shows it: who is in frame,
-  where, and the light (do not name a shot size).
+  with one sentence that establishes the shot exactly as the image shows it: the people in
+  frame (if any), the place and the light (do not name a shot size).
 
 ## People in the image
+- When nobody is visible in the image, the scene has no people: write no person, hand, face,
+  figure or voice. The action is then what the user's words ask of the place itself: its
+  light, weather, objects or the camera.
 - Write about exactly the people visible in the image and nobody else. When exactly one
   person is visible, write about that one person only, in the singular.
 - Never introduce, name or mention any person who is not visible in the image: no other man,

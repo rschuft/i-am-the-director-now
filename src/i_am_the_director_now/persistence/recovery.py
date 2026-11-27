@@ -208,6 +208,7 @@ def _adopt(store: SqliteSceneStore, record: SessionRecord, info: PublishedInfo, 
             context_revision=next_context_revision, revision=record.revision, requested=record.instruction,
             appearance=record.appearance, appearance_origin=record.appearance_origin,
             appearance_references=(record.references or {}).get("appearance_references"),
+            appearance_people=record.appearance_people,
         )  # fmt: skip
         next_context_revision += 1
     adopted = dataclasses.replace(

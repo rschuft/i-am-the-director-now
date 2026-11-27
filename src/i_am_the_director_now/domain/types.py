@@ -213,6 +213,8 @@ class Proposal:
     # the SHA-256 of each reference's description by the reference image's SHA-256.
     appearance_references: str | None = None
     reference_descriptions: dict[str, str] | None = None
+    # Post-S13 W1: how many people that appearance describes, as the description request typed it (None: unknown).
+    appearance_people: int | None = None
 
 
 @dataclass(frozen=True)
@@ -783,6 +785,9 @@ class SessionRecord:
     # "count": n, "text": the user's words of the whole direction (n > 1), "split": how it was split (part 1)}; None:
     # a direction that was not split (splitting off, a direct prompt, a seed prompt, a redo, or an earlier build's).
     part: dict[str, Any] | None = None
+    # Post-S13 W1: how many people ``appearance`` describes, as the description request typed it (None: unknown, or an
+    # earlier build's revision).
+    appearance_people: int | None = None
 
     @property
     def slot_id(self) -> int:

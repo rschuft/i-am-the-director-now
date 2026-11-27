@@ -42,7 +42,7 @@ from i_am_the_director_now.steering.director import (
 from i_am_the_director_now.steering.llama_server import ChatReply
 from i_am_the_director_now.steering.prompts import PromptCatalog
 
-from .schema_undo import UNDO_V19, UNDO_V18, UNDO_V10, UNDO_V11, UNDO_V12, UNDO_V13, UNDO_V14, UNDO_V15, UNDO_V16, UNDO_V17
+from .schema_undo import UNDO_V20, UNDO_V19, UNDO_V18, UNDO_V10, UNDO_V11, UNDO_V12, UNDO_V13, UNDO_V14, UNDO_V15, UNDO_V16, UNDO_V17
 from .test_api import BASE, GPU, IMAGES, REPO, SEED, TIMEOUT, Rig, _jpeg, _seed
 from .test_lora_binding import ANNA, BEN
 from .test_references_api import RefDirector, _direct
@@ -150,17 +150,17 @@ def _photo(path: Path, size=(1200, 900), color=(120, 140, 160)) -> Path:
 
 def test_the_cast_schema_and_a_schema_9_database_migrates_with_a_backup(tmp_path) -> None:
     store = _store(tmp_path)
-    assert store.schema_version() == SCHEMA_VERSION == 19
+    assert store.schema_version() == SCHEMA_VERSION == 20
     CastLibrary(tmp_path / "cast", store, caption_thread=False).create_actor("Anna")
     store.close()
     db = tmp_path / "data" / "state.sqlite3"
     conn = sqlite3.connect(db, isolation_level=None)
-    for statement in (*UNDO_V19, *UNDO_V18, *UNDO_V17, *UNDO_V16, *UNDO_V15, *UNDO_V14, *UNDO_V13, *UNDO_V12, *UNDO_V11, *UNDO_V10):
+    for statement in (*UNDO_V20, *UNDO_V19, *UNDO_V18, *UNDO_V17, *UNDO_V16, *UNDO_V15, *UNDO_V14, *UNDO_V13, *UNDO_V12, *UNDO_V11, *UNDO_V10):
         conn.execute(statement)
     conn.close()
     store = _store(tmp_path)
     try:
-        assert store.migration.from_version == 9 and store.migration.applied == (10, 11, 12, 13, 14, 15, 16, 17, 18, 19)
+        assert store.migration.from_version == 9 and store.migration.applied == (10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20)
         assert store.migration.backup is not None and store.migration.backup.name.startswith("state.sqlite3.v9-")
         assert CastRows(store).actors() == []  # the table is new and empty
         columns = {r[1] for r in store._query("PRAGMA table_info(scene_references)")}
@@ -492,8 +492,11 @@ def test_captions_and_descriptions_name_the_subject_by_apparent_age() -> None:
     # Post-S13 C2f: the gender word plainly, "person" only when the photo does not show it; "older" needs signs of age.
     assert 'write "person" only when it does not' in task and '"older" only with visible signs of age' in task
     system = (REPO / "config" / "director.system.default.md").read_text(encoding="utf-8")
-    section = system.split("## Appearance description mode", 1)[1].split("##", 1)[0]
-    assert '"One girl ..."' in section and 'a child or a teenager is never "a woman" or "a man"' in section
+    # Post-S13 W1: the description's rules live in the description request alone (the appearance request).
+    from i_am_the_director_now.steering.director import APPEARANCE_TASK
+
+    assert "a girl, a boy, a teenage girl, a teenage boy" in APPEARANCE_TASK
+    assert 'a child or a teenager is never "a woman" or "a man"' in APPEARANCE_TASK
     assert '"the girl", "the boy"' in system  # the action's short reference can follow such a description
 
 

@@ -207,6 +207,9 @@ class DirectorResult:
     # Post-S13 T1: the user's direction requests a lighting or colour change (``changes_lighting``): a requested
     # change of the scene's look, so the tone hold takes the look it produces as the scene's new anchor look.
     lighting_requested: bool = False
+    # Post-S13 W1: how many people the appearance anchor describes, as the description request typed it (None:
+    # unknown: free prose, a whole rewrite, or a scene from before W1).
+    appearance_people: int | None = None
 
 
 # -- input preparation ----------------------------------------------------------------
@@ -243,15 +246,27 @@ def neutralize_markup(text: str) -> str:
 
 
 # The shipped appearance-description request (the default of the editable prompt, post-S13 D-ui;
-# an edit lives in .local/config/appearance.request.md, see steering/prompts.py). Self-contained,
-# so an edited policy written before the anchor existed still gets a description.
+# an edit lives in .local/config/appearance.request.md, see steering/prompts.py). Self-contained:
+# since post-S13 W1 it holds every rule of the description (the system prompt has none: they leaked
+# into action replies) and asks for a counted three-part reply the application parses
+# (:func:`parse_scene_description`): the People line, one sentence per person, the Place line.
 APPEARANCE_TASK = (
     "## Current task: appearance description mode\n"
-    "The attached image is the scene's opening image. Write the scene's fixed appearance description "
-    "as the appearance description section asks: a few short sentences about the visible people (gender "
-    "as it appears, how much of them the frame shows, face, hair, clothing) and the setting and light, "
-    "describing only what is clearly visible. It is not a video prompt: no action, movement, camera, "
-    "sound or closing shot."
+    "The attached image is the scene's opening image. This task writes the scene's fixed description from it, from "
+    "what you can clearly see. It is not a video prompt: no action, movement, camera, sound or closing shot.\n"
+    "Answer in this form:\n"
+    "People: how many people are clearly visible, as a digit. Many images show nobody (a room, a street, a landscape, "
+    "objects): then the line is \"People: 0\".\n"
+    "Then one short present-tense sentence for each visible person, and none when nobody is visible: name the person "
+    "by the gender and age as they appear (a woman, a man, a girl, a boy, a teenage girl, a teenage boy; a child or a "
+    "teenager is never \"a woman\" or \"a man\"), then build, face (glasses, beard or moustache when visible), hair "
+    "and each visible garment with its colour and type.\n"
+    "Place: always, also when nobody is visible: one or two short sentences on what kind of place it is, its main "
+    "objects, the background and the light.\n"
+    "- Never name a person, garment, object or body part that the image does not show or that the frame cuts off or "
+    "hides, and never hedge with \"or\", \"possibly\" or \"suggesting\".\n"
+    "- Leave out how much of a person the frame shows, where they stand, what they do or look at, the camera, sound, "
+    "feelings, names and story: those change from shot to shot."
 )
 
 
@@ -260,8 +275,8 @@ def appearance_task_text() -> str:
 
 
 # The user turn of a description request (post-S13 I4: one per reference image, by its role). The
-# scene's own description keeps its original words.
-DESCRIBE_SCENE_TEXT = "Write the fixed appearance description."
+# scene's own description names the three parts of the reply (post-S13 W1).
+DESCRIBE_SCENE_TEXT = "Write the People line, the people's sentences and the Place line."
 DESCRIBE_TEXT = {
     "subject": (
         "Write the fixed appearance description of the person in this reference image: only that person, as "
@@ -276,11 +291,91 @@ ROLE_SCENE = "scene"  # the cache role of a description of the starting image (t
 LABELS_NOTE = "A name before a colon is the user's label for the person described after it."
 
 
+# -- the scene description's typed parts (post-S13 W1) ---------------------------------
+
+_COUNT_WORDS = {w: i for i, w in enumerate("zero one two three four five six seven eight nine ten".split())}
+# "People: 2" first (bold or bulleted, alone on its line or followed by the first sentence on the same line).
+_PEOPLE_LINE_RE = re.compile(
+    r"^[\s*_#>-]{0,6}people[\s*_]{0,4}:[\s*_]{0,4}(?P<n>\d{1,2}|" + "|".join(_COUNT_WORDS) + r")\b[\s*_]{0,4}\.?",
+    re.IGNORECASE,
+)
+# "Place:" where a line or a sentence starts; "Person 1:" labels the small director may add before a person.
+_PLACE_LABEL_RE = re.compile(r"(?:^|(?<=[\s.!?]))[*_#>-]{0,4}place[\s*_]{0,4}:[\s*_]{0,4}", re.IGNORECASE | re.MULTILINE)
+_PERSON_LABEL_RE = re.compile(r"(?:^|(?<=[\s.!?]))[*_#>-]{0,4}person\s*\d{1,2}[\s*_]{0,4}:[\s*_]{0,4}",
+                              re.IGNORECASE | re.MULTILINE)  # fmt: skip
+
+
+@dataclass(frozen=True)
+class SceneDescription:
+    """A scene description reply's three parts: the typed count, one sentence per person, the place.
+
+    The LTX text (:attr:`text`) is the people's sentences, then the place, with no labels.
+    """
+
+    people: int
+    persons: tuple[str, ...]
+    place: str
+
+    @property
+    def text(self) -> str:
+        return " ".join(part for part in (*self.persons, self.place) if part)
+
+    def canonical(self) -> str:
+        """The reply form again (what the description cache keeps, so a cached description keeps its count)."""
+        return f"People: {self.people}\n{' '.join(self.persons)}\nPlace: {self.place}".replace("\n\n", "\n")
+
+
+def _tidy_sentences(text: str) -> list[str]:
+    """``text`` as clean sentences (a line break ends one too): no list or emphasis marks, a capital first letter,
+    a closing full stop."""
+    out = []
+    for line in text.replace("**", " ").replace("__", " ").splitlines():
+        for raw in _SENTENCE_SPLIT_RE.split(" ".join(line.split())):
+            sentence = raw.strip(" *_#>-\t")
+            if not sentence:
+                continue
+            sentence = sentence[:1].upper() + sentence[1:]
+            out.append(sentence if re.search(r"[.!?][\"')\]]*$", sentence) else sentence + ".")
+    return out
+
+
+def parse_scene_description(content: str) -> SceneDescription | None:
+    """The three parts of a description reply, or ``None`` for a reply without the "People:" line (free prose: an
+    edited request that drops the form is handled as before W1).
+
+    The place is what follows "Place:"; without that label, the sentences after the first ``People`` ones. With
+    ``People: 0`` any sentence before the place belongs to the place. Labels never reach the LTX text.
+    """
+    if not isinstance(content, str):
+        return None
+    text = _THOUGHT_BLOCK_RE.sub("", content).strip()
+    fenced = _FENCE_RE.match(text)
+    if fenced:
+        text = fenced.group(1).strip()
+    match = _PEOPLE_LINE_RE.match(text)
+    if match is None:
+        return None
+    word = match.group("n").lower()
+    people = _COUNT_WORDS[word] if word in _COUNT_WORDS else int(word)
+    rest = text[match.end() :]
+    label = _PLACE_LABEL_RE.search(rest)
+    if label is not None:
+        persons_text, place_text = rest[: label.start()], rest[label.end() :]
+    else:
+        sentences = _tidy_sentences(rest)
+        persons_text, place_text = " ".join(sentences[:people]), " ".join(sentences[people:])
+    persons = _tidy_sentences(_PERSON_LABEL_RE.sub(" ", persons_text))
+    place = _tidy_sentences(_PLACE_LABEL_RE.sub(" ", place_text))
+    if people == 0:
+        persons, place = [], [*persons, *place]
+    return SceneDescription(people, tuple(persons), " ".join(place))
+
+
 def _fixed_appearance(appearance: str | None, labelled: bool = False) -> str:
     if not appearance:
         return (
             "\n\nNo fixed appearance description is available for this scene: begin your paragraph by "
-            "establishing the shot as the image shows it (who is in frame, where, and the light)."
+            "establishing the shot as the image shows it (the people in frame, if any, the place and the light)."
         )
     note = f" {LABELS_NOTE}" if labelled else ""
     return (
@@ -290,13 +385,38 @@ def _fixed_appearance(appearance: str | None, labelled: bool = False) -> str:
     )
 
 
-def opening_task_text(appearance: str | None = None, labelled: bool = False) -> str:
+def opening_task_text(appearance: str | None = None, labelled: bool = False, seed_prompt: str = "",
+                      people: int | None = None) -> str:  # fmt: skip
+    """``people``: the scene description's typed count (None: unknown); with 0 a people-free note may follow."""
     return (
         "## Current task: opening mode\n"
         "The attached image is the uploaded image and the exact first frame of the opening scene; there is "
         "no prior scene context. Write the prompt for the opening action requested by the user's seed prompt."
-        + _fixed_appearance(appearance, labelled)
+        + _fixed_appearance(appearance, labelled) + direction_notes(seed_prompt, people, opening=True)
     )
+
+
+# A person in words (post-S13 W1): a person noun, a personal pronoun, or a body part. In a scene whose description
+# counts nobody, a direction without such a word brings nobody in, and an action holding one invents a person.
+_PERSON_WORD_RE = re.compile(
+    r"\b(?:person|people|man|men|woman|women|girl|girls|boy|boys|child|children|kid|kids|figure|figures|someone"
+    r"|somebody|he|she|him|his|her|hers|hand|hands|face|faces|hair|shoulder"
+    r"|shoulders|head|fingers|posture|gaze)\b",
+    re.IGNORECASE,
+)
+NOBODY_NOTE = (
+    "Nobody is in this scene. Write only what the user's words ask for, as something that happens to the place "
+    "itself: its light, weather, objects or the camera. Write no person, hand, face, figure or voice."
+)
+
+
+def names_a_person(text: str) -> bool:
+    return bool(_PERSON_WORD_RE.search(text))
+
+
+def nobody_scene(people: int | None, user_text: str) -> bool:
+    """The scene description counts nobody and the user's words bring nobody in (the people-free note applies)."""
+    return people == 0 and not brings_new_person(user_text) and not names_a_person(user_text)
 
 
 # A direction that brings a new person into the scene (post-S13 D5c): "a second person walks in",
@@ -359,9 +479,14 @@ def changes_a_look(user_text: str) -> bool:
     return bool(_LOOK_CHANGE_RE.search(user_text))
 
 
-def direction_notes(user_text: str) -> str:
-    """Notes the application adds for directions the small director tends to get wrong (D5c)."""
+def direction_notes(user_text: str, people: int | None = None, *, opening: bool = False) -> str:
+    """Notes the application adds for directions the small director tends to get wrong (D5c).
+
+    ``people``: the scene description's typed count (post-S13 W1; None: unknown, no people-free note). An opening
+    gets only the people-free note."""
     notes = []
+    if opening:
+        return f"\n\n{NOBODY_NOTE}" if nobody_scene(people, user_text) else ""
     if brings_new_person(user_text):
         notes.append(
             "The user's direction brings a new person into the scene. This is an appearance change: begin your "
@@ -388,18 +513,22 @@ def direction_notes(user_text: str) -> str:
             "The user's direction asks for a camera move or a change of framing: describe exactly that move in "
             "one plain sentence, and do not write that the camera holds or that the framing stays."
         )
+    if nobody_scene(people, user_text):
+        notes.append(NOBODY_NOTE)
     return "".join(f"\n\n{note}" for note in notes)
 
 
 def continuation_task_text(context: SceneContext, appearance: str | None = None, instruction: str = "",
-                           labelled: bool = False) -> str:  # fmt: skip
-    """``appearance``: the anchor the prompt will start with (default: the context's)."""
-    appearance = context.appearance if appearance is None else appearance
+                           labelled: bool = False, people: int | None = None) -> str:  # fmt: skip
+    """``appearance``: the anchor the prompt will start with (default: the context's); ``people``: its typed count
+    (default: the context's)."""
+    if appearance is None:
+        appearance, people = context.appearance, context.appearance_people
     return (
         "## Current task: continuation mode\n"
         "The attached image is the current committed visual anchor. Write the prompt for the next "
         "action beat requested by the user's direction.\n\n" + neutralize_markup(context.render())
-        + _fixed_appearance(appearance, labelled) + direction_notes(instruction)
+        + _fixed_appearance(appearance, labelled) + direction_notes(instruction, people)
     )
 
 
@@ -420,15 +549,33 @@ def _shortened(text: str, limit: int) -> str:
     return head + "\u2026"
 
 
-# A subject description's sentences about the reference photo's surroundings ("The setting is ...", "The
-# light is bright."): a reference image is not a frame of the scene, so they are left out of the scene's
-# description (the background reference, or the frame itself, gives the setting).
+# A free-prose subject description's sentences about the reference photo's surroundings ("The setting is ...",
+# "The light is bright."): a reference image is not a frame of the scene, so they are left out of the scene's
+# description (the background reference, or the frame itself, gives the setting). Since post-S13 W1 a description in
+# the request's form is taken by its parts instead (a subject's people sentences, a background's place); this filter
+# is only the handling of a reply without the form (an edited request that drops it).
 _SURROUNDINGS_RE = re.compile(r"^(?:the\s+)?(?:setting|background|backdrop|lighting|light|scene|room)\b", re.I)
 
 
 def _person_only(text: str) -> str:
+    parsed = parse_scene_description(text)
+    if parsed is not None:
+        return " ".join(parsed.persons) or parsed.text
     kept = [s for s in _SENTENCE_SPLIT_RE.split(text.strip()) if s.strip() and not _SURROUNDINGS_RE.match(s.strip())]
     return " ".join(kept) or text
+
+
+def _place_only(text: str) -> str:
+    parsed = parse_scene_description(text)
+    if parsed is None:
+        return text
+    return parsed.place or parsed.text
+
+
+def described_text(text: str) -> str:
+    """A cached description as LTX text (a description in the request's form without its labels)."""
+    parsed = parse_scene_description(text)
+    return text if parsed is None else parsed.text
 
 
 def compose_reference_appearance(parts: Sequence[tuple[str, str, str]]) -> str:
@@ -461,7 +608,7 @@ def compose_reference_appearance(parts: Sequence[tuple[str, str, str]]) -> str:
         subjects.append(f"{photos[0][0]}: " + ". ".join(t for t in texts if t))
     settings = []
     for label, text in places:
-        short = _shortened(text, share)
+        short = _shortened(_place_only(text), share)
         if not re.search(r"[.!?][\"')\]]*$", short):
             short += "."
         settings.append(f"Setting ({label}): {short}")
@@ -802,6 +949,22 @@ def guard_appearance(content: str, finish_reason: str | None = None, max_chars: 
     return text
 
 
+def guard_description(content: str, finish_reason: str | None = None) -> tuple[str, int | None, str]:
+    """A description reply as ``(LTX text, typed count, what the cache keeps)`` (post-S13 W1).
+
+    The reply's three parts are parsed BEFORE the generic guard (which would drop a leading "People:" line), and the
+    guard then checks the LTX text (the people's sentences and the place, without labels). A reply without the
+    "People:" line is free prose, handled as before (count unknown). Raises :class:`GuardRejected`.
+    """
+    parsed = parse_scene_description(content)
+    if parsed is None:
+        text = guard_appearance(content, finish_reason)
+        return text, None, text
+    text = guard_appearance(parsed.text, finish_reason)
+    # The guard may have cut a long reply: the cache then keeps the cut text (its count is unknown when re-read).
+    return text, parsed.people, parsed.canonical() if text == parsed.text else text
+
+
 # -- director -------------------------------------------------------------------------
 
 
@@ -814,6 +977,8 @@ class _Described:
     prompt_sha256: str | None = None  # the appearance request revision sent (None: none sent)
     references: str | None = None  # the reference set it was composed from (post-S13 I4; None/"": none)
     descriptions: dict[str, str] | None = None  # image SHA-256 -> description SHA-256
+    people: int | None = None  # the description's typed count of people (post-S13 W1; None: unknown)
+    stored: str | None = None  # what the description cache keeps (the reply form, so the count survives)
 
 
 def _text_sha(text: str) -> str:
@@ -884,10 +1049,9 @@ class Director:
             described = self._describe_references(revision.text, references, descriptions, timeout_s)
         else:
             described = self._observed(self._describe(revision.text, url, timeout_s), source.image_sha256)
-        messages = build_messages(
-            revision.text, opening_task_text(described.text, labelled=bool(described.references)), url,
-            "Seed prompt (the user's exact words)", seed,
-        )  # fmt: skip
+        task = opening_task_text(described.text, labelled=bool(described.references), seed_prompt=seed,
+                                 people=described.people)  # fmt: skip
+        messages = build_messages(revision.text, task, url, "Seed prompt (the user's exact words)", seed)
         return self._resolve(MODE_OPENING, seed, messages, source, timeout_s, described, started)
 
     def resolve_direction(
@@ -914,7 +1078,8 @@ class Director:
         )  # fmt: skip
         url = image_data_url(data, mime)
         started = self._clock()
-        kept = _Described(context.appearance, APPEARANCE_KEPT, None, None, references=context.appearance_references)
+        kept = _Described(context.appearance, APPEARANCE_KEPT, None, None, references=context.appearance_references,
+                          people=context.appearance_people)  # fmt: skip
         if references:
             if context.appearance and context.appearance_references == references_sha256(references):
                 described = replace(kept, descriptions=self._cached_descriptions(references, descriptions))
@@ -932,7 +1097,8 @@ class Director:
             described = self._observed(self._describe(revision.text, url, timeout_s), source.image_sha256)
         messages = build_messages(
             revision.text,
-            continuation_task_text(context, described.text or "", instruction, labelled=bool(described.references)),
+            continuation_task_text(context, described.text or "", instruction, labelled=bool(described.references),
+                                   people=described.people),
             url,
             "Direction (the user's exact words)",
             instruction,
@@ -1022,9 +1188,9 @@ class Director:
             return None, "its image does not match its SHA-256", 0.0
         user_text = DESCRIBE_SCENE_TEXT if role == ROLE_SCENE else DESCRIBE_TEXT[role]
         described = self._describe(system_prompt, image_data_url(data, mime), timeout_s, user_text)
-        if described.text is not None:
-            cache.put(key, described.text)
-        return described.text, described.failure, described.ms or 0.0
+        if described.stored is not None:
+            cache.put(key, described.stored)
+        return described.stored, described.failure, described.ms or 0.0
 
     def _describe_references(self, system_prompt: str, references: Sequence[DirectorReference],
                              cache: DescriptionCache | None, timeout_s: float | None) -> _Described:  # fmt: skip
@@ -1050,7 +1216,10 @@ class Director:
             return _Described(None, None, failure, round(ms, 1), task_sha, descriptions=descriptions or None)
         # A set with an undescribed reference is composed again at the next direction (cached ones cost nothing).
         fingerprint = references_sha256(references) if not failures else f"partial:{references_sha256(references)}"
-        return _Described(composed, APPEARANCE_OBSERVED, failure, round(ms, 1), task_sha, fingerprint, descriptions)
+        # Post-S13 W1: the people it describes are its subjects (one entry per name); none: unknown.
+        subjects = {" ".join(label.split()).casefold() for role, label, _ in parts if role != "background"}
+        return _Described(composed, APPEARANCE_OBSERVED, failure, round(ms, 1), task_sha, fingerprint, descriptions,
+                          people=len(subjects) or None)  # fmt: skip
 
     def _describe_starting(self, system_prompt: str, image: Path, cache: DescriptionCache | None,
                            timeout_s: float | None) -> _Described:  # fmt: skip
@@ -1062,10 +1231,12 @@ class Director:
         except DirectorInputError:
             return _Described(None, None, "the starting image cannot be read", 0.0, task_sha)
         sha256 = hashlib.sha256(data).hexdigest()
-        text, failure, ms = self._describe_one(system_prompt, image, sha256, ROLE_SCENE, cache, timeout_s)
-        if text is None:
+        stored, failure, ms = self._describe_one(system_prompt, image, sha256, ROLE_SCENE, cache, timeout_s)
+        if stored is None:
             return _Described(None, None, failure, round(ms, 1), task_sha)
-        return _Described(text, APPEARANCE_OBSERVED, None, round(ms, 1), task_sha, "", {sha256: _text_sha(text)})
+        parsed = parse_scene_description(stored)
+        return _Described(described_text(stored), APPEARANCE_OBSERVED, None, round(ms, 1), task_sha, "",
+                          {sha256: _text_sha(stored)}, None if parsed is None else parsed.people, stored)  # fmt: skip
 
     def _describe(self, system_prompt: str, image_url: str, timeout_s: float | None,
                   user_text: str = DESCRIBE_SCENE_TEXT) -> _Described:  # fmt: skip
@@ -1076,8 +1247,9 @@ class Director:
         started = self._clock()
         try:
             reply = self._transport.chat(payload, self.request_timeout_s if timeout_s is None else timeout_s)
-            text = guard_appearance(reply.content, reply.finish_reason)
-            return _Described(text, APPEARANCE_OBSERVED, None, round((self._clock() - started) * 1000.0, 1), task_sha)
+            text, people, stored = guard_description(reply.content, reply.finish_reason)
+            return _Described(text, APPEARANCE_OBSERVED, None, round((self._clock() - started) * 1000.0, 1), task_sha,
+                              people=people, stored=stored)  # fmt: skip
         except LlamaRequestTimeout:
             failure = "timeout"
         except LlamaServerError as exc:
@@ -1102,7 +1274,7 @@ class Director:
         reply: ChatReply | None = None
         failure: str | None = None
         action = original
-        appearance, origin = described.text, described.origin
+        appearance, origin, people = described.text, described.origin, described.people
         try:
             reply = self._transport.chat(payload, self.request_timeout_s if timeout_s is None else timeout_s)
             update, body = split_appearance_update(reply.content)
@@ -1115,10 +1287,16 @@ class Director:
                     updated = None  # an unusable update keeps the scene's anchor
                 if updated and updated != appearance:
                     appearance, origin = updated, APPEARANCE_REQUESTED
+                    # A whole rewritten description may count other people (W1): only a light change keeps the count.
+                    people = people if lighting_requested else None
             for written in {described.text, appearance} - {None, ""}:
                 action = without_echo(action, written)
             if asks_for_camera_move(original):
                 action = without_static_camera(action)  # the requested move, never "holds a static frame"
+            if nobody_scene(described.people, original) and names_a_person(action):
+                # Post-S13 W1 backstop: the description counts nobody, the user's words bring nobody in, yet the
+                # action names a person: the literal user text renders instead of an invented person.
+                raise GuardRejected("person_in_empty_scene")
         except LlamaRequestTimeout:
             failure = "timeout"
         except LlamaServerError as exc:
@@ -1156,6 +1334,7 @@ class Director:
             appearance_references=described.references if appearance else None,
             reference_descriptions=described.descriptions,
             lighting_requested=lighting_requested,
+            appearance_people=people if appearance else None,
         )
 
 

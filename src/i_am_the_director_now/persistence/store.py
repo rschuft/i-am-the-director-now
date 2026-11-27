@@ -217,6 +217,7 @@ _RECORD_COLUMNS = (
     "boundary_anchor_id", "boundary_anchor_sha256", "job_id", "bundle_id", "action_id", "idle_id", "anchor_id",
     "anchor_sha256", "idle_source", "error", "timings_json", "appearance", "appearance_origin", "conditioning_json",
     "prompts_json", "references_json", "recipe_json", "hold_requested", "slot", "redo_json", "part_json",
+    "appearance_people",
 )  # fmt: skip
 # Post-S13 R1: a revision's segment slot, and whether it is its slot's active take (no ``takes`` row: the slot's
 # own revision is). SQL fragments over ``scenes s LEFT JOIN takes t ON t.slot = <SLOT>``.
@@ -236,6 +237,7 @@ def _record_values(r: SessionRecord) -> tuple[Any, ...]:
         None if not r.prompts else _json(r.prompts), None if r.references is None else _json(r.references),
         None if r.recipe is None else _json(r.recipe), None if r.hold_requested is None else int(r.hold_requested),
         r.slot, None if r.redo is None else _json(r.redo), None if r.part is None else _json(r.part),
+        r.appearance_people,
     )  # fmt: skip
 
 
@@ -263,6 +265,7 @@ def _record_from_row(row: sqlite3.Row) -> SessionRecord:
         timings_ms={k: float(v) for k, v in json.loads(row["timings_json"]).items()},
         appearance=row["appearance"],
         appearance_origin=row["appearance_origin"],
+        appearance_people=row["appearance_people"],
         conditioning=None if row["conditioning_json"] is None else json.loads(row["conditioning_json"]),
         prompts=None if row["prompts_json"] is None else json.loads(row["prompts_json"]),
         references=None if row["references_json"] is None else json.loads(row["references_json"]),
@@ -439,9 +442,11 @@ class SqliteSceneStore:
     def _insert_context(self, db: sqlite3.Connection, ctx: SceneContext, now: str) -> None:
         inserted = db.execute(
             "INSERT OR IGNORE INTO contexts (context_revision, epoch, anchor_revision, summary, appearance,"
-            " appearance_origin, appearance_revision, references_sha256, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " appearance_origin, appearance_revision, references_sha256, appearance_people, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (ctx.context_revision, ctx.epoch, ctx.anchor_revision, ctx.summary, ctx.appearance or None,
-             ctx.appearance_origin or None, ctx.appearance_revision or None, ctx.appearance_references or None, now),
+             ctx.appearance_origin or None, ctx.appearance_revision or None, ctx.appearance_references or None,
+             ctx.appearance_people, now),
         ).rowcount  # fmt: skip
         if not inserted:
             return
@@ -996,4 +1001,5 @@ class SqliteSceneStore:
                 appearance_origin=row["appearance_origin"] or "",
                 appearance_revision=row["appearance_revision"] or 0,
                 appearance_references=row["references_sha256"] or "",
+                appearance_people=row["appearance_people"],
             )

@@ -518,6 +518,7 @@ def proposal_from(result: DirectorResult) -> Proposal:
         appearance_prompt_sha256=result.appearance_prompt_sha256,
         appearance_references=getattr(result, "appearance_references", None),
         reference_descriptions=getattr(result, "reference_descriptions", None),
+        appearance_people=getattr(result, "appearance_people", None),
     )
 
 
