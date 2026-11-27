@@ -28,6 +28,7 @@ export function postSeed(
   hold = false,
   frame: FrameBox | null = null,
   startImage: string | null = null, // a Fit or Generate result instead of the image
+  download: boolean | null = null, // the Owner's answer to downloading the models the scene needs (null: ask)
 ): Promise<SeedAccepted> {
   const form = new FormData();
   if (startImage) form.append("start_image", startImage);
@@ -41,6 +42,7 @@ export function postSeed(
   if (cast.length > 0) form.append("cast", JSON.stringify(cast)); // actors after the references
   if (hold) form.append("hold", "true"); // the new scene's "Hold" switch
   if (frame) form.append("frame", JSON.stringify(frame)); // the crop window the Owner moved
+  if (download !== null) form.append("download", download ? "true" : "false");
   return call<SeedAccepted>("/api/seed", {
     method: "POST",
     body: form,
@@ -60,6 +62,7 @@ export function postStartImage(
   mode: "fit" | "generate",
   attempt: number,
   input: { image?: File | null; text?: string; cast?: string[]; fitMode?: FitMode },
+  download: boolean | null = null, // the answer to downloading the models it needs (null: ask)
 ): Promise<StartView> {
   const form = new FormData();
   form.append("mode", mode);
@@ -70,6 +73,7 @@ export function postStartImage(
     form.append("text", input.text ?? "");
     if (input.cast && input.cast.length > 0) form.append("cast", JSON.stringify(input.cast));
   }
+  if (download !== null) form.append("download", download ? "true" : "false");
   return call<StartView>("/api/seed/start-image", { method: "POST", body: form });
 }
 
@@ -145,8 +149,9 @@ export function discardStartImage(jobId: string): Promise<StartView> {
 }
 
 /** W6: a scene whose opening failed starts again as a new scene (the same image, words and settings). */
-export function postStartAgain(): Promise<SeedAccepted & { direct: boolean | null; instruction: string | null }> {
-  return call("/api/scene/start-again", { method: "POST", body: "{}", headers: { "Content-Type": "application/json" } });
+export function postStartAgain(download: boolean | null = null): Promise<SeedAccepted & { direct: boolean | null; instruction: string | null }> {
+  const body = download === null ? "{}" : JSON.stringify({ download });
+  return call("/api/scene/start-again", { method: "POST", body, headers: { "Content-Type": "application/json" } });
 }
 
 /** Make a failed direction again (a new revision, first in line). */
@@ -166,10 +171,15 @@ export function clearQueue(reason: QueueClearReason): Promise<{ cleared: number;
   });
 }
 
-export function postScene(instruction: string, direct = false, hold: boolean | null = null): Promise<SceneAccepted> {
+export function postScene(
+  instruction: string,
+  direct = false,
+  hold: boolean | null = null,
+  download: boolean | null = null, // the answer to downloading the models it needs (null: ask)
+): Promise<SceneAccepted> {
   return call<SceneAccepted>("/api/scene", {
     method: "POST",
-    body: JSON.stringify(hold === null ? { instruction, direct } : { instruction, direct, hold }),
+    body: JSON.stringify({ instruction, direct, ...(hold === null ? {} : { hold }), ...(download === null ? {} : { download }) }),
     headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey() },
   });
 }
@@ -190,8 +200,9 @@ export function postRedo(
   instruction: string,
   direct = false,
   hold: boolean | null = null,
+  download: boolean | null = null,
 ): Promise<RedoAccepted> {
-  const body = hold === null ? { slot, instruction, direct } : { slot, instruction, direct, hold };
+  const body = { slot, instruction, direct, ...(hold === null ? {} : { hold }), ...(download === null ? {} : { download }) };
   return call<RedoAccepted>("/api/scene/redo", {
     method: "POST",
     body: JSON.stringify(body),

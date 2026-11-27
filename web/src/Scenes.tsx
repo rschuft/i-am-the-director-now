@@ -26,6 +26,8 @@ import { entryDeleteAction } from "./deleteRules";
 import { directionHoldDefault, HOLD_LABEL, HOLD_TOOLTIP, holdNote, holdPill } from "./holdRules";
 import { historyModelIds, historyModelLine } from "./sceneModelRules";
 import { lengthText, partLabel } from "./partRules";
+import { isWaiting, WAITING_DIRECTION } from "./downloadRules";
+import { useModelsGate } from "./ModelsGate";
 import { activeSlotOf, bodyNote, redoBlocked, redoKind, switchNote, takeLabel, takeOf } from "./takeRules";
 import {
   exportActive,
@@ -335,6 +337,7 @@ function RedoForm({
   const [hold, setHold] = useState<boolean>(directionHoldDefault(sceneHold));
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const gate = useModelsGate();
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -342,7 +345,15 @@ function RedoForm({
     setSending(true);
     setError(null);
     try {
-      await postRedo(slot.slot, text.trim(), !directorOn, slot.latest && sceneHold ? hold : null);
+      const done = await gate(
+        (download) => postRedo(slot.slot, text.trim(), !directorOn, slot.latest && sceneHold ? hold : null, download),
+        { declineSends: true }, // no: 10 s segments for this scene, or the take not held
+      );
+      if (done === null) return;
+      if (isWaiting(done)) {
+        setError(WAITING_DIRECTION);
+        return;
+      }
       onDone();
     } catch (err) {
       setError(message(err));

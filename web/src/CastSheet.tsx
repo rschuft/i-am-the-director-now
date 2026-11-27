@@ -1,7 +1,8 @@
 // An actor's reference sheet.
 
 import { useState } from "react";
-import { cancelSheet, makeSheet, redoSheetView, setSheetSources, useAllSheetViews, useSheetView } from "./api";
+import { cancelSheet, type CastView, fetchCast, makeSheet, redoSheetView, setSheetSources, useAllSheetViews, useSheetView } from "./api";
+import { useModelsGate } from "./ModelsGate";
 import {
   initialPick,
   newestFirst,
@@ -24,6 +25,9 @@ import type { TrainingPanelProps } from "./CastTraining";
 // --- the reference sheet ------------------------------------------------------------
 
 export function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
+  // A sheet asks for the models it needs first (the image-edit model; BiRefNet for cut-out photos): no makes none.
+  const modelsGate = useModelsGate();
+  const make = (send: (download: boolean | null) => Promise<CastView>) => run(async () => (await modelsGate(send)) ?? fetchCast());
   const sheets = view.sheets;
   const running = sheets?.running ?? null;
   const mine = running && running.actor_id === actor.actor_id ? running : null;
@@ -57,7 +61,7 @@ export function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
           data-testid="actor-make-sheet"
           disabled={busy || !gate.enabled || outfitError !== null}
           title="Render a reference sheet of this actor from their photos, here on this PC: a face close-up and front, three-quarter, side and back views"
-          onClick={() => void run(() => makeSheet(actor.actor_id, offered ? outfitToSend(outfit) : null))}
+          onClick={() => void make((download) => makeSheet(actor.actor_id, offered ? outfitToSend(outfit) : null, download))}
         >
           {made ? "Make the sheet again" : "Make reference sheet"}
         </button>
@@ -207,7 +211,7 @@ export function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
                   data-testid="sheet-redo"
                   disabled={busy || !gate.enabled}
                   title="Render this view again with a new seed"
-                  onClick={() => void run(() => redoSheetView(actor.actor_id, v.kind))}
+                  onClick={() => void make((download) => redoSheetView(actor.actor_id, v.kind, undefined, download))}
                 >
                   {v.made ? "Redo" : "Make"}
                 </button>
@@ -304,8 +308,8 @@ export function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
               onClick={() => {
                 const chosen = picking;
                 setPicking(null);
-                void run(() =>
-                  redoSheetView(actor.actor_id, chosen.kind, { face: chosen.face!, outfit: pickOutfitPhoto ? chosen.outfit : null }),
+                void make((download) =>
+                  redoSheetView(actor.actor_id, chosen.kind, { face: chosen.face!, outfit: pickOutfitPhoto ? chosen.outfit : null }, download),
                 );
               }}
             >

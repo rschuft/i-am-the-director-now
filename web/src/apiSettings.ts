@@ -139,18 +139,18 @@ export interface GpuRecovery {
 }
 
 /** The starting-image panel opened or closed, with its Hold choice (the GPU prepares the next scene). */
-export function putNextScene(preparing: boolean, hold: boolean): Promise<{ gpu: GpuView | null }> {
+export function putNextScene(preparing: boolean, hold: boolean, download: boolean | null = null): Promise<{ gpu: GpuView | null }> {
   return call<{ gpu: GpuView | null }>("/api/next-scene", {
     method: "PUT",
-    body: JSON.stringify({ preparing, hold }),
+    body: JSON.stringify(download === null ? { preparing, hold } : { preparing, hold, download }),
     headers: { "Content-Type": "application/json" },
   });
 }
 
-export function putSceneHold(enabled: boolean): Promise<{ hold: SceneHold }> {
+export function putSceneHold(enabled: boolean, download: boolean | null = null): Promise<{ hold: SceneHold }> {
   return call<{ hold: SceneHold }>("/api/scene/hold", {
     method: "PUT",
-    body: JSON.stringify({ enabled }),
+    body: JSON.stringify(download === null ? { enabled } : { enabled, download }),
     headers: { "Content-Type": "application/json" },
   });
 }
@@ -171,10 +171,14 @@ export function putToneHold(enabled: boolean): Promise<{ tone_hold: ToneHold }> 
   });
 }
 
-export function putIdentityHold(enabled: boolean, mechanism?: string): Promise<{ identity_hold: IdentityHold }> {
+export function putIdentityHold(
+  enabled: boolean,
+  mechanism?: string,
+  download: boolean | null = null,
+): Promise<{ identity_hold: IdentityHold }> {
   return call<{ identity_hold: IdentityHold }>("/api/settings/identity-hold", {
     method: "PUT",
-    body: JSON.stringify(mechanism ? { enabled, mechanism } : { enabled }),
+    body: JSON.stringify({ enabled, ...(mechanism ? { mechanism } : {}), ...(download === null ? {} : { download }) }),
     headers: { "Content-Type": "application/json" },
   });
 }

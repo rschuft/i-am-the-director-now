@@ -24,13 +24,13 @@ import {
   type ModelsOfferLike,
   modelsOfferFrom,
   movingAverage,
-  neededModelText,
   preparedHeadline,
   trainingFraction,
   trainingProgressParts,
   trainingSetText,
   trainState,
 } from "./castRules";
+import { ModelsQuestion } from "./ModelsQuestion";
 
 // --- training ----------------------------------------------------------------------
 
@@ -103,36 +103,14 @@ export function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
         )}
       </div>
       {offer && !mine && (
-        <div className="cast-train-confirm" role="group" aria-label="Models the training needs" data-testid="actor-train-confirm" data-enough={String(offer.enough_space)}>
+        // The one question every operation asks (ModelsQuestion), here where Train was pressed.
+        <ModelsQuestion offer={offer} testid="actor-train-confirm" busy={busy} decline="Cancel" onDownload={() => void train(true)} onDecline={decline}>
           {failed && (
             <p className="field-error" data-testid="actor-train-download-failed" data-kind={failed.kind}>
               {failed.message}
             </p>
           )}
-          <p data-testid="actor-train-confirm-text">{offer.text}</p>
-          <ul className="cast-train-confirm-models">
-            {offer.models.map((m) => (
-              <li key={m.label} data-testid="actor-train-confirm-model">
-                {neededModelText(m)}
-              </li>
-            ))}
-          </ul>
-          {!offer.enough_space && offer.space_text && (
-            <p className="ref-warning" data-testid="actor-train-confirm-space">
-              {offer.space_text}
-            </p>
-          )}
-          <div className="cast-train-confirm-actions">
-            {offer.enough_space && (
-              <button type="button" className="primary small" data-testid="actor-train-confirm-download" disabled={busy} onClick={() => void train(true)}>
-                Download
-              </button>
-            )}
-            <button type="button" className="secondary small" data-testid="actor-train-confirm-cancel" disabled={busy} onClick={decline}>
-              Cancel
-            </button>
-          </div>
-        </div>
+        </ModelsQuestion>
       )}
       {downloading && (
         <div className="cast-training-progress" role="status" data-testid="actor-train-download-progress" data-state={downloading.state}>

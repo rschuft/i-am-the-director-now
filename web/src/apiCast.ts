@@ -265,6 +265,7 @@ export interface SheetsView {
     fast: { id: string; steps: number } | null; // a fast-sampling (Lightning) LoRA in use
   } | null;
   available: boolean;
+  download?: boolean; // no image model, but Make reference sheet asks to download one first
   note: string | null;
   rejected: { id: string; reason: string }[];
   paused_note: string | null;
@@ -467,20 +468,25 @@ export function setTrainingBackgrounds(mode: string): Promise<CastView> {
 
 /** Make the actor's reference sheet (every view; the job runs in the background); dressed
  *  in ``outfit`` when given (null or blank: the photos' clothes). */
-export function makeSheet(actorId: string, outfit: string | null = null): Promise<CastView> {
+export function makeSheet(actorId: string, outfit: string | null = null, download: boolean | null = null): Promise<CastView> {
   return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/sheet`, {
     method: "POST",
-    body: outfit === null ? "{}" : JSON.stringify({ outfit }),
+    body: JSON.stringify({ ...(outfit === null ? {} : { outfit }), ...(download === null ? {} : { download }) }),
     headers: JSON_HEADERS,
   });
 }
 
 /** Render one view of the actor's sheet again (a new seed); optionally from the photos the
  *  user picked (``face``, and ``outfit`` or null for none); without a pick the app chooses them. */
-export function redoSheetView(actorId: string, kind: string, pick?: { face: string; outfit: string | null }): Promise<CastView> {
+export function redoSheetView(
+  actorId: string,
+  kind: string,
+  pick?: { face: string; outfit: string | null },
+  download: boolean | null = null,
+): Promise<CastView> {
   return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/sheet/views/${encodeURIComponent(kind)}/redo`, {
     method: "POST",
-    body: pick ? JSON.stringify({ face: pick.face, outfit: pick.outfit }) : "{}",
+    body: JSON.stringify({ ...(pick ? { face: pick.face, outfit: pick.outfit } : {}), ...(download === null ? {} : { download }) }),
     headers: JSON_HEADERS,
   });
 }

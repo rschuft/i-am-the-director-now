@@ -86,6 +86,8 @@ import { FitModes, StartImage, StartModes, useStartView } from "./StartImage";
 import { canStart, MODE_HELP, type StartMode, type StartResultView } from "./startRules";
 import type { FrameBox } from "./framingRules";
 import { UploadNotes, uploadNote, uploadProblem } from "./UploadNote";
+import { isWaiting, WAITING_DIRECTION, WAITING_HOLD, WAITING_SCENE } from "./downloadRules";
+import { DOWNLOAD_DONE_EVENT, useModelsGate } from "./ModelsGate";
 import { PICKER_ACCEPT } from "./uploadSizing";
 
 const MAX_TEXT = 2000;
@@ -187,6 +189,12 @@ export function App() {
   const live = usePlayback(); // the current scene
   const archive = usePlayback(); // an earlier scene, watched view-only
   const [model, dispatch] = useSceneFeed(live.send);
+  useEffect(() => {
+    // A model download finished and what waited for it ran (a switch turned on, a scene started): read the scene again.
+    const done = () => dispatch({ type: "resync" });
+    window.addEventListener(DOWNLOAD_DONE_EVENT, done);
+    return () => window.removeEventListener(DOWNLOAD_DONE_EVENT, done);
+  }, [dispatch]);
   const [viewing, setViewing] = useState<SceneDetail | null>(null);
   const [viewError, setViewError] = useState<string | null>(null);
   const playback = viewing ? archive : live;
@@ -825,10 +833,16 @@ function DirectionBar({
   const [holdError, setHoldError] = useState<string | null>(null);
   useEffect(() => setHoldOn(sceneHoldOn), [sceneHoldOn, model.snapshot?.epoch]);
   const holdHint = enabled ? holdUnavailableHint(sceneHold, holdOn) : null;
+  const gate = useModelsGate();
   const switchScene = async (on: boolean) => {
     setHoldError(null);
     try {
-      await putSceneHold(on);
+      const result = await gate((download) => putSceneHold(on, download));
+      if (result === null || (result as { declined?: boolean }).declined) return; // no: the switch stays off
+      if (isWaiting(result)) {
+        setHoldError(WAITING_HOLD);
+        return; // on when the image model is there (the scene is read again then)
+      }
       setHoldOn(on);
       onHoldChanged();
     } catch (err) {
@@ -854,7 +868,15 @@ function DirectionBar({
     setNote(null);
     const direct = !directorOn; // as set at the moment of submitting
     try {
-      const accepted = await postScene(instruction, direct, sceneHold ? holdOn : null);
+      const accepted = await gate((download) => postScene(instruction, direct, sceneHold ? holdOn : null, download), {
+        declineSends: true, // no: 10 s segments for this scene, or the direction not held
+      });
+      if (accepted === null) return;
+      if (isWaiting(accepted)) {
+        setText("");
+        setNote({ text: WAITING_DIRECTION, error: false, revision: null });
+        return;
+      }
       setText("");
       setHoldOn(sceneHoldOn); // the next direction starts from the scene's switch again
       onSubmitted(accepted.revision, accepted.epoch, accepted.status, accepted.instruction, direct);
@@ -994,11 +1016,18 @@ function DirectionBar({
 function StartAgain({ view, onStarted }: { view: FailedOpeningView; onStarted: (accepted: Started) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [waiting, setWaiting] = useState(false);
+  const gate = useModelsGate();
   const again = async () => {
     setBusy(true);
     setError(null);
     try {
-      const accepted = await postStartAgain();
+      const accepted = await gate((download) => postStartAgain(download), { declineSends: true });
+      if (accepted === null) return;
+      if (isWaiting(accepted)) {
+        setWaiting(true); // the scene starts by itself when the models are there (the bar shows the download)
+        return;
+      }
       onStarted({ ...accepted, seedPrompt: accepted.instruction, direct: Boolean(accepted.direct) });
     } catch (err) {
       setError(message(err));
@@ -1011,10 +1040,10 @@ function StartAgain({ view, onStarted }: { view: FailedOpeningView; onStarted: (
       <p>
         <strong>The opening failed.</strong> {view.reason}
       </p>
-      <button type="button" className="primary" data-testid="start-again" disabled={busy} onClick={() => void again()}>
+      <button type="button" className="primary" data-testid="start-again" disabled={busy || waiting} onClick={() => void again()}>
         {busy ? "Starting…" : START_AGAIN_TEXT}
       </button>
-      <span className="field-note">{START_AGAIN_HINT} Or choose another image below.</span>
+      <span className="field-note">{waiting ? WAITING_SCENE : `${START_AGAIN_HINT} Or choose another image below.`}</span>
       {error && (
         <p className="field-error" data-testid="start-again-error">
           {error}
@@ -1060,12 +1089,40 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector,
   const [drafts, setDrafts] = useState<DraftReference[]>([]);
   const [cast, setCast] = useState<string[]>([]);
   const [hold, setHold] = useState(false); // the new scene's "Hold" switch (off by default)
+  const gate = useModelsGate();
+  const [holdWaiting, setHoldWaiting] = useState(false); // its image model downloads; on when it is there
+  useEffect(() => {
+    if (!holdWaiting) return;
+    const done = (event: Event) => {
+      if ((event as CustomEvent<{ operation?: string }>).detail?.operation !== "hold") return;
+      setHoldWaiting(false);
+      setHold(true);
+    };
+    window.addEventListener(DOWNLOAD_DONE_EVENT, done);
+    return () => window.removeEventListener(DOWNLOAD_DONE_EVENT, done);
+  }, [holdWaiting]);
+  // Turning the new scene's switch on asks for the image model first (no: it stays off).
+  const switchHold = async (on: boolean) => {
+    if (!on) {
+      setHold(false);
+      return;
+    }
+    try {
+      const result = await gate((download) => putNextScene(true, true, download));
+      if (result === null) return;
+      if (isWaiting(result)) setHoldWaiting(true);
+      else setHold(true);
+    } catch (err) {
+      setError(message(err));
+    }
+  };
   const [mode, setMode] = useState<StartMode>("fill"); // Fill (the cut), Fit or Generate
   const [jobMode, setJobMode] = useState<"fit" | "generate">("fit"); // the last of the two picked (kept mounted)
   const [startView, setStartView, startError] = useStartView();
   const [made, setMade] = useState<StartResultView | null>(null); // the Fit / Generate picture shown
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null); // a start that waits for its models
   const draftProblem = drafts.length > 0 ? setProblem(drafts) : null;
 
   // While this panel is open the GPU prepares the next scene (its bundle; the image model when Hold is
@@ -1086,6 +1143,7 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector,
   const ready = canStart(mode, file, made, startRunning) && !preparing;
   const choose = async (chosen: File | null) => {
     const turn = ++picked.current;
+    setNote(null);
     setFile(null);
     setFileNote(null);
     setFileProblem(null);
@@ -1114,10 +1172,14 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector,
     try {
       const seedPrompt = prompt.trim() ? prompt : null;
       const direct = seedPrompt !== null && !directorOn; // as set at the moment of submitting
-      const accepted =
-        mode === "fill" || !made
-          ? await postSeed(file, prompt, direct, drafts, cast, hold, frame)
-          : await postSeed(null, prompt, direct, drafts, cast, hold, null, made.job_id);
+      const accepted = await gate(
+        (download) =>
+          mode === "fill" || !made
+            ? postSeed(file, prompt, direct, drafts, cast, hold, frame, null, download)
+            : postSeed(null, prompt, direct, drafts, cast, hold, null, made.job_id, download),
+        { declineSends: true }, // no: 10 s segments, not held, or (the official transformer) not started
+      );
+      if (accepted === null) return;
       setFile(null);
       setFileNote(null);
       setHold(false);
@@ -1128,6 +1190,10 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector,
       setDrafts([]);
       setCast([]);
       if (fileInput.current) fileInput.current.value = "";
+      if (isWaiting(accepted)) {
+        setNote(WAITING_SCENE); // the server starts the scene when the models are there (the bar shows the download)
+        return;
+      }
       onStarted({ ...accepted, seedPrompt, direct });
     } catch (err) {
       setError(message(err));
@@ -1216,7 +1282,7 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector,
         {showDirector && <DirectorSwitch on={directorOn} onChange={onDirector} testId="seed-director-switch" />}
         <HoldSwitch
           on={hold}
-          onChange={setHold}
+          onChange={(on) => void switchHold(on)}
           testId="seed-hold"
           label={HOLD_LABEL}
           title={`The new scene's switch (experimental). ${HOLD_TOOLTIP}`}
@@ -1225,6 +1291,11 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector,
           {sending ? "Uploading…" : "Start scene"}
         </button>
       </div>
+      {note && !error && (
+        <p className="field-note" data-testid="seed-waiting">
+          {note}
+        </p>
+      )}
       {error && <p className="field-error">{error}</p>}
     </form>
   );

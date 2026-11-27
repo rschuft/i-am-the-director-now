@@ -4,7 +4,9 @@
 // by the director in the background and stay editable. Everything is read and written through the local API.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { type CastView, createActor, fetchCast, type IdentityHold } from "./api";
+import { answerDetection, type CastView, createActor, fetchCast, type IdentityHold } from "./api";
+import { modelsOfferFrom } from "./downloadRules";
+import { DOWNLOAD_DONE_EVENT, useModelsAsk } from "./ModelsGate";
 import { captionProgressText } from "./castRules";
 import { publishCastActors } from "./castStore";
 import { ActorEditor, ActorList } from "./CastActor";
@@ -47,6 +49,14 @@ export function CastScreen({ onClose, hasScene = false, hold = null }: CastScree
     void load();
   }, [load]);
 
+  // A model download ended (the face detector found the waiting photos' faces; a sheet or a training started).
+  useEffect(() => {
+    const done = () => void load();
+    window.addEventListener(DOWNLOAD_DONE_EVENT, done);
+    return () => window.removeEventListener(DOWNLOAD_DONE_EVENT, done);
+  }, [load]);
+  const askModels = useModelsAsk();
+
   // Every view read here reaches the scene pickers (an actor added, deleted, cropped or trained).
   useEffect(() => {
     if (view?.actors) publishCastActors(view.actors);
@@ -79,6 +89,8 @@ export function CastScreen({ onClose, hasScene = false, hold = null }: CastScree
     try {
       const next = await change();
       setView(next);
+      // A photo added without the face detector asks once whether to download it (no: boxes drawn by hand).
+      if (modelsOfferFrom(next)?.operation === "detection") await askModels(next, (download) => answerDetection(download));
       return next;
     } catch (err) {
       setError(message(err));

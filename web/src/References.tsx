@@ -58,6 +58,9 @@ import { canPick, FACE_ONLY_HELP, faceLabel, personText, pickerOpen, pickerTitle
 import { useCastActors } from "./castStore";
 import { UploadNotes, uploadNote, uploadProblem } from "./UploadNote";
 import { PICKER_ACCEPT } from "./uploadSizing";
+import { answerDetection } from "./api";
+import { modelsOfferFrom } from "./downloadRules";
+import { useModelsAsk } from "./ModelsGate";
 
 const ACCEPT = PICKER_ACCEPT; // the server's formats and the ones the page converts
 
@@ -79,13 +82,16 @@ export function ReferencePanel({ view, onChanged }: PanelProps) {
   const { cast, photos } = parts(slots);
   const bound = slots.some((slot) => slot.lora);
 
+  const askModels = useModelsAsk();
   const run = async (change: () => Promise<unknown>) => {
     if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      await change();
+      const next = await change();
       onChanged();
+      // A picture added without the face detector asks once whether to download it (no: the box is drawn by hand).
+      if (modelsOfferFrom(next)?.operation === "detection") await askModels(next, (download) => answerDetection(download));
     } catch (err) {
       setError(errorText(err));
     } finally {

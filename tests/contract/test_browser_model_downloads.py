@@ -1,0 +1,278 @@
+"""Browser contract (W16): every operation that needs a model that is not on disk asks with the one question, downloads
+it, verifies it and goes ahead; a no means that operation does not happen. Headless Microsoft Edge.
+
+The cast contract's app (``test_browser_cast.py``: the real runtime, API and built page, fake services) with the app's
+shared download service over the fixture models of ``tests/unit/download_fakes.py`` (one small model per operation,
+served by a local fake HTTP server: no Hugging Face, no token, no GPU). A model counts as installed when its fixture file
+is at its place: the renderer predicts lengths with the length model, Preserve styling finds its image model, the models
+are selected again with the downloaded adapter (the app's reload path, no restart), the cast's detector is built once the
+face detector is there. Covers (1) automatic lengths at a scene start, (2) the scene's Preserve styling switch, (5)
+identity hold in Settings and (7) face detection in the Cast, each through the same question component and the one
+download bar.
+
+Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves the screenshots.
+"""
+
+import importlib.util
+import sys
+import threading
+import time
+from pathlib import Path
+
+from i_am_the_director_now.cast.library import CastLibrary
+from i_am_the_director_now.domain.runtime import SceneRuntime
+from i_am_the_director_now.domain.runtime_bundles import GpuSelection, HoldOptions
+from i_am_the_director_now.inference.protocol import LengthResult
+from i_am_the_director_now.models.reference_adapter import UNAVAILABLE_NO_ADAPTER, ReferenceAdapterInfo
+from i_am_the_director_now.models.reference_sheet import UNAVAILABLE_NO_SHEET_LORA
+from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
+from i_am_the_director_now.settings import Settings
+from i_am_the_director_now.steering.prompts import PromptCatalog
+
+HERE = Path(__file__).resolve().parent
+UNIT = HERE.parent / "unit"
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+cast_contract = _load("browser_cast", HERE / "test_browser_cast.py")
+player = cast_contract.player
+pytestmark = player.pytestmark
+edge = player.edge
+clips = player.clips
+expect = player.expect
+download_fakes = _load("download_fakes", UNIT / "download_fakes.py")
+_shot = cast_contract._shot
+TIMEOUT = player.TIMEOUT
+HOLD_MSR = "ltx25-distilled@feedfacecafe"
+
+
+class LengthClipRenderer(player.ClipRenderer):
+    """The clip renderer with the worker's length port: a prediction once the length model is on disk."""
+
+    def __init__(self, clips_, head_installed) -> None:  # noqa: ANN001
+        super().__init__(clips_)
+        self.head_installed = head_installed
+
+    def predict_length(self, request, *, timeout_s: float) -> LengthResult:  # noqa: ANN001
+        if not self.head_installed():
+            return LengthResult(request.job_id, None, "the duration head is not installed", None, 1.0)
+        return LengthResult(request.job_id, 6.0, None, "fixture-head@0123456789ab", 1.0)
+
+
+class Stills:
+    """Preserve styling's image model: there once the klein fixture is on disk (nothing is made in these tests)."""
+
+    def __init__(self, installed) -> None:  # noqa: ANN001
+        self.installed = installed
+
+    def model(self):  # noqa: ANN201
+        from i_am_the_director_now.imagegen import detect
+        from i_am_the_director_now.imagegen import still
+
+        if not self.installed():
+            return None, still.NO_KLEIN
+        return detect.ImageModel("klein", still.FAMILY, detect.DIFFUSERS, "x", "x", "Flux2KleinPipeline", None, 1, "t"), "ok"
+
+    def view(self) -> dict:
+        return {"available": self.installed(), "note": None if self.installed() else "no image model", "model": None,
+                "resident": False, "last": None}  # fmt: skip
+
+    def release(self, reason: str) -> None:
+        pass
+
+    def preload(self, width, height, work_dir):  # noqa: ANN001, ANN201
+        from i_am_the_director_now.imagegen.still import StillUnavailable
+
+        raise StillUnavailable("no_image_model", "not in this contract")
+
+
+ADAPTER = ReferenceAdapterInfo(  # as tests/unit/byte_scenario.py's (a header-checked MSR adapter's record)
+    id="licon-msr-v2", sha256="ab" * 32, ref="downloaded/video/ltx-2.5/lora/licon-msr-v2/msr.safetensors",
+    method="Licon MSR (Multiple Subject Reference) for LTX-2.5", embedding_keys=(("slot", "msr.slot"),),
+    embedding_dim=128, frequencies=16,
+)  # fmt: skip
+
+
+class App(cast_contract.App):
+    def __init__(self, root: Path, clips_: list[Path], hub, *, preinstall=()) -> None:  # noqa: ANN001
+        super().__init__(root, clips_)
+        self.hub = hub
+        self.preinstall = tuple(preinstall)
+        self.settings_ = Settings(repo_root=root, port=self.port)
+        self.renderer = LengthClipRenderer(clips_, lambda: download_fakes.installed(self.settings_, "duration-head"))
+        self.reselected = 0
+
+    def hold_options(self) -> HoldOptions:
+        if not download_fakes.installed(self.settings_, "licon-msr-v2"):
+            return HoldOptions(None, UNAVAILABLE_NO_ADAPTER, None, UNAVAILABLE_NO_SHEET_LORA, None, None)
+        return HoldOptions(ADAPTER, "MSR", None, UNAVAILABLE_NO_SHEET_LORA, {False: player.GPU, "msr": HOLD_MSR}, None)
+
+    def reselect(self, picks=None) -> GpuSelection:  # noqa: ANN001
+        self.reselected += 1
+        return GpuSelection(player.GPU, (), self.hold_options(), None)
+
+    def detector(self):  # noqa: ANN201 - the cast's factory: built once the face detector is on disk
+        if not download_fakes.installed(self.settings_, "face-detector"):
+            raise RuntimeError("the face detector is not installed")
+        return cast_contract._detector()
+
+    def _factory(self, settings: Settings) -> SceneRuntime:
+        self.settings_ = settings
+        for name in self.preinstall:
+            download_fakes.install(settings, name)
+        store = SqliteSceneStore.open(self.cast_root.parent / "state.sqlite3", MediaRoots.of(self.media, self.cast_root))
+        cast = CastLibrary(self.cast_root, store, detector_factory=self.detector, captioner=self.captioner)
+        self.runtime = SceneRuntime(director=player.FakeDirector(), renderer=self.renderer, media=self.media,
+                                    gpu_bundle_id=player.GPU, store=store, cast=cast, reselect=self.reselect,
+                                    prompts=PromptCatalog.open(settings.config_dir,
+                                                               player.REPO / "config" / "director.system.default.md"),
+                                    stills=Stills(lambda: download_fakes.installed(settings, "flux2-klein-4b")),
+                                    **self.hold_options().runtime_kwargs())  # fmt: skip
+        self.runtime.downloads = download_fakes.make_app_downloads(settings, self.hub, free=812_400_000_000)
+        return self.runtime
+
+
+class Hub:
+    def __enter__(self):  # noqa: ANN204
+        self.hub = download_fakes.FakeHub()
+        return self.hub
+
+    def __exit__(self, *exc) -> None:
+        self.hub.release.set()
+        self.hub.shutdown()
+        self.hub.server_close()
+
+
+def _question(page, operation: str):  # noqa: ANN202
+    """The one question (the same component for every operation), asking for ``operation``."""
+    gate = page.get_by_test_id("models-gate")
+    expect(gate).to_be_visible()
+    question = gate.get_by_test_id("models-question")
+    expect(question).to_have_attribute("data-operation", operation)
+    expect(question).to_have_class("models-question cast-train-confirm")
+    for word in ("python", "bootstrap", "--bundle", "restart the app"):
+        assert word not in question.inner_text()
+    return question
+
+
+def _wait_idle(app) -> None:
+    assert app.runtime.downloads.wait_idle(TIMEOUT), "the download did not end"
+
+
+def test_a_scene_start_asks_for_the_length_model_and_starts_after_the_download(edge, clips, tmp_path) -> None:
+    with Hub() as hub, App(tmp_path / "app", clips, hub) as app:
+        hub.hold_after = 1 << 20  # the bar is seen mid-way (1 MiB of the fixture)
+        page = edge.new_page()
+        page.set_viewport_size({"width": 1280, "height": 900})
+        page.goto(app.base + "/")
+        page.get_by_test_id("seed-file").set_input_files(str(player.IMAGE))
+        page.get_by_test_id("seed-prompt").fill("she smiles at the window")
+        page.get_by_test_id("seed-start").click()
+        question = _question(page, "length")
+        expect(question.get_by_test_id("models-question-text")).to_contain_text(
+            "Automatic segment lengths need a model that isn't downloaded yet: Fixture duration-head (")
+        expect(question.get_by_test_id("models-question-no")).to_have_text(
+            "No: this scene renders every segment at 10 s, and its notes say so.")
+        expect(question.get_by_test_id("models-question-cancel")).to_have_text("No")
+        assert app.runtime.snapshot().epoch == 0  # nothing started while it asks
+        _shot(page, "w16-01-length-question")
+        question.get_by_test_id("models-question-download").click()
+        bar = page.get_by_test_id("download-bar")
+        expect(bar).to_have_attribute("data-operation", "length")
+        expect(page.get_by_test_id("download-bar-status")).to_contain_text("Downloading Fixture duration-head")
+        expect(page.get_by_test_id("download-bar-purpose")).to_have_text("For automatic segment lengths")
+        expect(page.get_by_test_id("download-bar-status")).to_contain_text("1 MB of 2 MB · ")  # bytes and %, mid-way
+        _shot(page, "w16-02-length-downloading")
+        hub.release.set()
+        _wait_idle(app)
+        expect(bar).to_have_count(0)  # it verified; the bar goes
+        opening = app.record(lambda r: r.kind == "seeded_opening")
+        app.published(opening.revision)
+        record = app.runtime.store_record(opening.revision)
+        assert record.recipe["length"]["source"] == "duration-head"  # the waiting start: a predicted length
+        expect(page.get_by_test_id("direction")).to_be_visible()
+        _shot(page, "w16-03-length-scene-started")
+        page.close()
+
+
+def test_the_scenes_preserve_styling_switch_asks_no_stays_off_yes_turns_on(edge, clips, tmp_path) -> None:
+    with Hub() as hub, App(tmp_path / "app", clips, hub, preinstall=("duration-head",)) as app:
+        page = edge.new_page()
+        page.set_viewport_size({"width": 1280, "height": 900})
+        page.goto(app.base + "/")
+        player._upload(page, "she smiles")
+        app.published(app.record(lambda r: r.kind == "seeded_opening").revision)
+        switch = page.get_by_test_id("scene-hold")
+        expect(switch).to_have_attribute("aria-checked", "false")
+        switch.click()
+        question = _question(page, "hold")
+        expect(question.get_by_test_id("models-question-text")).to_contain_text("Preserve styling needs a model")
+        _shot(page, "w16-04-hold-question")
+        question.get_by_test_id("models-question-cancel").click()  # No: the switch stays off
+        expect(page.get_by_test_id("models-gate")).to_have_count(0)
+        expect(switch).to_have_attribute("aria-checked", "false")
+        assert app.runtime.downloads.view() is None and hub.requests == []
+        switch.click()
+        _question(page, "hold").get_by_test_id("models-question-download").click()
+        _wait_idle(app)
+        expect(switch).to_have_attribute("aria-checked", "true")  # on once the image model verified
+        assert app.runtime.hold_view()["enabled"] is True
+        _shot(page, "w16-05-hold-on-after-download")
+        page.close()
+
+
+def test_identity_hold_asks_downloads_the_adapter_and_turns_on_without_a_restart(edge, clips, tmp_path) -> None:
+    with Hub() as hub, App(tmp_path / "app", clips, hub) as app:
+        page = edge.new_page()
+        page.set_viewport_size({"width": 1280, "height": 900})
+        page.goto(app.base + "/")
+        runtime = app.runtime
+        page.get_by_test_id("settings-open").click()
+        page.get_by_test_id("settings-tab-identity").click()
+        switch = page.get_by_test_id("identity-hold-switch")
+        expect(switch).to_have_attribute("aria-checked", "false")
+        expect(page.get_by_test_id("identity-hold-note")).to_contain_text("turning identity hold on asks to download")
+        switch.click()
+        question = _question(page, "identity")
+        expect(question.get_by_test_id("models-question-text")).to_contain_text("Identity hold needs a model")
+        expect(question.get_by_test_id("models-question-cancel")).to_have_text("Cancel")
+        _shot(page, "w16-06-identity-question")
+        question.get_by_test_id("models-question-download").click()
+        _wait_idle(app)
+        expect(switch).to_have_attribute("aria-checked", "true")
+        view = app.runtime.identity_hold_view()
+        assert view["active"] is True and view["mechanism"] == "msr"
+        assert app.runtime is runtime and app.reselected == 1  # selected again in the running app: no restart
+        _shot(page, "w16-07-identity-on")
+        page.close()
+
+
+def test_a_cast_photo_without_the_face_detector_asks_once_and_yes_finds_its_face(edge, clips, tmp_path) -> None:
+    with Hub() as hub, App(tmp_path / "app", clips, hub) as app:
+        page = edge.new_page()
+        page.set_viewport_size({"width": 1400, "height": 1200})
+        page.goto(app.base + "/")
+        page.get_by_test_id("cast-open").click()
+        page.get_by_test_id("cast-add-name").fill("Ben")
+        page.get_by_test_id("cast-add-submit").click()
+        expect(page.get_by_test_id("cast-actor")).to_have_count(1)
+        page.get_by_test_id("cast-photo-files").set_input_files(str(cast_contract.PORTRAIT))
+        question = _question(page, "detection")
+        expect(question.get_by_test_id("models-question-text")).to_contain_text("Face detection needs a model")
+        expect(question.get_by_test_id("models-question-no")).to_have_text("No: draw the boxes by hand.")
+        expect(page.get_by_test_id("cast-photo")).to_have_count(1)  # the photo is in; its box waits
+        _shot(page, "w16-08-detection-question")
+        question.get_by_test_id("models-question-download").click()
+        _wait_idle(app)
+        photo = cast_contract._photo(page, 0)
+        expect(photo).to_have_attribute("data-box-origin", "proposed")  # found after the download
+        _shot(page, "w16-09-detection-found")
+        page.close()
+

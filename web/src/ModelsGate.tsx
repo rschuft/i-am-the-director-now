@@ -1,0 +1,198 @@
+// Every operation that needs a model that is not on disk asks first (the Owner: "if they say no, no training will
+// happen", and the same rule for every other operation). The page asks through one gate: the request is sent; a 409
+// with ``models_needed`` shows the one question (ModelsQuestion); Download sends it again with ``download: true`` (the
+// server downloads, verifies, then runs it), No sends it with ``download: false`` where a no changes what happens
+// (10 s segments, a direction not held, a scene not started) and nothing otherwise. The one download is shown by the
+// bar at the top (DownloadBar) with Cancel, and Retry after a failure.
+
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { ApiError, cancelDownload, fetchDownload, type ModelDownload, retryDownload } from "./api";
+import {
+  downloadFraction,
+  downloadProgressText,
+  downloadPurpose,
+  finishedOperation,
+  type ModelsOfferLike,
+  modelsOfferFrom,
+} from "./downloadRules";
+import { ModelsQuestion } from "./ModelsQuestion";
+
+type Answer = "download" | "decline";
+
+export interface GateOptions {
+  /** A no is sent to the server (``download: false``): it changes what happens. Otherwise nothing is sent. */
+  declineSends?: boolean;
+}
+
+export type Gate = <T>(send: (download: boolean | null) => Promise<T>, options?: GateOptions) => Promise<T | null>;
+
+interface GateContext {
+  ask: (offer: ModelsOfferLike) => Promise<Answer>;
+  kick: () => void;
+}
+
+const Context = createContext<GateContext | null>(null);
+
+/** A finished download (it verified and what waited for it runs): the page reloads what it shows. */
+export const DOWNLOAD_DONE_EVENT = "iatdn:model-download-done";
+
+/** The gate: ``send(null)`` first; when the server asks, the question, then ``send(true)`` or (``declineSends``)
+ * ``send(false)``; null when the Owner said no and nothing was sent. Without a provider it sends once (tests). */
+export function useModelsGate(): Gate {
+  const ctx = useContext(Context);
+  return useCallback(
+    async <T,>(send: (download: boolean | null) => Promise<T>, options?: GateOptions): Promise<T | null> => {
+      try {
+        return await send(null);
+      } catch (err) {
+        const offer = err instanceof ApiError ? modelsOfferFrom(err.body) : null;
+        if (!offer || !ctx) throw err;
+        const answer = await ctx.ask(offer);
+        if (answer === "download") {
+          const result = await send(true);
+          ctx.kick();
+          return result;
+        }
+        return options?.declineSends ? await send(false) : null;
+      }
+    },
+    [ctx],
+  );
+}
+
+/** For an answer that asks without refusing (a picture added without the face detector): show the question and
+ * send the answer with ``answer(download)``. */
+export function useModelsAsk(): (body: unknown, answer: (download: boolean) => Promise<unknown>) => Promise<void> {
+  const ctx = useContext(Context);
+  return useCallback(
+    async (body: unknown, answer: (download: boolean) => Promise<unknown>) => {
+      const offer = modelsOfferFrom(body);
+      if (!offer || !ctx) return;
+      const choice = await ctx.ask(offer);
+      await answer(choice === "download");
+      if (choice === "download") ctx.kick();
+    },
+    [ctx],
+  );
+}
+
+/** Follow the download now (a request just started one). */
+export function useDownloadKick(): () => void {
+  const ctx = useContext(Context);
+  return ctx?.kick ?? (() => undefined);
+}
+
+export function ModelsGateProvider({ children }: { children: ReactNode }) {
+  const [question, setQuestion] = useState<{ offer: ModelsOfferLike; resolve: (a: Answer) => void } | null>(null);
+  const [kicks, setKicks] = useState(0);
+  const ask = useCallback(
+    (offer: ModelsOfferLike) =>
+      new Promise<Answer>((resolve) => {
+        setQuestion((current) => {
+          current?.resolve("decline"); // one question at a time: an earlier one unanswered is a no
+          return { offer, resolve };
+        });
+      }),
+    [],
+  );
+  const kick = useCallback(() => setKicks((n) => n + 1), []);
+  const answer = (a: Answer) => {
+    question?.resolve(a);
+    setQuestion(null);
+  };
+  return (
+    <Context.Provider value={{ ask, kick }}>
+      {children}
+      {question && (
+        <div className="models-gate" role="dialog" aria-modal="true" aria-label="Download the models it needs?" data-testid="models-gate">
+          <ModelsQuestion offer={question.offer} testid="models-question" onDownload={() => answer("download")} onDecline={() => answer("decline")} />
+        </div>
+      )}
+      <DownloadBar kicks={kicks} />
+    </Context.Provider>
+  );
+}
+
+const FOLLOW_MS = 500;
+
+/** The app's one download: what it is for, the model, the bytes and the percentage, Cancel; after a failure the plain
+ * reason with Retry. A training's download is shown in the Cast where the training status appears, too. */
+export function DownloadBar({ kicks }: { kicks: number }) {
+  const [view, setView] = useState<ModelDownload | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const last = useRef<ModelDownload | null>(null);
+  const follow = useCallback(async () => {
+    try {
+      const next = (await fetchDownload()).download;
+      const done = finishedOperation(last.current, next);
+      last.current = next;
+      setView(next);
+      if (done) window.dispatchEvent(new CustomEvent(DOWNLOAD_DONE_EVENT, { detail: { operation: done } }));
+      return next;
+    } catch {
+      return last.current; // the next look tries again
+    }
+  }, []);
+  useEffect(() => {
+    void follow(); // at the start, and whenever a request started a download
+  }, [follow, kicks]);
+  const act = async (call: () => Promise<{ download: ModelDownload | null }>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const next = (await call()).download;
+      last.current = next;
+      setView(next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  useEffect(() => {
+    if (!view?.running) return; // followed while it runs
+    const timer = window.setTimeout(() => void follow(), FOLLOW_MS);
+    return () => window.clearTimeout(timer);
+  });
+  if (!view || view.state === "dismissed" || (view.operation === "training" && !view.running && view.state !== "failed")) return null;
+  const fill = view.running ? downloadFraction(view) : null;
+  const purpose = downloadPurpose(view);
+  return (
+    <div className="download-bar" role="status" data-testid="download-bar" data-state={view.state} data-operation={view.operation ?? ""}>
+      {view.running ? (
+        <>
+          <span data-testid="download-bar-status">{downloadProgressText(view)}</span>
+          {purpose && (
+            <span className="field-note" data-testid="download-bar-purpose">
+              {purpose}
+            </span>
+          )}
+          {fill !== null && (
+            <span className="download-bar-fill" aria-hidden="true">
+              <span style={{ width: `${Math.round(fill * 100)}%` }} />
+            </span>
+          )}
+          <button type="button" className="secondary small" data-testid="download-bar-cancel" disabled={busy} onClick={() => void act(cancelDownload)}>
+            Cancel
+          </button>
+        </>
+      ) : (
+        <>
+          <span className={view.state === "failed" ? "field-error" : "field-note"} data-testid="download-bar-message">
+            {view.message}
+          </span>
+          {view.state === "failed" && view.kind !== "start" && (
+            <button type="button" className="primary small" data-testid="download-bar-retry" disabled={busy} onClick={() => void act(retryDownload)}>
+              Retry
+            </button>
+          )}
+          <button type="button" className="secondary small" data-testid="download-bar-dismiss" disabled={busy} onClick={() => void act(cancelDownload)}>
+            Dismiss
+          </button>
+        </>
+      )}
+      {error && <span className="field-error">{error}</span>}
+    </div>
+  );
+}

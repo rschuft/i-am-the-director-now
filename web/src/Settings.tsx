@@ -33,6 +33,8 @@ import { splitNote } from "./partRules";
 import { IDENTITY_HOLD_CAVEAT, choosableMechanisms, identityHoldNote } from "./referenceRules";
 import { NEXT_SCENE_NOTE } from "./sceneModelRules";
 import { toneHoldCaveat, toneHoldNote } from "./toneRules";
+import { isWaiting, WAITING_IDENTITY } from "./downloadRules";
+import { DOWNLOAD_DONE_EVENT, useModelsGate } from "./ModelsGate";
 
 function message(err: unknown): string {
   if (err instanceof ApiError) return err.message;
@@ -282,17 +284,32 @@ function SizeSection({
 function IdentityHoldSection({ hold, onChanged }: { hold: IdentityHold | null; onChanged: (h: IdentityHold) => void }) {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [waiting, setWaiting] = useState(false); // its LoRA downloads; on when it is there (no restart)
   const available = !!hold?.available;
   const on = !!hold?.enabled && available;
+  const gate = useModelsGate();
 
   const choices = choosableMechanisms(hold?.mechanisms);
 
+  useEffect(() => {
+    if (!waiting) return;
+    const done = () => {
+      setWaiting(false);
+      void fetchSettings().then((s) => s.identity_hold && onChanged(s.identity_hold));
+    };
+    window.addEventListener(DOWNLOAD_DONE_EVENT, done);
+    return () => window.removeEventListener(DOWNLOAD_DONE_EVENT, done);
+  }, [waiting, onChanged]);
+
+  // Turning it on without the mechanism's LoRA asks to download it (no: it stays off).
   const send = async (enabled: boolean, mechanism?: string) => {
-    if (!hold || !available) return;
+    if (!hold) return;
     setSaving(true);
     setError(null);
     try {
-      const result = await putIdentityHold(enabled, mechanism);
+      const result = await gate((download) => putIdentityHold(enabled, mechanism, download));
+      if (result === null) return;
+      if (isWaiting(result)) setWaiting(true);
       onChanged(result.identity_hold);
     } catch (err) {
       setError(message(err));
@@ -309,8 +326,7 @@ function IdentityHoldSection({ hold, onChanged }: { hold: IdentityHold | null; o
         type="button"
         role="switch"
         aria-checked={on}
-        aria-disabled={!available}
-        disabled={!available || saving}
+        disabled={!hold || saving || waiting}
         className={`director-switch ${on ? "on" : "off"}`}
         data-testid="identity-hold-switch"
         onClick={() => void toggle()}
@@ -342,7 +358,7 @@ function IdentityHoldSection({ hold, onChanged }: { hold: IdentityHold | null; o
         </div>
       )}
       <p className="field-note" data-testid="identity-hold-note">
-        {identityHoldNote(hold)}
+        {waiting ? WAITING_IDENTITY : identityHoldNote(hold)}
       </p>
       {available && hold?.applies_to === "the next scene" && (
         <p className="field-note" data-testid="identity-hold-scene">

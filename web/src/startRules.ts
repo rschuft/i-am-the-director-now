@@ -17,6 +17,7 @@ export interface StartModeView {
   model: { id: string; family: string; label: string } | null;
   notes: string[]; // what the Owner's picks changed
   caveat?: string | null; // a mode that did not pass its measured test (still offered, experimental)
+  download?: boolean; // not installed, but making a picture asks to download its model first
 }
 
 /** One of Fit's ways to fill the sides: available or why not, the model (outpaint), its caveat. */
@@ -29,6 +30,7 @@ export interface FitModeView {
   notes: string[];
   caveat?: string | null;
   green?: boolean; // outpaint takes the green-border path (klein + its outpaint LoRA)
+  download?: boolean; // its models are not installed: Fit asks to download them first
 }
 
 export interface StartJobView {
@@ -115,6 +117,9 @@ export const FIT_MODE_HELP: Record<FitMode, string> = {
 export const GREEN_OUTPAINT_HELP =
   "Outpaint: the image model paints the empty sides to continue the scene, matched to your photo's colours.";
 
+/** A mode whose model is not installed is still offered: making the picture asks to download it first. */
+export const ASKS_DOWNLOAD = "Its image model is not downloaded yet: making the picture asks to download it first.";
+
 /** Fit's mode buttons: each one's label, whether it can be picked and why not. */
 export function fitModeChoices(view: StartView | null): { id: FitMode; label: string; disabled: boolean; title: string }[] {
   return (["blurred", "outpaint"] as FitMode[]).map((id) => {
@@ -122,7 +127,8 @@ export function fitModeChoices(view: StartView | null): { id: FitMode; label: st
     const label = m?.label ?? { blurred: "Blurred sides", outpaint: "Outpaint" }[id];
     if (id === "blurred") return { id, label, disabled: false, title: FIT_MODE_HELP.blurred };
     if (!m) return { id, label, disabled: true, title: "Checking the image models…" };
-    if (!m.available) return { id, label, disabled: true, title: m.note ?? "Not available" };
+    if (!m.available && !m.download) return { id, label, disabled: true, title: m.note ?? "Not available" };
+    if (!m.available) return { id, label, disabled: false, title: `${FIT_MODE_HELP.outpaint} ${ASKS_DOWNLOAD}` };
     const help = m.green ? GREEN_OUTPAINT_HELP : FIT_MODE_HELP.outpaint;
     return { id, label, disabled: false, title: `${help} (${m.model?.id ?? "image model"})` };
   });
@@ -136,8 +142,9 @@ export function modeChoices(view: StartView | null): { id: StartMode; label: str
     const label = mode?.label ?? { fill: "Fill", fit: "Fit", generate: "Generate" }[id];
     if (id === "fill") return { id, label, disabled: false, title: MODE_HELP.fill };
     if (!mode) return { id, label, disabled: true, title: "Checking the image models…" };
-    if (!mode.available) return { id, label, disabled: true, title: mode.note ?? "Not available" };
+    if (!mode.available && !mode.download) return { id, label, disabled: true, title: mode.note ?? "Not available" };
     if (id === "fit") return { id, label, disabled: false, title: MODE_HELP.fit }; // blurred needs no model
+    if (!mode.available) return { id, label, disabled: false, title: `${MODE_HELP[id]} ${ASKS_DOWNLOAD}` };
     return { id, label, disabled: false, title: `${MODE_HELP[id]} (${mode.model?.id ?? "image model"})` };
   });
 }

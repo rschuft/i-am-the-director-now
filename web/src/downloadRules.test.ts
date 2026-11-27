@@ -1,6 +1,7 @@
 // The question and the download before a training whose models are not on disk (training/downloads.py).
 import { describe, expect, it } from "vitest";
-import { decimalSize, downloadFraction, downloadProgressText, modelsOfferFrom, neededModelText, trainState } from "./castRules";
+import { trainState } from "./castRules";
+import { decimalSize, downloadFraction, downloadProgressText, modelsOfferFrom, neededModelText } from "./downloadRules";
 
 const OFFER = {
   models: [
@@ -55,5 +56,10 @@ describe("the models a training needs", () => {
     });
     expect(trainState(ready, null, "b", true, { running: false, actor_id: "a" })).toEqual({ enabled: true, reason: null });
     expect(trainState(ready, null, "b", true, null)).toEqual({ enabled: true, reason: null });
+    // Another operation's download (the app's one download): Train waits for it too.
+    expect(trainState(ready, null, "a", true, { running: true, operation: "length" })).toEqual({
+      enabled: false,
+      reason: "A model download is running; one download runs at a time.",
+    });
   });
 });

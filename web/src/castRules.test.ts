@@ -324,6 +324,11 @@ describe("reference sheet rules", () => {
       enabled: false,
       reason: "No image model is installed.",
     });
+    // W16: no image model, but one can be downloaded: Make asks first (enabled).
+    expect(sheetState({ ...sheets, available: false, download: true, note: "No image model is installed." }, false, "a", 2)).toEqual({
+      enabled: true,
+      reason: null,
+    });
     expect(sheetState({ ...sheets, running: { actor_id: "a" } }, false, "a", 2)).toEqual({ enabled: false, reason: null });
     expect(sheetState({ ...sheets, running: { actor_id: "b" } }, false, "a", 2).reason).toMatch(/Another actor/);
     expect(sheetState(sheets, true, "a", 2).reason).toMatch(/LoRA is training/);

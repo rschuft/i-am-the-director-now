@@ -9,3 +9,4 @@ export * from "./apiSettings";
 export * from "./apiModels";
 export * from "./apiCast";
 export * from "./apiTimeline";
+export * from "./apiDownloads";

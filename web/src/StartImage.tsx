@@ -23,6 +23,8 @@ import {
   type StartResultView,
   type StartView,
 } from "./startRules";
+import { isWaiting, WAITING_PICTURE } from "./downloadRules";
+import { DOWNLOAD_DONE_EVENT, useModelsGate } from "./ModelsGate";
 
 const POLL_MS = 400;
 
@@ -43,6 +45,11 @@ export function useStartView(): [StartView | null, (v: StartView) => void, strin
       .catch((err) => setError(message(err)));
   }, []);
   useEffect(() => load(), [load]);
+  useEffect(() => {
+    // A download for Generate or Fit ended: its picture is being made now.
+    window.addEventListener(DOWNLOAD_DONE_EVENT, load);
+    return () => window.removeEventListener(DOWNLOAD_DONE_EVENT, load);
+  }, [load]);
   const polling = shouldPoll(view);
   useEffect(() => {
     if (!polling) return;
@@ -129,6 +136,7 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult }
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [madeFor, setMadeFor] = useState<Record<string, string>>({});
+  const gate = useModelsGate();
   const auto = useRef<string | null>(null);
   const fitMode = fitModeOf(view);
   const key = inputKey(mode, file, text, cast, fitMode);
@@ -146,7 +154,10 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult }
       if (!key) return;
       setError(null);
       try {
-        const next = await postStartImage(mode, nextAttempt(again), { image: file, text, cast, fitMode });
+        // Generate and Fit's outpaint ask for the models they need first (no: no picture is made).
+        const next = await gate((download) => postStartImage(mode, nextAttempt(again), { image: file, text, cast, fitMode }, download));
+        if (next === null) return;
+        if (isWaiting(next)) setError(WAITING_PICTURE);
         const job = next.running ?? next.last;
         if (job) setMadeFor((m) => ({ ...m, [job.job_id]: key }));
         setView(next);
@@ -154,7 +165,7 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult }
         setError(message(err));
       }
     },
-    [key, mode, file, text, cast, fitMode, setView],
+    [key, mode, file, text, cast, fitMode, setView, gate],
   );
 
   // Fit starts by itself for a newly chosen photo or Fit mode (once each); Generate waits for the words.
@@ -174,7 +185,8 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult }
 
   const line = running ? jobLine(running) : view?.last && view.last.mode === mode && !shown ? jobLine(view.last) : null;
   const failed = !running && view?.last?.mode === mode && (view.last.state === "failed" || view.last.state === "cancelled");
-  const canMake = !running && current?.available && (mode === "fit" ? file !== null : text.trim() !== "");
+  // A mode whose model is not installed can be pressed: the server asks to download it first.
+  const canMake = !running && (current?.available || current?.download) && (mode === "fit" ? file !== null : text.trim() !== "");
   return (
     <div className="start-image" data-testid="start-image" data-mode={mode} data-state={running?.state ?? (shown ? "done" : "none")}>
       {mode === "generate" && (

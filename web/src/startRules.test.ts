@@ -106,6 +106,14 @@ describe("the starting image's three ways to begin", () => {
     none.fit_modes![1] = { ...none.fit_modes![1], available: false, note: "No image model is installed", model: null };
     expect(fitModeChoices(none)[1]).toMatchObject({ disabled: true, title: "No image model is installed" });
     expect(fitModeChoices(null).map((c) => c.disabled)).toEqual([false, true]);
+    // W16: not installed but downloadable: it can be picked, and making the picture asks to download it first.
+    none.fit_modes![1] = { ...none.fit_modes![1], download: true };
+    expect(fitModeChoices(none)[1]).toMatchObject({ disabled: false });
+    expect(fitModeChoices(none)[1].title).toContain("asks to download it first");
+    const generate = view();
+    generate.modes = generate.modes.map((m) => (m.id === "generate" ? { ...m, available: false, note: "No image model", download: true } : m));
+    expect(modeChoices(generate)[2]).toMatchObject({ id: "generate", disabled: false });
+    expect(modeChoices(generate)[2].title).toContain("asks to download it first");
   });
 
   it("on the green path, Fit uses the server's mode (outpaint by default) labelled without the experimental mark", () => {

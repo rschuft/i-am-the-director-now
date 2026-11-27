@@ -96,7 +96,9 @@ def test_no_image_model_shows_where_to_put_one(edge, clips, tmp_path) -> None:
         page.set_viewport_size({"width": 1400, "height": 1500})
         page.goto(app.base + "/")
         _actor_with_a_photo(page)
-        expect(page.get_by_test_id("actor-make-sheet")).to_be_disabled()
+        # W16: pressing it asks to download an image model first (the app's question), so it is not disabled.
+        expect(page.get_by_test_id("actor-make-sheet")).to_be_enabled()
+        expect(page.get_by_test_id("actor-sheet-no-model")).to_contain_text("it asks to download one")
         expect(page.get_by_test_id("actor-sheet-no-model")).to_contain_text(
             ".local\\models\\overrides\\image\\<name>\\")  # post-S13 L6
         expect(page.get_by_test_id("actor-sheet-model")).to_have_count(0)
@@ -220,7 +222,8 @@ def test_each_view_shows_its_photos_and_a_view_can_be_redone_from_picked_photos(
 
 def test_the_photos_setting_makes_the_views_from_cut_out_photos(edge, clips, tmp_path) -> None:
     """Post-S13 C2f: "Photos for the views" (cut out on grey by default, or the original photos), stored; a sheet
-    made with it says so on each view; without BiRefNet the panel says the original photos are used."""
+    made with it says so on each view; without BiRefNet the panel says a sheet asks to download it first (W16: never
+    the original photos instead)."""
     with App(tmp_path, clips, models=True) as app:
         page = edge.new_page()
         page.set_viewport_size({"width": 1400, "height": 1900})
@@ -246,7 +249,8 @@ def test_the_photos_setting_makes_the_views_from_cut_out_photos(edge, clips, tmp
         expect(page.get_by_test_id("actor-sheet-sources-note")).to_have_count(0)  # ... no note for the originals
         mode.select_option("cutout")
         expect(page.get_by_test_id("actor-sheet-sources-note")).to_contain_text(
-            "The background-removal model is not installed, so reference sheets use the original photos")
+            "The background-removal model is not downloaded yet: making a sheet with cut-out photos asks to download it "
+            "first.")
         _shot(page, "c2f-02-no-model-note")
 
 

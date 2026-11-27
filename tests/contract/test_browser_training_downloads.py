@@ -97,6 +97,9 @@ def test_a_training_asks_before_it_downloads_its_models(edge, clips, tmp_path, m
             app.free = 5 * 10**6
             train.click()
             expect(confirm).to_have_attribute("data-enough", "false")
+            # W16: the same question component every other operation shows (ModelsQuestion), here inline.
+            expect(confirm).to_have_class("models-question cast-train-confirm")
+            expect(confirm).to_have_attribute("data-operation", "training")
             expect(page.get_by_test_id("actor-train-confirm-download")).to_have_count(0)
             expect(page.get_by_test_id("actor-train-confirm-space")).to_contain_text("Settings → Storage")
             training.scroll_into_view_if_needed()

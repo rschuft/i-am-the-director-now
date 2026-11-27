@@ -332,7 +332,7 @@ export function trainState(
   running: { actor_id: string } | null | undefined,
   actorId: string,
   available: boolean,
-  download?: { running: boolean; actor_id?: string } | null,
+  download?: { running: boolean; actor_id?: string; operation?: string } | null,
 ): { enabled: boolean; reason: string | null } {
   if (!available) return { enabled: false, reason: "LoRA training is not available in this runtime." };
   if (running) {
@@ -341,7 +341,12 @@ export function trainState(
   if (download?.running) {
     return {
       enabled: false,
-      reason: download.actor_id === actorId ? null : "The models for another actor's training are downloading; one download runs at a time.",
+      reason:
+        download.actor_id === actorId
+          ? null
+          : download.operation && download.operation !== "training"
+            ? "A model download is running; one download runs at a time."
+            : "The models for another actor's training are downloading; one download runs at a time.",
     };
   }
   if (!set) return { enabled: false, reason: null };
@@ -433,13 +438,13 @@ export function sheetFraction(job: SheetJobLike): number | null {
 
 /** Whether "Make reference sheet" (and Redo) can be pressed for an actor, and why not. */
 export function sheetState(
-  sheets: { available: boolean; note: string | null; running: { actor_id: string } | null } | null | undefined,
+  sheets: { available: boolean; download?: boolean; note: string | null; running: { actor_id: string } | null } | null | undefined,
   trainingRunning: boolean,
   actorId: string,
   cropped: number,
 ): { enabled: boolean; reason: string | null } {
   if (!sheets) return { enabled: false, reason: "Reference sheets are not available in this runtime." };
-  if (!sheets.available) return { enabled: false, reason: sheets.note };
+  if (!sheets.available && !sheets.download) return { enabled: false, reason: sheets.note }; // (a missing model it can download asks)
   if (sheets.running) {
     return { enabled: false, reason: sheets.running.actor_id === actorId ? null : "Another actor's reference sheet is being made; one runs at a time." };
   }
@@ -615,70 +620,14 @@ export function preparedHeadline(
   return `${when === "now" ? "Training on" : "Trained on"} ${n} photo${n === 1 ? "" : "s"} ${where}${took}`;
 }
 
-// --- the models a training needs (training/downloads.py) -----------------------------------------
-
-/** A size as the server's question writes it: "1.8 TB", "42.0 GB", "444 MB" (decimal units). */
-export function decimalSize(bytes: number | null | undefined): string {
-  const b = Math.max(0, bytes ?? 0);
-  if (b >= 1e12) return `${(b / 1e12).toFixed(1)} TB`;
-  return b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`;
-}
-
-export interface NeededModelLike {
-  label: string;
-  size_text: string;
-  drive: string;
-  free_bytes: number;
-}
-
-/** One line of the question per model: "LTX-2.5 dev transformer · 42.0 GB · D: has 120.3 GB free". */
-export function neededModelText(m: NeededModelLike): string {
-  return `${m.label} · ${m.size_text} · ${m.drive} has ${decimalSize(m.free_bytes)} free`;
-}
-
-export interface ModelsOfferLike {
-  models: NeededModelLike[];
-  enough_space: boolean;
-  text: string;
-  space_text: string | null;
-}
-
-/** The question in a refused Train's body (409 ``models_needed``), or null. */
-export function modelsOfferFrom(body: unknown): ModelsOfferLike | null {
-  if (!body || typeof body !== "object" || !("models_needed" in body)) return null;
-  const offer = (body as { models_needed: unknown }).models_needed;
-  if (!offer || typeof offer !== "object" || !Array.isArray((offer as { models?: unknown }).models)) return null;
-  return offer as ModelsOfferLike;
-}
-
-export interface DownloadLike {
-  running: boolean;
-  state: string;
-  model?: string;
-  index?: number;
-  count?: number;
-  done_bytes?: number;
-  total_bytes?: number;
-  percent?: number | null;
-}
-
-/** The download's line where the training status appears:
- * "Downloading LTX-2.5 dev transformer (1 of 2) · 12.3 of 42.5 GB · 29%". */
-export function downloadProgressText(d: DownloadLike): string {
-  const which = d.count && d.count > 1 ? ` (${d.index} of ${d.count})` : "";
-  if (d.state === "verifying") return `Verifying ${d.model ?? "the download"}${which}`;
-  const total = d.total_bytes ?? 0;
-  const done = Math.min(d.done_bytes ?? 0, total);
-  const parts = [`Downloading ${d.model ?? "the models"}${which}`];
-  if (total > 0) {
-    parts.push(total >= 1e9 ? `${(done / 1e9).toFixed(1)} of ${decimalSize(total)}` : `${decimalSize(done)} of ${decimalSize(total)}`);
-    parts.push(`${Math.floor((100 * done) / total)}%`);
-  }
-  return parts.join(" · ");
-}
-
-/** The fraction the download's bar shows (null: no bar). */
-export function downloadFraction(d: DownloadLike): number | null {
-  if (!d.running || !d.total_bytes) return null;
-  return Math.max(0, Math.min(1, (d.done_bytes ?? 0) / d.total_bytes));
-}
+// --- the models a training needs (training/downloads.py): the shared rules of every operation's question
+export {
+  decimalSize,
+  type DownloadLike,
+  downloadFraction,
+  downloadProgressText,
+  type ModelsOfferLike,
+  modelsOfferFrom,
+  type NeededModelLike,
+  neededModelText,
+} from "./downloadRules";
