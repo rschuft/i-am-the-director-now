@@ -12,6 +12,11 @@ Startup is accepted only after ``/health`` is ready, the server reports the expe
 model alias and vision modality, and a real tiny image request is answered correctly
 (projector/model match proven by use, not by file names). A crashed server is restarted
 lazily on the next request within a bounded restart budget.
+
+The one slot goes to scene work first (W4): a request that directs a scene (an opening, a direction, its split, its
+references, an end state) waiting for the slot goes before every waiting background request (a Cast or training
+caption draft, :meth:`LlamaServer.chat_background`); first come, first served within each. A request already in
+flight always finishes.
 """
 
 from __future__ import annotations
@@ -29,7 +34,8 @@ import time
 import tomllib
 import zlib
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -187,6 +193,51 @@ def parse_chat_response(body: dict[str, Any], pid: int | None) -> ChatReply:
     )
 
 
+class SlotGate:
+    """The server's one slot (``--parallel 1``), handed out one request at a time (W4): to the oldest waiting scene
+    request first, else to the oldest waiting background one. A holder is never interrupted."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._busy = False
+        self._scene: deque[object] = deque()
+        self._background: deque[object] = deque()
+
+    def waiting(self) -> tuple[int, int]:
+        """(scene, background) requests waiting now."""
+        with self._cond:
+            return len(self._scene), len(self._background)
+
+    def _turn(self, ticket: object, background: bool) -> bool:
+        if self._busy:
+            return False
+        if self._scene:
+            return not background and self._scene[0] is ticket
+        return background and bool(self._background) and self._background[0] is ticket
+
+    @contextmanager
+    def held(self, *, background: bool = False) -> Iterator[None]:
+        ticket = object()
+        line = self._background if background else self._scene
+        with self._cond:
+            line.append(ticket)
+            try:
+                while not self._turn(ticket, background):
+                    self._cond.wait()
+            except BaseException:
+                line.remove(ticket)
+                self._cond.notify_all()
+                raise
+            line.popleft()
+            self._busy = True
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._busy = False
+                self._cond.notify_all()
+
+
 class LlamaServer:
     """The supervised resident llama-server child and its loopback HTTP API."""
 
@@ -210,6 +261,7 @@ class LlamaServer:
         self.restarts = 0
         self.multimodal: MultimodalValidation | None = None
         self.last_exit_code: int | None = None
+        self.gate = SlotGate()  # W4: scene requests before background ones
 
     # -- lifecycle -------------------------------------------------------------------
 
@@ -322,7 +374,17 @@ class LlamaServer:
         return data
 
     def chat(self, payload: dict[str, Any], timeout_s: float) -> ChatReply:
-        """One non-streamed OpenAI-compatible chat completion within ``timeout_s``."""
+        """One non-streamed OpenAI-compatible chat completion within ``timeout_s`` (the wait for the slot not counted),
+        a scene request: it goes before every waiting background request."""
+        with self.gate.held(background=False):
+            return self._chat(payload, timeout_s)
+
+    def chat_background(self, payload: dict[str, Any], timeout_s: float) -> ChatReply:
+        """:meth:`chat` for work that yields to scene directions (W4: Cast and training caption drafts)."""
+        with self.gate.held(background=True):
+            return self._chat(payload, timeout_s)
+
+    def _chat(self, payload: dict[str, Any], timeout_s: float) -> ChatReply:
         with self._lock:
             self.ensure_running()
             pid = self.pid

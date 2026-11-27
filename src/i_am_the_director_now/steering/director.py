@@ -120,6 +120,20 @@ class ChatTransport(Protocol):
     def chat(self, payload: dict[str, Any], timeout_s: float) -> ChatReply: ...
 
 
+class BackgroundTransport:
+    """The director's transport for requests that yield to scene directions (W4): ``chat_background`` where the
+    transport has it (:class:`~.llama_server.LlamaServer`), else its plain ``chat``."""
+
+    def __init__(self, transport: Any) -> None:
+        self._transport = transport
+
+    def chat(self, payload: dict[str, Any], timeout_s: float) -> ChatReply:
+        background = getattr(self._transport, "chat_background", None)
+        if background is None:
+            return self._transport.chat(payload, timeout_s)
+        return background(payload, timeout_s)
+
+
 @dataclass(frozen=True)
 class AnchorRef:
     """The committed boundary frame the next scene continues from."""
@@ -1428,7 +1442,8 @@ class Director:
         """A training caption of a cast crop (post-S13 L1a): what is visible only; ``previous`` keeps the wording of
         the same actor's lasting features consistent; ``note`` (post-S13 C2e): what the image is when a training job
         describes what it trains. One request; nothing is cached here."""
-        return caption_with(self._transport, self.bundle_id, image, previous, note=note,
+        # W4: a caption draft (Cast, training) waits behind every waiting scene request for the director's one slot.
+        return caption_with(BackgroundTransport(self._transport), self.bundle_id, image, previous, note=note,
                             timeout_s=CAPTION_TIMEOUT_S if timeout_s is None else timeout_s, clock=self._clock)
 
     def split_direction(self, text: str, *, timeout_s: float | None = None) -> Any:

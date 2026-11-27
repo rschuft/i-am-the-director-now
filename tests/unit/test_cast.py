@@ -481,6 +481,35 @@ def test_the_caption_request_and_guard(tmp_path) -> None:
     assert refused.text is None and refused.failure == "guard: refusal"
 
 
+def test_the_director_drafts_a_caption_in_the_background_line_and_directs_in_the_scene_line(tmp_path) -> None:
+    """W4: a caption draft yields the director's one slot to every waiting scene request (``chat_background``)."""
+    from i_am_the_director_now.steering.director import Director
+    from i_am_the_director_now.steering.prompt_loader import PromptLoader
+
+    class Lines(_Transport):
+        def __init__(self) -> None:
+            super().__init__("A man with a short grey beard, head and shoulders, against a plain wall.")
+            self.lines: list[str] = []
+
+        def chat(self, payload, timeout_s):  # noqa: ANN001, ANN201
+            self.lines.append("scene")
+            return super().chat(payload, timeout_s)
+
+        def chat_background(self, payload, timeout_s):  # noqa: ANN001, ANN201
+            self.lines.append("background")
+            return super().chat(payload, timeout_s)
+
+    crop = tmp_path / "crop.png"
+    Image.new("RGB", (768, 448), (90, 90, 90)).save(crop)
+    default = tmp_path / "default.md"
+    default.write_text("# Director\nReturn ONLY a short cinematic prompt.", encoding="utf-8")
+    transport = Lines()
+    director = Director(transport, PromptLoader(default, tmp_path / "active.md"), "director@x")
+    assert director.caption_image(crop).text is not None
+    director.prewarm()
+    assert transport.lines == ["background", "scene"]
+
+
 def test_captions_and_descriptions_name_the_subject_by_apparent_age() -> None:
     """Post-S13 C2e (the Owner: "The director will say 'woman' even if the subject is young"): neither the caption
     request nor the director's appearance description offers an adult noun as the only way to name someone."""

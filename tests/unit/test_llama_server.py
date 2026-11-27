@@ -182,6 +182,93 @@ def test_chat_timeout_and_http_errors(tmp_path, fake_http, monkeypatch) -> None:
     assert server.alive  # a failed request does not take the service down
 
 
+def _until(check, what: str) -> None:
+    import threading
+
+    done = threading.Event()
+    for _ in range(2000):  # bounded: 2000 x 5 ms
+        if check():
+            return
+        done.wait(0.005)
+    raise AssertionError(f"timed out waiting for {what}")
+
+
+def test_a_waiting_direction_goes_before_every_waiting_caption_and_the_one_in_flight_finishes(tmp_path, fake_http,
+                                                                                            monkeypatch) -> None:  # fmt: skip
+    """W4: the director's one slot (``--parallel 1``): a scene request that waits goes before every waiting background
+    request (Cast caption drafts); first come, first served within each; a request in flight is never cut off."""
+    import threading
+
+    server = LlamaServer(_cfg(tmp_path), spawn=FakeChild)
+    server.start()
+    order: list[str] = []
+    release = {name: threading.Event() for name in ("c0", "c1", "c2", "c3", "c4", "d1", "d2")}
+    started = threading.Event()
+
+    def request(self, method, path, payload, *, timeout_s):
+        name = payload["name"]
+        order.append(name)
+        started.set()
+        assert release[name].wait(5)
+        return 200, {"choices": [{"message": {"content": name}, "finish_reason": "stop"}], "timings": {}}
+
+    monkeypatch.setattr(LlamaServer, "_request", request)
+    replies: dict[str, str] = {}
+
+    def run(name: str, background: bool) -> None:
+        chat = server.chat_background if background else server.chat
+        replies[name] = chat({"name": name}, timeout_s=5.0).content
+
+    threads = [threading.Thread(target=run, args=("c0", True))]
+    threads[0].start()
+    assert started.wait(5)  # c0 is in flight
+    for i, name in enumerate(("c1", "c2", "c3", "c4")):
+        threads.append(threading.Thread(target=run, args=(name, True)))
+        threads[-1].start()
+        _until(lambda n=i + 1: server.gate.waiting() == (0, n), f"{name} waiting")
+    for i, name in enumerate(("d1", "d2")):
+        threads.append(threading.Thread(target=run, args=(name, False)))
+        threads[-1].start()
+        _until(lambda n=i + 1: server.gate.waiting() == (n, 4), f"{name} waiting")
+    for name in ("c0", "d1", "d2", "c1", "c2", "c3", "c4"):
+        release[name].set()
+    for t in threads:
+        t.join(10)
+    assert order == ["c0", "d1", "d2", "c1", "c2", "c3", "c4"]  # c0 finished; the directions jumped the captions
+    assert replies == {name: name for name in release} and server.gate.waiting() == (0, 0)
+
+
+def test_a_failed_request_frees_the_slot_for_the_next(tmp_path, fake_http, monkeypatch) -> None:
+    server = LlamaServer(_cfg(tmp_path), spawn=FakeChild)
+    server.start()
+    monkeypatch.setattr(LlamaServer, "_request", lambda *a, **k: (500, {"error": "boom"}))
+    with pytest.raises(LlamaServerError):
+        server.chat_background({}, timeout_s=1.0)
+    with pytest.raises(LlamaServerError):
+        server.chat({}, timeout_s=1.0)
+    assert server.gate.waiting() == (0, 0)
+
+
+def test_the_director_drafts_captions_through_the_background_line() -> None:
+    from i_am_the_director_now.steering.director import BackgroundTransport
+
+    class Transport:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def chat(self, payload, timeout_s):  # noqa: ANN001, ANN201
+            self.calls.append("chat")
+
+        def chat_background(self, payload, timeout_s):  # noqa: ANN001, ANN201
+            self.calls.append("background")
+
+    t = Transport()
+    BackgroundTransport(t).chat({}, 1.0)
+    plain = type("Plain", (), {"chat": lambda self, payload, timeout_s: t.calls.append("plain")})()
+    BackgroundTransport(plain).chat({}, 1.0)  # a transport without a background line: its chat
+    assert t.calls == ["background", "plain"]
+
+
 def test_parse_chat_response() -> None:
     body = {"choices": [{"message": {"content": "x", "reasoning_content": "hidden"}, "finish_reason": "length"}],
             "timings": {"prompt_n": 3}}  # fmt: skip
