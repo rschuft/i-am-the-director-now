@@ -18,18 +18,18 @@ Nothing here imports torch. The FastAPI app (S07) calls :meth:`SceneRuntime.subm
 :meth:`SceneRuntime.submit_instruction`, :meth:`SceneRuntime.snapshot` and
 :meth:`SceneRuntime.events_after` from its worker threads, never from the event loop.
 
-Post-S13 D-ui: the GPU worker's progress (phases and diffusion steps) is delivered to the
+The GPU worker's progress (phases and diffusion steps) is delivered to the
 coordinator as :class:`~.types.RenderProgress` events (``job.progress`` on the SSE stream); a
 submission carries the scene size (a new scene) and whether the director is off (a direct prompt).
 
-Scene references (post-S13 I4): reference images come with a starting image (:meth:`SceneRuntime.submit_seed`)
+Scene references: reference images come with a starting image (:meth:`SceneRuntime.submit_seed`)
 or later (:meth:`SceneRuntime.add_reference` and the other reference operations). Each is normalized into
 the managed uploads (no metadata, long side at most 2048, never cropped) before the coordinator sees the
 change; the current set is held for the scene's life, its director descriptions are cached in SQLite, and
 a render request carries the revision's set in its optional ``references`` key (verified by SHA-256 first;
 not attached to the render). Nothing here logs a label.
 
-Identity hold (post-S13 I5): a server-side preference (``preferences`` key ``identity_hold``, default
+Identity hold: a server-side preference (``preferences`` key ``identity_hold``, default
 ``references.IDENTITY_HOLD_DEFAULT``). The reference adapter's LoRA is fused only into the identity-hold GPU
 bundle (I5b): the runtime knows both bundle ids (``hold_bundles``), switching the preference asks the
 coordinator for the other bundle (applied between transactions) and the GPU client starts a worker for it
@@ -40,21 +40,21 @@ image as reference 1), its prompt gets the slot convention (``references.referen
 continuation carries no scene reference guide. Every render's choice is recorded in its recipe record
 (``RenderOutcome.recipe`` -> ``scenes.recipe_json``).
 
-Identity hold mechanisms (post-S13 I7): identity hold conditions renders through ONE of two mechanisms, each fused
+Identity hold mechanisms: identity hold conditions renders through ONE of two mechanisms, each fused
 only into its own GPU bundle: ``ingredients`` (Lightricks' IC-LoRA Ingredients, a ``reference-sheet`` LoRA: the
 revision's references, or the starting image, composed into one reference sheet, ``media/reference_sheet.py``,
 named in the request's ``reference_sheet`` key, with the card's two-part prompt; the motion prefix and the scene
 reference guide stay) and ``msr`` (I5's Licon MSR adapter, as above). The Owner chooses which when both are
 installed (``preferences`` key ``identity_hold_mechanism``); Ingredients is preferred when it is present.
 
-Identity LoRA bindings (post-S13 I6): ``identity_loras`` are the identity LoRAs the launch loaded;
+Identity LoRA bindings: ``identity_loras`` are the identity LoRAs the launch loaded;
 :meth:`SceneRuntime.bind_reference_lora` binds one to a subject reference from the next revision. The
 coordinator inserts the bound triggers into director prompts (``domain/lora_bindings.py``); the worker request has no
 new key, and without a binding it is exactly what it was.
 
-Cast LoRAs per segment (post-S13 L1, the Owner's decision R1 "a LoRA enters a scene only with its cast actor" and his
+Cast LoRAs per segment (the Owner's decision "a LoRA enters a scene only with its cast actor" and his
 agreement that "the video model and lora being segment based"): an identity LoRA given to a cast actor is fused only
-into the renders whose revision's reference set holds that actor (``lora_bindings.cast_lora_ids``); post-S13 L1b a
+into the renders whose revision's reference set holds that actor (``lora_bindings.cast_lora_ids``); a
 loaded one given to no actor is fused into every render, as before L1, except a trained (person) LoRA, which only its
 actor's segments fuse (L1c; the actors' LoRAs are observed from the cast at each step, ``ActorLorasObserved``, so giving
 a LoRA to an actor or taking it away applies from the next render). Every model selection derives, for each base bundle
@@ -67,21 +67,21 @@ this is safe: like MSR's per-segment switch (I5b) a transaction renders, validat
 switch runs between transactions (the client's job lock; never two workers), and a continuation is conditioned on
 published media (the anchor and the motion prefix), never on worker state.
 
-Hold opening look (post-S13 T1): a server-side preference (``preferences`` key ``tone_hold``, default
+Hold opening look: a server-side preference (``preferences`` key ``tone_hold``, default
 ``tone_hold.DEFAULT``, :meth:`SceneRuntime.set_tone_hold`). Every render's tone plan (``domain/tone_hold.py``:
 the scene's anchor look, from the upload or the latest requested lighting change, tracked whether the switch is
 on or off) is recorded under ``recipe_json["tone_hold"]``; with the switch on, the request carries the anchor
 look in its optional ``tone_hold`` key and the worker's report is recorded as ``applied``. A direction the director
 marks ``lighting_requested`` is not held and re-anchors the look. Off: the request is exactly what it was.
 
-The cast (post-S13 L1a): ``cast`` is the launch's :class:`~..cast.library.CastLibrary` (actors, photos, boxes,
+The cast: ``cast`` is the launch's :class:`~..cast.library.CastLibrary` (actors, photos, boxes,
 crops, captions drafted by the director in the background). :meth:`SceneRuntime.add_actor_reference` (and
 ``submit_seed(actors=...)``) fills a subject slot from an actor: its primary crop normalized into the managed uploads,
 the actor's name as the label, its crops as the slot's views (the reference sheet's panels, verified by SHA-256 at
 each render; a view whose crop changed or is gone is left out) and its LoRA bound through the I6 binding when this
 launch loaded it. Without actors nothing differs from before.
 
-End-frame hold (post-S13 H1, ``domain/end_hold.py``): a per-scene "Hold" switch (``sessions.hold``, off by default,
+End-frame hold (``domain/end_hold.py``): a per-scene "Hold" switch (``sessions.hold``, off by default,
 experimental; :meth:`SceneRuntime.set_scene_hold`) and a per-direction toggle (``submit_instruction(hold=...)``,
 defaulting to the switch). Inside a held direction's GPU turn, before its render, the runtime finds the scene's hold
 reference (the starting image, re-based to the committed anchor of any segment that rendered unheld), asks the CPU
@@ -91,7 +91,7 @@ beside the idle LTX worker, memory-checked) edit the reference into it, stores t
 the render is exactly an unheld one and the reason is recorded under ``recipe_json["hold"]``. klein is released when
 the scene ends, the switch goes off, rendering is paused for a sheet or a training, and at close.
 
-The scene's GPU bundle (post-S13 I8, ``domain/scene_model.py``): chosen when a scene starts (:meth:`SceneRuntime
+The scene's GPU bundle (``domain/scene_model.py``): chosen when a scene starts (:meth:`SceneRuntime
 .submit_seed`) and never changed inside it. A scene that uses Ingredients (identity hold on with that mechanism) renders
 on the official LTX transformer's bundle (``hold_bundles["ingredients"]``, ``resolver.select_ingredients_bundle``);
 every other scene on the default bundle exactly as before (the launch's bundle, or MSR's identity-hold bundle). When
@@ -100,7 +100,7 @@ with Ingredients released and the reason recorded (``sessions.model_json``) and 
 another bundle the GPU lane releases the image-edit model and switches the worker (``switch_to``: stop, then start on
 the scene's bundle; never two LTX workers), reporting the ``switching_model`` progress phase.
 
-Segment length and parts (post-S13 D6): inside a render's GPU turn, before the request is built, the runtime asks the
+Segment length and parts: inside a render's GPU turn, before the request is built, the runtime asks the
 worker for the duration head's prediction for the exact prompt it will render (``predict_length``; the render then
 reuses the prompt's encoding) and snaps it to a recipe length (``recipe.snap_length``); without a head, or when the
 prediction fails, the segment renders ``recipe.LENGTH_FALLBACK_FRAMES`` and ``recipe_json["length"]`` says why. A body
@@ -250,12 +250,12 @@ __all__ = [
 ]
 
 DEFAULT_RENDER_TIMEOUT_S = 1800.0
-# Post-S13 D6: split director-on directions into parts when the Owner turns it on. OFF by default, by D6's predeclared
+# Split director-on directions into parts when the Owner turns it on. OFF by default, by D6's predeclared
 # rule (dev/length_d6/RESULTS.md): on the target PC the director split both multi-beat directions into their beats, but
 # it also split one single long action in two ("... leading it by its rope" / "the yak plods after her step by step").
 # Off, every direction is one segment whose length still follows its action.
 SPLIT_PREFERENCE_KEY = "split_directions"
-# Post-S13 P2: render steps the runtime itself reports as progress phases (the worker reports its own), so the header
+# Render steps the runtime itself reports as progress phases (the worker reports its own), so the header
 # names what runs between a render's start and the worker's first phase.
 PROMPT_PHASE = "encoding_prompt"  # the length prediction: the worker encodes the prompt, then the duration head
 END_STATE_PHASE = "end_state"  # the end-frame hold: the director writes the end state (CPU)
@@ -301,7 +301,7 @@ class NormalizedUpload:
 
 @dataclass(frozen=True)
 class ReferenceUpload:
-    """A reference image as submitted (post-S13 I4): the received file, its label and role."""
+    """A reference image as submitted: the received file, its label and role."""
 
     source: Path
     label: str
@@ -329,12 +329,12 @@ class MediaPort(Protocol):
     published_root: Path
 
     def normalize_upload(self, source: Path, dest: Path, *, width: int, height: int) -> NormalizedUpload:
-        """Cut the starting image to ``width x height``; post-S13 U4 also takes ``framing=`` (``media/framing.py``),
+        """Cut the starting image to ``width x height``; also takes ``framing=`` (``media/framing.py``),
         passed only when the cut is not the centred one."""
         ...
 
     def normalize_reference(self, source: Path, dest: Path) -> NormalizedUpload:
-        """Store a reference image (post-S13 I4): no metadata, long side at most 2048, never cropped."""
+        """Store a reference image: no metadata, long side at most 2048, never cropped."""
         ...
 
     def package(self, request: RenderRequest, result: Complete, direction: DirectorResult | None) -> StagedAnchor: ...
@@ -356,7 +356,7 @@ class MediaPort(Protocol):
     def discard(self, staging_dir: Path) -> None: ...
 
     def redo_tail_problem(self, action: Path) -> str | None:
-        """Post-S13 R1: why a take's last frames cannot be kept bit for bit (None: they can). Optional: a media
+        """Why a take's last frames cannot be kept bit for bit (None: they can). Optional: a media
         port without it accepts every take of this build."""
         ...
 
@@ -387,16 +387,16 @@ class ServiceDirector:
         return self.service.director.resolve_direction(anchor, instruction, context, prompt_sha, **references)
 
     def split_direction(self, text: str) -> SplitResult:
-        """A direction's ordered beats (post-S13 D6), by the resident director."""
+        """A direction's ordered beats, by the resident director."""
         return self.service.director.split_direction(text)
 
     def end_state(self, image: Path, action: str, family: str | None = None) -> Any:
-        """The end state of ``action`` from ``image`` (post-S13 H1: the end-frame hold), by the resident director;
-        ``family``: the image-edit model family that edits the still (its prompting guide, post-S13 PE)."""
+        """The end state of ``action`` from ``image`` (the end-frame hold), by the resident director;
+        ``family``: the image-edit model family that edits the still (its prompting guide)."""
         return self.service.director.end_state(image, action, family=family)
 
     def caption_image(self, image: Path, previous: str | None = None, *, note: str | None = None) -> Any:
-        """A cast crop's training caption (post-S13 L1a), drafted by the resident director; ``note`` (post-S13 C2e):
+        """A cast crop's training caption, drafted by the resident director; ``note``:
         what the image is when a training job describes the image it trains."""
         return self.service.director.caption_image(image, previous, note=note)
 
@@ -421,7 +421,7 @@ class FFmpegMedia:
             root.mkdir(parents=True, exist_ok=True)
         shutil.rmtree(Path(media_root) / REMUX_DIR, ignore_errors=True)  # what a stopped app left half-written
         self.timeout_s = DEFAULT_TIMEOUT_S if timeout_s is None else timeout_s
-        # Post-S13 U5: bundle id -> the model picks and fallback notes a render on it records (None: nothing).
+        # Bundle id -> the model picks and fallback notes a render on it records (None: nothing).
         self.model_notes: Callable[[str], dict[str, Any] | None] | None = None
 
     def normalize_upload(self, source: Path, dest: Path, *, width: int, height: int,
@@ -477,8 +477,8 @@ class FFmpegMedia:
             shutil.rmtree(staging_dir, ignore_errors=True)
 
     def redo_tail_problem(self, action: Path, frames: int = recipe.SEGMENT_FRAMES) -> str | None:
-        """Post-S13 R1: why a published take's last frames cannot be kept by a body redo (None: they can);
-        ``frames``: the take's length (post-S13 D6)."""
+        """Why a published take's last frames cannot be kept by a body redo (None: they can);
+        ``frames``: the take's length."""
         from i_am_the_director_now.media.redo import tail_keyframe_problem
 
         return tail_keyframe_problem(self.tools, action, self.staging_root, frames=frames)
@@ -488,7 +488,7 @@ MAX_JOB_ERROR_CHARS = 4000
 
 
 def take_frames(record: SessionRecord) -> int:
-    """A published take's length (post-S13 D6: its record's ``render_profile.frames``; a take made before D6 has the
+    """A published take's length (its record's ``render_profile.frames``; a take made before D6 has the
     fixed 288)."""
     frames = record.render_profile.frames
     return frames if frames in recipe.SEGMENT_LENGTHS else recipe.SEGMENT_FRAMES
@@ -537,9 +537,9 @@ def _sha256_file(path: Path) -> str:
 
 
 def _with_verified_views(image: ReferenceImage) -> ReferenceImage:
-    """``image`` keeping only the views whose crop still matches its SHA-256 (post-S13 L1a); fewer than two: none.
+    """``image`` keeping only the views whose crop still matches its SHA-256; fewer than two: none.
 
-    Post-S13 L1c: an actor's accepted reference card (view kind ``sheet``) is one view on its own: kept when its file
+    An actor's accepted reference card (view kind ``sheet``) is one view on its own: kept when its file
     still matches."""
     if not image.views:
         return image
@@ -558,7 +558,7 @@ def _with_verified_views(image: ReferenceImage) -> ReferenceImage:
 
 
 class StoreDescriptionCache:
-    """The director's reference descriptions, cached in SQLite (post-S13 I4); writes go through the runtime."""
+    """The director's reference descriptions, cached in SQLite; writes go through the runtime."""
 
     def __init__(self, runtime: SceneRuntime) -> None:
         self._runtime = runtime
@@ -629,18 +629,18 @@ class _JobState:
 
 
 class _RestartGpu:
-    """Post-S13 W3: a GPU-lane item that starts the GPU worker again right after a crash (it warms itself after ready),
+    """A GPU-lane item that starts the GPU worker again right after a crash (it warms itself after ready),
     ahead of the re-run's render."""
 
 
 class _PrepareGpu:
-    """Post-S13 W1: a GPU-lane item that does the outstanding early work (:meth:`SceneRuntime._run_prepare`)."""
+    """A GPU-lane item that does the outstanding early work (:meth:`SceneRuntime._run_prepare`)."""
 
 
-# Post-S13 W1: what the page shows while the GPU lane works ahead (``gpu.indicator``), and its words.
+# What the page shows while the GPU lane works ahead (``gpu.indicator``), and its words.
 GPU_WARMING, GPU_SWITCHING, GPU_LOADING_IMAGE = "warming_up", "switching", "loading_image_model"
-GPU_RESTARTING = "restarting"  # post-S13 W3: the worker crashed; it is started again at once
-GPU_HANDOFF_WAIT_S = 120.0  # post-S13 C2a: a bound on early GPU work in flight at a hand-off (a switch, a klein load)
+GPU_RESTARTING = "restarting"  # the worker crashed; it is started again at once
+GPU_HANDOFF_WAIT_S = 120.0  # a bound on early GPU work in flight at a hand-off (a switch, a klein load)
 GPU_LABELS = {
     GPU_WARMING: "Warming up the video model…",
     GPU_SWITCHING: "Switching the video model for the next scene…",
@@ -681,9 +681,9 @@ class SceneRuntime:
         cast_bundles: Mapping[str, Mapping[tuple[str, ...], str]] | None = None,
     ) -> None:
         self.director = director
-        # Post-S13 D6: every new segment at this published length (tests and harnesses; None: the duration head).
+        # Every new segment at this published length (tests and harnesses; None: the duration head).
         self.fixed_length = None if fixed_length is None else recipe.check_segment_frames(fixed_length)
-        # Post-S13 H1: the end-still maker (imagegen.still.KleinStills, or a test fake); None: holds always release.
+        # The end-still maker (imagegen.still.KleinStills, or a test fake); None: holds always release.
         self.stills = stills
         self.renderer = renderer
         self.media = media
@@ -691,19 +691,19 @@ class SceneRuntime:
         # The runtime owns its store (closed with it); without one, a private in-memory database.
         self.store = store if store is not None else SqliteSceneStore.in_memory(
             MediaRoots.of(media, None if cast is None else cast.root))  # fmt: skip
-        # Post-S13 L1a: the cast (cast.library.CastLibrary built on this store, closed with the runtime) or None.
+        # The cast (cast.library.CastLibrary built on this store, closed with the runtime) or None.
         self.cast = cast
-        # Post-S13 L1b: actor LoRA training (training.jobs.TrainingRunner, set by start_scene_runtime) and what it
+        # Actor LoRA training (training.jobs.TrainingRunner, set by start_scene_runtime) and what it
         # needs: the models re-selected after a LoRA was trained, and new renders refused while it trains.
         self.training: Any = None
-        # Post-S13 L1c: the actors' reference sheets (imagegen.jobs.SheetRunner, set by start_scene_runtime); it pauses
+        # The actors' reference sheets (imagegen.jobs.SheetRunner, set by start_scene_runtime); it pauses
         # rendering like a training does, and the two never run together.
         self.sheets: Any = None
-        # Post-S13 S1: the starting image's Fit and Generate jobs (imagegen.start_jobs.StartImageRunner, set by
+        # The starting image's Fit and Generate jobs (imagegen.start_jobs.StartImageRunner, set by
         # start_scene_runtime); the third GPU job of that kind: it pauses rendering and excludes the other two.
         self.start_images: Any = None
         self._reselect = reselect
-        # Post-S13 U5: the plain GPU bundle now adopted (the launch's, or a later selection's: a pick applied at a scene
+        # The plain GPU bundle now adopted (the launch's, or a later selection's: a pick applied at a scene
         # start, a LoRA trained) and what Settings > Models in use reads (domain.models_in_use.ModelsContext, set by
         # start_scene_runtime; None in test rigs).
         self._plain_bundle = gpu_bundle_id
@@ -717,14 +717,14 @@ class SceneRuntime:
         self._log: deque[StateEvent] = deque(maxlen=EVENT_LOG_LIMIT)
         self._prompt_sha = director.current_prompt_sha()
         profile = profile or RenderProfile(*recipe.ACTION_PROFILE)  # the default scene size
-        # Post-S13 I5/I5b: the launch's usable MSR reference adapter (models.reference_adapter.ReferenceAdapterInfo)
+        # The launch's usable MSR reference adapter (models.reference_adapter.ReferenceAdapterInfo)
         # or None with the plain reason, the identity-hold preference, and the GPU bundle per hold state.
         self.reference_adapter = reference_adapter
         self.reference_adapter_note = reference_adapter_note or (
             f"Reference adapter {reference_adapter.id} (Licon MSR) is loaded." if reference_adapter is not None
             else UNAVAILABLE_NO_ADAPTER
         )  # fmt: skip
-        # Post-S13 I7: the launch's usable reference-sheet IC-LoRA (models.reference_sheet.ReferenceSheetInfo) or None
+        # The launch's usable reference-sheet IC-LoRA (models.reference_sheet.ReferenceSheetInfo) or None
         # with the plain reason: identity hold's Ingredients mechanism.
         self.reference_sheet = reference_sheet
         self.reference_sheet_note = reference_sheet_note or (
@@ -737,23 +737,23 @@ class SceneRuntime:
         self._identity_hold = stored if isinstance(stored, bool) else refs.IDENTITY_HOLD_DEFAULT
         stored = stored_preferences.get(refs.IDENTITY_HOLD_MECHANISM_KEY)
         self._hold_mechanism = stored if stored in refs.HOLD_MECHANISMS else None
-        stored = stored_preferences.get(tones.PREFERENCE_KEY)  # post-S13 T1: hold opening look
+        stored = stored_preferences.get(tones.PREFERENCE_KEY)  # hold opening look
         self._tone_hold = stored if isinstance(stored, bool) else tones.DEFAULT
-        stored = stored_preferences.get(SPLIT_PREFERENCE_KEY)  # post-S13 D6: split directions into parts
+        stored = stored_preferences.get(SPLIT_PREFERENCE_KEY)  # split directions into parts
         self._split = stored if isinstance(stored, bool) else SPLIT_DEFAULT
         # The GPU bundle per identity-hold state: False = off (the launch bundle), "msr" / "ingredients" = that
         # mechanism's bundle (True is accepted for "msr", the I5b form).
         self.hold_bundles = None if hold_bundles is None else {
             (refs.MECHANISM_MSR if k is True else k): v for k, v in hold_bundles.items()}
-        # Post-S13 I6: the identity LoRAs this launch loaded, what subjects can be bound to.
+        # The identity LoRAs this launch loaded, what subjects can be bound to.
         self.identity_loras = tuple(identity_loras)
-        # Post-S13 L1: each base bundle's per-cast bundles (lora_bindings.CastBundles): a render fuses only the identity
+        # Each base bundle's per-cast bundles (lora_bindings.CastBundles): a render fuses only the identity
         # LoRAs of its cast actors. None: every render on the scene's base bundle (test rigs without per-cast bundles).
         self.cast_bundles = None if cast_bundles is None else {b: dict(m) for b, m in cast_bundles.items()}
-        # Post-S13 L1b: the identity LoRAs the cast's actors are given (the rest are fused into every render).
+        # The identity LoRAs the cast's actors are given (the rest are fused into every render).
         self._actor_loras: frozenset[tuple[str, str]] = frozenset()
         self._actor_loras = self._actor_loras_now()
-        # Post-S13 I8: why the official-transformer (Ingredients) bundle could not be selected at launch (None: it was,
+        # Why the official-transformer (Ingredients) bundle could not be selected at launch (None: it was,
         # or no reference-sheet LoRA is offered), the scene-start check that it still verifies (``official_check(
         # bundle_id)``: None, or why not), and the current scene's bundle choice (restored with the scene).
         self.official_note = official_note
@@ -781,14 +781,14 @@ class SceneRuntime:
                               actor_loras=self._actor_loras),
             recovery.restored,
         )  # fmt: skip
-        if self.cast_bundles:  # post-S13 L1/L1b: the warm-up starts the worker the restored scene's renders need
+        if self.cast_bundles:  # the warm-up starts the worker the restored scene's renders need
             target = self._render_target()
             select = getattr(renderer, "select", None)
             if select is not None and target != gpu_bundle_id:
                 select(target)
         self._directions: dict[int, DirectorResult] = {}
         self._descriptions = StoreDescriptionCache(self)
-        # Post-S13 H1: the current scene's "Hold" switch (persisted per scene) and where the stills are kept.
+        # The current scene's "Hold" switch (persisted per scene) and where the stills are kept.
         self._hold_stills = HoldStills.for_media(media)
         restored_epoch = self._coordinator.snapshot().epoch
         row = self.store.session(restored_epoch) if restored_epoch else None
@@ -808,7 +808,7 @@ class SceneRuntime:
         self._server_holds: tuple[tuple[str, str], ...] | None = None  # last journaled server holds
         self._gc_due: str | None = None
         self.gc_last: dict[str, Any] | None = None
-        self._deleted_pending: set[str] = set()  # post-S13 X1: deleted media still kept by a lease or a running job
+        self._deleted_pending: set[str] = set()  # deleted media still kept by a lease or a running job
         self._scene_over_ceiling = False  # the last run's verdict, so the log line is written once
         now = iso_utc(wall_clock())
         pruned = self.store.prune_leases(now)
@@ -818,7 +818,7 @@ class SceneRuntime:
         self.lease_reconciliation = {**pruned, "restored_browser": live}
         self.gc_startup = self._collect("startup", startup=True)
 
-        # Post-S13 W1: the GPU lane's early work. ``_prepare_bundle``: (bundle id, why) the idle worker should serve
+        # The GPU lane's early work. ``_prepare_bundle``: (bundle id, why) the idle worker should serve
         # before the next render needs it (a scene that will use another bundle); ``_prepare_klein``: (width, height,
         # why) to load the image model for while the GPU is idle (a Hold switch turned on). Each is done once, on the
         # GPU lane, when nothing blocks it (:meth:`_prepare_blockers`), and replaced by a newer intent.
@@ -827,7 +827,7 @@ class SceneRuntime:
         self._prepare_queued = False
         self._gpu_activity: str | None = None  # GPU_SWITCHING / GPU_LOADING_IMAGE while the lane does it
         self._gpu_indicator: str | None = None  # the last indicator the page was told about
-        self._crash: dict[str, Any] | None = None  # post-S13 W3: the last GPU worker crash until its re-run finished
+        self._crash: dict[str, Any] | None = None  # the last GPU worker crash until its re-run finished
         self.prepared: list[dict[str, Any]] = []  # the early actions of this launch and their outcome (diagnostics)
         self._next_scene_hold = False  # the seed panel's Hold choice while it is open (klein for the next scene)
         self._director_lane = _Lane("director", self._run_director, self._fault, self._effect_done)
@@ -864,19 +864,19 @@ class SceneRuntime:
         ``start`` is then that scene's framing record, kept as it was (None: none). ``carried``: reference images of an
         earlier scene, copied into the managed uploads with their actor, views and LoRA (a LoRA not loaded now drops).
 
-        ``start`` (post-S13 S1): ``image`` is a Fit or Generate result (``imagegen/start_jobs.py``) and this is its
+        ``start``: ``image`` is a Fit or Generate result (``imagegen/start_jobs.py``) and this is its
         record: the image must already be the scene's size (it becomes the first frame pixel for pixel: no cut), and
         the record is kept as the scene's ``framing`` (its ``mode`` says how the first frame was made).
 
-        ``frame`` (post-S13 U4): the crop window the Owner dragged (``{x, y, w, h}`` in the image's pixels; checked,
+        ``frame``: the crop window the Owner dragged (``{x, y, w, h}`` in the image's pixels; checked,
         ``SubmissionRejected``); without it the cut is placed around the image's faces (:meth:`propose_frame`).
 
         Image only -> literal anchor; image + non-blank seed prompt -> seeded opening. ``size``: the
         new scene's render size (one of ``recipe.SIZES``; default the recipe default): the upload is
         normalized to it and every render of the scene uses it. ``direct``: the seed prompt is sent
-        to LTX as typed (no director). ``references``: the scene's reference images in slot order (post-S13
-        I4), each normalized into the managed uploads. ``actors``: cast actors filling subject slots after
-        those (post-S13 L1a). ``hold``: the new scene's "Hold" switch (post-S13 H1; the opening follows it). Raises ``AnchorError`` for an unusable image, ``KeyError`` for an unknown actor and
+        to LTX as typed (no director). ``references``: the scene's reference images in slot order
+        , each normalized into the managed uploads. ``actors``: cast actors filling subject slots after
+        those. ``hold``: the new scene's "Hold" switch (the opening follows it). Raises ``AnchorError`` for an unusable image, ``KeyError`` for an unknown actor and
         ``SubmissionRejected`` for an unsupported size or reference set (nothing changes).
         """
         self._check_open()
@@ -916,18 +916,18 @@ class SceneRuntime:
                 images.append(dataclasses.replace(copy, actor_id=item.actor_id, views=item.views,
                                                   lora_id=item.lora_id if item.lora_id in loaded else None))  # fmt: skip
             try:
-                images = list(refs.check_set(refs.labelled(images)))  # post-S13 U3: blank names filled, persons
+                images = list(refs.check_set(refs.labelled(images)))  # blank names filled, persons
             except refs.ReferenceRejected as exc:
                 raise SubmissionRejected(str(exc)) from None
             if not isinstance(hold, bool):
                 raise SubmissionRejected("the scene's Preserve styling switch is on or off")
-            applied = self._apply_model_picks()  # post-S13 U5: a video-model pick applies at the scene start
-            chosen = self._choose_scene_model()  # post-S13 I8: may check the official files (outside the lock)
+            applied = self._apply_model_picks()  # a video-model pick applies at the scene start
+            chosen = self._choose_scene_model()  # may check the official files (outside the lock)
             with self._lock:
                 switch = None
                 if chosen.bundle_id != self._coordinator.snapshot().gpu_bundle_id or applied:
                     switch = self._coordinator.snapshot().gpu_bundle_id
-                    # Post-S13 L1: re-selected models may load other identity LoRAs (a LoRA switched off or on) with the
+                    # Re-selected models may load other identity LoRAs (a LoRA switched off or on) with the
                     # same base bundle: the coordinator gets them and their per-cast bundles with the request.
                     self._deliver(GpuBundleRequested(
                         chosen.bundle_id, f"scene start ({chosen.model} model)", self._clock(),
@@ -943,9 +943,9 @@ class SceneRuntime:
                 self._scene_hold = hold
                 epoch = self._coordinator.snapshot().epoch
                 self.store.set_scene_model(epoch, chosen.to_json())
-                if framing is not None:  # post-S13 U4: where the starting image was cut, and why
+                if framing is not None:  # where the starting image was cut, and why
                     self.store.set_scene_framing(epoch, framing.record())
-                elif start is not None:  # post-S13 S1: how a Fit or Generate first frame was made
+                elif start is not None:  # how a Fit or Generate first frame was made
                     self.store.set_scene_framing(epoch, dict(start))
                 self._scene_model = chosen
         except (AnchorError, SubmissionRejected, KeyError):
@@ -954,7 +954,7 @@ class SceneRuntime:
                              [r.path for r in images])  # fmt: skip
             raise
         assert step.revision is not None
-        with self._lock:  # post-S13 W1: the next scene started; its render switches (I8) and holds as before
+        with self._lock:  # the next scene started; its render switches (I8) and holds as before
             preloaded_for_it = hold and self._next_scene_hold  # klein loaded early for this held scene stays
             self._next_scene_hold = False
             self._prepare_bundle = None
@@ -963,11 +963,11 @@ class SceneRuntime:
             self._release_stills("the scene ended (a new starting image)")
         return step.revision
 
-    # -- the starting image's crop (post-S13 U4) --------------------------------------------
+    # -- the starting image's crop --------------------------------------------
 
     @staticmethod
     def _check_start_size(image: Path, width: int, height: int) -> None:
-        """A made starting image (post-S13 S1) must be the scene's size already, so that the normalized upload is it
+        """A made starting image must be the scene's size already, so that the normalized upload is it
         pixel for pixel (the cover scale is then 1 and nothing is cut)."""
         from i_am_the_director_now.media.anchors import decode_upload
 
@@ -1012,7 +1012,7 @@ class SceneRuntime:
         return {**framing.record(), "faces": [{"x": round(f.x, 1), "y": round(f.y, 1), "w": round(f.w, 1),
                                                "h": round(f.h, 1)} for f in faces]}  # fmt: skip
 
-    # -- scene references (post-S13 I4) ------------------------------------------------
+    # -- scene references ------------------------------------------------
 
     def _normalized_reference(self, source: Path, label: str, role: str) -> ReferenceImage:
         """A received reference image normalized into the managed uploads (raises AnchorError)."""
@@ -1066,7 +1066,7 @@ class SceneRuntime:
         return new
 
     def _actor_reference(self, actor_id: str) -> ReferenceImage:
-        """A subject slot filled from a cast actor (post-S13 L1a): primary crop, name, views, loaded LoRA.
+        """A subject slot filled from a cast actor: primary crop, name, views, loaded LoRA.
 
         Raises ``KeyError`` (no such actor) or ``SubmissionRejected`` (no cast, or no crop yet).
         """
@@ -1085,7 +1085,7 @@ class SceneRuntime:
         return dataclasses.replace(image, actor_id=material.actor_id, views=material.views, lora_id=lora)
 
     def add_actor_reference(self, actor_id: str, *, position: int | None = None) -> ReferenceImage:
-        """Fill a subject slot of the current scene from a cast actor (from its next revision on; post-S13 L1a)."""
+        """Fill a subject slot of the current scene from a cast actor (from its next revision on)."""
         self._check_open()
         if len(self.references()) >= refs.MAX_REFERENCES:
             raise SubmissionRejected(f"a scene has at most {refs.MAX_REFERENCES} references")
@@ -1096,19 +1096,19 @@ class SceneRuntime:
         return new
 
     def cast_view(self) -> dict[str, Any] | None:
-        """The Cast screen's view (post-S13 L1a), with the identity LoRAs an actor can be bound to; None: no cast."""
+        """The Cast screen's view, with the identity LoRAs an actor can be bound to; None: no cast."""
         if self.cast is None:
             return None
         loaded = [lora.id for lora in self.identity_loras]
         view = self.cast.view(loaded)
         view["loras"] = [{"id": lora.id, "trigger": refs.usable_trigger(lora.trigger)[0], "strength": lora.strength}
                          for lora in self.identity_loras]  # fmt: skip
-        # Post-S13 L1b: the actor LoRA training (the running job, each actor's last job) and the render pause.
+        # The actor LoRA training (the running job, each actor's last job) and the render pause.
         view["training"] = None if self.training is None else {"available": True, **self.training.view()}
-        result_view = getattr(self.training, "result_view", None)  # post-S13 C2a: what each actor's LoRA learned
+        result_view = getattr(self.training, "result_view", None)  # what each actor's LoRA learned
         for actor in view["actors"]:
             actor["training_result"] = None if result_view is None else result_view(actor["actor_id"], actor["lora_id"])
-        # Post-S13 L1c: reference sheets (the running job, the image model, and each actor's views and card).
+        # Reference sheets (the running job, the image model, and each actor's views and card).
         library = getattr(self.cast, "sheets", None)
         if self.sheets is not None and library is not None:
             view["sheets"] = self.sheets.view()
@@ -1117,7 +1117,7 @@ class SceneRuntime:
         else:
             view["sheets"] = None
         view["renders_paused"] = self.renders_paused
-        # Post-S13 P3: the trained LoRAs on disk no actor is bound to (Restore actor), read from the storage each time.
+        # The trained LoRAs on disk no actor is bound to (Restore actor), read from the storage each time.
         orphans = getattr(self.cast, "orphan_loras", None)
         view["orphan_loras"] = orphans() if orphans is not None else []
         return view
@@ -1143,9 +1143,9 @@ class SceneRuntime:
         return self._change_references("reorder", lambda now: refs.reordered(now, order))
 
     def bind_reference_lora(self, ref_id: str, lora_id: str | None) -> ReferenceImage:
-        """Bind subject ``ref_id`` to a loaded identity LoRA (``None``: unbind), from the next revision (post-S13 I6).
+        """Bind subject ``ref_id`` to a loaded identity LoRA (``None``: unbind), from the next revision.
 
-        With the director on a binding puts the LoRA's trigger where the prompt names that subject; post-S13 L1 an
+        With the director on a binding puts the LoRA's trigger where the prompt names that subject; an
         actor's LoRA is fused into the renders whose cast includes that actor, and (L1b) a LoRA given to no actor into
         every render (a binding on a pre-R1 photo changes neither). Since R1 a new binding is refused on a reference
         photo (a LoRA comes with its cast actor); unbinding is always allowed.
@@ -1166,19 +1166,19 @@ class SceneRuntime:
         """Queue a continuation instruction; return its revision (raises SubmissionRejected).
 
         ``direct``: the text is sent to LTX as typed (no director, no appearance description). ``hold``: the
-        direction's hold toggle (post-S13 H1; None: the scene's "Hold" switch decides when it renders).
+        direction's hold toggle (None: the scene's "Hold" switch decides when it renders).
         """
         self._check_open()
         self._check_renders()
         if hold is not None and not isinstance(hold, bool):
             raise SubmissionRejected("a direction's Preserve styling toggle is on or off")
-        with self._lock:  # post-S13 D6: only a director that can split is asked to
+        with self._lock:  # only a director that can split is asked to
             split = self._split and callable(getattr(self.director, "split_direction", None))
         step = self._deliver(InstructionSubmitted(text, self._clock(), direct, hold, split))
         assert step.revision is not None
         return step.revision
 
-    # -- the direction queue (post-S13 W2) ---------------------------------------------------------------------
+    # -- the direction queue ---------------------------------------------------------------------
 
     def remove_queued(self, revision: int) -> list[int]:
         """Take a waiting direction out of the queue (and a part's later parts); return the revisions removed (empty:
@@ -1191,7 +1191,7 @@ class SceneRuntime:
         return []
 
     def clear_queue(self, reason: str) -> int:
-        """Every waiting direction leaves the queue (Stop; post-S13 W3: playback never clears it); returns how many
+        """Every waiting direction leaves the queue (Stop; playback never clears it); returns how many
         directions were waiting. The segment being made is not interrupted."""
         self._check_open()
         step = self._deliver(QueueCleared(reason, self._clock()))
@@ -1201,12 +1201,12 @@ class SceneRuntime:
         return 0
 
     def resume_queue(self) -> None:
-        """Start a queue restored at startup (the launch calls it once everything the renders need is wired); post-S13
-        W3 also the re-run of a direction whose render the stop cut off."""
+        """Start a queue restored at startup (the launch calls it once everything the renders need is wired), and
+        also the re-run of a direction whose render the stop cut off."""
         if not self._closed:
             self._deliver(QueueResumed(self._clock()))
 
-    # -- Retry (post-S13 W3) -------------------------------------------------------------------------------
+    # -- Retry -------------------------------------------------------------------------------
 
     def retry(self, revision: int) -> int:
         """Make a failed direction again: the same words, director setting, hold toggle and reference set, first in
@@ -1248,7 +1248,7 @@ class SceneRuntime:
             raise SubmissionRejected(f"its starting image cannot be used again: {exc}") from None
 
     def _references_of(self, record: SessionRecord) -> tuple[ReferenceImage, ...]:
-        """The reference set ``record`` was made with: kept with it (post-S13 W3), else none (the implicit starting
+        """The reference set ``record`` was made with: kept with it, else none (the implicit starting
         image), else rebuilt from the scene's current images when every one it used is still there."""
         kept = self.store.reference_set(record.revision)
         if kept is not None:
@@ -1265,7 +1265,7 @@ class SceneRuntime:
             rebuilt.append(found)
         return tuple(rebuilt)
 
-    # -- a GPU worker crash (post-S13 W3) ------------------------------------------------------------------
+    # -- a GPU worker crash ------------------------------------------------------------------
 
     def recovery_view(self) -> dict[str, Any] | None:
         """After a GPU worker crash: ``phase`` restarting | loading | ready | failed, since when (wall clock), the
@@ -1321,10 +1321,10 @@ class SceneRuntime:
                     self._crash["ready_at"] = time.time()
             self._set_activity(None)
 
-    # -- parts of a direction (post-S13 D6) -------------------------------------------------------------------
+    # -- parts of a direction -------------------------------------------------------------------
 
     def split_view(self) -> dict[str, Any]:
-        """The "Split directions into parts" setting (post-S13 D6)."""
+        """The "Split directions into parts" setting."""
         with self._lock:
             enabled = self._split
         return {"enabled": enabled, "default": SPLIT_DEFAULT, "max_parts": MAX_DIRECTION_PARTS,
@@ -1342,7 +1342,7 @@ class SceneRuntime:
             self.store.save_preferences(preferences)
         return self.split_view()
 
-    # -- redo a segment (post-S13 R1) -----------------------------------------------------------------------
+    # -- redo a segment -----------------------------------------------------------------------
 
     def submit_redo(self, slot: int, text: str, *, direct: bool = False, hold: bool | None = None) -> int:
         """Queue a new take of segment ``slot`` of the current scene; return its revision.
@@ -1459,7 +1459,7 @@ class SceneRuntime:
             return RedoSpec(RedoMode.LATEST, **common)
         end = self._committed_anchor(take)
         tail = os.path.realpath(Path(self.media.published_root) / take.result.bundle_id / "action.mp4")
-        frames = take_frames(take)  # post-S13 D6: the take's own length (288 for a take made before D6)
+        frames = take_frames(take)  # the take's own length (288 for a take made before D6)
         check = getattr(self.media, "redo_tail_problem", None)
         problem = None if check is None else (check(Path(tail)) if frames == recipe.SEGMENT_FRAMES
                                               else check(Path(tail), frames))  # fmt: skip
@@ -1518,10 +1518,10 @@ class SceneRuntime:
     def _last_seq(self) -> int:
         return self._log[-1].seq if self._log else 0
 
-    # -- identity hold (post-S13 I5) --------------------------------------------------------
+    # -- identity hold --------------------------------------------------------
 
     def _mechanisms(self) -> list[str]:
-        """The usable identity-hold mechanisms, in preference order (post-S13 I7: Ingredients first only when its
+        """The usable identity-hold mechanisms, in preference order (Ingredients first only when its
         measurement made it the preferred one, ``recipe.INGREDIENTS_PREFERRED``)."""
         found = []
         if self.reference_sheet is not None:
@@ -1560,7 +1560,7 @@ class SceneRuntime:
         mechanism = self._mechanism() if enabled else None
         return self.hold_bundles.get(mechanism, self.hold_bundles[False]) if mechanism else self.hold_bundles[False]
 
-    # -- the scene's GPU bundle (post-S13 I8) ----------------------------------------------------------------------
+    # -- the scene's GPU bundle ----------------------------------------------------------------------
 
     def _default_bundle(self, enabled: bool) -> str:
         """The bundle a scene WITHOUT Ingredients renders on: the plain launch bundle, or MSR's identity-hold bundle
@@ -1583,7 +1583,7 @@ class SceneRuntime:
 
     def _restored_scene_model(self) -> scene_models.SceneModel | None:
         """The live scene's recorded bundle choice (None: no scene, or a scene of an earlier build)."""
-        live = self.store.live_epoch()  # post-S13 X1: none after the live scene was deleted
+        live = self.store.live_epoch()  # none after the live scene was deleted
         row = None if live is None else self.store.session(live)
         return None if row is None else scene_models.SceneModel.from_json(row.model)
 
@@ -1625,7 +1625,7 @@ class SceneRuntime:
         return scene_models.NEXT_SCENE
 
     def _render_target(self, base: str | None = None, *, scene: bool = True) -> str:
-        """The bundle the current scene's next render uses (post-S13 L1): ``base`` (default: the scene's base bundle)
+        """The bundle the current scene's next render uses: ``base`` (default: the scene's base bundle)
         with the identity LoRAs of the current reference set's cast actors fused, and (L1b) every loaded one given to no
         actor. ``scene`` False: a new scene's opening whose cast is not known yet (only the LoRAs of no actor)."""
         actor_loras = self._actor_loras_now()
@@ -1639,7 +1639,7 @@ class SceneRuntime:
         return bindings.cast_bundle(cast_bundles, base or snap.gpu_bundle_id, fused)
 
     def _actor_loras_now(self) -> frozenset[tuple[str, str]]:
-        """The cast's ``(actor_id, lora_id)`` pairs now (post-S13 L1b/L1c; read from the cast, the last ones seen when
+        """The cast's ``(actor_id, lora_id)`` pairs now (read from the cast, the last ones seen when
         it cannot be read; none without a cast)."""
         rows = getattr(getattr(self.cast, "rows", None), "actors", None)
         if rows is None:
@@ -1651,7 +1651,7 @@ class SceneRuntime:
             return self._actor_loras
 
     def _observe_actor_loras(self) -> None:
-        """Post-S13 L1b: tell the coordinator when the actors' LoRAs changed (call under the lock, like the prompt)."""
+        """Tell the coordinator when the actors' LoRAs changed (call under the lock, like the prompt)."""
         if self.cast is None:
             return
         now = self._actor_loras_now()
@@ -1661,7 +1661,7 @@ class SceneRuntime:
 
     def _switch_renderer(self, effect: Any, job: Any) -> dict[str, Any] | None:
         """Before a render on another bundle than the running worker's, when one of the two is the official
-        (Ingredients) bundle (I8) or the two fuse different identity LoRAs (post-S13 L1: the segment's cast changed):
+        (Ingredients) bundle (I8) or the two fuse different identity LoRAs (the segment's cast changed):
         report ``switching_model``, release the image model and switch the worker (stop it, start one on the job's
         bundle). Returns the switch's record, or None. Every other switch (MSR's identity hold on or off) stays the GPU
         client's own, inside its render, exactly as before I8."""
@@ -1698,7 +1698,7 @@ class SceneRuntime:
             "available": available,
             "active": enabled and available,
             "default": refs.IDENTITY_HOLD_DEFAULT,
-            # Post-S13 I7: which mechanism identity hold uses, and each one's state (the Owner chooses when both load).
+            # Which mechanism identity hold uses, and each one's state (the Owner chooses when both load).
             "mechanism": mechanism,
             "mechanisms": [
                 {"id": m, "label": refs.mechanism_label(m, self._experimental(m)), "experimental": self._experimental(m),
@@ -1710,14 +1710,14 @@ class SceneRuntime:
             "adapter": None if self.reference_adapter is None else self.reference_adapter.to_json(),
             "reference_sheet": None if self.reference_sheet is None else self.reference_sheet.to_json(),
             "note": note,
-            # The measured limitation of the mechanism in use (post-S13 I7; None: the page's own I5 caveat).
+            # The measured limitation of the mechanism in use (None: the page's own I5 caveat).
             "caveat": recipe.INGREDIENTS_CAVEAT if self._experimental(mechanism) else None,
             "status": refs.identity_hold_status(enabled, available, note, mechanism),
-            # Post-S13 I8: Ingredients (and leaving an Ingredients scene) waits for the next scene.
+            # Ingredients (and leaving an Ingredients scene) waits for the next scene.
             "applies_to": "the next scene" if mechanism == refs.MECHANISM_INGREDIENTS or (
                 self._scene_model is not None and self._scene_model.ingredients) else "the next segment",
             "official_note": self.official_note,
-            # Post-S13 I5b: switching changes the GPU bundle (the mechanism's LoRA is fused only with identity hold on):
+            # Switching changes the GPU bundle (the mechanism's LoRA is fused only with identity hold on):
             # the next segment starts a GPU worker for it and fills its weights once.
             "bundles": None if bundles is None else {
                 "off": bundles[False], "on": bundles.get(mechanism) if mechanism else None, "current": current},
@@ -1752,16 +1752,16 @@ class SceneRuntime:
             if mechanism is not None:
                 self._hold_mechanism = mechanism
         if self.hold_bundles is not None:
-            target = self._scene_target()  # post-S13 I8: never Ingredients inside a scene, never out of one either
+            target = self._scene_target()  # never Ingredients inside a scene, never out of one either
             if mechanism is None or target != before:
                 reason = "identity hold " + ("on" if enabled else "off")
                 if enabled and mechanism is not None:
                     reason += f" ({mechanism})"
                 self._deliver(GpuBundleRequested(target, reason, self._clock()))
-            self._intend(bundle=self._settings_intent())  # post-S13 W1: switch early for what changed
+            self._intend(bundle=self._settings_intent())  # switch early for what changed
         return self.identity_hold_view()
 
-    # -- end-frame hold (post-S13 H1) ----------------------------------------------------------------
+    # -- end-frame hold ----------------------------------------------------------------
 
     def hold_view(self) -> dict[str, Any]:
         """The scene's "Hold" switch and the image model's state, as the direction bar shows them."""
@@ -1802,7 +1802,7 @@ class SceneRuntime:
             self._release_stills("holds were switched off")
         else:
             profile = self._coordinator.snapshot().profile
-            self._intend(klein=(profile.width, profile.height, "the scene's Hold switch turned on"))  # post-S13 W1
+            self._intend(klein=(profile.width, profile.height, "the scene's Hold switch turned on"))
         return self.hold_view()
 
     def _release_stills(self, reason: str) -> None:
@@ -1841,7 +1841,7 @@ class SceneRuntime:
     def _end_hold_plan(self, job: Any, identity_active: bool,
                        report: Callable[[str], None] | None = None) -> tuple[str | None, dict[str, Any]]:  # fmt: skip
         """The end-frame hold of one render: the still to guide its last frame (None: released) and its record.
-        ``report`` (post-S13 P2): the progress phase of each step that runs (the end state, the still)."""
+        ``report``: the progress phase of each step that runs (the end state, the still)."""
         from i_am_the_director_now.imagegen.still import StillFailed, StillJob, StillUnavailable
 
         with self._lock:
@@ -1854,7 +1854,7 @@ class SceneRuntime:
         def release(code: str, detail: str | None = None, **extra: Any) -> tuple[None, dict[str, Any]]:
             return None, end_hold.record(held=False, reason=code, detail=detail, **base, **extra)
 
-        if job.redo is not None and job.redo.mode is RedoMode.BODY:  # post-S13 R1: its end is the old take's own
+        if job.redo is not None and job.redo.mode is RedoMode.BODY:  # its end is the old take's own
             return release(end_hold.PINNED_END)
         if not wanted:
             return release(end_hold.NOT_HELD)
@@ -1863,7 +1863,7 @@ class SceneRuntime:
         if not direction.enhanced or not (direction.action or "").strip():
             return release(end_hold.DIRECTOR_FALLBACK, direction.failure_reason)
         if getattr(direction, "appearance_people", None) == 0:
-            # Post-S13 W1e: the end state is a person's final pose and the edit keeps "the same person"; in a scene
+            # The end state is a person's final pose and the edit keeps "the same person"; in a scene
             # whose description counts nobody (after this direction: a requested newcomer counts) it would invent one.
             return release(end_hold.NO_PERSON)
         if identity_active:
@@ -1886,7 +1886,7 @@ class SceneRuntime:
         timings = {"end_state_ms": written.ms}
         said = {"end_state": written.text, "end_state_request_sha256": written.request_sha256, "reference": ref_json}
         guides = tuple(getattr(written, "guides", ()) or ())
-        if guides:  # post-S13 PE: recorded only when guides were composed (records without them are unchanged)
+        if guides:  # recorded only when guides were composed (records without them are unchanged)
             said["end_state_guides"] = list(guides)
         if written.text is None:
             return release(end_hold.NO_END_STATE, written.failure, timings=timings, **said)
@@ -1914,7 +1914,7 @@ class SceneRuntime:
         still = {"residency": made.residency, "seconds": made.seconds, "load_s": made.load_s, "wall_s": made.wall_s,
                  "model": made.model, "figures": made.figures, "seed": job.seed % 2**63,
                  "clause": clause}  # fmt: skip
-        if getattr(made, "sampling", None):  # post-S13 L8: the LoRAs fused, those skipped (why), the steps
+        if getattr(made, "sampling", None):  # the LoRAs fused, those skipped (why), the steps
             still.update(loras=list(made.loras), loras_skipped=list(made.loras_skipped), sampling=dict(made.sampling))
         try:
             path, sha = self._hold_stills.store(job.job_id, made.output, width, height, {
@@ -1931,7 +1931,7 @@ class SceneRuntime:
         still.update(path=str(path), sha256=sha, width=width, height=height)
         return str(path), end_hold.record(held=True, **base, still=still, timings=timings, **said)
 
-    # -- hold opening look (post-S13 T1) -------------------------------------------------------------
+    # -- hold opening look -------------------------------------------------------------
 
     def tone_hold_view(self) -> dict[str, Any]:
         with self._lock:
@@ -2013,7 +2013,7 @@ class SceneRuntime:
             self._check_open()
             held = self.leases.release(holder, media)
             self._journal_leases(holder, held)
-            if self._deleted_pending:  # post-S13 X1: deleted media a lease kept goes as soon as the lease ends
+            if self._deleted_pending:  # deleted media a lease kept goes as soon as the lease ends
                 self._collect("lease released")
                 self._deleted_pending = self._still_retiring(self._deleted_pending)
             return held
@@ -2052,7 +2052,7 @@ class SceneRuntime:
             epoch = self._coordinator.snapshot().epoch
             return self.store.epoch_bundles(epoch) if epoch else []
 
-    # -- the timeline (post-S13 D7): every scene, read-only -------------------------------------
+    # -- the timeline: every scene, read-only -------------------------------------
 
     def scene_list(self) -> list[tuple[SessionRow, str]]:
         """Every scene epoch, oldest first, with the time it started (earlier scenes are view-only)."""
@@ -2065,7 +2065,7 @@ class SceneRuntime:
         """The session records of one scene (``None``: of every scene; the newest ``limit``), oldest first."""
         return self.store.records(epoch=epoch, limit=limit)
 
-    # -- deleting scenes, segments and history (post-S13 X1) --------------------------------------------
+    # -- deleting scenes, segments and history --------------------------------------------
 
     def delete_preview(self, kind: str, *, epoch: int | None = None, slot: int | None = None,
                        revision: int | None = None) -> dict[str, Any]:  # fmt: skip
@@ -2081,7 +2081,7 @@ class SceneRuntime:
             ends_live = live is not None and live in plan.epochs
             blocked = None
             waiting = self._waiting(snap)
-            if ends_live and self._scene_making(snap, waiting):  # post-S13 W2: the waiting directions go with it
+            if ends_live and self._scene_making(snap, waiting):  # the waiting directions go with it
                 blocked = "Something of this scene is being made: delete it after it is published or has failed."
             elif touches_live and plan.kind in (DELETE_SCENE, DELETE_SEGMENT, DELETE_ALL) and self._scene_busy(snap):
                 blocked = ("Something of this scene is queued or being made: delete it after it is published or has "
@@ -2138,12 +2138,12 @@ class SceneRuntime:
 
     @staticmethod
     def _waiting(snap: SceneSnapshot) -> set[int]:
-        """Post-S13 W2: the waiting revisions (the queue), never the one rendering."""
+        """The waiting revisions (the queue), never the one rendering."""
         return {r for r in (snap.pending_revision, *snap.queued_revisions) if r is not None}
 
     @staticmethod
     def _scene_making(snap: SceneSnapshot, waiting: set[int]) -> bool:
-        """Post-S13 W2: something of the live scene is being made (its opening, a render); waiting directions alone
+        """Something of the live scene is being made (its opening, a render); waiting directions alone
         are cleared when the whole scene is deleted (the coordinator decides; this explains it first)."""
         making = [r for r in snap.records
                   if r.epoch == snap.epoch and r.status not in TERMINAL_PHASES and r.revision not in waiting]
@@ -2299,8 +2299,8 @@ class SceneRuntime:
         if snap.head_bundle_id:
             hold("head", f"bundle:{snap.head_bundle_id}", asset=True)
         if snap.epoch:
-            # Post-S13 E: every segment of the current scene stays, whatever it adds up to, so that
-            # the scene can be replayed from its first segment (Repeat scene). Post-S13 R1: so does every other take
+            # Every segment of the current scene stays, whatever it adds up to, so that
+            # the scene can be replayed from its first segment (Repeat scene). So does every other take
             # of its segments (the history lists them and can switch back to any of them).
             active = set(self.store.epoch_bundles(snap.epoch))
             for bundle_id in self.store.epoch_take_bundles(snap.epoch):
@@ -2308,10 +2308,10 @@ class SceneRuntime:
         if snap.head_anchor is not None:
             hold("head-anchor", snap.head_anchor.path)
         if snap.reference_anchor is not None:
-            hold("reference", snap.reference_anchor.path)  # the scene's reference frame (post-S13 D5c)
+            hold("reference", snap.reference_anchor.path)  # the scene's reference frame
         if snap.preview is not None:
             hold("epoch-upload", snap.preview.path)  # the current epoch's starting image (preview / literal A0)
-        for reference in snap.references:  # the scene's reference images, for the scene's life (post-S13 I4)
+        for reference in snap.references:  # the scene's reference images, for the scene's life
             if reference.status != refs.STATUS_MISSING:
                 hold("reference-image", reference.path)
         if snap.epoch:
@@ -2340,7 +2340,7 @@ class SceneRuntime:
                 self._server_holds = tuple(server)
             report = self.reclaimer.run(Holds(holders, frozenset(staging)), trigger=trigger, startup=startup)
             report["scene"] = self._scene_media()
-            # Post-S13 H1: a segment's end still lives as long as its media (bundle or staging), or its job runs.
+            # A segment's end still lives as long as its media (bundle or staging), or its job runs.
             active = self._coordinator.snapshot().active
             report["hold_stills_removed"] = len(self._hold_stills.prune(
                 {*staging, *([] if active is None else [active.job_id])}))  # fmt: skip
@@ -2397,9 +2397,9 @@ class SceneRuntime:
     def _effect_done(self, effect: Effect) -> None:
         with self._lock:
             self._effect_inputs.pop(getattr(effect, "effect_id", -1), None)
-        self._maybe_prepare()  # post-S13 W1: early work waits for the GPU to become idle
+        self._maybe_prepare()  # early work waits for the GPU to become idle
 
-    # -- early GPU work (post-S13 W1) ------------------------------------------------------------------------------
+    # -- early GPU work ------------------------------------------------------------------------------
 
     def _next_scene_bundle(self) -> str:
         """The bundle a scene started now would render on (I8's choice; the official files are checked)."""
@@ -2529,7 +2529,7 @@ class SceneRuntime:
         serving = getattr(self.renderer, "serving", lambda: None)()
         switch = getattr(self.renderer, "switch_to", None)
         official = None if self.hold_bundles is None else self.hold_bundles.get(refs.MECHANISM_INGREDIENTS)
-        # Post-S13 L1: a bundle with a cast's identity LoRAs counts as its base here. Only I8's model change switches
+        # A bundle with a cast's identity LoRAs counts as its base here. Only I8's model change switches
         # early; a cast change waits for the render that needs it (the next scene's cast is not known yet).
         bases = tuple(bindings.cast_of(self.cast_bundles, b)[0] if b is not None else None for b in (serving, target))
         if serving is None or serving == target or switch is None or official not in bases:
@@ -2631,7 +2631,7 @@ class SceneRuntime:
             raise TimeoutError(f"early GPU work still outstanding after {timeout_s:g}s: {self.gpu_view()}")
 
     def gpu_view(self) -> dict[str, Any]:
-        """What the page shows of the GPU lane's early work (post-S13 W1): ``indicator`` (warming_up | switching |
+        """What the page shows of the GPU lane's early work: ``indicator`` (warming_up | switching |
         loading_image_model | None) and its words, the running worker's warm-up and bundle, and the last early action."""
         indicator = self._gpu_indicator_now()
         view = getattr(self.renderer, "warm_up_view", None)
@@ -2647,7 +2647,7 @@ class SceneRuntime:
 
     # -- lifecycle ------------------------------------------------------------------
 
-    # -- actor LoRA training (post-S13 L1b): the training job's host -----------------------------------------------
+    # -- actor LoRA training: the training job's host -----------------------------------------------
 
     def _check_renders(self) -> None:
         with self._lock:
@@ -2662,13 +2662,13 @@ class SceneRuntime:
             return self._renders_paused
 
     def training_busy_reason(self) -> str | None:
-        """None when a GPU job - a LoRA training or (post-S13 L1c) a reference sheet - can start now, else why not
+        """None when a GPU job - a LoRA training or a reference sheet - can start now, else why not
         (user-facing). The two jobs exclude each other: each needs the GPU the worker gives up."""
         if self.training is not None and self.training.running:
             return "an actor's LoRA is training; wait for it to finish"
         if self.sheets is not None and self.sheets.running:
             return "a reference sheet is being made; wait for it to finish"
-        if self.start_images is not None and self.start_images.running:  # post-S13 S1
+        if self.start_images is not None and self.start_images.running:
             return "a starting image is being made; wait for it to finish"
         return self._renders_busy_reason()
 
@@ -2678,7 +2678,7 @@ class SceneRuntime:
         snap = self.snapshot()
         if snap.active is not None or snap.pending_revision is not None or snap.director_busy:
             return "a segment is being made; start this when it is published"
-        if snap.queued_revisions:  # post-S13 W2: directions wait (behind a failed one): they would render meanwhile
+        if snap.queued_revisions:  # directions wait (behind a failed one): they would render meanwhile
             return "directions are waiting in the queue; start this when they are made, or clear the queue"
         return None
 
@@ -2697,10 +2697,10 @@ class SceneRuntime:
     def resume_renders(self) -> None:
         with self._lock:
             self._renders_paused = None
-        self._maybe_prepare()  # post-S13 C2a: early work recorded while paused runs now (if nothing blocks it)
+        self._maybe_prepare()  # early work recorded while paused runs now (if nothing blocks it)
 
     def stop_renderer(self, timeout_s: float = GPU_HANDOFF_WAIT_S) -> dict[str, Any]:
-        """Hand the GPU over (post-S13 C2a, the Owner's rule): with renders paused, let early GPU work in flight (an
+        """Hand the GPU over (the Owner's rule): with renders paused, let early GPU work in flight (an
         I8 switch, a klein preload) end - none starts while paused - then release klein and stop the GPU worker (its
         VRAM and host RAM go to the trainer or the sheet); the next start loads it again (and warms it). Returns what
         was released."""
@@ -2719,7 +2719,7 @@ class SceneRuntime:
         return {"early_work_idle": idle, "klein_released": klein, "worker_bundle": serving, "worker_state": state}
 
     def restart_renderer(self) -> str | None:
-        """Start the GPU worker again on the same models (post-S13 L1c, after a reference sheet); None, or why it did
+        """Start the GPU worker again on the same models (after a reference sheet); None, or why it did
         not start (logged; the next render starts it lazily)."""
         self._check_open()
         start = getattr(self.renderer, "start", None)
@@ -2749,7 +2749,7 @@ class SceneRuntime:
                                              tuple(self.identity_loras), self._cast_bundles_now()))  # fmt: skip
             select = getattr(self.renderer, "select", None)
             if select is not None and (self.hold_bundles is not None or self.cast_bundles):
-                select(self._render_target(target))  # post-S13 L1: with the current scene's cast LoRAs
+                select(self._render_target(target))  # with the current scene's cast LoRAs
         start = getattr(self.renderer, "start", None)
         error = None
         if start is not None:
@@ -2763,13 +2763,12 @@ class SceneRuntime:
     def _adopt_selection(self, selection: GpuSelection, why: str, *, keep: bool = False,
                          previous: dict[str, Any] | None = None) -> None:  # fmt: skip
         """Adopt re-selected GPU models: identity LoRAs, identity-hold options and bundles, the plain bundle, and the
-        GPU client's bundle and variants (``keep``: the known variants stay known, plus ``previous`` ones, post-S13
-        U5)."""
+        GPU client's bundle and variants (``keep``: the known variants stay known, plus ``previous`` ones)."""
         hold = selection.hold
         with self._lock:
             self.identity_loras = tuple(selection.identity_loras)
             cast = None if hold is None else getattr(hold, "cast_bundles", None)
-            if cast is not None or self.cast_bundles is not None:  # post-S13 L1: the new selection's per-cast bundles
+            if cast is not None or self.cast_bundles is not None:  # the new selection's per-cast bundles
                 fresh = {b: dict(m) for b, m in (cast or {}).items()}
                 self.cast_bundles = {**(self.cast_bundles or {}), **fresh} if keep else fresh
             if hold is not None:
@@ -2785,7 +2784,7 @@ class SceneRuntime:
                 ctx.remember(selection)
                 ctx.plain, ctx.adopted_picks, ctx.planned = selection.bundle_id, dict(selection.picks), None
         variants = dict(hold.variants or {}) if hold is not None and hold.variants else {}
-        if not variants:  # post-S13 U5: the plain bundle is a variant too, with the picks its worker selects with
+        if not variants:  # the plain bundle is a variant too, with the picks its worker selects with
             from i_am_the_director_now.models import picks as model_picks
 
             variants[selection.bundle_id] = ((model_picks.PICKS_ENV, model_picks.to_env(selection.picks)),)
@@ -2797,7 +2796,7 @@ class SceneRuntime:
                 adopt(selection.bundle_id, None if hold is None else hold.variants)
 
     def _apply_model_picks(self) -> bool:
-        """Post-S13 U5: at a scene start, the video-model picks made since the last selection are adopted: the GPU
+        """At a scene start, the video-model picks made since the last selection are adopted: the GPU
         models are selected again with them (each slot's chain: the pick, else the first usable candidate, else the
         default) and the scene starts on that bundle (the scene-start switch). A failed selection keeps the current
         models, logged and shown in Models in use. Returns whether a selection was adopted."""
@@ -2821,11 +2820,11 @@ class SceneRuntime:
         return True
 
     def _cast_bundles_now(self) -> dict[str, dict[tuple[str, ...], str]] | None:
-        """A copy of the per-cast bundles the runtime knows (post-S13 L1), for the coordinator."""
+        """A copy of the per-cast bundles the runtime knows, for the coordinator."""
         with self._lock:
             return None if self.cast_bundles is None else {b: dict(m) for b, m in self.cast_bundles.items()}
 
-    # -- Settings > Models in use (post-S13 U5) ---------------------------------------------------------------------
+    # -- Settings > Models in use ---------------------------------------------------------------------
 
     def model_picks(self) -> dict[str, str]:
         ctx = self.models_context
@@ -2880,7 +2879,7 @@ class SceneRuntime:
             planned_id = self._scene_bundle_with(plan_holds, planned_selection.bundle_id)
         else:
             planned_id = self._scene_bundle_with(hold_bundles, self._plain_bundle)
-        # Post-S13 L1b: the planned files with the LoRAs given to no actor fused (every render carries them).
+        # The planned files with the LoRAs given to no actor fused (every render carries them).
         mapping = (getattr(planned_selection.hold, "cast_bundles", None) if planned_selection is not None
                    else self.cast_bundles) or {}  # fmt: skip
         loaded_ids = [lora.id for lora in (planned_selection.identity_loras if planned_selection is not None
@@ -2904,7 +2903,7 @@ class SceneRuntime:
             group = miu.video_group(ctx, planned=planned, loaded_id=loaded, scene_id=scene or None, bound=bound,
                                     cast_bundles=self.cast_bundles,
                                     identity_hold=(hold_on, self._mechanism()))  # W4  # fmt: skip
-            if ctx.dirty and planned_selection is None:  # post-S13 A1: the Owner's picks are not in effect
+            if ctx.dirty and planned_selection is None:  # the Owner's picks are not in effect
                 group["attention"] = [miu.PICKS_NOT_SELECTED]
             groups.append(group)
         picks = ctx.picks()
@@ -2954,7 +2953,7 @@ class SceneRuntime:
         return hold_bundles[False] if bundle == official else bundle
 
     def render_model_notes(self, bundle_id: str) -> dict[str, Any] | None:
-        """What a render on ``bundle_id`` records about its model selection (post-S13 U5): the picks and every
+        """What a render on ``bundle_id`` records about its model selection: the picks and every
         fallback note and "move to" flag (None: nothing to record)."""
         ctx = self.models_context
         bundle = None if ctx is None else ctx.bundles.get(bundle_id)
@@ -2967,9 +2966,9 @@ class SceneRuntime:
         if self.training is not None:
             self.training.close()  # a running training's process tree is killed first
         if self.sheets is not None:
-            self.sheets.close()  # likewise a reference sheet's render (post-S13 L1c)
+            self.sheets.close()  # likewise a reference sheet's render
         if self.start_images is not None:
-            self.start_images.close()  # and a starting image's (post-S13 S1)
+            self.start_images.close()  # and a starting image's
         with self._changed:
             self._closed = True
             self._changed.notify_all()
@@ -3013,7 +3012,7 @@ class SceneRuntime:
             if self._closed and not isinstance(event, (SeedSubmitted, InstructionSubmitted, RedoSubmitted, TakeSelected)):
                 return Step((), (), ())
             self._observe_prompt()
-            self._observe_actor_loras()  # post-S13 L1b: a LoRA given to an actor or taken away
+            self._observe_actor_loras()  # a LoRA given to an actor or taken away
             step = self._apply(event)
             if self._gc_due is not None and not self._closed:
                 # After the step's commit (one transaction) and inside the same critical section:
@@ -3062,7 +3061,7 @@ class SceneRuntime:
         # (records + head + context) lands before any other event is handled. A crash between
         # the rename and this commit is converged by startup recovery (adopt or report).
         self.store.save_step(step)
-        if step.deletion is not None:  # post-S13 X1: the deleted media goes now (what a lease keeps, when it ends)
+        if step.deletion is not None:  # the deleted media goes now (what a lease keeps, when it ends)
             self._gc_due = "delete"
         elif step.commit is not None or step.take_published is not None:
             self._gc_due = "publish"
@@ -3078,7 +3077,7 @@ class SceneRuntime:
                 crash = self._crash
                 if crash is not None and crash.get("rerun") == record.revision and not (record.queue or {}).get(
                         "rerun_by"):  # fmt: skip
-                    self._crash = None  # post-S13 W3: the re-run finished (published, or failed and holds)
+                    self._crash = None  # the re-run finished (published, or failed and holds)
         self._changed.notify_all()
 
     # -- effect execution -----------------------------------------------------------
@@ -3089,7 +3088,7 @@ class SceneRuntime:
             return
         at_start = self._clock()
         try:
-            # Post-S13 I4: the reference keywords only when the revision has references (or must describe its
+            # The reference keywords only when the revision has references (or must describe its
             # starting image again), so a scene without references calls the director exactly as before.
             extra: dict[str, Any] = {}
             if effect.references:
@@ -3116,7 +3115,7 @@ class SceneRuntime:
         self._deliver(DirectionResolved(effect.effect_id, proposal, self._clock()))
 
     def _run_split(self, effect: StartDirectionSplit) -> None:
-        """Post-S13 D6: the direction's beats (a director without the request, or any failure: one beat)."""
+        """The direction's beats (a director without the request, or any failure: one beat)."""
         split = getattr(self.director, "split_direction", None)
         try:
             if split is None:
@@ -3133,7 +3132,7 @@ class SceneRuntime:
         return self.media.staging_root / job_id
 
     def _segment_length(self, effect_id: int, job: Any, prompt: str) -> tuple[int, dict[str, Any]]:
-        """Post-S13 D6: the published length of this render and its record (``recipe_json["length"]``)."""
+        """The published length of this render and its record (``recipe_json["length"]``)."""
         fps = job.profile.fps
         redo = job.redo
 
@@ -3149,7 +3148,7 @@ class SceneRuntime:
         predict = getattr(self.renderer, "predict_length", None)
         if predict is None:
             return chosen(fallback, "fallback", predicted_s=None, reason="this renderer cannot predict a length")
-        # Post-S13 P2: the prediction encodes the prompt on the worker (the text encoder, then the duration head); the
+        # The prediction encodes the prompt on the worker (the text encoder, then the duration head); the
         # render reuses that encoding. It is most of the time between a render's start and the worker's first phase
         # (C2f: 10.2 of 10.1 s in an opening, 4.6 of 4.5 s in a direction), so the page names it.
         self._progress_reporter(effect_id, job.job_id, "action")(Progress(job.job_id, PROMPT_PHASE))
@@ -3170,7 +3169,7 @@ class SceneRuntime:
                       ms=round(result.ms, 1))  # fmt: skip
 
     def _progress_reporter(self, effect_id: int, job_id: str, render: str) -> Callable[..., None]:
-        """Hands the worker's progress of one render to the coordinator (``job.progress``); post-S13 D6 the runtime
+        """Hands the worker's progress of one render to the coordinator (``job.progress``); the runtime
         also reports the chosen length (``phase="length"``, ``frames``)."""
 
         def report(progress: Progress, *, phase: str | None = None, frames: int | None = None) -> None:
@@ -3183,14 +3182,14 @@ class SceneRuntime:
         return report
 
     def _run_gpu(self, effect: Effect) -> None:
-        if isinstance(effect, _PrepareGpu):  # post-S13 W1: early work, not a coordinator effect
+        if isinstance(effect, _PrepareGpu):  # early work, not a coordinator effect
             try:
                 self._run_prepare()
             finally:
                 with self._changed:
                     self._changed.notify_all()  # wait_prepared
             return
-        if isinstance(effect, _RestartGpu):  # post-S13 W3: after a crash
+        if isinstance(effect, _RestartGpu):  # after a crash
             self._run_restart()
             return
         started = self._clock()
@@ -3199,7 +3198,7 @@ class SceneRuntime:
         try:
             event = self._gpu_step(effect, started)
         except Exception as exc:  # noqa: BLE001 - any failure of a step fails its revision
-            crashed = isinstance(exc, WorkerCrashed)  # post-S13 W3: cut off, not failed
+            crashed = isinstance(exc, WorkerCrashed)  # cut off, not failed
             event = JobFailed(effect.effect_id, stage, clip_error(f"{type(exc).__name__}: {exc}"), self._clock(),
                               crashed)  # fmt: skip
         if crashed:
@@ -3214,14 +3213,14 @@ class SceneRuntime:
     def _gpu_step(self, effect: Effect, started: float) -> object:
         if isinstance(effect, RenderAction):
             job = effect.job
-            switched = self._switch_renderer(effect, job)  # post-S13 I8: the scene's bundle, before anything else
+            switched = self._switch_renderer(effect, job)  # the scene's bundle, before anything else
             out_dir = self._staging_dir(job.job_id)
             out_dir.mkdir(parents=True, exist_ok=True)
             image = os.path.realpath(job.conditioning_path)
             common = dict(job_id=job.job_id, revision=job.revision, model_bundle_id=job.gpu_bundle_id,
                           prompt=job.prompt, seed=job.seed, output_dir=os.path.realpath(out_dir),
                           width=job.profile.width, height=job.profile.height, fps=job.profile.fps)  # fmt: skip
-            # Post-S13 I4: the revision's reference images (verified now) ride in the optional ``references``
+            # The revision's reference images (verified now) ride in the optional ``references``
             # key; without any the key is absent and the request is exactly what it was before references.
             sent, dropped = self._verified_references(job.references)
             if sent:
@@ -3229,19 +3228,19 @@ class SceneRuntime:
             hold, recipe_rec = self._identity_hold_plan(job, sent, dropped)
             if hold is not None:
                 common.update(hold)
-            # Post-S13 T1: hold opening look (the key only with the switch on; the plan is recorded either way).
+            # Hold opening look (the key only with the switch on; the plan is recorded either way).
             looks = self._tone_plan(job, image)
             if looks.anchor is not None:
                 common["tone_hold"] = ToneHold(looks.anchor)
             recipe_rec = {**recipe_rec, tones.RECORD_KEY: dict(looks.record)}
-            # Post-S13 H1: the end-frame hold (its still made now, inside this GPU turn; the record either way).
+            # The end-frame hold (its still made now, inside this GPU turn; the record either way).
             reporter = self._progress_reporter(effect.effect_id, job.job_id, "action")
             end_still, hold_rec = self._end_hold_plan(job, identity_active=hold is not None,
                                                       report=lambda phase: reporter(Progress(job.job_id, phase)))
             recipe_rec[end_hold.RECORD_KEY] = hold_rec
             if end_still is not None:
                 common["end_still_path"] = end_still
-            # Post-S13 D6: the segment's length, predicted for the exact prompt this request renders.
+            # The segment's length, predicted for the exact prompt this request renders.
             frames, length_rec = self._segment_length(effect.effect_id, job, common.get("prompt", job.prompt))
             recipe_rec["length"] = length_rec
             common["output_frames"] = frames
@@ -3249,7 +3248,7 @@ class SceneRuntime:
                                                                             phase="length", frames=frames)  # fmt: skip
             redo = job.redo
             if redo is not None and redo.mode is RedoMode.BODY:
-                # Post-S13 R1: the old take's last frames guide the render's end and are kept bit for bit.
+                # The old take's last frames guide the render's end and are kept bit for bit.
                 assert redo.tail_path is not None
                 start = recipe.redo_tail_start(frames)
                 common["tail"] = PinnedTail(os.path.realpath(redo.tail_path), start,
@@ -3264,17 +3263,17 @@ class SceneRuntime:
                 choice = first_frame("upload", "seeded opening: the upload is the literal first frame")
                 record = choice.record
             elif hold is not None and "reference_adapter" in hold:
-                # Post-S13 I5: the adapter's references replace the scene reference guide; the motion prefix stays.
+                # The adapter's references replace the scene reference guide; the motion prefix stays.
                 choice = self.media.motion_prefix(Path(image), job.conditioning_sha256)
                 reference = no_reference("replaced by the reference adapter (identity hold)")
                 request = RenderRequest.continuation(anchor_path=image, prefix=choice.prefix, **common)
                 record = {**choice.record, "reference": reference.record}
                 recipe_rec["replaced_guide"] = job.reference is not None
             else:
-                # Post-S13 D5: the previous action's tail, the frames that played just before this
-                # segment (post-S13 E); without one (an image-only scene's first segment) the anchor alone.
+                # The previous action's tail, the frames that played just before this
+                # segment; without one (an image-only scene's first segment) the anchor alone.
                 choice = self.media.motion_prefix(Path(image), job.conditioning_sha256)
-                # Post-S13 D5c: the scene's reference frame as an out-of-clip guide, when it verifies.
+                # The scene's reference frame as an out-of-clip guide, when it verifies.
                 ref = job.reference
                 reference = choose_reference(
                     None if ref is None else ref.path, None if ref is None else ref.sha256,
@@ -3285,7 +3284,7 @@ class SceneRuntime:
                 record = {**choice.record, "reference": reference.record}
                 if hold is None:
                     recipe_rec["reference_mode"] = reference.record.get("mode", "none")
-                else:  # post-S13 I7: identity hold through the reference sheet keeps the scene reference guide
+                else:  # identity hold through the reference sheet keeps the scene reference guide
                     recipe_rec["guide_mode"] = reference.record.get("mode", "none")
             if job.references:
                 kept = [r for r in job.references if r.ref_id not in {d["ref_id"] for d in dropped}]
@@ -3308,9 +3307,9 @@ class SceneRuntime:
                 recipe_rec[tones.RECORD_KEY]["applied"] = complete.tone
             if complete.splice is not None and "redo" in recipe_rec:
                 recipe_rec["redo"]["splice"] = complete.splice
-            if switched is not None:  # post-S13 I8: recorded only when the worker switched bundles for this render
+            if switched is not None:  # recorded only when the worker switched bundles for this render
                 recipe_rec["model_switch"] = switched
-            # The outcome's profile holds the published length (post-S13 D6: this segment's own); the render
+            # The outcome's profile holds the published length (this segment's own); the render
             # itself is longer by the motion prefix (or by the frame an opening drops).
             outcome = RenderOutcome(
                 complete.job_id, complete.revision, complete.mode, complete.model_bundle_id,
@@ -3342,15 +3341,15 @@ class SceneRuntime:
         mechanism = self._mechanism()
         available = mechanism is not None
         if self.hold_bundles is not None:
-            # The job's bundle decides (post-S13 I5b/I7): only a mechanism's own bundle has its LoRA fused.
-            # Post-S13 L1: a bundle with a cast's identity LoRAs fused counts as its base (the hold LoRA is the base's).
+            # The job's bundle decides: only a mechanism's own bundle has its LoRA fused.
+            # A bundle with a cast's identity LoRAs fused counts as its base (the hold LoRA is the base's).
             base = bindings.cast_of(self.cast_bundles, job.gpu_bundle_id)[0]
             of_job = [m for m in refs.HOLD_MECHANISMS if self.hold_bundles.get(m) == base]
             job_mechanism = of_job[0] if of_job and of_job[0] in self._mechanisms() else None
             enabled_now = job_mechanism is not None
             if enabled_now != enabled:
                 reason = "identity hold changed while this render was queued; it applies from the next segment"
-                if mechanism == refs.MECHANISM_INGREDIENTS and enabled:  # post-S13 I8: the scene's bundle decides
+                if mechanism == refs.MECHANISM_INGREDIENTS and enabled:  # the scene's bundle decides
                     reason = self._ingredients_waits_reason()
                 if not enabled_now:
                     return None, refs.recipe_record(mode="none", identity_hold=enabled, available=available, reason=reason)
@@ -3389,7 +3388,7 @@ class SceneRuntime:
         return hold, record
 
     def _ingredients_plan(self, job: Any, slots: Sequence[dict[str, Any]]) -> tuple[dict[str, Any] | None, dict[str, Any]]:
-        """Identity hold through the reference-sheet IC-LoRA (post-S13 I7): the sheet, the two-part prompt, the record."""
+        """Identity hold through the reference-sheet IC-LoRA: the sheet, the two-part prompt, the record."""
         lora = self.reference_sheet
         sources = [sheets.SheetSource.from_slot(s) for s in slots]
         try:
@@ -3480,19 +3479,19 @@ def warm_gpu_worker(client: Any, *, log: logging.Logger = _startup_log) -> threa
 
 @dataclass(frozen=True)
 class GpuSelection:
-    """The GPU models selected again during a launch (post-S13 L1b: after a LoRA was trained)."""
+    """The GPU models selected again during a launch (after a LoRA was trained)."""
 
     bundle_id: str
     identity_loras: tuple[IdentityLora, ...]
     hold: Any  # HoldOptions
     report: dict[str, Any] | None = None  # the launch report (resolver.launch_report)
-    picks: dict[str, str] = field(default_factory=dict)  # post-S13 U5: the video picks it was selected with
-    bundles: dict[str, Any] = field(default_factory=dict)  # post-S13 U5: every SelectedBundle it made, by id
+    picks: dict[str, str] = field(default_factory=dict)  # the video picks it was selected with
+    bundles: dict[str, Any] = field(default_factory=dict)  # every SelectedBundle it made, by id
 
 
 @dataclass(frozen=True)
 class HoldOptions:
-    """Identity hold's mechanisms for one launch (post-S13 I5b, I7): what loaded, the bundles, the worker variants."""
+    """Identity hold's mechanisms for one launch: what loaded, the bundles, the worker variants."""
 
     adapter: Any  # models.reference_adapter.ReferenceAdapterInfo or None (MSR)
     adapter_note: str
@@ -3500,9 +3499,9 @@ class HoldOptions:
     sheet_note: str
     hold_bundles: dict[Any, str] | None  # False: the plain bundle; "msr" / "ingredients": that mechanism's bundle
     variants: dict[str, tuple[tuple[str, str], ...]] | None  # bundle id -> the worker environment that selects it
-    official_note: str | None = None  # post-S13 I8: why the official-transformer (Ingredients) bundle is unavailable
-    bundles: dict[str, Any] = field(default_factory=dict)  # post-S13 U5: the hold bundles' SelectedBundle, by id
-    # Post-S13 L1: each base bundle's per-cast bundles (lora_bindings.CastBundles); empty: no identity LoRA loaded.
+    official_note: str | None = None  # why the official-transformer (Ingredients) bundle is unavailable
+    bundles: dict[str, Any] = field(default_factory=dict)  # the hold bundles' SelectedBundle, by id
+    # Each base bundle's per-cast bundles (lora_bindings.CastBundles); empty: no identity LoRA loaded.
     cast_bundles: dict[str, dict[tuple[str, ...], str]] = field(default_factory=dict)
 
     def runtime_kwargs(self) -> dict[str, Any]:
@@ -3513,7 +3512,7 @@ class HoldOptions:
 
 
 def picks_subset(picks: Mapping[str, str], bundle: str) -> dict[str, str]:
-    """The picks one bundle's selection reads (post-S13 U5)."""
+    """The picks one bundle's selection reads."""
     from i_am_the_director_now.models import picks as model_picks
     from i_am_the_director_now.models.resolver import used_pick_keys
 
@@ -3526,7 +3525,7 @@ def identity_hold_options(settings: Any, gpu: Any, disabled: frozenset[str],
 
     ``gpu`` is selected without either identity-hold LoRA (``select_bundle`` default). For each usable one (the MSR
     reference adapter, the reference-sheet IC-LoRA) its own bundle is selected too (that LoRA fused), and every
-    bundle gets the worker environment that makes its worker select it. Post-S13 I8: the reference-sheet bundle is the
+    bundle gets the worker environment that makes its worker select it. The reference-sheet bundle is the
     official transformer's (``select_ingredients_bundle``); when it cannot be selected, Ingredients stays offered and
     every scene that wants it starts on the default bundle with ``official_note`` as the reason.
     """
@@ -3538,17 +3537,17 @@ def identity_hold_options(settings: Any, gpu: Any, disabled: frozenset[str],
     from i_am_the_director_now.models import picks as model_picks
 
     picks = picks_subset(picks if picks is not None else getattr(gpu, "picks", {}) or {}, "ltx")
-    env = (model_picks.PICKS_ENV, model_picks.to_env(picks))  # post-S13 U5: every variant's worker selects with them
+    env = (model_picks.PICKS_ENV, model_picks.to_env(picks))  # every variant's worker selects with them
     adapter_lora = getattr(gpu, "reference_adapter", None)
     adapter, adapter_note = find_reference_adapter([adapter_lora] if adapter_lora is not None else [])
     sheet_lora = getattr(gpu, "reference_sheet", None)
     sheet, sheet_note = find_reference_sheet([sheet_lora] if sheet_lora is not None else [])
-    if sheet is not None and not recipe.INGREDIENTS_OFFERED:  # withheld by its measurement (post-S13 I7)
+    if sheet is not None and not recipe.INGREDIENTS_OFFERED:  # withheld by its measurement
         sheet, sheet_note = None, recipe.INGREDIENTS_WITHHELD
     if adapter is None and sheet is None:
         if not getattr(gpu, "cast_loras", ()):
             return HoldOptions(None, adapter_note, None, sheet_note, None, None, bundles={gpu.bundle_id: gpu})
-        # Post-S13 L1: no identity hold, but identity LoRAs: the plain bundle and its per-cast bundles are variants.
+        # No identity hold, but identity LoRAs: the plain bundle and its per-cast bundles are variants.
         variants = {gpu.bundle_id: ((REFERENCE_ADAPTER_ENV, "0"), env)}
         selected = {gpu.bundle_id: gpu}
         cast_bundles = add_cast_variants(variants, selected)
@@ -3580,7 +3579,7 @@ def identity_hold_options(settings: Any, gpu: Any, disabled: frozenset[str],
 
 def add_cast_variants(variants: dict[str, tuple[tuple[str, str], ...]],
                       selected: dict[str, Any]) -> dict[str, dict[tuple[str, ...], str]]:  # fmt: skip
-    """Post-S13 L1 (the Owner's decision R1): for each base bundle in ``variants`` (the plain bundle and each identity-
+    """For each base bundle in ``variants`` (the plain bundle and each identity-
     hold bundle, selected without identity LoRAs) its bundle for every set of loaded identity LoRAs a segment's cast can
     carry (``resolver.with_cast``), added to ``variants`` (the worker environment names the set) and ``selected``.
     Returns base bundle id -> sorted LoRA ids -> bundle id. The bases' environment names the empty set."""
@@ -3601,7 +3600,7 @@ def add_cast_variants(variants: dict[str, tuple[tuple[str, str], ...]],
 
 
 def official_problem(exc: BaseException) -> str:
-    """The plain reason an official-transformer bundle could not be selected (post-S13 I8; no paths)."""
+    """The plain reason an official-transformer bundle could not be selected (no paths)."""
     first = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
     first = re.sub(r"[A-Za-z]:\\\S*|/\S+", "<path>", first)[:200]
     return f"{scene_models.NOT_INSTALLED} ({first})"
@@ -3609,8 +3608,8 @@ def official_problem(exc: BaseException) -> str:
 
 def official_checker(settings: Any, disabled: frozenset[str],
                      picks: Callable[[], Mapping[str, str]] | None = None) -> Callable[[str], str | None]:  # fmt: skip
-    """The scene-start check of the official-transformer bundle (post-S13 I8): it is selected again, as the worker will
-    select it, and must still be ``bundle_id``. Returns None, or why not. ``picks`` (post-S13 U5): the video picks
+    """The scene-start check of the official-transformer bundle: it is selected again, as the worker will
+    select it, and must still be ``bundle_id``. Returns None, or why not. ``picks``: the video picks
     adopted (the ones the bundle was selected with)."""
 
     def check(bundle_id: str) -> str | None:
@@ -3627,7 +3626,7 @@ def official_checker(settings: Any, disabled: frozenset[str],
 
 
 def identity_loras_of(gpu: Any) -> tuple[IdentityLora, ...]:
-    """The identity LoRAs the launch's LTX selection loaded (post-S13 I6), in load order; post-S13 L1 each is fused only
+    """The identity LoRAs the launch's LTX selection loaded, in load order; each is fused only
     into the renders whose cast includes its actor (``SelectedBundle.cast_loras``).
 
     The reference adapter and the reference-sheet LoRA are not identity LoRAs (each is fused only into its identity-hold
@@ -3640,7 +3639,7 @@ def identity_loras_of(gpu: Any) -> tuple[IdentityLora, ...]:
 
 
 def start_cast(settings: Any, store: SqliteSceneStore, *, captioner: Any = None) -> Any:
-    """The launch's cast (post-S13 L1a): the cast folder, the pinned face detector (built on first use; without it
+    """The launch's cast: the cast folder, the pinned face detector (built on first use; without it
     boxes are drawn by hand) and the director as captioner."""
     from i_am_the_director_now.cast.library import CastLibrary
 
@@ -3654,14 +3653,14 @@ def start_cast(settings: Any, store: SqliteSceneStore, *, captioner: Any = None)
 
     settings.cast_dir.mkdir(parents=True, exist_ok=True)
     cast = CastLibrary(settings.cast_dir, store, detector_factory=detector, captioner=captioner)
-    # Post-S13 P3: the LoRAs' sidecars and reference images (the trained-LoRA storage), and the actors deleted on purpose.
+    # The LoRAs' sidecars and reference images (the trained-LoRA storage), and the actors deleted on purpose.
     cast.lora_refs = LoraStore(settings.trained_lora_dir, settings.training_dir)
     cast.removal_scheduled = lambda: export.scheduled(settings.training_dir)
     return cast
 
 
 def record_lora_detections(store: SqliteSceneStore, gpu: Any) -> None:
-    """Persist what the LoRA slot's header detection found (post-S13 L1a): the app never writes into the override
+    """Persist what the LoRA slot's header detection found: the app never writes into the override
     folders, so detected kinds, base models and triggers live in app-owned state."""
     from i_am_the_director_now.persistence.cast import CastRows
 
@@ -3683,7 +3682,7 @@ def start_scene_runtime(
     """Start the resident CPU director and wire it with the GPU worker.
 
     Without ``warm_up`` the GPU worker starts lazily on the first job; with it (the app's
-    launch) the worker starts at once in the background (:func:`warm_gpu_worker`) and, post-S13 W1, every worker
+    launch) the worker starts at once in the background (:func:`warm_gpu_worker`) and every worker
     generation warms itself right after ``ready`` (``WorkerConfig.warm_up``). Scene memory is ``settings.state_db_file``
     (``.local\\data\\state.sqlite3``) unless ``store`` is given; the runtime restores its last
     committed scene from it.
@@ -3721,7 +3720,7 @@ def start_scene_runtime(
         store = SqliteSceneStore.open(settings.state_db_file, MediaRoots.of(media, settings.cast_dir))
     scene_store = store
 
-    # Post-S13 U5: the Owner's model picks (Settings > Models in use), stored with the preferences; the video ones are
+    # The Owner's model picks (Settings > Models in use), stored with the preferences; the video ones are
     # selected with here and handed to the GPU worker (IATDN_MODEL_PICKS), the director's at its start.
     def stored_picks() -> dict[str, str]:
         return model_picks.normalized(scene_store.load_preferences().get(model_picks.PREFERENCE_KEY))
@@ -3743,7 +3742,7 @@ def start_scene_runtime(
         raise
     identity_loras = identity_loras_of(gpu)
     try:
-        # The editable prompts (post-S13 D-ui); opening them adopts an edit file that only repeats
+        # The editable prompts; opening them adopts an edit file that only repeats
         # its default (the pre-D-ui first-use copy of the director prompt) as unedited.
         prompts = PromptCatalog.for_settings(settings)
         worker_config = worker_config or default_worker_config(settings, warm_up=warm_up)
@@ -3759,7 +3758,7 @@ def start_scene_runtime(
     director = ServiceDirector(service)
 
     def reselect() -> GpuSelection:
-        """Post-S13 L1b: the models selected again (a trained LoRA was added), as at launch; post-S13 U5: with the
+        """The models selected again (a trained LoRA was added), as at launch; with the
         Owner's current video picks."""
         picks = picks_subset(stored_picks(), "ltx")
         again = select_bundle(settings, "ltx", disabled=disabled, picks=picks)
@@ -3780,28 +3779,28 @@ def start_scene_runtime(
             **hold.runtime_kwargs(),
         )  # fmt: skip
         runtime.models_context = models
-        media.model_notes = runtime.render_model_notes  # post-S13 U5: recorded with each render
+        media.model_notes = runtime.render_model_notes  # recorded with each render
         from i_am_the_director_now.training.jobs import TrainingRunner
 
         runtime.training = TrainingRunner(settings, store, cast, runtime)
         from i_am_the_director_now.imagegen.jobs import SheetRunner
         from i_am_the_director_now.imagegen.sheets import SheetLibrary
 
-        cast.sheets = SheetLibrary(cast.root, store)  # post-S13 L1c: actors' reference sheets
-        cast.sheets.lora_refs = cast.lora_refs  # post-S13 P3: Generate takes a LoRA's reference image without photos
+        cast.sheets = SheetLibrary(cast.root, store)  # actors' reference sheets
+        cast.sheets.lora_refs = cast.lora_refs  # Generate takes a LoRA's reference image without photos
         orphans = cast.orphan_loras()
         if orphans:
             _startup_log.info("%d trained LoRA(s) without an actor (the Cast offers Restore actor)", len(orphans))
-        runtime.sheets = SheetRunner(settings, cast.sheets, runtime, store=store)  # post-S13 C2f: its setting
+        runtime.sheets = SheetRunner(settings, cast.sheets, runtime, store=store)  # its setting
         from i_am_the_director_now.imagegen.start_jobs import ROOT_DIR, StartImageRunner
 
         runtime.start_images = StartImageRunner(settings, runtime, root=Path(media.uploads_root).parent / ROOT_DIR,
-                                                actors=cast.sheets, store=store)  # post-S13 S1: Fit and Generate
+                                                actors=cast.sheets, store=store)  # Fit and Generate
         from i_am_the_director_now.imagegen.still import KleinStills
 
         from i_am_the_director_now.imagegen.jobs import image_picks
 
-        # Post-S13 H1: the end-frame hold's end stills; post-S13 L8: with klein's LoRAs on for hold stills.
+        # The end-frame hold's end stills; with klein's LoRAs on for hold stills.
         runtime.stills = KleinStills(settings, picks=lambda: image_picks(store.load_preferences()))
     except BaseException:
         if cast is not None:
@@ -3819,5 +3818,5 @@ def start_scene_runtime(
         raise
     if warm_up:
         warm_gpu_worker(client)
-    runtime.resume_queue()  # post-S13 W2/W3: a restored queue and re-runs go on (everything its renders use is set)
+    runtime.resume_queue()  # a restored queue and re-runs go on (everything its renders use is set)
     return runtime

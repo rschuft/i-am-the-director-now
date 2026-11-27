@@ -1,9 +1,9 @@
-"""Identity LoRA triggers in the prompt (post-S13 I6): what a binding does to a revision's LTX prompt.
+"""Identity LoRA triggers in the prompt: what a binding does to a revision's LTX prompt.
 
 Pure values and functions (no I/O); the coordinator applies them. A binding ties a subject reference to
 an identity LoRA the launch loaded (``domain/references.py``) and puts its trigger where that person is named.
-Since post-S13 L1 a LoRA given to a cast actor is fused only into the renders whose cast includes that actor, and
-(L1b) a loaded LoRA given to no actor into every render (see the end of this module); a binding on a plain photo
+A LoRA given to a cast actor is fused only into the renders whose cast includes that actor, and
+a loaded LoRA given to no actor into every render (see the end of this module); a binding on a plain photo
 (before R1) adds the trigger and does not decide where the LoRA is fused.
 
 **What is guaranteed (director on).** For every subject of the revision's usable reference set that is
@@ -49,7 +49,7 @@ def _sha(text: str) -> str:
 def bound_slots(record: dict[str, Any] | None) -> list[dict[str, Any]]:
     """The bound slots of a revision's reference record, in slot order (``ref_id, label, lora, trigger``).
 
-    Post-S13 U3: one entry per person: a person with several photos (the same label) is bound once, by its first
+    One entry per person: a person with several photos (the same label) is bound once, by its first
     bound slot, so its trigger is inserted once per mention.
     """
     out = []
@@ -122,7 +122,7 @@ def direct_record(slots: Sequence[dict[str, Any]]) -> dict[str, Any]:
                      if s.get("trigger")]}  # fmt: skip
 
 
-# --- which identity LoRAs a render fuses (post-S13 L1, L1b) ----------------------------------------------------------
+# --- which identity LoRAs a render fuses ----------------------------------------------------------
 #
 # The Owner's decision R1 ("a LoRA enters a scene only with its cast actor") and his agreement that "the video model and
 # lora being segment based": a LoRA given to a cast actor is fused only into the renders whose revision's reference set
@@ -149,7 +149,7 @@ def cast_lora_ids(images: Iterable[Any], loaded: Iterable[str]) -> tuple[str, ..
 
 def fused_lora_ids(images: Iterable[Any], loaded: Iterable[str], actor_bindings: Iterable[tuple[str, str]],
                    person: Iterable[str] = ()) -> tuple[str, ...]:
-    """The identity LoRAs a render of ``images`` fuses (post-S13 L1b, L1c), sorted.
+    """The identity LoRAs a render of ``images`` fuses, sorted.
 
     ``actor_bindings``: the cast's ``(actor_id, lora_id)`` pairs now; ``person``: the loaded trained (person) LoRAs.
     A cast actor's slot in ``images`` brings the LoRA that actor has now (a deleted actor, or one whose LoRA was taken

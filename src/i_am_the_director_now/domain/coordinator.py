@@ -8,7 +8,7 @@ the runtime driver executes effects and reports their outcomes as new events.
 What it owns:
 
 * **Scene epochs.** Every starting image opens a new epoch and supersedes everything of the
-  previous one: the queued opening, the waiting directions (post-S13 W2: the queue is cleared and the count
+  previous one: the queued opening, the waiting directions (the queue is cleared and the count
   reported), an in-flight director call and the active GPU job (it cannot be interrupted; its result is discarded
   when it arrives).
 * **Seed mode.** Image only -> literal anchor: the normalized upload is committed as A0 at
@@ -18,7 +18,7 @@ What it owns:
 * **Revisions.** Monotonic across epochs; each submission gets one, with its session record.
 * **Concurrency.** One GPU render transaction at a time (render -> package -> publish) and one director call at a
   time; the active transaction is never touched, so current playback is never interrupted.
-* **Direction queue** (post-S13 W2, the Owner's decision "Several entered directions should queue", which replaces
+* **Direction queue** (the Owner's decision "Several entered directions should queue", which replaces
   the earlier rule of one supersedable pending instruction). Directions wait first in, first out: each becomes its
   own segment, in the order typed, and none is dropped silently. The first waiting one is ``_pending`` (the one the
   director works on, or that waits for the GPU); the rest wait in ``_queue``. At most
@@ -28,12 +28,12 @@ What it owns:
   left them, and its anchor, scene reference frame and motion prefix come from the previous segment's actual render.
   Its reference set (the cast) is the one the scene had when it was typed. The user can remove a waiting direction
   (:class:`QueuedDirectionRemoved`, phase ``removed``); Stop (:class:`QueueCleared`), a new scene and deleting the
-  scene clear the queue (superseded, ``queue.cleared`` names the count); post-S13 W3: playback (play from a segment,
+  scene clear the queue (superseded, ``queue.cleared`` names the count); playback (play from a segment,
   Replay, watching another scene) never clears it. A direction that fails first in line while others wait HOLDS the queue (``_held``): it stays first,
   the queue does not advance past it until the user removes it (a later slice adds Retry). A latest redo runs before
   the waiting directions (they continue from its take). The queue (order, held direction, each waiting direction's
   reference set) is persisted per scene, so a restart restores it.
-* **Interrupted renders and Retry** (post-S13 W3). A render cut off by a GPU worker crash (:class:`JobFailed`
+* **Interrupted renders and Retry**. A render cut off by a GPU worker crash (:class:`JobFailed`
   ``crashed``) or an app stop (recovery: ``RestoredScene.reruns``) has not failed: the revision ends failed (its job
   and media are never resumed or published) and a fresh render of the same direction - a NEW revision with the same
   words, director setting, hold toggle, part and reference set - goes first in line, once (an automatic re-run that is
@@ -47,20 +47,20 @@ What it owns:
   anchor still match; the published bundle becomes the head atomically (the driver runs the
   publish inside the coordinator's critical section). Any failure keeps the previously
   published head (the scene keeps playing).
-* **Scene reference frame** (post-S13 D5c). Every continuation is also guided by the scene's
+* **Scene reference frame**. Every continuation is also guided by the scene's
   reference frame (an out-of-clip guide, ``recipe.REFERENCE_GUIDE_*``): the committed anchor that
   opened the epoch (A0), replaced by the committed anchor of a revision that carried out a
   *requested* appearance change (``appearance_origin`` ``requested``). The revision carrying out
   such a change renders without the reference (it would pull the people back into the old look).
-* **Direct prompts** (post-S13 D-ui). A submission with the director switched off is its own
+* **Direct prompts**. A submission with the director switched off is its own
   resolved prompt, as typed: it is Directed at once (``direction_mode`` ``direct``), never sent to
   the director, never checked for director obsolescence, and it writes no appearance description
   (the requested action is the user's text; there is no director-observed change). Everything else
-  (one GPU transaction at a time, the queue - post-S13 W2 -, the motion prefix and the
+  (one GPU transaction at a time, the queue, the motion prefix and the
   scene reference conditioning, the commit rules) is unchanged.
-* **Scene size** (post-S13 D-ui). Each epoch has one render profile, chosen when its starting image
+* **Scene size**. Each epoch has one render profile, chosen when its starting image
   is submitted (``SeedSubmitted.size``); every segment of the epoch renders at it.
-* **Scene references** (post-S13 I4, :mod:`.references`). The scene's ordered reference set (user-supplied
+* **Scene references** (:mod:`.references`). The scene's ordered reference set (user-supplied
   images with label and role) comes with the starting image or later (:class:`ReferencesChanged`). Each
   revision takes the set as it is when the revision is submitted (a later change applies from the next
   one) and records it (``SessionRecord.references``), marking a set that differs from the previous
@@ -68,55 +68,55 @@ What it owns:
   appearance, and a render's job carries them for the worker request's optional ``references`` key
   (not attached to the render: no reference adapter). No references: the starting image is the implicit
   reference 1 and everything is exactly as before.
-* **Identity LoRA bindings** (post-S13 I6, :mod:`.lora_bindings`). A subject reference may be bound to an
+* **Identity LoRA bindings** (:mod:`.lora_bindings`). A subject reference may be bound to an
   identity LoRA the launch loaded (``CoordinatorConfig.identity_loras``); the binding is part of the
   reference set (a ``lora`` change, from the next revision) and recorded per revision. With the director
   on, the bound subjects' triggers are inserted into the director's prompt where the subjects are named
   (``resolved_prompt`` is the prompt with them; the director never sees a trigger); direct prompts are
   never changed. Without a binding the prompt, its seed and the request are exactly as before.
-* **GPU bundle switch** (post-S13 I5b). :class:`GpuBundleRequested` names the bundle later renders use
+* **GPU bundle switch**. :class:`GpuBundleRequested` names the bundle later renders use
   (identity hold on or off). It takes effect only while no GPU transaction is active, i.e. before the next
   render is dispatched: a transaction always renders, validates and publishes with one bundle.
-* **Cast LoRAs per render** (post-S13 L1, the Owner's decision R1: "a LoRA enters a scene only with its cast
+* **Cast LoRAs per render** (the Owner's decision: "a LoRA enters a scene only with its cast
   actor"). The requested bundle is the scene's BASE bundle (no identity LoRA fused); each render's job names the
   base with the identity LoRAs of its revision's cast actors fused (``CoordinatorConfig.cast_bundles``,
   :func:`.lora_bindings.cast_lora_ids`), so an actor added to or removed from the scene changes the bundle from
-  its next revision on (the GPU client switches the worker before that render). Post-S13 L1b: a loaded identity
+  its next revision on (the GPU client switches the worker before that render). A loaded identity
   LoRA given to no actor (``actor_loras``, :class:`ActorLorasObserved`) is fused into every render, as before L1.
   Without ``cast_bundles`` every render uses the base bundle.
-* **Takes of a segment** (post-S13 R1). A segment's slot is the revision that first published it; a redo
+* **Takes of a segment**. A segment's slot is the revision that first published it; a redo
   (:class:`RedoSubmitted`, resolved by the runtime from the stored scene) is a new revision of that slot, queued like a
   direction and published only as a validated bundle while the take it replaces is still the slot's active take. The
-  scene's latest segment is redone freely (its new anchor becomes the head; post-S13 W2: it runs before the waiting
+  scene's latest segment is redone freely (its new anchor becomes the head; it runs before the waiting
   directions, which then continue from the new take; a running render refuses it, and so does a redo that already
   waits); an earlier one keeps its start and its last frames (``RedoMode.BODY``: its package must end on the
   segment's anchor, byte for byte; the head stays). :class:`TakeSelected` switches a slot's active take back (the latest
   segment freely, an earlier one only between takes with the same anchor). A failed or superseded redo changes nothing.
-* **Parts of a direction** (post-S13 D6). With splitting on (``InstructionSubmitted.split``), a direction is first
+* **Parts of a direction**. With splitting on (``InstructionSubmitted.split``), a direction is first
   split by the director into its ordered beats (:class:`StartDirectionSplit`, a text-only request that does not need
   the anchor, so it runs while an earlier render is still in progress). Each beat is one PART: its own revision (its
   own segment slot, directed, rendered, published, redone and held like any direction; its ``instruction`` is the
   beat, the requested action of that part, and ``part`` records the direction's own words). The first part keeps the
   direction's revision; the others take new revisions in order and wait right behind it in the queue (before every
   later direction; ``queued_revisions``): one part is pending at a time, and the next one is directed against the
-  previous part's published result. Post-S13 W2: a new direction waits behind them (a new starting image or a
+  previous part's published result. A new direction waits behind them (a new starting image or a
   cleared queue supersedes them; removing a part removes the parts after it); a part that fails supersedes the parts
   after it. Each part renders with its direction's reference set. A direction the split leaves whole (one beat, or a
   failed split) is exactly the direction it always was. At most ``CoordinatorConfig.max_parts`` parts (extra beats
   join the last part).
-* **Segment length** (post-S13 D6). A render's outcome reports its own published length, which must be one of
+* **Segment length**. A render's outcome reports its own published length, which must be one of
   ``CoordinatorConfig.segment_lengths`` (and, for a body redo, the old take's length); the revision's record carries it
   (``render_profile.frames``). The scene profile keeps the scene's size and rate.
-* **Deleting history** (post-S13 X1). :class:`HistoryDeleted` carries a planned :class:`Deletion`: its records leave
+* **Deleting history**. :class:`HistoryDeleted` carries a planned :class:`Deletion`: its records leave
   the coordinator's history. When it touches the live scene it is refused while anything of the scene is queued or
-  rendering (an opening, a direction, a part, a redo, a director call); post-S13 W2: deleting the whole live scene
+  rendering (an opening, a direction, a part, a redo, a director call); deleting the whole live scene
   only waits for what is being made (the opening, a render) and clears the waiting directions. Deleting the live scene
   ends it: no scene,
   epoch 0 and the start state, exactly as before the first upload (the next upload opens the next epoch). Deleting the
   live scene's latest segments makes the segment before them the head again exactly as its publish left it (its anchor,
   the director context committed after it, the scene reference frame it had), committed with a new context revision.
   For an earlier scene the same head fallback rewrites its stored head only.
-* **Render progress and prompt revisions** (post-S13 D-ui). The worker's progress of the active
+* **Render progress and prompt revisions**. The worker's progress of the active
   job's render is kept on the active job and emitted as ``job.progress`` (no record changes). Each
   record lists the fingerprint of every built-in prompt it used (``prompts``).
 """
@@ -198,7 +198,7 @@ MAX_TEXT_CHARS = 2000  # the director's own input bound (and, below the LTX prom
 MAX_PROPOSAL_REDIRECTS = 3  # obsolete proposals re-resolved per revision before giving up
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 
-# Post-S13 W2: the direction queue. At most this many directions wait (a split direction's parts count once); the
+# The direction queue. At most this many directions wait (a split direction's parts count once); the
 # one being rendered is not waiting.
 MAX_WAITING_DIRECTIONS = 8
 QUEUE_FULL = (f"The queue is full: {MAX_WAITING_DIRECTIONS} directions are waiting. Your text is kept: send it when the "
@@ -211,7 +211,7 @@ CLEAR_REASONS = {
     "delete": "deleting the scene",
     "opening_failed": "the scene opening failed",
 }
-# Post-S13 W3 (fix-forward of W2): only Stop clears the queue on request; playback (play from a segment, Replay,
+# Only Stop clears the queue on request; playback (play from a segment, Replay,
 # watching another scene) never touches generation, so it leaves the queue alone.
 USER_CLEAR_REASONS = ("stop",)
 
@@ -226,7 +226,7 @@ def _reference_basis(anchor: AnchorInfo, context: SceneContext | None, *, openin
     return f"the result of the requested appearance change at revision {anchor.revision}"
 
 
-reference_basis = _reference_basis  # post-S13 R1: the runtime names a redo's reference frame the same way
+reference_basis = _reference_basis  # the runtime names a redo's reference frame the same way
 
 
 class SubmissionRejected(ValueError):
@@ -247,16 +247,16 @@ class CoordinatorConfig:
     # The render sizes a new scene may choose (the runtime passes recipe.SIZES); empty: the
     # default profile's size only.
     sizes: tuple[tuple[int, int], ...] = ()
-    # Post-S13 I6: the identity LoRAs this launch loaded: what a subject can be bound to.
+    # The identity LoRAs this launch loaded: what a subject can be bound to.
     identity_loras: tuple[IdentityLora, ...] = ()
-    # Post-S13 L1: each base bundle's per-cast bundles (``lora_bindings.CastBundles``); a render fuses the identity
+    # Each base bundle's per-cast bundles (``lora_bindings.CastBundles``); a render fuses the identity
     # LoRAs of its cast actors. None: every render on the base bundle (a runtime that knows no per-cast bundles).
     cast_bundles: Any = None
-    # Post-S13 L1b/L1c: the cast's (actor_id, lora_id) pairs (a LoRA is fused only into its actor's segments); every
+    # The cast's (actor_id, lora_id) pairs (a LoRA is fused only into its actor's segments); every
     # other loaded non-trained identity LoRA is fused into every render, a trained one nowhere. The runtime observes
     # changes (:class:`ActorLorasObserved`).
     actor_loras: frozenset[tuple[str, str]] = frozenset()
-    # Post-S13 D6: the published lengths a render may report (the runtime passes recipe.SEGMENT_LENGTHS; empty: any),
+    # The published lengths a render may report (the runtime passes recipe.SEGMENT_LENGTHS; empty: any),
     # and the most parts one direction is split into (the runtime passes steering.split.MAX_DIRECTION_PARTS).
     segment_lengths: tuple[int, ...] = ()
     max_parts: int = 1
@@ -321,21 +321,21 @@ class _Revision:
     timings: dict[str, float] = field(default_factory=dict)
     appearance: str | None = None
     appearance_origin: str | None = None
-    appearance_people: int | None = None  # post-S13 W1: the appearance's typed count of people (None: unknown)
+    appearance_people: int | None = None  # the appearance's typed count of people (None: unknown)
     conditioning: dict[str, Any] | None = None
-    direct: bool = False  # the director is off for this submission (post-S13 D-ui)
+    direct: bool = False  # the director is off for this submission
     prompts: dict[str, str] = field(default_factory=dict)  # prompt id -> SHA-256 of what it used
-    references: dict[str, Any] | None = None  # the effective reference set as recorded (post-S13 I4)
+    references: dict[str, Any] | None = None  # the effective reference set as recorded
     ref_images: tuple[ReferenceImage, ...] = ()  # its usable user-supplied images (slot order)
     appearance_references: str | None = None  # the set the director composed the appearance from
-    recipe: dict[str, Any] | None = None  # the render recipe record (post-S13 I5)
-    hold_requested: bool | None = None  # the direction's hold toggle as submitted (post-S13 H1)
-    slot: int | None = None  # post-S13 R1: a redo's segment slot (None: its own slot)
-    redo: dict[str, Any] | None = None  # post-S13 R1: how the redo was made (RedoSpec.record())
-    redo_spec: RedoSpec | None = None  # post-S13 R1: what a live redo re-renders (not persisted)
-    part: dict[str, Any] | None = None  # post-S13 D6: the direction part it is (SessionRecord.part)
-    split_wanted: bool = False  # post-S13 D6: the direction is split into parts before it is directed
-    # Post-S13 W2: the scene's reference set when the direction was submitted (what it renders with; persisted with the
+    recipe: dict[str, Any] | None = None  # the render recipe record
+    hold_requested: bool | None = None  # the direction's hold toggle as submitted
+    slot: int | None = None  # a redo's segment slot (None: its own slot)
+    redo: dict[str, Any] | None = None  # how the redo was made (RedoSpec.record())
+    redo_spec: RedoSpec | None = None  # what a live redo re-renders (not persisted)
+    part: dict[str, Any] | None = None  # the direction part it is (SessionRecord.part)
+    split_wanted: bool = False  # the direction is split into parts before it is directed
+    # The scene's reference set when the direction was submitted (what it renders with; persisted with the
     # queue while it waits), and what the queue did with it (SessionRecord.queue).
     ref_set: tuple[ReferenceImage, ...] = ()
     queue: dict[str, Any] | None = None
@@ -413,7 +413,7 @@ class _Active:
 class Coordinator:
     def __init__(self, config: CoordinatorConfig, restored: RestoredScene | None = None) -> None:
         self.config = config
-        self._epoch = 0  # no epoch until the first upload (post-S13 X1: also after the live scene was deleted)
+        self._epoch = 0  # no epoch until the first upload (also after the live scene was deleted)
         self._next_epoch = config.first_epoch
         self._next_revision = config.first_revision
         self._next_context_revision = config.first_context_revision
@@ -425,23 +425,23 @@ class Coordinator:
         self._head_anchor: AnchorInfo | None = None
         self._head_bundle: str | None = None
         self._head_revision: int | None = None
-        self._reference: AnchorInfo | None = None  # the scene's reference frame (post-S13 D5c)
+        self._reference: AnchorInfo | None = None  # the scene's reference frame
         self._reference_note = "no scene yet"  # which reference it is, or why there is none
-        self._references: tuple[ReferenceImage, ...] = ()  # the scene's user-supplied reference set (post-S13 I4)
+        self._references: tuple[ReferenceImage, ...] = ()  # the scene's user-supplied reference set
         self._references_last: str | None = None  # the set fingerprint the epoch's latest revision recorded
-        self._bindings_last: str | None = None  # its identity LoRA bindings' fingerprint (post-S13 I6)
-        self._views_last: str | None = None  # its actors' and views' fingerprint (post-S13 L1a)
+        self._bindings_last: str | None = None  # its identity LoRA bindings' fingerprint
+        self._views_last: str | None = None  # its actors' and views' fingerprint
         self._loras = {lora.id: lora for lora in config.identity_loras}
         self._references_step: tuple[int, tuple[ReferenceImage, ...]] | None = None
         self._context = SceneContext(epoch=self._epoch)
         self._opening: int | None = None  # the epoch's seed revision until it is published
         self._pending: int | None = None  # the first waiting revision (directed next, or waiting for the GPU)
-        self._queue: list[int] = []  # post-S13 D6 / W2: every waiting revision behind it, first in first out
-        self._held: int | None = None  # post-S13 W2: the failed direction the queue waits behind
-        self._queue_cleared: dict[str, Any] | None = None  # post-S13 W2: the last clear of this launch
-        self._queue_saved: QueueState | None = None  # post-S13 W2: the queue as last persisted
-        self._ref_sets_step: list[tuple[int, tuple[ReferenceImage, ...]]] = []  # post-S13 W3: per step
-        self._restored_reruns: list[Any] = []  # post-S13 W3: interrupted directions to re-run when the queue resumes
+        self._queue: list[int] = []  # every waiting revision behind it, first in first out
+        self._held: int | None = None  # the failed direction the queue waits behind
+        self._queue_cleared: dict[str, Any] | None = None  # the last clear of this launch
+        self._queue_saved: QueueState | None = None  # the queue as last persisted
+        self._ref_sets_step: list[tuple[int, tuple[ReferenceImage, ...]]] = []  # per step
+        self._restored_reruns: list[Any] = []  # interrupted directions to re-run when the queue resumes
         self._director: _DirectorCall | None = None
         self._active: _Active | None = None
         self._revisions: dict[int, _Revision] = {}
@@ -450,8 +450,8 @@ class Coordinator:
         self._director_id = config.director_id
         self._gpu_bundle = config.gpu_bundle_id  # the scene's base bundle (no identity LoRA fused)
         self._next_gpu_bundle: str | None = None  # a requested bundle switch, applied between transactions
-        self._cast_bundles = config.cast_bundles  # post-S13 L1: a render's bundle adds its cast's identity LoRAs
-        self._actor_loras = frozenset(config.actor_loras)  # post-S13 L1b: the rest are fused into every render
+        self._cast_bundles = config.cast_bundles  # a render's bundle adds its cast's identity LoRAs
+        self._actor_loras = frozenset(config.actor_loras)  # the rest are fused into every render
         problem = bindings.cast_bundles_problem(self._cast_bundles, self._gpu_bundle, self._loras)
         if problem is not None:
             raise ValueError(problem)
@@ -461,14 +461,14 @@ class Coordinator:
         self._changed: dict[int, None] = {}
         self._commit: tuple[AnchorInfo, str, SceneContext] | None = None
         self._epoch_start: EpochStart | None = None
-        # Post-S13 R1: the epoch's active take per slot (absent: the slot's own revision) and the head's slot; per step
+        # The epoch's active take per slot (absent: the slot's own revision) and the head's slot; per step
         # the active-take changes, a take published without a head change, and a context committed without one.
         self._takes: dict[int, int] = {}
         self._head_slot: int | None = None
         self._take_changes: list[tuple[int, int, int]] = []
         self._take_published: tuple[str, int, int] | None = None
         self._context_step: SceneContext | None = None
-        self._deletion: Deletion | None = None  # post-S13 X1: what this step deletes
+        self._deletion: Deletion | None = None  # what this step deletes
         if restored is not None:
             self._restore(restored)
 
@@ -492,7 +492,7 @@ class Coordinator:
                 raise ValueError(f"restored revision {record.revision} is not terminal or not below the counters")
             self._revisions[record.revision] = _Revision.restored(record)
         line = []
-        for w in r.waiting:  # post-S13 W2: the queue, in order; each waits again (directed anew, as typed)
+        for w in r.waiting:  # the queue, in order; each waits again (directed anew, as typed)
             record = w.record
             ready = Phase.DIRECTED if record.direction_mode is DirectionMode.DIRECT else Phase.QUEUED
             if (record.status is not ready or record.epoch != r.epoch or record.kind is not RevisionKind.CONTINUATION
@@ -677,7 +677,7 @@ class Coordinator:
         if rec.revision == self._pending:
             self._pending = None
         if rec.part is not None and rec.part.get("count", 1) > 1:
-            # Post-S13 D6: the direction's later parts would continue an action that did not happen.
+            # The direction's later parts would continue an action that did not happen.
             self._drop_later_parts(rec, Phase.SUPERSEDED, f"part {rec.part.get('index')} of this direction failed")
         if rec.revision == self._opening:
             # The opening could not be committed: there is no A0 to continue from, so no waiting direction can render.
@@ -695,7 +695,7 @@ class Coordinator:
                 self._queue_cleared_now("opening_failed", failed)
             return
         if rec.kind is RevisionKind.CONTINUATION and rec.redo is None and rec.epoch == self._epoch and self._directions():
-            # Post-S13 W2: a direction that failed first in line holds the queue: it stays first, and nothing behind it
+            # A direction that failed first in line holds the queue: it stays first, and nothing behind it
             # is directed or rendered until the user removes it (a later slice adds Retry).
             self._demote_pending()
             self._held = rec.revision
@@ -745,7 +745,7 @@ class Coordinator:
             context_revision=self._context.context_revision, width=profile.width, height=profile.height,
         )  # fmt: skip
         rec = _Revision(revision, self._epoch, kind, seed, Phase.RECEIVED, profile, ev.at)
-        if seed is not None:  # post-S13 H1: the opening's hold toggle is the new scene's switch
+        if seed is not None:  # the opening's hold toggle is the new scene's switch
             rec.hold_requested = bool(ev.hold)
         self._revisions[revision] = rec
         self._take_references(rec)
@@ -776,13 +776,13 @@ class Coordinator:
         rec.direct = True
         rec.resolved_prompt = rec.instruction
         rec.direction_mode = DirectionMode.DIRECT
-        if bindings.has_bindings(rec.references):  # post-S13 I6: typed text is never changed
+        if bindings.has_bindings(rec.references):  # typed text is never changed
             assert rec.references is not None
             hint = bindings.direct_record(bindings.bound_slots(rec.references))
             rec.references = {**rec.references, "triggers": hint}
         self._set_phase(rec, Phase.DIRECTED, direction_mode=str(DirectionMode.DIRECT))
 
-    # -- the direction queue (post-S13 W2) ------------------------------------------------------------
+    # -- the direction queue ------------------------------------------------------------
 
     def _line(self) -> list[int]:
         """Every waiting revision in order: the pending one, then the queue (never the one rendering)."""
@@ -833,7 +833,7 @@ class Coordinator:
         self._queue.insert(0, revision)
 
     def _drop_later_parts(self, rec: _Revision, phase: Phase, reason: str, queue: dict[str, Any] | None = None) -> list[int]:
-        """The waiting parts after ``rec`` of its direction leave the queue with ``phase`` (post-S13 D6)."""
+        """The waiting parts after ``rec`` of its direction leave the queue with ``phase``."""
         direction, index = self._direction_of(rec), int((rec.part or {}).get("index", 1))
         later = [r for r in self._line() if (p := self._revisions[r].part) is not None
                  and p.get("direction") == direction and int(p.get("index", 1)) > index]  # fmt: skip
@@ -924,7 +924,7 @@ class Coordinator:
         self._clear_line(ev.reason)
 
     def _on_queue_resumed(self, ev: QueueResumed) -> None:
-        """The lanes are up: a restored queue starts moving (the step's scheduling). Post-S13 W3: a direction whose
+        """The lanes are up: a restored queue starts moving (the step's scheduling). A direction whose
         render the stop interrupted runs again first, as a fresh render (a new revision; recovery kept the interrupted
         one failed, never resumed)."""
         reruns, self._restored_reruns = self._restored_reruns, []
@@ -942,7 +942,7 @@ class Coordinator:
             self._changed[record.revision] = None
             self._emit("queue.changed", again.revision, change="rerun", cause="restart", of=record.revision)
 
-    # -- interrupted renders and Retry (post-S13 W3) -------------------------------------------------------
+    # -- interrupted renders and Retry -------------------------------------------------------
 
     def _again(self, instruction: str | None, direct: bool, hold: bool | None, part: dict[str, Any] | None,
                ref_set: tuple[ReferenceImage, ...], note: dict[str, Any], at: float | None) -> _Revision:
@@ -1047,13 +1047,13 @@ class Coordinator:
         if self._waiting_count() >= MAX_WAITING_DIRECTIONS:
             raise SubmissionRejected(QUEUE_FULL)
         revision = self._take_revision()
-        # Post-S13 W2: the direction joins the end of the queue (first in, first out); nothing waiting is replaced
+        # The direction joins the end of the queue (first in, first out); nothing waiting is replaced
         # and the active render is untouched.
         rec = _Revision(
             revision, self._epoch, RevisionKind.CONTINUATION, text, Phase.RECEIVED, self._profile, ev.at
         )
-        rec.hold_requested = None if ev.hold is None else bool(ev.hold)  # post-S13 H1
-        rec.split_wanted = bool(ev.split) and not ev.direct and self.config.max_parts > 1  # post-S13 D6
+        rec.hold_requested = None if ev.hold is None else bool(ev.hold)
+        rec.split_wanted = bool(ev.split) and not ev.direct and self.config.max_parts > 1
         self._revisions[revision] = rec
         self._take_references(rec)
         self._set_phase(rec, Phase.RECEIVED)
@@ -1080,13 +1080,13 @@ class Coordinator:
             self._resolve_direct(rec)
         return revision
 
-    # -- takes of a segment (post-S13 R1) --------------------------------------------------------
+    # -- takes of a segment --------------------------------------------------------
 
     def _active_take(self, slot: int) -> int:
         return self._takes.get(slot, slot)
 
     def _busy(self) -> bool:
-        """A GPU transaction runs or a direction waits (directing, directed, queued; post-S13 W2: anywhere in line)."""
+        """A GPU transaction runs or a direction waits (directing, directed, queued; anywhere in line)."""
         return (self._active is not None and not self._active.stale) or bool(self._line())
 
     def _check_scene_ready(self, what: str) -> None:
@@ -1098,9 +1098,9 @@ class Coordinator:
             raise SubmissionRejected(f"the scene's opening is not committed yet: {what} once it is")
 
     def _on_redo(self, ev: RedoSubmitted) -> int:
-        """A new take of an existing segment (post-S13 R1), queued like a direction.
+        """A new take of an existing segment, queued like a direction.
 
-        The scene's latest segment is redone freely. Post-S13 W2: it runs before the waiting directions (they continue
+        The scene's latest segment is redone freely. It runs before the waiting directions (they continue
         from its take, each directed against the scene as the redo leaves it; nothing waiting is replaced). A render in
         progress is never interrupted, so a latest redo is refused while one runs (when it publishes, the segment is no
         longer the latest), and while another redo waits. An earlier segment is redone with both ends pinned; it waits
@@ -1140,7 +1140,7 @@ class Coordinator:
         self._take_references(rec)
         self._set_phase(rec, Phase.RECEIVED, redo=str(spec.mode), slot=spec.slot, replaces=spec.replaces)
         ahead = len(self._directions())
-        self._demote_pending()  # post-S13 W2: the waiting directions continue from the new take
+        self._demote_pending()  # the waiting directions continue from the new take
         self._pending = revision
         self._set_phase(rec, Phase.QUEUED, waiting_for="GPU" if ev.direct else "director", before=ahead)
         if ev.direct:
@@ -1148,7 +1148,7 @@ class Coordinator:
         return revision
 
     def _on_take(self, ev: TakeSelected) -> None:
-        """Switch a segment's active take (post-S13 R1); a step without a revision."""
+        """Switch a segment's active take; a step without a revision."""
         self._check_scene_ready("switch takes")
         if self._busy():
             raise SubmissionRejected("a direction is queued or being made: switch takes after it is published")
@@ -1208,7 +1208,7 @@ class Coordinator:
             )  # fmt: skip
             self._context_step = self._context
 
-    # -- deleting history (post-S13 X1) ------------------------------------------------------------
+    # -- deleting history ------------------------------------------------------------
 
     def _scene_busy(self) -> bool:
         """Anything of the live scene is queued or rendering: its opening, a direction or part, a redo, a director
@@ -1218,7 +1218,7 @@ class Coordinator:
                 or (self._director is not None and not self._director.stale))  # fmt: skip
 
     def _scene_making(self) -> bool:
-        """Post-S13 W2: something of the live scene is being made (its opening, a render, a director call for anything
+        """Something of the live scene is being made (its opening, a render, a director call for anything
         but a waiting direction); waiting directions alone are cleared by deleting the scene."""
         opening = self._rev(self._opening)
         director = self._director
@@ -1232,7 +1232,7 @@ class Coordinator:
         touches_live = live_epoch is not None and (live_epoch in d.epochs or d.epoch == live_epoch)
         ends_live = live_epoch is not None and live_epoch in d.epochs
         gone = set(d.revisions)
-        waiting = set(self._line()) if ends_live else set()  # post-S13 W2: cleared with the scene
+        waiting = set(self._line()) if ends_live else set()  # cleared with the scene
         if touches_live:
             whole = d.kind in ("scene", "segment", "all")
             if ends_live and self._scene_making():
@@ -1328,8 +1328,8 @@ class Coordinator:
     def _take_references(self, rec: _Revision) -> None:
         """The revision uses the scene's reference set as it is now (a later change applies from the next)."""
         assert self._preview is not None
-        rec.ref_set = self._references  # post-S13 W2: kept while it waits, whatever changes after it
-        self._ref_sets_step.append((rec.revision, rec.ref_set))  # post-S13 W3: persisted (Retry, a re-run)
+        rec.ref_set = self._references  # kept while it waits, whatever changes after it
+        self._ref_sets_step.append((rec.revision, rec.ref_set))  # persisted (Retry, a re-run)
         rec.ref_images = refs.usable(self._references)
         rec.references = refs.record_for(self._references, self._preview.path, self._preview.sha256,
                                          self._references_last, previous_bindings=self._bindings_last,
@@ -1365,21 +1365,21 @@ class Coordinator:
         if problem is not None:
             raise SubmissionRejected(problem)
         self._next_gpu_bundle = ev.bundle_id
-        self._loras, self._cast_bundles = loras, cast_bundles  # post-S13 L1b / L1: the models were re-selected
+        self._loras, self._cast_bundles = loras, cast_bundles  # the models were re-selected
         self._emit("gpu.bundle_requested", None, bundle_id=ev.bundle_id, reason=ev.reason)
         self._apply_bundle()
 
     def _on_worker_observed(self, ev: GpuWorkerObserved) -> None:
-        """Post-S13 W1: display only (the page re-reads the GPU lane's state); nothing is recorded."""
+        """Display only (the page re-reads the GPU lane's state); nothing is recorded."""
         if not isinstance(ev.state, str) or not ev.state:
             raise SubmissionRejected("a GPU worker state is required")
         self._emit("gpu.worker", None, state=ev.state)
 
     def _render_bundle(self, images: tuple[ReferenceImage, ...]) -> str:
         """The bundle a render with the reference set ``images`` uses: the scene's base bundle with the identity LoRAs
-        of its cast actors fused, and every loaded one given to no actor (post-S13 L1, L1b; checked complete whenever
+        of its cast actors fused, and every loaded one given to no actor (checked complete whenever
         the base or the LoRAs change)."""
-        person = [lora.id for lora in self._loras.values() if lora.person]  # post-S13 L1c: never global
+        person = [lora.id for lora in self._loras.values() if lora.person]  # never global
         fused = bindings.fused_lora_ids(images, self._loras, self._actor_loras, person)
         return bindings.cast_bundle(self._cast_bundles, self._gpu_bundle, fused)
 
@@ -1392,7 +1392,7 @@ class Coordinator:
             return self._gpu_bundle
 
     def render_bundle(self, images: tuple[ReferenceImage, ...]) -> str:
-        """:meth:`_render_bundle` for the runtime (the bundle the next render of ``images`` needs, post-S13 L1)."""
+        """:meth:`_render_bundle` for the runtime (the bundle the next render of ``images`` needs)."""
         return self._render_bundle(images)
 
     def _apply_bundle(self) -> None:
@@ -1406,7 +1406,7 @@ class Coordinator:
             self._emit("gpu.bundle", None, bundle_id=wanted, previous=previous)
 
     def _on_actor_loras(self, ev: ActorLorasObserved) -> None:
-        """Post-S13 L1b: from the next job on, LoRAs given to an actor are fused only into its segments."""
+        """From the next job on, LoRAs given to an actor are fused only into its segments."""
         self._actor_loras = frozenset(ev.bindings)
 
     def _on_prompt(self, ev: DirectorPromptObserved) -> None:
@@ -1421,7 +1421,7 @@ class Coordinator:
             return
         progress: dict[str, Any] = {"render": ev.render, "phase": ev.phase, "step": ev.step, "steps": ev.steps}
         frames = ev.frames if ev.frames is not None else (active.progress or {}).get("frames")
-        if frames is not None:  # post-S13 D6: the segment's chosen length, once known
+        if frames is not None:  # the segment's chosen length, once known
             progress["frames"] = frames
         active.progress = progress
         self._emit("job.progress", active.job.revision, epoch=active.job.epoch, job_id=active.job.job_id,
@@ -1468,7 +1468,7 @@ class Coordinator:
             # bundle's context exactly as this publish will.
             rec.references = {**rec.references, "appearance_references": p.appearance_references}
         if bindings.has_bindings(rec.references):
-            # Post-S13 I6: the bound subjects' triggers where the prompt names them (the LTX prompt; the
+            # The bound subjects' triggers where the prompt names them (the LTX prompt; the
             # director's own prompt keeps its SHA-256 in the record).
             assert rec.references is not None
             prompt, report = bindings.insert_triggers(p.prompt, p.appearance, bindings.bound_slots(rec.references))
@@ -1485,7 +1485,7 @@ class Coordinator:
     def _on_direction_failed(self, ev: DirectionFailed) -> None:
         rec = self._director_outcome(ev)
         if rec is not None:
-            if rec.split_wanted:  # post-S13 D6: a failed split leaves the direction whole
+            if rec.split_wanted:  # a failed split leaves the direction whole
                 self._on_split(rec, (rec.instruction or "",), {"failure": ev.error}, ev.at)
                 return
             self._fail(rec, "director", ev.error)
@@ -1496,7 +1496,7 @@ class Coordinator:
             self._on_split(rec, ev.beats, ev.record, ev.at)
 
     def _on_split(self, rec: _Revision, beats: tuple[str, ...], record: dict[str, Any], at: float | None) -> None:
-        """Post-S13 D6: the direction becomes its parts. One beat (or none, or a failed split): the direction stays
+        """The direction becomes its parts. One beat (or none, or a failed split): the direction stays
         whole and goes on exactly as it always did (its instruction stays the user's words)."""
         assert rec.instruction is not None
         rec.split_wanted = False
@@ -1530,7 +1530,7 @@ class Coordinator:
                 self._set_phase(part, Phase.QUEUED, waiting_for="earlier part")
                 parts.append(part.revision)
                 revisions.append(part.revision)
-            # Post-S13 W2: right behind the direction, before every direction typed after it.
+            # Right behind the direction, before every direction typed after it.
             at = self._queue.index(rec.revision) + 1 if rec.revision in self._queue else 0
             self._queue[at:at] = parts
         self._emit("direction.split", rec.revision, parts=count, revisions=revisions,
@@ -1544,7 +1544,7 @@ class Coordinator:
         self._set_phase(rec, Phase.QUEUED, waiting_for=waiting, part=1, parts=count)
 
     def _inherit_references(self, part: _Revision, rec: _Revision) -> None:
-        """Post-S13 W2: a part renders with its direction's reference set (a later change applies to later
+        """A part renders with its direction's reference set (a later change applies to later
         directions only); recorded as unchanged from the direction's."""
         assert self._preview is not None
         before = rec.references or {}
@@ -1607,7 +1607,7 @@ class Coordinator:
             return True
         rec = self._rev(self._pending)
         if rec is not None and rec.phase is Phase.QUEUED and rec.split_wanted:
-            # Post-S13 D6: the split reads the words only, so it runs while a render is in progress.
+            # The split reads the words only, so it runs while a render is in progress.
             assert rec.instruction is not None
             eid = self._effect_id()
             self._director = _DirectorCall(eid, rec.revision, self._epoch)
@@ -1679,7 +1679,7 @@ class Coordinator:
              reference_note: str | None = None) -> JobSpec:  # fmt: skip
         job_id = job_id_for(rec.epoch, rec.revision, rec.kind)
         rec.job_id = job_id
-        rec.gpu_bundle_id = self._render_bundle(rec.ref_images)  # post-S13 L1: the base + its cast's identity LoRAs
+        rec.gpu_bundle_id = self._render_bundle(rec.ref_images)  # the base + its cast's identity LoRAs
         rec.boundary_anchor_id, rec.boundary_anchor_sha256 = cond_anchor, cond_sha
         return JobSpec(
             job_id, rec.epoch, rec.revision, rec.kind, render_mode, prompt, cond_path, cond_sha, cond_anchor,
@@ -1688,7 +1688,7 @@ class Coordinator:
         )  # fmt: skip
 
     def _continuation_reference(self, proposal: Proposal) -> tuple[AnchorInfo | None, str]:
-        """The reference frame a continuation is guided by, or ``None`` and why (post-S13 D5c)."""
+        """The reference frame a continuation is guided by, or ``None`` and why."""
         if proposal.appearance_origin == APPEARANCE_REQUESTED:
             return None, "this revision carries out a requested appearance change (the reference would undo it)"
         return self._reference, self._reference_note
@@ -1696,7 +1696,7 @@ class Coordinator:
     def _dispatch_gpu(self) -> bool:
         if self._active is not None:
             return False
-        self._apply_bundle()  # a requested bundle switch lands between transactions (post-S13 I5b)
+        self._apply_bundle()  # a requested bundle switch lands between transactions
         if self._status in (EpochStatus.NONE, EpochStatus.FAILED):
             return False
         opening = self._rev(self._opening)
@@ -1765,7 +1765,7 @@ class Coordinator:
         return self._start_render(rec, job)
 
     def _dispatch_redo(self, rec: _Revision, spec: RedoSpec) -> bool:
-        """Render a redo from the segment's own start (post-S13 R1), while it can still publish."""
+        """Render a redo from the segment's own start, while it can still publish."""
         stale = self._redo_stale(spec)
         if stale is not None:
             self._fail(rec, "redo", stale)
@@ -1790,7 +1790,7 @@ class Coordinator:
             job = self._job(rec, "continuation", rec.resolved_prompt, spec.base.path, spec.base.sha256,
                             spec.base.anchor_id, reference, note)  # fmt: skip
         self._pending = None
-        self._promote_next()  # post-S13 W2: the waiting directions continue from the new take
+        self._promote_next()  # the waiting directions continue from the new take
         return self._start_render(rec, job)
 
     def _start_render(self, rec: _Revision, job: JobSpec) -> bool:
@@ -1835,7 +1835,7 @@ class Coordinator:
         active_bundle = self._active_bundle(job)
         if out.model_bundle_id != job.gpu_bundle_id or job.gpu_bundle_id != active_bundle:
             problems.append(f"model bundle {out.model_bundle_id} is not the active {active_bundle}")
-        size = lambda p: (p.width, p.height, p.fps)  # noqa: E731 - post-S13 D6: the length is per segment
+        size = lambda p: (p.width, p.height, p.fps)  # noqa: E731 - the length is per segment
         if size(out.profile) != size(job.profile) or size(job.profile) != size(self._profile):
             problems.append(f"render profile {out.profile} is not the scene's {self._profile}")
         lengths = self.config.segment_lengths
@@ -1872,13 +1872,13 @@ class Coordinator:
         rec.recipe = ev.outcome.recipe
         attached = (ev.outcome.recipe or {}).get("adapter")
         if attached and rec.references is not None:
-            # Post-S13 I5: identity hold attached the references to this render through the adapter.
+            # Identity hold attached the references to this render through the adapter.
             rec.references = {**rec.references, "attached": True, "adapter": attached.get("id")}
         problems = self._render_problems(active.job, ev.outcome)
         if problems:
             self._reject(active, rec, "render", "stale or mismatched render result: " + "; ".join(problems))
             return
-        rec.profile = ev.outcome.profile  # post-S13 D6: the record carries the segment's own length
+        rec.profile = ev.outcome.profile  # the record carries the segment's own length
         self._next_stage(active, "package")
         self._effects.append(PackageAction(active.effect_id, active.job))
 
@@ -1898,7 +1898,7 @@ class Coordinator:
                             "render_last_frame")  # fmt: skip
         spec = active.job.redo
         if spec is not None and spec.mode is RedoMode.BODY:
-            # Post-S13 R1: a body redo keeps the old take's end, so it must end on exactly the segment's anchor.
+            # A body redo keeps the old take's end, so it must end on exactly the segment's anchor.
             end = spec.end_anchor
             assert end is not None
             if ev.anchor_sha256 != end.sha256:
@@ -1982,7 +1982,7 @@ class Coordinator:
         self._head_slot = rec.revision
         if job.kind is not RevisionKind.CONTINUATION or rec.appearance_origin == APPEARANCE_REQUESTED:
             # The scene's reference frame: its committed opening anchor (A0), or the committed result
-            # of a requested appearance change (post-S13 D5c); kept in the published bundle.
+            # of a requested appearance change; kept in the published bundle.
             self._reference = anchor
             self._reference_note = _reference_basis(anchor, None, opening=job.kind is not RevisionKind.CONTINUATION)
         if job.kind is not RevisionKind.LITERAL_ANCHOR:
@@ -2011,7 +2011,7 @@ class Coordinator:
         self._commit = (anchor, ev.bundle_id, self._context)
 
     def _published_take(self, rec: _Revision, spec: RedoSpec, ev: BundlePublished, anchor: AnchorInfo) -> None:
-        """A redo's take is published (post-S13 R1): it becomes its slot's active take.
+        """A redo's take is published: it becomes its slot's active take.
 
         A latest redo's anchor becomes the head (nothing follows it); the scene context is the one after the slot
         before, advanced by this take, and the scene reference frame what it was before the slot unless this take
@@ -2051,7 +2051,7 @@ class Coordinator:
         found = self._gpu_outcome(ev, None)
         if found is not None:
             active, rec = found
-            if ev.crashed and self._may_rerun(rec):  # post-S13 W3: cut off by a crash, not failed: run it again
+            if ev.crashed and self._may_rerun(rec):  # cut off by a crash, not failed: run it again
                 self._interrupt(active, rec, ev.error, "crash", ev.at)
             else:
                 self._reject(active, rec, ev.stage, ev.error)

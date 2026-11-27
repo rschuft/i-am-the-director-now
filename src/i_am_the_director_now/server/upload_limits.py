@@ -1,4 +1,4 @@
-"""The largest image the app uses from each kind of upload (post-S13 U2, the Owner's requests of 2026-11-25: "If I use a
+"""The largest image the app uses from each kind of upload (the Owner's requests of 2026-11-25: "If I use a
 huge image, the system should just downscale it to avoid errors like: the image exceeds 33554432 bytes" and "Shrink it
 to the size the video or training can use then.").
 
@@ -26,7 +26,7 @@ code that reads the image, so the page never repeats a constant:
   15-25 %); at half that side (2048) they would be 14 % and 25 %, and most full-body photos would give enlarged
   crops. So the kept side is also the side a photo needs.
 
-Post-S13 U2b: ``formats``, the MIME types the server takes (:data:`~i_am_the_director_now.media.anchors.UPLOAD_FORMATS`);
+``formats``, the MIME types the server takes (:data:`~i_am_the_director_now.media.anchors.UPLOAD_FORMATS`);
 the page converts any other image it can decode before sending it, and offers no other in its pickers.
 """
 

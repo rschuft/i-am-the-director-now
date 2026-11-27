@@ -1,4 +1,4 @@
-"""A scene's reference images (post-S13 I4): the set's rules, its operations and its per-revision record.
+"""A scene's reference images: the set's rules, its operations and its per-revision record.
 
 Pure values and functions (no I/O); the coordinator and the runtime share them.
 
@@ -8,7 +8,7 @@ a short label and a role. The slot number is the image's 1-based position: the i
 prompt uses ("Image 1: Anna ..."). References are always the user's inputs, never model outputs or
 frames of the scene, and the scene's A0 stays the opening render's last frame.
 
-**Names** (post-S13 U3, the Owner's request of 2026-11-24). The label is optional: the name the user calls the
+**Names** (the Owner's request of 2026-11-24). The label is optional: the name the user calls the
 person by in directions. A blank label is filled when the set changes (:func:`labelled`): subjects "Person 1",
 "Person 2", ... by the person's place among the set's persons (a number a typed label already uses is skipped),
 the background "Background"; it is then stored like a typed label, so the director and every record see it.
@@ -27,32 +27,32 @@ with none left, the default applies again.
 the set as a user-supplied change (:func:`record_for`). A requested appearance change never edits or
 drops a reference.
 
-**Identity hold** (post-S13 I5). With the Settings switch on and a usable MSR reference adapter loaded
+**Identity hold**. With the Settings switch on and a usable MSR reference adapter loaded
 (``models/reference_adapter.py``), every new segment's render is conditioned on the revision's references
 through the adapter (:func:`msr_slots`, :func:`reference_prompt`): exactly the user's usable set, or, with
 none, the starting image as reference 1. Off, or with no adapter, references feed the scene's appearance
 description only and the worker request carries them in its optional ``references`` key, which the worker
 ignores. :func:`identity_hold_status` is the panel's plain status line.
 
-**Identity hold mechanisms** (post-S13 I7). Identity hold runs through one of :data:`HOLD_MECHANISMS`:
+**Identity hold mechanisms**. Identity hold runs through one of :data:`HOLD_MECHANISMS`:
 ``ingredients`` (Lightricks' IC-LoRA Ingredients: the same references composed into one reference sheet,
 ``media/reference_sheet.py``) or ``msr`` (the Licon MSR adapter above). With both installed the Owner chooses
 (:data:`IDENTITY_HOLD_MECHANISM_KEY`); Ingredients is preferred when present. :func:`recipe_record` records which
 ran (``reference_mode``).
 
-**Identity LoRA binding** (post-S13 I6). A subject slot may be bound to one identity LoRA the launch
+**Identity LoRA binding**. A subject slot may be bound to one identity LoRA the launch
 loaded (``ReferenceImage.lora_id``, the LoRA slot folder name); a LoRA is bound to at most one subject
-and a background is never bound (:func:`check_set`, :func:`bound`). Post-S13 L1: a LoRA given to a cast actor is fused
+and a background is never bound (:func:`check_set`, :func:`bound`). A LoRA given to a cast actor is fused
 only into the renders whose reference set holds that actor (``lora_bindings.cast_lora_ids``); L1b: a loaded LoRA given
 to no actor is fused into every render. A binding on a pre-R1 photo only adds the trigger. A binding applies from the
 next submitted revision, like any other reference change, and that revision's record keeps it per slot
 (:func:`record_for`: ``lora`` with ``status`` ``bound``, or ``unavailable`` and why when the LoRA is no
 longer loaded); what it does to the prompt is ``domain/lora_bindings.py``. Since R1 (the Owner's decision of
 2026-11-25: a LoRA comes into a scene only with its cast actor) a *new* binding is made only on a cast actor's slot
-(:func:`bound`); a loose photo's binding made earlier is kept (its trigger is added; post-S13 L1 the photo does not
+(:func:`bound`); a loose photo's binding made earlier is kept (its trigger is added; the photo does not
 make its LoRA fused: that LoRA is fused into every render only when no actor has it, L1b), and can be removed.
 
-**Actors** (post-S13 L1a). A subject may be filled from a cast actor (``ReferenceImage.actor_id``): its image is
+**Actors**. A subject may be filled from a cast actor (``ReferenceImage.actor_id``): its image is
 the actor's primary crop (a managed upload like any other), its label the actor's name, and ``views`` the actor's
 crops by view kind, which the reference sheet uses (:func:`msr_slots` carries them as the slot's ``views``). An
 actor appears at most once in a set and is always a subject. A revision's record keeps each such slot's actor and
@@ -81,8 +81,8 @@ STATUS_OK = "ok"
 STATUS_MISSING = "missing"
 STATUS_ALTERED = "altered"
 IMPLICIT_LABEL = "Starting image"
-AUTO_SUBJECT_LABEL = "Person {n}"  # post-S13 U3: a blank subject label
-AUTO_BACKGROUND_LABEL = "Background"  # post-S13 U3: a blank background label
+AUTO_SUBJECT_LABEL = "Person {n}"  # a blank subject label
+AUTO_BACKGROUND_LABEL = "Background"  # a blank background label
 LABEL_HELP = ("Optional: the name you'll use for this person in your directions; use the same name for more photos "
               "of them.")  # fmt: skip
 SOURCE_USER = "user"
@@ -90,12 +90,12 @@ SOURCE_IMPLICIT = "implicit"
 CHANGE_USER = "user_supplied"
 ADAPTER_NONE = "none"
 USE_NOTE = "Used for the scene description; identity hold needs the reference adapter"
-# Identity hold's default when the user never chose (post-S13 I5): ON only if the I5 measurement passed.
+# Identity hold's default when the user never chose: ON only if the I5 measurement passed.
 # It did not (identity/ageing thresholds and the seam gate failed; docs/build-provenance.md "Identity hold
-# (post-S13 I5)"), so the switch ships OFF.
+#"), so the switch ships OFF.
 IDENTITY_HOLD_DEFAULT = False
 IDENTITY_HOLD_KEY = "identity_hold"  # its preferences key
-IDENTITY_HOLD_MECHANISM_KEY = "identity_hold_mechanism"  # post-S13 I7: the Owner's choice of mechanism
+IDENTITY_HOLD_MECHANISM_KEY = "identity_hold_mechanism"  # the Owner's choice of mechanism
 MECHANISM_INGREDIENTS, MECHANISM_MSR = "ingredients", "msr"
 HOLD_MECHANISMS = (MECHANISM_INGREDIENTS, MECHANISM_MSR)  # preference order: Ingredients first when present
 MECHANISM_LABELS = {MECHANISM_INGREDIENTS: "Reference sheet (IC-LoRA Ingredients)",
@@ -103,7 +103,7 @@ MECHANISM_LABELS = {MECHANISM_INGREDIENTS: "Reference sheet (IC-LoRA Ingredients
 
 
 def mechanism_label(mechanism: str, experimental: bool = False) -> str:
-    """The Settings label of a mechanism (post-S13 I7), marked when it is offered as experimental."""
+    """The Settings label of a mechanism, marked when it is offered as experimental."""
     return MECHANISM_LABELS[mechanism] + (" - experimental" if experimental else "")
 PROMPT_CONVENTION = "msr-image-slots-v1"
 MAX_PROMPT_CHARS = 4000  # recipe.MAX_LTX_PROMPT_CHARS (kept torch- and inference-free here; a test pins it)
@@ -126,7 +126,7 @@ class ReferenceRejected(ValueError):
 def checked_label(label: Any, *, blank: bool = False) -> str:
     """A label as stored: trimmed, 1..:data:`MAX_LABEL_CHARS` characters, no control characters.
 
-    ``blank``: an empty label is accepted and returned as ``""`` (post-S13 U3: :func:`labelled` fills it).
+    ``blank``: an empty label is accepted and returned as ``""`` (:func:`labelled` fills it).
     """
     if not isinstance(label, str):
         raise ReferenceRejected("a reference needs a label")
@@ -149,12 +149,12 @@ def checked_role(role: Any) -> str:
 
 
 def person_key(label: str) -> str:
-    """What makes two subject labels the same person (post-S13 U3): trimmed, whitespace collapsed, case-folded."""
+    """What makes two subject labels the same person: trimmed, whitespace collapsed, case-folded."""
     return " ".join(label.split()).casefold()
 
 
 def persons(references: Sequence[ReferenceImage]) -> list[list[ReferenceImage]]:
-    """The subjects grouped by person (post-S13 U3), persons in order of their first slot, photos in slot order.
+    """The subjects grouped by person, persons in order of their first slot, photos in slot order.
 
     A blank label (not yet filled by :func:`labelled`) is a person of its own.
     """
@@ -167,7 +167,7 @@ def persons(references: Sequence[ReferenceImage]) -> list[list[ReferenceImage]]:
 
 def labelled(references: Sequence[ReferenceImage], *, spelling_from: str | None = None,
              newcomer: str | None = None) -> tuple[ReferenceImage, ...]:  # fmt: skip
-    """The set with every blank label filled and each person's slots made consistent (post-S13 U3); not checked.
+    """The set with every blank label filled and each person's slots made consistent; not checked.
 
     Blank subject labels become ``Person <n>``, ``n`` the person's place among the set's persons (skipping a number
     whose label is already in the set); a blank background label becomes ``Background`` (``Background 2`` ... if a
@@ -252,7 +252,7 @@ def check_set(references: Sequence[ReferenceImage]) -> tuple[ReferenceImage, ...
 
 
 def _check_actors(items: Sequence[ReferenceImage]) -> None:
-    """An actor fills one subject at most; views belong to a subject (post-S13 L1a)."""
+    """An actor fills one subject at most; views belong to a subject."""
     actors: set[str] = set()
     for r in items:
         if r.actor_id is None and not r.views:
@@ -266,7 +266,7 @@ def _check_actors(items: Sequence[ReferenceImage]) -> None:
         kinds = [v.kind for v in r.views]
         if len(set(kinds)) != len(kinds) or not all(_SHA_RE.match(v.sha256) and v.path for v in r.views):
             raise ReferenceRejected("an actor's views are one per kind, each with its file and SHA-256")
-    for group in persons(items):  # post-S13 U3: one person is at most one cast actor
+    for group in persons(items):  # one person is at most one cast actor
         if len({r.actor_id for r in group if r.actor_id is not None}) > 1:
             raise ReferenceRejected(f"two cast actors are named {group[0].label!r}; a name is one person")
 
@@ -285,7 +285,7 @@ def _check_bindings(items: Sequence[ReferenceImage]) -> None:
             raise ReferenceRejected(f"identity LoRA {r.lora_id!r} is already bound to {owner[r.lora_id]!r}; a LoRA is "
                                     "bound to one person at a time (unbind it there first)")
         owner.setdefault(r.lora_id, r.label)
-    for group in persons(items):  # post-S13 U3: every photo of a person carries the person's binding
+    for group in persons(items):  # every photo of a person carries the person's binding
         if len({r.lora_id for r in group}) > 1:
             raise ReferenceRejected(f"the photos of {group[0].label!r} are bound to different identity LoRAs; "
                                     "unbind one first")
@@ -314,7 +314,7 @@ def added(references: Sequence[ReferenceImage], new: ReferenceImage,
 
 def relabelled(references: Sequence[ReferenceImage], ref_id: str, label: str | None = None,
                role: str | None = None) -> tuple[ReferenceImage, ...]:  # fmt: skip
-    """Slot ``ref_id`` renamed (blank: named again automatically) or given another role (post-S13 U3).
+    """Slot ``ref_id`` renamed (blank: named again automatically) or given another role.
 
     A photo leaving a person who keeps other photos leaves the person's identity LoRA with them; it takes the
     binding and the spelling of the person it joins. Another spelling of the same name respells the person.
@@ -363,7 +363,7 @@ def reordered(references: Sequence[ReferenceImage], order: Sequence[str]) -> tup
 
 def bound(references: Sequence[ReferenceImage], ref_id: str, lora_id: str | None,
           loaded: Sequence[str]) -> tuple[ReferenceImage, ...]:  # fmt: skip
-    """Subject ``ref_id`` bound to identity LoRA ``lora_id`` (``None``: unbound) (post-S13 I6).
+    """Subject ``ref_id`` bound to identity LoRA ``lora_id`` (``None``: unbound).
 
     ``loaded``: the ids of the identity LoRAs this launch loaded. A new binding must name one of them; a
     binding that is no longer loaded (after a restart) can be kept as it is or removed.
@@ -384,7 +384,7 @@ def bound(references: Sequence[ReferenceImage], ref_id: str, lora_id: str | None
     if items[i].role != ROLE_SUBJECT:
         items[i] = replace(items[i], lora_id=lora_id)
         return check_set(items)
-    person = person_key(items[i].label)  # post-S13 U3: the binding is the person's (all of its photos)
+    person = person_key(items[i].label)  # the binding is the person's (all of its photos)
     items = [replace(r, lora_id=lora_id) if r.role == ROLE_SUBJECT and person_key(r.label) == person else r
              for r in items]  # fmt: skip
     return check_set(items)
@@ -423,10 +423,10 @@ _REASONS = {
     STATUS_ALTERED: "its image no longer matches its SHA-256 (checked at startup); the revision continues without it",
 }
 
-# --- identity LoRA bindings (post-S13 I6) ----------------------------------------------------------
+# --- identity LoRA bindings ----------------------------------------------------------
 
 MAX_TRIGGER_CHARS = 80
-# Post-S13 L1 (the Owner's decision R1, "a LoRA enters a scene only with its cast actor"): an actor's LoRA shapes only
+# The Owner's decision "a LoRA enters a scene only with its cast actor": an actor's LoRA shapes only
 # the segments that actor is in.
 LORA_EFFECT_NOTE = ("An actor's LoRA is used only in the segments that actor is in (adding or removing such an actor "
                     "reloads the video model once, before the next segment); binding adds the trigger to that "
@@ -489,7 +489,7 @@ def record_for(references: Sequence[ReferenceImage], upload_path: str, upload_sh
 
     ``previous_sha256``: the set fingerprint the scene's previous revision recorded (None: this is the
     scene's first revision, or none was recorded): a different set is a user-supplied change, and so are
-    different bindings (``previous_bindings``, post-S13 I6). ``loras``: the identity LoRAs this launch
+    different bindings (``previous_bindings``). ``loras``: the identity LoRAs this launch
     loaded, by id; a bound slot records its ``lora`` (bound, or unavailable and why). Without bindings the
     record is exactly what it was before I6.
     """
@@ -548,7 +548,7 @@ def with_descriptions(record: dict[str, Any] | None, descriptions: dict[str, str
     return {**record, "slots": slots}
 
 
-# --- identity hold (post-S13 I5) -----------------------------------------------------------------
+# --- identity hold -----------------------------------------------------------------
 
 
 def identity_hold_status(enabled: bool, available: bool, note: str, mechanism: str | None = None) -> str:
@@ -566,7 +566,7 @@ def identity_hold_status(enabled: bool, available: bool, note: str, mechanism: s
 
 
 def reload_note(seconds: float) -> str:
-    """What switching identity hold costs, in plain words (post-S13 I5b)."""
+    """What switching identity hold costs, in plain words."""
     return (f"Switching reloads the video model before the next segment, so that segment takes about {round(seconds)} s "
             "longer; the scene keeps playing meanwhile.")
 
@@ -580,7 +580,7 @@ def msr_slots(user: Sequence[tuple[Any, ReferenceImage]], starting: tuple[str, s
     ``{"slot", "source", "role", "label", "path", "ref_id", "sha256"}``; empty: nothing to send.
     """
     if user:
-        # Post-S13 U3: a person's photos next to each other (persons in order of their first photo); with every
+        # A person's photos next to each other (persons in order of their first photo); with every
         # label different this is the subjects as given.
         subjects = [u for u in user if u[1].role == ROLE_SUBJECT]
         order = {id(image): n for n, group in enumerate(persons([image for _, image in subjects]))
@@ -591,7 +591,7 @@ def msr_slots(user: Sequence[tuple[Any, ReferenceImage]], starting: tuple[str, s
                   "ref_id": image.ref_id, "sha256": image.sha256} for n, (item, image) in enumerate(ordered, 1)]  # fmt: skip
         for slot, (_, image) in zip(slots, ordered, strict=True):
             views = getattr(image, "views", ())
-            if views:  # post-S13 L1a: an actor's views (the reference sheet's panels)
+            if views:  # an actor's views (the reference sheet's panels)
                 slot["views"] = [{"kind": v.kind, "path": v.path, "sha256": v.sha256} for v in views]
         return slots
     if starting is None:
@@ -636,7 +636,7 @@ def recipe_record(*, mode: str, identity_hold: bool, available: bool, adapter: d
     """A revision's render recipe record (``scenes.recipe_json``): which reference mode ran and with what.
 
     ``mode``: ``msr`` (identity hold through the adapter), ``ingredients`` (identity hold through the reference
-    sheet, post-S13 I7: ``adapter`` is the IC-LoRA, ``sheet`` the composed sheet's SHA-256, key and panels,
+    sheet, ``adapter`` is the IC-LoRA, ``sheet`` the composed sheet's SHA-256, key and panels,
     ``frames`` the static reference video's length, ``render`` = the whole render), ``guide`` (the scene reference
     guide) or ``none``.
     Slots carry ids and SHA-256 only (labels are the user's words, kept in ``references_json``).

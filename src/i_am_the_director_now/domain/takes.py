@@ -1,4 +1,4 @@
-"""Takes of a segment (post-S13 R1): which take of each slot plays, and the take lists the page shows (pure).
+"""Takes of a segment: which take of each slot plays, and the take lists the page shows (pure).
 
 A segment's SLOT is the revision that first published it (``SessionRecord.slot_id``); every redo of it is another
 TAKE of that slot. One take per slot is active (``active``: slot -> revision, absent = the slot's own revision):

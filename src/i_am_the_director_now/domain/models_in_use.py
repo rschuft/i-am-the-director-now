@@ -1,4 +1,4 @@
-"""Settings › Models in use, and the Owner's model picks (post-S13 U5).
+"""Settings › Models in use, and the Owner's model picks.
 
 The Owner's requests of 2026-11-24: "It would be good if in settings you could see which model paths were used to know
 if overrides worked."; "if more than one override is present, allow the user to pick and default to the first found if
@@ -6,7 +6,7 @@ no selection has been made."; "If no override is found (file disappears) fall ba
 the way back to the default non-override."
 
 For every component the view says: the file or folder (relative to the clone), its source (``override``, ``default``
-= downloaded, ``lora``, ``trained``; post-S13 L6 an image-edit model or image LoRA is ``override`` or ``system``, and
+= downloaded, ``lora``, ``trained``; an image-edit model or image LoRA is ``override`` or ``system``, and
 an image model lists each of its parts with its own source), whether the running process has it loaded (the GPU worker's report:
 the bundle id its ``ready`` named, whose files the worker itself re-selected and proved identical), what is planned
 when that differs (a pick waiting for the next scene), and every refusal and fallback reason. Built from the launch's
@@ -17,11 +17,11 @@ Picks apply: a video-model pick (the video model, an override slot or an LTX LoR
 the scene's bundle switch (``SceneRuntime._apply_model_picks``); an image pick at the next reference sheet; the
 director's (the language model) at the next launch.
 
-Post-S13 L7: three sections, Video / Image / Language, each listing every model found (``models.containment``: the
+Three sections, Video / Image / Language, each listing every model found (``models.containment``: the
 overrides tree over the system tree, part by part) with its parts and each part's source and path; the video model's
 LoRAs (system / override / trained) under it; the pickers (the video model, the language model) override first.
 
-Post-S13 L8 (the Owner's decisions of 2026-11-25): an image LoRA is switched per use (reference sheets, Generate, Fit,
+(the Owner's decisions of 2026-11-25): an image LoRA is switched per use (reference sheets, Generate, Fit,
 hold stills; ``imagegen/detect.py`` USES), one compact row of switches per LoRA (``uses``); a use the LoRA's model cannot
 serve is shown disabled with the reason. An image LoRA's old single switch stands for every use until the first per-use
 switch, which writes it into each use that has no switch yet and removes it (:func:`set_pick`).
@@ -39,7 +39,7 @@ from i_am_the_director_now.models import layout
 from i_am_the_director_now.models import picks as picks_module
 
 NEXT_SCENE, NEXT_SHEET, NEXT_LAUNCH = "the next scene", "the next reference sheet", "the next launch"
-# Post-S13 L8: when an image LoRA's per-use switch applies.
+# When an image LoRA's per-use switch applies.
 USE_APPLIES = {"sheets": NEXT_SHEET, "generate": "the next starting image (Generate)",
                "fit": "the next starting image (Fit)", "stills": "the next held direction"}  # fmt: skip
 ROLE_LABELS = {
@@ -52,19 +52,19 @@ ORDER_NOTE = (f"With no pick, the first found is used ({picks_module.ORDER_RULE}
               "recipe's family order first: Qwen-Image-Edit, then FLUX.2 [klein]; a fast-sampling LoRA by its step "
               "count, 8 then 4). A pick that disappears or is refused falls back to the first usable one found, then "
               "to the shipped default.")  # fmt: skip
-# Post-S13 A1: a group's ``attention`` lines are what in it needs the Owner's attention besides its rows' own (shown red;
+# A group's ``attention`` lines are what in it needs the Owner's attention besides its rows' own (shown red;
 # they mark its tab). A pending bundle switch is not one: it resolves itself at the next scene start (or launch). The
 # Owner's video picks that could not be selected are: the files shown are not his picks, and stay so until a selection
 # succeeds (the selection's error is in the app log).
 PICKS_NOT_SELECTED = "The new picks could not be selected yet; the next scene start tries again."
-# Post-S13 L1 (the Owner's decision R1, "a LoRA enters a scene only with its cast actor"): an actor LoRA row's notes.
+# An actor LoRA row's notes (the Owner's decision: "a LoRA enters a scene only with its cast actor").
 CAST_LORA_NOTE = ("fused only into the segments its actor is in (an actor added to or removed from a scene changes it "
                   "from the next segment: the video model reloads once)")  # fmt: skip
-# Post-S13 L1b: a LoRA given to no actor is fused into every render, as before L1.
+# A LoRA given to no actor is fused into every render.
 CAST_LORA_UNBOUND = ("given to no actor, so it is fused into every render (giving it to an actor in the Cast limits it "
                      "to the segments that actor is in)")  # fmt: skip
 USED_BY_EVERY_RENDER = "every render"
-# Post-S13 L1c: a trained (person) LoRA no actor has is fused nowhere.
+# A trained (person) LoRA no actor has is fused nowhere.
 CAST_LORA_UNBOUND_PERSON = "not used: given to no actor (give it to an actor in the Cast, or restore its actor)"
 CAST_LORA_FUSED_NOW = "the GPU worker has it fused now (the current segment's cast)"
 
@@ -151,7 +151,7 @@ def _models(ctx: ModelsContext) -> Path:
 
 
 def _override_options(ctx: ModelsContext, slot: str, report: Any) -> list[dict[str, str]]:
-    """A picker's options: each candidate with its path (post-S13 L7: the report's own options, override first)."""
+    """A picker's options: each candidate with its path (the report's own options, override first)."""
     paths = {name: path for name, path, _source in getattr(report, "options", ())}
     root = Path(ctx.settings.models_overrides_dir) / slot
     return [{"name": name, "label": name, "path": paths.get(name) or layout.shown(root / name, _models(ctx))}
@@ -191,7 +191,7 @@ def options_for(ctx: ModelsContext, key: str, image: Any = None) -> list[str]:
 
 def switch_keys(ctx: ModelsContext) -> set[str]:
     """Every LoRA switch that can be set now: the LTX LoRA folders' entries (not the trained ones; one switch each) and
-    every image LoRA installed, one switch per use its model can serve (post-S13 L8)."""
+    every image LoRA installed, one switch per use its model can serve."""
     from i_am_the_director_now.imagegen import detect
 
     keys = set()
@@ -200,17 +200,16 @@ def switch_keys(ctx: ModelsContext) -> set[str]:
         if s.slot.startswith("lora/") and s.kind is not None:
             keys.add(LTX_SWITCH + s.slot.rsplit("/", 1)[1])
     for x in detect.installed(ctx.settings).loras:
-        if x.role == detect.OUTPAINT:  # post-S13 F3: applied by Fit's outpaint itself, never switched
+        if x.role == detect.OUTPAINT:  # applied by Fit's outpaint itself, never switched
             continue
         keys.update(detect.use_key(x, use) for use in detect.USES if detect.serves(x.family, use) is None)
     return keys
 
 
 def carry_over(stored: dict[str, str], key: str, keys: set[str]) -> None:
-    """Post-S13 L8: before the first per-use switch of an image LoRA (``key``), its old single switch
+    """Before the first per-use switch of an image LoRA (``key``), its old single switch
     ``lora-on:<model>:<name>`` is written into every use of it that has no switch yet (``keys``: the switches that
-    exist) and removed, so nothing the Owner set is lost and the per-use switches win from then on. Post-S13 F2
-    (fix-forward of L8): never into Fit (``detect.NOT_CARRIED``), which keeps its default (look-changing LoRAs off)."""
+    exist) and removed, so nothing the Owner set is lost and the per-use switches win from then on; never into Fit (``detect.NOT_CARRIED``), which keeps its default (look-changing LoRAs off)."""
     from i_am_the_director_now.imagegen import detect
 
     name = key[len(picks_module.LORA_USE_PREFIX):].rsplit(":", 1)[0]
@@ -274,10 +273,10 @@ def _file_entry(ctx: ModelsContext, f: Any) -> tuple[str, str]:
 
 
 def _lora_path(ctx: ModelsContext, lora: Any, source: str | None = None) -> tuple[str, str]:
-    """A LoRA's path and source: ``trained`` (an actor's), else its folder's source (post-S13 L7: ``system`` /
+    """A LoRA's path and source: ``trained`` (an actor's), else its folder's source (``system`` /
     ``override``; ``lora`` for U5's lora\\ltx-2.5\\)."""
     ref = str(lora.ref)
-    if ref.startswith("training/"):  # before post-S13 L7
+    if ref.startswith("training/"):  # a record from before the trained LoRAs lived in their video model
         return "\\".join(("<state>", *ref.split("/"))), "trained"
     if f"/{layout.TRAINED}/" in ref:
         return layout.shown(lora.path, layout.models_root(ctx.settings)), "trained"
@@ -290,7 +289,7 @@ def _component(id_: str, label: str, path: str | None, source: str, *, state: st
                strength: float | None = None, switch: dict[str, Any] | None = None,
                parts: list[dict[str, str]] | None = None, part_of: str | None = None,
                used_by: list[str] | None = None) -> dict[str, Any]:  # fmt: skip
-    """One row of the view. Post-S13 S1 (the Owner's report of 2026-11-25: "Language model and director model both list
+    """One row of the view. (the Owner's report of 2026-11-25: "Language model and director model both list
     and seem to show the same model override"): one row per model. ``part_of``: the id of the model row this file is a
     part of (the model in use lists its part files as sub-rows, each with its own picker, loaded state and notes, instead
     of a second listing); ``used_by``: what uses this model (the director, scenes, reference sheets, ...)."""
@@ -301,13 +300,13 @@ def _component(id_: str, label: str, path: str | None, source: str, *, state: st
 
 
 def image_parts(model: Any, models: Path) -> list[dict[str, str]]:
-    """An image model's parts with their folders and sources (post-S13 L6: an override folder overlays the system
+    """An image model's parts with their folders and sources (an override folder overlays the system
     copy part by part)."""
     return [{"name": name, "path": layout.shown(path, models), "source": source} for name, path, source in model.parts]
 
 
 def is_ingredients(bundle: Any) -> bool:
-    """The Ingredients bundle: the reference-sheet IC-LoRA fused (on the official transformer, post-S13 I8)."""
+    """The Ingredients bundle: the reference-sheet IC-LoRA fused (on the official transformer)."""
     sheet = getattr(bundle, "reference_sheet", None)
     return sheet is not None and any(lora is sheet for lora in getattr(bundle, "loras", ()))
 
@@ -324,7 +323,7 @@ def video_group(ctx: ModelsContext, *, planned: Any, loaded_id: str | None, scen
                 identity_hold: tuple[bool, str | None] | None = None) -> dict[str, Any]:  # fmt: skip
     """The LTX components of ``planned`` (the bundle a scene started now renders on) against the worker's.
 
-    Post-S13 L1: ``cast_bundles`` (``lora_bindings.CastBundles``) tells a worker that serves a base bundle with a
+    ``cast_bundles`` (``lora_bindings.CastBundles``) tells a worker that serves a base bundle with a
     segment cast's identity LoRAs fused from one that serves another model. ``identity_hold`` (W4): ``(on, the
     mechanism it uses)``; the Ingredients IC-LoRA and the MSR adapter are in use only while identity hold is on and uses
     them (None: not known, they read as before)."""
@@ -334,7 +333,7 @@ def video_group(ctx: ModelsContext, *, planned: Any, loaded_id: str | None, scen
     files = _bundle_files(planned)
     loaded_files = _bundle_files(loaded) if loaded is not None else {}
     models = video_models(ctx, planned)
-    # Post-S13 S1: the slot files are the parts of the model scenes render on, listed once, under its row.
+    # The slot files are the parts of the model scenes render on, listed once, under its row.
     owner = next((m["id"] for m in models if m["used_by"]), None)
     components = []
     for slot, f in files.items():
@@ -351,7 +350,7 @@ def video_group(ctx: ModelsContext, *, planned: Any, loaded_id: str | None, scen
         if slot == "transformer" and is_ingredients(planned):
             notes = [n for n in notes if "disabled" not in n]
             notes.append("a scene that uses Ingredients renders on the official LTX transformer")
-        if getattr(f, "assets_from", None) is not None:  # post-S13 Q1b
+        if getattr(f, "assets_from", None) is not None:
             notes.append(ASSETS_NOTE)
         was = loaded_files.get(slot)
         is_loaded = None if loaded is None else (was is not None and was.path == f.path)
@@ -372,10 +371,10 @@ def _model_state(name: str, chosen: str | None, refused: str | None) -> str:
 
 
 def video_models(ctx: ModelsContext, planned: Any) -> list[dict[str, Any]]:
-    """Every video model found (post-S13 L7), the one the next scene renders on first: its family, base and every
+    """Every video model found, the one the next scene renders on first: its family, base and every
     reason it is not used; the video-model picker on the one in use. The parts of a model not in use with their sources
-    and paths (the first candidate of each); the parts of the one in use are the slot rows of :func:`video_group` (post-
-    S13 S1: listed once, as its parts, each with its picker, loaded state and notes), and it is marked ``used_by``."""
+    and paths (the first candidate of each); the parts of the one in use are the slot rows of :func:`video_group`
+    (listed once, as its parts, each with its picker, loaded state and notes), and it is marked ``used_by``."""
     catalog = tuple(getattr(planned, "catalog", ()) or ())
     chosen = getattr(planned, "model", None)
     report = _slot(planned, picks_module.VIDEO_MODEL)
@@ -424,7 +423,7 @@ def _director_model(planned: Any) -> Any:
 
 
 def language_models(ctx: ModelsContext, planned: Any) -> list[dict[str, Any]]:
-    """Every language model found (post-S13 L7: the director is a role), the one the director runs first. Post-S13 S1:
+    """Every language model found (the director is a role), the one the director runs first:
     that one's parts are the director's file rows of :func:`director_group` (listed once, under it)."""
     catalog = tuple(getattr(planned, "catalog", ()) or ())
     director = _director_model(planned)
@@ -446,13 +445,13 @@ def _bundle_line(planned: str, loaded: str | None, scene: str | None, cast_bundl
     from i_am_the_director_now.domain.lora_bindings import cast_of
 
     base, cast = cast_of(cast_bundles, loaded) if loaded is not None else (None, ())
-    planned_base = cast_of(cast_bundles, planned)[0]  # post-S13 L1b: the planned files may carry LoRAs of no actor
+    planned_base = cast_of(cast_bundles, planned)[0]  # the planned files may carry LoRAs of no actor
     if loaded is None:
         note = "The GPU worker is not running; it starts with the next render, on the planned files."
     elif loaded == planned:
         note = "The GPU worker has these files loaded."
     elif cast and base == planned_base:
-        # Post-S13 L1/L1b: the planned files with the identity LoRAs the current segment fuses (its actors' and every
+        # The planned files with the identity LoRAs the current segment fuses (its actors' and every
         # LoRA given to no actor).
         plural = "s" if len(cast) > 1 else ""
         note = (f"The GPU worker has these files loaded, with the LoRA{plural} {', '.join(cast)} fused for the current "
@@ -493,7 +492,7 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
 
     picks = ctx.picks()
     fused = {lora.sha256 for lora in getattr(loaded, "loras", ())} if loaded is not None else None
-    # Post-S13 L1: an actor LoRA is fused now when the worker's bundle carries that very LoRA (two LoRA folders may
+    # An actor LoRA is fused now when the worker's bundle carries that very LoRA (two LoRA folders may
     # hold the same bytes: the id tells them apart).
     fused_now = {(lora.id, lora.sha256) for lora in getattr(loaded, "loras", ())} if loaded is not None else set()
     listed = []
@@ -514,7 +513,7 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
                 label += f", trigger {lora.trigger!r}"
         is_fused = any(x is lora for x in planned.loras)
         used_by = None
-        if lora.kind == "identity":  # post-S13 L1 (R1): fused only into the segments its actor is in
+        if lora.kind == "identity":  # fused only into the segments its actor is in
             from i_am_the_director_now.models.lora import person_lora
 
             name = bound.get(lora.id)
@@ -540,7 +539,7 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
             picker = picker_of(pick_report, options, pick_report.slot)
             notes += list(pick_report.notes)
         components_loaded = None if fused is None else (lora.sha256 in fused if is_fused else None)
-        if lora.kind == "identity" and fused is not None:  # post-S13 L1: fused into the worker's bundle right now
+        if lora.kind == "identity" and fused is not None:  # fused into the worker's bundle right now
             components_loaded = True if (lora.id, lora.sha256) in fused_now else None
         switch = None
         if report is not None and source != "trained":
@@ -568,7 +567,7 @@ def _slot_path(ctx: ModelsContext, slot: str) -> str:
     """A LoRA report's entry as a clone-relative path (``lora/<name>`` is the old ``overrides\\lora``)."""
     models = _models(ctx)
     parts = slot.split("/")
-    if parts[0] == "trained":  # W4: the trained\ folder of the video model (post-S13 L7), never the old training\loras
+    if parts[0] == "trained":  # W4: the trained\ folder of the video model, never the old training\loras
         return layout.place(layout.OVERRIDE, layout.VIDEO, layout.TRAINING_BASE, layout.TRAINED, *parts[1:])
     if parts[0] != "lora":
         return slot
@@ -581,13 +580,13 @@ def _lora_option_path(ctx: ModelsContext, planned: Any, name: str) -> str:
     report = next((s for s in planned.slots if "/" in s.slot and s.slot.rsplit("/", 1)[1] == name), None)
     if report is None:
         return name
-    # Post-S13 R1b: the folder the LoRA was found in (L7: <tree>\video\<model>\lora\<name>); the slot name alone maps
+    # The folder the LoRA was found in (L7: <tree>\video\<model>\lora\<name>); the slot name alone maps
     # a lora/ltx-2.5/<name> report to U5's old top-level lora\ltx-2.5\ wherever the LoRA really is.
     return getattr(report, "where", None) or _slot_path(ctx, report.slot)
 
 
 def director_group(ctx: ModelsContext, *, running: Any, planned: Any, fallback: str | None) -> dict[str, Any]:
-    """The language models found, the one the director runs marked ``used_by`` the director (post-S13 S1, the Owner's
+    """The language models found, the one the director runs marked ``used_by`` the director (the Owner's
     report of 2026-11-25: "Language model and director model both list and seem to show the same model override"): one
     row per model. That row carries the director's picker and its refused-override and fallback notes; its two files
     (the model and the vision projector) are its parts, each with its source, path and loaded state."""
@@ -631,7 +630,7 @@ def director_group(ctx: ModelsContext, *, running: Any, planned: Any, fallback: 
 
 
 def uses_chosen(found: Any, picks: Mapping[str, str], stills: bool) -> dict[str, Any]:
-    """What each use's next job takes (post-S13 L8): its ``detect.Chosen`` (None: no model for it; the hold stills'
+    """What each use's next job takes: its ``detect.Chosen`` (None: no model for it; the hold stills'
     only when this launch has the hold backend)."""
     from i_am_the_director_now.imagegen import detect, recipe, start_jobs, still
 
@@ -647,7 +646,7 @@ IMAGE_USED_BY = {"sheets": "reference sheets", "generate": "Generate", "fit": "F
 
 
 def image_uses(model: Any, per_use: Mapping[str, Any]) -> list[str]:
-    """What uses this image model next (post-S13 S1): each use whose next job's model is in its folder."""
+    """What uses this image model next: each use whose next job's model is in its folder."""
     from i_am_the_director_now.imagegen import detect
 
     return [IMAGE_USED_BY[use] for use in detect.USES
@@ -660,7 +659,7 @@ def image_group(ctx: ModelsContext, found: Any, picks: Mapping[str, str], stills
     per_use = uses_chosen(found, picks, stills_model is not None)
     chosen = per_use[detect.SHEETS]
     components = []
-    # Post-S13 S1: one row per model; the end-frame hold's model is its own row only when it is another model.
+    # One row per model; the end-frame hold's model is its own row only when it is another model.
     stills_shared = stills_model is not None and chosen is not None and stills_model.where == chosen.model.where
     stills_notes = []
     if stills_model is not None:
@@ -705,7 +704,7 @@ def image_group(ctx: ModelsContext, found: Any, picks: Mapping[str, str], stills
 
 
 def lora_uses(found: Any, x: Any, per_use: Mapping[str, Any], picks: Mapping[str, str]) -> list[dict[str, Any]]:
-    """An image LoRA's per-use switches (post-S13 L8): for each use whether it is on, its default and why, whether the
+    """An image LoRA's per-use switches: for each use whether it is on, its default and why, whether the
     switch was set (or the old single switch stands), whether the use's model can take it at all (else disabled with
     the reason), whether the use's next job takes it and, when it is on but not taken, why."""
     from i_am_the_director_now.imagegen import detect
@@ -734,8 +733,8 @@ def lora_uses(found: Any, x: Any, per_use: Mapping[str, Any], picks: Mapping[str
 
 
 def image_lora_components(found: Any, per_use: Mapping[str, Any], picks: Mapping[str, str]) -> list[dict[str, Any]]:
-    """Every image LoRA installed, by model (post-S13 U5, the Owner's scope addition of 2026-11-24; L6: inside its
-    model, override or system): its role, strength, its switch per use (post-S13 L8, :func:`lora_uses`), and the
+    """Every image LoRA installed, by model (the Owner's scope addition of 2026-11-24; L6: inside its
+    model, override or system): its role, strength, its switch per use (:func:`lora_uses`), and the
     role's picker on the one the next reference sheet uses."""
     from i_am_the_director_now.imagegen import detect, recipe
 
@@ -743,7 +742,7 @@ def image_lora_components(found: Any, per_use: Mapping[str, Any], picks: Mapping
     out = []
     for x in sorted(found.loras, key=lambda x: (x.family, x.base.lower(), x.role, x.source != layout.OVERRIDE,
                                                 x.id.lower(), x.id)):  # fmt: skip
-        if x.role == detect.OUTPAINT:  # post-S13 F3: no switches (see outpaint_component)
+        if x.role == detect.OUTPAINT:  # no switches (see outpaint_component)
             out.append(outpaint_component(x, per_use))
             continue
         if x.strength is not None:
@@ -776,7 +775,7 @@ def image_lora_components(found: Any, per_use: Mapping[str, Any], picks: Mapping
 
 
 def outpaint_component(x: Any, per_use: Mapping[str, Any]) -> dict[str, Any]:
-    """An outpaint LoRA (post-S13 F3, ``detect.OUTPAINT``): shown without per-use switches, so that it cannot be turned
+    """An outpaint LoRA (``detect.OUTPAINT``): shown without per-use switches, so that it cannot be turned
     on for another use or off for Fit by accident. Fit's outpaint applies it itself when its path is the green-border
     one (``start_jobs.FIT_GREEN``); it is never fused into a reference sheet, Generate or a hold still."""
     from i_am_the_director_now.imagegen import detect, recipe, start_jobs

@@ -12,45 +12,45 @@ that runtime; this process never imports torch and never renders. Routes (archit
 ``POST /api/seed``       Multipart ``image`` (+ optional ``seed_prompt``; blank = literal
                          anchor; + optional ``direct`` ``true``: the seed prompt goes to LTX as
                          typed; + up to five ``reference`` images with a ``references`` JSON part
-                         ``[{"label", "role"}]``, post-S13 I4; + an optional ``frame`` JSON part, the
-                         dragged crop window ``{x, y, w, h}``, post-S13 U4). Starts a new scene epoch at the
+                         ``[{"label", "role"}]``, + an optional ``frame`` JSON part, the
+                         dragged crop window ``{x, y, w, h}``). Starts a new scene epoch at the
                          size preference; 202.
 ``POST /api/seed/frame``  Multipart ``image``: where it would be cut for the next scene (around its
-                         faces, else centred; post-S13 U4): the window, the faces, why. Nothing is kept.
-``/api/seed/start-image``  (post-S13 S1, the Owner's requests of 2026-11-24) Fit and Generate starts:
+                         faces, else centred): the window, the faces, why. Nothing is kept.
+``/api/seed/start-image``  (the Owner's requests of 2026-11-24) Fit and Generate starts:
                          ``GET`` the modes (available or why not), the running job and the latest result;
-                         ``POST`` multipart ``mode`` (``fit``: + ``image`` and, post-S13 F2, an optional ``fit_mode``
+                         ``POST`` multipart ``mode`` (``fit``: + ``image`` and an optional ``fit_mode``
                          ``blurred`` (absent: blurred, made at once without a model) or ``outpaint``;
                          ``generate``: + ``text`` and an optional ``cast`` JSON list of actor ids) + ``attempt`` (0, one
                          more for each *again*): 202 with the job (409 with the reason); ``POST .../cancel``;
                          ``GET .../{job}/image.png`` the result; ``PUT .../fit-mode`` JSON ``{"mode"}`` keeps the
                          Owner's Fit mode (a preference; the view's ``fit_mode``: it, else outpaint when Fit's outpaint takes the
-                         green path and blurred when not, post-S13 F4).
+                         green path and blurred when not).
                          ``POST /api/seed`` takes ``start_image`` (a result's job id) instead of ``image``: the
                          result is the first frame and its record the scene's ``framing``.
-``/api/references``      The current scene's reference images (post-S13 I4): ``GET`` the set;
+``/api/references``      The current scene's reference images: ``GET`` the set;
                          ``POST`` multipart ``image`` + ``label`` + ``role`` adds one;
                          ``PATCH /{id}`` JSON ``{"label", "role"}``; ``PUT /{id}/image`` multipart
                          ``image`` replaces its image; ``DELETE /{id}``; ``PUT /api/references/order``
                          JSON ``{"order": [ids]}``; ``PUT /{id}/lora`` JSON ``{"lora": id | null}`` binds a
-                         subject to a loaded identity LoRA (post-S13 I6); since R1 (the Owner's decision of
+                         subject to a loaded identity LoRA; (the Owner's decision of
                          2026-11-25) a new binding only on a cast actor's slot (409 on a reference photo),
                          unbinding anywhere. A change applies from the next revision.
 ``POST /api/scene``      JSON ``{"instruction": "...", "direct": false}``: a continuation (kept
                          verbatim; ``direct``: sent to LTX as typed, no director); 202 with its
-                         revision. Queued, not started, before A0 is ready. Post-S13 W2: directions queue first in,
+                         revision. Queued, not started, before A0 is ready. Directions queue first in,
                          first out (``queue_place``: its place in line); 409 when 8 already wait (the page keeps the
                          words). ``POST /api/scene/queue/remove`` JSON ``{"revision"}`` takes a waiting direction out
                          ("removed by you"; the failed direction holding the queue: the queue goes on);
-                         ``POST /api/scene/queue/clear`` JSON ``{"reason": "stop"}`` clears it (the count; post-S13 W3:
-                         Stop is the only reason, playback never clears the queue). Post-S13 W3: ``POST /api/scene/retry``
+                         ``POST /api/scene/queue/clear`` JSON ``{"reason": "stop"}`` clears it (the count;
+                         Stop is the only reason, playback never clears the queue). ``POST /api/scene/retry``
                          JSON ``{"revision"}`` makes a failed direction again (a new revision, first in line: the one
                          holding the queue, or any failed one while nothing waits); ``GET /api/state`` ``gpu.recovery``
                          follows a GPU worker crash (restarting, loading, the re-run). W6: ``POST
                          /api/scene/start-again`` ``{}``: a scene whose opening failed starts again as a new scene
                          (same starting image, seed prompt and settings). ``GET /api/state`` ``queue``: the waiting directions in order, the
                          held one and the last clear.
-``POST /api/scene/redo``  (post-S13 R1) JSON ``{"slot", "instruction", "direct", "hold"}``: a new take of a
+``POST /api/scene/redo`` JSON ``{"slot", "instruction", "direct", "hold"}``: a new take of a
                          segment of the current scene (the latest: free; an earlier one: both ends pinned);
                          ``PUT /api/scene/takes/{slot}`` JSON ``{"revision"}`` switches its active take.
 ``GET /api/state``       Snapshot: the scene's segments (every published action in order, with
@@ -61,31 +61,31 @@ that runtime; this process never imports torch and never renders. Routes (archit
 ``PATCH /api/preferences`` Render size (``recipe.SIZES``) for the NEXT new scene (a running
                          scene keeps its size); persisted in SQLite, restored at the next launch.
 ``GET /api/settings``    The editable prompts (text, shipped default, edited or not) and the
-                         size choices with their measured action time (post-S13 D-ui).
+                         size choices with their measured action time.
 ``PUT /api/settings/prompts/{id}``  ``{"text": ...}``: save an edit (validated); it applies at
                          the next direction. ``POST .../{id}/restore``: back to the shipped default.
-``PUT /api/settings/identity-hold`` ``{"enabled": bool}``: identity hold (post-S13 I5), persisted,
+``PUT /api/settings/identity-hold`` ``{"enabled": bool}``: identity hold, persisted,
                          applied from the next segment; 409 with the plain reason when no usable
                          reference adapter is loaded.
-``PUT /api/settings/tone-hold`` ``{"enabled": bool}``: hold opening look (post-S13 T1), persisted, applied
+``PUT /api/settings/tone-hold`` ``{"enabled": bool}``: hold opening look, persisted, applied
                          from the next segment (no reload).
-``GET /api/settings/models`` Settings > Models in use (post-S13 U5, the Owner's requests of 2026-11-24): every model
+``GET /api/settings/models`` Settings > Models in use (the Owner's requests of 2026-11-24): every model
                          component's file or folder (relative to the clone), its source, loaded vs planned (the GPU
                          worker's report), refusal and fallback reasons, "move to" flags and the pickers.
 ``PUT /api/settings/model-pick`` ``{"key": str, "choice": str | null}``: pick one candidate of a slot (null: back to
                          the first found); persisted; a video pick applies at the next scene, an image pick at the
                          next reference sheet, the director's at the next launch. 409 with the reason for a key or
                          choice that is not offered.
-``PUT /api/settings/split-directions`` ``{"enabled": bool}``: split director-on directions into parts (post-S13
-                         D6), persisted, applied from the next direction. ``GET /api/state`` ``split`` and every
+``PUT /api/settings/split-directions`` ``{"enabled": bool}``: split director-on directions into parts
+                         , persisted, applied from the next direction. ``GET /api/state`` ``split`` and every
                          revision's ``part`` (the direction it belongs to, its index and count) and ``length``
                          (its predicted and chosen length, or why it fell back to 10 s).
-``PUT /api/scene/hold``  ``{"enabled": bool}``: the current scene's "Hold" switch (post-S13 H1, experimental,
+``PUT /api/scene/hold``  ``{"enabled": bool}``: the current scene's "Hold" switch (experimental,
                          off by default; persisted with the scene). ``POST /api/scene`` may carry ``"hold"``
                          (the direction's toggle; absent: the switch decides) and ``POST /api/seed`` a ``hold``
                          field (the new scene's switch). ``GET /api/state`` ``hold``: the switch and the image
                          model; each revision's ``hold``: what its render did (held, or released and why).
-``PUT /api/next-scene``  ``{"preparing": bool, "hold": bool}`` (post-S13 W1): the page opened (``preparing``) or
+``PUT /api/next-scene``  ``{"preparing": bool, "hold": bool}``: the page opened (``preparing``) or
                          closed the starting-image panel and its Hold choice: while it is open the idle GPU worker
                          switches early to the next scene's bundle (and klein loads early for a held new scene);
                          closed without starting, the current scene's bundle again. ``GET /api/state`` ``gpu``: what
@@ -95,48 +95,48 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          in SQLite by the runtime; the S12 reclaimer never retires leased media.
 ``GET /media/{id}/{tag}/{file}`` Published bundle files (manifest-listed names only) and the
                          normalized upload (``upload_<hex>/image.png``); HTTP ranges, SHA-256 ETag.
-                         Post-S13 MC1: ``tag`` is the file's content tag (:mod:`..media.cache_policy`, the first 16
+                         ``tag`` is the file's content tag (:mod:`..media.cache_policy`, the first 16
                          hex digits of its SHA-256; ``action.fmp4``: of ``action.mp4``), the only URL shape the views
                          hand out, served ``immutable`` and only while the file has that hash (else 404). The old
                          ``/media/{id}/{file}`` still answers, ``no-cache`` (its ids restart after a reset).
                          ``action.fmp4`` is the bundle's action remuxed for the player's gapless buffer
                          (:mod:`..media.stream`).
-``/api/cast``             The cast (post-S13 L1a): ``GET`` every actor with its photos, boxes, crops,
+``/api/cast``             The cast: ``GET`` every actor with its photos, boxes, crops,
                          captions and caption progress; ``POST /api/cast/actors`` ``{"name"}``; ``PATCH
                          /api/cast/actors/{id}`` ``{"name", "trigger", "lora", "lora_training"}``; ``DELETE``
                          it; ``POST /api/cast/actors/{id}/photos`` multipart ``image``; ``PUT
                          /api/cast/photos/{id}/box`` ``{"face" | "box", "framing", "orientation"}``; ``PATCH
                          /api/cast/photos/{id}`` ``{"caption", "view"}``; ``POST .../caption`` redrafts;
-                         ``DELETE`` a photo. ``GET /cast/{actor}/{file}`` serves a photo or crop. Post-S13 L1b:
+                         ``DELETE`` a photo. ``GET /cast/{actor}/{file}`` serves a photo or crop.
                          ``POST /api/cast/actors/{id}/train`` trains the actor's identity LoRA (one job at a
                          time; 409 with the reason when it cannot start), ``POST /api/cast/training/cancel``
                          cancels it; ``GET /api/cast`` carries ``training`` (the running job, each actor's
-                         last job) and each actor's ``training_set`` (photos ready / needed). Post-S13 C2a:
+                         last job) and each actor's ``training_set`` (photos ready / needed), and
                          each actor's ``training_result`` (the loss, the samples, the with/without pair of its
                          bound trained LoRA); ``GET /training/results/{lora}/{file}`` serves those samples.
-                         Post-S13 C2c: ``PUT /api/cast/training/backgrounds`` ``{"mode": "keep" | "grey" |
+                         ``PUT /api/cast/training/backgrounds`` ``{"mode": "keep" | "grey" |
                          "varied" | "mask"}`` sets what trainings do with the photos' backgrounds
-                         (``training.backgrounds``; post-S13 C2d ``mask``: the loss counts the person only);
+                         (``training.backgrounds``; ``mask``: the loss counts the person only);
                          ``GET /training/jobs/{job}/prepared/{file}`` serves a job's prepared images (the photos
                          as they were trained).
-                         Post-S13 L1c: ``POST /api/cast/actors/{id}/sheet`` makes the actor's reference sheet
-                         (post-S13 C2g: ``{"outfit": text}`` dresses every view in that outfit; blank keeps the
+                         ``POST /api/cast/actors/{id}/sheet`` makes the actor's reference sheet
+                         (``{"outfit": text}`` dresses every view in that outfit; blank keeps the
                          photos' clothes; a redo keeps its view's outfit)
                          with the local image model (every view; one job at a time, never beside a training; 409
                          with the reason), ``POST .../sheet/views/{kind}/redo`` renders one view again
-                         (post-S13 C2b: optionally from the photos the user picked, ``{"face", "outfit"}``),
+                         (optionally from the photos the user picked, ``{"face", "outfit"}``),
                          ``POST .../sheet/views/{kind}/use`` uses it (all five used: the sheet is accepted),
                          ``POST .../sheet/use-all`` uses every view at once,
                          ``POST /api/cast/sheets/cancel`` cancels; ``GET /api/cast`` carries ``sheets`` (the job,
                          the image model or where to put one) and each actor's ``sheet`` (views, card).
                          ``POST /api/references/actor`` ``{"actor"}`` fills a subject of the current scene from
                          an actor; ``POST /api/seed`` takes a ``cast`` part (a JSON list of actor ids).
-                         Post-S13 P3: ``PUT /api/cast/actors/{id}/lora-reference`` ``{"photo_id"}`` makes a cropped
+                         ``PUT /api/cast/actors/{id}/lora-reference`` ``{"photo_id"}`` makes a cropped
                          photo the reference image of the actor's LoRA; each actor carries ``lora_reference``,
                          ``scene_image`` and ``can_join``; ``GET /lora-references/{lora}/{file}`` serves the image;
                          ``GET /api/cast`` carries ``orphan_loras`` (trained LoRAs no actor is bound to) and
                          ``POST /api/cast/loras/{lora}/restore`` recreates the actor of one.
-``GET /api/scenes``      The timeline (post-S13 D7): every scene epoch, newest first (words, starting image,
+``GET /api/scenes``      The timeline: every scene epoch, newest first (words, starting image,
                          playable and missing segments, duration); ``GET /api/scenes/{epoch}`` one scene's
                          segments (as the player loads them), missing segments and history; ``GET /api/history``
                          every scene's history. Earlier scenes are view-only (watched and exported, never continued).
@@ -237,12 +237,12 @@ FAVICON_FILE = Path(__file__).with_name("favicon.svg")  # W4: served as /favicon
 
 JSON_BODY_LIMIT = 64 << 10
 PROMPT_BODY_LIMIT = 256 << 10  # a 12000-character prompt, JSON-escaped (\uXXXX) at worst 6 bytes a character
-# The image, up to five reference images (post-S13 I4), multipart framing, the prompt and the labels.
+# The image, up to five reference images, multipart framing, the prompt and the labels.
 SEED_BODY_LIMIT = (1 + refs.MAX_REFERENCES) * MAX_UPLOAD_BYTES + (256 << 10)
 REFERENCE_BODY_LIMIT = MAX_UPLOAD_BYTES + (64 << 10)  # one reference image, its label and role
 SEED_PROMPT_MAX_BYTES = MAX_TEXT_CHARS * 4
 RECENT_REVISIONS = 16
-HISTORY_LIMIT = 500  # post-S13 D7: the newest revisions of every scene (History, all scenes)
+HISTORY_LIMIT = 500  # the newest revisions of every scene (History, all scenes)
 MANIFEST_CACHE = 256
 IDEMPOTENCY_CACHE = 256
 IDEMPOTENCY_HEADER = "Idempotency-Key"
@@ -254,10 +254,10 @@ ACTION_FILE = "action.mp4"
 CONTENT_TYPES = {".mp4": "video/mp4", ".png": "image/png"}
 NO_STORE = {"Cache-Control": "no-store"}
 
-# The validated render profiles, one per size (post-S13 D-ui; R1 had exactly one). A preference is
+# The validated render profiles, one per size. A preference is
 # one of these, never free-form; ``action_s`` is the measured warm action render time on the target
 # PC (recipe.MEASURED_ACTION_S, docs/build-provenance.md D5d), for a ``action_frames`` (12 s) segment.
-# Post-S13 D6: segments are 2-10 s long; ``action_s_per_10s`` scales that time to a 10 s part by its frame count
+# Segments are 2-10 s long; ``action_s_per_10s`` scales that time to a 10 s part by its frame count
 # (an estimate the page labels as such; the real time of each part is in its record).
 PROFILES: tuple[dict[str, Any], ...] = tuple(
     {
@@ -275,7 +275,7 @@ PROFILES: tuple[dict[str, Any], ...] = tuple(
 _SETTINGS_PROMPT_RE = re.compile(r"^/api/settings/prompts/[a-z_]{1,64}$")
 _REFERENCE_IMAGE_RE = re.compile(r"^/api/references(?:/upload_[0-9a-f]{16}/image)?$")
 _CAST_PHOTO_RE = re.compile(r"^/api/cast/actors/actor_[0-9a-f]{16}/photos$")
-START_JOB_RE = re.compile(r"^start_[0-9a-f]{16}$")  # post-S13 S1: a starting image's job id
+START_JOB_RE = re.compile(r"^start_[0-9a-f]{16}$")  # a starting image's job id
 
 
 def body_limit(path: str) -> int:
@@ -292,7 +292,7 @@ def _json(body: Any, status: int = 200, headers: dict[str, str] | None = None) -
 
 
 def media_url(media_id: str, file_name: str, sha256: str) -> str:
-    """The URL of a media file whose bytes have the SHA-256 ``sha256`` (post-S13 MC1: it carries their content tag;
+    """The URL of a media file whose bytes have the SHA-256 ``sha256`` (it carries their content tag;
     ``action.fmp4``: the tag of ``action.mp4``, the bytes it is remuxed from)."""
     return f"/media/{media_id}/{cache_policy.tag(sha256)}/{file_name}"
 
@@ -425,14 +425,14 @@ class MediaLibrary:
         if timing is None or manifest is None:
             return None
         frames, fps = timing
-        # Post-S13 MC1: the fragmented MP4 is remuxed from the action file, so its URL carries that file's content tag.
+        # The fragmented MP4 is remuxed from the action file, so its URL carries that file's content tag.
         action_sha = next(r["sha256"] for r in manifest["files"].values() if r.get("role") == "action_video")
         return {"bundle_id": bundle_id, "revision": revision, "action_url": view["action_url"],
                 "stream_url": media_url(bundle_id, STREAM_FILE, action_sha), "frames": frames, "fps": fps,
                 "duration_s": frames / fps}  # fmt: skip
 
     def segment_timing(self, bundle_id: str) -> tuple[int, int] | None:
-        """A cheap availability check for lists (post-S13 D7): ``(frames, fps)`` of a bundle whose action file is
+        """A cheap availability check for lists: ``(frames, fps)`` of a bundle whose action file is
         still there and not retired, without verifying its hashes (a scene's detail and its export verify)."""
         if not _BUNDLE_ID_RE.match(bundle_id) or self.hidden(bundle_id):
             return None
@@ -466,7 +466,7 @@ class MediaLibrary:
         upload_id = Path(preview.path).stem
         if not UPLOAD_ID_RE.match(upload_id) or Path(preview.path).name != f"{upload_id}.png":
             return None
-        # Post-S13 MC1: the record's hash only names the URL; what is served under it is hashed from the file itself
+        # The record's hash only names the URL; what is served under it is hashed from the file itself
         # (once per upload, :meth:`_resolve_upload`), so an upload that no longer has that hash is not served there.
         return {"id": upload_id, "url": media_url(upload_id, UPLOAD_FILE, preview.sha256), "sha256": preview.sha256}
 
@@ -623,7 +623,7 @@ def _text_field(value: bytes, what: str) -> str:
 
 @dataclass(frozen=True)
 class FormReference:
-    """A reference image as received (post-S13 I4): its bytes, label and role (checked by the runtime)."""
+    """A reference image as received: its bytes, label and role (checked by the runtime)."""
 
     image: bytes
     label: str
@@ -651,7 +651,7 @@ def _reference_meta(raw: bytes | None, count: int) -> list[dict[str, str]]:
 
 
 def _cast_part(raw: bytes | None) -> list[str]:
-    """The ``cast`` part of a seed form (post-S13 L1a): a JSON list of actor ids."""
+    """The ``cast`` part of a seed form: a JSON list of actor ids."""
     if raw is None:
         return []
     try:
@@ -674,7 +674,7 @@ def _flag(fields: dict[str, bytes], name: str) -> bool | None:
 
 
 def _frame_part(raw: bytes | None) -> dict[str, float] | None:
-    """The ``frame`` part of a seed form (post-S13 U4): ``{"x", "y", "w", "h"}``, the dragged crop window in the
+    """The ``frame`` part of a seed form: ``{"x", "y", "w", "h"}``, the dragged crop window in the
     image's pixels (checked against the image by the runtime); absent: the app places it."""
     if raw is None:
         return None
@@ -690,16 +690,16 @@ def _frame_part(raw: bytes | None) -> dict[str, float] | None:
 
 async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool, list[FormReference], list[str]]:
     """Fields ``image`` (required), ``seed_prompt``, ``direct`` (``true``/``false``: the director switch,
-    default on = not direct) and, post-S13 I4, up to five ``reference`` images with one ``references``
-    part (a JSON list of ``{"label", "role"}`` in the same order); post-S13 L1a a ``cast`` part (actor ids);
-    post-S13 U4 a ``frame`` part (the dragged crop window, :func:`_frame_part`)."""
+    default on = not direct) and up to five ``reference`` images with one ``references``
+    part (a JSON list of ``{"label", "role"}`` in the same order); a ``cast`` part (actor ids);
+    a ``frame`` part (the dragged crop window, :func:`_frame_part`)."""
     parts = await read_multipart(request, files={"image": 1, "reference": refs.MAX_REFERENCES},
                                  fields=("seed_prompt", "direct", "references", "cast", "hold", "frame", "start_image"),
                                  route="POST /api/seed", limit=SEED_BODY_LIMIT)  # fmt: skip
     fields = {name: data for name, data in parts if name != "reference"}
     images = [data for name, data in parts if name == "reference"]
     image = fields.get("image")
-    start = fields.get("start_image")  # post-S13 S1: a Fit or Generate result instead of an image
+    start = fields.get("start_image")  # a Fit or Generate result instead of an image
     request.state.seed_start = None
     if start is not None:
         if image:
@@ -726,8 +726,8 @@ async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool, lis
     if any(not data for data in images):
         raise HTTPException(422, "a reference image is empty")
     references = [FormReference(data, m["label"], m.get("role", "subject")) for data, m in zip(images, meta)]
-    request.state.seed_hold = _flag(fields, "hold")  # post-S13 H1: the new scene's "Hold" switch (absent: off)
-    request.state.seed_frame = _frame_part(fields.get("frame"))  # post-S13 U4: the dragged crop window
+    request.state.seed_hold = _flag(fields, "hold")  # the new scene's "Hold" switch (absent: off)
+    request.state.seed_frame = _frame_part(fields.get("frame"))  # the dragged crop window
     return image, prompt, direct, references, _cast_part(fields.get("cast"))
 
 
@@ -753,11 +753,11 @@ class SceneBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     instruction: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
     direct: bool = False  # the director switch is off: the instruction is the LTX prompt as typed
-    hold: StrictBool | None = None  # post-S13 H1: the direction's hold toggle (None: the scene's "Hold" switch decides)
+    hold: StrictBool | None = None  # the direction's hold toggle (None: the scene's "Hold" switch decides)
 
 
 class RedoBody(BaseModel):
-    """Post-S13 R1: a new take of segment ``slot`` of the current scene (its direction, editable)."""
+    """A new take of segment ``slot`` of the current scene (its direction, editable)."""
 
     model_config = ConfigDict(extra="forbid")
     slot: int = Field(ge=1)
@@ -767,14 +767,14 @@ class RedoBody(BaseModel):
 
 
 class QueueRemoveBody(BaseModel):
-    """Post-S13 W2: the waiting direction to take out of the queue."""
+    """The waiting direction to take out of the queue."""
 
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(ge=1)
 
 
 class QueueClearBody(BaseModel):
-    """Post-S13 W2: why every waiting direction leaves the queue: the Stop button (post-S13 W3: the only reason;
+    """Why every waiting direction leaves the queue: the Stop button (the only reason;
     playing from a segment and watching another scene are playback and never clear it)."""
 
     model_config = ConfigDict(extra="forbid")
@@ -796,14 +796,14 @@ class StorageCleanBody(BaseModel):
 
 
 class RetryBody(BaseModel):
-    """Post-S13 W3: the failed direction to make again."""
+    """The failed direction to make again."""
 
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(ge=1)
 
 
 class TakeBody(BaseModel):
-    """Post-S13 R1: the take to make active."""
+    """The take to make active."""
 
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(ge=1)
@@ -815,7 +815,7 @@ class HoldBody(BaseModel):
 
 
 class DeleteBody(BaseModel):
-    """Post-S13 X1: a delete is sent only after the page's confirmation (``confirm`` must be true)."""
+    """A delete is sent only after the page's confirmation (``confirm`` must be true)."""
 
     model_config = ConfigDict(extra="forbid")
     confirm: StrictBool
@@ -842,7 +842,7 @@ class PreferencesPatch(BaseModel):
 class IdentityHoldBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: StrictBool
-    mechanism: StrictStr | None = None  # post-S13 I7: "ingredients" | "msr" (None: keep the current choice)
+    mechanism: StrictStr | None = None  # "ingredients" | "msr" (None: keep the current choice)
 
 
 class ToneHoldBody(BaseModel):
@@ -856,7 +856,7 @@ class SplitBody(BaseModel):
 
 
 class ModelPickBody(BaseModel):
-    """Post-S13 U5: one picker's choice (None: no pick, the first found)."""
+    """One picker's choice (None: no pick, the first found)."""
 
     model_config = ConfigDict(extra="forbid")
     key: str = Field(min_length=1, max_length=80)
@@ -885,7 +885,7 @@ class ActorBody(BaseModel):
 
 
 class LoraReferenceBody(BaseModel):
-    """Post-S13 P3: the actor's cropped photo that becomes their LoRA's reference image."""
+    """The actor's cropped photo that becomes their LoRA's reference image."""
 
     model_config = ConfigDict(extra="forbid")
     photo_id: StrictStr = Field(max_length=64)
@@ -908,7 +908,7 @@ class BoxBody(BaseModel):
 
 
 class SheetMakeBody(BaseModel):
-    """Post-S13 C2g: "Make reference sheet". ``outfit``: the outfit text every view is dressed in (blank or None: the
+    """"Make reference sheet". ``outfit``: the outfit text every view is dressed in (blank or None: the
     photos' clothes)."""
 
     model_config = ConfigDict(extra="forbid")
@@ -916,7 +916,7 @@ class SheetMakeBody(BaseModel):
 
 
 class SheetRedoBody(BaseModel):
-    """Post-S13 C2b: a sheet view's redo. ``face``: the photo the view's face comes from (None: the app chooses both);
+    """A sheet view's redo. ``face``: the photo the view's face comes from (None: the app chooses both);
     ``outfit``: the photo for its clothes and build (None: none)."""
 
     model_config = ConfigDict(extra="forbid")
@@ -925,21 +925,21 @@ class SheetRedoBody(BaseModel):
 
 
 class BackgroundsBody(BaseModel):
-    """Post-S13 C2c: the training photos' background setting."""
+    """The training photos' background setting."""
 
     model_config = ConfigDict(extra="forbid")
-    mode: Literal["keep", "grey", "varied", "mask"]  # post-S13 C2d: mask
+    mode: Literal["keep", "grey", "varied", "mask"]  # mask
 
 
 class FitModeBody(BaseModel):
-    """Post-S13 F2: how Fit fills the sides (the Owner's last choice, a preference)."""
+    """How Fit fills the sides (the Owner's last choice, a preference)."""
 
     model_config = ConfigDict(extra="forbid")
     mode: Literal["blurred", "outpaint"]
 
 
 class SheetSourcesBody(BaseModel):
-    """Post-S13 C2f: the reference sheet's photos as they are, or cut out."""
+    """The reference sheet's photos as they are, or cut out."""
 
     model_config = ConfigDict(extra="forbid")
     mode: Literal["original", "cutout"]
@@ -968,7 +968,7 @@ class PlaybackBody(BaseModel):
 
 
 def queue_view(snap: SceneSnapshot) -> dict[str, Any]:
-    """Post-S13 W2: the direction queue as the page shows it near the direction bar: each waiting direction in order
+    """The direction queue as the page shows it near the direction bar: each waiting direction in order
     (its words, its place in line, how far it is), the failed direction holding the queue, and the last clear."""
     waiting: list[dict[str, Any]] = []
     for revision in (snap.pending_revision, *snap.queued_revisions):
@@ -997,8 +997,8 @@ def queue_view(snap: SceneSnapshot) -> dict[str, Any]:
 
 def _revision_view(record: SessionRecord, library: MediaLibrary, *, light: bool = False,
                    scene_model: dict[str, Any] | None = None) -> dict[str, Any]:  # fmt: skip
-    """A session record for the page. ``light`` (post-S13 D7, history lists): no verified media view, only the
-    bundle id and whether its segment can still be played (checked without hashing). ``scene_model`` (post-S13 I8):
+    """A session record for the page. ``light`` (history lists): no verified media view, only the
+    bundle id and whether its segment can still be played (checked without hashing). ``scene_model``:
     the GPU bundle its scene was given when it started (``scene_model.view``)."""
     published = record.status == "published" and record.result.bundle_id is not None
     bundle = library.bundle_view(record.result.bundle_id) if published and not light else None
@@ -1023,19 +1023,19 @@ def _revision_view(record: SessionRecord, library: MediaLibrary, *, light: bool 
         "timings_ms": record.timings_ms,
         "size": {"width": record.render_profile.width, "height": record.render_profile.height},
         "prompts": record.prompts,  # the fingerprint of every built-in prompt it used
-        "references": record.references,  # its effective reference set (post-S13 I4); None: an earlier build's
-        # Post-S13 H1: the direction's hold toggle as submitted, and what its render did (no paths).
+        "references": record.references,  # its effective reference set; None: an earlier build's
+        # The direction's hold toggle as submitted, and what its render did (no paths).
         "hold_requested": record.hold_requested,
         "hold": end_hold.view_of((record.recipe or {}).get(end_hold.RECORD_KEY)),
-        # Post-S13 R1: the segment slot it belongs to, and how a redo made it (latest | body; no paths).
+        # The segment slot it belongs to, and how a redo made it (latest | body; no paths).
         "slot": record.slot_id,
         "redo": record.redo,
-        # Post-S13 I8: the GPU bundle this revision rendered with (name@hash), and its scene's bundle choice.
+        # The GPU bundle this revision rendered with (name@hash), and its scene's bundle choice.
         "gpu_bundle_id": record.gpu_bundle_id,
         "scene_model": scene_model,
-        # Post-S13 D6: the direction part it is (None: not split) and its segment length (None: none yet / pre-D6).
+        # The direction part it is (None: not split) and its segment length (None: none yet / pre-D6).
         "part": record.part,
-        # Post-S13 W2: what the queue did with it (removed by you, cleared and why, held the queue); None: nothing.
+        # What the queue did with it (removed by you, cleared and why, held the queue); None: nothing.
         "queue": record.queue,
         "length": length_view(record),
         "frames": record.render_profile.frames if record.recipe and "length" in record.recipe else None,
@@ -1043,7 +1043,7 @@ def _revision_view(record: SessionRecord, library: MediaLibrary, *, light: bool 
 
 
 def scene_models_of(rt: Any) -> dict[int, dict[str, Any] | None]:
-    """Every scene's GPU bundle choice by epoch (post-S13 I8; None: an earlier build's scene)."""
+    """Every scene's GPU bundle choice by epoch (None: an earlier build's scene)."""
     rows = getattr(rt, "scene_list", None)
     if rows is None:
         return {}
@@ -1052,13 +1052,13 @@ def scene_models_of(rt: Any) -> dict[int, dict[str, Any] | None]:
 
 
 def scene_model_view(rt: Any) -> dict[str, Any] | None:
-    """The current scene's GPU bundle choice (post-S13 I8); None without a scene or for a runtime without one."""
+    """The current scene's GPU bundle choice; None without a scene or for a runtime without one."""
     view = getattr(rt, "scene_model_view", None)
     return None if view is None else view()
 
 
 def _with_takes(views: list[dict[str, Any]], active: Mapping[int, int]) -> list[dict[str, Any]]:
-    """History entries marked with whether each published take is its segment's active take (post-S13 R1)."""
+    """History entries marked with whether each published take is its segment's active take."""
     for view in views:
         if view.get("bundle_id"):
             view["active_take"] = view["revision"] == active.get(view["slot"], view["slot"])
@@ -1067,7 +1067,7 @@ def _with_takes(views: list[dict[str, Any]], active: Mapping[int, int]) -> list[
 
 def _reference_view(slot: int, ref: ReferenceImage, loras: dict[str, IdentityLora] | None = None) -> dict[str, Any]:
     view = _reference_fields(slot, ref, loras)
-    if ref.actor_id is not None:  # post-S13 L1a: filled from a cast actor (and its view kinds)
+    if ref.actor_id is not None:  # filled from a cast actor (and its view kinds)
         view["actor_id"] = ref.actor_id
         view["views"] = [v.kind for v in ref.views]
     return view
@@ -1078,7 +1078,7 @@ def _reference_fields(slot: int, ref: ReferenceImage, loras: dict[str, IdentityL
         "ref_id": ref.ref_id, "slot": slot, "role": ref.role, "label": ref.label, "sha256": ref.sha256,
         "width": ref.width, "height": ref.height, "status": ref.status,
         "url": None if ref.status == refs.STATUS_MISSING else media_url(ref.ref_id, UPLOAD_FILE, ref.sha256),
-        # Post-S13 I6: the bound identity LoRA (bound with its trigger, or unavailable and why); None: unbound.
+        # The bound identity LoRA (bound with its trigger, or unavailable and why); None: unbound.
         "lora": None if ref.lora_id is None else refs.binding_record(ref.lora_id, loras or {}),
     }  # fmt: skip
 
@@ -1087,37 +1087,37 @@ _NO_HOLD = {"enabled": False, "available": False, "active": False, "status": ref
 
 
 def identity_hold_view(rt: Any) -> dict[str, Any]:
-    """The runtime's identity-hold view (post-S13 I5); a runtime without one has no adapter."""
+    """The runtime's identity-hold view; a runtime without one has no adapter."""
     view = getattr(rt, "identity_hold_view", None)
     return dict(_NO_HOLD) if view is None else view()
 
 
 def gpu_view(rt: Any) -> dict[str, Any] | None:
-    """The GPU lane's early work as the page shows it (post-S13 W1); None for a runtime without it."""
+    """The GPU lane's early work as the page shows it; None for a runtime without it."""
     view = getattr(rt, "gpu_view", None)
     return None if view is None else view()
 
 
 def scene_hold_view(rt: Any) -> dict[str, Any] | None:
-    """The runtime's end-frame hold switch (post-S13 H1); None for a runtime without one."""
+    """The runtime's end-frame hold switch; None for a runtime without one."""
     view = getattr(rt, "hold_view", None)
     return None if view is None else view()
 
 
 def tone_hold_view(rt: Any) -> dict[str, Any] | None:
-    """The runtime's hold-opening-look switch (post-S13 T1); None for a runtime without one."""
+    """The runtime's hold-opening-look switch; None for a runtime without one."""
     view = getattr(rt, "tone_hold_view", None)
     return None if view is None else view()
 
 
 def split_view(rt: Any) -> dict[str, Any] | None:
-    """The runtime's "Split directions into parts" setting (post-S13 D6); None for a runtime without one."""
+    """The runtime's "Split directions into parts" setting; None for a runtime without one."""
     view = getattr(rt, "split_view", None)
     return None if view is None else view()
 
 
 def length_view(record: SessionRecord) -> dict[str, Any] | None:
-    """A revision's segment length (post-S13 D6, its ``recipe["length"]``: predicted, chosen, source, why it fell
+    """A revision's segment length (its ``recipe["length"]``: predicted, chosen, source, why it fell
     back); None: no render yet, or a segment made before D6 (12 s)."""
     length = (record.recipe or {}).get("length")
     if not isinstance(length, dict):
@@ -1127,13 +1127,13 @@ def length_view(record: SessionRecord) -> dict[str, Any] | None:
 
 
 def identity_loras(rt: Any) -> tuple[IdentityLora, ...]:
-    """The runtime's loaded identity LoRAs (post-S13 I6); a runtime without them has none."""
+    """The runtime's loaded identity LoRAs; a runtime without them has none."""
     return tuple(getattr(rt, "identity_loras", ()) or ())
 
 
 def references_view(snap: SceneSnapshot, library: MediaLibrary, hold: dict[str, Any] | None = None,
                     loras: tuple[IdentityLora, ...] = ()) -> dict[str, Any]:  # fmt: skip
-    """The scene's reference images (post-S13 I4), the plain status line, the limits and the bindable LoRAs."""
+    """The scene's reference images, the plain status line, the limits and the bindable LoRAs."""
     hold = hold or dict(_NO_HOLD)
     loaded = {lora.id: lora for lora in loras}
     items = [_reference_view(slot, ref, loaded) for slot, ref in enumerate(snap.references, 1)]
@@ -1145,11 +1145,11 @@ def references_view(snap: SceneSnapshot, library: MediaLibrary, hold: dict[str, 
         "implicit": scene and not usable,
         "implicit_label": refs.IMPLICIT_LABEL,
         "editable": scene,
-        "attached": bool(hold.get("active")),  # identity hold conditions the next segment on them (post-S13 I5)
+        "attached": bool(hold.get("active")),  # identity hold conditions the next segment on them
         "status": hold.get("status", refs.USE_NOTE),
         "identity_hold": hold,
         "applies_to": "the next segment",
-        # Post-S13 I6: the identity LoRAs this launch loaded a subject can be bound to (post-S13 L1: each is fused only
+        # The identity LoRAs this launch loaded a subject can be bound to (each is fused only
         # into the segments its actor is in).
         "loras": [{"id": lora.id, "trigger": refs.usable_trigger(lora.trigger)[0], "strength": lora.strength,
                    "note": refs.usable_trigger(lora.trigger)[1]} for lora in loras],
@@ -1247,17 +1247,17 @@ def _segments(rt: Any, lib: MediaLibrary, snap: SceneSnapshot) -> list[dict[str,
     return [view for view in views if view is not None]
 
 
-# --- the timeline (post-S13 D7): every scene, earlier ones view-only, and the scene export ------------
+# --- the timeline: every scene, earlier ones view-only, and the scene export ------------
 
 
 def _segment_records(records: Sequence[SessionRecord], active: Mapping[int, int] | None = None) -> list[SessionRecord]:
-    """The scene's segments: each slot's active take (post-S13 R1) that carries a segment (an image-only opening has no
+    """The scene's segments: each slot's active take that carries a segment (an image-only opening has no
     video), in slot order."""
     return takes.active_segments(records, active or {})
 
 
 def active_takes(rt: Any, epoch: int | None = None) -> dict[int, int]:
-    """The runtime's active take per slot (post-S13 R1); a runtime without takes has only first takes."""
+    """The runtime's active take per slot; a runtime without takes has only first takes."""
     view = getattr(rt, "active_takes", None)
     return {} if view is None else view(epoch)
 
@@ -1266,7 +1266,7 @@ def scene_media(lib: MediaLibrary, records: Sequence[SessionRecord], active: Map
                 ) -> tuple[list[dict[str, Any]], list[ExportClip], list[MissingClip]]:  # fmt: skip
     """One scene's playable segments (verified, as the player gets them), the same as export clips, and the
     published segments whose video is gone (reclaimed): the player skips those and the export reports them.
-    Post-S13 R1: each segment is its slot's active take."""
+    Each segment is its slot's active take."""
     segments: list[dict[str, Any]] = []
     clips: list[ExportClip] = []
     missing: list[MissingClip] = []
@@ -1325,19 +1325,19 @@ def scene_summary(lib: MediaLibrary, row: Any, started_at: str, records: Sequenc
         "fps": fps or recipe.FPS,
         "duration_s": frames / (fps or recipe.FPS),
         "directions": sum(1 for r in records if r.kind == "continuation" and r.slot is None),
-        "redos": sum(1 for r in records if r.slot is not None),  # post-S13 R1: new takes of its segments
+        "redos": sum(1 for r in records if r.slot is not None),  # new takes of its segments
         "preview": preview,
-        # Post-S13 I8: the GPU bundle the scene was given when it started (None: an earlier build's scene).
+        # The GPU bundle the scene was given when it started (None: an earlier build's scene).
         "model": scene_models.view(scene_models.SceneModel.from_json(getattr(row, "model", None))),
-        # Post-S13 U4: where its starting image was cut and why (None: an earlier build's scene, centred).
+        # Where its starting image was cut and why (None: an earlier build's scene, centred).
         "framing": getattr(row, "framing", None),
-        # Post-S13 S1: how its first frame was made (fill | fit | generate; an earlier build's scene: fill).
+        # How its first frame was made (fill | fit | generate; an earlier build's scene: fill).
         "start": start_summary(getattr(row, "framing", None)),
     }
 
 
 def start_summary(framing: Mapping[str, Any] | None) -> dict[str, Any]:
-    """The scene's start mode and, for Fit and Generate, the model, seed and prompt (post-S13 S1)."""
+    """The scene's start mode and, for Fit and Generate, the model, seed and prompt."""
     record = framing or {}
     mode = record.get("mode") if record.get("mode") in ("fit", "generate") else "fill"
     if mode == "fill":
@@ -1345,7 +1345,7 @@ def start_summary(framing: Mapping[str, Any] | None) -> dict[str, Any]:
     out = {"mode": mode, "model": (record.get("model") or {}).get("id"), "seed": record.get("seed"),
            "prompt": record.get("prompt"), "text": record.get("text"), "box": record.get("box"),
            "exact": bool(record.get("exact"))}  # fmt: skip
-    if mode == "fit":  # post-S13 F2: blurred or outpaint (a Fit before F2 with a model was an outpaint)
+    if mode == "fit":  # blurred or outpaint (a Fit before F2 with a model was an outpaint)
         out["fit_mode"] = record.get("fit_mode") or ("outpaint" if record.get("model") else None)
     return out
 
@@ -1384,7 +1384,7 @@ RuntimeFactory = Callable[[Settings], Any]
 
 
 def _export_jobs(rt: Any, join: Callable[[Sequence[ExportClip], Path], Any] | None) -> ExportJobs:
-    """The scene exports (post-S13 D7): files under the media root's ``exports/``, clips held by playback leases."""
+    """The scene exports: files under the media root's ``exports/``, clips held by playback leases."""
     if join is None:
         tools = getattr(rt.media, "tools", None)
 
@@ -1418,7 +1418,7 @@ def create_app(
 ) -> FastAPI:
     """Build the app; the runtime starts in the lifespan (``runtime_factory(settings)``).
 
-    ``export_join`` replaces the FFmpeg join of a scene export (post-S13 D7; tests); by default it is
+    ``export_join`` replaces the FFmpeg join of a scene export (tests); by default it is
     :func:`..media.export.join_clips` with the runtime's FFmpeg tools.
     """
     token = token or new_launch_token()
@@ -1516,7 +1516,7 @@ def create_app(
         with preferences_lock:
             size = (preferences["width"], preferences["height"])  # the size chosen for the next new scene
         start_record = None
-        if start_image is not None:  # post-S13 S1: a Fit or Generate result is the first frame
+        if start_image is not None:  # a Fit or Generate result is the first frame
             from i_am_the_director_now.imagegen.start_jobs import StartRejected
 
             runner = getattr(rt, "start_images", None)
@@ -1605,7 +1605,7 @@ def create_app(
 
     @app.post("/api/seed/frame")
     async def seed_frame(request: Request) -> JSONResponse:
-        """Post-S13 U4: where a starting image would be cut (around its faces, else centred) before the scene starts:
+        """Where a starting image would be cut (around its faces, else centred) before the scene starts:
         the window in the image's pixels, the image and scene sizes, the faces found and why. Nothing is kept."""
         runtime()
         parts = dict(await read_multipart(request, files={"image": 1}, fields=(), route="POST /api/seed/frame",
@@ -1616,7 +1616,7 @@ def create_app(
         status, body = await run_in_threadpool(propose_frame, image)
         return _json(body, status)
 
-    # -- Fit and Generate starts (post-S13 S1) ----------------------------------------------------
+    # -- Fit and Generate starts ----------------------------------------------------
 
     def start_runner() -> Any:
         runner = getattr(runtime(), "start_images", None)
@@ -1662,7 +1662,7 @@ def create_app(
 
     @app.post("/api/seed/start-image")
     async def make_start_image(request: Request) -> JSONResponse:
-        """Post-S13 S1: make a Fit or Generate starting image (one job at a time; the result is shown before the
+        """Make a Fit or Generate starting image (one job at a time; the result is shown before the
         scene starts)."""
         runtime()
         parts = dict(await read_multipart(request, files={"image": 1},
@@ -1678,7 +1678,7 @@ def create_app(
         if mode == "fit" and not image:
             raise HTTPException(422, "Fit needs an 'image' file")
         text = _text_field(parts["text"], "text") if "text" in parts else None
-        fit_mode = None  # post-S13 F2: absent = blurred (the runner's default; older pages send none)
+        fit_mode = None  # absent = blurred (the runner's default; older pages send none)
         if "fit_mode" in parts:
             fit_mode = _text_field(parts["fit_mode"], "fit mode").strip()
             if mode != "fit":
@@ -1691,7 +1691,7 @@ def create_app(
 
     @app.put("/api/seed/start-image/fit-mode")
     def set_fit_mode(body: FitModeBody) -> JSONResponse:
-        """Post-S13 F2: keep the Owner's Fit mode (blurred sides or outpaint) for the next Fit; the view."""
+        """Keep the Owner's Fit mode (blurred sides or outpaint) for the next Fit; the view."""
         return _json(start_runner().set_fit_mode(body.mode))
 
     @app.post("/api/seed/start-image/cancel")
@@ -1735,12 +1735,12 @@ def create_app(
             "instruction": text,
             "direct": direct,
             "hold": hold,
-            # Post-S13 W2: its place in the queue (1: next; None: it already left the queue) and what waits before it.
+            # Its place in the queue (1: next; None: it already left the queue) and what waits before it.
             "queue_place": place,
             "queue": view,
         }
 
-    # -- the direction queue (post-S13 W2) -------------------------------------------------------------
+    # -- the direction queue -------------------------------------------------------------
 
     @app.post("/api/scene/queue/remove")
     def queue_remove(body: QueueRemoveBody) -> JSONResponse:
@@ -1762,7 +1762,7 @@ def create_app(
 
     @app.post("/api/scene/retry")
     def retry(body: RetryBody) -> JSONResponse:
-        """Post-S13 W3: make a failed direction again (a new revision, first in line); 409 with the reason."""
+        """Make a failed direction again (a new revision, first in line); 409 with the reason."""
         rt = runtime()
         try:
             revision = rt.retry(body.revision)
@@ -1860,7 +1860,7 @@ def create_app(
                                                     lambda: submit_scene(body.instruction, body.direct, body.hold))  # fmt: skip
         return _json(payload, status, {"Idempotent-Replayed": "true"} if replayed else None)
 
-    # -- redo a segment (post-S13 R1) ------------------------------------------------------
+    # -- redo a segment ------------------------------------------------------
 
     def submit_redo(body: RedoBody) -> tuple[int, dict[str, Any]]:
         rt = runtime()
@@ -1906,7 +1906,7 @@ def create_app(
         return _json({"slot": slot, "active": body.revision, "takes": scene_takes(rt, snap)})
 
     def scene_takes(rt: Any, snap: SceneSnapshot) -> list[dict[str, Any]]:
-        """The current scene's segments and their takes (post-S13 R1), as the history's take lists show them."""
+        """The current scene's segments and their takes, as the history's take lists show them."""
         if not snap.epoch:
             return []
         records = rt.scene_records(snap.epoch) if hasattr(rt, "scene_records") else snap.records
@@ -1922,7 +1922,7 @@ def create_app(
         with preferences_lock:
             prefs = dict(preferences)
         active = snap.active
-        model = scene_model_view(rt)  # post-S13 I8: this scene's GPU bundle (official for Ingredients)
+        model = scene_model_view(rt)  # this scene's GPU bundle (official for Ingredients)
         return _json(
             {
                 "stream": stream,
@@ -1932,16 +1932,16 @@ def create_app(
                 "epoch_status": str(snap.epoch_status),
                 "preview": lib.upload_view(snap.preview),
                 "references": references_view(snap, lib, identity_hold_view(rt), identity_loras(rt)),
-                "tone_hold": tone_hold_view(rt),  # post-S13 T1: the direction hint (director off) reads it
-                "split": split_view(rt),  # post-S13 D6: whether directions are split into parts
-                "queued_revisions": list(snap.queued_revisions),  # post-S13 D6 / W2: every waiting revision behind
-                "queue": queue_view(snap),  # post-S13 W2: the waiting directions near the direction bar
-                "hold": scene_hold_view(rt),  # post-S13 H1: the scene's "Hold" switch and the image model
-                "gpu": gpu_view(rt),  # post-S13 W1: warming up, switching early, loading the image model early
-                # Post-S13 L1b: why new segments are refused now (an actor's LoRA trains), or None.
+                "tone_hold": tone_hold_view(rt),  # the direction hint (director off) reads it
+                "split": split_view(rt),  # whether directions are split into parts
+                "queued_revisions": list(snap.queued_revisions),  # every waiting revision behind
+                "queue": queue_view(snap),  # the waiting directions near the direction bar
+                "hold": scene_hold_view(rt),  # the scene's "Hold" switch and the image model
+                "gpu": gpu_view(rt),  # warming up, switching early, loading the image model early
+                # Why new segments are refused now (an actor's LoRA trains), or None.
                 "renders_paused": getattr(rt, "renders_paused", None),
                 "segments": _segments(rt, lib, snap),
-                # Post-S13 R1: each segment's takes (which one plays; which can be switched to) and the redo notes.
+                # Each segment's takes (which one plays; which can be switched to) and the redo notes.
                 "takes": scene_takes(rt, snap),
                 "redo": {"body_experimental": recipe.REDO_BODY_EXPERIMENTAL, "body_note": recipe.REDO_BODY_NOTE,
                          "tail_frames": recipe.REDO_TAIL_FRAMES},  # fmt: skip
@@ -1977,7 +1977,7 @@ def create_app(
 
     def enrich(event: StateEvent) -> dict[str, Any]:
         lib: MediaLibrary = holder["library"]
-        if event.kind in ("bundle.published", "take.selected"):  # post-S13 R1: a take switch plays another bundle
+        if event.kind in ("bundle.published", "take.selected"):  # a take switch plays another bundle
             bundle_id = event.data.get("bundle_id")
             return {"media": lib.bundle_view(bundle_id), "segment": lib.segment_view(bundle_id, event.revision)}
         if event.kind == "scene.epoch":
@@ -2004,7 +2004,7 @@ def create_app(
             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no", "X-Content-Type-Options": "nosniff"},
         )
 
-    # -- scene references (post-S13 I4) ----------------------------------------------------
+    # -- scene references ----------------------------------------------------
 
     def _references_body(rt: Any) -> dict[str, Any]:
         return references_view(rt.snapshot(), holder["library"], identity_hold_view(rt), identity_loras(rt))
@@ -2037,7 +2037,7 @@ def create_app(
 
     @app.get("/api/uploads/limits")
     def get_upload_limits() -> JSONResponse:
-        """Post-S13 U2: the size each kind of upload is reduced to in the page before it is sent, and the server's
+        """The size each kind of upload is reduced to in the page before it is sent, and the server's
         per-image limits (``server/upload_limits.py``)."""
         from i_am_the_director_now.server import upload_limits
 
@@ -2098,7 +2098,7 @@ def create_app(
             return _json({"detail": "the cast is not available in this runtime"}, 409)
         return _reference_change(lambda: rt.add_actor_reference(body.actor))
 
-    # -- the cast (post-S13 L1a) -------------------------------------------------------------
+    # -- the cast -------------------------------------------------------------
 
     def cast_library() -> Any:
         cast = getattr(runtime(), "cast", None)
@@ -2173,7 +2173,7 @@ def create_app(
 
     @app.post("/api/cast/actors/{actor_id}/train")
     def train_actor(actor_id: str) -> JSONResponse:
-        """Post-S13 L1b: train the actor's identity LoRA (the job runs in the background)."""
+        """Train the actor's identity LoRA (the job runs in the background)."""
         from i_am_the_director_now.training.jobs import TrainingRejected
 
         runner = training_runner()
@@ -2193,11 +2193,11 @@ def create_app(
 
     @app.put("/api/cast/training/backgrounds")
     def set_training_backgrounds(body: BackgroundsBody) -> JSONResponse:
-        """Post-S13 C2c: what the next trainings do with the photos' backgrounds (a running job keeps its own)."""
+        """What the next trainings do with the photos' backgrounds (a running job keeps its own)."""
         training_runner().set_background_mode(body.mode)
         return _json(cast_body())
 
-    # -- reference sheets (post-S13 L1c) -------------------------------------------------------
+    # -- reference sheets -------------------------------------------------------
 
     def sheet_runner() -> Any:
         runner = getattr(runtime(), "sheets", None)
@@ -2211,7 +2211,7 @@ def create_app(
 
         runner = sheet_runner()
         try:
-            if kinds is None:  # a whole sheet: the outfit typed (post-S13 C2g)
+            if kinds is None:  # a whole sheet: the outfit typed
                 runner.start(actor_id, kinds, outfit=outfit)
             elif picks:  # a redo keeps its view's outfit
                 runner.start(actor_id, kinds, picks)
@@ -2225,12 +2225,12 @@ def create_app(
 
     @app.post("/api/cast/actors/{actor_id}/sheet")
     def make_sheet(actor_id: str, body: SheetMakeBody | None = None) -> JSONResponse:
-        """Make the actor's reference sheet: every view, in the background (post-S13 C2g: in ``outfit``, if given)."""
+        """Make the actor's reference sheet: every view, in the background (in ``outfit``, if given)."""
         return _start_sheet(actor_id, None, outfit=None if body is None else body.outfit)
 
     @app.post("/api/cast/actors/{actor_id}/sheet/views/{kind}/redo")
     def redo_sheet_view(actor_id: str, kind: str, body: SheetRedoBody | None = None) -> JSONResponse:
-        """Render one view again; with ``face`` (and ``outfit``) from the photos the user picked (post-S13 C2b)."""
+        """Render one view again; with ``face`` (and ``outfit``) from the photos the user picked."""
         if body is not None and body.face is None and body.outfit is not None:
             raise HTTPException(422, "pick the photo for the face too")
         picks = None if body is None or body.face is None else {kind: {"face": body.face, "outfit": body.outfit}}
@@ -2264,7 +2264,7 @@ def create_app(
 
     @app.put("/api/cast/sheets/sources")
     def set_sheet_sources(body: SheetSourcesBody) -> JSONResponse:
-        """Post-S13 C2f: whether the next reference sheets are made from the photos as they are or cut out (a running
+        """Whether the next reference sheets are made from the photos as they are or cut out (a running
         job keeps its own)."""
         sheet_runner().set_sources_mode(body.mode)
         return _json(cast_body())
@@ -2317,7 +2317,7 @@ def create_app(
         if found is None:
             raise HTTPException(404, "no such cast image")
         path, sha = found
-        # Post-S13 MC1: immutable as before: every name the cast serves is written once and never reused (an actor's
+        # Immutable as before: every name the cast serves is written once and never reused (an actor's
         # id and a photo's are 64 random bits; a crop's and a view's file name adds 64 more since MC1, 32 before; a
         # card's names 64 bits of its hash), and it is served only while the cast's record names it with this hash.
         etag = f'"{sha}"'
@@ -2328,19 +2328,19 @@ def create_app(
 
     @app.put("/api/cast/actors/{actor_id}/lora-reference")
     def set_lora_reference(actor_id: str, body: LoraReferenceBody) -> JSONResponse:
-        """Post-S13 P3: make one of the actor's cropped photos the reference image of their LoRA."""
+        """Make one of the actor's cropped photos the reference image of their LoRA."""
         return _cast_change(lambda: cast_library().set_lora_reference(actor_id, body.photo_id))
 
     @app.post("/api/cast/loras/{lora_id}/restore")
     def restore_lora_actor(lora_id: str) -> JSONResponse:
-        """Post-S13 P3: "Restore actor" for a trained LoRA no actor is bound to."""
+        """"Restore actor" for a trained LoRA no actor is bound to."""
         return _cast_change(lambda: cast_library().restore_lora_actor(lora_id, loaded_loras()))
 
     @app.get("/lora-references/{lora_id}/{file_name}")
     def lora_reference_file(lora_id: str, file_name: str, request: Request) -> Response:
-        """Post-S13 P3: a LoRA's reference image (the photo or its crop).
+        """A LoRA's reference image (the photo or its crop).
 
-        Post-S13 MC1: a LoRA's id can come back with another image (another install, a reset, a replaced reference), so
+        A LoRA's id can come back with another image (another install, a reset, a replaced reference), so
         the URL the views hand out carries the file's content tag (``?v=<tag>``, ``cast/library.py``): served
         immutable only under the tag of the file's current hash (another tag: 404); without one, ``no-cache``."""
         from i_am_the_director_now.cast.lora_references import PHOTO_FILE
@@ -2357,7 +2357,7 @@ def create_app(
         return _tagged_file(request, path, "image/png", sha)
 
     def _tagged_file(request: Request, path: Path, media_type: str, sha256: str) -> Response:
-        """A file whose URL may carry its content tag as ``?v=`` (post-S13 MC1): with the tag of ``sha256``,
+        """A file whose URL may carry its content tag as ``?v=``: with the tag of ``sha256``,
         immutable; without one, revalidated (``no-cache``); with another tag, 404 (the URL names other bytes)."""
         version = request.query_params.get(cache_policy.VERSION_PARAM)
         if version is not None and not cache_policy.names(version, sha256):
@@ -2370,14 +2370,14 @@ def create_app(
 
     @app.get("/training/results/{lora_id}/{file_name}")
     def training_result_file(lora_id: str, file_name: str, request: Request) -> Response:
-        """Post-S13 C2a: a sample clip of a trained LoRA's result (only the files its result.json names).
+        """A sample clip of a trained LoRA's result (only the files its result.json names).
 
-        Post-S13 MC1: a LoRA id (``<name>-<4 hex>``) can come back with other samples after a reset or on another
+        A LoRA id (``<name>-<4 hex>``) can come back with other samples after a reset or on another
         install, so the views' URLs carry the clip's content tag (``?v=``, ``training/jobs.py``); the clip served is
         hashed here, so a tag is honoured only for exactly these bytes (:func:`_tagged_file`)."""
         from i_am_the_director_now.training import export
 
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,63}", lora_id):  # post-S13 P3: any LoRA id
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,63}", lora_id):  # any LoRA id
             raise HTTPException(404, "no such training result")
         path = export.result_file(Path(settings.training_dir), lora_id, file_name)
         sha = None if path is None else cache_policy.sha256_file(path)
@@ -2388,7 +2388,7 @@ def create_app(
 
     @app.get("/training/jobs/{job_id}/prepared/{file_name}")
     def training_prepared_file(job_id: str, file_name: str) -> Response:
-        """Post-S13 C2c: a training job's prepared image (only the files its prepared.json names)."""
+        """A training job's prepared image (only the files its prepared.json names)."""
         runner = getattr(runtime(), "training", None)
         if runner is None or not re.fullmatch(r"train_[0-9a-f]{16}", job_id) or \
                 not re.fullmatch(r"photo_[0-9a-f]{16}\.png", file_name):  # fmt: skip
@@ -2396,7 +2396,7 @@ def create_app(
         path = runner.prepared_file(job_id, file_name)
         if path is None:
             raise HTTPException(404, "no such prepared image")
-        # Post-S13 MC1: immutable as before: a job id is 64 random bits and its prepared images are written once by its
+        # Immutable as before: a job id is 64 random bits and its prepared images are written once by its
         # own background step (removed with the job, never rewritten), so the URL names these bytes on any state.
         return FileResponse(path, media_type="image/png", headers={"Cache-Control": cache_policy.IMMUTABLE,
                                                                    "X-Content-Type-Options": "nosniff"})  # fmt: skip
@@ -2417,10 +2417,10 @@ def create_app(
             preferences.update(merged)
             prefs = dict(preferences)
         # A running scene keeps its size: a mid-scene change would condition the next action on
-        # frames of another size than what just played (post-S13 D-ui).
+        # frames of another size than what just played.
         return _json({"preferences": prefs, "applies_to": "the next new scene"})
 
-    # -- settings: the editable prompts (post-S13 D-ui) ------------------------------------
+    # -- settings: the editable prompts ------------------------------------
 
     def catalog() -> Any:
         prompts = getattr(runtime(), "prompts", None)
@@ -2587,7 +2587,7 @@ def create_app(
             raise HTTPException(503, "the scene runtime is not running") from None
         return _json({"holder": body.holder, "leases": [lease.media_id for lease in held]})
 
-    # -- the timeline (post-S13 D7): the scene list, earlier scenes view-only, history, export -------------
+    # -- the timeline: the scene list, earlier scenes view-only, history, export -------------
 
     def exports() -> ExportJobs:
         runtime()
@@ -2629,7 +2629,7 @@ def create_app(
             "missing": [m.to_json() for m in missing],  # published segments whose video is gone
             "revisions": _with_takes([_revision_view(r, lib, light=True, scene_model=row_model(row))
                                       for r in records], chosen),  # fmt: skip
-            # Post-S13 R1: each segment's takes (an earlier scene's are listed, never switched).
+            # Each segment's takes (an earlier scene's are listed, never switched).
             "takes": takes.slot_views(records, chosen, snap.head_slot if current else None,
                                       live=current and str(snap.epoch_status) == "ready"),
         })  # fmt: skip
@@ -2674,7 +2674,7 @@ def create_app(
                             headers={**NO_STORE, "X-Content-Type-Options": "nosniff"},
                             background=BackgroundTask(jobs.downloaded, export_id))  # fmt: skip
 
-    # -- deleting scenes, segments and history (post-S13 X1) ---------------------------------------------
+    # -- deleting scenes, segments and history ---------------------------------------------
 
     def _deletion(change: Callable[[], dict[str, Any]], status: int = 200) -> JSONResponse:
         try:
@@ -2735,7 +2735,7 @@ def create_app(
 
     @app.api_route("/media/{media_id}/{content}/{file_name}", methods=["GET", "HEAD"])
     def media(media_id: str, content: str, file_name: str, request: Request) -> Response:
-        """Post-S13 MC1: the URL the views hand out; ``content`` is the file's content tag (``action.fmp4``: of
+        """The URL the views hand out; ``content`` is the file's content tag (``action.fmp4``: of
         ``action.mp4``). Immutable, and served only while the file has that hash."""
         return _media(media_id, file_name, request, content)
 

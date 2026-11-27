@@ -1,4 +1,4 @@
-"""Which GPU bundle a scene renders on (post-S13 I8, Owner decision 2026-11-23 "Switch per scene").
+"""Which GPU bundle a scene renders on (Owner decision 2026-11-23 "Switch per scene").
 
 A scene that uses Ingredients (identity hold on with the IC-LoRA Ingredients mechanism when the scene starts) renders
 on the OFFICIAL LTX transformer: Ingredients works only there (X5: the Owner's remix transformer pastes the sheet's
@@ -8,7 +8,7 @@ and never changes inside the scene: its directions, redos and take switches all 
 official transformer is not installed or does not verify, the scene starts on the default bundle with Ingredients
 released and the reason recorded and shown; the scene never fails for it.
 
-Post-S13 L1: the bundle chosen here is the scene's BASE bundle (its model). Each render adds the identity LoRAs of its
+The bundle chosen here is the scene's BASE bundle (its model). Each render adds the identity LoRAs of its
 own cast actors (``domain/lora_bindings.py``), so a cast change inside a scene changes the LoRAs from the next segment
 (one worker reload); the model never changes inside the scene.
 
@@ -41,7 +41,7 @@ CHANGED = "the official LTX model files changed since the app started (restart t
 class SceneModel:
     """The GPU bundle chosen for one scene when it started."""
 
-    bundle_id: str  # name@hash: the scene's base bundle (post-S13 L1: each render adds its cast's identity LoRAs)
+    bundle_id: str  # name@hash: the scene's base bundle (each render adds its cast's identity LoRAs)
     model: str  # DEFAULT | OFFICIAL
     ingredients: bool  # the scene uses Ingredients (on the official transformer)
     wanted: bool = False  # identity hold through Ingredients was on when the scene started

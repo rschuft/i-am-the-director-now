@@ -1,4 +1,4 @@
-"""Hold opening look (post-S13 T1): which anchor look a render is held to, and what its recipe records.
+"""Hold opening look: which anchor look a render is held to, and what its recipe records.
 
 The switch is a server-side preference (``preferences`` key :data:`PREFERENCE_KEY`, default :data:`DEFAULT`),
 applied from the next dispatched render; it needs no worker reload (the request's optional ``tone_hold`` key
@@ -31,7 +31,7 @@ from typing import Any
 from i_am_the_director_now.media.tone import ToneStats
 
 PREFERENCE_KEY = "tone_hold"
-# Off by default: the T1 acceptance FAILED (docs/build-provenance.md "Hold opening look (post-S13 T1)"): the whole
+# Off by default: the T1 acceptance FAILED (docs/build-provenance.md "Hold opening look"): the whole
 # frame was held, but faces still darkened (on the table fixture far more than without the hold).
 DEFAULT = False
 RECORD_KEY = "tone_hold"
