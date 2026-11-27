@@ -151,8 +151,13 @@ use: yourself, people who agreed, or fictional characters.
 - **Train LoRA** (at least 8 captioned photos; 15 or more with varied angles hold the identity
   better): trains an identity LoRA of the actor on this PC in about 19 minutes. Rendering pauses
   meanwhile. When done, the actor's scenes use it, and the Cast shows what it learned.
+- **Photo backgrounds** (under Train LoRA; one setting for every actor): *Mask* (the default) teaches the LoRA
+  the person and not the places in the photos. *Face and hair only* teaches it just the face and the hair, so the
+  clothes in the photos do not come back in scenes. It needs a face found in each photo: a photo without one, or
+  with a face too small, is left out (the panel says how many), and with fewer than 8 left Train asks for closer
+  photos of the face. *Grey* and *Varied* replace the backgrounds; *Keep* trains the photos as they are.
 - **The first training downloads its models, after asking.** When the dev transformer (42 GB) or, with
-  the photos' backgrounds removed, BiRefNet is not downloaded yet, Train lists them with their sizes and
+  any Photo backgrounds setting but *Keep*, BiRefNet is not downloaded yet, Train lists them with their sizes and
   the free space, and asks. *Download* fetches and verifies them (progress and Cancel where the training
   status appears; scenes keep rendering), then the training starts. *Cancel* downloads and trains
   nothing. Without enough free space there is no *Download*: free some (*Settings* → *Storage*) first.
