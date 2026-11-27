@@ -475,9 +475,11 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScene, hold
         Trigger word <code>{actor.trigger}</code>: {triggerHelp(actor.name)}
       </p>
       <div className="field-note cast-use" data-testid="actor-use" data-scene={hasScene ? "running" : "none"}>
-        <p data-testid="actor-use-next">
-          {sceneUseText(actor.name, actor.ready, hasScene, { id: actor.lora_id, reference: actor.lora_reference != null })}
-        </p>
+        {sceneUseText(actor.name, actor.ready, hasScene, { id: actor.lora_id, reference: actor.lora_reference != null }) && (
+          <p data-testid="actor-use-next">
+            {sceneUseText(actor.name, actor.ready, hasScene, { id: actor.lora_id, reference: actor.lora_reference != null })}
+          </p>
+        )}
         <p data-testid="actor-use-lora">{loraUseText(actor.name, actor.lora_id, actor.lora_loaded, actor.can_join)}</p>
         {sheetUseText(Boolean(actor.sheet?.accepted), hold) && (
           <SheetUse text={sheetUseText(Boolean(actor.sheet?.accepted), hold) ?? ""} />

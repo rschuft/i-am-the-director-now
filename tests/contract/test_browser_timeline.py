@@ -63,7 +63,7 @@ def _published(app, epoch: int, count: int) -> list[str]:
 def _scene(page, app, epoch: int, directions: int) -> list[str]:
     """A seeded opening and ``directions`` continuations (each published before the next is sent)."""
     if epoch > 1:
-        page.get_by_role("button", name="Add image", exact=True).click()
+        page.get_by_role("button", name="New scene", exact=True).click()  # W6: was "Add image"
     player._upload(page, f"Scene {epoch} opens.")
     _published(app, epoch, 1)
     for i in range(directions):

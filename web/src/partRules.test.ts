@@ -47,7 +47,7 @@ describe("segment lengths", () => {
   it("shows the chosen length, and a fallback as such", () => {
     expect(lengthText({ frames: 144, seconds: 6, source: "duration-head", predicted_s: 6.2 })).toBe("6 s");
     expect(lengthText({ frames: 76, seconds: 3.167, source: "duration-head" })).toBe("3.2 s");
-    expect(lengthText({ frames: 240, seconds: 10, source: "fallback", reason: "no head" })).toBe("10 s (fallback)");
+    expect(lengthText({ frames: 240, seconds: 10, source: "fallback", reason: "no head" })).toBe("10 s (default length)");
     expect(lengthText(null)).toBeNull();
     expect(segmentSeconds(144)).toBe("6 s · ");
     expect(segmentSeconds(undefined)).toBe("");

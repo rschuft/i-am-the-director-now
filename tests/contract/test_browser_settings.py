@@ -180,18 +180,22 @@ def test_progress_bar_director_switch_settings_and_size(edge, clips, tmp_path) -
         status = page.get_by_test_id("status")
         expect(status).to_contain_text("Add a starting image")
 
-        # The director switch sits right beside the submit button, on by default.
-        switch, submit = page.get_by_test_id("director-switch"), page.get_by_test_id("direct-submit")
-        expect(switch).to_have_attribute("aria-checked", "true")
-        s, b = switch.bounding_box(), submit.bounding_box()
-        assert abs((s["y"] + s["height"] / 2) - (b["y"] + b["height"] / 2)) < 2  # same row
-        assert 0 <= b["x"] - (s["x"] + s["width"]) <= 12  # immediately left of it
-        _shot(page, "d-ui-01-empty-switch-beside-submit")
+        # W6: without a scene there is no direction bar; the starting-image panel has the director switch, on by default.
+        expect(page.get_by_test_id("direction")).to_have_count(0)
+        expect(page.get_by_test_id("seed-director-switch")).to_have_attribute("aria-checked", "true")
+        _shot(page, "d-ui-01-empty-seed-director-switch")
 
         # Literal opening at the default size: nothing renders, the image is committed as A0.
         player._upload(page)
         app.published(app.record(lambda r: r.kind == "literal_anchor").revision)
         expect(status).to_contain_text("Ready")
+
+        # The direction bar's director switch sits right beside the submit button, still on.
+        switch, submit = page.get_by_test_id("director-switch"), page.get_by_test_id("direct-submit")
+        expect(switch).to_have_attribute("aria-checked", "true")
+        s, b = switch.bounding_box(), submit.bounding_box()
+        assert abs((s["y"] + s["height"] / 2) - (b["y"] + b["height"] / 2)) < 2  # same row
+        assert 0 <= b["x"] - (s["x"] + s["width"]) <= 12  # immediately left of it
         expect(page.get_by_test_id("progress")).to_have_count(0)
         expect(page.get_by_test_id("resolution")).to_have_text("768×448 · 24 FPS")
         _shot(page, "d-ui-02-a0-committed")
@@ -307,9 +311,11 @@ def test_progress_bar_director_switch_settings_and_size(edge, clips, tmp_path) -
         last = app.renderer.requests[-1]
         assert (last.mode, last.width, last.height) == ("continuation", 768, 448)
         expect(page.get_by_test_id("resolution")).to_have_text("768×448 · 24 FPS")
-        # A new scene (a seeded opening, director off from the seed panel) renders at 1024x576.
-        page.get_by_role("button", name="Add image").last.click()
-        seed_switch = page.get_by_test_id("seed-director-switch")
+        # A new scene (a seeded opening, director off) renders at 1024x576. W6: with a scene, the direction bar's
+        # switch is the one on screen (the starting-image panel shows its own only without a scene).
+        page.get_by_role("button", name="New scene").click()
+        expect(page.get_by_test_id("seed-director-switch")).to_have_count(0)
+        seed_switch = page.get_by_test_id("director-switch")
         seed_switch.click()
         expect(seed_switch).to_have_attribute("aria-checked", "false")
         player._upload(page, "He smiles and slowly turns his head toward the window.")

@@ -86,7 +86,7 @@ class App(settings_mod.App):
 
 
 def _new_scene(page) -> None:  # noqa: ANN001
-    page.get_by_role("button", name="Add image").click()
+    page.get_by_role("button", name="New scene").click()  # W6: was "Add image"
     player._upload(page)  # image only: A0 is the upload, nothing renders until the first direction
 
 

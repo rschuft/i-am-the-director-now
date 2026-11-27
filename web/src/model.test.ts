@@ -142,7 +142,7 @@ describe("model reducer", () => {
       detail: "Render failed.",
     });
     const failedOpening = snapshot({ epoch: 1, epoch_status: "failed", revisions: [{ ...revision(1, "seeded_opening", "failed", "go"), error: "boom" }] });
-    expect(statusFor(apply(initialModel, { type: "snapshot", snapshot: failedOpening }))).toMatchObject({ label: "The opening failed", detail: "boom" });
+    expect(statusFor(apply(initialModel, { type: "snapshot", snapshot: failedOpening }))).toMatchObject({ label: "The opening failed", detail: "Boom." });
     expect(statusFor(initialModel).label).toBe("Connecting");
     expect(statusFor({ ...initialModel, connection: "stopped" }).tone).toBe("error");
   });

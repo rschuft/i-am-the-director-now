@@ -50,11 +50,11 @@ describe("where and how an actor is used next (post-S13 C2e)", () => {
     );
   });
 
-  it("points to References when a scene runs, and to Add image for a new one", () => {
+  it("points to References when a scene runs, and to New scene for a new one", () => {
     const text = sceneUseText("Ada", 3, true);
     expect(text).toContain("open References below the direction bar");
     expect(text).toContain('choose Ada under "Actor from the cast" and press Add actor');
-    expect(text).toContain("For a new scene: Add image, then pick Ada under Cast.");
+    expect(text).toContain("For a new scene: press New scene, then pick Ada under Cast.");
   });
 
   it("says what a scene needs first without a cropped photo", () => {

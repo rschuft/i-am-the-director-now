@@ -174,7 +174,7 @@ def test_models_in_use_lists_the_paths_offers_a_pick_and_shows_a_fallback(edge, 
 
         # The picked file disappears: the next scene falls back to the first found, and the panel says why.
         (app.site.slot("video_vae") / "b-vae.safetensors").unlink()
-        page.get_by_role("button", name="Add image").click()
+        page.get_by_role("button", name="New scene").click()  # W6: was "Add image"
         player._upload(page)
         anchor = app.record(lambda r: r.kind == "literal_anchor" and r.epoch == 2)
         app.published(anchor.revision)

@@ -43,7 +43,7 @@ const OPEN: Record<string, PartState> = {
 export function lengthText(length: LengthView | null | undefined): string | null {
   if (!length || typeof length.seconds !== "number") return null;
   const seconds = length.seconds % 1 === 0 ? `${length.seconds} s` : `${length.seconds.toFixed(1)} s`;
-  return length.source === "fallback" ? `${seconds} (fallback)` : seconds;
+  return length.source === "fallback" ? `${seconds} (default length)` : seconds; // W6: plain words
 }
 
 /** "part 2 of 3" for a record that is a part of a split direction, else null. */

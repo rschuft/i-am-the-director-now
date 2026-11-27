@@ -65,7 +65,7 @@ class App(references.App):
 
 
 def _director(page, on: bool) -> None:
-    switch = page.get_by_test_id("director-switch")
+    switch = page.locator("[data-testid=director-switch], [data-testid=seed-director-switch]").first  # W6: one on screen
     if (switch.get_attribute("aria-checked") == "true") != on:
         switch.click()
     expect(switch).to_have_attribute("aria-checked", "true" if on else "false")

@@ -118,6 +118,12 @@ export function loraStatusText(status: string, loraId: string | null, trainingNo
 }
 
 /** The scene pickers' line when the cast has actors but none can join a scene yet (post-S13 C2e). */
+/** The actors the "no cropped photo yet" line counts (W6): not those with a LoRA and no image, which
+ * {@link noImageNote} names (one line per reason, never two about the same actor). */
+export function photoPending(actors: { name?: string; lora_id: string | null; ready: number; can_join?: boolean }[]): number {
+  return actors.filter((a) => !(a.lora_id && !canJoin(a))).length;
+}
+
 export function castPickerNote(total: number, ready: number): string | null {
   if (total === 0 || ready > 0) return null;
   return total === 1
@@ -130,8 +136,9 @@ export function castPickerNote(total: number, ready: number): string | null {
 export function noImageNote(actors: { name: string; ready: number; lora_id: string | null; can_join?: boolean }[]): string | null {
   const names = actors.filter((a) => a.lora_id && !(a.can_join ?? a.ready > 0)).map((a) => a.name);
   if (names.length === 0) return null;
-  const who = names.length === 1 ? `${names[0]} has` : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]} have`;
-  return `${who} a LoRA but no image a scene can use, so ${names.length === 1 ? "is" : "are"} not offered here: open Cast and add a reference image for the LoRA (or a photo).`;
+  const one = names.length === 1;
+  const who = one ? `${names[0]} is` : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]} are`;
+  return `${who} not offered here: ${one ? "the LoRA has" : "their LoRAs have"} no image yet (add one in the Cast).`;
 }
 
 /** Post-S13 P3: the actors a scene picker offers: a cropped photo of their own, or their LoRA's reference image. */
@@ -143,17 +150,16 @@ export function canJoin(actor: { ready: number; can_join?: boolean }): boolean {
  * option of loading a reference image, but it's otherwise not clear"). ``hasScene``: a scene is running. Post-S13 P3:
  * an actor with a LoRA joins scenes with the LoRA's reference image when they have no cropped photo; without either
  * the line says exactly what to add. */
-export function sceneUseText(name: string, ready: number, hasScene: boolean, lora?: { id: string | null; reference: boolean }): string {
-  if (ready === 0 && lora?.id && !lora.reference) {
-    return `${name} has a LoRA but no image a scene can use: add a reference image for LoRA ${lora.id} below (or add a photo and choose its box).`;
-  }
+export function sceneUseText(name: string, ready: number, hasScene: boolean, lora?: { id: string | null; reference: boolean }): string | null {
+  // W6: the LoRA reference panel below says what to add, with its button (said once, where it can be acted on).
+  if (ready === 0 && lora?.id && !lora.reference) return null;
   if (ready === 0 && !lora?.reference) return `${name} can join a scene once a photo is cropped (choose its box above).`;
   if (!hasScene) {
     return `To use ${name}: close the Cast, choose the starting image, pick ${name} under Cast below it, then Start scene.`;
   }
   return (
     `To use ${name} in this scene: close the Cast, open References below the direction bar, choose ${name} under ` +
-    `"Actor from the cast" and press Add actor. For a new scene: Add image, then pick ${name} under Cast.`
+    `"Actor from the cast" and press Add actor. For a new scene: press New scene, then pick ${name} under Cast.`
   );
 }
 
@@ -161,7 +167,7 @@ export function sceneUseText(name: string, ready: number, hasScene: boolean, lor
  * ``canJoin`` false (no image a scene can use yet): the line does not promise a scene. */
 export function loraUseText(name: string, loraId: string | null, loaded: boolean | null, canJoin = true): string {
   if (!loraId) return `LoRA: none, so scenes with ${name} use the photos only (Train LoRA below makes one).`;
-  if (loaded && !canJoin) return `LoRA ${loraId}: loaded; the scenes ${name} joins will use it, once ${name} has an image (see above).`;
+  if (loaded && !canJoin) return `LoRA ${loraId}: loaded.`; // W6: what is missing is said once, below
   // Post-S13 L1: the LoRA shapes only the segments the actor is in.
   if (loaded) return `LoRA ${loraId}: loaded, so the segments ${name} is in use it, and only those (the app adds the trigger word).`;
   return `LoRA ${loraId}: bound but not loaded in this launch, so scenes do not use it yet: restart the app to load it.`;

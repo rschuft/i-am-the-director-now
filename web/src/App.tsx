@@ -13,6 +13,7 @@ import {
   fetchScene,
   postScene,
   postSeed,
+  postStartAgain,
   prepareImage,
   putNextScene,
   putSceneHold,
@@ -50,6 +51,16 @@ import { partsActive, partsOf, type PartsView } from "./partRules";
 import { ExportControl, HistoryPanel, ScenesPanel, ViewingBanner } from "./Scenes";
 import { advance, progressFor, type ProgressView } from "./progress";
 import { sceneModelNotice } from "./sceneModelRules";
+import {
+  failedOpening,
+  FAILED_PREVIEW_NOTE,
+  NEW_SCENE_LABEL,
+  seedShowsDirector,
+  showsDirectionBar,
+  START_AGAIN_HINT,
+  START_AGAIN_TEXT,
+  type FailedOpeningView,
+} from "./screenRules";
 import { gpuIndicator, INDICATOR_TITLE, nextSceneIntent } from "./gpuRules";
 import { CastScreen } from "./Cast";
 import { elapsedText } from "./crashRules";
@@ -309,9 +320,26 @@ export function App() {
   );
   const closeDelete = useCallback(() => setDeleting(null), []);
 
-  const failedOpening = snapshot?.epoch_status === "failed";
-  const previewNote = failedOpening
-    ? "The opening could not be rendered. Add an image again."
+  const failed = viewing ? null : failedOpening(snapshot);
+  const barShown = showsDirectionBar(hasScene, viewing !== null); // W6: nothing to direct without a scene
+  const started = useCallback(
+    (accepted: Started) => {
+      setSeedOpen(false);
+      playback.send({ type: "epoch", epoch: accepted.epoch, previewUrl: accepted.preview?.url ?? null });
+      dispatch({
+        type: "submitted",
+        revision: accepted.revision,
+        epoch: accepted.epoch,
+        kind: accepted.mode ?? "literal_anchor",
+        status: accepted.status,
+        instruction: accepted.seedPrompt,
+        direct: accepted.direct,
+      });
+    },
+    [playback, dispatch],
+  );
+  const previewNote = failed
+    ? FAILED_PREVIEW_NOTE
     : snapshot?.mode === "seeded_opening"
       ? "Initializing: the opening action renders from this exact frame."
       : "Describe what happens first: the scene starts from this image.";
@@ -365,19 +393,27 @@ export function App() {
             </div>
           }
         />
-        <DirectionBar
-          model={model}
-          enabled={hasScene && !viewing}
-          viewOnly={viewing !== null}
-          seedOpen={showSeed}
-          onToggleSeed={() => (showSeed && hasScene ? setSeedOpen(false) : revealSeed())} // without a scene it stays open
-          directorOn={directorOn}
-          onDirector={setDirectorOn}
-          onSubmitted={(revision, epoch, recordStatus, instruction, direct) =>
-            dispatch({ type: "submitted", revision, epoch, kind: "continuation", status: recordStatus, instruction, direct })
-          }
-          onHoldChanged={() => dispatch({ type: "resync" })}
-        />
+        {barShown && (
+          <DirectionBar
+            model={model}
+            enabled={hasScene && !viewing}
+            viewOnly={viewing !== null}
+            seedOpen={showSeed}
+            onToggleSeed={() => (showSeed && hasScene ? setSeedOpen(false) : revealSeed())} // without a scene it stays open
+            directorOn={directorOn}
+            onDirector={setDirectorOn}
+            onSubmitted={(revision, epoch, recordStatus, instruction, direct) =>
+              dispatch({ type: "submitted", revision, epoch, kind: "continuation", status: recordStatus, instruction, direct })
+            }
+            onHoldChanged={() => dispatch({ type: "resync" })}
+          />
+        )}
+        {snapshot?.renders_paused && (
+          <p className="renders-paused" role="status" data-testid="renders-paused">
+            {snapshot.renders_paused}
+          </p>
+        )}
+        {failed && <StartAgain view={failed} onStarted={started} />}
         {/* Post-S13 W3: also while an earlier scene is watched: the current scene keeps generating behind it. */}
         <QueueStrip
           view={snapshot?.queue ?? null}
@@ -397,20 +433,9 @@ export function App() {
             replacing={hasScene}
             directorOn={directorOn}
             onDirector={setDirectorOn}
+            showDirector={seedShowsDirector(barShown)}
             onCancel={hasScene ? () => setSeedOpen(false) : null}
-            onStarted={(accepted) => {
-              setSeedOpen(false);
-              playback.send({ type: "epoch", epoch: accepted.epoch, previewUrl: accepted.preview?.url ?? null });
-              dispatch({
-                type: "submitted",
-                revision: accepted.revision,
-                epoch: accepted.epoch,
-                kind: accepted.mode ?? "literal_anchor",
-                status: accepted.status,
-                instruction: accepted.seedPrompt,
-                direct: accepted.direct,
-              });
-            }}
+            onStarted={started}
           />
         )}
         <ScenesPanel shownEpoch={shownEpoch} refreshKey={liveKey} onOpen={(epoch) => void openScene(epoch)} />
@@ -866,8 +891,9 @@ function DirectionBar({
           aria-expanded={seedOpen}
           disabled={viewOnly}
           data-testid="seed-toggle"
+          title="Start a new scene from a starting image"
         >
-          Add image
+          {NEW_SCENE_LABEL}
         </button>
         {sceneHold && (
           <HoldSwitch
@@ -892,13 +918,10 @@ function DirectionBar({
             testId="scene-hold"
             label={`Scene: ${HOLD_LABEL.toLowerCase()}`}
             disabled={!enabled}
-            title={`${HOLD_TOOLTIP}\n${sceneHold.note}`}
+            title={`${HOLD_TOOLTIP}\n${sceneHold.note}\n${sceneHold.model_note}`}
           />
-          <span className="pill pill-experimental" title={sceneHold.note}>
+          <span className="pill pill-experimental" title={`${sceneHold.note}\n${sceneHold.model_note}`}>
             experimental
-          </span>
-          <span className="field-note hold-note" data-testid="scene-hold-note">
-            {sceneHold.model_note}
           </span>
         </div>
       )}
@@ -942,12 +965,44 @@ function DirectionBar({
           {sceneModelNotice(model.snapshot?.scene_model)?.text}
         </p>
       )}
-      {model.snapshot?.renders_paused && (
-        <p className="renders-paused" role="status" data-testid="renders-paused">
-          {model.snapshot.renders_paused}
+    </form>
+  );
+}
+
+// --- a failed opening: Start again (W6) ---------------------------------------------------------------
+
+/** The scene's opening failed: why, in plain words, and "Start again" (a new scene from the same image, words and
+ * settings; the failed scene stays failed). Another image can be chosen in the panel below instead. */
+function StartAgain({ view, onStarted }: { view: FailedOpeningView; onStarted: (accepted: Started) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const again = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const accepted = await postStartAgain();
+      onStarted({ ...accepted, seedPrompt: accepted.instruction, direct: Boolean(accepted.direct) });
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="start-again" data-testid="failed-opening" data-revision={view.revision ?? ""} role="status">
+      <p>
+        <strong>The opening failed.</strong> {view.reason}
+      </p>
+      <button type="button" className="primary" data-testid="start-again" disabled={busy} onClick={() => void again()}>
+        {busy ? "Starting…" : START_AGAIN_TEXT}
+      </button>
+      <span className="field-note">{START_AGAIN_HINT} Or choose another image below.</span>
+      {error && (
+        <p className="field-error" data-testid="start-again-error">
+          {error}
         </p>
       )}
-    </form>
+    </section>
   );
 }
 
@@ -968,11 +1023,12 @@ interface SeedPanelProps {
   replacing: boolean;
   directorOn: boolean;
   onDirector: (on: boolean) => void;
+  showDirector: boolean; // W6: only while the direction bar (which has the switch) is not shown
   onCancel: (() => void) | null;
   onStarted: (accepted: Started) => void;
 }
 
-function SeedPanel({ chooseRef, replacing, directorOn, onDirector, onCancel, onStarted }: SeedPanelProps) {
+function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector, onCancel, onStarted }: SeedPanelProps) {
   const fileInput = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   // Post-S13 U2: a big image is reduced to the size the app uses when it is chosen (so the crop window, Fit and the
@@ -1118,10 +1174,9 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, onCancel, onS
         placeholder="Optional: describe what happens from this image"
         aria-label="Optional seed prompt"
       />
-      <p className="field-note">
-        Leave it blank and the image itself opens the scene. With a prompt, the scene opens with that action, starting
-        from this exact image: the prompt cannot change the place or the look of the scene.
-        {!directorOn && " With the director off, the prompt goes to LTX exactly as typed."}
+      <p className="field-note" data-testid="seed-prompt-note">
+        Blank: the image itself opens the scene. A prompt is the opening action; it cannot change the place or the look.
+        {!directorOn && " Director off: sent to LTX exactly as typed."}
       </p>
       <DraftReferences drafts={drafts} onChange={setDrafts} />
       <DraftActors chosen={cast} drafts={drafts} onChange={setCast} />
@@ -1132,7 +1187,7 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, onCancel, onS
             Cancel
           </button>
         )}
-        <DirectorSwitch on={directorOn} onChange={onDirector} testId="seed-director-switch" />
+        {showDirector && <DirectorSwitch on={directorOn} onChange={onDirector} testId="seed-director-switch" />}
         <HoldSwitch
           on={hold}
           onChange={setHold}

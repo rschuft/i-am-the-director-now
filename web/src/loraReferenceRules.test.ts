@@ -2,10 +2,12 @@
 import { describe, expect, it } from "vitest";
 import {
   canJoin,
+  castPickerNote,
   loraReferenceText,
   loraUseText,
   noImageNote,
   orphanLoraText,
+  photoPending,
   portraitPhotoText,
   PORTRAIT_NOT_TRAINED,
   sceneUseText,
@@ -13,13 +15,10 @@ import {
 } from "./castRules";
 
 describe("an actor with a LoRA and no image (the Owner: the Cast gets confused)", () => {
-  it("says exactly what to add, and the LoRA line promises no scene before it", () => {
-    expect(sceneUseText("Wren", 0, false, { id: "wren-3f9a", reference: false })).toBe(
-      "Wren has a LoRA but no image a scene can use: add a reference image for LoRA wren-3f9a below (or add a photo and choose its box).",
-    );
-    expect(loraUseText("Wren", "wren-3f9a", true, false)).toBe(
-      "LoRA wren-3f9a: loaded; the scenes Wren joins will use it, once Wren has an image (see above).",
-    );
+  it("says what to add once, in the reference panel with its button (W6), and the LoRA line promises nothing", () => {
+    expect(sceneUseText("Wren", 0, false, { id: "wren-3f9a", reference: false })).toBeNull();
+    expect(loraUseText("Wren", "wren-3f9a", true, false)).toBe("LoRA wren-3f9a: loaded.");
+    expect(loraReferenceText("Wren", "wren-3f9a", null, 0)).toMatch(/^This LoRA has no reference image: add one so Wren can join scenes/);
   });
 
   it("joins scenes with the LoRA's reference image: the normal texts apply", () => {
@@ -30,12 +29,19 @@ describe("an actor with a LoRA and no image (the Owner: the Cast gets confused)"
     expect(sceneUseText("Bea", 0, false, { id: null, reference: false })).toBe("Bea can join a scene once a photo is cropped (choose its box above).");
   });
 
+  it("names an actor with a LoRA and no image once, not also as an actor without a cropped photo (W6)", () => {
+    const cast = [{ name: "Wren", ready: 0, lora_id: "wren-3f9a", can_join: false }];
+    expect(castPickerNote(photoPending(cast), 0)).toBeNull();
+    expect(noImageNote(cast)).not.toBeNull();
+    expect(photoPending([...cast, { name: "Bea", ready: 0, lora_id: null, can_join: false }])).toBe(1);
+  });
+
   it("the pickers offer an actor with a photo or a reference image and name those with neither", () => {
     expect(canJoin({ ready: 0, can_join: true })).toBe(true);
     expect(canJoin({ ready: 2 })).toBe(true);
     expect(canJoin({ ready: 0, can_join: false })).toBe(false);
     expect(noImageNote([{ name: "Wren", ready: 0, lora_id: "wren-3f9a", can_join: false }])).toBe(
-      "Wren has a LoRA but no image a scene can use, so is not offered here: open Cast and add a reference image for the LoRA (or a photo).",
+      "Wren is not offered here: the LoRA has no image yet (add one in the Cast).",
     );
     expect(
       noImageNote([
@@ -44,7 +50,7 @@ describe("an actor with a LoRA and no image (the Owner: the Cast gets confused)"
         { name: "Cy", ready: 0, lora_id: "c", can_join: true },
         { name: "Bea", ready: 0, lora_id: null, can_join: false },
       ]),
-    ).toMatch(/^Wren and Ash have a LoRA but no image/);
+    ).toBe("Wren and Ash are not offered here: their LoRAs have no image yet (add one in the Cast).");
     expect(noImageNote([{ name: "Cy", ready: 0, lora_id: "c", can_join: true }])).toBeNull();
   });
 });

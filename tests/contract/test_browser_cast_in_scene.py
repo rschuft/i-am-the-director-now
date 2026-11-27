@@ -67,7 +67,7 @@ def _playing(page, bundle: str) -> None:
 
 
 def _director_on(page) -> None:
-    switch = page.get_by_test_id("director-switch")
+    switch = page.locator("[data-testid=director-switch], [data-testid=seed-director-switch]").first  # W6: one on screen
     if switch.get_attribute("aria-checked") != "true":
         switch.click()
     expect(switch).to_have_attribute("aria-checked", "true")

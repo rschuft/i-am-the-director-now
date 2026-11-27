@@ -248,7 +248,8 @@ export function statusFor(model: Model): Status {
   if (s.epoch_status === "none") return status("Add a starting image", "neutral");
   if (s.epoch_status === "failed") {
     const opening = s.revisions.find((r) => r.epoch === s.epoch && r.kind !== "continuation" && r.status === "failed");
-    return status("The opening failed", "error", errorSummary(opening?.error ?? s.last_error) ?? "Add an image again.");
+    // W6: plain words (no exception class or job id); the page offers Start again.
+    return status("The opening failed", "error", plainError(opening?.error ?? s.last_error) ?? "It could not be made.");
   }
   if (s.epoch_status === "initializing") return status(openingLabel(s), "busy", waiting);
   const r = s.rendering;
@@ -262,7 +263,7 @@ export function statusFor(model: Model): Status {
     return status("Queue waiting", "error", `Direction #${held.revision} ${what}: retry it or remove it to go on.`);
   }
   if (r.active !== null || r.pending_revision !== null || r.director_busy || queued > 0) {
-    return status("Rendering next segment", "busy", queued > 1 ? waiting : null);
+    return status("Rendering next segment", "busy"); // W6: the progress beside it says how many wait
   }
   const last = [...s.revisions].reverse().find((rec) => rec.epoch === s.epoch && rec.kind === "continuation");
   // Post-S13 W3: plain words (no exception class, job id or exit code), and the label says what happened.

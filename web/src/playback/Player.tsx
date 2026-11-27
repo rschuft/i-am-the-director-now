@@ -210,6 +210,8 @@ export function Player({ state, send, onMode, previewLabel, previewNote, empty, 
           </div>
         )}
       </div>
+      {/* W6: the transport, repeat and export controls appear with the first segment (before it they do nothing). */}
+      {state.segments.length > 0 && (
       <div className="player-bar" data-testid="player-bar">
         <div className="transport">
           <button
@@ -288,6 +290,7 @@ export function Player({ state, send, onMode, previewLabel, previewNote, empty, 
         </div>
         {tools}
       </div>
+      )}
     </div>
   );
 }

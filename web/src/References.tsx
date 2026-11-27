@@ -47,7 +47,7 @@ import {
   statusLine,
   type ReferenceRole,
 } from "./referenceRules";
-import { canJoin, castPickerNote, noImageNote } from "./castRules";
+import { canJoin, castPickerNote, noImageNote, photoPending } from "./castRules";
 import { useCastActors } from "./castStore";
 import { UploadNotes, uploadNote, uploadProblem } from "./UploadNote";
 import { PICKER_ACCEPT } from "./uploadSizing";
@@ -398,7 +398,7 @@ function AddActor({ slots, busy, onAdd }: AddActorProps) {
   const [choice, setChoice] = useState("");
   const free = actors.filter((a) => !slots.some((s) => s.actor_id === a.actor_id));
   const { addable, blocked } = actorChoices(slots, free);
-  const note = castPickerNote(cast.length, actors.length);
+  const note = castPickerNote(photoPending(cast), actors.length);
   const missing = noImageNote(cast); // post-S13 P3: actors with a LoRA and no image say what to add
   const missingLine = missing && (
     <p className="field-note" data-testid="ref-actor-no-image">
@@ -488,7 +488,7 @@ export function DraftActors({ chosen, drafts, onChange }: { chosen: string[]; dr
   // R1: an actor that cannot be picked now says why (never a disabled choice without a visible reason).
   const reasons = new Map(actors.map((a) => [a.actor_id, chosen.includes(a.actor_id) ? null : addActorReason(set, a.name)]));
   const reason = [...reasons.values()].find((r) => r !== null) ?? null;
-  const note = castPickerNote(cast.length, actors.length);
+  const note = castPickerNote(photoPending(cast), actors.length);
   const missing = noImageNote(cast); // post-S13 P3
   return (
     <div className="ref-add cast-draft" data-testid="seed-actors">
@@ -644,14 +644,20 @@ export function DraftReferences({ drafts, onChange }: DraftProps) {
     <div className="ref-drafts" data-testid="seed-references">
       <div className="ref-drafts-head">
         <span className="ref-drafts-title">References (optional)</span>
+        {/* W6: one short line; the rest behind "More" (the names' help only once there is a name to type). */}
         <span className="field-note">
-          Up to {MAX_REFERENCES} images that show who is in the scene (and one background). Without any, the starting
-          image is reference 1. With Identity hold on (Settings) they condition every render; otherwise they describe
-          the scene.
+          Who is in the scene: up to {MAX_REFERENCES} images.{" "}
+          <details className="inline-more" data-testid="seed-references-more">
+            <summary>More</summary>
+            One may be the background. Without any, the starting image is reference 1. With Identity hold on
+            (Settings) they condition every render; otherwise they describe the scene.
+          </details>
         </span>
-        <span className="field-note" data-testid="seed-references-names">
-          Names: {LABEL_HELP}
-        </span>
+        {drafts.length > 0 && (
+          <span className="field-note" data-testid="seed-references-names">
+            Names: {LABEL_HELP}
+          </span>
+        )}
       </div>
       {drafts.length > 0 && (
         <ol className="ref-list">

@@ -50,11 +50,9 @@ def test_a_loras_reference_image_lets_its_actor_join_scenes(edge, clips, tmp_pat
         page.get_by_test_id("cast-add-name").fill("Wren")
         page.get_by_test_id("cast-add-submit").click()
         page.get_by_test_id("actor-lora").select_option("bound:ben-v1")
-        expect(page.get_by_test_id("actor-use-next")).to_have_text(
-            "Wren has a LoRA but no image a scene can use: add a reference image for LoRA ben-v1 below (or add a photo "
-            "and choose its box).")
-        expect(page.get_by_test_id("actor-use-lora")).to_have_text(
-            "LoRA ben-v1: loaded; the scenes Wren joins will use it, once Wren has an image (see above).")
+        # W6: what to add is said once, in the LoRA reference panel with its button.
+        expect(page.get_by_test_id("actor-use-next")).to_have_count(0)
+        expect(page.get_by_test_id("actor-use-lora")).to_have_text("LoRA ben-v1: loaded.")
         expect(page.get_by_test_id("actor-lora-reference")).to_have_attribute("data-state", "missing")
         expect(page.get_by_test_id("actor-lora-reference-text")).to_contain_text(
             "This LoRA has no reference image: add one so Wren can join scenes.")
@@ -64,8 +62,7 @@ def test_a_loras_reference_image_lets_its_actor_join_scenes(edge, clips, tmp_pat
         page.get_by_test_id("cast-close").click()
         expect(page.get_by_test_id("seed-actor")).to_have_count(0)
         expect(page.get_by_test_id("seed-actors-no-image")).to_have_text(
-            "Wren has a LoRA but no image a scene can use, so is not offered here: open Cast and add a reference image "
-            "for the LoRA (or a photo).")
+            "Wren is not offered here: the LoRA has no image yet (add one in the Cast).")
 
         # A reference photo: added as a photo (its face box as usual) and saved with the LoRA.
         page.get_by_test_id("cast-open").click()

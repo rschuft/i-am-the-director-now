@@ -503,6 +503,11 @@ export function removeQueued(revision: number): Promise<{ removed: number[]; que
   });
 }
 
+/** W6: a scene whose opening failed starts again as a new scene (the same image, words and settings). */
+export function postStartAgain(): Promise<SeedAccepted & { direct: boolean | null; instruction: string | null }> {
+  return call("/api/scene/start-again", { method: "POST", body: "{}", headers: { "Content-Type": "application/json" } });
+}
+
 /** Post-S13 W3: make a failed direction again (a new revision, first in line). */
 export function retryDirection(revision: number): Promise<{ revision: number; retry_of: number; queue: QueueView }> {
   return call("/api/scene/retry", {

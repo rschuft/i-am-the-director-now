@@ -177,7 +177,7 @@ def test_a_crash_is_said_plainly_the_worker_restarts_and_the_direction_runs_agai
         expect(label).to_contain_text("loading the video model…", timeout=UI_MS)
         expect(progress).to_have_attribute("data-revision", str(rerun))
         expect(page.get_by_test_id("progress-elapsed")).to_have_text(__import__("re").compile(r"\d+ s"))
-        expect(page.get_by_test_id("segment-position")).to_have_text("No segment yet")
+        expect(page.get_by_test_id("player-bar")).to_have_count(0)  # W6: no segment yet, no inert controls
         _shot(page, "crash-loading")
         loaded.set()
         app.published(rerun)
