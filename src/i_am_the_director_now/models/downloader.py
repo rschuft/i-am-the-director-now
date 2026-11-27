@@ -1,7 +1,8 @@
-"""Resumable, hash-verified retrieval of the named model files from the Hugging Face Hub.
+"""Hash-verified retrieval of the named model files from the Hugging Face Hub.
 
-``huggingface_hub`` does the transfer (resumable ``.incomplete`` files under the bundle's
-``.cache/huggingface`` folder). This module decides which files to fetch, prechecks disk
+``huggingface_hub`` does the transfer into a staging folder inside the bundle's folder (``.cache/staging``): a file
+is verified there and only then moved into its place (one rename), so a partial or wrong file is never at the place a
+model is read from. This module decides which files to fetch, prechecks disk
 space, verifies size and SHA-256 of the actual bytes and records the outcome in the lock.
 
 Token custody: the Hub library resolves any token by its own defaults. This module never
@@ -11,6 +12,7 @@ the download caches are redirected into the clone.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import shutil
@@ -42,19 +44,35 @@ EXIT_ACCESS_REQUIRED = 3
 
 
 class ModelAssetError(Exception):
-    """A bundle could not be resolved, fetched or verified."""
+    """A bundle could not be resolved, fetched or verified. ``kind`` says which way, for a caller that words it."""
 
     exit_code = EXIT_FAILED
+    kind = "failed"
 
 
 class ModelAccessError(ModelAssetError):
     """The Hub refused access (gated repository without accepted license or login)."""
 
     exit_code = EXIT_ACCESS_REQUIRED
+    kind = "access"
+
+
+class ModelNetworkError(ModelAssetError):
+    """The Hub could not be reached, or the transfer broke off."""
+
+    kind = "network"
+
+
+class DownloadMismatchError(ModelAssetError):
+    """The downloaded bytes do not match the pin (removed, never placed)."""
+
+    kind = "mismatch"
 
 
 class InsufficientDiskSpaceError(ModelAssetError):
-    pass
+    """Not enough free space before the download, or the disk filled up during it."""
+
+    kind = "space"
 
 
 def access_message(repo_id: str, status: int | None, repo_root: Path) -> str:
@@ -117,6 +135,7 @@ class HfHubClient:
             EntryNotFoundError,
             GatedRepoError,
             HfHubHTTPError,
+            LocalEntryNotFoundError,
             RepositoryNotFoundError,
             RevisionNotFoundError,
         )
@@ -129,6 +148,8 @@ class HfHubClient:
             yield
         except GatedRepoError as exc:
             raise ModelAccessError(access_message(spec.repo_id, status(exc), self._repo_root)) from None
+        except LocalEntryNotFoundError:  # the metadata request did not get through
+            raise ModelNetworkError(f"{spec.repo_id}: {what} failed: the Hub could not be reached") from None
         except (RevisionNotFoundError, EntryNotFoundError) as exc:
             raise ModelAssetError(f"{spec.repo_id}: {what} failed: {type(exc).__name__}") from None
         except RepositoryNotFoundError as exc:
@@ -138,9 +159,13 @@ class HfHubClient:
         except HfHubHTTPError as exc:
             if status(exc) in (401, 403):
                 raise ModelAccessError(access_message(spec.repo_id, status(exc), self._repo_root)) from None
-            raise ModelAssetError(f"{spec.repo_id}: {what} failed (HTTP {status(exc)})") from None
-        except (httpx.HTTPError, OSError) as exc:
-            raise ModelAssetError(f"{spec.repo_id}: {what} failed: {type(exc).__name__}: {exc}") from None
+            raise ModelNetworkError(f"{spec.repo_id}: {what} failed (HTTP {status(exc)})") from None
+        except OSError as exc:
+            if exc.errno == errno.ENOSPC:  # Windows' ERROR_DISK_FULL maps to it as well
+                raise InsufficientDiskSpaceError(f"{spec.repo_id}: {what} failed: the disk is full") from None
+            raise ModelNetworkError(f"{spec.repo_id}: {what} failed: {type(exc).__name__}: {exc}") from None
+        except httpx.HTTPError as exc:
+            raise ModelNetworkError(f"{spec.repo_id}: {what} failed: {type(exc).__name__}: {exc}") from None
 
     def resolve(self, spec: BundleSpec, revision: str | None) -> RemoteBundle:
         with self._translated(spec, "metadata lookup"):
@@ -181,18 +206,26 @@ def local_path(bundle_dir: Path, item: LockedFile, spec: BundleSpec | None = Non
     return bundle_dir.joinpath(*rel.split("/"))
 
 
-def place_download(bundle_dir: Path, item: LockedFile, spec: BundleSpec) -> None:
-    """Move a file the Hub library wrote at its repository path to its placement (same folder tree: a rename) and
-    remove the repository folders it leaves empty."""
-    landed, target = local_path(bundle_dir, item), local_path(bundle_dir, item, spec)
-    if landed == target or not landed.is_file():
-        return
+STAGING = ".cache/staging"  # inside a bundle's folder (same volume: the move into place is a rename)
+
+
+def staging_dir(bundle_dir: Path) -> Path:
+    """Where a bundle's files are downloaded and verified before they are moved into their places."""
+    return bundle_dir.joinpath(*STAGING.split("/"))
+
+
+def clear_staging(bundle_dir: Path) -> None:
+    """Remove a download's leftovers (a partial file of a stopped download is never reused)."""
+    staging = staging_dir(bundle_dir)
+    shutil.rmtree(staging, ignore_errors=True)
+    if staging.parent.is_dir() and not any(staging.parent.iterdir()):
+        staging.parent.rmdir()
+
+
+def place_verified(staged: Path, target: Path) -> None:
+    """Move a verified file from the staging folder to its place (one rename on the same volume)."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    os.replace(landed, target)
-    parent = landed.parent
-    while parent != bundle_dir and parent.is_dir() and not any(parent.iterdir()):
-        parent.rmdir()
-        parent = parent.parent
+    os.replace(staged, target)
 
 
 def check_file(path: Path, item: LockedFile) -> str | None:
@@ -206,14 +239,6 @@ def check_file(path: Path, item: LockedFile) -> str | None:
     if actual != item.sha256:
         return f"sha256 {actual} != {item.sha256}"
     return None
-
-
-def partial_bytes(bundle_dir: Path, item: LockedFile) -> int:
-    """Bytes already present in resumable ``.incomplete`` files for this item."""
-    download_dir = bundle_dir / ".cache" / "huggingface" / "download"
-    if not download_dir.is_dir():
-        return 0
-    return sum(p.stat().st_size for p in download_dir.rglob(f"*.{item.sha256}.incomplete") if p.is_file())
 
 
 def lock_from_remote(spec: BundleSpec, remote: RemoteBundle, previous: LockedBundle | None) -> LockedBundle:
@@ -254,9 +279,11 @@ def fetch_bundle(
     log: Callable[[str], None] = print,
     disk_free: Callable[[Path], int] = lambda p: shutil.disk_usage(p).free,
     found: Callable[[LockedFile], Path] | None = None,
+    progress: Callable[[dict], None] | None = None,
 ) -> BundleResult:
     """Make ``bundle_dir`` hold exactly-verified bytes for every file of ``spec``. ``found``: where a
-    file is now (its place in the layout, or an old layout's); a missing file is fetched into its place."""
+    file is now (its place in the layout, or an old layout's); a missing file is fetched into its place.
+    ``progress``: told when a file starts downloading (with its staging folder), is verified and is in place."""
     locked = lock.bundles.get(spec.name)
     if locked is None or not locked.covers(spec):
         revision = spec.revision
@@ -298,7 +325,7 @@ def fetch_bundle(
 
     if spec.gated:
         hub.check_access(spec)
-    needed = sum(max(item.bytes - partial_bytes(bundle_dir, item), 0) for item in to_fetch)
+    needed = sum(item.bytes for item in to_fetch)  # a stopped download's partial file is never reused
     free = disk_free(bundle_dir)
     if free < needed + DISK_MARGIN_BYTES:
         raise InsufficientDiskSpaceError(
@@ -306,20 +333,39 @@ def fetch_bundle(
             f"{_gb(DISK_MARGIN_BYTES)} margin, but only {_gb(free)} free. Free space and rerun."
         )
 
+    staging = staging_dir(bundle_dir)
     for item in to_fetch:
         log(f"[models] {spec.name}: downloading {item.path} ({_gb(item.bytes)})")
-        hub.download(spec, locked.revision, item.path, bundle_dir)
-        place_download(bundle_dir, item, spec)
-        path = local_path(bundle_dir, item, spec)
-        problem = check_file(path, item)
+        clear_staging(bundle_dir)
+        staged = local_path(staging, item)  # the Hub library writes the repository path under its local folder
+        if progress is not None:
+            progress({"event": "downloading", "bundle": spec.name, "path": item.path, "bytes": item.bytes,
+                      "staging": str(staging)})  # fmt: skip
+        try:
+            hub.download(spec, locked.revision, item.path, staging)
+        except ModelAssetError:
+            clear_staging(bundle_dir)
+            raise
+        except OSError as exc:  # a hub client that does not translate its errors
+            clear_staging(bundle_dir)
+            if exc.errno == errno.ENOSPC:
+                raise InsufficientDiskSpaceError(f"{spec.repo_id}/{item.path}: the disk filled up") from None
+            raise ModelNetworkError(f"{spec.repo_id}/{item.path}: {type(exc).__name__}: {exc}") from None
+        if progress is not None:
+            progress({"event": "verifying", "bundle": spec.name, "path": item.path, "bytes": item.bytes})
+        problem = check_file(staged, item)
         if problem is not None:
-            if path.is_file():
-                path.unlink()
-            raise ModelAssetError(
+            clear_staging(bundle_dir)
+            raise DownloadMismatchError(
                 f"{spec.repo_id}/{item.path}: downloaded bytes do not match Hub metadata ({problem}); "
                 "the file was removed, rerun to fetch it again."
             )
+        path = local_path(bundle_dir, item, spec)
+        place_verified(staged, path)
+        clear_staging(bundle_dir)
         log(f"[models] {spec.name}: {item.path} downloaded and verified")
+        if progress is not None:
+            progress({"event": "verified", "bundle": spec.name, "path": item.path, "bytes": item.bytes})
         mark_verified(item)
         result.places[item.path] = path
         result.fetched.append(item.path)
@@ -338,9 +384,14 @@ def run_fetch(
     log: Callable[[str], None] = print,
     error: Callable[[str], None] = print,
     disk_free: Callable[[Path], int] = lambda p: shutil.disk_usage(p).free,
+    required: bool = False,
+    progress: Callable[[dict], None] | None = None,
+    failed: Callable[[BundleSpec, ModelAssetError], None] | None = None,
 ) -> int:
     """Fetch and verify each bundle independently; a failing bundle never blocks another. An optional bundle's
-    failure (the duration head) is reported as a warning and does not change the exit code."""
+    failure (the duration head) is reported as a warning and does not change the exit code, unless ``required``
+    (an operation that needs every named bundle: the Cast's training). ``progress``: :func:`fetch_bundle`'s;
+    ``failed``: told each bundle's failure."""
     lock = ModelLock.load(lock_path)
     manifest = read_bundle_manifest(manifest_path)
     codes: list[int] = []
@@ -352,12 +403,13 @@ def run_fetch(
             return local_file(downloaded_root, spec, item.path, records.get(item.path))
 
         try:
-            result = fetch_bundle(
-                spec, lock, lambda: lock.save(lock_path), bundle_dir, hub, log=log, disk_free=disk_free, found=found
-            )
+            result = fetch_bundle(spec, lock, lambda: lock.save(lock_path), bundle_dir, hub, log=log,
+                                  disk_free=disk_free, found=found, progress=progress)  # fmt: skip
         except ModelAssetError as exc:
             manifest.pop(spec.name, None)
-            if spec.optional:  # reported, but the app runs without it (its documented fallback)
+            if failed is not None:
+                failed(spec, exc)
+            if spec.optional and not required:  # reported, but the app runs without it (its documented fallback)
                 error(f"[models] {spec.name}: WARNING (optional, the app runs without it): {exc}")
                 continue
             error(f"[models] {spec.name}: ERROR: {exc}")
