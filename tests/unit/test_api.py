@@ -285,6 +285,18 @@ def test_built_web_dist_is_served_with_the_cookie(rig, tmp_path) -> None:
     assert asset.status_code == 200 and asset.text == "console.log(1)"
 
 
+def test_the_page_has_an_icon_so_no_page_load_asks_for_a_missing_favicon(rig, tmp_path) -> None:
+    """W4: every page load's /favicon.ico was a 404 (built or not)."""
+    for dist in (rig.settings.repo_root / "no-dist", tmp_path / "dist"):
+        dist.mkdir(parents=True, exist_ok=True)
+        with TestClient(rig.app(web_dist=dist), base_url=BASE) as c:
+            ico, svg = c.get("/favicon.ico"), c.get("/favicon.svg")
+        for icon in (ico, svg):
+            assert icon.status_code == 200 and icon.headers["content-type"].startswith("image/svg+xml")
+            assert icon.content.startswith(b"<svg ") and len(icon.content) < 2048
+    assert '<link rel="icon" type="image/svg+xml" href="/favicon.svg" />' in (REPO / "web" / "index.html").read_text("utf-8")
+
+
 def test_server_binds_ipv4_loopback_only() -> None:
     config = uvicorn_config(load_settings(port=8766))
     assert config.host == "127.0.0.1"

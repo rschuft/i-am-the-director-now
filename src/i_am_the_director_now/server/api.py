@@ -230,6 +230,7 @@ _PLACEHOLDER_PAGE = """<!doctype html>
 <body><h1>I Am the Director Now</h1><p>Placeholder loopback application: the player
 (web/dist) is not built yet. The API is available under /api/.</p></body></html>
 """
+FAVICON_FILE = Path(__file__).with_name("favicon.svg")  # W4: served as /favicon.ico and /favicon.svg
 
 JSON_BODY_LIMIT = 64 << 10
 PROMPT_BODY_LIMIT = 256 << 10  # a 12000-character prompt, JSON-escaped (\uXXXX) at worst 6 bytes a character
@@ -1475,6 +1476,13 @@ def create_app(
         if index_file.is_file():
             return FileResponse(index_file, media_type="text/html", headers=headers)
         return HTMLResponse(_PLACEHOLDER_PAGE, headers=headers)
+
+    # W4: the page's icon (every page load asked for /favicon.ico and got a 404); one small SVG, both names.
+    @app.get("/favicon.ico", include_in_schema=False)
+    @app.get("/favicon.svg", include_in_schema=False)
+    def favicon() -> Response:
+        return FileResponse(FAVICON_FILE, media_type="image/svg+xml",
+                            headers={"Cache-Control": "max-age=86400", "X-Content-Type-Options": "nosniff"})  # fmt: skip
 
     @app.get("/api/health")
     def health() -> JSONResponse:
