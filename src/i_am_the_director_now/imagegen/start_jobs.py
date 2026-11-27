@@ -109,21 +109,6 @@ GREEN_CAVEAT = "If the sides look wrong, try Blurred sides."  # post-S13 F4
 # Generate with actors passed S1b's test with the reworded prompt file (the actor once in 4 of 4, identity S >= T in
 # 4 of 4; dev/start_s1/RESULTS.md, section S1b): no caveat (None; the panel shows one only when this names one).
 ACTORS_CAVEAT: str | None = None
-# Post-S13 S1b: Fit through the family's inpainting pipeline (``imagegen/driver.py``: the margins masked, the photo's
-# latents kept) instead of an edit of the grey canvas. Measured and NOT adopted (dev/start_s1/RESULTS.md, section S1b:
-# seams in 4 of 4 with both models; klein left grey veils, Qwen's inpainting pipeline duplicated the person), so Fit
-# stays on S1's edit path; a runner can still switch it on (``fit_inpaint``), as the measurement did.
-FIT_INPAINT = False
-INPAINT_STRENGTH = 1.0  # the pipelines' documented inpainting examples: the masked margins start from pure noise
-# Post-S13 F1: what the inpainting canvas's margins hold (``start_compose.MARGIN_FILLS``). Grey (S1's) until F1's
-# predeclared measurement says otherwise (dev/start_s1/PREDECLARED.md, addendum F1); the edit path takes grey only.
-FIT_FILL = start_compose.GREY
-# Post-S13 F1b: the picture Qwen-Image-Edit's prompt is encoded with on the inpainting path: the canvas (S1b's, the
-# default) or the photo alone (the inpainting canvas, mask and latents unchanged; FLUX.2 [klein]'s prompt reads no picture).
-CANVAS, PHOTO = "canvas", "photo"
-PROMPT_PICTURES = (CANVAS, PHOTO)
-FIT_PROMPT_PICTURE = CANVAS
-FIT_BLEND_PX = start_compose.BLEND_PX  # post-S13 F1b part C: the blend band (canvas pixels; 0 = S1's hard edge)
 # Post-S13 F3: Fit's outpaint with fal's green-border outpainting LoRA for FLUX.2 [klein] (``detect.OUTPAINT``,
 # ``recipe.OUTPAINT_*``): the photo on a pure-green canvas (``start_compose.green_canvas``), the klein edit pipeline with
 # the LoRA fused at the card's scale, its instance prompt, the family's steps; margins wider than
@@ -314,8 +299,6 @@ class StartImageRunner:
                  spawn: Callable[..., Any] = ManagedChild, scan: Callable[[Any], detect.ImageModels] | None = None,
                  python: Path | None = None, poll_s: float = 0.5, store: Any = None,
                  cutout_model: Callable[[Any], Any] = jobs.default_cutout_model,
-                 fit_inpaint: bool | None = None, fit_fill: str | None = None,
-                 fit_prompt_picture: str | None = None, fit_blend_px: int | None = None,
                  fit_green: bool | None = None, fit_green_max_margin: Any = _UNSET,
                  fit_green_blend_px: int | None = None, fit_green_tone: Any = _UNSET) -> None:  # fmt: skip
         self.settings = settings
@@ -329,22 +312,6 @@ class StartImageRunner:
         self.fit_green_blend_px = FIT_GREEN_BLEND_PX if fit_green_blend_px is None else int(fit_green_blend_px)
         if self.fit_green_blend_px < 0:
             raise ValueError("the blend band is not negative")
-        self.fit_inpaint = FIT_INPAINT if fit_inpaint is None else bool(fit_inpaint)
-        self.fit_fill = FIT_FILL if fit_fill is None else fit_fill
-        if self.fit_fill not in start_compose.MARGIN_FILLS:
-            raise ValueError(f"no margin fill {self.fit_fill!r}")
-        if self.fit_fill != start_compose.GREY and not self.fit_inpaint:
-            raise ValueError("a margin fill other than grey needs the inpainting path (the edit prompt names grey bands)")
-        self.fit_prompt_picture = FIT_PROMPT_PICTURE if fit_prompt_picture is None else fit_prompt_picture
-        if self.fit_prompt_picture not in PROMPT_PICTURES:
-            raise ValueError(f"no prompt picture {self.fit_prompt_picture!r}")
-        if self.fit_prompt_picture != CANVAS and not self.fit_inpaint:
-            raise ValueError("a prompt read from the photo alone needs the inpainting path")
-        self.fit_blend_px = FIT_BLEND_PX if fit_blend_px is None else int(fit_blend_px)
-        if self.fit_blend_px < 0:
-            raise ValueError("the blend band is not negative")
-        if self.fit_blend_px and not self.fit_inpaint:
-            raise ValueError("a blend band needs the inpainting path (the model repaints the band)")
         self.host = host
         self.root = Path(root)
         self.actors = actors
@@ -743,7 +710,6 @@ class StartImageRunner:
         inputs.mkdir(parents=True, exist_ok=True)
         images: list[str] = []
         names: list[str] = []
-        inpaint: dict[str, Any] | None = None
         green = live.mode == FIT and chosen.outpaint is not None  # post-S13 F3: the green-border LoRA path
         passes: list[start_compose.OutpaintPass] = []
         if green:
@@ -755,21 +721,9 @@ class StartImageRunner:
             assert live.fit is not None
             template = start_prompts.load(library, start_prompts.FIT_TASK)
             with Image.open(live.folder / SOURCE_FILE) as opened:
-                canvas = start_compose.model_canvas(opened.convert("RGB"), live.fit, (ew, eh), self.fit_fill)
+                canvas = start_compose.model_canvas(opened.convert("RGB"), live.fit, (ew, eh))
             images.append(str(start_compose.save_png(canvas, inputs / "canvas.png")))
             prompt = start_prompts.fit_prompt(template, fam.picture_word, live.fit.sides or "")
-            if self.fit_inpaint:
-                overlap = self.fit_blend_px or start_compose.INPAINT_OVERLAP_PX  # F1b part C: the band is repainted
-                mask = start_compose.inpaint_mask(live.fit, (ew, eh), overlap)
-                mask_path = inputs / "mask.png"
-                mask.save(mask_path, format="PNG")
-                inpaint = {"mask": str(mask_path), "strength": INPAINT_STRENGTH}
-                if self.fit_prompt_picture == PHOTO:  # post-S13 F1b: Qwen's prompt encoded from the photo alone
-                    if model.family == "qwen-image-edit":
-                        inpaint["prompt_image"] = str(live.folder / SOURCE_FILE)
-                    else:
-                        notes.append(f"the {detect.FAMILIES[model.family].label} prompt reads no picture: the "
-                                     "photo-only prompt does not apply")  # fmt: skip
         else:
             template = start_prompts.load(library, start_prompts.GENERATE_TASK)
             live.sources_plan = self._sources_plan(live)
@@ -786,8 +740,6 @@ class StartImageRunner:
         view = {"kind": live.mode, "seed": seed, "prompt": prompt, "width": ew, "height": eh, "steps": steps,
                 "true_cfg": true_cfg, "guidance": fam.guidance, "negative": negative, "images": images,
                 "output": str(live.folder / f"model-{live.mode}.png")}  # fmt: skip
-        if inpaint is not None:
-            view.update(inpaint)
         views = [view]
         if green:  # one view per pass; each pass's canvas is built by the driver from the photo or the previous output
             views, previous = [], str(live.folder / SOURCE_FILE)
@@ -804,7 +756,6 @@ class StartImageRunner:
                 previous = views[-1]["output"]
             live.steps = steps * len(passes)
         job = {"family": model.family, "model": model.to_json(), "loras": loras, "views": views,
-               "inpaint": inpaint is not None,
                "scheduler": sample["scheduler"], "scheduler_from": sample["scheduler_from"],
                "headroom_gib": jobs.HEADROOM_GIB, "use": chosen.use, "loras_skipped": recipe.skipped_record(chosen),
                "recipe": {"id": RECIPE_ID, "mode": live.mode, "family": model.family, "steps": steps,
@@ -833,16 +784,8 @@ class StartImageRunner:
         elif live.mode == FIT:
             assert live.fit is not None
             live.record.update(live.fit.record(), fit_mode=OUTPAINT)
-            grey = self.fit_fill == start_compose.GREY
-            if not grey:  # post-S13 F1: the record names the fill (a grey record is as before)
-                live.record["margin_fill"] = start_compose.fill_record(self.fit_fill)
-            live.record.update(source_sha256=live.source_sha256, fill=list(start_compose.FILL) if grey else None,
-                               canvas_box=list(live.fit.scaled(ew, eh)), fit_path="inpaint" if inpaint else "edit",
-                               inpaint=None if inpaint is None else {
-                                   "strength": inpaint["strength"],
-                                   "overlap_px": self.fit_blend_px or start_compose.INPAINT_OVERLAP_PX,
-                                   **({"prompt_picture": PHOTO} if "prompt_image" in inpaint else {})}
-                               )  # fmt: skip
+            live.record.update(source_sha256=live.source_sha256, fill=list(start_compose.FILL),
+                               canvas_box=list(live.fit.scaled(ew, eh)), fit_path="edit")  # fmt: skip
         else:
             live.record["text"] = live.text
         return job
@@ -957,15 +900,15 @@ class StartImageRunner:
             with Image.open(live.folder / SOURCE_FILE) as opened:
                 original = start_compose.original_pixels(opened.convert("RGB"), live.fit)
             green = live.record.get("fit_path") == "green"
-            blend = self.fit_green_blend_px if green else self.fit_blend_px
+            blend = self.fit_green_blend_px if green else 0  # the edit path: the seam blend, no band
             if green:  # post-S13 F3/F3b: scaled to the scene, matched to the photo when FIT_GREEN_TONE says so
                 final, info = start_compose.green_composite(made, original, live.fit, blend, self.fit_green_tone)
                 band, seam = info["band"], info["seam"]
                 if "tone" in info:
                     live.record["tone"] = info["tone"]
             else:
-                band = start_compose.band_px(live.fit, edit_size(width, height), blend)
-                final, seam = start_compose.composite(made, original, live.fit, band=band)
+                band = 0
+                final, seam = start_compose.composite(made, original, live.fit)
             live.record["seam"] = seam
             if blend:  # post-S13 F1b part C / F3 (a record without a band is as before)
                 live.record["blend"] = {"canvas_px": blend, "scene_px": band, "ramp": start_compose.RAMP}

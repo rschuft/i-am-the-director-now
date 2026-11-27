@@ -273,7 +273,7 @@ def test_fits_outpaint_on_the_green_path_fuses_only_the_outpaint_lora_and_blends
     job = proc.job
     assert job["family"] == "flux2-klein" and job["model"]["id"] == KLEIN and job["use"] == "fit"
     assert [(x["id"], x["role"], x["strength"]) for x in job["loras"]] == [("outpaint", "outpaint", 1.1)]
-    assert {x["id"] for x in job["loras_skipped"]} == {"t2i"} and job["inpaint"] is False and job["prompts"] is None
+    assert {x["id"] for x in job["loras_skipped"]} == {"t2i"} and "inpaint" not in job and job["prompts"] is None
     fit = fit_box(*src, *SIZE)
     plan = start_compose.outpaint_passes(fit, max_margin)
     assert len(job["views"]) == len(plan) == passes

@@ -113,16 +113,14 @@ def _settings(tmp_path: Path):
                           "guidance_override_dir": tmp_path / "config" / "guidance"})()  # fmt: skip
 
 
-def _runner(tmp_path, *, script=paints, host=None, slot_kw=None, prefs=None, seen=None, cutout=None, actors=True,
-            fit_inpaint=None, fit_fill=None, fit_prompt_picture=None, fit_blend_px=None):
+def _runner(tmp_path, *, script=paints, host=None, slot_kw=None, prefs=None, seen=None, cutout=None, actors=True):
     slot = fakes.image_slot(tmp_path / "models", **({"lora": False} | (slot_kw or {})))
     host = host or fakes.Host()
     runner = start_jobs.StartImageRunner(
         _settings(tmp_path), host, root=tmp_path / "media" / "start-images",
         actors=Sink(tmp_path / "cast") if actors else None, spawn=fakes.spawner(script, seen=seen),
         scan=lambda s: detect.scan(slot), poll_s=0.01, store=Store(prefs),
-        cutout_model=cutout or (lambda s: fakes.NO_CUTOUT_MODEL), fit_inpaint=fit_inpaint,
-        fit_fill=fit_fill, fit_prompt_picture=fit_prompt_picture, fit_blend_px=fit_blend_px)  # fmt: skip
+        cutout_model=cutout or (lambda s: fakes.NO_CUTOUT_MODEL))  # fmt: skip
     return runner, host
 
 
@@ -264,33 +262,6 @@ def test_the_seam_blend_is_confined_to_the_margin_next_to_the_photo() -> None:
                                                                                     1 / (feather + 1), 0.0]
 
 
-def test_the_inpainting_mask_paints_the_side_margins_and_16_px_into_the_photo() -> None:
-    fit = fit_box(768, 1344, *SIZE)
-    canvas = edit_size(*SIZE)
-    mask = start_compose.inpaint_mask(fit, canvas)
-    assert mask.mode == "L" and mask.size == canvas and set(np.unique(np.asarray(mask))) == {0, 255}
-    left, top, right, bottom = fit.scaled(*canvas)
-    ov = start_compose.INPAINT_OVERLAP_PX
-    assert ov <= 16
-    arr = np.asarray(mask)
-    kept = np.argwhere(arr == 0)
-    assert (kept[:, 1].min(), kept[:, 1].max() + 1) == (left + ov, right - ov)  # the photo, less the overlap
-    assert (kept[:, 0].min(), kept[:, 0].max() + 1) == (0, canvas[1]) and (arr[:, left + ov: right - ov] == 0).all()
-    assert (arr[:, : left + ov] == 255).all() and (arr[:, right - ov:] == 255).all()  # margins + overlap: painted
-
-
-def test_the_inpainting_mask_paints_top_and_bottom_margins_and_never_an_exact_fit() -> None:
-    fit = fit_box(1344, 768, 448, 768)
-    mask = np.asarray(start_compose.inpaint_mask(fit, (448, 768), overlap=8))
-    rows = np.argwhere((mask == 0).all(axis=1))[:, 0]
-    assert (rows.min(), rows.max() + 1) == (fit.y + 8, fit.y + fit.h - 8) and (mask[: fit.y + 8] == 255).all()
-    assert (mask[:, 0][rows] == 0).all()  # the photo spans the canvas across: no overlap at its sides
-    tiny = fit_box(1000, 1001, 768, 448)  # a box narrower than twice the overlap still keeps its middle
-    assert (np.asarray(start_compose.inpaint_mask(tiny, SIZE, overlap=400)) == 0).any()
-    with pytest.raises(ValueError):
-        start_compose.inpaint_mask(fit_box(1536, 896, *SIZE), SIZE)
-
-
 # --- the margin fills (post-S13 F1) ------------------------------------------------------------------------------------
 
 
@@ -309,102 +280,20 @@ def _outside(box, size):
     return ~inside
 
 
-def test_the_default_canvas_is_s1s_grey_canvas_and_an_unknown_fill_is_refused() -> None:
+def test_the_models_canvas_is_the_photo_in_its_box_on_plain_grey() -> None:
     for photo, fit, size in _fill_cases():
         left, top, right, bottom = fit.scaled(*size)
-        s1 = Image.new("RGB", size, start_compose.FILL)  # S1's canvas, as S1 built it
-        s1.paste(photo.resize((right - left, bottom - top), Image.Resampling.LANCZOS), (left, top))
-        assert start_compose.model_canvas(photo, fit, size).tobytes() == s1.tobytes()
-        assert start_compose.model_canvas(photo, fit, size, start_compose.GREY).tobytes() == s1.tobytes()
-        scaled = photo.resize((right - left, bottom - top), Image.Resampling.LANCZOS)
-        assert start_compose.margin_filled(scaled, (left, top, right, bottom), size, "grey").tobytes() == s1.tobytes()
-    assert start_compose.MARGIN_FILLS == ("grey", "blank", "noise", "palette", "edge")
-    with pytest.raises(ValueError, match="no margin fill"):
-        start_compose.model_canvas(photo, fit, size, "white")
-    with pytest.raises(ValueError, match="not its box's size"):
-        start_compose.margin_filled(Image.new("RGB", (10, 10)), (0, 0, 20, 20), (40, 40), "noise")
-
-
-def test_every_margin_fill_keeps_the_photos_box_bit_exact_and_fills_only_the_margins() -> None:
-    for photo, fit, size in _fill_cases():
-        box = fit.scaled(*size)
-        outside = _outside(box, size)
-        grey = np.asarray(start_compose.model_canvas(photo, fit, size))
-        assert outside.sum() > 0 and (grey[outside] == 128).all()
-        for fill in start_compose.MARGIN_FILLS:
-            canvas = start_compose.model_canvas(photo, fit, size, fill)
-            assert canvas.size == size and canvas.mode == "RGB"
-            arr = np.asarray(canvas)
-            assert canvas.crop(box).tobytes() == Image.fromarray(grey).crop(box).tobytes()  # the photo, bit for bit
-            if fill == "blank":
-                assert (arr[outside] == start_compose.BLANK_RGB).all()
-            elif fill != "grey":
-                margins = arr[outside]
-                assert not (margins == 128).all(axis=1).all() and len(np.unique(margins, axis=0)) > 100
-
-
-def test_noise_and_palette_margins_are_fixed_by_their_seed_and_the_others_take_none() -> None:
-    photo, fit, size = _fill_cases()[0]
-    for fill in start_compose.MARGIN_FILLS:
-        a = start_compose.model_canvas(photo, fit, size, fill).tobytes()
-        assert a == start_compose.model_canvas(photo, fit, size, fill, seed=start_compose.FILL_SEED).tobytes()
-        other = start_compose.model_canvas(photo, fit, size, fill, seed=start_compose.FILL_SEED + 1).tobytes()
-        assert (a != other) == (fill in ("noise", "palette"))
-
-
-def test_noise_is_uniform_and_palette_draws_only_the_photos_own_colours() -> None:
-    photo, fit, size = _fill_cases()[0]
-    box = fit.scaled(*size)
-    outside = _outside(box, size)
-    noise = np.asarray(start_compose.model_canvas(photo, fit, size, "noise"))[outside]
-    assert noise.min() == 0 and noise.max() == 255 and abs(float(noise.mean()) - 127.5) < 1.0
-    colours = [(200, 30, 30), (30, 200, 30), (30, 30, 200), (240, 240, 240)]
-    stripes = np.zeros((1344, 768, 3), dtype=np.uint8)
-    bounds = (0, 168, 504, 840, 1344)  # four bands, the last three each twice as tall as the first
-    for n, colour in enumerate(colours):
-        stripes[bounds[n]:bounds[n + 1]] = colour
-    canvas = start_compose.model_canvas(Image.fromarray(stripes), fit, size, "palette")
-    scaled = np.asarray(canvas.crop(box)).reshape(-1, 3)
-    drawn = np.asarray(canvas)[outside]
-    assert {tuple(c) for c in np.unique(drawn, axis=0)} <= {tuple(c) for c in np.unique(scaled, axis=0)}
-    share = (drawn == colours[0]).all(axis=1).mean()  # each drawn as often as it covers the photo
-    assert abs(share - (scaled == colours[0]).all(axis=1).mean()) < 0.01
-
-
-def test_edge_stretches_the_photos_outer_columns_outward_and_blurs_them() -> None:
-    _, fit, size = _fill_cases()[0]
-    left, top, right, bottom = fit.scaled(*size)
-    photo = np.zeros((1344, 768, 3), dtype=np.uint8)
-    photo[:, :] = (0, 255, 0)
-    photo[:672, :8], photo[672:, :8] = (255, 0, 0), (0, 0, 255)  # the left edge: red above, blue below
-    photo[:, -8:] = (255, 255, 0)  # the right edge: yellow
-    canvas = start_compose.model_canvas(Image.fromarray(photo), fit, size, "edge")
-    arr = np.asarray(canvas, dtype=np.int16)
-    scaled = np.asarray(canvas.crop((left, top, right, bottom)), dtype=np.int16)
-    far = left // 2  # halfway out in the left margin
-    blur = start_compose.EDGE_BLUR_PX
-    top_row, bottom_row = 100, size[1] - 100
-    assert np.abs(arr[top_row, far] - scaled[top_row, 0]).max() <= 3  # the edge colour, carried outward
-    assert np.abs(arr[bottom_row, far] - scaled[bottom_row, 0]).max() <= 3
-    assert np.abs(arr[top_row, right + (size[0] - right) // 2] - scaled[top_row, -1]).max() <= 3
-    middle = arr[size[1] // 2 - blur // 2: size[1] // 2 + blur // 2, far]  # across red/blue: a blurred blend
-    assert (middle[:, 0] > 40).all() and (middle[:, 2] > 40).all()
-    assert canvas.crop((left, top, right, bottom)).tobytes() == start_compose.model_canvas(
-        Image.fromarray(photo), fit, size).crop((left, top, right, bottom)).tobytes()
-
-
-def test_a_fill_record_names_the_fill_and_its_settings() -> None:
-    assert start_compose.fill_record("blank") == {"kind": "blank", "rgb": [0, 0, 0]}
-    assert start_compose.fill_record("noise") == {"kind": "noise", "seed": start_compose.FILL_SEED}
-    assert start_compose.fill_record("palette") == {"kind": "palette", "seed": start_compose.FILL_SEED}
-    assert start_compose.fill_record("edge") == {"kind": "edge", "blur_px": start_compose.EDGE_BLUR_PX}
-    with pytest.raises(ValueError):
-        start_compose.fill_record("white")
+        expected = Image.new("RGB", size, start_compose.FILL)
+        expected.paste(photo.resize((right - left, bottom - top), Image.Resampling.LANCZOS), (left, top))
+        canvas = start_compose.model_canvas(photo, fit, size)
+        assert canvas.tobytes() == expected.tobytes()
+        outside = _outside((left, top, right, bottom), size)
+        assert outside.sum() > 0 and (np.asarray(canvas)[outside] == 128).all()
 
 
 def test_the_blend_band_cross_fades_inside_the_box_and_keeps_the_rest_of_the_photo_exact() -> None:
     fit, original, model = _composite_case()  # side margins
-    assert start_compose.BLEND_PX == 0 and start_compose.band_px(fit, (1344, 784), 0) == 0
+    assert start_compose.band_px(fit, (1344, 784), 0) == 0
     band = start_compose.band_px(fit, (1344, 784), 64)
     assert band == 64 * 768 // 1344 == 36
     ramp = start_compose.band_ramp(band)
@@ -607,195 +496,23 @@ def test_the_fit_mode_is_a_preference_kept_across_launches(tmp_path) -> None:
     assert plain.set_fit_mode(OUT)["fit_mode"] == "outpaint"  # without a store: kept for this launch
 
 
-def paints_masked(proc) -> None:
-    """:func:`paints`, keeping the mask it was sent (the job's inputs go when it ends)."""
-    plan = proc.job["views"][0]
-    proc.mask = None
-    if plan.get("mask"):
-        with Image.open(plan["mask"]) as mask:
-            proc.mask = mask.copy()
+def paints_canvas(proc) -> None:
+    """:func:`paints`, keeping the canvas it was sent (the job's inputs go when it ends)."""
+    with Image.open(proc.job["views"][0]["images"][0]) as canvas:
+        proc.canvas = canvas.convert("RGB").copy()
     paints(proc)
 
 
-@pytest.mark.parametrize("family", ["flux2-klein", "qwen-image-edit"])
-def test_fit_by_inpainting_sends_the_canvas_with_its_margin_mask_and_still_puts_the_original_pixels_back(tmp_path,
-                                                                                                       family) -> None:
+def test_fit_edits_the_grey_canvas_without_a_mask(tmp_path) -> None:
     seen = []
-    only = {"qwen": False} if family == "flux2-klein" else {"flux": False, "lightning": True}
-    runner, _ = _runner(tmp_path, seen=seen, script=paints_masked, slot_kw=only, fit_inpaint=True)
-    photo = _photo(tmp_path / "tall.png")
-    runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo)
-    _wait(runner)
-    assert runner.view()["last"]["state"] == "done"
-    job = seen[0].job
-    (plan,) = job["views"]
-    ew, eh = edit_size(*SIZE)
-    fit = fit_box(768, 1344, *SIZE)
-    assert job["family"] == family and job["inpaint"] is True and len(plan["images"]) == 1
-    assert plan["strength"] == start_jobs.INPAINT_STRENGTH == 1.0 and plan["mask"].endswith("mask.png")
-    assert seen[0].mask.tobytes() == start_compose.inpaint_mask(fit, (ew, eh)).tobytes()  # exactly the margin mask
-    assert plan["steps"] == (4 if family == "flux2-klein" else 8)  # the family's own steps (Lightning: 8)
-    path, record = runner.take(runner.view()["result"]["job_id"], SIZE)
-    original = start_compose.original_pixels(anchors.decode_upload(photo), fit)
-    with Image.open(path) as made:
-        assert made.crop(fit.box()).tobytes() == original.tobytes()  # bit for bit, as without inpainting
-    assert record["fit_path"] == "inpaint" and record["inpaint"] == {"strength": 1.0,
-                                                                     "overlap_px": start_compose.INPAINT_OVERLAP_PX}
-    assert not (path.parent / "inputs").exists()
-
-
-def test_the_driver_reads_an_inpainting_views_one_picture_and_its_mask(tmp_path) -> None:
-    from i_am_the_director_now.imagegen import driver
-
-    fit = fit_box(768, 1344, *SIZE)
-    canvas = tmp_path / "canvas.png"
-    Image.new("RGB", (1344, 784), start_compose.FILL).save(canvas)
-    mask = tmp_path / "mask.png"
-    start_compose.inpaint_mask(fit, (1344, 784)).save(mask)
-    image, mask_image = driver.inpaint_inputs({"images": [str(canvas)], "mask": str(mask)})
-    assert image.mode == "RGB" and mask_image.mode == "L" and mask_image.size == image.size == (1344, 784)
-    with pytest.raises(ValueError, match="exactly one picture"):
-        driver.inpaint_inputs({"images": [str(canvas), str(canvas)], "mask": str(mask)})
-    small = tmp_path / "small.png"
-    Image.new("L", (64, 64)).save(small)
-    with pytest.raises(ValueError, match="not the picture's size"):
-        driver.inpaint_inputs({"images": [str(canvas)], "mask": str(small)})
-
-
-def test_fit_edits_the_grey_canvas_without_a_mask_until_inpainting_is_switched_on(tmp_path) -> None:
-    seen = []
-    runner, _ = _runner(tmp_path, seen=seen, script=paints_masked)
-    assert runner.fit_inpaint is start_jobs.FIT_INPAINT
-    runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=_photo(tmp_path / "tall.png"))
-    _wait(runner)
-    job = seen[0].job
-    if start_jobs.FIT_INPAINT:
-        assert job["inpaint"] is True and seen[0].mask is not None
-    else:
-        assert job["inpaint"] is False and "mask" not in job["views"][0] and seen[0].mask is None
-        assert runner.view()["result"] and runner.take(runner.view()["result"]["job_id"], SIZE)[1]["fit_path"] == "edit"
-    off, _ = _runner(tmp_path / "off", seen=seen, script=paints_masked, fit_inpaint=False)
-    off.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=_photo(tmp_path / "tall.png"))
-    _wait(off)
-    assert seen[-1].job["inpaint"] is False and seen[-1].mask is None
-
-
-def paints_canvas(proc) -> None:
-    """:func:`paints_masked`, keeping the canvas it was sent (the job's inputs go when it ends)."""
-    with Image.open(proc.job["views"][0]["images"][0]) as canvas:
-        proc.canvas = canvas.convert("RGB").copy()
-    paints_masked(proc)
-
-
-def test_fit_by_inpainting_sends_the_canvas_with_its_margin_fill_and_records_it(tmp_path) -> None:
-    assert start_jobs.FIT_FILL == start_compose.GREY  # until F1's rule says otherwise
-    photo = _photo(tmp_path / "tall.png")
-    fit = fit_box(768, 1344, *SIZE)
-    ew, eh = edit_size(*SIZE)
-    original = start_compose.original_pixels(anchors.decode_upload(photo), fit)
-    with Image.open(tmp_path / "tall.png") as opened:
-        expected_grey = start_compose.model_canvas(opened.convert("RGB"), fit, (ew, eh))
-    for fill in start_compose.MARGIN_FILLS:
-        seen = []
-        runner, _ = _runner(tmp_path / fill, seen=seen, script=paints_canvas, slot_kw={"qwen": False}, fit_inpaint=True,
-                            fit_fill=fill)  # fmt: skip
-        assert runner.fit_fill == fill
-        runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo)
-        _wait(runner)
-        assert runner.view()["last"]["state"] == "done"
-        with Image.open(photo) as opened:
-            expected = start_compose.model_canvas(opened.convert("RGB"), fit, (ew, eh), fill)
-        assert seen[0].canvas.tobytes() == expected.tobytes()  # the canvas, filled as the fill says
-        box = fit.scaled(ew, eh)
-        assert seen[0].canvas.crop(box).tobytes() == expected_grey.crop(box).tobytes()  # the photo as on S1's canvas
-        assert seen[0].mask.tobytes() == start_compose.inpaint_mask(fit, (ew, eh)).tobytes()  # the mask unchanged
-        path, record = runner.take(runner.view()["result"]["job_id"], SIZE)
-        with Image.open(path) as made:
-            assert made.crop(fit.box()).tobytes() == original.tobytes()  # bit for bit
-        if fill == start_compose.GREY:  # S1b's record, unchanged
-            assert record["fill"] == [128, 128, 128] and "margin_fill" not in record
-        else:
-            assert record["fill"] is None and record["margin_fill"] == start_compose.fill_record(fill)
-
-
-def test_qwens_prompt_can_be_read_from_the_photo_alone_on_the_inpainting_path(tmp_path) -> None:
-    assert start_jobs.FIT_PROMPT_PICTURE == "canvas"  # S1b's: the prompt encoded with the canvas
-    photo = _photo(tmp_path / "tall.png")
-    seen = []
-    runner, _ = _runner(tmp_path / "q", seen=seen, script=paints_masked, slot_kw={"flux": False, "lightning": True},
-                        fit_inpaint=True, fit_fill="blank", fit_prompt_picture="photo")  # fmt: skip
-    runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo)
-    _wait(runner)
-    (plan,) = seen[0].job["views"]
-    assert seen[0].job["family"] == "qwen-image-edit" and plan["prompt_image"].endswith("source.png")
-    assert len(plan["images"]) == 1 and plan["images"][0].endswith("canvas.png")  # the canvas is still the picture
-    path, record = runner.take(runner.view()["result"]["job_id"], SIZE)
-    assert record["inpaint"]["prompt_picture"] == "photo" and record["margin_fill"]["kind"] == "blank"
-    seen.clear()
-    klein, _ = _runner(tmp_path / "k", seen=seen, script=paints_masked, slot_kw={"qwen": False}, fit_inpaint=True,
-                       fit_prompt_picture="photo")  # fmt: skip
-    klein.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo)
-    _wait(klein)
-    assert "prompt_image" not in seen[0].job["views"][0]
-    assert any("reads no picture" in n for n in seen[0].job["selection_notes"])
-    seen.clear()
-    canvas, _ = _runner(tmp_path / "c", seen=seen, script=paints_masked, slot_kw={"flux": False, "lightning": True},
-                        fit_inpaint=True)  # fmt: skip
-    canvas.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo)
-    _wait(canvas)
-    assert "prompt_image" not in seen[0].job["views"][0]
-    assert "prompt_picture" not in canvas.take(canvas.view()["result"]["job_id"], SIZE)[1]["inpaint"]  # as S1b's
-    with pytest.raises(ValueError, match="needs the inpainting path"):
-        _runner(tmp_path / "e", fit_inpaint=False, fit_prompt_picture="photo")
-    with pytest.raises(ValueError, match="no prompt picture"):
-        _runner(tmp_path / "f", fit_inpaint=True, fit_prompt_picture="both")
-
-
-def test_fit_with_a_blend_band_masks_the_band_and_cross_fades_it_in_the_composite(tmp_path) -> None:
-    assert start_jobs.FIT_BLEND_PX == 0  # S1's hard edge by default
-    photo = _photo(tmp_path / "tall.png")
-    seen = []
-    runner, _ = _runner(tmp_path / "b", seen=seen, script=paints_canvas, slot_kw={"qwen": False}, fit_inpaint=True,
-                        fit_fill="blank", fit_blend_px=64)  # fmt: skip
-    runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo)
-    _wait(runner)
-    fit = fit_box(768, 1344, *SIZE)
-    ew, eh = edit_size(*SIZE)
-    assert seen[0].mask.tobytes() == start_compose.inpaint_mask(fit, (ew, eh), 64).tobytes()  # 64 px into the photo
-    path, record = runner.take(runner.view()["result"]["job_id"], SIZE)
-    band = start_compose.band_px(fit, (ew, eh), 64)
-    assert record["blend"] == {"canvas_px": 64, "scene_px": band, "ramp": "cosine"} and record["seam"]["band_px"] == band
-    assert record["inpaint"]["overlap_px"] == 64
-    original = np.asarray(start_compose.original_pixels(anchors.decode_upload(photo), fit))
-    with Image.open(path) as made:
-        box = np.asarray(made.crop(fit.box()))
-        with Image.open(path.parent / "model-fit.png") as raw:
-            expected, _ = start_compose.composite(raw.convert("RGB"), Image.fromarray(original), fit, band=band)
-        assert made.tobytes() == expected.tobytes()  # exactly the declared composite
-    assert (box[:, band:fit.w - band] == original[:, band:fit.w - band]).all()  # box minus band: the original
-    assert not (box[:, :band] == original[:, :band]).all()  # the band: blended
-    with pytest.raises(ValueError, match="needs the inpainting path"):
-        _runner(tmp_path / "e", fit_inpaint=False, fit_blend_px=64)
-    seen.clear()
-    plain, _ = _runner(tmp_path / "p", seen=seen, script=paints_canvas, slot_kw={"qwen": False}, fit_inpaint=True)
-    plain.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=photo)
-    _wait(plain)
-    record = plain.take(plain.view()["result"]["job_id"], SIZE)[1]
-    assert "blend" not in record and record["inpaint"]["overlap_px"] == 16 and "band_px" not in record["seam"]
-
-
-def test_a_margin_fill_other_than_grey_needs_inpainting_and_an_unknown_one_is_refused(tmp_path) -> None:
-    with pytest.raises(ValueError, match="needs the inpainting path"):
-        _runner(tmp_path / "a", fit_inpaint=False, fit_fill="noise")
-    with pytest.raises(ValueError, match="no margin fill"):
-        _runner(tmp_path / "b", fit_inpaint=True, fit_fill="white")
-    seen = []
-    runner, _ = _runner(tmp_path / "c", seen=seen, script=paints_canvas, slot_kw={"qwen": False}, fit_inpaint=False)
-    assert runner.fit_fill == start_jobs.FIT_FILL == "grey"
+    runner, _ = _runner(tmp_path / "c", seen=seen, script=paints_canvas, slot_kw={"qwen": False})
     runner.start(start_jobs.FIT, size=SIZE, fit_mode=OUT, image=_photo(tmp_path / "tall.png"))
     _wait(runner)
     outside = _outside(fit_box(768, 1344, *SIZE).scaled(*edit_size(*SIZE)), edit_size(*SIZE))
-    assert (np.asarray(seen[0].canvas)[outside] == 128).all()  # the edit path: S1's grey canvas
+    assert (np.asarray(seen[0].canvas)[outside] == 128).all()  # the edit path: the grey canvas
+    assert "mask" not in seen[0].job["views"][0] and "inpaint" not in seen[0].job
+    record = runner.take(runner.view()["result"]["job_id"], SIZE)[1]
+    assert record["fit_path"] == "edit" and record["fill"] == [128, 128, 128] and "blend" not in record
 
 
 def test_fit_prefers_qwen_by_the_measurement_and_says_it_is_experimental(tmp_path) -> None:
