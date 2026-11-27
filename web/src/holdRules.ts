@@ -1,4 +1,4 @@
-// End-frame hold (post-S13 H1): the scene switch, the per-direction toggle and what the history says (pure).
+// End-frame hold: the scene switch, the per-direction toggle and what the history says (pure).
 // The UI calls it "Preserve styling" (Owner decision 2026-11-23); the code and the API keep "hold".
 
 export const HOLD_LABEL = "Preserve styling";

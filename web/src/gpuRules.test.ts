@@ -5,7 +5,7 @@ import { gpuIndicator, nextSceneIntent } from "./gpuRules";
 
 const idle: GpuView = { indicator: null, label: null, warm_up: null, serving: "ltx25-distilled@0123456789ab", outstanding: { bundle: null, klein: false }, last: null };
 
-describe("GPU lane indicator (post-S13 W1)", () => {
+describe("GPU lane indicator", () => {
   it("shows the warm-up, an early switch and an early image-model load, nothing when idle", () => {
     expect(gpuIndicator(idle)).toBeNull();
     expect(gpuIndicator(null)).toBeNull();

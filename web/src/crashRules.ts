@@ -1,4 +1,4 @@
-// A render cut off by a GPU worker crash or an app stop, Retry, and plain failure words (pure; post-S13 W3).
+// A render cut off by a GPU worker crash or an app stop, Retry, and plain failure words (pure).
 //
 // A render the video worker's crash (or the app's stop) cut off has not failed: the app restarts the worker at once,
 // loads the video model and runs the direction again by itself (once). The page says so in plain words; internal ids,

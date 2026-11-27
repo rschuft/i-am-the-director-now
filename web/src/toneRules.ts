@@ -1,4 +1,4 @@
-// Hold opening look (post-S13 T1): what the Settings switch and the direction hint say (pure).
+// Hold opening look: what the Settings switch and the direction hint say (pure).
 // The server's view carries the texts (domain/tone_hold.py); these are the fallbacks for an older server.
 
 export const TONE_HOLD_ON =

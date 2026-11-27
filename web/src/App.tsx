@@ -1,8 +1,8 @@
 // The single page: widescreen player, direction input underneath, small status with the render
-// progress, collapsed history, and a Settings window (prompts and the render size; post-S13 D-ui).
+// progress, collapsed history, and a Settings window (prompts and the render size).
 // No model screen, no chat, no inference knobs.
 //
-// Post-S13 D7 (Timeline): the scene list opens an earlier scene view-only in the same player (its own
+// The timeline: the scene list opens an earlier scene view-only in the same player (its own
 // playback state; the live scene keeps receiving its segments meanwhile), the history shows this scene or
 // every scene, and the player bar exports the scene on screen.
 
@@ -144,7 +144,7 @@ function DirectorSwitch({ on, onChange, testId }: { on: boolean; onChange: (on: 
   );
 }
 
-// --- the end-frame hold (post-S13 H1): the scene's switch and each direction's toggle ---------------------
+// --- the end-frame hold: the scene's switch and each direction's toggle ---------------------
 
 function HoldSwitch({
   on,
@@ -185,7 +185,7 @@ function HoldSwitch({
 
 export function App() {
   const live = usePlayback(); // the current scene
-  const archive = usePlayback(); // an earlier scene, watched view-only (post-S13 D7)
+  const archive = usePlayback(); // an earlier scene, watched view-only
   const [model, dispatch] = useSceneFeed(live.send);
   const [viewing, setViewing] = useState<SceneDetail | null>(null);
   const [viewError, setViewError] = useState<string | null>(null);
@@ -198,12 +198,12 @@ export function App() {
   }, []);
   usePlaybackLeases(heldMedia(playback.state));
   const [seedOpen, setSeedOpen] = useState(false);
-  // Post-S13 U2: every press of an "Add image" button shows the panel: in view, the focus on its "Choose image".
+  // Every press of an "Add image" button shows the panel: in view, the focus on its "Choose image".
   const [seedReveal, setSeedReveal] = useState(0);
   const seedChoose = useRef<HTMLButtonElement>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null); // a deep link's tab ("#settings/<tab>")
-  const [settingsPlace, setSettingsPlace] = useState<string | null>(null); // post-S13 U1: "#settings/models/<group>"
+  const [settingsPlace, setSettingsPlace] = useState<string | null>(null); // "#settings/models/<group>"
   useEffect(() => {
     const follow = () => {
       const target = tabFromHash(window.location.hash);
@@ -225,7 +225,7 @@ export function App() {
     }
   }, []);
   const [castOpen, setCastOpen] = useState(false);
-  const [deleting, setDeleting] = useState<DeleteTarget | null>(null); // post-S13 X1: the confirmation dialog
+  const [deleting, setDeleting] = useState<DeleteTarget | null>(null); // the confirmation dialog
   const [deletions, setDeletions] = useState(0); // bumped after each delete: the lists re-read
   const [directorOn, setDirectorOn] = useDirectorSwitch();
   const snapshot = model.snapshot;
@@ -233,12 +233,12 @@ export function App() {
   const hasScene = snapshot !== null && (snapshot.epoch_status === "initializing" || snapshot.epoch_status === "ready");
   const showSeed = !viewing && (seedOpen || (snapshot !== null && !hasScene));
   const shownEpoch = viewing ? viewing.scene.epoch : snapshot && snapshot.epoch > 0 ? snapshot.epoch : null;
-  // Post-S13 C2e: a LoRA loaded or bound by a training (also while the Cast is closed) reaches the scene pickers.
+  // A LoRA loaded or bound by a training (also while the Cast is closed) reaches the scene pickers.
   const lorasKey = (snapshot?.references?.loras ?? []).map((l) => l.id).join(",");
   useEffect(() => {
     if (lorasKey) void refreshCastActors();
   }, [lorasKey]);
-  // Post-S13 P1: one bar per direction that never goes backward (the last view is kept across a gap between parts).
+  // One bar per direction that never goes backward (the last view is kept across a gap between parts).
   const lastProgress = useRef<ProgressView | null>(null);
   const progress = advance(lastProgress.current, progressFor(snapshot));
   if (progress) lastProgress.current = progress;
@@ -269,8 +269,8 @@ export function App() {
     live.send({ type: "seek", bundleId: live.state.current }); // a fresh timeline from where it was
   }, [live]);
 
-  // Post-S13 W2: Stop clears the waiting directions (the segment being made still finishes); the queue strip then
-  // says how many were cleared. Post-S13 W3: only Stop - playing from a segment, Replay and watching another scene are
+  // Stop clears the waiting directions (the segment being made still finishes); the queue strip then
+  // says how many were cleared. Only Stop - playing from a segment, Replay and watching another scene are
   // playback and never touch generation, so they leave the queue alone.
   const [queueError, setQueueError] = useState<string | null>(null);
   const clearWaiting = useCallback(
@@ -321,7 +321,7 @@ export function App() {
     [shownEpoch, playback, openScene],
   );
 
-  // Post-S13 X1: after a delete the lists re-read; an earlier scene on screen closes (deleted) or reloads (changed).
+  // After a delete the lists re-read; an earlier scene on screen closes (deleted) or reloads (changed).
   // The current scene's player follows the server's ``history.deleted`` event (model.ts).
   const onDeleted = useCallback(
     (report: DeleteReport) => {
@@ -377,7 +377,7 @@ export function App() {
           hold={snapshot?.references?.identity_hold ?? null}
           onClose={() => {
             setCastOpen(false);
-            void refreshCastActors(); // post-S13 C2e: the scene pickers show the cast as it is now
+            void refreshCastActors(); // the scene pickers show the cast as it is now
             dispatch({ type: "resync" });
           }}
         />
@@ -431,7 +431,7 @@ export function App() {
           </p>
         )}
         {failed && <StartAgain view={failed} onStarted={started} />}
-        {/* Post-S13 W3: also while an earlier scene is watched: the current scene keeps generating behind it. */}
+        {/* Also while an earlier scene is watched: the current scene keeps generating behind it. */}
         <QueueStrip
           view={snapshot?.queue ?? null}
           error={queueError}
@@ -505,7 +505,7 @@ function StatusBar({ status, progress, snapshot, onSettings, onCast }: StatusBar
 }
 
 /** The current scene's render size (read-only; the size for the next scene is chosen in Settings). */
-// Post-S13 W1: the GPU lane works ahead of the next render (warming up, switching early, loading the image model).
+// The GPU lane works ahead of the next render (warming up, switching early, loading the image model).
 function GpuIndicator({ snapshot }: { snapshot: StateSnapshot | null }) {
   const shown = gpuIndicator(snapshot?.gpu);
   if (!shown) return null;
@@ -532,7 +532,7 @@ function Resolution({ snapshot }: { snapshot: StateSnapshot | null }) {
   );
 }
 
-/** Post-S13 W3: seconds since ``since`` (epoch ms), ticking once a second while ``on``. */
+/** Seconds since ``since`` (epoch ms), ticking once a second while ``on``. */
 function useElapsed(on: boolean, since: number | null | undefined): string | null {
   const [now, setNow] = useState(() => Date.now());
   const seen = useRef<number | null>(null);
@@ -548,7 +548,7 @@ function useElapsed(on: boolean, since: number | null | undefined): string | nul
 
 function RenderProgress({ view }: { view: ProgressView }) {
   const elapsed = useElapsed(view.loading === true, view.loadingSince);
-  // Post-S13 P1: one bar for the whole direction (progress.ts): the fill is the finished share and moves only on real
+  // One bar for the whole direction (progress.ts): the fill is the finished share and moves only on real
   // events; a phase without a count shows a striped span for its share.
   const fill = Math.round(view.fill * 1000) / 10;
   const end = Math.max(fill, Math.round(view.phaseEnd * 1000) / 10);
@@ -592,7 +592,7 @@ function RenderProgress({ view }: { view: ProgressView }) {
   );
 }
 
-// --- parts of a direction (post-S13 D6) ----------------------------------------------------------
+// --- parts of a direction ----------------------------------------------------------
 
 const PART_STATE_TEXT: Record<string, string> = {
   waiting: "queued",
@@ -601,7 +601,7 @@ const PART_STATE_TEXT: Record<string, string> = {
   published: "ready",
   playing: "playing",
   superseded: "replaced",
-  removed: "removed", // post-S13 W2
+  removed: "removed",
   failed: "failed",
 };
 
@@ -643,7 +643,7 @@ function PartsStrip({ view }: { view: PartsView | null }) {
   );
 }
 
-// --- the direction queue (post-S13 W2) ------------------------------------------------------------------
+// --- the direction queue ------------------------------------------------------------------
 
 /** The waiting directions in order (their words, their place in line, Remove), the failed direction the queue waits
  * behind, Stop, and how many waiting directions the last clear took. */
@@ -678,7 +678,7 @@ function QueueStrip({
       onChanged();
     }
   };
-  // Post-S13 W3: Retry the direction holding the queue (the same words, first in line, as a new direction).
+  // Retry the direction holding the queue (the same words, first in line, as a new direction).
   const retry = async (revision: number) => {
     setBusy(revision);
     setFailure(null);
@@ -797,7 +797,7 @@ function QueueStrip({
 interface DirectionBarProps {
   model: Model;
   enabled: boolean;
-  viewOnly: boolean; // post-S13 D7: an earlier scene is on screen
+  viewOnly: boolean; // an earlier scene is on screen
   seedOpen: boolean;
   onToggleSeed: () => void;
   directorOn: boolean;
@@ -818,7 +818,7 @@ function DirectionBar({
   onHoldChanged,
 }: DirectionBarProps) {
   const [text, setText] = useState("");
-  // Post-S13 H1: the scene's "Hold" switch (persisted with the scene) and this direction's toggle (its default).
+  // The scene's "Hold" switch (persisted with the scene) and this direction's toggle (its default).
   const sceneHold = model.snapshot?.hold ?? null;
   const sceneHoldOn = directionHoldDefault(sceneHold);
   const [holdOn, setHoldOn] = useState<boolean>(sceneHoldOn);
@@ -841,9 +841,9 @@ function DirectionBar({
   // An acknowledgement stays only while its direction is still on its way to the screen.
   const noteRecord = note?.revision != null ? model.snapshot?.revisions.find((r) => r.revision === note.revision) : undefined;
   const showNote = note !== null && (note.error || noteRecord === undefined || OPEN_STATUSES.has(noteRecord.status));
-  // Post-S13 I6: with the director off nothing is added to the typed text; the bound triggers are shown instead.
+  // With the director off nothing is added to the typed text; the bound triggers are shown instead.
   const hint = enabled && !directorOn ? triggerHint(model.snapshot?.references?.slots ?? []) : null;
-  // Post-S13 T1: with the director off, the tone hold holds a typed lighting change back (no re-anchor).
+  // With the director off, the tone hold holds a typed lighting change back (no re-anchor).
   const toneHint = enabled && !directorOn ? toneDirectHint(model.snapshot?.tone_hold) : null;
 
   const submit = async (event?: FormEvent) => {
@@ -859,7 +859,7 @@ function DirectionBar({
       setHoldOn(sceneHoldOn); // the next direction starts from the scene's switch again
       onSubmitted(accepted.revision, accepted.epoch, accepted.status, accepted.instruction, direct);
       setNote({
-        // Post-S13 W2: its place in the queue (first in, first out).
+        // Its place in the queue (first in, first out).
         text: submittedNote(accepted.queue_place, initializing, (accepted.queue?.held ?? null) !== null),
         error: false,
         revision: accepted.revision,
@@ -1037,7 +1037,7 @@ interface Started {
 }
 
 interface SeedPanelProps {
-  chooseRef: RefObject<HTMLButtonElement | null>; // post-S13 U2: the "Add image" buttons bring the panel into view
+  chooseRef: RefObject<HTMLButtonElement | null>; // the "Add image" buttons bring the panel into view
   replacing: boolean;
   directorOn: boolean;
   onDirector: (on: boolean) => void;
@@ -1049,18 +1049,18 @@ interface SeedPanelProps {
 function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector, onCancel, onStarted }: SeedPanelProps) {
   const fileInput = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
-  // Post-S13 U2: a big image is reduced to the size the app uses when it is chosen (so the crop window, Fit and the
+  // A big image is reduced to the size the app uses when it is chosen (so the crop window, Fit and the
   // scene all read the same file); the note says so.
   const [fileNote, setFileNote] = useState<string | null>(null);
-  const [fileProblem, setFileProblem] = useState<string | null>(null); // post-S13 U2b: a file the page cannot use
+  const [fileProblem, setFileProblem] = useState<string | null>(null); // a file the page cannot use
   const [preparing, setPreparing] = useState(false);
   const picked = useRef(0);
-  const [frame, setFrame] = useState<FrameBox | null>(null); // post-S13 U4: the crop window the Owner moved
+  const [frame, setFrame] = useState<FrameBox | null>(null); // the crop window the Owner moved
   const [prompt, setPrompt] = useState("");
   const [drafts, setDrafts] = useState<DraftReference[]>([]);
   const [cast, setCast] = useState<string[]>([]);
-  const [hold, setHold] = useState(false); // post-S13 H1: the new scene's "Hold" switch (off by default)
-  const [mode, setMode] = useState<StartMode>("fill"); // post-S13 S1: Fill (the cut), Fit or Generate
+  const [hold, setHold] = useState(false); // the new scene's "Hold" switch (off by default)
+  const [mode, setMode] = useState<StartMode>("fill"); // Fill (the cut), Fit or Generate
   const [jobMode, setJobMode] = useState<"fit" | "generate">("fit"); // the last of the two picked (kept mounted)
   const [startView, setStartView, startError] = useStartView();
   const [made, setMade] = useState<StartResultView | null>(null); // the Fit / Generate picture shown
@@ -1068,7 +1068,7 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector,
   const [error, setError] = useState<string | null>(null);
   const draftProblem = drafts.length > 0 ? setProblem(drafts) : null;
 
-  // Post-S13 W1: while this panel is open the GPU prepares the next scene (its bundle; the image model when Hold is
+  // While this panel is open the GPU prepares the next scene (its bundle; the image model when Hold is
   // on); closed, it prepares the current scene again. Display-only intent: a failure changes nothing on the page.
   useEffect(() => {
     const intent = nextSceneIntent(true, hold);
@@ -1117,7 +1117,7 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector,
       const accepted =
         mode === "fill" || !made
           ? await postSeed(file, prompt, direct, drafts, cast, hold, frame)
-          : await postSeed(null, prompt, direct, drafts, cast, hold, null, made.job_id); // post-S13 S1
+          : await postSeed(null, prompt, direct, drafts, cast, hold, null, made.job_id);
       setFile(null);
       setFileNote(null);
       setHold(false);

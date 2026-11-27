@@ -5,7 +5,7 @@ import type { ModelBundleLine, ModelComponent, ModelGroup } from "./api";
 import { ModelGroupView } from "./ModelsInUse";
 import { groupNeedsAttention } from "./modelGroups";
 
-// Post-S13 A1 (the Owner's report of 2026-11-25: "On the settings, it has video flagged as something needing my
+// (the Owner's report of 2026-11-25: "On the settings, it has video flagged as something needing my
 // attention, but nothing on the screen is alerting."): a group's tab is marked exactly when its panel shows at least one
 // attention element (red: class "field-error"). The real panel is rendered to static markup, in memory.
 
@@ -92,7 +92,7 @@ const cases: [string, ModelGroup, boolean][] = [
   ["a refused LoRA under its model", video([model("ltx-2.5"), component("refused:lora/x", { state: "refused", notes: ["not used: bad keys"] })]), true],
   ["a refused LoRA of a model not shown", video([component("refused:trained/x", { state: "refused", notes: ["not used: no actor"] })]), true],
   ["video picks that could not be selected", video([component("transformer")], { attention: ["The new picks could not be selected yet; the next scene start tries again."] }), true],
-  // Post-S13 S1: the part files of the model in use are shown under its row; their attention lines stay visible.
+  // The part files of the model in use are shown under its row; their attention lines stay visible.
   ["parts of the model in use, nothing wrong", video([inUse, component("transformer", { part_of: inUse.id }), component("video_vae", { part_of: inUse.id })]), false],
   [
     "a refused override on a part of the model in use",
@@ -115,7 +115,7 @@ describe("Settings > Models: a group's tab is marked iff its panel shows an atte
     expect(groupNeedsAttention(group)).toBe(showsAttention(html));
   });
 
-  it("show the director's model as one row, marked, with its model file and projector under it (post-S13 S1)", () => {
+  it("show the director's model as one row, marked, with its model file and projector under it", () => {
     const html = panel(
       director([
         component("model.gguf", { label: "model", part_of: lang.id, loaded: true, path: ".local\\m\\model.gguf" }),

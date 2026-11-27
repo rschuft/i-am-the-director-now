@@ -1,4 +1,4 @@
-// The timeline (post-S13 D7): the scene list, the view-only banner of an earlier scene, the scene export
+// The timeline: the scene list, the view-only banner of an earlier scene, the scene export
 // and the history (this scene, or every scene). Earlier scenes can be watched, played from any segment and
 // exported; continuing one is not offered.
 
@@ -258,11 +258,11 @@ const STATUS_TEXT: Record<string, string> = {
   validated: "finishing",
   published: "published",
   superseded: "superseded",
-  removed: "removed by you", // post-S13 W2: taken out of the queue before it rendered
+  removed: "removed by you", // taken out of the queue before it rendered
   failed: "failed",
 };
 
-// Post-S13 W2: why the queue let a waiting direction go (it never rendered).
+// Why the queue let a waiting direction go (it never rendered).
 const CLEARED_TEXT: Record<string, string> = {
   stop: "Stop",
   new_scene: "a new scene started",
@@ -300,11 +300,11 @@ function pillText(r: RevisionView, snapshot: StateSnapshot | null): string {
   const waiting =
     snapshot !== null && snapshot.epoch_status === "initializing" && r.epoch === snapshot.epoch && r.kind === "continuation";
   if (waiting && DIRECTING.has(r.status)) return "queued";
-  if (r.status === "superseded" && r.queue?.cleared) return "cleared"; // post-S13 W2
+  if (r.status === "superseded" && r.queue?.cleared) return "cleared";
   return STATUS_TEXT[r.status] ?? r.status;
 }
 
-// --- takes of a segment (post-S13 R1): the Redo control and the take list -----------------------------------------
+// --- takes of a segment: the Redo control and the take list -----------------------------------------
 
 const DIRECTOR_KEY = "iatdn.director"; // the direction bar's remembered director switch (App.tsx)
 
@@ -542,8 +542,8 @@ function HistoryItem({
   const slot = activeSlotOf(r, slots);
   const take = takeOf(r, slots);
   const inactive = r.active_take === false || (take !== null && !take.active);
-  const remove = entryDeleteAction(r, slots); // post-S13 X1
-  const [retrying, setRetrying] = useState(false); // post-S13 W3
+  const remove = entryDeleteAction(r, slots);
+  const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState<string | null>(null);
   const retry = async () => {
     setRetrying(true);
@@ -671,7 +671,7 @@ function HistoryItem({
           {queueNote(r)}
         </p>
       )}
-      {/* Post-S13 W3: a render a crash or a stop cut off is said in plain words (it ran again); a real failure
+      {/* A render a crash or a stop cut off is said in plain words (it ran again); a real failure
           shows its plain reason and Retry; the raw error (ids, exit codes) only under Details. */}
       {interruptedNote(r) ? (
         <p className="field-note" data-testid="history-interrupted">
@@ -720,8 +720,8 @@ interface HistoryPanelProps {
   viewing: SceneDetail | null;
   onPlayFrom: (epoch: number, bundleId: string) => void;
   onOpenScene: (epoch: number) => void;
-  onChanged?: () => void; // post-S13 R1: a redo was submitted or a take switched (re-read the state)
-  refreshKey?: number; // post-S13 X1: bumped after a delete (re-read the stored history)
+  onChanged?: () => void; // a redo was submitted or a take switched (re-read the state)
+  refreshKey?: number; // bumped after a delete (re-read the stored history)
 }
 
 export function HistoryPanel({
@@ -742,7 +742,7 @@ export function HistoryPanel({
   // Re-read the stored history when the live scene's records change (a status, a new direction).
   const liveKey = live.map((r) => `${r.revision}:${r.status}`).join(",");
   const request = useRef(0);
-  // Post-S13 R1: the current scene's segments can be redone and their takes switched; an earlier scene's takes are
+  // The current scene's segments can be redone and their takes switched; an earlier scene's takes are
   // listed only (earlier scenes are view-only).
   const liveScene = viewing === null && shownEpoch !== null && shownEpoch === current;
   const slots = liveScene ? snapshot?.takes : viewing?.scene.epoch === shownEpoch ? viewing?.takes : undefined;

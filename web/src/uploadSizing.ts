@@ -1,4 +1,4 @@
-// Big images are reduced in the browser to the size the app uses before they are sent (post-S13 U2, the Owner's
+// Big images are reduced in the browser to the size the app uses before they are sent (the Owner's
 // requests of 2026-11-25: "If I use a huge image, the system should just downscale it to avoid errors like: the image
 // exceeds 33554432 bytes" and "Shrink it to the size the video or training can use then.").
 //
@@ -13,7 +13,7 @@
 // as the server receives it today) or else as JPEG at high quality; a result still over the byte limit shrinks further
 // until it fits. The server's guards stay as they are.
 //
-// Post-S13 U2b (fix-forward): no picker offers a file the server then refuses. The pickers offer the formats the
+// No picker offers a file the server then refuses. The pickers offer the formats the
 // server takes (served by the API, ``formats``) and the ones this page converts (:data:`CONVERTED_TYPES`, which every
 // Chromium-based browser decodes). An image whose bytes are not in a format the server takes is converted whatever its
 // size (PNG with transparency, else JPEG), then sized like any other. A file the browser cannot decode in such a
@@ -27,7 +27,7 @@ export interface UploadLimits {
   start: { cover: { width: number; height: number } };
   reference: { long_side: number };
   cast: { long_side: number };
-  formats: string[]; // post-S13 U2b: the MIME types the server takes (anchors.UPLOAD_FORMATS)
+  formats: string[]; // the MIME types the server takes (anchors.UPLOAD_FORMATS)
 }
 
 /** Formats the page converts before sending (the server takes none of them; every Chromium-based browser decodes
@@ -147,7 +147,7 @@ export function reducedNote(from: Size, to: Size): string {
   return `Reduced from ${from.width}×${from.height} to ${to.width}×${to.height} to the size the app uses`;
 }
 
-/** Post-S13 U2b: the note of a converted image (and reduced, when it was bigger than the app uses). */
+/** The note of a converted image (and reduced, when it was bigger than the app uses). */
 export function convertedNote(fromFormat: string, toFormat: string, from: Size, to: Size): string {
   if (from.width === to.width && from.height === to.height) return `Converted from ${fromFormat} to ${toFormat}`;
   return `Converted from ${fromFormat} to ${toFormat} and reduced from ${from.width}×${from.height} to ${to.width}×${to.height} to the size the app uses`;
@@ -178,7 +178,7 @@ export interface PreparedUpload {
   note: string | null; // what was done, for the page; null: sent unchanged
   from: Size | null;
   to: Size | null;
-  error?: string | null; // post-S13 U2b: the file cannot be used (not sent); the page shows this instead
+  error?: string | null; // the file cannot be used (not sent); the page shows this instead
 }
 
 /** ``file`` as it is sent for ``use``: unchanged when the server takes its format and it is within its size and the

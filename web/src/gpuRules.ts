@@ -1,4 +1,4 @@
-// What the GPU lane does ahead of the next render (pure; post-S13 W1).
+// What the GPU lane does ahead of the next render (pure).
 //
 // Right after a GPU worker starts (the app's launch, a model switch, a restart) it warms itself: it fills what a first
 // render would otherwise fill, so that render runs at warm speed. A scene's next bundle (Ingredients for the next

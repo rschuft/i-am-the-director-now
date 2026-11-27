@@ -22,7 +22,7 @@ import {
   rememberedGroup,
 } from "./modelGroups";
 
-// Settings > Models broken down (post-S13 U1, the Owner's request of 2026-11-25).
+// Settings > Models broken down (the Owner's request of 2026-11-25).
 
 function component(id: string, over: Partial<ModelComponent> = {}): ModelComponent {
   return {
@@ -132,7 +132,7 @@ describe("the model group sub-tabs", () => {
   it("mark a group whose rows need attention or that has a group-wide attention line, never for a pending switch", () => {
     expect(groupNeedsAttention(group("video", "Video", [component("transformer")]))).toBe(false);
     expect(groupNeedsAttention(group("video", "Video", [component("x", { state: "refused", notes: ["bad"] })]))).toBe(true);
-    // post-S13 A1 (the Owner's report of 2026-11-25): a pending bundle switch is information, not attention
+    // (the Owner's report of 2026-11-25): a pending bundle switch is information, not attention
     const pending = { ...group("video", "Video"), bundle: { planned: "a", loaded: "b", scene: null, pending: true, note: "pending" } };
     expect(groupNeedsAttention(pending)).toBe(false);
     expect(groupNeedsAttention({ ...pending, attention: ["The new picks could not be selected yet; the next scene start tries again."] })).toBe(true);
@@ -197,7 +197,7 @@ describe("LoRAs under their model", () => {
     expect(arrangeGroup({ components: [transformer, ingredients] }).loose.map((l) => l.id)).toEqual(["lora:ingredients"]);
   });
 
-  it("put the part files of the model in use under it, listed once, its LoRAs after them (post-S13 S1)", () => {
+  it("put the part files of the model in use under it, listed once, its LoRAs after them", () => {
     const model = component("video-model:ltx-2.5", { used_by: ["scenes"] }); // its parts are the part rows
     const other = component("video-model:remix", { parts, state: "available" });
     const transformer = component("transformer", { part_of: "video-model:ltx-2.5" });

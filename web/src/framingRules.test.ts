@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { boxPercent, centredBox, frameNote, keyStep, movedBox, toImagePixels } from "./framingRules";
 
-// Post-S13 U4: the starting image's crop window, slid along its free axis only and kept inside the image.
-describe("the crop window of the starting image (post-S13 U4)", () => {
+// The starting image's crop window, slid along its free axis only and kept inside the image.
+describe("the crop window of the starting image", () => {
   const tall = { x: 0, y: 645, w: 1080, h: 630 }; // a 1080x1920 portrait at 768x448
 
   it("slides along the free axis only and stays inside the image", () => {

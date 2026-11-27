@@ -1,4 +1,4 @@
-// Playback module interface (post-S13 E). The page feeds it inputs and renders <Player>: one
+// Playback module interface. The page feeds it inputs and renders <Player>: one
 // gapless scene timeline, with the pure machine deciding what plays next.
 
 import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";

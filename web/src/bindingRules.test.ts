@@ -4,7 +4,7 @@ import { boundTriggers, LORA_EFFECT_NOTE, triggerHint } from "./referenceRules";
 const anna = { label: "Anna", role: "subject", status: "ok", lora: { id: "anna-v1", trigger: "ohwx woman", status: "bound" } };
 const ben = { label: "Ben", role: "subject", status: "ok", lora: { id: "ben-v2", trigger: "sks man", status: "bound" } };
 
-describe("identity LoRA bindings (post-S13 I6)", () => {
+describe("identity LoRA bindings", () => {
   it("lists only usable subjects bound to a loaded LoRA with a trigger", () => {
     const plain = { ...ben, label: "Carla", lora: { id: "plain", trigger: null, status: "bound" } };
     const gone = { ...ben, label: "Dora", lora: { id: "gone", trigger: null, status: "unavailable" } };

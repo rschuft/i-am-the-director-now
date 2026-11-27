@@ -13,7 +13,7 @@ export interface PlaybackLogEntry {
     | "appended" // a segment joined the media timeline
     | "replanned" // the segment planned next was replaced by a newer decision before it played
     | "segment" // a segment's first frame reached the screen
-    | "paused" // the viewer paused playback (post-S13 D7)
+    | "paused" // the viewer paused playback
     | "resumed" // the viewer resumed it
     | "stall" // no new frame for > 2 frame intervals
     | "waiting" // the element ran out of data

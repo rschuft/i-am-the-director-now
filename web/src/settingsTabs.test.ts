@@ -69,7 +69,7 @@ describe("the Settings tabs", () => {
     expect(tabFromHash("#scene")).toBeNull();
     expect(tabFromHash("")).toBeNull();
     expect(settingsHash("models")).toBe("#settings/models");
-    // post-S13 U1: a place inside a tab (the Models tab's group)
+    // a place inside a tab (the Models tab's group)
     expect(tabFromHash("#settings/models/image")).toBe("models");
     expect(placeFromHash("#settings/models/image")).toBe("image");
     expect(placeFromHash("#settings/models")).toBeNull();

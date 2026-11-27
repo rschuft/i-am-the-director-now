@@ -43,7 +43,7 @@ import {
   viewControl,
 } from "./castRules";
 
-describe("where and how an actor is used next (post-S13 C2e)", () => {
+describe("where and how an actor is used next", () => {
   it("points to the starting image's Cast row when no scene runs", () => {
     expect(sceneUseText("Ada", 3, false)).toBe(
       "To use Ada: close the Cast, choose the starting image, pick Ada under Cast below it, then Start scene.",
@@ -84,7 +84,7 @@ describe("where and how an actor is used next (post-S13 C2e)", () => {
   });
 });
 
-describe("the actor's LoRA line shows the state, not a do-nothing choice (post-S13 C2e)", () => {
+describe("the actor's LoRA line shows the state, not a do-nothing choice", () => {
   it("says how to get a LoRA when there is none", () => {
     expect(loraStatusText("none", null, false)).toBe(
       "No LoRA yet: Train LoRA below trains one from these photos and binds it here when it finishes",
@@ -103,7 +103,7 @@ describe("the actor's LoRA line shows the state, not a do-nothing choice (post-S
   });
 });
 
-describe("the trigger word says what it is (post-S13 C2e)", () => {
+describe("the trigger word says what it is", () => {
   it("explains the made-up letters and that the app adds it", () => {
     const help = triggerHelp("Ryan");
     expect(help).toMatch(/^A made-up word the LoRA learns to mean Ryan/);
@@ -116,7 +116,7 @@ describe("the trigger word says what it is (post-S13 C2e)", () => {
   });
 });
 
-describe("the View dropdown and the framing buttons are one choice (post-S13 C2e)", () => {
+describe("the View dropdown and the framing buttons are one choice", () => {
   it("shows a full-body crop as Full body and offers nothing else", () => {
     const body = viewControl("body", "three_quarter");
     expect(body.value).toBe("full");
@@ -209,7 +209,7 @@ describe("cast texts", () => {
   });
 });
 
-// --- post-S13 L1b: training and the caption fix --------------------------------------------------
+// --- training and the caption fix --------------------------------------------------
 
 describe("actor LoRA training", () => {
   const job = {
@@ -223,7 +223,7 @@ describe("actor LoRA training", () => {
     running: true,
   };
 
-  it("says what the job does, with steps, the health hint and the time left (post-S13 T2: no loss number)", () => {
+  it("says what the job does, with steps, the health hint and the time left (no loss number)", () => {
     expect(trainingProgressText(job)).toBe("Training · step 300 of 1500 · Learning normally · about 12 min left");
     expect(trainingProgressText({ ...job, step: 40, health: "early" })).toBe(
       "Training · step 40 of 1500 · Early stage training · about 12 min left",
@@ -278,7 +278,7 @@ describe("actor LoRA training", () => {
   });
 });
 
-describe("caption field (post-S13 L1b fix)", () => {
+describe("caption field (fix)", () => {
   it("never replaces words being typed by a refreshed caption", () => {
     expect(syncedCaption("my own words", "a drafted caption", true)).toBe("my own words");
     expect(syncedCaption("", "a drafted caption", false)).toBe("a drafted caption");
@@ -286,7 +286,7 @@ describe("caption field (post-S13 L1b fix)", () => {
   });
 });
 
-// --- reference sheets (post-S13 L1c) ---
+// --- reference sheets ---
 
 describe("reference sheet rules", () => {
   const job = {
@@ -307,11 +307,11 @@ describe("reference sheet rules", () => {
     expect(sheetFraction(job)).toBe(0.25);
     expect(sheetFraction({ ...job, state: "loading" })).toBeNull();
     const cutting = { ...job, state: "cutting", label: "Cutting out the photos", cut_done: 1, cut_total: 2 };
-    expect(sheetProgressText(cutting)).toBe("Cutting out the photos · 1 of 2 photos"); // post-S13 C2f
+    expect(sheetProgressText(cutting)).toBe("Cutting out the photos · 1 of 2 photos");
     expect(sheetFraction(cutting)).toBeNull();
   });
 
-  it("says when a view was made from cut-out photos, or why not (post-S13 C2f)", () => {
+  it("says when a view was made from cut-out photos, or why not", () => {
     expect(sheetSourcesNote("cutout", null)).toBe("from the photos cut out on grey");
     expect(sheetSourcesNote("original", "the model is not installed")).toBe("from the original photos: the model is not installed");
     expect(sheetSourcesNote("original", null)).toBeNull();
@@ -342,7 +342,7 @@ describe("reference sheet rules", () => {
   });
 });
 
-describe("the photos a sheet view is made from (post-S13 C2b)", () => {
+describe("the photos a sheet view is made from", () => {
   const face = { role: "face", photo_id: "p1", picked: false, scale: 2.6, low_detail: true, removed: false };
   const outfit = { role: "outfit", photo_id: "p2", picked: true, scale: 0.5, low_detail: false, removed: false };
 
@@ -369,7 +369,7 @@ describe("the photos a sheet view is made from (post-S13 C2b)", () => {
   });
 });
 
-describe("the sheet's outfit (post-S13 C2g)", () => {
+describe("the sheet's outfit", () => {
   it("sends the Outfit box's text with its spaces collapsed, or null when blank", () => {
     expect(outfitToSend("")).toBeNull();
     expect(outfitToSend("   ")).toBeNull();

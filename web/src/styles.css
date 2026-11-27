@@ -113,7 +113,7 @@ input {
   white-space: nowrap;
 }
 
-/* Render progress of the current direction (post-S13 D-ui; one bar since P1): the fill is the finished share of the
+/* Render progress of the current direction (one bar): the fill is the finished share of the
    direction's phases (and diffusion steps); a phase without a count shows a striped span for its share. */
 .progress {
   display: inline-flex;
@@ -177,7 +177,7 @@ input {
   padding: 0 8px;
 }
 
-/* Post-S13 W1: the GPU lane works ahead of the next render (quiet: a direction sent now goes first). */
+/* The GPU lane works ahead of the next render (quiet: a direction sent now goes first). */
 .gpu-indicator {
   display: inline-flex;
   align-items: center;
@@ -264,7 +264,7 @@ input {
   color: var(--muted);
 }
 
-/* --- end-frame hold (post-S13 H1) ----------------------------------------------------------- */
+/* --- end-frame hold ----------------------------------------------------------- */
 
 .director-switch:disabled {
   cursor: not-allowed;
@@ -671,7 +671,7 @@ button:disabled {
   background: var(--bg);
 }
 
-/* Post-S13 U4: the starting image's crop, before the scene starts (the kept part bright, the rest dimmed). */
+/* The starting image's crop, before the scene starts (the kept part bright, the rest dimmed). */
 .seed-frame {
   display: flex;
   flex-direction: column;
@@ -716,7 +716,7 @@ button:disabled {
   outline-offset: 2px;
 }
 
-/* Post-S13 S1: Fit and Generate, the picture made before Start scene. */
+/* Fit and Generate, the picture made before Start scene. */
 .seed [hidden] {
   display: none;
 }
@@ -726,7 +726,7 @@ button:disabled {
 }
 
 .seed-row {
-  flex-wrap: wrap; /* post-S13 F2: Fit's mode buttons join the row */
+  flex-wrap: wrap; /* Fit's mode buttons join the row */
 }
 
 .seed-file-choice {
@@ -802,7 +802,7 @@ button:disabled {
   white-space: nowrap;
 }
 
-/* --- scene references (post-S13 I4): one summary line under the direction row ------------------ */
+/* --- scene references: one summary line under the direction row ------------------ */
 
 .references summary {
   cursor: pointer;
@@ -1175,7 +1175,7 @@ button.icon {
   }
 }
 
-/* The player bar under the picture: where the scene is, and what happens at its end (post-S13 E). */
+/* The player bar under the picture: where the scene is, and what happens at its end. */
 .player {
   display: flex;
   flex-direction: column;
@@ -1226,7 +1226,7 @@ button.icon {
   outline-offset: -2px;
 }
 
-/* --- cast (post-S13 L1a) -------------------------------------------------------------------- */
+/* --- cast -------------------------------------------------------------------- */
 
 .modal.cast-modal {
   width: min(1180px, 100%);
@@ -1364,7 +1364,7 @@ button.secondary.small.danger {
   margin-top: 8px;
 }
 
-/* Post-S13 C2a: the add control is the grid's first tile (new photos appear right after it, newest first). */
+/* The add control is the grid's first tile (new photos appear right after it, newest first). */
 .cast-photo-add {
   display: flex;
   flex-direction: column;
@@ -1545,7 +1545,7 @@ button.secondary.small.danger {
   }
 }
 
-/* --- actor LoRA training (post-S13 L1b) ------------------------------------------------------ */
+/* --- actor LoRA training ------------------------------------------------------ */
 
 .cast-training {
   display: flex;
@@ -1586,7 +1586,7 @@ button.secondary.small.danger {
   transition: width 0.4s ease;
 }
 
-/* Post-S13 T2: the health hint on the progress line; "Something's wrong" is a warning. */
+/* The health hint on the progress line; "Something's wrong" is a warning. */
 .cast-training-health {
   cursor: help;
 }
@@ -1600,7 +1600,7 @@ button.secondary.small.danger {
   background: var(--error);
 }
 
-/* --- the training result (post-S13 C2a) ------------------------------------------------------------ */
+/* --- the training result ------------------------------------------------------------ */
 
 .cast-train-result {
   display: flex;
@@ -1683,7 +1683,7 @@ button.secondary.small.danger {
   background: #000;
 }
 
-/* --- the reference sheet's Outfit box (post-S13 C2g) ------------------------------------------------ */
+/* --- the reference sheet's Outfit box ------------------------------------------------ */
 
 .cast-sheet-outfit {
   display: flex;
@@ -1696,7 +1696,7 @@ button.secondary.small.danger {
   max-width: 28rem;
 }
 
-/* --- the prepared training images (post-S13 C2c) -------------------------------------------------- */
+/* --- the prepared training images -------------------------------------------------- */
 
 .cast-backgrounds select {
   margin-left: 4px;
@@ -1743,9 +1743,9 @@ button.secondary.small.danger {
   font-size: 13px;
 }
 
-/* --- actor reference sheets (post-S13 L1c) ---------------------------------------------------- */
+/* --- actor reference sheets ---------------------------------------------------- */
 
-/* Post-S13 P3: the reference image saved with the actor's LoRA, and the LoRAs without an actor. */
+/* The reference image saved with the actor's LoRA, and the LoRAs without an actor. */
 .cast-lora-ref {
   display: flex;
   gap: 12px;
@@ -1874,7 +1874,7 @@ button.secondary.small.danger {
   gap: 6px;
 }
 
-/* post-S13 C2b: the photos a view was made from, the low-detail flag and the photo picker */
+/* the photos a view was made from, the low-detail flag and the photo picker */
 .cast-sheet-sources {
   display: flex;
   flex-wrap: wrap;
@@ -1985,7 +1985,7 @@ button.secondary.small.danger {
   border-radius: 4px;
 }
 
-/* --- the timeline (post-S13 D7): pause, play from, scenes, view-only, export ------------------- */
+/* --- the timeline: pause, play from, scenes, view-only, export ------------------- */
 
 .transport {
   display: inline-flex;
@@ -2220,7 +2220,7 @@ a.primary.small {
   margin-left: 4px;
 }
 
-/* Post-S13 R1: takes of a segment (the Redo control and the take list in the history). */
+/* Takes of a segment (the Redo control and the take list in the history). */
 .segment-takes {
   display: flex;
   flex-direction: column;
@@ -2280,7 +2280,7 @@ a.primary.small {
   color: var(--muted);
 }
 
-/* Parts of a direction (post-S13 D6): one chip per part, in order, as they queue, render and play. */
+/* Parts of a direction: one chip per part, in order, as they queue, render and play. */
 .parts {
   display: flex;
   align-items: center;
@@ -2350,7 +2350,7 @@ a.primary.small {
   text-decoration: line-through;
 }
 
-/* The direction queue (post-S13 W2): the waiting directions in order, just under the direction bar. */
+/* The direction queue: the waiting directions in order, just under the direction bar. */
 .queue {
   margin: 6px 0 0;
   border: 1px solid var(--line);
@@ -2430,7 +2430,7 @@ a.primary.small {
   margin: 6px 0 0;
 }
 
-/* Post-S13 W3: a failed or cut-off direction's raw error, behind Details; the loading phase's elapsed time. */
+/* A failed or cut-off direction's raw error, behind Details; the loading phase's elapsed time. */
 .history-error-details {
   margin: 4px 0 0;
   font-size: 12px;
@@ -2451,7 +2451,7 @@ a.primary.small {
   font-variant-numeric: tabular-nums;
 }
 
-/* Post-S13 X1: deleting scenes, segments and history (one confirmation dialog for every delete). */
+/* Deleting scenes, segments and history (one confirmation dialog for every delete). */
 .scene-actions {
   flex: 0 0 auto;
   display: flex;
@@ -2527,7 +2527,7 @@ button.link.danger-link {
   outline-offset: 2px;
 }
 
-/* Settings > Models in use (post-S13 U5) */
+/* Settings > Models in use */
 .models-group {
   margin-top: 10px;
 }
@@ -2575,7 +2575,7 @@ button.link.danger-link {
 .models-moves code {
   overflow-wrap: anywhere;
 }
-/* post-S13 L8: an image LoRA's switches per use, one compact row */
+/* an image LoRA's switches per use, one compact row */
 .lora-uses {
   display: flex;
   flex-wrap: wrap;
@@ -2603,7 +2603,7 @@ button.link.danger-link {
   opacity: 0.5;
 }
 
-/* Post-S13 U1: Settings > Models broken down: a sub-tab per model group, compact rows with a "Details" disclosure,
+/* Settings > Models broken down: a sub-tab per model group, compact rows with a "Details" disclosure,
    each model's LoRAs under it, the group-wide notes collapsed. */
 .models-tabs {
   display: flex;

@@ -1,10 +1,10 @@
-// Settings > Models, broken down (post-S13 U1, the Owner's request of 2026-11-25: "In the settings, the models section
+// Settings > Models, broken down (the Owner's request of 2026-11-25: "In the settings, the models section
 // is huge and needs to be broken down a bit."). Pure: one view per model group the API returns (a sub-tab each, the
 // last one remembered in this browser, "#settings/models/<group>" links, the arrow keys), each model's LoRAs under it,
 // and what a row shows at a glance (name, source, state, picker, anything that needs the Owner's attention) versus what
 // waits behind its "Details" disclosure (paths, parts, notes, moves, LoRA details). No new semantics: every word comes
 // from the API's view (domain/models_in_use.py) or modelRules.ts.
-// Post-S13 S1: the part files of the model in use (``part_of``) are shown under its row, listed once.
+// The part files of the model in use (``part_of``) are shown under its row, listed once.
 
 import type { ModelComponent, ModelGroup, ModelsView } from "./api";
 import { loraDetails, pickerFallback, useNotes } from "./modelRules";
@@ -97,14 +97,14 @@ function folderName(path: string | null): string | null {
   return parts.length ? parts[parts.length - 1] : null;
 }
 
-/** A model (not a single file): a component with parts, listed by itself or as part rows (post-S13 S1). */
+/** A model (not a single file): a component with parts, listed by itself or as part rows. */
 function isModel(c: ModelComponent, owners: Set<string>): boolean {
   return !isLora(c) && ((c.parts?.length ?? 0) > 0 || owners.has(c.id));
 }
 
 export interface ModelRowItem {
   component: ModelComponent;
-  parts: ModelComponent[]; // post-S13 S1: its part files (each with its picker, loaded state, notes), in the API's order
+  parts: ModelComponent[]; // its part files (each with its picker, loaded state, notes), in the API's order
   loras: ModelComponent[]; // its LoRAs, in the API's order
 }
 
@@ -113,7 +113,7 @@ export interface GroupLayout {
   loose: ModelComponent[]; // LoRAs of a model this group does not show
 }
 
-/** A part file shown under its model (post-S13 S1, the Owner's report of 2026-11-25: "Language model and director
+/** A part file shown under its model (the Owner's report of 2026-11-25: "Language model and director
  * model both list and seem to show the same model override"): the model row the API names exists in the group. */
 function partOwner(c: ModelComponent, ids: Set<string>): string | null {
   return c.part_of && ids.has(c.part_of) && c.part_of !== c.id ? c.part_of : null;
@@ -187,14 +187,14 @@ export function needsAttention(c: ModelComponent): boolean {
   return attentionLines(c).length > 0 || (c.picker !== null && pickerFallback(c.picker) !== null);
 }
 
-/** The group-wide lines that need the Owner's attention, shown red under the group's status line (post-S13 A1: the
+/** The group-wide lines that need the Owner's attention, shown red under the group's status line (the
  * video picks that could not be selected). */
 export function groupAttentionLines(group: Pick<ModelGroup, "attention">): string[] {
   return (group.attention ?? []).filter((n) => n.trim() !== "");
 }
 
 /** Whether the group's tab is marked: exactly when its panel shows something red, a group-wide attention line or a row
- * that needs attention (post-S13 A1, the Owner's report of 2026-11-25: the Video tab was marked with nothing on screen
+ * that needs attention (the Owner's report of 2026-11-25: the Video tab was marked with nothing on screen
  * alerting). A pending bundle switch is information (the bold status sentence), not attention: it resolves itself at
  * the next scene start (the director's, at the next launch). */
 export function groupNeedsAttention(group: ModelGroup): boolean {

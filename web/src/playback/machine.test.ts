@@ -1,4 +1,4 @@
-// Pure playback decisions (post-S13 E): which segment plays next, in each repeat mode.
+// Pure playback decisions: which segment plays next, in each repeat mode.
 
 import { describe, expect, it } from "vitest";
 import {
@@ -209,7 +209,7 @@ describe("leases", () => {
     expect(mediaKey("https://elsewhere/x")).toBeNull();
   });
 
-  it("name a file by its id whether or not its URL carries the content tag (post-S13 MC1)", () => {
+  it("name a file by its id whether or not its URL carries the content tag", () => {
     expect(mediaKey("/media/upload_0123456789abcdef/0123456789abcdef/image.png")).toBe("upload_0123456789abcdef/image.png");
     expect(mediaKey("/media/e0001-r000001-opening/fedcba9876543210/action.fmp4")).toBe("e0001-r000001-opening/action.fmp4");
     expect(mediaKey("/media/x/NOT-A-TAG/action.fmp4")).toBeNull();
@@ -218,7 +218,7 @@ describe("leases", () => {
   });
 });
 
-describe("pause and play from here (post-S13 D7)", () => {
+describe("pause and play from here", () => {
   it("pauses and resumes without changing what plays next", () => {
     const s = play(scene(["a", "b"]), "a");
     const paused = reducePlayback(s, { type: "pause", paused: true });
@@ -281,7 +281,7 @@ describe("pause and play from here (post-S13 D7)", () => {
   });
 });
 
-describe("a segment's take replaced in place (post-S13 R1)", () => {
+describe("a segment's take replaced in place", () => {
   it("keeps the timeline's order and plays the new take where the old one was", () => {
     const s = play(scene(["a", "b", "c"]), "a");
     const next = reducePlayback(s, { type: "replaced", old: "b", segment: seg("b2") });

@@ -89,7 +89,7 @@ describe("model reducer", () => {
     expect(statusFor(m).label).toBe("Rendering next segment");
   });
 
-  it("names what the opening does while the scene initializes (post-S13 P2)", () => {
+  it("names what the opening does while the scene initializes", () => {
     const opening = (status: string, kind = "seeded_opening") => revision(1, kind, status, "she waves");
     const state = (rec: RevisionView, active: StateSnapshot["rendering"]["active"] = null): Model => ({
       ...loaded,
@@ -147,7 +147,7 @@ describe("model reducer", () => {
     expect(statusFor({ ...initialModel, connection: "stopped" }).tone).toBe("error");
   });
 
-  it("says when a failed direction holds the queue (post-S13 W2)", () => {
+  it("says when a failed direction holds the queue", () => {
     const held = snapshot({
       seq: 9,
       epoch: 1,
@@ -164,7 +164,7 @@ describe("model reducer", () => {
     });
   });
 
-  it("a failure shows plain words: no exception class, job id, exit code or worker log tail (post-S13 W3)", () => {
+  it("a failure shows plain words: no exception class, job id, exit code or worker log tail", () => {
     const crash = "WorkerCrashed: GPU worker failed during e7-r18 (worker exited, exit 1)\n2026 INFO mem ready: ws=0.81\n2026 INFO text encoder";
     const ready = snapshot({ seq: 9, epoch: 1, epoch_status: "ready", revisions: [revision(1, "literal_anchor", "published", null)] });
     const failed = { ...ready, revisions: [...ready.revisions, { ...revision(2, "continuation", "failed", "x"), error: crash }] };
@@ -225,7 +225,7 @@ describe("the media cap", () => {
   });
 });
 
-describe("takes of a segment (post-S13 R1)", () => {
+describe("takes of a segment", () => {
   it("turns a redo's publish and a take switch into an in-place replacement", () => {
     const base = { seq: 9, epoch: 1, revision: 7, segment: { ...SEG2, bundle_id: "rev7", revision: 7 } };
     const redo = { ...base, kind: "bundle.published", data: { bundle_id: "rev7", redo: "body", replaces_bundle_id: "rev2" } };

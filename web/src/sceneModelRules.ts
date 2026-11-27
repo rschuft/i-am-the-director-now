@@ -1,4 +1,4 @@
-// The GPU bundle a scene renders on (pure; post-S13 I8).
+// The GPU bundle a scene renders on (pure).
 //
 // A scene that uses Ingredients renders on the official LTX transformer; every other scene on the default bundle.
 // The choice is made when the scene starts and never changes inside it. The page shows: the switch in the progress

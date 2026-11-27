@@ -1,4 +1,4 @@
-// Takes of a segment (post-S13 R1), pure helpers for the history's Redo control and take lists.
+// Takes of a segment, pure helpers for the history's Redo control and take lists.
 //
 // A segment's slot is the revision that first published it; each redo of it is another take. One take per slot plays
 // (the active take). The scene's latest segment is redone freely; an earlier one keeps its start and its end (its last
@@ -24,7 +24,7 @@ export function redoBlocked(snapshot: StateSnapshot | null, slot: SlotView): str
   if (!snapshot || snapshot.epoch_status !== "ready") return "The scene is not ready yet.";
   if (snapshot.renders_paused) return snapshot.renders_paused;
   const r = snapshot.rendering;
-  // Post-S13 W2: a latest redo runs before the waiting directions (they continue from the new take); a render in
+  // A latest redo runs before the waiting directions (they continue from the new take); a render in
   // progress is never interrupted, and one redo waits at a time.
   if (slot.latest && r.active !== null) return "A segment is being made: redo the latest segment after it is published.";
   const waiting = snapshot.queue?.waiting ?? [];

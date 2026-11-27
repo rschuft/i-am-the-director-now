@@ -17,7 +17,7 @@ import {
   type StartView,
 } from "./startRules";
 
-// Post-S13 S1: three ways to begin a scene (Fill, Fit, Generate).
+// Three ways to begin a scene (Fill, Fit, Generate).
 const result = (over: Partial<StartResultView> = {}): StartResultView => ({
   job_id: "start_0000000000000001",
   mode: "fit",
@@ -83,16 +83,16 @@ const job = (over: Partial<StartJobView> = {}): StartJobView => ({
   ...over,
 });
 
-describe("the starting image's three ways to begin (post-S13 S1)", () => {
+describe("the starting image's three ways to begin", () => {
   it("offers Fill always and the others only with a model, saying why not", () => {
     const choices = modeChoices(view());
     expect(choices.map((c) => [c.id, c.disabled])).toEqual([["fill", false], ["fit", false], ["generate", true]]);
     expect(choices[2].title).toContain("needs FLUX.2 [klein] 4B");
-    expect(choices[1].title).toContain("blurred copy"); // post-S13 F2: Fit needs no model by default
+    expect(choices[1].title).toContain("blurred copy"); // Fit needs no model by default
     expect(modeChoices(null).map((c) => c.disabled)).toEqual([false, true, true]); // not loaded yet
   });
 
-  it("offers Fit's blurred sides always and outpaint only with a model, marked experimental (post-S13 F2)", () => {
+  it("offers Fit's blurred sides always and outpaint only with a model, marked experimental", () => {
     expect(fitModeOf(view())).toBe("blurred");
     expect(fitModeOf(view({ fit_mode: "outpaint" }))).toBe("outpaint");
     expect(fitModeOf(null)).toBe("blurred"); // the default before the server answered
@@ -108,7 +108,7 @@ describe("the starting image's three ways to begin (post-S13 S1)", () => {
     expect(fitModeChoices(null).map((c) => c.disabled)).toEqual([false, true]);
   });
 
-  it("on the green path, Fit uses the server's mode (outpaint by default) labelled without the experimental mark (post-S13 F4)", () => {
+  it("on the green path, Fit uses the server's mode (outpaint by default) labelled without the experimental mark", () => {
     const green = view({ fit_mode: "outpaint" });
     green.fit_modes![1] = {
       ...green.fit_modes![1],
@@ -132,7 +132,7 @@ describe("the starting image's three ways to begin (post-S13 S1)", () => {
     expect(fitModeChoices(null)[1].label).toBe("Outpaint"); // before the server answered (disabled)
   });
 
-  it("keeps a Fit result per Fit mode: switching the mode needs its own picture (post-S13 F2)", () => {
+  it("keeps a Fit result per Fit mode: switching the mode needs its own picture", () => {
     const file = new File(["x"], "tall.png", { lastModified: 5 });
     const blurred = inputKey("fit", file, "", [], "blurred");
     expect(inputKey("fit", file, "", [])).toBe(blurred); // the default
@@ -157,7 +157,7 @@ describe("the starting image's three ways to begin (post-S13 S1)", () => {
   it("names the buttons and counts the attempts for a new seed", () => {
     expect(makeLabel("fit", null, "outpaint")).toBe("Fill the sides");
     expect(makeLabel("fit", result(), "outpaint")).toBe("Fill again");
-    expect(makeLabel("fit", null)).toBe("Blur the sides"); // post-S13 F2: blurred is the default
+    expect(makeLabel("fit", null)).toBe("Blur the sides"); // blurred is the default
     expect(makeLabel("fit", result({ fit_mode: "blurred", seed: null, model: null }), "blurred")).toBeNull(); // no "again"
     expect(makeLabel("generate", null)).toBe("Generate");
     expect(makeLabel("generate", result({ mode: "generate" }))).toBe("Generate again");

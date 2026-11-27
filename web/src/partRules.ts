@@ -1,4 +1,4 @@
-// Parts of a direction and segment lengths (pure; post-S13 D6).
+// Parts of a direction and segment lengths (pure).
 //
 // With "Split directions into parts" on, the director splits a direction into its beats; each beat is one part: its
 // own segment, with its own length (2-10 s, predicted by the LTX duration head; 10 s when it cannot be predicted).
@@ -35,7 +35,7 @@ const OPEN: Record<string, PartState> = {
   validated: "rendering",
   published: "published",
   superseded: "superseded",
-  removed: "removed", // post-S13 W2: the user removed it from the queue
+  removed: "removed", // the user removed it from the queue
   failed: "failed",
 };
 

@@ -67,7 +67,7 @@ function applyEvent(snapshot: StateSnapshot, event: ServerEvent): StateSnapshot 
       if (event.revision === null || typeof event.data.phase !== "string") return snapshot;
       const d = event.data;
       const current = snapshot.rendering.active;
-      // Post-S13 P2: the segment's chosen length (D6) rides on every event after it; before, this copy dropped it, so
+      // The segment's chosen length (D6) rides on every event after it; before, this copy dropped it, so
       // the label lost its "N s" until the next snapshot re-read (live, and the parts contract's flake).
       const known = current?.revision === event.revision ? current.progress?.frames : undefined;
       const frames = typeof d.frames === "number" ? d.frames : known;
@@ -97,7 +97,7 @@ function applyEvent(snapshot: StateSnapshot, event: ServerEvent): StateSnapshot 
     }
     case "bundle.published": {
       if (!event.media || event.epoch !== snapshot.epoch) return snapshot;
-      if (event.data.redo === "body") return snapshot; // post-S13 R1: an earlier segment's take; the head stays
+      if (event.data.redo === "body") return snapshot; // an earlier segment's take; the head stays
       return {
         ...snapshot,
         epoch_status: "ready",
@@ -166,7 +166,7 @@ export function playbackInputsForEvent(event: ServerEvent): PlaybackInput[] {
     return [{ type: "epoch", epoch: event.epoch, previewUrl: event.preview?.url ?? null }];
   }
   if (event.kind === "history.deleted") {
-    // Post-S13 X1: the current scene ended, or its latest segments left its timeline.
+    // The current scene ended, or its latest segments left its timeline.
     if (event.data.ended === true) return [{ type: "reset" }];
     const ids = event.data.bundle_ids;
     if (event.data.live === true && Array.isArray(ids) && ids.length > 0) {
@@ -177,7 +177,7 @@ export function playbackInputsForEvent(event: ServerEvent): PlaybackInput[] {
   if (event.kind === "bundle.published" || event.kind === "take.selected") {
     const segment = playbackSegment(event.segment, event.epoch);
     if (!segment) return [];
-    // Post-S13 R1: a redo's take or a switched take replaces the slot's old take in place.
+    // A redo's take or a switched take replaces the slot's old take in place.
     const old = event.data.replaces_bundle_id;
     if (typeof old === "string" && old) return [{ type: "replaced", old, segment }];
     return event.kind === "bundle.published" ? [{ type: "published", segment }] : [];
@@ -206,7 +206,7 @@ export interface Status {
 export const OPEN_STATUSES = new Set(["received", "queued", "directing", "directed", "rendering", "packaged", "validated"]);
 
 export function queuedDirections(snapshot: StateSnapshot): number {
-  // Post-S13 D6: the parts of one split direction count as one direction (the parts strip shows them).
+  // The parts of one split direction count as one direction (the parts strip shows them).
   const open = snapshot.revisions.filter(
     (r) => r.epoch === snapshot.epoch && r.kind === "continuation" && OPEN_STATUSES.has(r.status),
   );
@@ -227,7 +227,7 @@ function status(label: string, tone: Tone, detail: string | null = null): Status
   return { label, tone, detail };
 }
 
-/** What the opening is doing while the scene initializes (post-S13 P2: the status said "Initializing" for the whole
+/** What the opening is doing while the scene initializes (the status said "Initializing" for the whole
  * opening render). */
 function openingLabel(s: StateSnapshot): string {
   const opening = s.revisions.find((r) => r.epoch === s.epoch && r.kind !== "continuation");
@@ -252,10 +252,10 @@ export function statusFor(model: Model): Status {
   }
   if (s.epoch_status === "initializing") return status(openingLabel(s), "busy", waiting);
   const r = s.rendering;
-  // Post-S13 W3: after a GPU worker crash: the worker restarts and loads the video model, the direction runs again.
+  // After a GPU worker crash: the worker restarts and loads the video model, the direction runs again.
   const recovery = recoveryStatus(s.gpu?.recovery, r.active !== null);
   if (recovery) return status(recovery.label, recovery.tone, recovery.detail);
-  // Post-S13 W2: a failed direction holds the queue; nothing behind it is made until it is retried or removed.
+  // A failed direction holds the queue; nothing behind it is made until it is retried or removed.
   const held = s.queue?.held ?? null;
   if (held && r.active === null && r.pending_revision === null) {
     const what = held.interrupted ? "was interrupted" : "failed";
@@ -265,7 +265,7 @@ export function statusFor(model: Model): Status {
     return status("Rendering next segment", "busy"); // W6: the progress beside it says how many wait
   }
   const last = [...s.revisions].reverse().find((rec) => rec.epoch === s.epoch && rec.kind === "continuation");
-  // Post-S13 W3: plain words (no exception class, job id or exit code), and the label says what happened.
+  // Plain words (no exception class, job id or exit code), and the label says what happened.
   if (last?.status === "failed") return status("The last direction failed", "error", plainError(last.error) ?? "Unknown error.");
   if (s.scene_media?.over_ceiling) {
     const gib = (s.scene_media.bytes / 1024 ** 3).toFixed(1);

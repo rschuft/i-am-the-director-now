@@ -1,7 +1,7 @@
-// The Settings window's tabs (post-S13 S1 addition, the Owner's request of 2026-11-24: "The settings modal could
+// The Settings window's tabs (addition, the Owner's request of 2026-11-24: "The settings modal could
 // benefit from tab navigation for the conceptual groupings of concerns."). Pure: the tabs and what each holds, the
 // remembered tab (this browser), the arrow keys, and the deep links ("#settings/<tab>") other texts point to. Since
-// post-S13 U1 a link can also name a place inside a tab ("#settings/models/<group>": a model group's sub-tab).
+// a link can also name a place inside a tab ("#settings/models/<group>": a model group's sub-tab).
 
 export type SettingsTab = "general" | "identity" | "models" | "prompts" | "storage";
 
@@ -69,7 +69,7 @@ export function tabFromHash(hash: string): SettingsTab | "" | null {
   return isTab(tab) ? tab : "";
 }
 
-/** The place inside the tab a deep link names (post-S13 U1: ``#settings/models/<group>`` -> the group id); null when
+/** The place inside the tab a deep link names (``#settings/models/<group>`` -> the group id); null when
  * the link names none (or no tab). */
 export function placeFromHash(hash: string): string | null {
   if (!tabFromHash(hash)) return null;

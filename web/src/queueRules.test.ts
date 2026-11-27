@@ -21,7 +21,7 @@ function view(patch: Partial<QueueView> = {}): QueueView {
   return { max: 8, count: 0, full: false, waiting: [], held: null, cleared: null, ...patch };
 }
 
-describe("the direction queue (post-S13 W2)", () => {
+describe("the direction queue", () => {
   it("words each waiting direction with its place and state", () => {
     expect(entryState(entry(1))).toBe("next");
     expect(entryState(entry(1, { status: "directing" }))).toBe("directing");

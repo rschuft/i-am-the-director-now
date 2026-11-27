@@ -1,4 +1,4 @@
-// Deleting scenes, segments and history (post-S13 X1): one confirmation dialog for every delete. It asks the server
+// Deleting scenes, segments and history: one confirmation dialog for every delete. It asks the server
 // what would go (counts, disk space, what is in use now), deletes only after "Delete" is pressed, and shows what went.
 
 import { createContext, useContext, useEffect, useRef, useState } from "react";

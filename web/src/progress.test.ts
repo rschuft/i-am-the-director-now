@@ -59,7 +59,7 @@ function journey(rec: RevisionView, n = 2): StateSnapshot[] {
   const out: StateSnapshot[] = [];
   if (!(rec.direct || rec.direction_mode === "direct")) out.push(at(directing, null));
   out.push(at(rendering, active("render", null, n)));
-  out.push(at(rendering, renderAt("encoding_prompt", null, null, n))); // post-S13 P2: the length prediction
+  out.push(at(rendering, renderAt("encoding_prompt", null, null, n))); // the length prediction
   out.push(at(rendering, active("render", { render: "action", phase: "length", step: null, steps: null, frames: 144 }, n)));
   out.push(at(rendering, renderAt("accepted", null, null, n)));
   out.push(at(rendering, renderAt("conditioning", null, null, n)));
@@ -84,7 +84,7 @@ function strictlyRising(values: number[]): boolean {
   return values.every((v, i) => i === 0 || v > values[i - 1]);
 }
 
-describe("progress bar (post-S13 P1: one bar; P2: measured shares)", () => {
+describe("progress bar (one bar; P2: measured shares)", () => {
   it("is absent when nothing runs (the status says Ready)", () => {
     expect(progressFor(null)).toBeNull();
     expect(progressFor(snapshot({ revisions: [revision(1, "literal_anchor", "published")] }))).toBeNull();
@@ -270,7 +270,7 @@ describe("progress events", () => {
     expect(m.refetch).toBe(refetch + 1);
   });
 
-  it("keeps the segment's length on the live events after it (post-S13 P2: the parts contract's flake)", () => {
+  it("keeps the segment's length on the live events after it (the parts contract's flake)", () => {
     // The page read the state before the length was chosen; then only job.progress events arrive (no re-read).
     let m: Model = reduceModel(initialModel, {
       type: "snapshot",

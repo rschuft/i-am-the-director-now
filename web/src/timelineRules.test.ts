@@ -1,4 +1,4 @@
-// The timeline's pure rules (post-S13 D7): scene lines, the export report in frames, missing segments,
+// The timeline's pure rules: scene lines, the export report in frames, missing segments,
 // and the history per scene or across every scene.
 
 import { describe, expect, it } from "vitest";

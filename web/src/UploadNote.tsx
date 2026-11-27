@@ -1,5 +1,5 @@
-// Post-S13 U2: the short note under an image picker when the page reduced a big image before sending it ("Reduced from
-// W×H to w×h to the size the app uses"; uploadSizing.ts). Post-S13 U2b: also a converted image's note ("Converted from
+// The short note under an image picker when the page reduced a big image before sending it ("Reduced from
+// W×H to w×h to the size the app uses"; uploadSizing.ts). Also a converted image's note ("Converted from
 // BMP to JPEG"), and, in red, a file the page cannot use (not sent), naming the formats that work.
 
 import type { PreparedUpload } from "./uploadSizing";

@@ -1,12 +1,12 @@
-// Settings > Models in use (post-S13 U5, the Owner's requests of 2026-11-24): every model component, the file or
+// Settings > Models in use (the Owner's requests of 2026-11-24): every model component, the file or
 // folder it comes from (relative to the clone), its source, whether the running process has it loaded, the pickers
-// for slots with several candidates, LoRA on/off switches, and every refusal, fallback and "move to" note. Post-S13 L7:
+// for slots with several candidates, LoRA on/off switches, and every refusal, fallback and "move to" note:
 // sections Video / Image / Language, each model with its parts and each part's source and path.
-// Post-S13 U1 (the Owner's request of 2026-11-25: "the models section is huge and needs to be broken down a bit"): a
+// (the Owner's request of 2026-11-25: "the models section is huge and needs to be broken down a bit"): a
 // sub-tab per model group the API returns (remembered in this browser; "#settings/models/<group>" links), compact rows
 // (name, source, state, picker; anything that needs attention) with the rest behind a per-row "Details" disclosure,
 // each model's LoRAs under it, and the group-wide notes in a collapsed "How models are chosen" (modelGroups.ts).
-// Post-S13 S1 (the Owner's report of 2026-11-25: "Language model and director model both list and seem to show the same
+// (the Owner's report of 2026-11-25: "Language model and director model both list and seem to show the same
 // model override"): one row per model, marked with what uses it; the files of the model in use are its part rows (each
 // with its picker, loaded state and notes), never a second listing.
 
@@ -450,7 +450,7 @@ function ModelRow({
   );
 }
 
-/** A part file under its model (post-S13 S1), on one line: its part name, source, state, loaded state and picker; what
+/** A part file under its model, on one line: its part name, source, state, loaded state and picker; what
  * needs attention visible; its path, the file loaded instead and its notes behind its "Details". */
 function PartRow({ c, saving, onPick }: { c: ModelComponent; saving: boolean; onPick: OnPick }) {
   return (

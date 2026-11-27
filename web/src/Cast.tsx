@@ -1,4 +1,4 @@
-// The Cast screen (post-S13 L1a): actors defined once and reused across scenes. The app detects and proposes,
+// The Cast screen: actors defined once and reused across scenes. The app detects and proposes,
 // the user only corrects: a photo with one person gets its box and crop at once; with several the user clicks
 // one; with none the user drags a box. Boxes keep the trainer's bucket (768x448 or 448x768); captions are drafted
 // by the director in the background and stay editable. Everything is read and written through the local API.
@@ -94,8 +94,8 @@ import { settingsHash } from "./settingsTabs";
 import { UploadNotes, uploadNote, uploadProblem } from "./UploadNote";
 import { PICKER_ACCEPT } from "./uploadSizing";
 
-const ACCEPT = PICKER_ACCEPT; // post-S13 U2b: the server's formats and the ones the page converts
-const FRAME_H = 200; // post-S13 C2a: a photo's frame height in the grid (was 360): compact cards
+const ACCEPT = PICKER_ACCEPT; // the server's formats and the ones the page converts
+const FRAME_H = 200; // a photo's frame height in the grid (was 360): compact cards
 const POLL_MS = 1500;
 
 function message(err: unknown): string {
@@ -122,15 +122,15 @@ function SheetUse({ text }: { text: string }) {
 function pending(view: CastView | null): boolean {
   if (!view?.available) return false;
   if ((view.captions?.pending ?? 0) > 0) return true;
-  if (view.training?.running) return true; // post-S13 L1b: follow the training job
-  if (view.sheets?.running) return true; // post-S13 L1c: follow the reference sheet job
+  if (view.training?.running) return true; // follow the training job
+  if (view.sheets?.running) return true; // follow the reference sheet job
   return (view.actors ?? []).some((a) => a.photos.some((p) => p.caption_status === "queued" || p.caption_status === "drafting"));
 }
 
 interface CastScreenProps {
   onClose: () => void;
-  hasScene?: boolean; // post-S13 C2e: a scene is running (where an actor is used next)
-  hold?: IdentityHold | null; // post-S13 C2e: whether a reference sheet is used
+  hasScene?: boolean; // a scene is running (where an actor is used next)
+  hold?: IdentityHold | null; // whether a reference sheet is used
 }
 
 export function CastScreen({ onClose, hasScene = false, hold = null }: CastScreenProps) {
@@ -152,7 +152,7 @@ export function CastScreen({ onClose, hasScene = false, hold = null }: CastScree
     void load();
   }, [load]);
 
-  // Post-S13 C2e: every view read here reaches the scene pickers (an actor added, deleted, cropped or trained).
+  // Every view read here reaches the scene pickers (an actor added, deleted, cropped or trained).
   useEffect(() => {
     if (view?.actors) publishCastActors(view.actors);
   }, [view]);
@@ -344,8 +344,8 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScene, hold
   const [trigger, setTrigger] = useState(actor.trigger);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [uploading, setUploading] = useState<string | null>(null);
-  const [reduced, setReduced] = useState<(string | null)[]>([]); // post-S13 U2: photos reduced before they were sent
-  const [problems, setProblems] = useState<(string | null)[]>([]); // post-S13 U2b: files it cannot use (not sent)
+  const [reduced, setReduced] = useState<(string | null)[]>([]); // photos reduced before they were sent
+  const [problems, setProblems] = useState<(string | null)[]>([]); // files it cannot use (not sent)
   const files = useRef<HTMLInputElement>(null);
   useEffect(() => setName(actor.name), [actor.name]);
   useEffect(() => setTrigger(actor.trigger), [actor.trigger]);
@@ -361,11 +361,11 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScene, hold
     setProblems([]);
     for (let i = 0; i < list.length; i += 1) {
       setUploading(`Adding photo ${i + 1} of ${list.length}…`);
-      const prepared = await prepareImage(list[i], "cast"); // post-S13 U2: reduced to the size the app keeps
+      const prepared = await prepareImage(list[i], "cast"); // reduced to the size the app keeps
       notes.push(uploadNote(prepared, list[i], list.length > 1));
       setReduced([...notes]);
       if (prepared.error) {
-        wrong.push(uploadProblem(prepared, list[i], list.length > 1)); // post-S13 U2b: not sent; the others are
+        wrong.push(uploadProblem(prepared, list[i], list.length > 1)); // not sent; the others are
         setProblems([...wrong]);
         continue;
       }
@@ -492,7 +492,7 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScene, hold
         {actor.ready} of {actor.photos.length} photos cropped{actor.views.length > 0 ? ` · views: ${actor.views.map((v) => VIEW_TEXT[v] ?? v).join(", ")}` : ""}.
       </p>
       <div className="cast-photos">
-        {/* Post-S13 C2a: the add control is the grid's first tile and new photos appear right after it (newest
+        {/* The add control is the grid's first tile and new photos appear right after it (newest
             first), so adding never needs a scroll between the control and the new photo. */}
         <div className="cast-photo-add" data-testid="cast-add-tile">
           <input
@@ -533,14 +533,14 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScene, hold
   );
 }
 
-// --- the reference image saved with the actor's LoRA (post-S13 P3) ---------------------------------------
+// --- the reference image saved with the actor's LoRA ---------------------------------------
 
 /** The LoRA's reference image: shown when there is one; asked for when there is none (an upload gets its face box as
  * usual and becomes the reference when its crop is made; or "Use as LoRA reference" on a photo). */
 function LoraReferencePanel({ actor, busy, run }: { actor: CastActor; busy: boolean; run: TrainingPanelProps["run"] }) {
   const files = useRef<HTMLInputElement>(null);
-  const [reduced, setReduced] = useState<string | null>(null); // post-S13 U2: the photo was reduced before it was sent
-  const [problem, setProblem] = useState<string | null>(null); // post-S13 U2b: a file it cannot use (not sent)
+  const [reduced, setReduced] = useState<string | null>(null); // the photo was reduced before it was sent
+  const [problem, setProblem] = useState<string | null>(null); // a file it cannot use (not sent)
   if (!actor.lora_id) return null;
   const ref = actor.lora_reference ?? null;
   const text = loraReferenceText(actor.name, actor.lora_id, ref, actor.ready);
@@ -582,7 +582,7 @@ function LoraReferencePanel({ actor, busy, run }: { actor: CastActor; busy: bool
   );
 }
 
-// --- LoRAs without an actor (post-S13 P3) --------------------------------------------------------------
+// --- LoRAs without an actor --------------------------------------------------------------
 
 function OrphanLoras({ loras, busy, run, onRestored }: { loras: OrphanLora[]; busy: boolean; run: TrainingPanelProps["run"]; onRestored: (actorId: string) => void }) {
   if (loras.length === 0) return null;
@@ -626,7 +626,7 @@ function OrphanLoras({ loras, busy, run, onRestored }: { loras: OrphanLora[]; bu
   );
 }
 
-// --- training (post-S13 L1b) ----------------------------------------------------------------------
+// --- training ----------------------------------------------------------------------
 
 interface TrainingPanelProps {
   actor: CastActor;
@@ -731,7 +731,7 @@ function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
   );
 }
 
-/** The training's progress line; the health hint (post-S13 T2) has the tooltip, and "wrong" is styled as a warning. */
+/** The training's progress line; the health hint has the tooltip, and "wrong" is styled as a warning. */
 function TrainingStatus({ job }: { job: TrainingJob }) {
   const { before, health, after } = trainingProgressParts(job);
   return (
@@ -754,7 +754,7 @@ function TrainingStatus({ job }: { job: TrainingJob }) {
   );
 }
 
-// --- the prepared training images (post-S13 C2c) -----------------------------------------------------
+// --- the prepared training images -----------------------------------------------------
 
 function PreparedView({ prepared, when }: { prepared: PreparedImages; when: "now" | "last" | "result" }) {
   const replaced = prepared.used !== "keep";
@@ -782,7 +782,7 @@ function PreparedView({ prepared, when }: { prepared: PreparedImages; when: "now
   );
 }
 
-// --- the training result (post-S13 C2a) ------------------------------------------------------------
+// --- the training result ------------------------------------------------------------
 
 const CURVE_W = 320;
 const CURVE_H = 96;
@@ -838,7 +838,7 @@ function TrainingResultView({ result }: { result: TrainingResult }) {
   );
 }
 
-// --- the reference sheet (post-S13 L1c) ------------------------------------------------------------
+// --- the reference sheet ------------------------------------------------------------
 
 function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
   const sheets = view.sheets;
@@ -850,11 +850,11 @@ function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
   const made = sheet?.views.some((v) => v.made) ?? false;
   const fraction = mine ? sheetFraction(mine) : null;
   const model = sheets?.model ?? null;
-  // Post-S13 C2b: the photos a view can be made from (the cropped ones, newest first, as in the grid).
+  // The photos a view can be made from (the cropped ones, newest first, as in the grid).
   const choices = newestFirst(actor.photos.filter((p) => p.crop !== null));
   const [picking, setPicking] = useState<({ kind: string } & SourcePick) | null>(null);
   const pickingView = picking ? sheet?.views.find((v) => v.kind === picking.kind) ?? null : null;
-  // Post-S13 C2g: the Outfit box (offered by C2g's measurement); it starts with the sheet's own outfit.
+  // The Outfit box (offered by C2g's measurement); it starts with the sheet's own outfit.
   const offer = sheets?.outfit ?? null;
   const offered = Boolean(sheets?.available && offer?.offered);
   const [outfit, setOutfit] = useState<string>(sheet?.outfit ?? "");
@@ -1176,8 +1176,8 @@ interface PhotoCardProps {
   detector: boolean;
   busy: boolean;
   run: (change: () => Promise<CastView>) => Promise<CastView | null>;
-  loraId?: string | null; // post-S13 P3: the actor's LoRA (its reference image can be chosen from the photos)
-  isReference?: boolean; // post-S13 P3: this photo is the LoRA's reference image
+  loraId?: string | null; // the actor's LoRA (its reference image can be chosen from the photos)
+  isReference?: boolean; // this photo is the LoRA's reference image
 }
 
 type Drag = { mode: "move" | "resize" | "draw"; startX: number; startY: number; origin: Box; moved: boolean; box: Box | null };
@@ -1187,7 +1187,7 @@ function PhotoCard({ photo, trigger, detector, busy, run, loraId = null, isRefer
   const [draft, setDraft] = useState<Box | null>(null);
   const drag = useRef<Drag | null>(null);
   const [caption, setCaption] = useState(photo.caption ?? "");
-  // Post-S13 L1b fix: a refresh (a draft arriving, the training poll) never replaces words being typed.
+  // A refresh (a draft arriving, the training poll) never replaces words being typed.
   const dirty = useRef(false);
   useEffect(() => setCaption((local) => syncedCaption(local, photo.caption, dirty.current)), [photo.caption]);
   const box = draft ?? photo.box;

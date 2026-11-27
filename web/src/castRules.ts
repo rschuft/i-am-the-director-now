@@ -1,4 +1,4 @@
-// Pure rules of the Cast screen (post-S13 L1a): box geometry in photo pixels (the bucket aspect is locked; the
+// Pure rules of the Cast screen: box geometry in photo pixels (the bucket aspect is locked; the
 // server applies the same rules, cast/geometry.py), the trainer's caption, and the short status texts.
 
 import { settingsPath, type SettingsTab } from "./settingsTabs";
@@ -109,7 +109,7 @@ export function triggerProblem(trigger: string, others: string[]): string | null
   return null;
 }
 
-/** What an actor's trigger word is, in plain words (post-S13 C2e; the Owner: "The option for trigger name uses knf
+/** What an actor's trigger word is, in plain words (the Owner: "The option for trigger name uses knf
  * which I don't recognize as an acronym"). The behaviour it describes: the trainer prepends the trigger to every
  * training caption (training/recipe.py, data.lora_trigger); with the director on, a bound LoRA's trigger is put after
  * the actor's name in every prompt (domain/lora_bindings.py); with the director off nothing is inserted. */
@@ -121,7 +121,7 @@ export function triggerHelp(name: string): string {
   );
 }
 
-/** The actor's LoRA line, in plain words (post-S13 C2e; the Owner: "The option for the LoRA is 'Training later' which
+/** The actor's LoRA line, in plain words (the Owner: "The option for the LoRA is 'Training later' which
  * isn't clear what it does"). "Training later" was a choice that did nothing: a flag only this line showed, which no
  * training read. Training is the Train LoRA button; a finished training binds its LoRA to the actor, replacing a bound
  * one. So the line shows the state: bound, training now, or none yet and how to get one. */
@@ -135,7 +135,7 @@ export function loraStatusText(status: string, loraId: string | null, trainingNo
   return "No LoRA yet: Train LoRA below trains one from these photos and binds it here when it finishes";
 }
 
-/** The scene pickers' line when the cast has actors but none can join a scene yet (post-S13 C2e). */
+/** The scene pickers' line when the cast has actors but none can join a scene yet. */
 /** The actors the "no cropped photo yet" line counts (W6): not those with a LoRA and no image, which
  * {@link noImageNote} names (one line per reason, never two about the same actor). */
 export function photoPending(actors: { name?: string; lora_id: string | null; ready: number; can_join?: boolean }[]): number {
@@ -149,7 +149,7 @@ export function castPickerNote(total: number, ready: number): string | null {
     : `None of the ${total} actors has a cropped photo yet: open Cast and choose a photo's box to use one here.`;
 }
 
-/** Post-S13 P3: the scene pickers' line for actors with a LoRA but no image a scene can use (no cropped photo and no
+/** The scene pickers' line for actors with a LoRA but no image a scene can use (no cropped photo and no
  * reference image saved with the LoRA: they are not offered); null when there are none. */
 export function noImageNote(actors: { name: string; ready: number; lora_id: string | null; can_join?: boolean }[]): string | null {
   const names = actors.filter((a) => a.lora_id && !(a.can_join ?? a.ready > 0)).map((a) => a.name);
@@ -159,14 +159,14 @@ export function noImageNote(actors: { name: string; ready: number; lora_id: stri
   return `${who} not offered here: ${one ? "the LoRA has" : "their LoRAs have"} no image yet (add one in the Cast).`;
 }
 
-/** Post-S13 P3: the actors a scene picker offers: a cropped photo of their own, or their LoRA's reference image. */
+/** The actors a scene picker offers: a cropped photo of their own, or their LoRA's reference image. */
 export function canJoin(actor: { ready: number; can_join?: boolean }): boolean {
   return actor.can_join ?? actor.ready > 0;
 }
 
-/** Where and how an actor is used next (post-S13 C2e; the Owner: "Once closed, the cast modal closes and I have the
- * option of loading a reference image, but it's otherwise not clear"). ``hasScene``: a scene is running. Post-S13 P3:
- * an actor with a LoRA joins scenes with the LoRA's reference image when they have no cropped photo; without either
+/** Where and how an actor is used next (the Owner: "Once closed, the cast modal closes and I have the
+ * option of loading a reference image, but it's otherwise not clear"). ``hasScene``: a scene is running.
+ * An actor with a LoRA joins scenes with the LoRA's reference image when they have no cropped photo; without either
  * the line says exactly what to add. */
 export function sceneUseText(name: string, ready: number, hasScene: boolean, lora?: { id: string | null; reference: boolean }): string | null {
   // W6: the LoRA reference panel below says what to add, with its button (said once, where it can be acted on).
@@ -181,17 +181,17 @@ export function sceneUseText(name: string, ready: number, hasScene: boolean, lor
   );
 }
 
-/** What a scene with the actor uses of their LoRA (post-S13 C2e). ``loaded``: loaded in this launch. Post-S13 P3:
+/** What a scene with the actor uses of their LoRA. ``loaded``: loaded in this launch.
  * ``canJoin`` false (no image a scene can use yet): the line does not promise a scene. */
 export function loraUseText(name: string, loraId: string | null, loaded: boolean | null, canJoin = true): string {
   if (!loraId) return `LoRA: none, so scenes with ${name} use the photos only (Train LoRA below makes one).`;
   if (loaded && !canJoin) return `LoRA ${loraId}: loaded.`; // W6: what is missing is said once, below
-  // Post-S13 L1: the LoRA shapes only the segments the actor is in.
+  // The LoRA shapes only the segments the actor is in.
   if (loaded) return `LoRA ${loraId}: loaded, so the segments ${name} is in use it, and only those (the app adds the trigger word).`;
   return `LoRA ${loraId}: bound but not loaded in this launch, so scenes do not use it yet: restart the app to load it.`;
 }
 
-/** Whether a scene uses the actor's accepted reference sheet (post-S13 C2e): only Identity hold through
+/** Whether a scene uses the actor's accepted reference sheet: only Identity hold through
  * Ingredients does (experimental, off by default); null when the actor has no accepted sheet. */
 export function sheetUseText(
   accepted: boolean,
@@ -235,7 +235,7 @@ export const VIEW_TEXT: Record<string, string> = {
   full: "Full body",
 };
 
-/** The View dropdown of a cropped photo (post-S13 C2e): one source of truth with the framing buttons. A full-body crop
+/** The View dropdown of a cropped photo: one source of truth with the framing buttons. A full-body crop
  * is the "Full body" view and nothing else (the dropdown only shows it); a head-and-shoulders crop picks its angle.
  * Before, the dropdown also offered "Full body" as a second, independent choice that the buttons never changed. */
 export function viewControl(
@@ -263,7 +263,7 @@ export function boxHint(faces: number, hasBox: boolean, detector: boolean): stri
   return `${faces} faces found: click the person this actor is.`;
 }
 
-/** A caption field's text after a cast refresh: the user's unsaved words are never replaced (post-S13 L1b fix). */
+/** A caption field's text after a cast refresh: the user's unsaved words are never replaced. */
 export function syncedCaption(local: string, server: string | null, dirty: boolean): string {
   return dirty ? local : server ?? "";
 }
@@ -278,7 +278,7 @@ export function durationText(seconds: number | null): string | null {
   return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`;
 }
 
-/** Post-S13 T2: the training's health state, judged by the job from the run's loss history (training/health.py). */
+/** The training's health state, judged by the job from the run's loss history (training/health.py). */
 export type TrainingHealth = "early" | "normal" | "wrong";
 
 export interface TrainingJobLike {
@@ -286,13 +286,13 @@ export interface TrainingJobLike {
   label: string;
   step: number | null;
   total: number | null;
-  loss: number | null; // kept in the API; not shown on the progress line (post-S13 T2)
-  health?: TrainingHealth | null; // post-S13 T2: only while it trains
+  loss: number | null; // kept in the API; not shown on the progress line
+  health?: TrainingHealth | null; // only while it trains
   eta_s: number | null;
   running: boolean;
 }
 
-/** Post-S13 T2 (the Owner's decision of 2026-11-25): the hint the progress line shows instead of the loss, and the
+/** (the Owner's decision of 2026-11-25): the hint the progress line shows instead of the loss, and the
  * one plain sentence of its tooltip. */
 export const HEALTH_TEXT: Record<TrainingHealth, { text: string; title: string }> = {
   early: { text: "Early stage training", title: "It is too early in the training to tell how well it is learning." },
@@ -303,7 +303,7 @@ export const HEALTH_TEXT: Record<TrainingHealth, { text: string; title: string }
   },
 };
 
-/** The progress line in three parts: before the health hint, the hint (null: none), after it (post-S13 T2). */
+/** The progress line in three parts: before the health hint, the hint (null: none), after it. */
 export function trainingProgressParts(job: TrainingJobLike): { before: string; health: TrainingHealth | null; after: string } {
   const before = [job.label];
   if (job.state === "training" && job.step !== null && job.total) before.push(`step ${job.step} of ${job.total}`);
@@ -315,7 +315,7 @@ export function trainingProgressParts(job: TrainingJobLike): { before: string; h
 }
 
 /** The progress line of a training job: "Training · step 300 of 1500 · Learning normally · about 12 min left"
- * (post-S13 T2: the health hint where the loss was). */
+ * (the health hint where the loss was). */
 export function trainingProgressText(job: TrainingJobLike): string {
   const { before, health, after } = trainingProgressParts(job);
   return [before, health ? HEALTH_TEXT[health].text : "", after].filter((part) => part !== "").join(" · ");
@@ -347,7 +347,7 @@ export function displayScale(photoWidth: number, shownWidth: number): number {
   return photoWidth > 0 ? shownWidth / photoWidth : 1;
 }
 
-// --- the reference image saved with a LoRA (post-S13 P3) ---------------------------------------------
+// --- the reference image saved with a LoRA ---------------------------------------------
 
 /** The LoRA reference panel's line: what the image is and where it came from, or (plainly) that it is missing. */
 export function loraReferenceText(
@@ -373,11 +373,11 @@ export function orphanLoraText(l: { name: string | null; restore_name: string; r
   return `Restore actor recreates ${who}, ${photo}, the LoRA bound.${note}`;
 }
 
-/** Post-S13 P1b: what the tile of a photo made by the LoRA says about training (a LoRA is never trained on its own
+/** What the tile of a photo made by the LoRA says about training (a LoRA is never trained on its own
  * output). */
 export const PORTRAIT_NOT_TRAINED = "Not used for training (made by the LoRA)";
 
-/** Post-S13 P1b: the training set's count line ("9 photos ready · 8 needed"), saying how many photos made by the LoRA
+/** The training set's count line ("9 photos ready · 8 needed"), saying how many photos made by the LoRA
  * are left out. */
 export function trainingSetText(set: { ready: number; needed: number; good: number; portraits?: number }): string {
   const parts = [`${set.ready} photo${set.ready === 1 ? "" : "s"} ready · ${set.needed} needed${set.ready >= set.good ? "" : ` · ${set.good}+ recommended`}`];
@@ -391,7 +391,7 @@ export function portraitPhotoText(portrait: { lora_id: string } | null | undefin
   return portrait ? `Made by LoRA ${portrait.lora_id}` : null;
 }
 
-// --- reference sheets (post-S13 L1c) -----------------------------------------------------------------
+// --- reference sheets -----------------------------------------------------------------
 
 interface SheetJobLike {
   state: string;
@@ -403,11 +403,11 @@ interface SheetJobLike {
   steps: number | null;
   running: boolean;
   fraction: number | null;
-  cut_done?: number | null; // post-S13 C2f
+  cut_done?: number | null;
   cut_total?: number | null;
 }
 
-/** The running sheet job's one-line progress: the phase, then the view and step while rendering (post-S13 C2f: the
+/** The running sheet job's one-line progress: the phase, then the view and step while rendering (the
  * photos cut out while cutting). */
 export function sheetProgressText(job: SheetJobLike): string {
   const parts = [job.label];
@@ -452,7 +452,7 @@ export function sheetStatusText(
   return `${sheet.used} of ${sheet.total} views used · use every view to use the sheet.`;
 }
 
-// --- the outfit (post-S13 C2g) ----------------------------------------------------------------------------
+// --- the outfit ----------------------------------------------------------------------------
 
 /** What "Make reference sheet" sends from the Outfit box: the text (spaces collapsed), or null when blank. */
 export function outfitToSend(text: string): string | null {
@@ -480,7 +480,7 @@ export function pickerOffersOutfit(viewOutfit: string | null | undefined, photoW
   return !viewOutfit || photoWithText !== false;
 }
 
-// --- the photos a view is made from (post-S13 C2b) ---------------------------------------------------
+// --- the photos a view is made from ---------------------------------------------------
 
 export interface SheetSourceLike {
   role: string; // "face" | "outfit"
@@ -493,7 +493,7 @@ export interface SheetSourceLike {
 
 export const LOW_DETAIL_TEXT = "low detail source";
 
-/** Post-S13 C2f: what a view's pictures were made from, when it is not simply the photos as they are. */
+/** What a view's pictures were made from, when it is not simply the photos as they are. */
 export function sheetSourcesNote(mode: string | undefined, reason: string | null | undefined): string | null {
   if (mode === "cutout") return "from the photos cut out on grey";
   if (reason) return `from the original photos: ${reason}`;
@@ -534,7 +534,7 @@ export function pickOutfit(pick: SourcePick, photoId: string | null): SourcePick
   return { face: pick.face, outfit: photoId !== null && photoId === pick.face ? null : photoId };
 }
 
-// --- layout and the training result (post-S13 C2a) ---------------------------------------------------
+// --- layout and the training result ---------------------------------------------------
 
 /** The actor's photos newest first (the add tile sits before them, so a new photo appears beside it). */
 export function newestFirst<T extends { position: number }>(photos: T[]): T[] {
@@ -571,9 +571,9 @@ export function lossSummary(points: [number, number][], window: number): string 
   return `loss ${trend[0][1].toFixed(3)} → ${trend[trend.length - 1][1].toFixed(3)}`;
 }
 
-/** Post-S13 C2c: the headline of a training job's prepared images ("now": the running job, else a finished one).
- * Post-S13 C2d: ``mask`` trains on the photos as they are with the loss on the person only. */
-/** Post-S13 C2d: the caption under one masked training image (dimmed: what the loss ignores). */
+/** The headline of a training job's prepared images ("now": the running job, else a finished one).
+ * ``mask`` trains on the photos as they are with the loss on the person only. */
+/** The caption under one masked training image (dimmed: what the loss ignores). */
 export function maskCaption(mask: { fraction: number; guarded: boolean } | null | undefined): string | null {
   if (!mask) return null;
   const pct = Math.round(mask.fraction * 100);

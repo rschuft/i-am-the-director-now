@@ -1,4 +1,4 @@
-// Deleting (post-S13 X1): which delete a history entry offers, the dialog's words, and how the players follow.
+// Deleting: which delete a history entry offers, the dialog's words, and how the players follow.
 
 import { describe, expect, it } from "vitest";
 import type { DeletePreview, DeleteReport, HistoryRevision, ServerEvent, SlotView } from "./api";
@@ -124,7 +124,7 @@ function deleted(data: Record<string, unknown>, epoch = 3): ServerEvent {
   return { seq: 9, kind: "history.deleted", epoch, revision: null, data } as ServerEvent;
 }
 
-describe("the player follows a delete (post-S13 X1)", () => {
+describe("the player follows a delete", () => {
   it("deleted segments leave the timeline, which starts over at the segment on screen", () => {
     const next = reducePlayback(playing("b10"), { type: "removed", epoch: 3, bundleIds: ["b11", "b12"] });
     expect(next.segments.map((s) => s.bundleId)).toEqual(["b10"]);

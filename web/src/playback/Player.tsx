@@ -1,4 +1,4 @@
-// The widescreen player (post-S13 E): one <video> element fed by the gapless scene stream
+// The widescreen player: one <video> element fed by the gapless scene stream
 // (stream.ts). The machine decides which segment comes next; this component only connects them: it
 // hands the machine's decision to the stream and reports what reached the screen.
 //
@@ -6,7 +6,7 @@
 // always shows video. Under the picture, the player bar offers the end-of-scene choice: Repeat scene
 // (the default) or Repeat segment.
 //
-// Post-S13 D7 (Timeline): Pause / Play (also the space bar, unless typing or on a button), Replay (the
+// The timeline: Pause / Play (also the space bar, unless typing or on a button), Replay (the
 // scene from its first segment) and the segment strip, which plays from any segment. ``tools`` adds the
 // page's own controls (the scene export) to the bar.
 
@@ -95,7 +95,7 @@ export function Player({ state, send, onMode, previewLabel, previewNote, empty, 
     if (next !== null && element.current?.paused && !state.paused) play();
   }, [next, state.generation, state.paused, play]);
 
-  // Pause / resume (post-S13 D7): the element stops where it is; the stream keeps its plan.
+  // Pause / resume: the element stops where it is; the stream keeps its plan.
   const wasPaused = useRef(false);
   useEffect(() => {
     const v = element.current;

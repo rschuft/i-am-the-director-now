@@ -1,9 +1,9 @@
-// Post-S13 S1 (the Owner's requests of 2026-11-24): three ways to begin a scene. Pure rules of the starting-image
+// (the Owner's requests of 2026-11-24): three ways to begin a scene. Pure rules of the starting-image
 // panel: which modes can be picked, what the buttons say, when Start scene is possible and what the progress line says.
 
 export type StartMode = "fill" | "fit" | "generate";
-// Post-S13 F2 (the Owner's decision of 2026-11-25): how Fit fills the empty sides. Blurred sides needs no image model;
-// outpaint: the image model paints them. Post-S13 F4 (the Owner's decision of 2026-11-25): the server says which is in
+// (the Owner's decision of 2026-11-25): how Fit fills the empty sides. Blurred sides needs no image model;
+// outpaint: the image model paints them. (the Owner's decision of 2026-11-25): the server says which is in
 // use (``fit_mode``: the Owner's last choice, else outpaint when it takes the green-border path, else blurred sides);
 // DEFAULT_FIT_MODE is only what the panel assumes before the server answered.
 export type FitMode = "blurred" | "outpaint";
@@ -19,7 +19,7 @@ export interface StartModeView {
   caveat?: string | null; // a mode that did not pass its measured test (still offered, experimental)
 }
 
-/** One of Fit's ways to fill the sides (post-S13 F2): available or why not, the model (outpaint), its caveat. */
+/** One of Fit's ways to fill the sides: available or why not, the model (outpaint), its caveat. */
 export interface FitModeView {
   id: FitMode;
   label: string;
@@ -28,7 +28,7 @@ export interface FitModeView {
   model: { id: string; family: string; label: string } | null;
   notes: string[];
   caveat?: string | null;
-  green?: boolean; // post-S13 F4: outpaint takes the green-border path (klein + its outpaint LoRA)
+  green?: boolean; // outpaint takes the green-border path (klein + its outpaint LoRA)
 }
 
 export interface StartJobView {
@@ -63,7 +63,7 @@ export interface StartResultView {
   actors: string[];
   box: { x: number; y: number; w: number; h: number } | null;
   exact: boolean;
-  fit_mode?: FitMode | null; // post-S13 F2: how a Fit result's sides were filled
+  fit_mode?: FitMode | null; // how a Fit result's sides were filled
   notes: string[];
   sha256: string;
 }
@@ -77,11 +77,11 @@ export interface StartView {
   max_actors: number;
   max_text_chars: number;
   actors_caveat?: string | null; // Generate with actors did not pass its measured test
-  fit_modes?: FitModeView[]; // post-S13 F2: Fit's ways to fill the sides
-  fit_mode?: FitMode; // post-S13 F2: the Owner's last choice (a preference)
+  fit_modes?: FitModeView[]; // Fit's ways to fill the sides
+  fit_mode?: FitMode; // the Owner's last choice (a preference)
 }
 
-/** The Fit mode in use, as the server decides it (post-S13 F4: the Owner's last choice, else outpaint on the green
+/** The Fit mode in use, as the server decides it (the Owner's last choice, else outpaint on the green
  * path, else blurred sides); blurred sides before the server answered. */
 export function fitModeOf(view: StartView | null): FitMode {
   return view?.fit_mode === "outpaint" ? "outpaint" : DEFAULT_FIT_MODE;
@@ -92,7 +92,7 @@ export function fitModeView(view: StartView | null, fitMode: FitMode): FitModeVi
   return view?.fit_modes?.find((m) => m.id === fitMode) ?? null;
 }
 
-/** The experimental note a mode shows (its measured result), or null; Fit's is its outpaint's (post-S13 F2). */
+/** The experimental note a mode shows (its measured result), or null; Fit's is its outpaint's. */
 export function caveatFor(view: StartView | null, mode: StartMode, actors: number, fitMode: FitMode = DEFAULT_FIT_MODE): string | null {
   if (mode === "fit") return fitModeView(view, fitMode)?.caveat ?? null;
   const own = view?.modes.find((m) => m.id === mode)?.caveat ?? null;
@@ -111,11 +111,11 @@ export const FIT_MODE_HELP: Record<FitMode, string> = {
   outpaint: "Outpaint (experimental): the image model paints the empty sides; the edge between the photo and the sides may show.",
 };
 
-/** Post-S13 F4: outpaint's help on the green-border path (klein with its outpaint LoRA, matched to the photo). */
+/** Outpaint's help on the green-border path (klein with its outpaint LoRA, matched to the photo). */
 export const GREEN_OUTPAINT_HELP =
   "Outpaint: the image model paints the empty sides to continue the scene, matched to your photo's colours.";
 
-/** Fit's mode buttons (post-S13 F2): each one's label, whether it can be picked and why not. */
+/** Fit's mode buttons: each one's label, whether it can be picked and why not. */
 export function fitModeChoices(view: StartView | null): { id: FitMode; label: string; disabled: boolean; title: string }[] {
   return (["blurred", "outpaint"] as FitMode[]).map((id) => {
     const m = fitModeView(view, id);
@@ -137,7 +137,7 @@ export function modeChoices(view: StartView | null): { id: StartMode; label: str
     if (id === "fill") return { id, label, disabled: false, title: MODE_HELP.fill };
     if (!mode) return { id, label, disabled: true, title: "Checking the image models…" };
     if (!mode.available) return { id, label, disabled: true, title: mode.note ?? "Not available" };
-    if (id === "fit") return { id, label, disabled: false, title: MODE_HELP.fit }; // post-S13 F2: blurred needs no model
+    if (id === "fit") return { id, label, disabled: false, title: MODE_HELP.fit }; // blurred needs no model
     return { id, label, disabled: false, title: `${MODE_HELP[id]} (${mode.model?.id ?? "image model"})` };
   });
 }

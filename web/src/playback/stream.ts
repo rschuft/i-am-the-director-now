@@ -1,4 +1,4 @@
-// The gapless scene stream (post-S13 E): one Media Source Extensions timeline for the whole session.
+// The gapless scene stream: one Media Source Extensions timeline for the whole session.
 //
 // Each segment's fragmented MP4 is appended right behind the one before it, so the element crosses a
 // join without any element switch or play() call: video frames and audio samples simply continue

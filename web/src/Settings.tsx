@@ -1,8 +1,8 @@
-// The Settings window (post-S13 D-ui): the render size for the next new scene, identity hold (post-S13
-// I5), hold opening look (post-S13 T1), the models in use with their pickers (post-S13 U5) and the editable
+// The Settings window: the render size for the next new scene, identity hold
+// , hold opening look, the models in use with their pickers and the editable
 // built-in prompts, each with "Restore original". Since the Owner's request of 2026-11-24 ("tab navigation for the
 // conceptual groupings of concerns") its sections sit on tabs (settingsTabs.ts): General, Identity and look, Models,
-// Prompts, Storage; the last tab is remembered in this browser and "#settings/<tab>" links open a tab. Post-S13 U1:
+// Prompts, Storage; the last tab is remembered in this browser and "#settings/<tab>" links open a tab;
 // the Models tab has a sub-tab per model group ("#settings/models/<group>" links open one; ModelsInUse.tsx).
 // Everything is read and written through the local API; a prompt edit applies at the next direction,
 // identity hold and hold opening look at the next segment, a size at the next new scene.
@@ -49,7 +49,7 @@ interface SettingsDialogProps {
   onClose: () => void;
   onToneHold?: () => void; // the switch changed (the page refreshes its direction hint)
   tab?: SettingsTab | null; // a deep link's tab (null: the tab this viewer last opened)
-  place?: string | null; // post-S13 U1: a deep link's place inside its tab (the Models tab: a model group's id)
+  place?: string | null; // a deep link's place inside its tab (the Models tab: a model group's id)
 }
 
 function browserStorage(): Storage | null {
@@ -369,7 +369,7 @@ function IdentityHoldSection({ hold, onChanged }: { hold: IdentityHold | null; o
   );
 }
 
-/** "Split directions into parts" (post-S13 D6): the director splits a direction into its beats, one segment each. */
+/** "Split directions into parts": the director splits a direction into its beats, one segment each. */
 function SplitSection({ split, onChanged }: { split: SplitSetting; onChanged: (s: SplitSetting) => void }) {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);

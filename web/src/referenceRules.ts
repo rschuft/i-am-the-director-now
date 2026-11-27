@@ -1,4 +1,4 @@
-// Scene reference images (post-S13 I4): the set's rules as the page checks them before sending (pure).
+// Scene reference images: the set's rules as the page checks them before sending (pure).
 // The server checks the same rules again (domain/references.py); these only spare a round trip.
 
 export type ReferenceRole = "subject" | "background";
@@ -23,7 +23,7 @@ export function statusLine(status: string | null | undefined): string {
   return `${text}. Changes apply from the next segment.`;
 }
 
-/** What the Settings switch says about identity hold (post-S13 I5; the mechanism since post-S13 I7). */
+/** What the Settings switch says about identity hold and its mechanism. */
 export function identityHoldNote(
   hold: { enabled: boolean; available: boolean; note?: string; mechanism?: string | null } | null | undefined,
 ): string {
@@ -42,7 +42,7 @@ export function identityHoldNote(
     : "On: from the next segment, the scene's reference images (or, with none, the starting image) condition every render through the reference adapter.";
 }
 
-/** The mechanisms the Owner can choose between (post-S13 I7): offered only when more than one loaded. */
+/** The mechanisms the Owner can choose between: offered only when more than one loaded. */
 export function choosableMechanisms<M extends { available: boolean }>(mechanisms: M[] | null | undefined): M[] {
   const usable = (mechanisms ?? []).filter((m) => m.available);
   return usable.length > 1 ? usable : [];
@@ -62,7 +62,7 @@ export function normalizedLabel(label: string): string {
   return label.split(/\s+/).filter(Boolean).join(" ");
 }
 
-// Post-S13 U3 (the Owner's request of 2026-11-24): the name is optional, and the same name is the same person.
+// (the Owner's request of 2026-11-24): the name is optional, and the same name is the same person.
 // The server fills a blank name ("Person 1", "Background") and groups photos by name (domain/references.py);
 // these rules mirror it so the page can show the name a blank gets and the photos of one person.
 
@@ -214,7 +214,7 @@ export function statusText(status: string): string | null {
   return null;
 }
 
-// --- identity LoRA bindings (post-S13 I6) ---------------------------------------------------------
+// --- identity LoRA bindings ---------------------------------------------------------
 
 /** What binding does, in the page's words (the server's ``references.LORA_EFFECT_NOTE`` without "director on"). */
 export const LORA_EFFECT_NOTE =
@@ -230,7 +230,7 @@ interface BindableSlot {
 /** The triggers a direct prompt could carry: each usable subject bound to a loaded LoRA with a trigger. */
 export function boundTriggers(slots: BindableSlot[]): { label: string; trigger: string }[] {
   const out: { label: string; trigger: string }[] = [];
-  const seen = new Set<string>(); // post-S13 U3: a person with several photos once
+  const seen = new Set<string>(); // a person with several photos once
   for (const s of slots) {
     if (s.role === "subject" && s.status === "ok" && s.lora?.status === "bound" && s.lora.trigger && !seen.has(personKey(s.label))) {
       seen.add(personKey(s.label));
@@ -389,7 +389,7 @@ export function photoLora(slots: LoraSlot[], index: number): { text: string; rem
   return { text: `LoRA ${slot.lora.id}`, removable: true };
 }
 
-// Post-S13 U2: a draft reference's React key. The image's File object is the draft's identity (each file chosen is
+// A draft reference's React key. The image's File object is the draft's identity (each file chosen is
 // a new object), so its row keeps its key, its label input and its thumbnail while the drafts list changes around it.
 const draftKeys = new WeakMap<object, string>();
 let nextDraftKey = 0;

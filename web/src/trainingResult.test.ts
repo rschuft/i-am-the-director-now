@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { lossPath, lossSummary, movingAverage, newestFirst } from "./castRules";
 
-describe("newestFirst (post-S13 C2a)", () => {
+describe("newestFirst", () => {
   it("orders the photos by position, newest first, without changing the input", () => {
     const photos = [{ position: 1, id: "a" }, { position: 3, id: "c" }, { position: 2, id: "b" }];
     expect(newestFirst(photos).map((p) => p.id)).toEqual(["c", "b", "a"]);
@@ -9,7 +9,7 @@ describe("newestFirst (post-S13 C2a)", () => {
   });
 });
 
-describe("the loss curve (post-S13 C2a)", () => {
+describe("the loss curve", () => {
   const points: [number, number][] = [[1, 1.0], [2, 0.8], [3, 0.6], [4, 0.4]];
 
   it("averages each point with the ones before it", () => {

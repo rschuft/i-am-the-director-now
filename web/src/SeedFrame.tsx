@@ -1,4 +1,4 @@
-// The starting image's crop, shown before the scene starts (post-S13 U4, the Owner's request of 2026-11-24).
+// The starting image's crop, shown before the scene starts (the Owner's request of 2026-11-24).
 // The chosen image with the part the scene keeps (the scene's shape) bright and the rest dimmed: the server proposes
 // it around the faces (else centred); the Owner slides it along the free axis (pointer or arrow keys). A moved window
 // is handed to the panel, which sends it with Start scene; the server cuts exactly there.

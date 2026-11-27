@@ -21,7 +21,7 @@ const released: SceneModelView = {
 };
 const plain: SceneModelView = { ...released, wanted: false, reason: null, note: null };
 
-describe("scene model (post-S13 I8)", () => {
+describe("scene model", () => {
   it("notices the official model and a released Ingredients, nothing for a default scene", () => {
     expect(sceneModelNotice(official)).toEqual({ text: official.note, released: false });
     expect(sceneModelNotice(released)).toEqual({ text: released.note, released: true });

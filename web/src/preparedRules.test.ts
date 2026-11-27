@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { maskCaption, preparedHeadline } from "./castRules";
 
-describe("preparedHeadline (post-S13 C2c)", () => {
+describe("preparedHeadline", () => {
   const img = { photo_id: "p", url: "/u", background: "neutral grey" };
   it("names the background the photos were trained on, and the time it took", () => {
     expect(preparedHeadline({ used: "grey", reason: null, s: 6.4, images: [img, img] }, "now")).toBe(
@@ -19,7 +19,7 @@ describe("preparedHeadline (post-S13 C2c)", () => {
   });
 });
 
-describe("the mask setting (post-S13 C2d)", () => {
+describe("the mask setting", () => {
   const m = (fraction: number, guarded = false) => ({ photo_id: "p", url: "/u", background: null, mask: { fraction, person_tokens: 1, loss_tokens: 1, tokens: 336, guarded } });
   it("says the LoRA learns the person only, and how many crops trained unmasked", () => {
     expect(preparedHeadline({ mode: "mask", used: "mask", reason: null, s: 5.6, images: [m(0.4), m(0.3)] }, "now")).toBe(

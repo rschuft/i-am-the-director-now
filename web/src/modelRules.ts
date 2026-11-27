@@ -1,4 +1,4 @@
-// Settings > Models in use (post-S13 U5): the plain words the panel shows for each model component. Pure.
+// Settings > Models in use: the plain words the panel shows for each model component. Pure.
 // The Owner's requests of 2026-11-24: see which model paths were used, pick among several, and fall back to the first
 // found (then the shipped default) when a pick disappears.
 
@@ -18,7 +18,7 @@ export function sourceLabel(source: string): string {
   return SOURCE_LABELS[source] ?? source;
 }
 
-/** Whether the running process has this file: "loaded", "not loaded yet" (another file is loaded; post-S13 U1: its
+/** Whether the running process has this file: "loaded", "not loaded yet" (another file is loaded; its
  * path is in the row's details), "not loaded", or "" when unknown. */
 export function loadedLabel(c: ModelComponent): string {
   if (c.loaded === true) return "loaded";
@@ -26,7 +26,7 @@ export function loadedLabel(c: ModelComponent): string {
   return "";
 }
 
-/** What uses a model (post-S13 S1): "used by the director", "used by reference sheets, Generate and hold stills";
+/** What uses a model: "used by the director", "used by reference sheets, Generate and hold stills";
  * "" when nothing does. */
 export function usedByLabel(c: Pick<ModelComponent, "used_by">): string {
   const users = (c.used_by ?? []).filter((u) => u.trim() !== "");
@@ -74,7 +74,7 @@ export function switchLabel(c: ModelComponent): string {
   return `${state}${byDefault}`;
 }
 
-// --- post-S13 L8: an image LoRA's switches per use ---------------------------------------------------------------
+// --- an image LoRA's switches per use ---------------------------------------------------------------
 
 /** The state word of one use: "on" / "off", "(default)" when nobody switched it, "(earlier switch)" when the old
  * single switch stands for it; "n/a" when the LoRA's model cannot serve the use. */

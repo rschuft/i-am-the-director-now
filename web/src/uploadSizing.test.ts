@@ -21,7 +21,7 @@ import {
 } from "./uploadSizing";
 import { uploadNote, uploadProblem } from "./UploadNote";
 
-// Post-S13 U2 (the Owner's requests of 2026-11-25): big images are reduced to the size the app uses before they are
+// (the Owner's requests of 2026-11-25): big images are reduced to the size the app uses before they are
 // sent. The limits are the API's (these are the values GET /api/uploads/limits serves at the time of writing).
 
 const LIMITS: UploadLimits = {
@@ -185,7 +185,7 @@ describe("preparing an upload", () => {
   });
 });
 
-// Post-S13 U2b (fix-forward): no picker offers a file the server then refuses.
+// No picker offers a file the server then refuses.
 describe("formats the server does not take", () => {
   it("offers in every picker only the server's formats and the ones the page converts", () => {
     expect(PICKER_ACCEPT.split(",")).toEqual(pickerTypes(LIMITS.formats));

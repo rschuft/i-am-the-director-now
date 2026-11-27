@@ -1,6 +1,6 @@
-// Post-S13 S1 (the Owner's requests of 2026-11-24): the starting image made by the image model, before Start scene.
-// Fit: the whole photo, its empty sides a blurred copy of it (post-S13 F2) or painted by the image model (outpaint;
-// post-S13 F4 the default on the green-border path, experimental on the earlier one), its own pixels kept exactly;
+// (the Owner's requests of 2026-11-24): the starting image made by the image model, before Start scene.
+// Fit: the whole photo, its empty sides a blurred copy of it or painted by the image model (outpaint;
+// the default on the green-border path, experimental on the earlier one), its own pixels kept exactly;
 // Generate: a picture from words and the picked actors. The result is shown; Fill again / Generate again make it with
 // a new seed; Start scene uses it.
 
@@ -74,7 +74,7 @@ export function StartModes({ view, mode, onMode }: { view: StartView | null; mod
   );
 }
 
-/** Post-S13 F2: how Fit fills the sides, next to the Fit button; the choice is kept as a preference. */
+/** How Fit fills the sides, next to the Fit button; the choice is kept as a preference. */
 export function FitModes({ view, setView, disabled }: { view: StartView | null; setView: (v: StartView) => void; disabled: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const fitMode = fitModeOf(view);
@@ -134,7 +134,7 @@ export function StartImage({ active, mode, view, setView, file, cast, onResult }
   const key = inputKey(mode, file, text, cast, fitMode);
   const shown = resultFor(view, mode, madeFor, key);
   const running = view?.running ?? null;
-  // Fit: what its mode uses (post-S13 F2: blurred sides need no model); Generate: the mode itself.
+  // Fit: what its mode uses (blurred sides need no model); Generate: the mode itself.
   const current = mode === "fit" ? fitModeView(view, fitMode) : (view?.modes.find((m) => m.id === mode) ?? null);
   const label = makeLabel(mode, shown, fitMode);
   const caveat = caveatFor(view, mode, cast.length, fitMode);

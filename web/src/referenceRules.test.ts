@@ -27,7 +27,7 @@ describe("reference set rules", () => {
     expect(labelProblem("Anna", "subject", [])).toBeNull();
     expect(labelProblem("x".repeat(41), "subject", [])).toMatch(/40/);
     expect(labelProblem("<b>", "subject", [])).toMatch(/cannot/);
-    // Post-S13 U3: blank is fine (named automatically) and the same name is the same person.
+    // Blank is fine (named automatically) and the same name is the same person.
     expect(labelProblem("   ", "subject", [])).toBeNull();
     expect(labelProblem("anna", "subject", [{ label: "Anna", role: "subject" }])).toBeNull();
     // ... but the background's name is never a person's.
@@ -46,7 +46,7 @@ describe("reference set rules", () => {
     expect(setProblem([...full, { label: "F", role: "subject" }])).toMatch(/at most 5/);
     expect(setProblem([...subjects, { label: "E", role: "subject" }])).toMatch(/4 people/);
     expect(setProblem([{ label: "R", role: "background" }, { label: "S", role: "background" }])).toMatch(/one reference/);
-    expect(setProblem([{ label: "", role: "subject" }])).toBeNull(); // post-S13 U3: a blank name is filled
+    expect(setProblem([{ label: "", role: "subject" }])).toBeNull(); // a blank name is filled
   });
 
   it("moves an item and summarizes the set", () => {
@@ -61,7 +61,7 @@ describe("reference set rules", () => {
     expect(statusText("altered")).toMatch(/changed/);
   });
 
-  it("words the status line and the identity-hold note (post-S13 I5)", () => {
+  it("words the status line and the identity-hold note", () => {
     expect(statusLine("Identity hold is on: they condition renders.")).toBe(
       "Identity hold is on: they condition renders. Changes apply from the next segment.",
     );
@@ -74,7 +74,7 @@ describe("reference set rules", () => {
     expect(identityHoldNote({ enabled: false, available: true })).toMatch(/^Off:/);
   });
 
-  it("names the mechanism and offers a choice only between loaded ones (post-S13 I7)", () => {
+  it("names the mechanism and offers a choice only between loaded ones", () => {
     expect(identityHoldNote({ enabled: true, available: true, mechanism: "ingredients" })).toMatch(
       /composed into a reference sheet/,
     );
@@ -92,7 +92,7 @@ describe("reference set rules", () => {
   });
 });
 
-describe("draft reference keys (post-S13 U2)", () => {
+describe("draft reference keys", () => {
   it("keeps one key per file object across edits, moves and removals", () => {
     const a = new File(["a"], "a.png");
     const b = new File(["a"], "a.png"); // the same name and bytes, chosen again: another draft
@@ -106,7 +106,7 @@ describe("draft reference keys (post-S13 U2)", () => {
   });
 });
 
-describe("optional names, the same name is the same person (post-S13 U3)", () => {
+describe("optional names, the same name is the same person", () => {
   const subject = (label: string) => ({ label, role: "subject" as const });
   const background = (label: string) => ({ label, role: "background" as const });
 

@@ -1,4 +1,4 @@
-// Keyboard rule of the player (post-S13 D7): the space bar pauses and resumes playback, except where the
+// Keyboard rule of the player: the space bar pauses and resumes playback, except where the
 // space already means something - typing in a field, or pressing a focused button, switch or link (a
 // focused Pause button handles the space itself) - and except inside a modal dialog (Settings, Cast).
 

@@ -1,7 +1,7 @@
-// Scene reference images (post-S13 I4): a compact panel under the direction row (never inside it), and
+// Scene reference images: a compact panel under the direction row (never inside it), and
 // the optional references of a new scene in the starting-image panel. Each reference is one image with a
 // short label and a role; its slot is its position. A change applies from the next segment.
-// Post-S13 L1a: a subject can be filled from a cast actor (its crops, name, views and LoRA).
+// A subject can be filled from a cast actor (its crops, name, views and LoRA).
 // R1 (the Owner's decision of 2026-11-25): the panel shows two parts of the same set: "Cast in this scene" (the
 // actors, each with its LoRA read-only) and "Reference images" (loose photos, which never pick a LoRA; one bound by
 // an earlier build is shown and can be removed). One slot order, one shared limit, and a picker that cannot add says
@@ -52,7 +52,7 @@ import { useCastActors } from "./castStore";
 import { UploadNotes, uploadNote, uploadProblem } from "./UploadNote";
 import { PICKER_ACCEPT } from "./uploadSizing";
 
-const ACCEPT = PICKER_ACCEPT; // post-S13 U2b: the server's formats and the ones the page converts
+const ACCEPT = PICKER_ACCEPT; // the server's formats and the ones the page converts
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -244,7 +244,7 @@ function ActorItem({ slot, chip, first, last, busy, editable, onMove, onRun }: M
 }
 
 interface ItemProps extends MoveRemoveProps {
-  chip: string | null; // post-S13 U3: "2 photos of Anna" for a person with several photos
+  chip: string | null; // "2 photos of Anna" for a person with several photos
   lora: { text: string; removable: boolean } | null; // R1: the LoRA it carries (the actor's, or an earlier binding)
   others: ReferenceSlotView[];
 }
@@ -252,10 +252,10 @@ interface ItemProps extends MoveRemoveProps {
 function ReferenceItem({ slot, chip, lora, others, first, last, busy, onMove, onRun }: ItemProps) {
   const [label, setLabel] = useState(slot.label);
   const replaceInput = useRef<HTMLInputElement>(null);
-  const [replaceNote, setReplaceNote] = useState<string | null>(null); // post-S13 U2: the new image was reduced
-  const [replaceProblem, setReplaceProblem] = useState<string | null>(null); // post-S13 U2b: a file it cannot use
+  const [replaceNote, setReplaceNote] = useState<string | null>(null); // the new image was reduced
+  const [replaceProblem, setReplaceProblem] = useState<string | null>(null); // a file it cannot use
   useEffect(() => setLabel(slot.label), [slot.label]);
-  // Post-S13 U3: blank is fine (the server names it again) and so is another photo's name (the same person).
+  // Blank is fine (the server names it again) and so is another photo's name (the same person).
   const problem = label !== slot.label ? labelProblem(label, slot.role, others) : null;
   const warning = statusText(slot.status);
   // R1b: a role this photo cannot change to now says why in its own option text (never a silent disabled choice).
@@ -332,9 +332,9 @@ function ReferenceItem({ slot, chip, lora, others, first, last, busy, onMove, on
             setReplaceNote(null);
             setReplaceProblem(null);
             void (async () => {
-              const prepared = await prepareImage(file, "reference"); // post-S13 U2: reduced when bigger
+              const prepared = await prepareImage(file, "reference"); // reduced when bigger
               setReplaceProblem(uploadProblem(prepared, file, false));
-              if (prepared.error) return; // post-S13 U2b: not sent
+              if (prepared.error) return; // not sent
               setReplaceNote(uploadNote(prepared, file, false));
               await onRun(() => replaceReference(slot.ref_id, prepared.file));
             })();
@@ -383,7 +383,7 @@ function PhotoLora({ slot, lora, busy, onRun }: { slot: ReferenceSlotView; lora:
   );
 }
 
-// --- cast actors (post-S13 L1a; R1: the picker of "Cast in this scene") -------------------------------
+// --- cast actors (R1: the picker of "Cast in this scene") -------------------------------
 
 /** The cast's actors that can join the scene now (a cropped photo, not in the set yet), read from the server. */
 interface AddActorProps {
@@ -393,13 +393,13 @@ interface AddActorProps {
 }
 
 function AddActor({ slots, busy, onAdd }: AddActorProps) {
-  const cast = useCastActors(); // post-S13 C2e: the shared, current cast
-  const actors = cast.filter(canJoin); // post-S13 P3: a cropped photo, or the LoRA's reference image
+  const cast = useCastActors(); // the shared, current cast
+  const actors = cast.filter(canJoin); // a cropped photo, or the LoRA's reference image
   const [choice, setChoice] = useState("");
   const free = actors.filter((a) => !slots.some((s) => s.actor_id === a.actor_id));
   const { addable, blocked } = actorChoices(slots, free);
   const note = castPickerNote(photoPending(cast), actors.length);
-  const missing = noImageNote(cast); // post-S13 P3: actors with a LoRA and no image say what to add
+  const missing = noImageNote(cast); // actors with a LoRA and no image say what to add
   const missingLine = missing && (
     <p className="field-note" data-testid="ref-actor-no-image">
       {missing}
@@ -480,8 +480,8 @@ function AddActor({ slots, busy, onAdd }: AddActorProps) {
 
 /** The cast actors a new scene starts with (sent with the starting image, after the reference images). */
 export function DraftActors({ chosen, drafts, onChange }: { chosen: string[]; drafts: DraftReference[]; onChange: (ids: string[]) => void }) {
-  const cast = useCastActors(); // post-S13 C2e: the shared, current cast (an actor made meanwhile shows up)
-  const actors = cast.filter(canJoin); // post-S13 P3: a cropped photo, or the LoRA's reference image
+  const cast = useCastActors(); // the shared, current cast (an actor made meanwhile shows up)
+  const actors = cast.filter(canJoin); // a cropped photo, or the LoRA's reference image
   if (cast.length === 0) return null;
   const name = (id: string) => actors.find((a) => a.actor_id === id)?.name ?? "";
   const set = [...drafts, ...chosen.map((id) => ({ label: name(id), role: "subject" as ReferenceRole }))];
@@ -489,7 +489,7 @@ export function DraftActors({ chosen, drafts, onChange }: { chosen: string[]; dr
   const reasons = new Map(actors.map((a) => [a.actor_id, chosen.includes(a.actor_id) ? null : addActorReason(set, a.name)]));
   const reason = [...reasons.values()].find((r) => r !== null) ?? null;
   const note = castPickerNote(photoPending(cast), actors.length);
-  const missing = noImageNote(cast); // post-S13 P3
+  const missing = noImageNote(cast);
   return (
     <div className="ref-add cast-draft" data-testid="seed-actors">
       <span className="ref-drafts-title">Cast</span>
@@ -537,8 +537,8 @@ interface AddProps {
 function AddReference({ slots, busy, onAdd }: AddProps) {
   const input = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
-  const [fileNote, setFileNote] = useState<string | null>(null); // post-S13 U2: the chosen image was reduced
-  const [fileProblem, setFileProblem] = useState<string | null>(null); // post-S13 U2b: a file it cannot use
+  const [fileNote, setFileNote] = useState<string | null>(null); // the chosen image was reduced
+  const [fileProblem, setFileProblem] = useState<string | null>(null); // a file it cannot use
   const [preparing, setPreparing] = useState(false);
   const [label, setLabel] = useState("");
   const [role, setRole] = useState<ReferenceRole>(canAdd(slots, "subject") ? "subject" : "background");
@@ -634,9 +634,9 @@ interface DraftProps {
 
 export function DraftReferences({ drafts, onChange }: DraftProps) {
   const input = useRef<HTMLInputElement>(null);
-  const [notes, setNotes] = useState<(string | null)[]>([]); // post-S13 U2: the images reduced before they are sent
-  const [problems, setProblems] = useState<(string | null)[]>([]); // post-S13 U2b: files it cannot use (left out)
-  const names = filledLabels(drafts); // post-S13 U3: what a blank name becomes
+  const [notes, setNotes] = useState<(string | null)[]>([]); // the images reduced before they are sent
+  const [problems, setProblems] = useState<(string | null)[]>([]); // files it cannot use (left out)
+  const names = filledLabels(drafts); // what a blank name becomes
   const update = (index: number, patch: Partial<DraftReference>) =>
     onChange(drafts.map((d, i) => (i === index ? { ...d, ...patch } : d)));
 
@@ -760,7 +760,7 @@ export function DraftReferences({ drafts, onChange }: DraftProps) {
   );
 }
 
-// Post-S13 U2: one object URL per draft image, made when its row mounts and revoked when the row goes (or the
+// One object URL per draft image, made when its row mounts and revoked when the row goes (or the
 // panel closes); typing a label, moving the row or changing its role keeps it.
 function DraftThumb({ file }: { file: File }) {
   const [url, setUrl] = useState<string | null>(null);

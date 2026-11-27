@@ -1,4 +1,4 @@
-// The header's progress bar for the current direction (pure; post-S13 D-ui; one bar since P1).
+// The header's progress bar for the current direction (pure; one bar per direction).
 //
 // A direction moves through phases: the director writes (CPU), the action renders (starting; the prompt encoded on the
 // GPU worker while the duration head picks the length; then the worker's conditioning, diffusion, decode, encode), the
@@ -37,13 +37,13 @@ export interface ProgressView {
   phaseEnd: number; // 0..1: where the current phase's share ends (the striped span runs from fill to here)
   counted: boolean; // the current phase has a real count (diffusion steps)
   waiting: number; // further directions waiting behind this one
-  // Post-S13 W3: the video model is loading (a cold load inside the render, or the warm-up after a worker crash); the
+  // The video model is loading (a cold load inside the render, or the warm-up after a worker crash); the
   // page shows the elapsed time from ``loadingSince`` (epoch ms; null: from when the page first saw it).
   loading?: boolean;
   loadingSince?: number | null;
 }
 
-/** Each phase's fixed share of a direction (post-S13 P2: declared from C2f's wall-time shares on the target PC,
+/** Each phase's fixed share of a direction (declared from C2f's wall-time shares on the target PC,
  * direction / opening: director 0.21 / 0.31, the prompt encoding 0.20 / 0.28, conditioning 0.03 / 0.015, diffusion
  * 0.45 / 0.30, decode 0.08 / 0.05, encode 0.02 / 0.01, finishing 0.02 / 0.03, publishing 0 / 0). */
 export const PHASE_SHARES: Record<Phase, number> = {
@@ -61,17 +61,17 @@ export const PHASE_SHARES: Record<Phase, number> = {
 const RENDER: Phase[] = ["starting", "prompt", "conditioning", "diffusion", "decode", "encode"];
 const OPEN = new Set(["received", "queued", "directing", "directed", "rendering", "packaged", "validated"]);
 const PHASE_TEXT: Record<string, string> = {
-  encoding_prompt: "encoding the prompt", // post-S13 P2: the length prediction encodes the prompt on the worker
-  end_state: "writing the end state", // post-S13 P2: the end-frame hold's director step
-  end_still: "making the end still", // post-S13 P2: ... and its image-model still
-  length: "length chosen", // post-S13 D6: the segment's length was predicted (or fell back to 10 s)
+  encoding_prompt: "encoding the prompt", // the length prediction encodes the prompt on the worker
+  end_state: "writing the end state", // the end-frame hold's director step
+  end_still: "making the end still", // ... and its image-model still
+  length: "length chosen", // the segment's length was predicted (or fell back to 10 s)
   accepted: "starting",
   conditioning: "conditioning",
   diffusion: "diffusion",
   decode: "decoding",
   encode: "encoding",
-  switching_model: "switching model…", // post-S13 I8: the worker restarts on the scene's bundle first
-  loading: "loading the video model…", // post-S13 W3: a cold model load inside the render (its own phase)
+  switching_model: "switching model…", // the worker restarts on the scene's bundle first
+  loading: "loading the video model…", // a cold model load inside the render (its own phase)
 };
 const RENDER_PHASES: Record<string, Phase> = {
   switching_model: "starting",
@@ -84,7 +84,7 @@ const RENDER_PHASES: Record<string, Phase> = {
   diffusion: "diffusion",
   decode: "decode",
   encode: "encode",
-  loading: "diffusion", // post-S13 W3: the transformer fills before the first step (the striped span shows it)
+  loading: "diffusion", // the transformer fills before the first step (the striped span shows it)
 };
 
 const LABELS: Record<Phase, string> = {
@@ -106,7 +106,7 @@ export function phasePlan(record: RevisionView | undefined, kind: string): Phase
   return [...(direct ? [] : (["director"] as Phase[])), ...RENDER, "finishing", "publishing"];
 }
 
-/** "6.0 s · " for a known segment length (post-S13 D6: each segment has its own), else "". */
+/** "6.0 s · " for a known segment length (each segment has its own), else "". */
 export function segmentSeconds(frames: number | undefined, fps = 24): string {
   if (!frames || !(frames > 0)) return "";
   const s = frames / fps;
@@ -118,7 +118,7 @@ function renderDetail(active: ActiveJob): { phase: Phase; text: string; fraction
   if (!p) return { phase: "starting", text: "starting", fraction: null };
   const phase = RENDER_PHASES[p.phase] ?? "starting";
   const text = PHASE_TEXT[p.phase] ?? p.phase;
-  const length = p.phase === "loading" ? "" : segmentSeconds(p.frames); // post-S13 W3: the header keeps it short
+  const length = p.phase === "loading" ? "" : segmentSeconds(p.frames); // the header keeps it short
   if (p.phase === "diffusion" && p.step !== null && p.steps !== null && p.steps > 0) {
     return { phase, text: `${length}${text} ${p.step}/${p.steps}`, fraction: Math.min(1, Math.max(0, p.step / p.steps)) };
   }
@@ -148,7 +148,7 @@ export function progressFor(snapshot: StateSnapshot | null): ProgressView | null
       revision = directing.revision;
       detail = { phase: "director", text: "writing the prompt", fraction: null };
     } else if (recovery && recovery.rerun !== null && (recovery.phase === "restarting" || recovery.phase === "loading")) {
-      // Post-S13 W3: after a crash the re-run waits for the worker: restarting it, then loading the video model.
+      // After a crash the re-run waits for the worker: restarting it, then loading the video model.
       revision = recovery.rerun;
       loading = recovery.phase === "loading";
       loadingSince = loading && recovery.ready_at ? recovery.ready_at * 1000 : null;

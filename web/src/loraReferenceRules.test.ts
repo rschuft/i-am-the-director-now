@@ -1,4 +1,4 @@
-// Post-S13 P3: the Cast's texts for the reference image saved with an actor's LoRA, and LoRAs without an actor.
+// The Cast's texts for the reference image saved with an actor's LoRA, and LoRAs without an actor.
 import { describe, expect, it } from "vitest";
 import {
   canJoin,
@@ -76,7 +76,7 @@ describe("the reference image and LoRAs without an actor", () => {
     expect(orphanLoraText({ ...base, owner: { name: "Wren" } })).toBe("Belongs to Wren: choose it in Wren's LoRA list.");
   });
 
-  it("photos made by a LoRA are marked and never counted for training (post-S13 P1b)", () => {
+  it("photos made by a LoRA are marked and never counted for training", () => {
     expect(PORTRAIT_NOT_TRAINED).toBe("Not used for training (made by the LoRA)");
     expect(portraitPhotoText({ lora_id: "wren-v1" })).toBe("Made by LoRA wren-v1");
     expect(trainingSetText({ ready: 0, needed: 8, good: 15, portraits: 1 })).toBe("0 photos ready · 8 needed · 15+ recommended · 1 made by the LoRA not counted");

@@ -1,4 +1,4 @@
-// Pure rules of the timeline (post-S13 D7): the scene list's lines, the export's plain report, and the
+// Pure rules of the timeline: the scene list's lines, the export's plain report, and the
 // history merged per scene or across all scenes. No React, no fetch: vitest covers them.
 
 import type { ExportView, HistoryRevision, MissingSegment, RevisionView, SceneSummary } from "./api";

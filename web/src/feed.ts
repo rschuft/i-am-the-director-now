@@ -19,20 +19,20 @@ export const EVENT_KINDS = [
   "job.progress",
   "job.stage",
   "event.ignored",
-  // Post-S13 I5b: identity hold switched (a bundle switch requested / applied): the page re-reads the state, so the
+  // Identity hold switched (a bundle switch requested / applied): the page re-reads the state, so the
   // reference panel's status line and Settings follow at once.
   "gpu.bundle_requested",
   "gpu.bundle",
-  // Post-S13 R1: a segment's active take was switched (the player swaps it in place; the history re-reads).
+  // A segment's active take was switched (the player swaps it in place; the history re-reads).
   "take.selected",
-  // Post-S13 D6: a direction was split into parts (the page re-reads so the parts strip shows them at once).
+  // A direction was split into parts (the page re-reads so the parts strip shows them at once).
   "direction.split",
-  // Post-S13 W1: the GPU lane's early work started or ended (warming up, switching early, loading the image model).
+  // The GPU lane's early work started or ended (warming up, switching early, loading the image model).
   "gpu.worker",
-  // Post-S13 X1: scenes, segments or history entries were deleted (the player drops deleted segments; a deleted
+  // Scenes, segments or history entries were deleted (the player drops deleted segments; a deleted
   // current scene returns the page to its start state).
   "history.deleted",
-  // Post-S13 W2: the direction queue changed (a direction removed, the queue cleared, held behind a failed direction
+  // The direction queue changed (a direction removed, the queue cleared, held behind a failed direction
   // or released): the page re-reads the state so the queue strip and the cleared notice follow at once.
   "queue.changed",
 ] as const;

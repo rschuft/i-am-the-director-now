@@ -1,4 +1,4 @@
-// The space bar rule (post-S13 D7).
+// The space bar rule.
 
 import { describe, expect, it } from "vitest";
 import { spaceTogglesPause } from "./keys";

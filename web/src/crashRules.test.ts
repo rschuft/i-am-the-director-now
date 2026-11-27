@@ -28,7 +28,7 @@ function recovery(patch: Partial<GpuRecovery>): GpuRecovery {
   return { phase: "restarting", at: 1000, ready_at: null, revision: 17, rerun: 19, ...patch };
 }
 
-describe("crash wording (post-S13 W3)", () => {
+describe("crash wording", () => {
   it("says what happened in plain words, without ids, exit codes or exception classes", () => {
     expect(plainError(CRASH)).toBe("The video worker stopped unexpectedly.");
     expect(plainError(`${CRASH}\nworker stderr:\nTraceback ...`)).toBe("The video worker stopped unexpectedly.");
@@ -78,7 +78,7 @@ describe("crash wording (post-S13 W3)", () => {
   });
 });
 
-describe("Retry (post-S13 W3)", () => {
+describe("Retry", () => {
   it("is offered on the direction holding the queue, or on any failed direction while nothing waits", () => {
     const failed = rec(5, "failed", { error: "boom" });
     expect(canRetry(failed, snap([failed]))).toBe(true);
@@ -94,7 +94,7 @@ describe("Retry (post-S13 W3)", () => {
   });
 });
 
-describe("the loading phase (post-S13 W3)", () => {
+describe("the loading phase", () => {
   it("shows a cold model load inside the render as its own phase", () => {
     const active = { revision: 3, stage: "render", kind: "continuation", progress: { render: "action", phase: "loading", step: null, steps: null } };
     const view = progressFor(snap([rec(3, "rendering", { direct: true })], { rendering: { active, pending_revision: null, director_busy: false } }));

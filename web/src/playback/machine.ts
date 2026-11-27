@@ -1,4 +1,4 @@
-// Pure playback state for the gapless scene player (post-S13 E).
+// Pure playback state for the gapless scene player.
 //
 // A scene is the ordered list of its published segments. One media element plays them back to back
 // on a single continuous timeline (Player.tsx, Media Source Extensions); this module only decides
@@ -13,7 +13,7 @@
 // Nothing is shown before it can play: until the first segment is playing, the normalized upload is
 // shown as a labelled still ("Starting image"), never as a playing scene.
 //
-// Post-S13 D7 (Timeline): playback can be **paused** and resumed at any time (the element stops; the
+// The timeline: playback can be **paused** and resumed at any time (the element stops; the
 // machine keeps every decision), and **played from** any segment: the timeline starts over at that
 // segment (a new media timeline, like a new launch) and the repeat mode carries on from there.
 
@@ -37,8 +37,8 @@ export interface PlaybackState {
   unplayed: string[]; // published during Repeat segment and not played yet, oldest first
   failed: string[]; // segments the browser could not load (bounded); skipped
   generation: number; // bumped when the media timeline must start over (a new scene, a new launch, play from)
-  paused: boolean; // post-S13 D7: the viewer paused playback
-  start: string | null; // post-S13 D7: the segment a "play from here" starts at, until it is on screen
+  paused: boolean; // the viewer paused playback
+  start: string | null; // the segment a "play from here" starts at, until it is on screen
 }
 
 export type PlaybackInput =
@@ -46,7 +46,7 @@ export type PlaybackInput =
   | { type: "epoch"; epoch: number; previewUrl: string | null }
   /** A segment was published (SSE ``bundle.published``). */
   | { type: "published"; segment: PlaybackSegment }
-  /** A segment's active take changed (post-S13 R1: a redo published, or a take switch): the new take takes the old
+  /** A segment's active take changed (a redo published, or a take switch): the new take takes the old
    *  one's place in the timeline. What is on screen plays to its end; what follows it is planned from the new list. */
   | { type: "replaced"; old: string; segment: PlaybackSegment }
   /** A full state snapshot (page load, reconnect, ``resync``): adopt its segments without replaying. */
@@ -57,11 +57,11 @@ export type PlaybackInput =
   | { type: "failed"; bundleId: string }
   /** The Repeat scene / Repeat segment switch. */
   | { type: "mode"; mode: RepeatMode }
-  /** Pause or resume (post-S13 D7). */
+  /** Pause or resume. */
   | { type: "pause"; paused: boolean }
-  /** Play from this segment (``null``: from the first): the timeline starts over there (post-S13 D7). */
+  /** Play from this segment (``null``: from the first): the timeline starts over there. */
   | { type: "seek"; bundleId: string | null }
-  /** Post-S13 X1: these segments were deleted from the scene (its latest ones): they leave the timeline. The timeline
+  /** These segments were deleted from the scene (its latest ones): they leave the timeline. The timeline
    *  starts over at the segment on screen (something deleted may already be planned after it), or at the scene's new
    *  last segment when the one on screen was deleted. */
   | { type: "removed"; epoch: number; bundleIds: string[] }
@@ -236,7 +236,7 @@ export function position(state: PlaybackState): { index: number; total: number }
   return at < 0 ? null : { index: at + 1, total: state.segments.length };
 }
 
-/** ``/media/<id>/<tag>/<file>`` -> ``<id>/<file>`` (the playback lease key), else null. Post-S13 MC1: a media URL
+/** ``/media/<id>/<tag>/<file>`` -> ``<id>/<file>`` (the playback lease key), else null. A media URL
  *  carries its file's content tag (16 hex digits); the lease key names the file by its id alone. */
 export function mediaKey(url: string | null): string | null {
   if (!url) return null;

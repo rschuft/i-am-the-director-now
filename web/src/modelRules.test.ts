@@ -42,7 +42,7 @@ const component: ModelComponent = {
   switch: null,
 };
 
-describe("models in use (post-S13 U5)", () => {
+describe("models in use", () => {
   it("offers the first found as the no-pick choice, then every candidate", () => {
     expect(pickerChoices(picker)).toEqual([
       { value: "", label: "First found (A-vae.safetensors)" },
@@ -71,7 +71,7 @@ describe("models in use (post-S13 U5)", () => {
     expect(loadedLabel({ ...component, loaded: null })).toBe("");
   });
 
-  it("says what uses a model (post-S13 S1)", () => {
+  it("says what uses a model", () => {
     expect(usedByLabel({ used_by: ["the director"] })).toBe("used by the director");
     expect(usedByLabel({ used_by: ["reference sheets", "Generate", "hold stills"] })).toBe(
       "used by reference sheets, Generate and hold stills",
@@ -93,7 +93,7 @@ describe("models in use (post-S13 U5)", () => {
     expect(switchLabel(component)).toBe("");
   });
 
-  it("labels an image LoRA's switch per use: default, set, earlier switch, not available (post-S13 L8)", () => {
+  it("labels an image LoRA's switch per use: default, set, earlier switch, not available", () => {
     const fit: LoraUse = {
       use: "fit",
       label: "Fit",
