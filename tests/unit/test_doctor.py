@@ -17,6 +17,7 @@ from i_am_the_director_now.doctor import FAIL, OK, WARN, Check, CommandResult, C
 from i_am_the_director_now.models.manifest import (
     BUNDLE_SPECS,
     IMAGE_SPECS,
+    TRAINING_SPECS,
     VIDEO_LORA_SPECS,
     VERIFIED,
     LockedBundle,
@@ -34,7 +35,8 @@ REVISION = {"director": "0314792d7f1f7e229411f620751375812bb9faf2", "ltx": "49b0
             "birefnet": "e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4",  # post-S13 C2c: optional
             # post-S13 L6: the system image-edit models and LoRAs (optional, fetched only on request)
             **{s.name: s.revision for s in IMAGE_SPECS},
-            **{s.name: s.revision for s in VIDEO_LORA_SPECS}}  # post-S13 L7: the system video LoRAs
+            **{s.name: s.revision for s in VIDEO_LORA_SPECS},  # post-S13 L7: the system video LoRAs
+            **{s.name: s.revision for s in TRAINING_SPECS}}  # W10: the dev transformer (models.training reports it)
 
 
 class Runner:

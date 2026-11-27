@@ -413,11 +413,13 @@ def bundle_states(ctx: Context) -> list[BundleState]:
 
 def check_models(ctx: Context, states: Sequence[BundleState] | None = None) -> list[Check]:
     checks = []
-    from i_am_the_director_now.models.manifest import BUNDLE_SPECS
+    from i_am_the_director_now.models.manifest import BUNDLE_SPECS, TRAINING_SPECS
 
     for state in states if states is not None else bundle_states(ctx):
         name = f"models.{state.name}"
         spec = BUNDLE_SPECS.get(state.name)
+        if spec in TRAINING_SPECS:  # the dev transformer: models.training reports it (hand-placed or fetched)
+            continue
         if spec is not None and spec.on_request:  # a system image-edit model or LoRA, a video LoRA
             what = "video LoRA (system)" if spec.directory.startswith("video/") else "image-edit (system)"
             checks.append(Check(name, OK if state.installed or not state.missing_bytes and "not installed" in
@@ -465,6 +467,7 @@ def check_face_detector(ctx: Context) -> Check:
 def check_training(ctx: Context) -> Check:
     """Actor LoRA training: the dev transformer and the training environment. WARN when the transformer
     is missing (only training needs it); never hashes the 42 GB file (the app verifies it once at first training)."""
+    from i_am_the_director_now.models.manifest import GATED_NOTE, LTX_DEV_TRANSFORMER, fetch_command
     from i_am_the_director_now.models.training_assets import DEV_TRANSFORMER, status
     from i_am_the_director_now.training.environment import is_current
 
@@ -474,7 +477,8 @@ def check_training(ctx: Context) -> Check:
     env = "the training environment is built" if is_current(ctx.settings) else         "the training environment is built at the first training (needs the network once)"  # fmt: skip
     if state["state"] == "missing":
         return Check(name, WARN, f"{file_name} is not installed: the Cast screen cannot train actor LoRAs ({env})",
-                     f"put {file_name} ({DEV_TRANSFORMER.size:,} bytes, Lightricks/LTX-2.5 at "
+                     f"fetch it with {fetch_command(LTX_DEV_TRANSFORMER)} (about 42 GB; {GATED_NOTE}), or put "
+                     f"{file_name} ({DEV_TRANSFORMER.size:,} bytes, Lightricks/LTX-2.5 at "
                      f"{DEV_TRANSFORMER.revision[:12]}) in {ctx.settings.training_models_dir / 'diffusion_models'}")  # fmt: skip
     if state["state"] in ("wrong-size", "mismatch"):
         return Check(name, WARN, f"{file_name} does not match its pin (training refuses it)",

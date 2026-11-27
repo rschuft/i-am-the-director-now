@@ -14,7 +14,9 @@ LoRAs (``flux2-klein-4b``, ``qwen-image-edit-2511``, ``qwen-image-edit-2511-mult
 and are fetched only when named with ``--bundle``. The video model goes into
 ``.local/models/downloaded/video/ltx-2.5/<part>/`` (one folder per loader slot), the director into
 ``.local/models/downloaded/language/gemma-4-E2B/``; files verified in the old folders (``ltx/``, ``director/``) are kept
-where they are; the video model's system LoRAs (``ic-lora-ingredients``, ``licon-msr-v2``) are fetched only when named.
+where they are; the video model's system LoRAs (``ic-lora-ingredients``, ``licon-msr-v2``) are fetched only when named, as is the
+42 GB dev transformer actor LoRA training needs (``ltx-dev-transformer``, gated, into
+``.local/models/downloaded/video/ltx-2.5/training/``).
 Exit codes: 0 all verified, 3 a gated bundle needs license acceptance/login, 1 any other failure.
 """
 
@@ -49,7 +51,8 @@ def main(argv: list[str] | None = None) -> int:
         "--bundle",
         action="append",
         choices=[*BUNDLE_SPECS, face_detector.BUNDLE],
-        help="bundle to fetch (repeatable; default: all but the image-edit models, fetched only when named)",
+        help="bundle to fetch (repeatable; default: all but the image-edit models, the video LoRAs and the training "
+        "transformer, fetched only when named)",
     )
     args = parser.parse_args(argv)
 

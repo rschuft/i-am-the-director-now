@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from i_am_the_director_now.models import layout
+from i_am_the_director_now.models import layout, training_assets
 
 LOCK_SCHEMA = "i-am-the-director-now.models.v1"
 MANIFEST_SCHEMA = "i-am-the-director-now.bundles.v1"
@@ -231,9 +231,21 @@ LTX_LICON = BundleSpec(
 )  # fmt: skip
 VIDEO_LORA_SPECS = (LTX_INGREDIENTS, LTX_LICON)
 
+# The LTX-2.5 dev transformer the Cast trains actor LoRAs from (``models/training_assets.py`` pins it and verifies it
+# before a training): 42 GB, gated like LTX-2.5, fetched only on request into the system video model's training folder
+# (``layout.training_dir``), never a render part. Before W10 it was placed by hand; the file, revision, size and
+# SHA-256 are the training pin's, so a file placed by hand is the same file.
+LTX_DEV_TRANSFORMER = BundleSpec(
+    name="ltx-dev-transformer", label="ltx25-dev-transformer", repo_id=training_assets.REPOSITORY,
+    revision=training_assets.DEV_TRANSFORMER.revision, files=(training_assets.DEV_TRANSFORMER.path,), gated=True,
+    optional=True, target=f"{layout.VIDEO}/{layout.TRAINING_BASE}/{layout.TRAINING}", on_request=True,
+)  # fmt: skip
+TRAINING_SPECS = (LTX_DEV_TRANSFORMER,)
+
 # Processing order: the small, ungated director bundle first.
 BUNDLE_SPECS: dict[str, BundleSpec] = {
-    spec.name: spec for spec in (DIRECTOR, LTX, DURATION_HEAD, BIREFNET, *IMAGE_SPECS, *VIDEO_LORA_SPECS)
+    spec.name: spec
+    for spec in (DIRECTOR, LTX, DURATION_HEAD, BIREFNET, *IMAGE_SPECS, *VIDEO_LORA_SPECS, *TRAINING_SPECS)
 }
 
 # How a user-facing text says a missing system model is fetched (the app's own bundle, never a file the

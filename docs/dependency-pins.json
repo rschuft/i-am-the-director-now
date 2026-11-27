@@ -264,6 +264,17 @@
       "files": [
         "LTX-2.5-Licon-MSR-V2.safetensors"
       ]
+    },
+    "ltx-dev-transformer": {
+      "repository": "Lightricks/LTX-2.5",
+      "revision": "49b093a39c19169a8a81721dcc541e07e945232f",
+      "gated": true,
+      "optional": true,
+      "target": "downloaded/video/ltx-2.5/training",
+      "note": "W10: the LTX-2.5 dev transformer actor LoRA training starts from (models/training_assets.py), 42,018,190,584 bytes, LTX-2.x Community License; before W10 placed by hand, now a system download fetched only on request (models fetch --bundle ltx-dev-transformer); size and SHA-256 from the Hub's anonymous file metadata, the bytes verified on the target machine in L1b",
+      "files": [
+        "diffusion_models/ltx-2.5-22b-dev-transformer-bf16.safetensors"
+      ]
     }
   },
   "pending_artifact_identity": {
