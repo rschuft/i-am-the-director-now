@@ -15,12 +15,14 @@ the output is the player's.
 
 Playwright drives the system-installed Edge (``channel="msedge"``), headless, with a profile and
 temp directory under the test's tmp_path; no browser binary is downloaded. Skips without Windows,
-Edge, the Playwright dev dependency, a built ``web/dist`` (``scripts\\bootstrap.ps1``) or FFmpeg.
+Edge, the Playwright dev dependency or a built ``web/dist`` (``scripts\\bootstrap.ps1``); fails without FFmpeg
+(``tests/checkout.py``).
 ``IATDN_SHOTS_DIR=<folder>`` saves page screenshots; ``IATDN_EVIDENCE_DIR=<folder>`` the measurements.
 """
 
 import asyncio
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -39,11 +41,11 @@ from i_am_the_director_now.domain.runtime import NormalizedUpload, Published, Sc
 from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_MP4, Complete
 from i_am_the_director_now.media import anchors
 from i_am_the_director_now.media.bundle import publish_bundle, stage_file_record, write_part_manifest
-from i_am_the_director_now.media.ffmpeg import FFmpegError, FFmpegTools, ffmpeg_args, run_tool
+from i_am_the_director_now.media.ffmpeg import ffmpeg_args, run_tool
 from i_am_the_director_now.media.prefix import first_frame
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.server.api import create_app
-from i_am_the_director_now.settings import Settings, load_settings
+from i_am_the_director_now.settings import Settings
 from i_am_the_director_now.steering.director import DirectorResult, DirectorSource, DirectorStatus, DirectorTimings
 
 REPO = Path(__file__).resolve().parents[2]
@@ -71,17 +73,15 @@ try:
 except ImportError:  # the dev group is not installed
     sync_playwright = None
 
-try:
-    TOOLS = FFmpegTools.from_settings(load_settings())
-    FFMPEG_SKIP = None
-except FFmpegError as exc:
-    TOOLS, FFMPEG_SKIP = None, str(exc)
+_checkout_spec = importlib.util.spec_from_file_location("iatdn_tests_checkout", Path(__file__).parents[1] / "checkout.py")
+checkout = importlib.util.module_from_spec(_checkout_spec)
+_checkout_spec.loader.exec_module(checkout)
+TOOLS = checkout.ffmpeg_tools()  # this checkout's FFmpeg; without one the module fails, naming where it looked
 
 pytestmark = [
     pytest.mark.skipif(sys.platform != "win32", reason="system Microsoft Edge on Windows"),
     pytest.mark.skipif(sync_playwright is None, reason="playwright (dev group) is not installed"),
     pytest.mark.skipif(not (DIST / "index.html").is_file(), reason="web/dist is not built; run scripts\\bootstrap.ps1"),
-    pytest.mark.skipif(FFMPEG_SKIP is not None, reason=FFMPEG_SKIP or ""),
 ]
 
 

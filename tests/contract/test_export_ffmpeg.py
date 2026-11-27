@@ -10,6 +10,7 @@ from the decoded picture; the audio is one 480 Hz tone (a whole number of cycles
 shows as a silent block. ``IATDN_EVIDENCE_DIR=<folder>`` saves the measurements.
 """
 
+import importlib.util
 import json
 import os
 import struct
@@ -19,8 +20,7 @@ from pathlib import Path
 import pytest
 
 from i_am_the_director_now.media import export as ex
-from i_am_the_director_now.media.ffmpeg import FFmpegError, FFmpegTools, ffmpeg_args, run_tool
-from i_am_the_director_now.settings import load_settings
+from i_am_the_director_now.media.ffmpeg import ffmpeg_args, run_tool
 
 FPS = 24
 W, H = 320, 192
@@ -29,13 +29,10 @@ RATE = 48000
 TONE_HZ = 480  # 20 whole cycles per 1/24 s frame: a seam between whole-frame clips is inaudible in the source
 NO_WINDOW = 0x08000000
 
-try:
-    TOOLS = FFmpegTools.from_settings(load_settings())
-    FFMPEG_SKIP = None
-except FFmpegError as exc:
-    TOOLS, FFMPEG_SKIP = None, str(exc)
-
-pytestmark = pytest.mark.skipif(FFMPEG_SKIP is not None, reason=FFMPEG_SKIP or "")
+_checkout_spec = importlib.util.spec_from_file_location("iatdn_tests_checkout", Path(__file__).parents[1] / "checkout.py")
+checkout = importlib.util.module_from_spec(_checkout_spec)
+_checkout_spec.loader.exec_module(checkout)
+TOOLS = checkout.ffmpeg_tools()  # this checkout's FFmpeg; without one the module fails, naming where it looked
 
 
 def _barcode(base: int) -> str:

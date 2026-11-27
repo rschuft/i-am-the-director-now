@@ -46,9 +46,17 @@ def test_host_is_loopback_only() -> None:
     assert load_settings().port == DEFAULT_PORT
 
 
-def test_find_repo_root_fails_outside_a_clone(tmp_path: Path) -> None:
+def test_find_repo_root_fails_outside_a_clone(tmp_path: Path, monkeypatch) -> None:
+    # Only tmp_path is real: whatever folder the run's basetemp sits in (often a checkout, whose pyproject.toml would be
+    # found above tmp_path), the folders above it hold no file at all here.
+    real_is_file = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda p, *a, **kw: p.is_relative_to(tmp_path) and real_is_file(p, *a, **kw))
+    start = tmp_path / "not" / "a" / "clone"
+    start.mkdir(parents=True)
     with pytest.raises(RuntimeError):
-        find_repo_root(tmp_path)
+        find_repo_root(start)
+    (tmp_path / "pyproject.toml").write_text("", encoding="utf-8")
+    assert find_repo_root(start) == tmp_path
 
 
 @pytest.mark.parametrize("port", [0, 65536])

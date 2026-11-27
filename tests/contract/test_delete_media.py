@@ -6,7 +6,7 @@ only the director and the GPU renderer are fakes: each render "produces" the nex
 every frame carries its own number as a bar code (clip ``k`` frame ``n`` shows ``1000 * k + n``,
 ``test_export_ffmpeg.py``). After segment 3 of 4 is deleted (with segment 4), the export must hold exactly clips 1
 and 2, frame for frame and bit for bit, the deleted bundles must be gone from disk and never served, and a segment a
-player still leases must stay on disk, unserved, until that lease is released. Skips without FFmpeg.
+player still leases must stay on disk, unserved, until that lease is released. Fails without FFmpeg.
 """
 
 import importlib.util
@@ -28,7 +28,6 @@ def _load(name: str):
 ffx = _load("test_export_ffmpeg")  # the bar-coded clips and their readers
 player = _load("test_browser_player")  # the real app under uvicorn with fake director and renderer
 
-pytestmark = pytest.mark.skipif(ffx.FFMPEG_SKIP is not None, reason=ffx.FFMPEG_SKIP or "")
 TIMEOUT = player.TIMEOUT
 FRAMES = player.CLIP_FRAMES  # what the fake packaging records for every segment
 NO_WINDOW = 0x08000000

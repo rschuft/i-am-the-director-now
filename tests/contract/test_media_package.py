@@ -9,6 +9,7 @@ moov at the end (no faststart).
 """
 
 import hashlib
+import importlib.util
 import json
 import shutil
 import subprocess
@@ -23,9 +24,8 @@ from i_am_the_director_now.inference.protocol import Complete, RenderRequest
 from i_am_the_director_now.media import anchors, package
 from i_am_the_director_now.media.anchors import AnchorError, extract_last_frame, normalize_upload
 from i_am_the_director_now.media.bundle import BundleIncomplete, publish_bundle, read_part_manifest, read_published_bundle
-from i_am_the_director_now.media.ffmpeg import FFmpegError, FFmpegTools, ffmpeg_args, is_faststart, probe, run_tool
+from i_am_the_director_now.media.ffmpeg import ffmpeg_args, is_faststart, probe, run_tool
 from i_am_the_director_now.media.package import MediaValidationError, package_action
-from i_am_the_director_now.settings import load_settings
 
 REPO = Path(__file__).resolve().parents[2]
 IMAGES = REPO / "tests" / "fixtures" / "images"
@@ -34,15 +34,13 @@ W, H, FPS, FRAMES = 576, 320, 24, 288  # a published segment at a supported size
 LAST = FRAMES - 1
 FRAME_BYTES = W * H * 3
 
-try:
-    TOOLS = FFmpegTools.from_settings(load_settings())
-    SKIP = None
-except FFmpegError as exc:
-    TOOLS, SKIP = None, str(exc)
+_checkout_spec = importlib.util.spec_from_file_location("iatdn_tests_checkout", Path(__file__).parents[1] / "checkout.py")
+checkout = importlib.util.module_from_spec(_checkout_spec)
+_checkout_spec.loader.exec_module(checkout)
+TOOLS = checkout.ffmpeg_tools()  # this checkout's FFmpeg; without one the module fails, naming where it looked
 
 pytestmark = [
     pytest.mark.skipif(sys.platform != "win32", reason="Windows FFmpeg build and job objects"),
-    pytest.mark.skipif(SKIP is not None, reason=SKIP or ""),
 ]
 
 

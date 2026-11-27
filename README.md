@@ -809,14 +809,27 @@ npm --prefix web test
 ```
 
 The default run uses mocks, in-memory data and short real FFmpeg/process
-contracts; it needs the `-Dev` bootstrap but no models or GPU (the FFmpeg
-contracts skip themselves if bootstrap has not recorded FFmpeg). It includes a
+contracts; it needs the `-Dev` bootstrap but no models or GPU. The FFmpeg
+contracts use the folder named by `IATDN_TEST_FFMPEG_DIR`, else the FFmpeg
+bootstrap recorded, else `ffmpeg` and `ffprobe` on `PATH`; without any of
+them they fail and name the places they looked. It includes a
 browser contract (`tests\contract\test_browser_player.py`, about 15 s) that
 drives the built `web\dist` in the system Microsoft Edge, headless, against the
 real app with fake rendering; it skips without Edge or a built `web\dist`. No
 browser is downloaded. `npm --prefix web test` runs the frontend unit tests
 (vitest; set `npm_config_cache` to `.local\cache\npm` to keep npm's cache in
 the clone).
+A run always tests the checkout it runs in: it stops before collecting if
+the test process, or the `python -I -m i_am_the_director_now...` children it
+starts (the GPU worker, the image and training drivers), would import another
+checkout's `src`. A second clone gets its own `.venv` over this checkout's
+installed packages with one command, run from that clone (nothing is
+downloaded; the installed `.venv` is only read):
+
+```powershell
+<this checkout>\.venv\Scripts\python.exe -I tests\checkout_venv.py
+```
+
 Two opt-in markers exercise real hardware and models; they are deselected by
 default:
 

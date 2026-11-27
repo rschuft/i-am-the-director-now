@@ -6,6 +6,7 @@ splice must keep the old take's last ``recipe.REDO_TAIL_FRAMES`` frames bit for 
 the spliced take is byte-identical to the old take's anchor.
 """
 
+import importlib.util
 import shutil
 import sys
 from pathlib import Path
@@ -17,9 +18,7 @@ import torch
 
 from i_am_the_director_now.inference import protocol, recipe, redo_splice
 from i_am_the_director_now.inference.protocol import Complete, PinnedTail, RenderRequest
-from i_am_the_director_now.media.ffmpeg import FFmpegError, FFmpegTools
 from i_am_the_director_now.media.package import package_action
-from i_am_the_director_now.settings import load_settings
 
 pytest.importorskip("ltx_pipelines")
 from ltx_core.types import Audio  # noqa: E402
@@ -30,11 +29,10 @@ CUT = recipe.REDO_TAIL_START
 RATE = 48000
 BUNDLE = "ltx-2.5@0123456789ab"
 
-try:
-    TOOLS = FFmpegTools.from_settings(load_settings())
-    SKIP = None
-except FFmpegError as exc:
-    TOOLS, SKIP = None, str(exc)
+_checkout_spec = importlib.util.spec_from_file_location("iatdn_tests_checkout", Path(__file__).parents[1] / "checkout.py")
+checkout = importlib.util.module_from_spec(_checkout_spec)
+_checkout_spec.loader.exec_module(checkout)
+TOOLS = checkout.ffmpeg_tools()  # this checkout's FFmpeg; without one the module fails, naming where it looked
 
 pytestmark = [pytest.mark.skipif(sys.platform != "win32", reason="Windows FFmpeg build")]
 
@@ -120,7 +118,6 @@ def _complete(media: Path, job_id: str) -> Complete:
     )  # fmt: skip
 
 
-@pytest.mark.skipif(SKIP is not None, reason=SKIP or "")
 def test_the_packaged_spliced_take_ends_on_the_old_anchor_byte_for_byte(tmp_path, takes) -> None:
     staging = tmp_path / "staging"
     anchor = tmp_path / "anchor_prev.png"
@@ -155,7 +152,6 @@ def test_the_packaged_spliced_take_ends_on_the_old_anchor_byte_for_byte(tmp_path
     assert all(np.array_equal(a, b) for a, b in zip(kept, original))
 
 
-@pytest.mark.skipif(SKIP is not None, reason=SKIP or "")
 def test_an_export_after_a_body_redo_plays_the_active_takes_with_the_seams_frame_exact(tmp_path, takes) -> None:
     from i_am_the_director_now.media.export import ExportClip, join_clips
 
