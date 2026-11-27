@@ -219,6 +219,46 @@ class DirectorResult:
 
 # -- input preparation ----------------------------------------------------------------
 
+# Post-S13 W1e: what the director is sent of a reference image. A stored reference keeps up to 2048 px on its long side
+# (media/anchors.MAX_REFERENCE_SIDE) for the image models; the director sees a copy at about the scene's size (the
+# area of the frame it is grounded on: the normalized upload or the anchor), never enlarged.
+DEFAULT_IMAGE_AREA = 768 * 448
+
+
+def image_area(data: bytes) -> int | None:
+    """The pixel area of a PNG or JPEG (``None``: unreadable)."""
+    import io
+
+    from PIL import Image, UnidentifiedImageError
+
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            return image.width * image.height
+    except (UnidentifiedImageError, OSError, ValueError):
+        return None
+
+
+def scaled_for_director(data: bytes, mime: str, area: int) -> tuple[bytes, str]:
+    """``data`` scaled down to about ``area`` pixels (its shape kept) as a PNG; unchanged when it is not larger."""
+    import io
+    import math
+
+    from PIL import Image, UnidentifiedImageError
+
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            width, height = image.size
+            if width * height <= area:
+                return data, mime
+            k = math.sqrt(area / (width * height))
+            size = (max(1, round(width * k)), max(1, round(height * k)))
+            scaled = image.convert("RGB").resize(size, Image.Resampling.LANCZOS)
+    except (UnidentifiedImageError, OSError, ValueError):
+        return data, mime
+    out = io.BytesIO()
+    scaled.save(out, format="PNG")
+    return out.getvalue(), "image/png"
+
 
 def read_image(path: Path) -> tuple[bytes, str]:
     try:
@@ -1283,7 +1323,8 @@ class Director:
         url = image_data_url(data, mime)
         started = self._clock()
         if references:
-            described = self._describe_references(revision.text, references, descriptions, timeout_s)
+            described = self._describe_references(revision.text, references, descriptions, timeout_s,
+                                                  image_area(data))  # fmt: skip
         else:
             described = self._observed(self._describe(revision.text, url, timeout_s), source.image_sha256)
         task = opening_task_text(described.text, labelled=bool(described.references), seed_prompt=seed,
@@ -1321,7 +1362,8 @@ class Director:
             if context.appearance and context.appearance_references == references_sha256(references):
                 described = replace(kept, descriptions=self._cached_descriptions(references, descriptions))
             else:  # a new or changed reference set: compose the scene's appearance from it
-                described = self._describe_references(revision.text, references, descriptions, timeout_s)
+                described = self._describe_references(revision.text, references, descriptions, timeout_s,
+                                                      image_area(data))  # fmt: skip
                 if described.text is None and context.appearance:
                     described = replace(kept, failure=described.failure, ms=described.ms)
         elif starting_image is not None:
@@ -1410,7 +1452,7 @@ class Director:
         return found
 
     def _describe_one(self, system_prompt: str, path: Path, sha256: str, role: str, cache: DescriptionCache,
-                      timeout_s: float | None) -> tuple[str | None, str | None, float]:  # fmt: skip
+                      timeout_s: float | None, area: int | None = None) -> tuple[str | None, str | None, float]:  # fmt: skip
         """``(description, failure, ms)`` of one image: from the cache, else one request (then cached)."""
         task, task_sha = self._request()
         key = DescriptionKey(sha256, role, task_sha, self.bundle_id)
@@ -1424,13 +1466,16 @@ class Director:
         if hashlib.sha256(data).hexdigest() != sha256:
             return None, "its image does not match its SHA-256", 0.0
         user_text = DESCRIBE_SCENE_TEXT if role == ROLE_SCENE else DESCRIBE_TEXT[role]
+        if role != ROLE_SCENE:  # post-S13 W1e: a reference (up to 2048 px) at about the scene's size
+            data, mime = scaled_for_director(data, mime, area or DEFAULT_IMAGE_AREA)
         described = self._describe(system_prompt, image_data_url(data, mime), timeout_s, user_text)
         if described.stored is not None:
             cache.put(key, described.stored)
         return described.stored, described.failure, described.ms or 0.0
 
     def _describe_references(self, system_prompt: str, references: Sequence[DirectorReference],
-                             cache: DescriptionCache | None, timeout_s: float | None) -> _Described:  # fmt: skip
+                             cache: DescriptionCache | None, timeout_s: float | None,
+                             area: int | None = None) -> _Described:  # fmt: skip
         """The scene's appearance composed of one description per reference (post-S13 I4), or why not."""
         cache = cache if cache is not None else self._descriptions
         _, task_sha = self._request()
@@ -1440,7 +1485,7 @@ class Director:
         ms = 0.0
         for ref in references:
             text, failure, spent = self._describe_one(system_prompt, Path(ref.path), ref.sha256, ref.role, cache,
-                                                      timeout_s)  # fmt: skip
+                                                      timeout_s, area)  # fmt: skip
             ms += spent
             if text is None:
                 failures.append(f"reference {ref.slot}: {failure}")
