@@ -5,6 +5,7 @@ import {
   captionProgressText,
   captionStatusText,
   clampBox,
+  triggerOriginText,
   drawnBox,
   durationText,
   moveBox,
@@ -199,6 +200,12 @@ describe("cast texts", () => {
     expect(captionProgressText({ pending: 2, batch: 5, done: 3 })).toBe("Drafting captions: 3 of 5 done");
     expect(captionStatusText("drafting", null)).toBe("Drafting…");
     expect(captionStatusText(null, "edited")).toBe("Edited");
+  });
+
+  it("says a restored actor's trigger is its LoRA's own, not an edit (W4)", () => {
+    expect(triggerOriginText("lora")).toBe("the LoRA's own");
+    expect(triggerOriginText("edited")).toBe("edited");
+    expect(triggerOriginText("generated")).toBe("generated");
   });
 });
 

@@ -969,7 +969,7 @@ export interface CastActor {
   actor_id: string;
   name: string;
   trigger: string;
-  trigger_origin: "generated" | "edited";
+  trigger_origin: "generated" | "edited" | "lora"; // W4: "lora" = the trigger its bound LoRA was trained with
   lora_id: string | null;
   lora_loaded: boolean | null;
   lora_training: boolean;

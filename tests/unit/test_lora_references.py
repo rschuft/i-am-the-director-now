@@ -314,6 +314,7 @@ def test_a_cleared_cast_lists_its_loras_and_restores_their_actors(tmp_path) -> N
         assert r.status_code == 200, r.text
         restored = next(a for a in r.json()["actors"] if a["lora_id"] == "wren-0001")
         assert restored["name"] == "Wren" and restored["trigger"] == actor["trigger"] and restored["ready"] == 1
+        assert restored["trigger_origin"] == "lora"  # W4: the LoRA's own trigger, never "edited"
         photo = restored["photos"][0]
         side = json.loads((rig2.settings.trained_lora_dir / "wren-0001" / "actor.json").read_text("utf-8"))
         assert photo["box"] == side["reference"]["box"] and photo["box_origin"] == "user"
@@ -321,6 +322,9 @@ def test_a_cleared_cast_lists_its_loras_and_restores_their_actors(tmp_path) -> N
         r = c.post("/api/cast/loras/ash-77c1/restore", json={})
         ash = next(a for a in r.json()["actors"] if a["lora_id"] == "ash-77c1")
         assert ash["name"] == "Ash" and ash["photos"] == [] and ash["can_join"] is False and ash["trigger"] == "ashqz"
+        assert ash["trigger_origin"] == "lora"
+        edited = c.patch(f"/api/cast/actors/{ash['actor_id']}", json={"trigger": "ashzz"}).json()
+        assert next(a for a in edited["actors"] if a["actor_id"] == ash["actor_id"])["trigger_origin"] == "edited"
         assert r.json()["orphan_loras"] == [] and c.post("/api/cast/loras/nope/restore", json={}).status_code == 404
 
 

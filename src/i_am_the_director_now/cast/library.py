@@ -740,7 +740,7 @@ class CastLibrary:
         reference = self._reference_json(row["lora_id"])  # post-S13 P3
         return {
             "actor_id": row["actor_id"], "name": row["name"], "trigger": row["trigger"],
-            "trigger_origin": row["trigger_origin"], "lora_id": row["lora_id"],
+            "trigger_origin": self._trigger_origin(row), "lora_id": row["lora_id"],
             "lora_loaded": row["lora_id"] in loaded if row["lora_id"] else None,
             "lora_training": bool(row["lora_training"]), "lora_status": lora_status, "photos": items,
             "ready": ready, "views": kinds,
@@ -751,6 +751,19 @@ class CastLibrary:
             "scene_image": "photos" if ready else "lora_reference" if reference is not None else None,
             "can_join": bool(ready or reference is not None),
         }  # fmt: skip
+
+    def _trigger_origin(self, row: dict[str, Any]) -> str:
+        """``generated`` / ``edited`` as stored, or ``lora`` (W4) when the actor's trigger is the one its bound LoRA
+        was trained with (its header's ``iatdn.trigger``): a restored actor's trigger is the LoRA's own, never an edit
+        (stored as ``edited`` all the same: a trigger set from outside the name stays as it is)."""
+        lora_id = row["lora_id"]
+        if not lora_id or self.lora_refs is None:
+            return row["trigger_origin"]
+        try:
+            own = self.lora_refs.header(lora_id).get("iatdn.trigger")
+        except (OSError, ValueError):
+            own = None
+        return "lora" if own and own == row["trigger"] else row["trigger_origin"]
 
     def view(self, loaded: Sequence[str] = ()) -> dict[str, Any]:
         """The Cast screen: every actor with its photos, the detector, caption progress and the limits."""

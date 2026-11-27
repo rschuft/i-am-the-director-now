@@ -189,6 +189,12 @@ export function captionProgressText(c: { pending: number; batch: number; done: n
   return `Drafting captions: ${c.done} of ${c.batch} done`;
 }
 
+/** The note beside an actor's trigger word (W4: a restored actor's trigger is its LoRA's own, never "edited"). */
+export function triggerOriginText(origin: string | null | undefined): string {
+  if (origin === "lora") return "the LoRA's own";
+  return origin === "edited" ? "edited" : "generated";
+}
+
 export function captionStatusText(status: string | null, origin: string | null): string {
   if (status === "queued") return "Waiting for the director…";
   if (status === "drafting") return "Drafting…";

@@ -82,6 +82,7 @@ import {
   SHEET_SETTING_TAB,
   sheetUseText,
   triggerHelp,
+  triggerOriginText,
   triggerProblem,
   VIEW_TEXT,
   viewControl,
@@ -408,7 +409,9 @@ function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScene, hold
             }}
             onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
           />
-          <span className="field-note">{actor.trigger_origin === "edited" ? "edited" : "generated"}</span>
+          <span className="field-note" data-testid="actor-trigger-origin">
+            {triggerOriginText(actor.trigger_origin)}
+          </span>
         </label>
         <label className="cast-field">
           <span>LoRA</span>
