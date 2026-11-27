@@ -437,6 +437,18 @@ class QueueCleared:
 
 
 @dataclass(frozen=True)
+class DirectionRetried:
+    """The user retries a failed direction (post-S13 W3): the same words, director setting, hold toggle and reference
+    set go back first in line as a NEW revision (the failed record stays as history). ``record``: the failed record;
+    ``references``: the reference set it was typed with (the runtime keeps or rebuilds it). Allowed for the direction
+    holding the queue, or for any failed direction of the current scene while nothing waits."""
+
+    record: SessionRecord
+    references: tuple[ReferenceImage, ...]
+    at: float | None = None
+
+
+@dataclass(frozen=True)
 class QueueResumed:
     """The runtime's lanes are up (post-S13 W2): a queue restored at startup starts moving (nothing else changes)."""
 
@@ -554,6 +566,9 @@ class JobFailed:
     stage: str  # "render" | "package" | "anchor" | "publish"
     error: str
     at: float | None = None
+    # Post-S13 W3: the GPU worker crashed under the job (it exited, or broke the protocol): the render was cut off, it
+    # did not fail on its own; a direction is re-run once, automatically, as a fresh render.
+    crashed: bool = False
 
 
 # Post-S13 X1: what a user can delete.
@@ -627,6 +642,7 @@ InputEvent = (
     | QueuedDirectionRemoved
     | QueueCleared
     | QueueResumed
+    | DirectionRetried
     | ReferencesChanged
     | DirectorPromptObserved
     | RenderProgress
@@ -821,8 +837,11 @@ class SessionRecord:
     # earlier build's revision).
     appearance_people: int | None = None
     # Post-S13 W2: what the direction queue did with it: {"removed": "you"} (the user removed it while it waited),
-    # {"cleared": <reason>} (the queue was cleared: stop | new_scene | delete | opening_failed), {"held": true} (it failed or was interrupted first in line and the waiting directions waited
-    # behind it); None: none of these (every earlier build's revision).
+    # {"cleared": <reason>} (the queue was cleared: stop | new_scene | delete | opening_failed), {"held": true} (it
+    # failed first in line and the waiting directions waited behind it); post-S13 W3 also {"interrupted": "crash" |
+    # "restart", "rerun_by": n} (a GPU worker crash or an app stop cut its render off; revision n re-ran it),
+    # {"rerun_of": n, "auto": cause} (an automatic re-run), {"retry_of": n} / {"retried_by": n} (a Retry); None: none of
+    # these (every earlier build's revision).
     queue: dict[str, Any] | None = None
 
     @property
@@ -995,6 +1014,9 @@ class RestoredScene:
     head_slot: int | None = None
     waiting: tuple[WaitingDirection, ...] = ()
     held_revision: int | None = None
+    # Post-S13 W3: directions whose render the stop interrupted: each runs again first in line, as a fresh render (a
+    # NEW revision; the interrupted one stays failed, as recovery marked it), when the restored queue resumes.
+    reruns: tuple[WaitingDirection, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1018,3 +1040,6 @@ class Step:
     deletion: Deletion | None = None
     # Post-S13 W2: each scene whose direction queue changed, as it is now (an earlier scene's emptied queue too).
     queue: tuple[QueueState, ...] = ()
+    # Post-S13 W3: (revision, reference set) of each direction created in this step: the set it renders with, kept so
+    # that a Retry or a re-run after a restart uses exactly that set (``scenes.reference_set_json``).
+    reference_sets: tuple[tuple[int, tuple[ReferenceImage, ...]], ...] = ()

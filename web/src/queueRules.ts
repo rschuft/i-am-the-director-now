@@ -70,10 +70,10 @@ export function fullText(view: QueueView | null | undefined): string | null {
 export function heldText(view: QueueView): string | null {
   const held = view.held;
   if (!held) return null;
-  const what = held.interrupted ? "was interrupted when the app stopped" : "failed";
+  const what = held.interrupted ? "was interrupted again" : "failed";
   const behind =
     view.count > 0 ? `${plural(view.count, "direction")} ${view.count === 1 ? "waits" : "wait"} behind it` : "nothing waits behind it";
-  return `“${held.instruction ?? ""}” ${what}: ${behind}. Remove it to go on.`;
+  return `“${held.instruction ?? ""}” ${what}: ${behind}. Retry it or remove it to go on.`;
 }
 
 /** The notice after the queue was cleared (null: nothing was waiting). */

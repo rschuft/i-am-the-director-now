@@ -108,7 +108,9 @@ MAX_PATH_CHARS = 1024
 
 MODES = recipe.ACTION_MODES
 BINDINGS = ("replace", "guide")
-PHASES = ("accepted", "conditioning", "diffusion", "decode", "encode")
+# Post-S13 W3: "loading" - the render is filling a model into host RAM / VRAM (a cold transformer after a start, a crash
+# or a model switch); it ends at the next reported phase or diffusion step.
+PHASES = ("accepted", "loading", "conditioning", "diffusion", "decode", "encode")
 ERROR_CODES = (
     "OOM",  # CUDA out of memory during a job; ``fatal`` says whether the worker survived
     "BAD_REQUEST",  # the request failed validation (protocol, paths, bundle, recipe)

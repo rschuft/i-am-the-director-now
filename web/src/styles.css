@@ -2420,6 +2420,27 @@ a.primary.small {
   margin: 6px 0 0;
 }
 
+/* Post-S13 W3: a failed or cut-off direction's raw error, behind Details; the loading phase's elapsed time. */
+.history-error-details {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.history-error-details pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 12em;
+  overflow: auto;
+  margin: 4px 0 0;
+}
+
+.progress-elapsed {
+  flex: none;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 /* Post-S13 X1: deleting scenes, segments and history (one confirmation dialog for every delete). */
 .scene-actions {
   flex: 0 0 auto;

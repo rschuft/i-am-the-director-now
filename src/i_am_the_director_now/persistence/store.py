@@ -371,7 +371,8 @@ class SqliteSceneStore:
     def save_step(self, step: Step) -> None:
         """Persist what one coordinator step changed, atomically (one transaction)."""
         if not (step.records or step.commit or step.epoch_start or step.epoch_status or step.references or step.takes
-                or step.take_published or step.context or step.deletion or step.queue):  # fmt: skip
+                or step.take_published or step.context or step.deletion or step.queue
+                or step.reference_sets):  # fmt: skip
             return
         now = self._now()
         with self._transaction() as db:
@@ -402,26 +403,48 @@ class SqliteSceneStore:
             for queue in step.queue:  # post-S13 W2: after the epoch row exists (a deleted one is no longer updated)
                 db.execute("UPDATE sessions SET queue_json = ?, updated_at = ? WHERE epoch = ?",
                            (_json(self._queue_json(queue)), now, queue.epoch))  # fmt: skip
+            for revision, references in step.reference_sets:  # post-S13 W3: after its record row exists
+                db.execute("UPDATE scenes SET reference_set_json = ? WHERE revision = ?",
+                           (_json([self._image_json(r) for r in references]), revision))  # fmt: skip
 
     # -- the direction queue (post-S13 W2) -----------------------------------------------------------------------
 
+    def _image_json(self, ref: ReferenceImage) -> dict[str, Any]:
+        """One reference image as the queue and a revision's reference set store it (paths relative to the roots)."""
+        item: dict[str, Any] = {"ref_id": ref.ref_id, "role": ref.role, "label": ref.label,
+                                "ref": self.roots.ref(ref.path), "sha256": ref.sha256, "width": ref.width,
+                                "height": ref.height}  # fmt: skip
+        if ref.lora_id is not None:
+            item["lora_id"] = ref.lora_id
+        if ref.actor_id is not None:
+            item["actor_id"] = ref.actor_id
+        if ref.views:
+            item["views"] = [{"kind": v.kind, "ref": self.roots.ref(v.path), "sha256": v.sha256} for v in ref.views]
+        return item
+
+    def _image_from(self, item: Mapping[str, Any]) -> ReferenceImage:
+        views = tuple(ReferenceView(v["kind"], str(self.roots.path(v["ref"])), v["sha256"])
+                      for v in item.get("views") or ())  # fmt: skip
+        return ReferenceImage(item["ref_id"], item["role"], item["label"], str(self.roots.path(item["ref"])),
+                              item["sha256"], int(item["width"]), int(item["height"]), lora_id=item.get("lora_id"),
+                              actor_id=item.get("actor_id"), views=views)  # fmt: skip
+
+    def reference_set(self, revision: int) -> tuple[ReferenceImage, ...] | None:
+        """The reference set a revision was made with (post-S13 W3, ``scenes.reference_set_json``); None when none
+        was kept (a revision of an earlier build) or it is unreadable."""
+        rows = self._query("SELECT reference_set_json FROM scenes WHERE revision = ?", (revision,))
+        data = _loads(rows[0]["reference_set_json"]) if rows else None
+        if not isinstance(data, list):
+            return None
+        try:
+            return tuple(self._image_from(item) for item in data)
+        except (KeyError, TypeError, ValueError):
+            return None
+
     def _queue_json(self, queue: QueueState) -> dict[str, Any]:
         """``sessions.queue_json``: the waiting directions in order, each with the reference set it renders with."""
-
-        def image(ref: ReferenceImage) -> dict[str, Any]:
-            item: dict[str, Any] = {"ref_id": ref.ref_id, "role": ref.role, "label": ref.label,
-                                    "ref": self.roots.ref(ref.path), "sha256": ref.sha256, "width": ref.width,
-                                    "height": ref.height}  # fmt: skip
-            if ref.lora_id is not None:
-                item["lora_id"] = ref.lora_id
-            if ref.actor_id is not None:
-                item["actor_id"] = ref.actor_id
-            if ref.views:
-                item["views"] = [{"kind": v.kind, "ref": self.roots.ref(v.path), "sha256": v.sha256} for v in ref.views]
-            return item
-
-        return {"waiting": [{"revision": w.revision, "split": w.split, "references": [image(r) for r in w.references]}
-                            for w in queue.waiting],
+        return {"waiting": [{"revision": w.revision, "split": w.split,
+                             "references": [self._image_json(r) for r in w.references]} for w in queue.waiting],
                 "held": queue.held}  # fmt: skip
 
     def live_queue(self, epoch: int) -> QueueState | None:
@@ -434,15 +457,8 @@ class SqliteSceneStore:
         try:
             waiting = []
             for entry in data.get("waiting") or ():
-                images = []
-                for item in entry.get("references") or ():
-                    views = tuple(ReferenceView(v["kind"], str(self.roots.path(v["ref"])), v["sha256"])
-                                  for v in item.get("views") or ())  # fmt: skip
-                    images.append(ReferenceImage(item["ref_id"], item["role"], item["label"],
-                                                 str(self.roots.path(item["ref"])), item["sha256"], int(item["width"]),
-                                                 int(item["height"]), lora_id=item.get("lora_id"),
-                                                 actor_id=item.get("actor_id"), views=views))  # fmt: skip
-                waiting.append(QueuedDirection(int(entry["revision"]), tuple(images), bool(entry.get("split"))))
+                images = tuple(self._image_from(item) for item in entry.get("references") or ())
+                waiting.append(QueuedDirection(int(entry["revision"]), images, bool(entry.get("split"))))
             held = data.get("held")
             return QueueState(epoch, tuple(waiting), None if held is None else int(held))
         except (KeyError, TypeError, ValueError):

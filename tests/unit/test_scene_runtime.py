@@ -614,31 +614,36 @@ def test_interrupted_work_is_marked_and_requests_stay_planned(tmp_path) -> None:
     try:
         snap = rt.snapshot()
         assert snap.head_bundle_id == a0.result.bundle_id and snap.epoch_status is EpochStatus.READY
-        assert snap.active is None and snap.pending_revision is None  # nothing is replayed
-        # Post-S13 W2: the interrupted render failed as before and holds the queue (a failed render keeps the queue);
-        # the direction waiting behind it was never on the GPU: it waits again, as typed.
-        assert rt.recovery.interrupted == (r2,) and rt.recovery.waiting == (r3,) and rt.recovery.held == r2
-        assert (snap.held_revision, snap.queued_revisions) == (r2, (r3,))
+        assert snap.active is None  # nothing is resumed
+        # The interrupted render is failed as before, never resumed or published ...
+        assert rt.recovery.interrupted == (r2,) and rt.recovery.waiting == (r3,) and rt.recovery.held is None
         record = snap.record(r2)
-        assert record.status is Phase.FAILED and record.error == INTERRUPTED_ERROR and record.queue == {"held": True}
+        assert record.status is Phase.FAILED and record.error == INTERRUPTED_ERROR
+        assert record.queue == {"interrupted": "restart"}
         assert record.instruction == "set the table"  # kept verbatim, as requested ...
         assert snap.record(r3).status is Phase.QUEUED and snap.record(r3).instruction == "pour the wine"
         assert snap.context.recent_beats == () and snap.context.observed == ()  # ... never asserted
+        # ... and (post-S13 W3) it had not failed: a fresh render of it runs first when the queue resumes.
+        assert rt.recovery.reruns == (r2,)
         rt.resume_queue()
-        assert rt.snapshot().record(r3).status is Phase.QUEUED  # held: nothing moves until the user removes r2
-        assert rt.remove_queued(r2) == [] and rt.snapshot().held_revision is None  # the queue goes on without it
-        rec3 = _published(rt, r3)
-        assert rec3.boundary_anchor_sha256 == a0.result.next_anchor_sha256
+        rerun = r3 + 1
+        rec_rerun = _published(rt, rerun)
+        assert rec_rerun.instruction == "set the table" and rec_rerun.queue == {"rerun_of": r2, "auto": "restart"}
+        assert rec_rerun.job_id == f"e0001-r{rerun:06d}-action" != job  # a new job, never the interrupted one's
+        assert rec_rerun.boundary_anchor_sha256 == a0.result.next_anchor_sha256
+        assert rt.store.load_record(r2).queue == {"interrupted": "restart", "rerun_by": rerun}
+        rec3 = _published(rt, r3)  # then the waiting one, from the re-run's render
+        assert rec3.boundary_anchor_sha256 == rec_rerun.result.next_anchor_sha256
         assert [(o.kind, o.name) for o in rt.recovery.orphans] == [("staging", job)]
         assert not (site.media.staging_root / job).exists()  # reclaimed at startup (S12)
         assert rt.store.assets("orphan") == []
         assert [a["id"] for a in rt.store.assets("deleted")] == [f"staging:{job}"]
         assert rt.gc_startup["reclaimed"]["first"] == [f"staging:{job}"]
 
-        r4 = rt.submit_instruction("set the table")
-        rec4 = _published(rt, r4)
-        assert r4 == r3 + 1 and rec4.job_id == f"e0001-r{r4:06d}-action"
-        assert rec4.boundary_anchor_sha256 == rec3.result.next_anchor_sha256
+        r5 = rt.submit_instruction("set the table")
+        rec5 = _published(rt, r5)
+        assert r5 == rerun + 1 and rec5.job_id == f"e0001-r{r5:06d}-action"
+        assert rec5.boundary_anchor_sha256 == rec3.result.next_anchor_sha256
     finally:
         rt.close()
     assert rt.faults == []

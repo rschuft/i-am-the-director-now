@@ -11,6 +11,7 @@ import {
   postExport,
   postRedo,
   putTake,
+  retryDirection,
   type ExportView,
   type HistoryRevision,
   type RevisionView,
@@ -19,10 +20,10 @@ import {
   type SlotView,
   type StateSnapshot,
 } from "./api";
+import { canRetry, interruptedNote, plainError } from "./crashRules";
 import { DeleteButton } from "./Delete";
 import { entryDeleteAction } from "./deleteRules";
 import { directionHoldDefault, HOLD_LABEL, HOLD_TOOLTIP, holdNote, holdPill } from "./holdRules";
-import { errorSummary } from "./model";
 import { historyModelLine } from "./sceneModelRules";
 import { lengthText, partLabel } from "./partRules";
 import { activeSlotOf, bodyNote, redoBlocked, redoKind, switchNote, takeLabel, takeOf } from "./takeRules";
@@ -274,8 +275,12 @@ export function queueNote(r: RevisionView): string | null {
   const q = r.queue;
   if (!q) return null;
   if (q.cleared) return `Cleared from the queue (${CLEARED_TEXT[q.cleared] ?? q.cleared}) before it was made.`;
+  if (q.retry_of) return `A retry of #${q.retry_of}.`;
+  if (q.rerun_of) return `Made again by itself after #${q.rerun_of} was cut off.`;
+  if (q.held && q.retried_by) return `It held the queue until you retried it (#${q.retried_by}).`;
   if (q.held && q.removed) return "It held the queue until you removed it; the directions after it then went on.";
-  if (q.held) return "It held the queue: the directions after it wait until it is removed.";
+  if (q.held) return "It holds the queue: the directions after it wait until it is retried or removed.";
+  if (q.retried_by) return `Retried as #${q.retried_by}.`;
   if (q.removed) return "Removed from the queue by you before it was made.";
   return null;
 }
@@ -538,6 +543,20 @@ function HistoryItem({
   const take = takeOf(r, slots);
   const inactive = r.active_take === false || (take !== null && !take.active);
   const remove = entryDeleteAction(r, slots); // post-S13 X1
+  const [retrying, setRetrying] = useState(false); // post-S13 W3
+  const [retryError, setRetryError] = useState<string | null>(null);
+  const retry = async () => {
+    setRetrying(true);
+    setRetryError(null);
+    try {
+      await retryDirection(r.revision);
+      onChanged();
+    } catch (err) {
+      setRetryError(message(err));
+    } finally {
+      setRetrying(false);
+    }
+  };
   return (
     <li className={`history-item status-${r.status}`} data-revision={r.revision} data-status={r.status} data-epoch={r.epoch}
         data-take={take?.take ?? ""} data-playing={take ? String(take.active) : ""}>
@@ -646,9 +665,40 @@ function HistoryItem({
           {queueNote(r)}
         </p>
       )}
+      {/* Post-S13 W3: a render a crash or a stop cut off is said in plain words (it ran again); a real failure
+          shows its plain reason and Retry; the raw error (ids, exit codes) only under Details. */}
+      {interruptedNote(r) ? (
+        <p className="field-note" data-testid="history-interrupted">
+          {interruptedNote(r)}
+        </p>
+      ) : (
+        r.error && (
+          <p className="field-error" data-testid="history-error">
+            {plainError(r.error)}
+          </p>
+        )
+      )}
       {r.error && (
-        <p className="field-error" title={r.error}>
-          {errorSummary(r.error)}
+        <details className="history-error-details" data-testid="history-error-details">
+          <summary>Details</summary>
+          <pre>{r.error}</pre>
+        </details>
+      )}
+      {live && canRetry(r, snapshot) && (
+        <button
+          type="button"
+          className="secondary small"
+          data-testid="history-retry"
+          disabled={retrying}
+          title="Make this direction again: the same words, first in line"
+          onClick={() => void retry()}
+        >
+          Retry
+        </button>
+      )}
+      {retryError && (
+        <p className="field-error" data-testid="history-retry-error">
+          {retryError}
         </p>
       )}
       {slot && <SegmentTakes slot={slot} r={r} snapshot={snapshot} live={live} onChanged={onChanged} />}

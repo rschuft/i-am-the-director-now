@@ -37,6 +37,10 @@ export interface ProgressView {
   phaseEnd: number; // 0..1: where the current phase's share ends (the striped span runs from fill to here)
   counted: boolean; // the current phase has a real count (diffusion steps)
   waiting: number; // further directions waiting behind this one
+  // Post-S13 W3: the video model is loading (a cold load inside the render, or the warm-up after a worker crash); the
+  // page shows the elapsed time from ``loadingSince`` (epoch ms; null: from when the page first saw it).
+  loading?: boolean;
+  loadingSince?: number | null;
 }
 
 /** Each phase's fixed share of a direction (post-S13 P2: declared from C2f's wall-time shares on the target PC,
@@ -67,6 +71,7 @@ const PHASE_TEXT: Record<string, string> = {
   decode: "decoding",
   encode: "encoding",
   switching_model: "switching model…", // post-S13 I8: the worker restarts on the scene's bundle first
+  loading: "loading the video model…", // post-S13 W3: a cold model load inside the render (its own phase)
 };
 const RENDER_PHASES: Record<string, Phase> = {
   switching_model: "starting",
@@ -79,6 +84,7 @@ const RENDER_PHASES: Record<string, Phase> = {
   diffusion: "diffusion",
   decode: "decode",
   encode: "encode",
+  loading: "diffusion", // post-S13 W3: the transformer fills before the first step (the striped span shows it)
 };
 
 const LABELS: Record<Phase, string> = {
@@ -112,7 +118,7 @@ function renderDetail(active: ActiveJob): { phase: Phase; text: string; fraction
   if (!p) return { phase: "starting", text: "starting", fraction: null };
   const phase = RENDER_PHASES[p.phase] ?? "starting";
   const text = PHASE_TEXT[p.phase] ?? p.phase;
-  const length = segmentSeconds(p.frames);
+  const length = p.phase === "loading" ? "" : segmentSeconds(p.frames); // post-S13 W3: the header keeps it short
   if (p.phase === "diffusion" && p.step !== null && p.steps !== null && p.steps > 0) {
     return { phase, text: `${length}${text} ${p.step}/${p.steps}`, fraction: Math.min(1, Math.max(0, p.step / p.steps)) };
   }
@@ -126,17 +132,27 @@ export function progressFor(snapshot: StateSnapshot | null): ProgressView | null
   const open = records.filter((rec) => rec.epoch === snapshot.epoch && OPEN.has(rec.status));
   let revision: number | null = null;
   let detail: { phase: Phase; text: string; fraction: number | null } | null = null;
+  let loading = false;
+  let loadingSince: number | null = null;
   const active = snapshot.rendering.active;
+  const recovery = snapshot.gpu?.recovery ?? null;
   if (active) {
     revision = active.revision;
     if (active.stage === "render") detail = renderDetail(active);
     else if (active.stage === "package") detail = { phase: "finishing", text: "", fraction: null };
     else detail = { phase: "publishing", text: "", fraction: null }; // publish, or a literal opening's anchor
+    loading = active.stage === "render" && active.progress?.phase === "loading";
   } else {
     const directing = open.find((rec) => rec.status === "directing");
     if (directing) {
       revision = directing.revision;
       detail = { phase: "director", text: "writing the prompt", fraction: null };
+    } else if (recovery && recovery.rerun !== null && (recovery.phase === "restarting" || recovery.phase === "loading")) {
+      // Post-S13 W3: after a crash the re-run waits for the worker: restarting it, then loading the video model.
+      revision = recovery.rerun;
+      loading = recovery.phase === "loading";
+      loadingSince = loading && recovery.ready_at ? recovery.ready_at * 1000 : null;
+      detail = { phase: "starting", text: loading ? PHASE_TEXT.loading : "restarting the video worker…", fraction: null };
     }
   }
   if (revision === null || detail === null) return null;
@@ -163,6 +179,7 @@ export function progressFor(snapshot: StateSnapshot | null): ProgressView | null
     phaseEnd: scale(start + share),
     counted: detail.fraction !== null,
     waiting: open.filter((rec) => rec.revision !== revision).length,
+    ...(loading ? { loading: true, loadingSince } : {}),
   };
 }
 

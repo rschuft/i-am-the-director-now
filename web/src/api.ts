@@ -52,7 +52,17 @@ export interface RevisionView {
   scene_model?: SceneModelView | null; // post-S13 I8: its scene's bundle choice (null: an earlier build's scene)
   part?: PartRecord | null; // post-S13 D6: the direction part it is (null: the direction was not split)
   // Post-S13 W2: what the queue did with it: removed by you, cleared (and why), or it held the queue.
-  queue?: { removed?: string; cleared?: string; held?: boolean } | null;
+  queue?: {
+    removed?: string;
+    cleared?: string;
+    held?: boolean;
+    interrupted?: "crash" | "restart"; // post-S13 W3: cut off by a worker crash or an app stop
+    rerun_by?: number;
+    rerun_of?: number;
+    auto?: string;
+    retry_of?: number;
+    retried_by?: number;
+  } | null;
   length?: LengthView | null; // post-S13 D6: its segment length (null: no render yet, or a 12 s pre-D6 segment)
   frames?: number | null; // post-S13 D6: its published frames
 }
@@ -493,6 +503,15 @@ export function removeQueued(revision: number): Promise<{ removed: number[]; que
   });
 }
 
+/** Post-S13 W3: make a failed direction again (a new revision, first in line). */
+export function retryDirection(revision: number): Promise<{ revision: number; retry_of: number; queue: QueueView }> {
+  return call("/api/scene/retry", {
+    method: "POST",
+    body: JSON.stringify({ revision }),
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
 export function clearQueue(reason: QueueClearReason): Promise<{ cleared: number; reason: string; queue: QueueView }> {
   return call("/api/scene/queue/clear", {
     method: "POST",
@@ -666,12 +685,23 @@ export interface SettingsView {
 /** The current scene's "Hold" switch (post-S13 H1). */
 /** The GPU lane's early work (post-S13 W1): the indicator the status bar shows, the worker's warm-up, the last action. */
 export interface GpuView {
-  indicator: "warming_up" | "switching" | "loading_image_model" | null;
+  indicator: "warming_up" | "switching" | "loading_image_model" | "restarting" | null;
   label: string | null;
   warm_up: { state: string; ms: number | null; parts: Record<string, number> | null; detail: string | null } | null;
   serving: string | null;
   outstanding: { bundle: string | null; klein: boolean };
   last: Record<string, unknown> | null;
+  recovery?: GpuRecovery | null; // post-S13 W3: after a GPU worker crash
+}
+
+/** After a GPU worker crash (post-S13 W3): restarting the worker, loading the video model, ready (the re-run renders)
+ * or failed (it could not be restarted); the crashed revision and its automatic re-run; times in epoch seconds. */
+export interface GpuRecovery {
+  phase: "restarting" | "loading" | "ready" | "failed";
+  at: number;
+  ready_at: number | null;
+  revision: number | null;
+  rerun: number | null;
 }
 
 /** The starting-image panel opened or closed, with its Hold choice (post-S13 W1: the GPU prepares the next scene). */

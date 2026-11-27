@@ -136,7 +136,11 @@ describe("model reducer", () => {
     const ready = snapshot({ seq: 9, epoch: 1, epoch_status: "ready", revisions: [revision(1, "literal_anchor", "published", null)] });
     expect(statusFor(apply(initialModel, { type: "snapshot", snapshot: ready }))).toMatchObject({ label: "Ready", tone: "ok" });
     const failedDirection = { ...ready, revisions: [...ready.revisions, { ...revision(2, "continuation", "failed", "x"), error: "render failed" }] };
-    expect(statusFor(apply(initialModel, { type: "snapshot", snapshot: failedDirection }))).toMatchObject({ label: "Ready", tone: "error" });
+    expect(statusFor(apply(initialModel, { type: "snapshot", snapshot: failedDirection }))).toMatchObject({
+      label: "The last direction failed",
+      tone: "error",
+      detail: "Render failed.",
+    });
     const failedOpening = snapshot({ epoch: 1, epoch_status: "failed", revisions: [{ ...revision(1, "seeded_opening", "failed", "go"), error: "boom" }] });
     expect(statusFor(apply(initialModel, { type: "snapshot", snapshot: failedOpening }))).toMatchObject({ label: "The opening failed", detail: "boom" });
     expect(statusFor(initialModel).label).toBe("Connecting");
@@ -156,17 +160,17 @@ describe("model reducer", () => {
     expect(statusFor(apply(initialModel, { type: "snapshot", snapshot: held }))).toMatchObject({
       label: "Queue waiting",
       tone: "error",
-      detail: "Direction #2 failed: remove it from the queue to go on.",
+      detail: "Direction #2 failed: retry it or remove it to go on.",
     });
   });
 
-  it("a failure shows the first line of its error, not a worker log tail", () => {
+  it("a failure shows plain words: no exception class, job id, exit code or worker log tail (post-S13 W3)", () => {
     const crash = "WorkerCrashed: GPU worker failed during e7-r18 (worker exited, exit 1)\n2026 INFO mem ready: ws=0.81\n2026 INFO text encoder";
     const ready = snapshot({ seq: 9, epoch: 1, epoch_status: "ready", revisions: [revision(1, "literal_anchor", "published", null)] });
     const failed = { ...ready, revisions: [...ready.revisions, { ...revision(2, "continuation", "failed", "x"), error: crash }] };
-    expect(statusFor(apply(initialModel, { type: "snapshot", snapshot: failed })).detail).toBe(
-      "The last direction failed: WorkerCrashed: GPU worker failed during e7-r18 (worker exited, exit 1)",
-    );
+    const shown = statusFor(apply(initialModel, { type: "snapshot", snapshot: failed }));
+    expect(shown).toMatchObject({ label: "The last direction failed", tone: "error", detail: "The video worker stopped unexpectedly." });
+    expect(`${shown.label} ${shown.detail}`).not.toMatch(/e7-r18|exit|WorkerCrashed|0x/);
     expect(errorSummary("\n  boom  \r\nmore")).toBe("boom");
     expect(errorSummary("")).toBeNull();
     expect(errorSummary(null)).toBeNull();

@@ -49,10 +49,10 @@ describe("the direction queue (post-S13 W2)", () => {
   it("says what the held direction does to the queue", () => {
     const held = { revision: 9, instruction: "pour the wine", error: "render failed", interrupted: false };
     expect(heldText(view({ held, waiting: [entry(1), entry(2)], count: 2 }))).toBe(
-      "“pour the wine” failed: 2 directions wait behind it. Remove it to go on.",
+      "“pour the wine” failed: 2 directions wait behind it. Retry it or remove it to go on.",
     );
     expect(heldText(view({ held: { ...held, interrupted: true }, waiting: [entry(1)], count: 1 }))).toBe(
-      "“pour the wine” was interrupted when the app stopped: 1 direction waits behind it. Remove it to go on.",
+      "“pour the wine” was interrupted again: 1 direction waits behind it. Retry it or remove it to go on.",
     );
     expect(heldText(view())).toBeNull();
   });

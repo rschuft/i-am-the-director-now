@@ -43,7 +43,10 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          words). ``POST /api/scene/queue/remove`` JSON ``{"revision"}`` takes a waiting direction out
                          ("removed by you"; the failed direction holding the queue: the queue goes on);
                          ``POST /api/scene/queue/clear`` JSON ``{"reason": "stop"}`` clears it (the count; post-S13 W3:
-                         Stop is the only reason, playback never clears the queue). ``GET /api/state`` ``queue``: the waiting directions in order, the
+                         Stop is the only reason, playback never clears the queue). Post-S13 W3: ``POST /api/scene/retry``
+                         JSON ``{"revision"}`` makes a failed direction again (a new revision, first in line: the one
+                         holding the queue, or any failed one while nothing waits); ``GET /api/state`` ``gpu.recovery``
+                         follows a GPU worker crash (restarting, loading, the re-run). ``GET /api/state`` ``queue``: the waiting directions in order, the
                          held one and the last clear.
 ``POST /api/scene/redo``  (post-S13 R1) JSON ``{"slot", "instruction", "direct", "hold"}``: a new take of a
                          segment of the current scene (the latest: free; an earlier one: both ends pinned);
@@ -773,6 +776,13 @@ class QueueClearBody(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     reason: Literal["stop"]
+
+
+class RetryBody(BaseModel):
+    """Post-S13 W3: the failed direction to make again."""
+
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=1)
 
 
 class TakeBody(BaseModel):
@@ -1718,6 +1728,18 @@ def create_app(
         except SubmissionRejected as exc:
             return _json({"detail": str(exc)}, 409)
         return _json({"cleared": cleared, "reason": body.reason, "queue": queue_view(rt.snapshot())})
+
+    @app.post("/api/scene/retry")
+    def retry(body: RetryBody) -> JSONResponse:
+        """Post-S13 W3: make a failed direction again (a new revision, first in line); 409 with the reason."""
+        rt = runtime()
+        try:
+            revision = rt.retry(body.revision)
+        except KeyError:
+            raise HTTPException(404, "no such direction") from None
+        except SubmissionRejected as exc:
+            return _json({"detail": str(exc)}, 409)
+        return _json({"revision": revision, "retry_of": body.revision, "queue": queue_view(rt.snapshot())}, 202)
 
     @app.post("/api/scene")
     def scene(body: SceneBody, request: Request) -> JSONResponse:

@@ -1237,10 +1237,19 @@ class LtxAdapter:
         device = self._torch_device
         registry = self.registry
 
+        last = {"phase": None}
+
         def announce(phase: str, step: int | None = None, steps: int | None = None) -> None:
+            last["phase"] = phase
             if step is None:
                 log.info("mem %s %s: %s", request.job_id, phase, memory_line(device, registry))
             progress(phase, step, steps)
+
+        def loading(spec: Any) -> None:
+            # Post-S13 W3: a model unit is being filled (a cold load inside this render): the page shows "Loading the
+            # video model" until the next phase or step (one event per stretch of filling, never per unit).
+            if last["phase"] != "loading":
+                announce("loading")
 
         phases = _Phases(announce, device)
         failure: tuple[str, str] | None = None
@@ -1309,15 +1318,16 @@ class LtxAdapter:
                     log.info("job %s: pinned tail %s frames %d..%d guide render frames %d..%d (strength %.2f)",
                              request.job_id, tail.path, tail.start_frame, tail.start_frame + tail.frames - 1,
                              indices[0], indices[-1], float(tail.strength))  # fmt: skip
-                output = self.pipeline(
-                    prompt=request.prompt,
-                    seed=request.seed,
-                    height=request.height,
-                    width=request.width,
-                    frame_rate=float(request.fps),
-                    images=images,
-                    num_frames=request.frames,
-                )
+                with _fill_gate(loading):  # post-S13 W3: report a cold model load as its own phase
+                    output = self.pipeline(
+                        prompt=request.prompt,
+                        seed=request.seed,
+                        height=request.height,
+                        width=request.width,
+                        frame_rate=float(request.fps),
+                        images=images,
+                        num_frames=request.frames,
+                    )
                 result = self._write(output, request, output_dir, phases)
                 del output
         except torch.cuda.OutOfMemoryError as exc:

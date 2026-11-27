@@ -33,6 +33,12 @@ What it owns:
   the queue does not advance past it until the user removes it (a later slice adds Retry). A latest redo runs before
   the waiting directions (they continue from its take). The queue (order, held direction, each waiting direction's
   reference set) is persisted per scene, so a restart restores it.
+* **Interrupted renders and Retry** (post-S13 W3). A render cut off by a GPU worker crash (:class:`JobFailed`
+  ``crashed``) or an app stop (recovery: ``RestoredScene.reruns``) has not failed: the revision ends failed (its job
+  and media are never resumed or published) and a fresh render of the same direction - a NEW revision with the same
+  words, director setting, hold toggle, part and reference set - goes first in line, once (an automatic re-run that is
+  cut off again fails and holds the queue). A redo or an opening is not re-run. :class:`DirectionRetried` makes a
+  failed direction again the same way: the one holding the queue, or any failed one while nothing waits.
 * **Commit rules.** No continuation renders before A0 is published (it is queued; in literal
   mode it may already be directed against the committed A0). A director
   proposal is discarded before GPU dispatch when it was computed on an obsolete epoch,
@@ -137,6 +143,7 @@ from i_am_the_director_now.domain.types import (
     Deletion,
     DirectionFailed,
     DirectionMode,
+    DirectionRetried,
     DirectionResolved,
     DirectionSplit,
     DirectorPromptObserved,
@@ -433,6 +440,8 @@ class Coordinator:
         self._held: int | None = None  # post-S13 W2: the failed direction the queue waits behind
         self._queue_cleared: dict[str, Any] | None = None  # post-S13 W2: the last clear of this launch
         self._queue_saved: QueueState | None = None  # post-S13 W2: the queue as last persisted
+        self._ref_sets_step: list[tuple[int, tuple[ReferenceImage, ...]]] = []  # post-S13 W3: per step
+        self._restored_reruns: list[Any] = []  # post-S13 W3: interrupted directions to re-run when the queue resumes
         self._director: _DirectorCall | None = None
         self._active: _Active | None = None
         self._revisions: dict[int, _Revision] = {}
@@ -521,6 +530,7 @@ class Coordinator:
             else "the scene's reference frame could not be restored (its media is missing or does not verify)"
         )  # fmt: skip
         self._queue_saved = self._queue_state()  # recovery persisted the restored queue
+        self._restored_reruns = list(r.reruns) if r.status is EpochStatus.READY else []
 
     # -- public ------------------------------------------------------------------------
 
@@ -534,6 +544,7 @@ class Coordinator:
         self._references_step = None
         self._take_changes, self._take_published, self._context_step = [], None, None
         self._deletion = None
+        self._ref_sets_step = []
         status_before = (self._epoch, self._status)
         handlers = {
             SeedSubmitted: self._on_seed,
@@ -544,6 +555,7 @@ class Coordinator:
             QueuedDirectionRemoved: self._on_queue_removed,
             QueueCleared: self._on_queue_cleared,
             QueueResumed: self._on_queue_resumed,
+            DirectionRetried: self._on_retry,
             ReferencesChanged: self._on_references,
             GpuBundleRequested: self._on_bundle_requested,
             GpuWorkerObserved: self._on_worker_observed,
@@ -570,7 +582,7 @@ class Coordinator:
             tuple(self._effects), tuple(self._events), records, revision, self._commit, self._epoch_start,
             status_after if status_after != status_before else None, self._references_step,
             tuple(self._take_changes), self._take_published, self._context_step, self._deletion,
-            self._queue_changes(),
+            self._queue_changes(), reference_sets=tuple(self._ref_sets_step),
         )  # fmt: skip
         self._prune()
         return step
@@ -687,7 +699,7 @@ class Coordinator:
             # is directed or rendered until the user removes it (a later slice adds Retry).
             self._demote_pending()
             self._held = rec.revision
-            rec.queue = {"held": True}
+            rec.queue = {**(rec.queue or {}), "held": True}
             self._changed[rec.revision] = None
             self._emit("queue.changed", rec.revision, change="held", waiting=self._waiting_count())
         self._promote_next()
@@ -912,7 +924,101 @@ class Coordinator:
         self._clear_line(ev.reason)
 
     def _on_queue_resumed(self, ev: QueueResumed) -> None:
-        """Nothing changes: the step's scheduling starts a restored queue."""
+        """The lanes are up: a restored queue starts moving (the step's scheduling). Post-S13 W3: a direction whose
+        render the stop interrupted runs again first, as a fresh render (a new revision; recovery kept the interrupted
+        one failed, never resumed)."""
+        reruns, self._restored_reruns = self._restored_reruns, []
+        for waiting in reversed(reruns):  # each goes first in line: the earliest ends up first
+            record = waiting.record
+            if self._status is not EpochStatus.READY or record.epoch != self._epoch:
+                continue
+            source = self._revisions.get(record.revision)
+            if source is None:
+                source = self._revisions[record.revision] = _Revision.restored(record)
+            again = self._again(record.instruction, record.direction_mode is DirectionMode.DIRECT, record.hold_requested,
+                                record.part, waiting.entry.references, {"rerun_of": record.revision, "auto": "restart"},
+                                ev.at)  # fmt: skip
+            source.queue = {**(source.queue or {}), "interrupted": "restart", "rerun_by": again.revision}
+            self._changed[record.revision] = None
+            self._emit("queue.changed", again.revision, change="rerun", cause="restart", of=record.revision)
+
+    # -- interrupted renders and Retry (post-S13 W3) -------------------------------------------------------
+
+    def _again(self, instruction: str | None, direct: bool, hold: bool | None, part: dict[str, Any] | None,
+               ref_set: tuple[ReferenceImage, ...], note: dict[str, Any], at: float | None) -> _Revision:
+        """A direction made again (a re-run or a Retry): a NEW revision with the same words, director setting, hold
+        toggle, part and reference set, first in line (what waits keeps its order behind it)."""
+        assert instruction is not None and self._preview is not None
+        revision = self._take_revision()
+        rec = _Revision(revision, self._epoch, RevisionKind.CONTINUATION, instruction, Phase.RECEIVED, self._profile, at)
+        rec.hold_requested = hold
+        rec.part = None if part is None else dict(part)
+        rec.queue = dict(note)
+        rec.ref_set, rec.ref_images = tuple(ref_set), refs.usable(tuple(ref_set))
+        rec.references = refs.record_for(rec.ref_set, self._preview.path, self._preview.sha256, self._references_last,
+                                         previous_bindings=self._bindings_last, loras=self._loras,
+                                         previous_views=self._views_last)  # fmt: skip
+        self._revisions[revision] = rec
+        self._ref_sets_step.append((revision, rec.ref_set))
+        self._set_phase(rec, Phase.RECEIVED, **{k: v for k, v in note.items() if k != "auto"})
+        self._demote_pending()
+        self._pending = revision
+        waiting = "active render" if self._active is not None and not self._active.stale else (
+            "GPU" if direct else "director")  # fmt: skip
+        self._set_phase(rec, Phase.QUEUED, waiting_for=waiting, place=1)
+        if direct:
+            self._resolve_direct(rec)
+        return rec
+
+    def _may_rerun(self, rec: _Revision) -> bool:
+        """A direction cut off by a GPU worker crash runs again once, automatically (an automatic re-run that is cut
+        off again fails like any render and holds the queue; a redo or an opening is not a direction)."""
+        return (rec.kind is RevisionKind.CONTINUATION and rec.redo is None and rec.redo_spec is None
+                and rec.revision != self._opening and rec.epoch == self._epoch and self._status is EpochStatus.READY
+                and rec.instruction is not None and not (rec.queue or {}).get("auto"))  # fmt: skip
+
+    def _interrupt(self, active: _Active, rec: _Revision, error: str, cause: str, at: float | None) -> None:
+        """The render was cut off (not a failure of its own): the revision ends failed - its job and media are never
+        resumed or published - and a fresh render of the same direction takes its place first in line."""
+        self._active = None
+        rec.error = error
+        rec.queue = {**(rec.queue or {}), "interrupted": cause}
+        self._set_phase(rec, Phase.FAILED, stage="render", error=error, interrupted=cause)
+        self._effects.append(DiscardStaging(self._effect_id(), active.job.job_id, f"render cut off ({cause})"))
+        again = self._again(rec.instruction, rec.direct, rec.hold_requested, rec.part, rec.ref_set,
+                            {"rerun_of": rec.revision, "auto": cause}, at)  # fmt: skip
+        rec.queue["rerun_by"] = again.revision
+        self._changed[rec.revision] = None
+        self._emit("queue.changed", again.revision, change="rerun", cause=cause, of=rec.revision)
+
+    def _on_retry(self, ev: DirectionRetried) -> int:
+        """Retry a failed direction: the one holding the queue, or any failed direction of the scene while nothing
+        waits. It goes first in line as a new revision; the failed record stays (history, ``retried_by``)."""
+        self._check_scene_ready("retry a direction")
+        src = ev.record
+        if (src.epoch != self._epoch or src.status is not Phase.FAILED or src.kind is not RevisionKind.CONTINUATION
+                or src.redo is not None or src.instruction is None):  # fmt: skip
+            raise SubmissionRejected("only a failed direction of the current scene can be retried")
+        source = self._revisions.get(src.revision)
+        note = (source.queue if source is not None else src.queue) or {}
+        again_of = note.get("retried_by") or note.get("rerun_by")
+        if again_of:
+            raise SubmissionRejected(f"this direction was already made again (#{again_of})")
+        if self._held is not None and self._held != src.revision:
+            raise SubmissionRejected("another direction holds the queue: retry or remove that one first")
+        if self._held is None and self._directions():
+            raise SubmissionRejected("directions are waiting: a failed direction can be retried once nothing waits "
+                                     "(or when it holds the queue)")  # fmt: skip
+        if self._held == src.revision:
+            self._held = None
+        if source is None:
+            source = self._revisions[src.revision] = _Revision.restored(src)
+        again = self._again(src.instruction, src.direction_mode is DirectionMode.DIRECT, src.hold_requested, src.part,
+                            ev.references, {"retry_of": src.revision}, ev.at)  # fmt: skip
+        source.queue = {**(source.queue or {}), "retried_by": again.revision}
+        self._changed[src.revision] = None
+        self._emit("queue.changed", again.revision, change="retried", of=src.revision)
+        return again.revision
 
     def _supersede_epoch(self, reason: str) -> None:
         self._clear_line("new_scene")
@@ -1223,6 +1329,7 @@ class Coordinator:
         """The revision uses the scene's reference set as it is now (a later change applies from the next)."""
         assert self._preview is not None
         rec.ref_set = self._references  # post-S13 W2: kept while it waits, whatever changes after it
+        self._ref_sets_step.append((rec.revision, rec.ref_set))  # post-S13 W3: persisted (Retry, a re-run)
         rec.ref_images = refs.usable(self._references)
         rec.references = refs.record_for(self._references, self._preview.path, self._preview.sha256,
                                          self._references_last, previous_bindings=self._bindings_last,
@@ -1442,6 +1549,7 @@ class Coordinator:
         assert self._preview is not None
         before = rec.references or {}
         part.ref_set, part.ref_images = rec.ref_set, rec.ref_images
+        self._ref_sets_step.append((part.revision, part.ref_set))
         part.references = refs.record_for(rec.ref_set, self._preview.path, self._preview.sha256,
                                           before.get("set_sha256"), previous_bindings=before.get("lora_bindings_sha256"),
                                           loras=self._loras, previous_views=before.get("views_sha256"))  # fmt: skip
@@ -1943,7 +2051,10 @@ class Coordinator:
         found = self._gpu_outcome(ev, None)
         if found is not None:
             active, rec = found
-            self._reject(active, rec, ev.stage, ev.error)
+            if ev.crashed and self._may_rerun(rec):  # post-S13 W3: cut off by a crash, not failed: run it again
+                self._interrupt(active, rec, ev.error, "crash", ev.at)
+            else:
+                self._reject(active, rec, ev.stage, ev.error)
 
     # -- scheduling --------------------------------------------------------------------
 

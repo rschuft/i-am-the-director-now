@@ -17,6 +17,7 @@ import {
   putNextScene,
   putSceneHold,
   removeQueued,
+  retryDirection,
   type DeleteReport,
   type DeleteTarget,
   type DraftReference,
@@ -51,6 +52,7 @@ import { advance, progressFor, type ProgressView } from "./progress";
 import { sceneModelNotice } from "./sceneModelRules";
 import { gpuIndicator, INDICATOR_TITLE, nextSceneIntent } from "./gpuRules";
 import { CastScreen } from "./Cast";
+import { elapsedText } from "./crashRules";
 import { refreshCastActors } from "./castStore";
 import { DraftActors, DraftReferences, ReferencePanel } from "./References";
 import { setProblem, triggerHint } from "./referenceRules";
@@ -488,7 +490,22 @@ function Resolution({ snapshot }: { snapshot: StateSnapshot | null }) {
   );
 }
 
+/** Post-S13 W3: seconds since ``since`` (epoch ms), ticking once a second while ``on``. */
+function useElapsed(on: boolean, since: number | null | undefined): string | null {
+  const [now, setNow] = useState(() => Date.now());
+  const seen = useRef<number | null>(null);
+  if (!on) seen.current = null;
+  else if (seen.current === null) seen.current = since ?? Date.now();
+  useEffect(() => {
+    if (!on) return undefined;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [on]);
+  return on && seen.current !== null ? elapsedText(since ?? seen.current, now) : null;
+}
+
 function RenderProgress({ view }: { view: ProgressView }) {
+  const elapsed = useElapsed(view.loading === true, view.loadingSince);
   // Post-S13 P1: one bar for the whole direction (progress.ts): the fill is the finished share and moves only on real
   // events; a phase without a count shows a striped span for its share.
   const fill = Math.round(view.fill * 1000) / 10;
@@ -516,9 +533,14 @@ function RenderProgress({ view }: { view: ProgressView }) {
           <span className="progress-current indeterminate" style={{ left: `${fill}%`, width: `${end - fill}%` }} />
         )}
       </span>
-      <span className="progress-label" data-testid="progress-label">
+      <span className="progress-label" data-testid="progress-label" data-loading={view.loading ? "true" : undefined}>
         {view.title}
       </span>
+      {elapsed && (
+        <span className="progress-elapsed" data-testid="progress-elapsed">
+          {elapsed}
+        </span>
+      )}
       {view.waiting > 0 && (
         <span className="progress-queue" data-testid="progress-queue">
           +{view.waiting} waiting
@@ -614,6 +636,19 @@ function QueueStrip({
       onChanged();
     }
   };
+  // Post-S13 W3: Retry the direction holding the queue (the same words, first in line, as a new direction).
+  const retry = async (revision: number) => {
+    setBusy(revision);
+    setFailure(null);
+    try {
+      await retryDirection(revision);
+    } catch (err) {
+      setFailure(message(err));
+    } finally {
+      setBusy(null);
+      onChanged();
+    }
+  };
   const notice = cleared ? clearedText(cleared) : null;
   if (!queueHasWork(view) && !notice && !error && !failure) return null;
   return (
@@ -638,6 +673,15 @@ function QueueStrip({
       {view?.held && (
         <p className="queue-held field-error" data-testid="queue-held" data-revision={view.held.revision}>
           <span>{heldText(view)}</span>
+          <button
+            type="button"
+            className="link"
+            data-testid="queue-held-retry"
+            disabled={busy !== null}
+            onClick={() => void retry(view.held!.revision)}
+          >
+            Retry
+          </button>
           <button
             type="button"
             className="link"

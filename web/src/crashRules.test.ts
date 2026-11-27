@@ -1,0 +1,115 @@
+import { describe, expect, it } from "vitest";
+import type { GpuRecovery, QueueView, RevisionView, StateSnapshot } from "./api";
+import { canRetry, elapsedText, interruptedNote, plainError, recoveryStatus } from "./crashRules";
+import { progressFor } from "./progress";
+
+const CRASH = "WorkerCrashed: GPU worker failed during e0006-r000017-action (worker exited, exit 15 (0x0000000F))";
+
+function rec(n: number, status: string, patch: Partial<RevisionView> = {}): RevisionView {
+  return {
+    revision: n, epoch: 1, kind: "continuation", status, instruction: `direction ${n}`, resolved_prompt: null,
+    direction_mode: null, director_failure: null, error: null, media: null, ...patch,
+  };
+}
+
+function queue(patch: Partial<QueueView> = {}): QueueView {
+  return { max: 8, count: 0, full: false, waiting: [], held: null, cleared: null, ...patch };
+}
+
+function snap(revisions: RevisionView[], patch: Partial<StateSnapshot> = {}): StateSnapshot {
+  return {
+    stream: "s", seq: 1, epoch: 1, mode: "literal_anchor", epoch_status: "ready", preview: null, segments: [],
+    current: null, rendering: { active: null, pending_revision: null, director_busy: false }, revisions,
+    preferences: { width: 768, height: 448, fps: 24 }, profiles: [], last_error: null, queue: queue(), ...patch,
+  } as StateSnapshot;
+}
+
+function recovery(patch: Partial<GpuRecovery>): GpuRecovery {
+  return { phase: "restarting", at: 1000, ready_at: null, revision: 17, rerun: 19, ...patch };
+}
+
+describe("crash wording (post-S13 W3)", () => {
+  it("says what happened in plain words, without ids, exit codes or exception classes", () => {
+    expect(plainError(CRASH)).toBe("The video worker stopped unexpectedly.");
+    expect(plainError(`${CRASH}\nworker stderr:\nTraceback ...`)).toBe("The video worker stopped unexpectedly.");
+    expect(plainError("interrupted: the application stopped before this revision was published; not publishable")).toBe(
+      "The app stopped before it was finished.",
+    );
+    expect(plainError("WorkerTimeout: job e0001-r000004-action exceeded 900s; worker terminated")).toBe(
+      "The video worker took too long and was stopped.",
+    );
+    expect(plainError("RuntimeError: the conditioning image changed during e0002-r000009-action")).toBe(
+      "The conditioning image changed during this segment.",
+    );
+    expect(plainError("director proposals kept going obsolete (prompt changed)")).toBe(
+      "Director proposals kept going obsolete (prompt changed).",
+    );
+    expect(plainError("WorkerJobError: INTERNAL: scripted render failure")).toBe("Scripted render failure.");
+    expect(plainError("WorkerJobError: OOM: CUDA out of memory. Tried to allocate 2.00 GiB")).toBe("The GPU ran out of memory.");
+    expect(plainError("")).toBeNull();
+  });
+
+  it("the header follows the restart: restarting, loading, then the re-run renders as usual", () => {
+    expect(recoveryStatus(recovery({}), false)).toEqual({
+      label: "The video worker stopped unexpectedly. Restarting it…",
+      tone: "busy",
+      detail: "Your direction will run again.",
+    });
+    expect(recoveryStatus(recovery({ phase: "loading", ready_at: 1010 }), false)).toEqual({
+      label: "Loading the video model…",
+      tone: "busy",
+      detail: "Your direction will run again.",
+    });
+    expect(recoveryStatus(recovery({ phase: "loading" }), true)).toBeNull(); // the re-run's render shows its own progress
+    expect(recoveryStatus(recovery({ phase: "ready" }), false)).toBeNull();
+    expect(recoveryStatus(recovery({ phase: "failed" }), false)?.tone).toBe("error");
+    expect(recoveryStatus(null, false)).toBeNull();
+    expect(elapsedText(1_000, 24_900)).toBe("23 s");
+  });
+
+  it("names a cut-off direction and the re-run that replaced it", () => {
+    expect(interruptedNote(rec(5, "failed", { queue: { interrupted: "crash", rerun_by: 7 } }))).toBe(
+      "The video worker stopped unexpectedly while this was being made; it ran again as #7.",
+    );
+    expect(interruptedNote(rec(5, "failed", { queue: { interrupted: "restart" } }))).toBe(
+      "The app stopped while this was being made; it will run again.",
+    );
+    expect(interruptedNote(rec(5, "failed"))).toBeNull();
+  });
+});
+
+describe("Retry (post-S13 W3)", () => {
+  it("is offered on the direction holding the queue, or on any failed direction while nothing waits", () => {
+    const failed = rec(5, "failed", { error: "boom" });
+    expect(canRetry(failed, snap([failed]))).toBe(true);
+    const waiting = queue({ count: 1, waiting: [{ revision: 6, place: 1, instruction: "x", status: "queued", direct: false, part: null, redo: null }] });
+    expect(canRetry(failed, snap([failed], { queue: waiting }))).toBe(false);
+    const held = queue({ ...waiting, held: { revision: 5, instruction: "direction 5", error: "boom", interrupted: false } });
+    expect(canRetry(failed, snap([failed], { queue: held }))).toBe(true);
+    expect(canRetry(rec(4, "failed"), snap([rec(4, "failed")], { queue: held }))).toBe(false);
+    expect(canRetry(rec(5, "failed", { queue: { retried_by: 8 } }), snap([]))).toBe(false);
+    expect(canRetry(rec(5, "failed", { queue: { interrupted: "crash", rerun_by: 8 } }), snap([]))).toBe(false);
+    expect(canRetry(rec(5, "published"), snap([]))).toBe(false);
+    expect(canRetry(rec(5, "failed", { epoch: 0 }), snap([]))).toBe(false); // an earlier scene
+  });
+});
+
+describe("the loading phase (post-S13 W3)", () => {
+  it("shows a cold model load inside the render as its own phase", () => {
+    const active = { revision: 3, stage: "render", kind: "continuation", progress: { render: "action", phase: "loading", step: null, steps: null } };
+    const view = progressFor(snap([rec(3, "rendering", { direct: true })], { rendering: { active, pending_revision: null, director_busy: false } }));
+    expect(view).toMatchObject({ title: "Action · loading the video model…", loading: true, loadingSince: null, counted: false });
+  });
+
+  it("shows the warm-up after a crash with the time it started", () => {
+    const view = progressFor(
+      snap([rec(19, "queued", { direct: true })], { gpu: { indicator: null, label: null, warm_up: null, serving: null, outstanding: { bundle: null, klein: false }, last: null, recovery: recovery({ phase: "loading", ready_at: 1010 }) } }),
+    );
+    expect(view).toMatchObject({ revision: 19, title: "Action · loading the video model…", loading: true, loadingSince: 1_010_000 });
+    const restarting = progressFor(
+      snap([rec(19, "queued", { direct: true })], { gpu: { indicator: "restarting", label: null, warm_up: null, serving: null, outstanding: { bundle: null, klein: false }, last: null, recovery: recovery({}) } }),
+    );
+    expect(restarting).toMatchObject({ revision: 19, title: "Action · restarting the video worker…" });
+    expect(restarting?.loading).toBeUndefined();
+  });
+});

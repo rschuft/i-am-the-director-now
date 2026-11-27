@@ -599,6 +599,16 @@ _V21 = (
     "ALTER TABLE scenes ADD COLUMN queue_json TEXT",
 )
 
+# --- migration 22: the reference set each direction renders with (post-S13 W3) ---------------------------------------
+#
+# ``scenes.reference_set_json``: the scene's reference set as it was when the revision was made (the images with their
+# label, role, bound LoRA, actor and views; paths relative to the media roots): what a Retry or the automatic re-run of a
+# render cut off by a crash or an app stop uses again, exactly. NULL: none was kept (every earlier build's row; a Retry
+# then rebuilds the set from the scene's current images, or explains why it cannot). Additive only: existing rows keep
+# every value and get NULL.
+
+_V22 = ("ALTER TABLE scenes ADD COLUMN reference_set_json TEXT",)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
     Migration(2, "model bundle selection per launch", _V2),
@@ -621,6 +631,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(19, "an actor's portrait made by their LoRA: which photo is one, and how it was rendered", _V19),
     Migration(20, "how many people the scene's appearance anchor describes (the typed count)", _V20),
     Migration(21, "the direction queue: each scene's waiting directions in order, and what the queue did with each", _V21),
+    Migration(22, "the reference set each direction renders with (Retry and the re-run of an interrupted render)", _V22),
 )
 SCHEMA_VERSION = MIGRATIONS[-1].version
 

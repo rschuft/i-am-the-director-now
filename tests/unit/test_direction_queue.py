@@ -45,7 +45,7 @@ from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
 from i_am_the_director_now.persistence.recovery import INTERRUPTED_ERROR
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 
-from .schema_undo import UNDO_V21
+from .schema_undo import UNDO_V22, UNDO_V21
 from .test_cast_loras import ANNA, CAST_BUNDLES, GPU_A, GPU_W, WREN
 from .test_coordinator import DIRECTOR, GPU, PROMPT_1, UPLOAD_A, Sim, literal_ready
 from .test_length_parts import BEATS, TEXT, PartSim
@@ -482,9 +482,13 @@ def test_a_restored_waiting_direction_keeps_the_reference_set_it_was_typed_with(
         _stop_mid_job(rt, gate)
     rt = site.start()
     try:
-        assert rt.recovery.held == first and rt.recovery.waiting == (typed,)
+        # Post-S13 W3: the interrupted render runs again first (with its own set), then the waiting one.
+        assert rt.recovery.reruns == (first,) and rt.recovery.waiting == (typed,) and rt.recovery.held is None
         assert rt.references() == ()
-        rt.remove_queued(first)  # the interrupted render held the queue
+        rt.resume_queue()
+        rerun = _published(rt, typed + 1)
+        assert rerun.queue == {"rerun_of": first, "auto": "restart"}
+        assert [s["ref_id"] for s in rerun.references["slots"]] == [anna.ref_id]  # the set it was typed with
         record = _published(rt, typed)
         # It rendered with the set it was typed with (the scene has none now).
         assert [(s["ref_id"], s["sha256"]) for s in record.references["slots"]] == [(anna.ref_id, anna.sha256)]
@@ -510,7 +514,7 @@ def test_migration_21_is_additive_and_a_scene_of_an_earlier_build_behaves_as_bef
     finally:
         _stop_mid_job(rt, gate)
     conn = sqlite3.connect(site.db)
-    for statement in UNDO_V21:  # the database as an earlier build left it (schema 20)
+    for statement in (*UNDO_V22, *UNDO_V21):  # the database as an earlier build left it (schema 20)
         conn.execute(statement)
     conn.commit()
     conn.row_factory = sqlite3.Row
@@ -519,7 +523,7 @@ def test_migration_21_is_additive_and_a_scene_of_an_earlier_build_behaves_as_bef
     assert "queue_json" not in before["scenes"][0] and "queue_json" not in before["sessions"][0]
     store = SqliteSceneStore.open(site.db, MediaRoots.of(site.media))
     try:
-        assert store.schema_version() == SCHEMA_VERSION == 21 and store.migration.applied == (21,)
+        assert store.schema_version() == SCHEMA_VERSION == 22 and store.migration.applied == (21, 22)
         assert store.migration.backup is not None
         assert store.live_queue(1) is None  # NULL: no queue was kept
     finally:
@@ -528,7 +532,7 @@ def test_migration_21_is_additive_and_a_scene_of_an_earlier_build_behaves_as_bef
     conn.row_factory = sqlite3.Row
     for table, rows in before.items():
         after = [dict(r) for r in conn.execute(f"SELECT * FROM {table} ORDER BY rowid")]
-        assert [{k: v for k, v in r.items() if k != "queue_json"} for r in after] == rows
+        assert [{k: v for k, v in r.items() if k not in ("queue_json", "reference_set_json")} for r in after] == rows
         assert all(r["queue_json"] is None for r in after)
     conn.close()
     rt = site.start()

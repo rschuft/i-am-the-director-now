@@ -19,7 +19,11 @@ Runs once, before the scene runtime starts its lanes (so it is the only writer):
    as typed). A direction whose render the stop interrupted is failed as before and, when
    directions wait behind it, holds the queue (a failed render keeps the queue: it does not
    advance past it until the user removes it). A queue kept by an earlier build does not exist
-   (``queue_json`` NULL): everything unfinished is interrupted exactly as before.
+   (``queue_json`` NULL): everything unfinished is interrupted exactly as before. Post-S13 W3: a
+   direction whose render the stop cut off is still marked interrupted (never resumed, never
+   published), and a fresh render of it - a NEW revision with the same words, director setting,
+   hold toggle and reference set - runs first in line when the queue resumes (once: an automatic
+   re-run that is cut off again holds the queue instead).
 3. **Orphans.** Published bundles no scene record refers to, and every staging directory
    (no job runs at startup), are recorded as ``orphan`` assets and reported. Nothing is
    deleted here: the runtime's startup reclaimer (S12, :mod:`..media.gc`) removes them next,
@@ -118,6 +122,8 @@ class RecoveryReport:
     # Post-S13 W2: the directions waiting again (queue order) and the failed or interrupted one they wait behind.
     waiting: tuple[int, ...] = ()
     held: int | None = None
+    # Post-S13 W3: the directions whose render the stop cut off: each runs again (a fresh render) when the queue resumes.
+    reruns: tuple[int, ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         kinds = {kind: sum(1 for o in self.orphans if o.kind == kind) for kind in ("bundle", "staging")}
@@ -136,6 +142,7 @@ class RecoveryReport:
             "references": self.references,
             "waiting_revisions": list(self.waiting),
             "held_revision": self.held,
+            "rerun_revisions": list(self.reruns),
         }
 
 
@@ -258,6 +265,28 @@ def _held_revision(store: SqliteSceneStore, session: SessionRow | None, queue: Q
     return rendering[-1] if rendering else None
 
 
+def _reruns(store: SqliteSceneStore, session: SessionRow | None, queue: QueueState | None,
+            interrupted: list[SessionRecord]) -> list[tuple[SessionRecord, tuple[ReferenceImage, ...]]]:
+    """Post-S13 W3: the directions whose render the stop cut off and that run again, with the reference set each was
+    made with: only in a ready scene of this build (a kept queue), never an automatic re-run that was cut off again
+    (it holds the queue instead), and only when its set is known (kept per revision, or none: the implicit starting
+    image)."""
+    if session is None or queue is None or session.status is not EpochStatus.READY:
+        return []
+    out = []
+    for record in interrupted:
+        if (record.epoch != session.epoch or record.kind is not RevisionKind.CONTINUATION or record.redo is not None
+                or record.status not in _RENDER_PHASES or (record.queue or {}).get("auto")
+                or record.instruction is None):  # fmt: skip
+            continue
+        references = store.reference_set(record.revision)
+        if references is None and (record.references is None or record.references.get("source") == "implicit"):
+            references = ()
+        if references is not None:
+            out.append((record, references))
+    return out
+
+
 def _waiting_again(record: SessionRecord) -> SessionRecord:
     """A waiting direction as it waits again: a direct prompt stays directed (it is its own prompt); every other one
     is queued, and what a director computed for it before the stop is dropped (it is directed anew against the
@@ -364,12 +393,21 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
                 keep.append((record, dataclasses.replace(entry, references=verified_references(entry.references))))
     kept = {record.revision for record, _ in keep}
     unfinished = [r for r in unfinished if r.revision not in kept]
-    held = _held_revision(store, session, queue, unfinished) if keep else None
+    # Post-S13 W3: a direction whose render the stop cut off has not failed: it runs again first in line as a fresh
+    # render (a new revision, when the queue resumes); this one is marked interrupted like every other, never resumed.
+    rerun = _reruns(store, session, queue, unfinished)
+    rerun_ids = {record.revision for record, _ in rerun}
+    held = _held_revision(store, session, queue, [r for r in unfinished if r.revision not in rerun_ids]) if keep else None
     interrupted = tuple(r.revision for r in unfinished)
     if unfinished:
-        marked = tuple(dataclasses.replace(r, status=Phase.FAILED, error=INTERRUPTED_ERROR,
-                                           queue={"held": True} if r.revision == held else r.queue)
+        def note(r: SessionRecord) -> dict[str, Any] | None:
+            if r.revision in rerun_ids:
+                return {**(r.queue or {}), "interrupted": "restart"}
+            return {**(r.queue or {}), "held": True} if r.revision == held else r.queue
+
+        marked = tuple(dataclasses.replace(r, status=Phase.FAILED, error=INTERRUPTED_ERROR, queue=note(r))
                        for r in unfinished)  # fmt: skip
+        rerun = [(next(m for m in marked if m.revision == r.revision), refs) for r, refs in rerun]
         status = None
         if session is not None and session.status is EpochStatus.INITIALIZING:
             status = (session.epoch, EpochStatus.FAILED)  # its opening never committed
@@ -415,6 +453,8 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
         else:
             last_error = "the scene opening was interrupted before it was committed; upload a starting image again"
         ready = status is EpochStatus.READY
+        reruns = tuple(WaitingDirection(record, QueuedDirection(record.revision, verified_references(refs)))
+                       for record, refs in rerun) if ready else ()  # fmt: skip
         waiting: tuple[WaitingDirection, ...] = ()
         if keep and ready:  # post-S13 W2: the queue waits again, in order, directed anew against the restored head
             waiting = tuple(WaitingDirection(_waiting_again(record), entry) for record, entry in keep)
@@ -449,6 +489,7 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
             head_slot=None if head_record is None else head_record.slot_id,
             waiting=waiting,
             held_revision=held if waiting else None,
+            reruns=reruns,
         )
 
     # 5. ids continue after the database and never below the media tree.
@@ -480,5 +521,6 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
         },  # fmt: skip
         waiting=() if restored is None else tuple(w.record.revision for w in restored.waiting),
         held=None if restored is None else restored.held_revision,
+        reruns=() if restored is None else tuple(w.record.revision for w in restored.reruns),
     )
     return Recovery(restored, first_epoch, first_revision, first_context, report)

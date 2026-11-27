@@ -2,6 +2,7 @@
 
 import type { RevisionView, SegmentView, ServerEvent, StateSnapshot } from "./api";
 import type { PlaybackInput, PlaybackSegment } from "./playback/machine";
+import { plainError, recoveryStatus } from "./crashRules";
 
 export type Connection = "connecting" | "live" | "reconnecting" | "stopped";
 
@@ -251,17 +252,21 @@ export function statusFor(model: Model): Status {
   }
   if (s.epoch_status === "initializing") return status(openingLabel(s), "busy", waiting);
   const r = s.rendering;
-  // Post-S13 W2: a failed direction holds the queue; nothing behind it is made until it is removed.
+  // Post-S13 W3: after a GPU worker crash: the worker restarts and loads the video model, the direction runs again.
+  const recovery = recoveryStatus(s.gpu?.recovery, r.active !== null);
+  if (recovery) return status(recovery.label, recovery.tone, recovery.detail);
+  // Post-S13 W2: a failed direction holds the queue; nothing behind it is made until it is retried or removed.
   const held = s.queue?.held ?? null;
   if (held && r.active === null && r.pending_revision === null) {
     const what = held.interrupted ? "was interrupted" : "failed";
-    return status("Queue waiting", "error", `Direction #${held.revision} ${what}: remove it from the queue to go on.`);
+    return status("Queue waiting", "error", `Direction #${held.revision} ${what}: retry it or remove it to go on.`);
   }
   if (r.active !== null || r.pending_revision !== null || r.director_busy || queued > 0) {
     return status("Rendering next segment", "busy", queued > 1 ? waiting : null);
   }
   const last = [...s.revisions].reverse().find((rec) => rec.epoch === s.epoch && rec.kind === "continuation");
-  if (last?.status === "failed") return status("Ready", "error", `The last direction failed: ${errorSummary(last.error) ?? "unknown error"}`);
+  // Post-S13 W3: plain words (no exception class, job id or exit code), and the label says what happened.
+  if (last?.status === "failed") return status("The last direction failed", "error", plainError(last.error) ?? "Unknown error.");
   if (s.scene_media?.over_ceiling) {
     const gib = (s.scene_media.bytes / 1024 ** 3).toFixed(1);
     return status("Ready", "ok", `This scene holds ${gib} GiB, above the media cap; every segment is kept.`);

@@ -162,6 +162,7 @@ from i_am_the_director_now.domain.types import (
     EpochStatus,
     HistoryDeleted,
     Phase,
+    DirectionRetried,
     QueueCleared,
     QueuedDirectionRemoved,
     QueueResumed,
@@ -203,6 +204,7 @@ from i_am_the_director_now.domain.types import (
     Step,
 )
 from i_am_the_director_now.inference import recipe
+from i_am_the_director_now.inference.client import WorkerCrashed
 from i_am_the_director_now.media import reference_sheet as sheets
 from i_am_the_director_now.inference.protocol import (
     Complete,
@@ -625,17 +627,24 @@ class _JobState:
     complete: Complete | None = None
 
 
+class _RestartGpu:
+    """Post-S13 W3: a GPU-lane item that starts the GPU worker again right after a crash (it warms itself after ready),
+    ahead of the re-run's render."""
+
+
 class _PrepareGpu:
     """Post-S13 W1: a GPU-lane item that does the outstanding early work (:meth:`SceneRuntime._run_prepare`)."""
 
 
 # Post-S13 W1: what the page shows while the GPU lane works ahead (``gpu.indicator``), and its words.
 GPU_WARMING, GPU_SWITCHING, GPU_LOADING_IMAGE = "warming_up", "switching", "loading_image_model"
+GPU_RESTARTING = "restarting"  # post-S13 W3: the worker crashed; it is started again at once
 GPU_HANDOFF_WAIT_S = 120.0  # post-S13 C2a: a bound on early GPU work in flight at a hand-off (a switch, a klein load)
 GPU_LABELS = {
     GPU_WARMING: "Warming up the video model…",
     GPU_SWITCHING: "Switching the video model for the next scene…",
     GPU_LOADING_IMAGE: "Loading the image model to preserve styling…",
+    GPU_RESTARTING: "Restarting the video worker…",
 }
 
 
@@ -817,6 +826,7 @@ class SceneRuntime:
         self._prepare_queued = False
         self._gpu_activity: str | None = None  # GPU_SWITCHING / GPU_LOADING_IMAGE while the lane does it
         self._gpu_indicator: str | None = None  # the last indicator the page was told about
+        self._crash: dict[str, Any] | None = None  # post-S13 W3: the last GPU worker crash until its re-run finished
         self.prepared: list[dict[str, Any]] = []  # the early actions of this launch and their outcome (diagnostics)
         self._next_scene_hold = False  # the seed panel's Hold choice while it is open (klein for the next scene)
         self._director_lane = _Lane("director", self._run_director, self._fault, self._effect_done)
@@ -1179,11 +1189,100 @@ class SceneRuntime:
         return 0
 
     def resume_queue(self) -> None:
-        """Start a queue restored at startup (the launch calls it once everything the renders need is wired)."""
-        with self._lock:
-            snap = self._coordinator.snapshot()
-        if not self._closed and (snap.pending_revision is not None or snap.queued_revisions):
+        """Start a queue restored at startup (the launch calls it once everything the renders need is wired); post-S13
+        W3 also the re-run of a direction whose render the stop cut off."""
+        if not self._closed:
             self._deliver(QueueResumed(self._clock()))
+
+    # -- Retry (post-S13 W3) -------------------------------------------------------------------------------
+
+    def retry(self, revision: int) -> int:
+        """Make a failed direction again: the same words, director setting, hold toggle and reference set, first in
+        line, as a new revision; returns it. Raises ``KeyError`` (no such direction) or ``SubmissionRejected``."""
+        self._check_open()
+        self._check_renders()
+        with self._lock:
+            record = self._coordinator.snapshot().record(int(revision)) or self.store.load_record(int(revision))
+            if record is None:
+                raise KeyError(f"no direction {revision}")
+            references = self._references_of(record)
+            step = self._deliver(DirectionRetried(record, references, self._clock()))
+        assert step.revision is not None
+        return step.revision
+
+    def _references_of(self, record: SessionRecord) -> tuple[ReferenceImage, ...]:
+        """The reference set ``record`` was made with: kept with it (post-S13 W3), else none (the implicit starting
+        image), else rebuilt from the scene's current images when every one it used is still there."""
+        kept = self.store.reference_set(record.revision)
+        if kept is not None:
+            return kept
+        used = record.references or {}
+        if not used or used.get("source") != refs.SOURCE_USER:
+            return ()
+        current = {(r.ref_id, r.sha256): r for r in self._coordinator.snapshot().references}
+        rebuilt = []
+        for slot in used.get("slots") or ():
+            found = current.get((slot.get("ref_id"), slot.get("sha256")))
+            if found is None:
+                raise SubmissionRejected("its reference images are no longer in the scene: type it again instead")
+            rebuilt.append(found)
+        return tuple(rebuilt)
+
+    # -- a GPU worker crash (post-S13 W3) ------------------------------------------------------------------
+
+    def recovery_view(self) -> dict[str, Any] | None:
+        """After a GPU worker crash: ``phase`` restarting | loading | ready | failed, since when (wall clock), the
+        crashed revision and its re-run; None when there was no crash or it is over (the re-run finished)."""
+        with self._lock:
+            crash = None if self._crash is None else dict(self._crash)
+            activity = self._gpu_activity
+        if crash is None:
+            return None
+        status = getattr(self.renderer, "status", None)
+        state = status().state if status is not None else "ready"
+        warming = getattr(self.renderer, "warming", lambda: False)()
+        if activity == GPU_RESTARTING or state in ("starting", "crashed", "not_started", "stopped"):
+            phase = "restarting"
+        elif state == "failed":
+            phase = "failed"
+        elif warming:
+            phase = "loading"
+        else:
+            phase = "ready"
+        if phase == "ready" and crash.get("rerun") is None:
+            return None
+        return {"phase": phase, **crash}
+
+    def _crashed(self, revision: int | None) -> None:
+        """A render was cut off by a worker crash: remember it for the page and restart the worker at once (queued on
+        the GPU lane BEFORE the crash is reported, so it runs ahead of the re-run's render)."""
+        with self._lock:
+            self._crash = {"at": time.time(), "revision": revision, "rerun": None, "ready_at": None}
+        self._gpu_lane.put(_RestartGpu())
+
+    def _crash_rerun(self, step: Step) -> None:
+        rerun = next((e.revision for e in step.events if e.kind == "queue.changed" and e.data.get("change") == "rerun"),
+                     None)  # fmt: skip
+        with self._lock:
+            if self._crash is not None:
+                self._crash["rerun"] = rerun
+        self._gpu_changed()
+
+    def _run_restart(self) -> None:
+        """On the GPU lane: start the worker now (it warms itself after ready), before the re-run's render."""
+        start = getattr(self.renderer, "start", None)
+        if start is None or self._closed:
+            return
+        self._set_activity(GPU_RESTARTING)
+        try:
+            start()
+        except Exception as exc:  # noqa: BLE001 - the re-run's render starts (or reports) it again
+            _startup_log.warning("GPU worker restart after a crash failed: %s", clip_error(f"{type(exc).__name__}: {exc}"))
+        finally:
+            with self._lock:
+                if self._crash is not None:
+                    self._crash["ready_at"] = time.time()
+            self._set_activity(None)
 
     # -- parts of a direction (post-S13 D6) -------------------------------------------------------------------
 
@@ -2504,7 +2603,8 @@ class SceneRuntime:
                            "klein": self._prepare_klein is not None}  # fmt: skip
         return {"indicator": indicator, "label": GPU_LABELS.get(indicator) if indicator else None,
                 "warm_up": warm, "serving": getattr(self.renderer, "serving", lambda: None)(),
-                "outstanding": outstanding, "last": last}  # fmt: skip
+                "outstanding": outstanding, "last": last,
+                "recovery": self.recovery_view()}  # fmt: skip
 
     # -- lifecycle ------------------------------------------------------------------
 
@@ -2933,6 +3033,10 @@ class SceneRuntime:
                 self._directions.pop(record.revision, None)
                 if record.job_id is not None:
                     self._jobs.pop(record.job_id, None)
+                crash = self._crash
+                if crash is not None and crash.get("rerun") == record.revision and not (record.queue or {}).get(
+                        "rerun_by"):  # fmt: skip
+                    self._crash = None  # post-S13 W3: the re-run finished (published, or failed and holds)
         self._changed.notify_all()
 
     # -- effect execution -----------------------------------------------------------
@@ -3043,13 +3147,23 @@ class SceneRuntime:
                 with self._changed:
                     self._changed.notify_all()  # wait_prepared
             return
+        if isinstance(effect, _RestartGpu):  # post-S13 W3: after a crash
+            self._run_restart()
+            return
         started = self._clock()
         stage = {RenderAction: "render", PackageAction: "package", StageAnchor: "anchor"}[type(effect)]
+        crashed = False
         try:
             event = self._gpu_step(effect, started)
         except Exception as exc:  # noqa: BLE001 - any failure of a step fails its revision
-            event = JobFailed(effect.effect_id, stage, clip_error(f"{type(exc).__name__}: {exc}"), self._clock())
-        self._deliver(event)
+            crashed = isinstance(exc, WorkerCrashed)  # post-S13 W3: cut off, not failed
+            event = JobFailed(effect.effect_id, stage, clip_error(f"{type(exc).__name__}: {exc}"), self._clock(),
+                              crashed)  # fmt: skip
+        if crashed:
+            self._crashed(getattr(getattr(effect, "job", None), "revision", None))
+        step = self._deliver(event)
+        if crashed:
+            self._crash_rerun(step)
 
     def _elapsed(self, started: float) -> float:
         return round((self._clock() - started) * 1000.0, 1)
@@ -3660,5 +3774,5 @@ def start_scene_runtime(
         raise
     if warm_up:
         warm_gpu_worker(client)
-    runtime.resume_queue()  # post-S13 W2: a queue restored with the scene goes on (everything its renders use is set)
+    runtime.resume_queue()  # post-S13 W2/W3: a restored queue and re-runs go on (everything its renders use is set)
     return runtime
