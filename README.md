@@ -126,6 +126,15 @@ plays it), sound and full screen.
 - **References**: up to five images of who is in the scene (four people and one background). Name
   them to use the names in directions; photos with the same name are one person. Add actors from the
   Cast here too. A change applies from the next segment.
+  - **Pick the person**: the face detector looks at each picture. With one face it is chosen at once;
+    with several, the card shows the picture with a marker on each face ("Several people: pick the one
+    this is for") and you click the person it is for. Until then the whole picture is used, so it never
+    holds up a direction. With no face found, drag on the picture to draw a box around the person. The
+    director and identity hold then see only that person. You can change the pick or the box later.
+  - **Face only** (on each reference and each actor in the scene, off by default): the director
+    describes only the person's face, hair, age, build and glasses, never the picture's clothes, and
+    identity hold uses only the face and hair. Their clothes then come from the scene itself or from
+    your words. Use it when a reference's outfit should not come into the scene.
 - **Scenes**: every scene you made. Earlier scenes can be watched and exported, not continued.
 - **History**: each direction as typed, the prompt it rendered with, and what happened. From here you
   can **Redo** a segment (a new take; the latest freely, an earlier one keeping its start and end,
