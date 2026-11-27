@@ -1,4 +1,4 @@
-"""Where the starting image is cropped (post-S13 U4, the Owner's request of 2026-11-24): around its faces, or as dragged.
+"""Where the starting image is cropped (the Owner's request of 2026-11-24): around its faces, or as dragged.
 
 "When using a starting image with a face, and the size requires cropping, the face can get cut off. It might be good
 to scale/crop with the subject bounding box in mind." The upload is still scaled to COVER the scene's ``width x

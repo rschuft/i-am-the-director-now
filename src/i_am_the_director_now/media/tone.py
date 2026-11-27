@@ -1,7 +1,6 @@
-"""Hold opening look (post-S13 T1): a scene's anchor look as global CIELAB statistics, and the bounded hold.
+"""Hold opening look: a scene's anchor look as global CIELAB statistics, and the bounded hold.
 
-Chained segments drift darker, flatter and greyer step by step (docs/build-provenance.md "Hold opening look
-(post-S13 T1)"). The tone hold pins each new segment's global tone and colour to the scene's ANCHOR LOOK, so
+Chained segments drift darker, flatter and greyer step by step (docs/build-provenance.md "Hold opening look"). The tone hold pins each new segment's global tone and colour to the scene's ANCHOR LOOK, so
 the drift no longer accumulates:
 
 * **The anchor look** is the statistics of one still: the scene's normalized upload (the seeded opening's

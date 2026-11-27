@@ -1,4 +1,4 @@
-"""Reference-sheet conditioning for the pinned LTX pipeline (post-S13 I7; GPU worker only).
+"""Reference-sheet conditioning for the pinned LTX pipeline (GPU worker only).
 
 Identity hold through Lightricks' LTX-2.5 IC-LoRA Ingredients: the LoRA is fused into the identity-hold bundle
 (``models/reference_sheet.py``, ``resolver.select_bundle(reference_sheet=True)``), and every stage of the render

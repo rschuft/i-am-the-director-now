@@ -1,4 +1,4 @@
-"""Actors' reference sheet rows (post-S13 L1c, migration 12), on the scene store's connection.
+"""Actors' reference sheet rows (migration 12), on the scene store's connection.
 
 ``actor_sheet_views``: one row per actor and view kind, the view the actor has now (a redo replaces it), ``proposed``
 until the user uses it. ``actor_sheets``: the card composed from the five current views, ``accepted`` when every view

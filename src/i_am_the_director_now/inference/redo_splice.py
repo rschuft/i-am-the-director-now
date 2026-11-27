@@ -1,4 +1,4 @@
-"""Redo a segment (post-S13 R1), the worker's part: the tail keyframe every render gets, and a body redo's splice.
+"""Redo a segment, the worker's part: the tail keyframe every render gets, and a body redo's splice.
 
 A body redo keeps the old take's last ``recipe.REDO_TAIL_FRAMES`` published frames bit for bit. Lossy H.264 cannot
 re-encode decoded frames back to the same pixels, so the frames are kept as the old take's own coded packets: every

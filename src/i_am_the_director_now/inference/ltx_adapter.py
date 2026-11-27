@@ -42,44 +42,44 @@ Bound upstream API (LTX-2 f0f2f860 / ltx-pipelines 1.6.2, see ``recipe.py`` for 
   (``prompt_encoder``/``image_conditioner`` -> conditioning, ``stage``/``upsampler`` ->
   diffusion, ``video_decoder``/``audio_decoder`` -> decode); upstream documents
   substituting ``pipeline.stage`` the same way. No sampler or stage logic is replaced.
-* Per-step diffusion progress (post-S13 D-ui): upstream ``denoise_chunks`` calls the stage with
+* Per-step diffusion progress: upstream ``denoise_chunks`` calls the stage with
   keyword ``denoiser=`` (``chunks/operators.py``), and every denoising loop calls that denoiser
   once per step (``utils/samplers.py``). :class:`_Stepped` wraps the stage and hands the loop a
   counting denoiser, so after each step's model evaluation the worker reports ``step`` of the
   distilled schedule's total (:data:`DIFFUSION_STEPS`: stage 1 plus the stage-2 refinement,
   8 + 3). A stage call without that keyword reports phases only.
-* Motion prefix (post-S13 D5, video extend): a continuation with ``request.prefix`` is pinned
+* Motion prefix (video extend): a continuation with ``request.prefix`` is pinned
   at latent 0 on the previous action's tail + the anchor (:class:`MotionPrefixConditioning`, the
   upstream chunk-carry mechanism) and its first ``prefix.frames + 1`` decoded frames (the prefix
   and the anchor, which already played) are dropped: the published segment starts on the frame
   right after the anchor.
-* Scene reference guide (post-S13 D5c): a continuation's optional second conditioning item is
+* Scene reference guide: a continuation's optional second conditioning item is
   an upstream ``ImageConditioningInput.guide`` at a negative pixel frame; ``DistilledPipeline``
   passes it through unchanged (``assert_image_frames_in_clip`` skips guides, ``images_for_chunk``
   places it in the single chunk at its true offset) as a ``VideoConditionByKeyframeIndex``.
-* MSR references (post-S13 I5, identity hold): a request with ``reference_adapter`` names the loaded
+* MSR references (identity hold): a request with ``reference_adapter`` names the loaded
   Licon MSR reference adapter; its references are VAE-encoded at each stage's size, given their learned
   slot embedding and appended after the clip as clean keyframe tokens at the plugin's negative positions
   (``inference/msr.py``, wrapping ``_video_conditionings`` like the motion prefix, after it). Such a
   continuation carries no scene reference guide (the protocol forbids both).
-* Reference sheet (post-S13 I7, identity hold through the IC-LoRA Ingredients): a request with ``reference_sheet``
+* Reference sheet (identity hold through the IC-LoRA Ingredients): a request with ``reference_sheet``
   names the loaded reference-sheet LoRA and a composite sheet; the sheet, looped as a static video over the render,
   is appended in every stage through upstream's IC-LoRA reference path (``inference/ingredients.py``, wrapping
   ``_video_conditionings`` after the motion prefix). The motion prefix, the scene reference guide and the seam
   residual are unchanged.
-* Hold opening look (post-S13 T1): a request with ``tone_hold`` has its kept frames held to the scene's anchor
+* Hold opening look: a request with ``tone_hold`` has its kept frames held to the scene's anchor
   look before the encode (``inference/tone_hold.py``: one global tone/colour map per frame, smoothly weighted
   from the first frame to the last, bounded); without it the frames are encoded as decoded.
-* Redo a segment (post-S13 R1, ``inference/redo_splice.py``): every segment is encoded with an IDR at
+* Redo a segment (``inference/redo_splice.py``): every segment is encoded with an IDR at
   published frame ``recipe.redo_tail_start(frames)`` (its length - 25; 263 for a 288-frame segment). A request with ``tail`` (a body redo) also passes the old take's last
   frames as upstream ``ImageConditioningInput.guide`` items at their own render frames; after the encode its frames
   from that keyframe on are replaced by the old take's packets (verified by decoding) and its audio from there on
   by the old take's audio (a short crossfade).
-* Segment length (post-S13 D6): :meth:`LtxAdapter.predict_length` runs the official duration head (upstream
+* Segment length: :meth:`LtxAdapter.predict_length` runs the official duration head (upstream
   ``ltx_core.duration_head``, built with upstream's loader beside the pipeline, which itself keeps
   ``duration_head_path=None``) on the prompt encoder's output for one prompt; the app snaps the seconds to a
   recipe length and sends an explicit frame count, so a render of a given length is the render it always was.
-* Warm-up (post-S13 W1, :meth:`LtxAdapter.warm_up`): upstream exposes no load call (pinned 1.6.2: each block builds
+* Warm-up (:meth:`LtxAdapter.warm_up`): upstream exposes no load call (pinned 1.6.2: each block builds
   its model inside its own call and the registry's retention policy keeps what a build filled), so the warm-up runs
   exactly those builds without running a model: the stage's own transformer build context
   (``DiffusionStage._transformer_ctx``: the streaming build's RAM fill, unit by unit, and the residents), then one
@@ -372,7 +372,7 @@ class PositionalSafeOpen:
         return tensor
 
 
-# --- Gemma assets of a text encoder without its own configuration (post-S13 Q1b) ----------------
+# --- Gemma assets of a text encoder without its own configuration ----------------
 # ``GemmaAssets.from_single_file(path)`` (the pinned source above) takes the Gemma configuration from
 # ``path``'s metadata, the tokenizer and processor sidecars from its packed byte tensors, and sets
 # ``weight_paths = (path,)``. Every ltx-core reader of the text-encoder path goes through it
@@ -534,7 +534,7 @@ def to_image_input(item: Conditioning) -> ImageConditioningInput:
     return ImageConditioningInput.guide(item.path, item.frame_idx, float(item.strength))
 
 
-# --- motion prefix (post-S13 D5: video extend) ------------------------------------------------
+# --- motion prefix (video extend) ------------------------------------------------
 # Upstream (ltx-pipelines 1.6.2) continues a clip from earlier frames inside one call: the chunk
 # planner pins the previous chunk's latent tail at latent index 0 of the next chunk
 # (chunks/operators.py ``_append_carry``: ``VideoConditionByLatentIndex(latent, strength=1.0,
@@ -547,7 +547,7 @@ def to_image_input(item: Conditioning) -> ImageConditioningInput:
 # pipelines compose their per-chunk builders this way, chunks/conditionings.py). The prefix's
 # last frame is the request's frame-0 anchor, loaded through the same upstream still path (CRF
 # and crop) a frame-0 replace uses. After decoding, the prefix and the anchor are dropped
-# (post-S13 E): the published segment starts on the frame after the anchor, the true next frame.
+#: the published segment starts on the frame after the anchor, the true next frame.
 
 
 class MotionPrefixConditioning:
@@ -936,7 +936,7 @@ class PromptEncodingCache:
         self._entries.clear()
 
 
-# --- warm-up (post-S13 W1) ----------------------------------------------------------------------
+# --- warm-up ----------------------------------------------------------------------
 # The upstream code the warm-up relies on (ltx-pipelines / ltx-core 1.6.2): the stage's build context, the streaming
 # build and its per-unit RAM fill (the gate), and every other block's call (the warm-up builds what each call builds,
 # with the same arguments). The hash covers their sources in this order.
@@ -1042,11 +1042,11 @@ class LtxAdapter:
         self.load_ms = 0.0
         # Launch-time LoRAs (I3): a reference adapter's extra non-LoRA tensors, by LoRA id, on the CPU.
         self.lora_extras: dict[str, dict[str, torch.Tensor]] = {}
-        # Post-S13 I5: the MSR reference adapter built from them (its slot embedding), or None.
+        # The MSR reference adapter built from them (its slot embedding), or None.
         self.reference_adapter: msr.MsrAdapter | None = None
-        # Post-S13 I7: the reference-sheet IC-LoRA fused into this bundle (identity hold, Ingredients), or None.
+        # The reference-sheet IC-LoRA fused into this bundle (identity hold, Ingredients), or None.
         self.reference_sheet_lora: ReferenceSheetInfo | None = None
-        # Post-S13 D6: the official duration head (upstream DurationHead on the device), its identity, or why none.
+        # The official duration head (upstream DurationHead on the device), its identity, or why none.
         self.duration_head: Any = None
         self.duration_head_id: str | None = None
         self.duration_head_note: str = "no duration head was given to this worker"
@@ -1078,7 +1078,7 @@ class LtxAdapter:
     def load(cls, bundle: Any, duration_head: Any = None) -> LtxAdapter:
         """Initialize CUDA once and build the official pipeline from the verified bundle files.
 
-        ``duration_head`` (post-S13 D6): the verified duration head (``models.duration_head.HeadState``), or ``None``.
+        ``duration_head``: the verified duration head (``models.duration_head.HeadState``), or ``None``.
         It is built here with upstream's own loader, beside the pipeline (never part of it, nor of the bundle id)."""
         started = time.perf_counter()
         if not torch.cuda.is_available():
@@ -1107,7 +1107,7 @@ class LtxAdapter:
             info.name, info.capability, info.total_vram_bytes / 2**30,
             recipe.QUANTIZATION, recipe.OFFLOAD_MODE, recipe.TEXT_ENCODER_OFFLOAD_MODE, recipe.RETENTION,
         )  # fmt: skip
-        # Post-S13 Q1b: a weights-only text-encoder override reads the default's Gemma configuration and packed
+        # A weights-only text-encoder override reads the default's Gemma configuration and packed
         # tokenizer/processor assets (PromptEncoder reads them as the pipeline is built, so this comes first).
         sources = gemma_asset_sources(bundle)
         install_gemma_asset_sources(sources)
@@ -1176,7 +1176,7 @@ class LtxAdapter:
         return adapter
 
     def attach_duration_head(self, state: Any, device: torch.device, dtype: torch.dtype) -> None:
-        """Build the official duration head (post-S13 D6) exactly as upstream ``DurationPredictor.from_checkpoint``
+        """Build the official duration head exactly as upstream ``DurationPredictor.from_checkpoint``
         does (its key ops, configurator and ``SimpleBuilder``), on the device; a missing or unusable head is only
         noted (every length request then answers why, and the app renders the fallback length)."""
         path = getattr(state, "path", None)
@@ -1203,7 +1203,7 @@ class LtxAdapter:
             log.exception("duration head not usable")
 
     def predict_length(self, prompt: str, fps: int) -> LengthPrediction:
-        """Post-S13 D6: the duration head's raw prediction (seconds) for ``prompt``.
+        """The duration head's raw prediction (seconds) for ``prompt``.
 
         The prompt is encoded through the same cached ``prompt_encoder`` block a render uses (non-enhanced, so the key
         is the prompt alone): the render of the same prompt that follows reuses the encoding (a cache hit). The head
@@ -1246,7 +1246,7 @@ class LtxAdapter:
             progress(phase, step, steps)
 
         def loading(spec: Any) -> None:
-            # Post-S13 W3: a model unit is being filled (a cold load inside this render): the page shows "Loading the
+            # A model unit is being filled (a cold load inside this render): the page shows "Loading the
             # video model" until the next phase or step (one event per stretch of filling, never per unit).
             if last["phase"] != "loading":
                 announce("loading")
@@ -1265,7 +1265,7 @@ class LtxAdapter:
                 if request.prefix is not None:
                     # The anchor is the prefix's last frame (MotionPrefixConditioning), so it is not
                     # also a separate frame-0 replace: both would pin latent 0. A reference guide
-                    # (post-S13 D5c) stays an upstream image input: the wrapped factory keeps
+                    # stays an upstream image input: the wrapped factory keeps
                     # upstream's items after the prefix item.
                     with phases.timed("conditioning"):
                         motion = MotionPrefixConditioning.load(request.prefix, request.conditioning[0],
@@ -1307,7 +1307,7 @@ class LtxAdapter:
                     log.info("job %s: scene reference %s guides at pixel frame %d (strength %.2f, out of clip)",
                              request.job_id, reference.path, reference.frame_idx, float(reference.strength))
                 if request.tail is not None:
-                    # Post-S13 R1: a body redo's pinned end, the old take's last frames as guides at their own frames.
+                    # A body redo's pinned end, the old take's last frames as guides at their own frames.
                     tail = request.tail
                     tail_dir = output_dir / redo_splice.TAIL_GUIDES_DIR
                     with phases.timed("conditioning"):
@@ -1318,7 +1318,7 @@ class LtxAdapter:
                     log.info("job %s: pinned tail %s frames %d..%d guide render frames %d..%d (strength %.2f)",
                              request.job_id, tail.path, tail.start_frame, tail.start_frame + tail.frames - 1,
                              indices[0], indices[-1], float(tail.strength))  # fmt: skip
-                with _fill_gate(loading):  # post-S13 W3: report a cold model load as its own phase
+                with _fill_gate(loading):  # report a cold model load as its own phase
                     output = self.pipeline(
                         prompt=request.prompt,
                         seed=request.seed,
@@ -1374,9 +1374,9 @@ class LtxAdapter:
             )
         audio = output.audio
         has_audio = audio is not None and audio.waveform.numel() > 0
-        # Post-S13 E: the prefix and the anchor reproduce frames that already played; the output
+        # The prefix and the anchor reproduce frames that already played; the output
         # starts on the frame after the anchor. Without a prefix the render's last frame is dropped:
-        # every new segment publishes exactly its chosen length (request.output_frames, post-S13 D6).
+        # every new segment publishes exactly its chosen length (request.output_frames).
         dropped = request.frames - request.output_frames
         lead = dropped if request.prefix is not None else 0
         residual = None
@@ -1392,7 +1392,7 @@ class LtxAdapter:
             raise WorkerFailure(f"kept {frames} frames of the render, expected {request.output_frames}")
         tone_report = None
         if request.tone_hold is not None:
-            # Post-S13 T1: after the seam residual (the first frame keeps the previous segment's held tail).
+            # After the seam residual (the first frame keeps the previous segment's held tail).
             with phases.timed("decode"):
                 tone_report = tone_hold.hold(batches, request.tone_hold.anchor, self._torch_device)
             log.info("job %s: tone hold %s in %.0f ms", request.job_id, json.dumps(tone_report["params"]),
@@ -1400,11 +1400,11 @@ class LtxAdapter:
         if has_audio:
             audio = fade_audio_edges(trim_audio(audio, lead / request.fps, frames / request.fps),
                                      recipe.AUDIO_EDGE_FADE_S)  # fmt: skip
-            if request.tail is not None:  # post-S13 R1: the old take's audio from the kept tail on
+            if request.tail is not None:  # the old take's audio from the kept tail on
                 audio = redo_splice.splice_audio(audio, Path(request.tail.path), request.tail.start_frame / request.fps,
                                                  recipe.REDO_AUDIO_CROSSFADE_S)  # fmt: skip
         partial, media = output_dir / _PARTIAL_NAME, output_dir / MEDIA_NAME
-        # Post-S13 R1: every segment codes a keyframe where a later body redo's kept tail would begin (post-S13 D6:
+        # Every segment codes a keyframe where a later body redo's kept tail would begin (
         # its own length's, recipe.redo_tail_start; 263 for a 288-frame segment, as before).
         keyframe = recipe.redo_tail_start(frames) if frames in recipe.SEGMENT_LENGTHS else None
         with phases.timed("encode"), redo_splice.keyframe_at(keyframe):
@@ -1449,7 +1449,7 @@ class LtxAdapter:
             splice=splice,
         )
 
-    # -- warm-up (post-S13 W1) -----------------------------------------------------------------------------------
+    # -- warm-up -----------------------------------------------------------------------------------
 
     def _warm_parts(self) -> list[tuple[str, Callable[[], None]]]:
         """(part, build) in order; each build is what the block's own call builds (see the module), freed at once."""

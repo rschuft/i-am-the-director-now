@@ -1,4 +1,4 @@
-"""The reference sheet identity hold's Ingredients mechanism conditions on (post-S13 I7; Pillow, no torch).
+"""The reference sheet identity hold's Ingredients mechanism conditions on (Pillow, no torch).
 
 Lightricks' IC-LoRA Ingredients reads ONE composite image: a clean panel per visual element on a black
 background with no text (per character a face close-up and a body turnaround, one location panel), supplied at the
@@ -51,7 +51,7 @@ MARGIN_FRACTION = 0.02  # of the canvas' short side: the outer margin and the ga
 FACE, FULL = "face", "full"
 THREE_QUARTER, PROFILE = "three_quarter", "profile"
 VIEW_KINDS = (FACE, THREE_QUARTER, PROFILE, FULL)  # a subject's views, in sheet order
-CARD = "sheet"  # post-S13 L1c: an actor's accepted reference card (imagegen/sheet.py), the subject's one panel
+CARD = "sheet"  # an actor's accepted reference card (imagegen/sheet.py), the subject's one panel
 _VIEW_WORDS = {FACE: "a close-up of the face", THREE_QUARTER: "three-quarter view", PROFILE: "profile view",
                FULL: "full view", CARD: ("a reference card: a face close-up and front, three-quarter, side and back "
                                          "full-body views")}  # fmt: skip
@@ -60,7 +60,7 @@ IMPLICIT_SUBJECT = "the main character"
 
 @dataclass(frozen=True)
 class SheetView:
-    """One supplied view of a subject (post-S13 I7: the Cast slice supplies these)."""
+    """One supplied view of a subject (the Cast slice supplies these)."""
 
     kind: str  # one of VIEW_KINDS
     path: str

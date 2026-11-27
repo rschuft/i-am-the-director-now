@@ -1,6 +1,6 @@
 # Foreground colour estimation by blur fusion (Forte and Pitie, "Approximate Fast Foreground Colour Estimation",
 # ICIP 2021; https://github.com/Photoroom/fast-foreground-estimation, MIT).
-# Vendored (post-S13 C2c) from the functions refine_foreground / FB_blur_fusion_foreground_estimator(_2) of handler.py
+# Vendored from the functions refine_foreground / FB_blur_fusion_foreground_estimator(_2) of handler.py
 # in the Hugging Face repository ZhengPeng7/BiRefNet at revision e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4 (git blob
 # a7125cb498ca55e30b3632caa474056dff1f59a5; MIT, Copyright (c) 2024 Peng Zheng and the BiRefNet contributors; the
 # full text is docs/licenses/BiRefNet.LICENSE.txt). Unchanged in computation; PIL conversions moved to the caller.

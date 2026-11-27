@@ -11,7 +11,7 @@ Two narrow tasks, both served by one resident CPU llama.cpp service:
 Messages use the model's native chat template through llama.cpp's multimodal chat path:
 a system turn holding the editable system prompt, then the (stable-per-scene) task mode
 and scene context, followed by one user turn whose content is the image first and the
-user's words second. Post-S13 W1e: what stays the same comes before what changes, so the
+user's words second. What stays the same comes before what changes, so the
 server's prompt cache can reuse it: an opening's two requests (the description and the
 action) send the system prompt alone, then the image they share, then the task text and
 the words (``build_messages(image_first=True)``); a continuation keeps the scene context in
@@ -21,7 +21,7 @@ prompt (:meth:`Director.prewarm`). No tools, no JSON mode, no thinking turn.
 Appearance anchor. A scene's LTX prompts all begin with the same fixed description of its
 people and setting (:class:`SceneContext.appearance`): the first director call of a scene writes
 it from the scene's opening image (a separate, short request), and every action request then
-writes only the action, which is appended to that description verbatim. Post-S13 W1: the description
+writes only the action, which is appended to that description verbatim. The description
 reply is counted and typed ("People: N", one sentence per person, "Place:"; the count is kept per
 context and revision); the action task shows the description once, as something the video model
 already has; a direction that brings in a new person, changes a look or the light gets a note asking
@@ -30,7 +30,7 @@ the description itself; that change is ``requested``, the first description ``ob
 sentences and the closing shot are the application's constants, appended after the director's action
 (:func:`with_constants`; ``DirectorResult.action`` stays the director's text).
 
-Scene references (post-S13 I4). When the user supplied reference images, the appearance anchor is
+Scene references. When the user supplied reference images, the appearance anchor is
 composed of one short description per reference instead: each reference is described through the same
 appearance request (one image per call, once per reference; the description is cached by the image's
 SHA-256, its role, the request revision and the director), and the descriptions are joined with the
@@ -38,7 +38,7 @@ user's labels ("Anna: ...; Ben: ...", the background reference as the setting). 
 composed again at the next direction; an unchanged one keeps the scene's anchor (including a requested
 change). Without references nothing differs from before.
 
-End states (post-S13 H1: the end-frame hold). :meth:`Director.end_state` is a third, separate task: the scene's hold
+End states (the end-frame hold). :meth:`Director.end_state` is a third, separate task: the scene's hold
 reference image and the direction's action become one sentence describing the visible end pose (the image edit's
 target, ``imagegen/still.py``). Its system text is its own shipped default, ``config/guidance/requests/hold-end-still.md``
 (not editable; the director system prompt and its edits are not involved), one request, no retry. Since PE the request
@@ -145,7 +145,7 @@ class AnchorRef:
 
 @dataclass(frozen=True)
 class DirectorReference:
-    """One user-supplied reference image (post-S13 I4); ``sha256`` is the recorded, verified identity."""
+    """One user-supplied reference image; ``sha256`` is the recorded, verified identity."""
 
     slot: int
     role: str  # "subject" | "background"
@@ -224,21 +224,21 @@ class DirectorResult:
     appearance_failure: str | None = None  # why no anchor could be written now (the action still renders)
     # The appearance-description request revision sent for this result (None: no description was requested).
     appearance_prompt_sha256: str | None = None
-    # Post-S13 I4: the reference set fingerprint the appearance was composed from (None or "": the original
+    # The reference set fingerprint the appearance was composed from (None or "": the original
     # way, from the scene's opening image) and each described image's description SHA-256 by image SHA-256.
     appearance_references: str | None = None
     reference_descriptions: dict[str, str] | None = None
-    # Post-S13 T1: the user's direction requests a lighting or colour change (``changes_lighting``): a requested
+    # The user's direction requests a lighting or colour change (``changes_lighting``): a requested
     # change of the scene's look, so the tone hold takes the look it produces as the scene's new anchor look.
     lighting_requested: bool = False
-    # Post-S13 W1: how many people the appearance anchor describes, as the description request typed it (None:
+    # How many people the appearance anchor describes, as the description request typed it (None:
     # unknown: free prose, a whole rewrite, or a scene from before W1).
     appearance_people: int | None = None
 
 
 # -- input preparation ----------------------------------------------------------------
 
-# Post-S13 W1e: what the director is sent of a reference image. A stored reference keeps up to 2048 px on its long side
+# What the director is sent of a reference image. A stored reference keeps up to 2048 px on its long side
 # (media/anchors.MAX_REFERENCE_SIDE) for the image models; the director sees a copy at about the scene's size (the
 # area of the frame it is grounded on: the normalized upload or the anchor), never enlarged.
 DEFAULT_IMAGE_AREA = 768 * 448
@@ -311,9 +311,9 @@ def neutralize_markup(text: str) -> str:
     return _TAG_RE.sub(lambda m: "‹" + m.group(1) + "›", text)
 
 
-# The shipped appearance-description request (the default of the editable prompt, post-S13 D-ui;
+# The shipped appearance-description request (the default of the editable prompt,
 # an edit lives in .local/config/appearance.request.md, see steering/prompts.py). Self-contained:
-# since post-S13 W1 it holds every rule of the description (the system prompt has none: they leaked
+# it holds every rule of the description (the system prompt has none: they leaked
 # into action replies) and asks for a counted three-part reply the application parses
 # (:func:`parse_scene_description`): the People line, one sentence per person, the Place line.
 APPEARANCE_TASK = (
@@ -340,8 +340,8 @@ def appearance_task_text() -> str:
     return APPEARANCE_TASK
 
 
-# The user turn of a description request (post-S13 I4: one per reference image, by its role). The
-# scene's own description names the three parts of the reply (post-S13 W1).
+# The user turn of a description request (one per reference image, by its role). The
+# scene's own description names the three parts of the reply.
 DESCRIBE_SCENE_TEXT = "Write the People line, the people's sentences and the Place line."
 DESCRIBE_TEXT = {
     "subject": (
@@ -357,7 +357,7 @@ ROLE_SCENE = "scene"  # the cache role of a description of the starting image (t
 LABELS_NOTE = "A name before a colon is the user's label for the person described after it."
 
 
-# -- the scene description's typed parts (post-S13 W1) ---------------------------------
+# -- the scene description's typed parts ---------------------------------
 
 _COUNT_WORDS = {w: i for i, w in enumerate("zero one two three four five six seven eight nine ten".split())}
 # "People: 2" first (bold or bulleted, alone on its line or followed by the first sentence on the same line).
@@ -441,7 +441,7 @@ NO_DESCRIPTION_NOTE = (
     "\n\nNo fixed appearance description is available for this scene: begin your paragraph by "
     "establishing the shot as the image shows it (the people in frame, if any, the place and the light)."
 )
-# Post-S13 W1 (the description echo): the description is shown ONCE, as something the video model already has, and
+# (the description echo): the description is shown ONCE, as something the video model already has, and
 # the task closes by asking for the action alone; without it the small director re-wrote the description first.
 SCENE_DESCRIPTION_HEADER = "Scene description (the video model already has it; for your reference only):"
 ACTION_ONLY = ("Your reply is the action paragraph alone. Never write the scene description again, in these or in other "
@@ -470,7 +470,7 @@ def opening_task_text(appearance: str | None = None, labelled: bool = False, see
     )
 
 
-# A person in words (post-S13 W1): a person noun, a personal pronoun, or a body part. In a scene whose description
+# A person in words: a person noun, a personal pronoun, or a body part. In a scene whose description
 # counts nobody, a direction without such a word brings nobody in, and an action holding one invents a person.
 _PERSON_WORD_RE = re.compile(
     r"\b(?:person|people|man|men|woman|women|girl|girls|boy|boys|child|children|kid|kids|figure|figures|someone"
@@ -493,9 +493,9 @@ def nobody_scene(people: int | None, user_text: str) -> bool:
     return people == 0 and not brings_new_person(user_text) and not names_a_person(user_text)
 
 
-# A direction that brings a new person into the scene (post-S13 D5c): "a second person walks in",
+# A direction that brings a new person into the scene: "a second person walks in",
 # "a woman steps into the frame", "a child enters". A new person is a requested appearance change.
-# Post-S13 W1: a modifier phrase may stand between the person and the verb ("a woman in a green coat walks in").
+# A modifier phrase may stand between the person and the verb ("a woman in a green coat walks in").
 _NEWCOMER_RE = re.compile(
     r"\b(?:a|an|another|second|third|new|some|two|three)\s+(?:[a-z-]+\s+){0,2}?"
     r"(?:person|people|man|men|woman|women|girl|boy|child|children|kid|stranger|friend|waiter|waitress|figure|guest)"
@@ -507,7 +507,7 @@ _NEWCOMER_RE = re.compile(
 
 
 # A direction that changes what a visible person wears or looks like: "she puts on a scarf",
-# "he takes off his glasses", "she changes into a red dress" (post-S13 D5c).
+# "he takes off his glasses", "she changes into a red dress".
 _LOOK_CHANGE_RE = re.compile(
     r"\b(?:puts? on|putting on|takes? off|taking off|changes? (?:into|clothes|outfit)|changing into"
     r"|dresse?s? (?:in|up)|now wears|starts? wearing|dons"
@@ -517,7 +517,7 @@ _LOOK_CHANGE_RE = re.compile(
 )
 
 
-# A direction that changes the scene's light or colour (post-S13 T1): "the lights dim to a warm evening glow",
+# A direction that changes the scene's light or colour: "the lights dim to a warm evening glow",
 # "sunset", "turn on a red lamp", "the room goes dark". A requested change of the setting: the appearance
 # description's light is updated, and the tone hold re-anchors on the look it produces.
 _LIGHTING_RE = re.compile(
@@ -555,7 +555,7 @@ def changes_a_look(user_text: str) -> bool:
     return bool(_LOOK_CHANGE_RE.search(user_text))
 
 
-# Post-S13 W1: a direction that changes who is in the scene or how they look gets ONE typed line before the action,
+# A direction that changes who is in the scene or how they look gets ONE typed line before the action,
 # which the application applies to the scene description itself (apply_typed_line); the whole description is never
 # rewritten (without the echo the small director dropped the place from a rewrite).
 NEW_PERSON = "new person"
@@ -573,7 +573,7 @@ LOOK_NOTE = (
     "followed by ONE sentence that describes that person completely as they look after the change (their sentence of "
     "the scene description with only that change applied), then an empty line, then the action paragraph."
 )
-# The light (post-S13 T1) the same way: one sentence for the place (the consultation's look note, applied to the place).
+# The light the same way: one sentence for the place (the consultation's look note, applied to the place).
 LIGHT_NOTE = (
     "The user's direction changes the light or the colour of the scene. Begin your reply with one line \"Changed "
     "light:\" followed by ONE sentence that describes the place completely as it looks after the change (the place of "
@@ -600,7 +600,7 @@ def note_lines(user_text: str, *, opening: bool = False) -> frozenset[str]:
 
 
 def direction_notes(user_text: str, people: int | None = None, *, opening: bool = False) -> str:
-    """Notes the application adds for directions the small director tends to get wrong (D5c; post-S13 W1 the typed
+    """Notes the application adds for directions the small director tends to get wrong (D5c; the typed
     lines, the opening's notes and, with ``people`` 0 (the description's typed count), the people-free note)."""
     lines = note_lines(user_text, opening=opening)
     notes = [note for line, note in ((NEW_PERSON, NEWCOMER_NOTE), (CHANGED_LOOK, LOOK_NOTE), (CHANGED_LIGHT, LIGHT_NOTE))
@@ -615,7 +615,7 @@ def direction_notes(user_text: str, people: int | None = None, *, opening: bool 
 def continuation_task_text(context: SceneContext, appearance: str | None = None, instruction: str = "",
                            labelled: bool = False, people: int | None = None) -> str:  # fmt: skip
     """``appearance``: the anchor the prompt will start with (default: the context's); ``people``: its typed count
-    (default: the context's). The description is shown once, in the scene context (post-S13 W1)."""
+    (default: the context's). The description is shown once, in the scene context."""
     if appearance is None:
         appearance, people = context.appearance, context.appearance_people
     notes = direction_notes(instruction, people)
@@ -657,7 +657,7 @@ def _shortened(text: str, limit: int) -> str:
 
 # A free-prose subject description's sentences about the reference photo's surroundings ("The setting is ...",
 # "The light is bright."): a reference image is not a frame of the scene, so they are left out of the scene's
-# description (the background reference, or the frame itself, gives the setting). Since post-S13 W1 a description in
+# description (the background reference, or the frame itself, gives the setting). A description in
 # the request's form is taken by its parts instead (a subject's people sentences, a background's place); this filter
 # is only the handling of a reply without the form (an edited request that drops it).
 _SURROUNDINGS_RE = re.compile(r"^(?:the\s+)?(?:setting|background|backdrop|lighting|light|scene|room)\b", re.I)
@@ -691,7 +691,7 @@ def compose_reference_appearance(parts: Sequence[tuple[str, str, str]]) -> str:
     reference photo's surroundings; the background reference describes the setting, "Setting (Label):
     description". Each person's entry is shortened to its share of :data:`MAX_SCENE_APPEARANCE_CHARS`.
 
-    Post-S13 U3: subject parts with the same label (trimmed, case-insensitive) are one person with several
+    Subject parts with the same label (trimmed, case-insensitive) are one person with several
     photos: ONE entry, named once, at the person's first photo, written from all of them (each photo's
     description shortened to its part of the person's share, joined as sentences). With every label different
     the text is exactly what it was before.
@@ -737,7 +737,7 @@ def build_messages(system_prompt: str, task_text: str, image_url: str, user_labe
                    image_first: bool = False) -> list[dict]:  # fmt: skip
     """System turn (stable prompt, then mode/context) before one image-first user turn.
 
-    ``image_first`` (post-S13 W1e): the system turn holds the stable prompt alone and the user turn the image, then the
+    ``image_first``: the system turn holds the stable prompt alone and the user turn the image, then the
     task text and the user's words, so requests that share the image (an opening's description and action) share
     everything up to the end of the image and the server reuses it (prompt cache) instead of encoding it again.
     """
@@ -947,7 +947,7 @@ def split_appearance_update(content: str) -> tuple[str | None, str]:
     """``(updated appearance, action)`` of a reply; ``(None, content)`` without an update section.
 
     A reply that holds the update label but cannot be split is rejected (``appearance_update``).
-    The small director sometimes repeats the fixed description before the label (post-S13 D5c):
+    The small director sometimes repeats the fixed description before the label:
     text before the label is kept in front of the action, where the echo guard removes what only
     repeats the description; the label never reaches the action.
     """
@@ -1026,7 +1026,7 @@ def without_echo(action: str, appearance: str) -> str:
     return text
 
 
-# A user's words that ask for a camera move or a change of framing (post-S13 D5c): the default
+# A user's words that ask for a camera move or a change of framing: the default
 # static-camera sentences would contradict them, so they are removed from such an action.
 _CAMERA_REQUEST_RE = re.compile(
     r"\b(?:camera\s+(?:\w+ly\s+)?(?:zoom|pull|push|pan|tilt|move|track|dolly|dolli|widen|rise|lower|follow|circle"
@@ -1055,7 +1055,7 @@ def without_static_camera(action: str) -> str:
     return text
 
 
-# -- the constant sentences (post-S13 W1) ------------------------------------------------
+# -- the constant sentences ------------------------------------------------
 #
 # The application appends the camera sentences and the closing shot itself: the director writes only the action and
 # its sound. The static-camera pair is left out when a camera move is asked for, by the user's words or by the
@@ -1092,7 +1092,7 @@ def with_constants(action: str, user_text: str, people: int | None, appearance: 
     return text, " ".join([text, *([] if moved else [STATIC_CAMERA]), closing_sentence(people, appearance)])
 
 
-# -- typed lines (post-S13 W1) -----------------------------------------------------------
+# -- typed lines -----------------------------------------------------------
 
 # "New person: ...", "Changed look: ...", "Changed light: ..." where a line or a sentence starts (it may follow an
 # echoed description), then the action.
@@ -1144,7 +1144,7 @@ def _typed_sentence(line: str | None) -> str | None:
     return text if re.search(r"[.!?][\"')\]]*$", text) else text + "."
 
 
-# -- a typed line is a state, never an action (post-S13 W1e) -------------------------------------------------------
+# -- a typed line is a state, never an action -------------------------------------------------------
 #
 # The applied sentence becomes part of the scene description, which starts every later prompt: an action in it ("...
 # and puts on a bright red scarf") would be asked for again in every later segment. A look's change verbs become the
@@ -1256,7 +1256,7 @@ def guard_appearance(content: str, finish_reason: str | None = None, max_chars: 
 
     A reply that is a video prompt instead (camera/framing/closing-shot sentences) is rejected
     (``not_a_description``): baked into every prompt of the scene it would repeat that action.
-    ``max_chars``: a scene composed of reference descriptions may be longer (post-S13 I4).
+    ``max_chars``: a scene composed of reference descriptions may be longer.
     """
     text = guard_output(content, finish_reason, max_chars=max_chars)
     if _ACTION_PROMPT_RE.search(text):
@@ -1265,7 +1265,7 @@ def guard_appearance(content: str, finish_reason: str | None = None, max_chars: 
 
 
 def guard_description(content: str, finish_reason: str | None = None) -> tuple[str, int | None, str]:
-    """A description reply as ``(LTX text, typed count, what the cache keeps)`` (post-S13 W1).
+    """A description reply as ``(LTX text, typed count, what the cache keeps)``.
 
     The reply's three parts are parsed BEFORE the generic guard (which would drop a leading "People:" line), and the
     guard then checks the LTX text (the people's sentences and the place, without labels). A reply without the
@@ -1290,9 +1290,9 @@ class _Described:
     failure: str | None
     ms: float | None
     prompt_sha256: str | None = None  # the appearance request revision sent (None: none sent)
-    references: str | None = None  # the reference set it was composed from (post-S13 I4; None/"": none)
+    references: str | None = None  # the reference set it was composed from (None/"": none)
     descriptions: dict[str, str] | None = None  # image SHA-256 -> description SHA-256
-    people: int | None = None  # the description's typed count of people (post-S13 W1; None: unknown)
+    people: int | None = None  # the description's typed count of people (None: unknown)
     stored: str | None = None  # what the description cache keeps (the reply form, so the count survives)
 
 
@@ -1325,13 +1325,13 @@ class Director:
         split: Any = None,
     ) -> None:
         self._transport = transport
-        # The direction split request (post-S13 D6, steering/split.py SplitRequest; None: directions are never split).
+        # The direction split request (steering/split.py SplitRequest; None: directions are never split).
         self._split = split
-        # The end-state request (post-S13 H1; None: this director writes no end states).
+        # The end-state request (None: this director writes no end states).
         self._end_state = end_state
-        # Prompting guidance by task and model (post-S13 PE; None: requests without guides).
+        # Prompting guidance by task and model (None: requests without guides).
         self._guidance = guidance
-        # Reference descriptions (post-S13 I4); a call may pass the runtime's persistent cache instead.
+        # Reference descriptions; a call may pass the runtime's persistent cache instead.
         self._descriptions = descriptions if descriptions is not None else MemoryDescriptionCache()
         self._prompts = prompts
         # The editable appearance-description request (None: the shipped APPEARANCE_TASK).
@@ -1425,7 +1425,7 @@ class Director:
                              lighting_requested=changes_lighting(instruction))
 
     def prewarm(self, timeout_s: float = PREWARM_TIMEOUT_S) -> float | None:
-        """One tiny request after the startup probe (post-S13 W1e): the stable system prompt, a one-word user turn and
+        """One tiny request after the startup probe: the stable system prompt, a one-word user turn and
         one output token, so the first real request finds the system prompt in the server's prompt cache instead of
         processing it. Best effort: the milliseconds it took, or ``None`` when it failed (the start never fails)."""
         prompt = self._prompts.current().text
@@ -1439,15 +1439,15 @@ class Director:
 
     def caption_image(self, image: Path, previous: str | None = None, *, note: str | None = None,
                       timeout_s: float | None = None) -> CaptionResult:  # fmt: skip
-        """A training caption of a cast crop (post-S13 L1a): what is visible only; ``previous`` keeps the wording of
-        the same actor's lasting features consistent; ``note`` (post-S13 C2e): what the image is when a training job
+        """A training caption of a cast crop: what is visible only; ``previous`` keeps the wording of
+        the same actor's lasting features consistent; ``note``: what the image is when a training job
         describes what it trains. One request; nothing is cached here."""
         # W4: a caption draft (Cast, training) waits behind every waiting scene request for the director's one slot.
         return caption_with(BackgroundTransport(self._transport), self.bundle_id, image, previous, note=note,
                             timeout_s=CAPTION_TIMEOUT_S if timeout_s is None else timeout_s, clock=self._clock)
 
     def split_direction(self, text: str, *, timeout_s: float | None = None) -> Any:
-        """Post-S13 D6: the direction's ordered beats (``steering/split.py`` SplitResult); without a split request,
+        """The direction's ordered beats (``steering/split.py`` SplitResult); without a split request,
         or on any failure, one beat: the direction as typed."""
         from i_am_the_director_now.steering import split as splitting
 
@@ -1462,16 +1462,16 @@ class Director:
 
     def end_state(self, image: Path, action: str, *, family: str | None = None,
                   timeout_s: float | None = None) -> EndStateResult:  # fmt: skip
-        """The visible end state of ``action`` performed from ``image`` (post-S13 H1): one sentence, or why none.
+        """The visible end state of ``action`` performed from ``image``: one sentence, or why none.
 
-        ``family``: the image-edit model family that will edit the still (its guide is composed, post-S13 PE)."""
+        ``family``: the image-edit model family that will edit the still (its guide is composed)."""
         if self._end_state is None:
             return EndStateResult(None, "this director has no end-state request", 0.0, self.bundle_id, None)
         return end_state_with(self._transport, self.bundle_id, self.end_state_request(family), image, action,
                               timeout_s=END_STATE_TIMEOUT_S if timeout_s is None else timeout_s, clock=self._clock)
 
     def end_state_request(self, family: str | None = None) -> Any:
-        """The end-state request's system text as it is now: the shipped request, then its guides (post-S13 PE)."""
+        """The end-state request's system text as it is now: the shipped request, then its guides."""
         assert self._end_state is not None
         request = self._end_state.current()
         if self._guidance is None:
@@ -1487,7 +1487,7 @@ class Director:
 
     @staticmethod
     def _observed(described: _Described, image_sha256: str) -> _Described:
-        """A description written now from the image ``image_sha256``, with its fingerprint (post-S13 I4)."""
+        """A description written now from the image ``image_sha256``, with its fingerprint."""
         if described.text is None:
             return described
         return replace(described, descriptions={image_sha256: _text_sha(described.text)})
@@ -1519,7 +1519,7 @@ class Director:
         if hashlib.sha256(data).hexdigest() != sha256:
             return None, "its image does not match its SHA-256", 0.0
         user_text = DESCRIBE_SCENE_TEXT if role == ROLE_SCENE else DESCRIBE_TEXT[role]
-        if role != ROLE_SCENE:  # post-S13 W1e: a reference (up to 2048 px) at about the scene's size
+        if role != ROLE_SCENE:  # a reference (up to 2048 px) at about the scene's size
             data, mime = scaled_for_director(data, mime, area or DEFAULT_IMAGE_AREA)
         described = self._describe(system_prompt, image_data_url(data, mime), timeout_s, user_text)
         if described.stored is not None:
@@ -1529,7 +1529,7 @@ class Director:
     def _describe_references(self, system_prompt: str, references: Sequence[DirectorReference],
                              cache: DescriptionCache | None, timeout_s: float | None,
                              area: int | None = None) -> _Described:  # fmt: skip
-        """The scene's appearance composed of one description per reference (post-S13 I4), or why not."""
+        """The scene's appearance composed of one description per reference, or why not."""
         cache = cache if cache is not None else self._descriptions
         _, task_sha = self._request()
         parts: list[tuple[str, str, str]] = []
@@ -1551,14 +1551,14 @@ class Director:
             return _Described(None, None, failure, round(ms, 1), task_sha, descriptions=descriptions or None)
         # A set with an undescribed reference is composed again at the next direction (cached ones cost nothing).
         fingerprint = references_sha256(references) if not failures else f"partial:{references_sha256(references)}"
-        # Post-S13 W1: the people it describes are its subjects (one entry per name); none: unknown.
+        # The people it describes are its subjects (one entry per name); none: unknown.
         subjects = {" ".join(label.split()).casefold() for role, label, _ in parts if role != "background"}
         return _Described(composed, APPEARANCE_OBSERVED, failure, round(ms, 1), task_sha, fingerprint, descriptions,
                           people=len(subjects) or None)  # fmt: skip
 
     def _describe_starting(self, system_prompt: str, image: Path, cache: DescriptionCache | None,
                            timeout_s: float | None) -> _Described:  # fmt: skip
-        """The scene's appearance from its starting image again (the implicit reference 1; post-S13 I4)."""
+        """The scene's appearance from its starting image again (the implicit reference 1)."""
         cache = cache if cache is not None else self._descriptions
         _, task_sha = self._request()
         try:
@@ -1638,7 +1638,7 @@ class Director:
             for written in {described.text, appearance} - {None, ""}:
                 action = without_echo(action, written)
             if nobody_scene(described.people, original) and names_a_person(action):
-                # Post-S13 W1 backstop: the description counts nobody, the user's words bring nobody in, yet the
+                # Backstop: the description counts nobody, the user's words bring nobody in, yet the
                 # action names a person: the literal user text renders instead of an invented person.
                 raise GuardRejected("person_in_empty_scene")
             action, spoken = with_constants(action, original, people, appearance)
@@ -1683,13 +1683,13 @@ class Director:
         )
 
 
-# -- cast captions (post-S13 L1a) -------------------------------------------------------
+# -- cast captions -------------------------------------------------------
 
 # A caption is training data for an identity LoRA (L1b prepends the actor's trigger), not a video prompt: its own
 # short system text (the editable director prompt is about LTX prompts) and one image-first user turn per crop.
-# Post-S13 C2e (the Owner: "The director will say 'woman' even if the subject is young"): the subject is named by the
+# (the Owner: "The director will say 'woman' even if the subject is young"): the subject is named by the
 # apparent age and gender the photo shows; the only example used to be "A woman with ...", which every draft copied.
-# Post-S13 C2f (live on the fixture actor): the real director still wrote "A young person" (13 of 16 drafts, one "An
+# (live on the fixture actor): the real director still wrote "A young person" (13 of 16 drafts, one "An
 # older person" for a woman of about 30), and later drafts copy the first one's subject: the gender word is asked for
 # plainly and "older" needs visible signs of age (sampled: 14 of 16 drafts named her "a (young) woman", none older).
 # Not editable (no file under .local\config): the shipped text is always the one sent.
@@ -1739,13 +1739,13 @@ def _caption_task(note: str | None) -> str:
 
 
 def caption_request_sha256(note: str | None = None) -> str:
-    """The caption request revision (its system text and task; post-S13 C2e: with the note about what the image is,
+    """The caption request revision (its system text and task; with the note about what the image is,
     when there is one), part of a draft's cache key."""
     return hashlib.sha256(f"{CAPTION_SYSTEM}\n\n{_caption_task(note)}".encode("utf-8")).hexdigest()
 
 
 def caption_messages(image_url: str, previous: str | None, note: str | None = None) -> list[dict]:
-    """The caption request; ``note`` (post-S13 C2e): what the image is when it is not the crop as it is (a training
+    """The caption request; ``note``: what the image is when it is not the crop as it is (a training
     job's prepared image or a masked crop's person, ``training/backgrounds.caption_note``)."""
     task = _caption_task(note)
     if previous:
@@ -1785,7 +1785,7 @@ def caption_with(transport: ChatTransport, director_id: str, image: Path, previo
     return CaptionResult(None, failure, round((clock() - started) * 1000.0, 1), director_id, request)
 
 
-# -- end states (post-S13 H1) ---------------------------------------------------------
+# -- end states ---------------------------------------------------------
 
 END_STATE_TASK = "Write the end state of the action below."
 END_STATE_USER_LABEL = "Action"
@@ -1803,7 +1803,7 @@ class EndStateResult:
     ms: float
     director_id: str
     request_sha256: str | None  # SHA-256 of the end-state system text sent
-    guides: tuple[str, ...] = ()  # the guides composed into it (post-S13 PE; empty: the request alone)
+    guides: tuple[str, ...] = ()  # the guides composed into it (empty: the request alone)
 
 
 def end_state_messages(system_text: str, image_url: str, action: str) -> list[dict]:
@@ -1877,7 +1877,7 @@ class DirectorService:
         self.director = director
         self.selection = selection  # the SelectedBundle the server runs (S11)
         self.fallback_reason = fallback_reason
-        self.prewarm_ms: float | None = None  # post-S13 W1e: the pre-warm request (None: none, or it failed)
+        self.prewarm_ms: float | None = None  # the pre-warm request (None: none, or it failed)
 
     def status(self) -> DirectorStatus:
         revision = self.prompts.current()
@@ -1928,7 +1928,7 @@ def start_director_service(
     the service starts on the verified downloaded default (the last-known-good director) instead.
     A failure of the default itself is raised. ``disabled``: override slots to ignore (``None``
     reads ``IATDN_DISABLE_OVERRIDES``). ``catalog``: the editable prompts
-    (:class:`~.prompts.PromptCatalog`; default: the ones under ``settings.config_dir``). ``picks`` (post-S13 U5): the
+    (:class:`~.prompts.PromptCatalog`; default: the ones under ``settings.config_dir``). ``picks``: the
     Owner's director pick (``{"director": <candidate>}``; None: none), read at each launch.
     """
     from i_am_the_director_now.models.overrides import rejected_by_validation
@@ -1940,14 +1940,14 @@ def start_director_service(
     catalog = catalog if catalog is not None else PromptCatalog.for_settings(settings)
     prompts = catalog.loader(DIRECTOR_SYSTEM)
     director_options.setdefault("appearance", catalog.loader(APPEARANCE_REQUEST))
-    # Post-S13 H1: the end-state request is its own shipped default (never an edit file under .local\config).
+    # The end-state request is its own shipped default (never an edit file under .local\config).
     end_state_default = getattr(settings, "default_end_state_prompt", None)
     if end_state_default is not None and Path(end_state_default).is_file():
         director_options.setdefault("end_state", PromptLoader(Path(end_state_default), None))
-        # Post-S13 PE: its guides (shipped where adopted; the Owner's overrides under <config>\guidance).
+        # Its guides (shipped where adopted; the Owner's overrides under <config>\guidance).
         if getattr(settings, "default_guidance_dir", None) is not None:
             director_options.setdefault("guidance", GuideLibrary.for_settings(settings))
-    # Post-S13 D6: the direction split request (shipped default, never an edit file under .local\config).
+    # The direction split request (shipped default, never an edit file under .local\config).
     split_default = getattr(settings, "default_split_prompt", None)
     if split_default is not None and Path(split_default).is_file():
         from i_am_the_director_now.steering.split import SplitRequest
@@ -1968,7 +1968,7 @@ def start_director_service(
     director = Director(server, prompts, selection.bundle_id, **director_options)
     service = DirectorService(server, prompts, director, selection=selection, fallback_reason=fallback_reason)
     if prewarm:
-        service.prewarm_ms = director.prewarm()  # post-S13 W1e: after the startup probe, before any real request
+        service.prewarm_ms = director.prewarm()  # after the startup probe, before any real request
     return service
 
 

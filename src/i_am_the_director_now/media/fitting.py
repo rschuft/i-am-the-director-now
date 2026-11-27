@@ -1,4 +1,4 @@
-"""Where a photo goes when it is FIT into the scene, not cut to fill it (post-S13 S1, the Owner's request of 2026-11-24).
+"""Where a photo goes when it is FIT into the scene, not cut to fill it (the Owner's request of 2026-11-24).
 
 "It might be good to allow 'fill' vs 'fit' approaches as options. Then a vertical photo could be used without zooming,
 but the image edit model would need to engage to fill in the blanks." Fill is the U4 cut (``media/framing.py``): the

@@ -32,13 +32,13 @@ PIPELINE = "ltx_pipelines.distilled.DistilledPipeline"
 WIDTH = 768
 HEIGHT = 448
 FPS = 24
-# Owner-selectable render sizes (post-S13 D-ui), each a two-stage size (multiples of 64, stage 1
+# Owner-selectable render sizes, each a two-stage size (multiples of 64, stage 1
 # half of it). MEASURED_ACTION_S: the measured warm render time of one 12 s segment (a 313-frame
-# continuation) on the target PC (docs/build-provenance.md "Seamless segments (post-S13 E)").
-# Every segment of one scene renders at that scene's size. Post-S13 R1 adds 1280x704 and 1536x896:
+# continuation) on the target PC (docs/build-provenance.md "Seamless segments").
+# Every segment of one scene renders at that scene's size. Adds 1280x704 and 1536x896:
 # offered because the whole I1 chain rendered at each with at least 16 GiB of VRAM headroom and at
 # least 16 GiB of RAM available (the times: the chain's median warm continuation, docs/build-provenance.md
-# "Higher-resolution renders (post-S13 R1)").
+# "Higher-resolution renders").
 SIZES: tuple[tuple[int, int], ...] = ((576, 320), (768, 448), (1024, 576), (1280, 704), (1536, 896))
 DEFAULT_SIZE: tuple[int, int] = (WIDTH, HEIGHT)
 MEASURED_ACTION_S: dict[tuple[int, int], float] = {
@@ -48,7 +48,7 @@ MEASURED_ACTION_S: dict[tuple[int, int], float] = {
     (1280, 704): 64.0,
     (1536, 896): 110.0,
 }
-# Owner decision (post-S13 E, supersedes R1's 241-frame action and the idle loop): a published
+# Owner decision (supersedes R1's 241-frame action and the idle loop): a published
 # segment is exactly 12 s at 24 FPS. A continuation renders 313 frames = 24 prefix frames + the
 # anchor + 288 new frames; the worker drops the 25 regenerated prefix frames, so the published
 # segment starts on the frame that truly follows the previous segment's last frame. A segment with
@@ -59,7 +59,7 @@ OPENING_RENDER_FRAMES = 289  # 8 * 36 + 1: a 288-frame segment without a motion 
 CONTINUATION_RENDER_FRAMES = 313  # 8 * 39 + 1: 24 prefix frames + the anchor + 288 new frames
 ACTION_MODES = ("seeded_opening", "continuation")
 
-# --- Segment length (post-S13 D6) ---------------------------------------------------------------------------
+# --- Segment length ---------------------------------------------------------------------------
 # Owner decision (2026-11-18): a segment's length follows its action, 2-10 s, 10 s when it cannot be predicted. The
 # length is predicted per part (one segment) by the official LTX-2.5 duration head (``ltx_core.duration_head``, the
 # optional ``duration-head`` model bundle) from the part's encoded LTX prompt, and snapped to the nearest valid
@@ -115,7 +115,7 @@ ANCHOR_REPLACE_STRENGTH = 1.0
 # opening frame; the pinned model cannot place the image's subject in a new setting. A seed
 # prompt therefore describes motion that starts from the image (S03e).
 
-# --- Motion prefix (post-S13 D5, video extend; post-S13 E: the previous action's tail) ---------
+# --- Motion prefix (video extend; the previous action's tail) ---------
 # A continuation is conditioned on the frames that actually played just before its first frame:
 # the last MOTION_PREFIX_FRAMES + 1 published frames of the previous segment's ACTION, the last of
 # which is the committed anchor (the action's exact last frame). That pixel clip (25 frames, on the
@@ -127,7 +127,7 @@ ANCHOR_REPLACE_STRENGTH = 1.0
 # first frame is pixel frame 25 of the render, the frame that follows the anchor, so no frame
 # repeats and none is skipped. A source without a usable action tail (an image-only scene's first
 # segment, or a scene whose previous action is unreadable) uses the anchor alone as frame 0.
-# Basis: docs/build-provenance.md "Motion prefix (post-S13 D5)" and "Seamless segments (post-S13 E)".
+# Basis: docs/build-provenance.md "Motion prefix" and "Seamless segments".
 MOTION_PREFIX_FRAMES = 24  # 1 s of played frames; a multiple of 8 so prefix + anchor = 8k + 1 frames
 MOTION_PREFIX_STRENGTH = 1.0  # upstream chunk carry strength (frozen latents)
 MOTION_PREFIX_MAX_FRAMES = 48
@@ -138,10 +138,10 @@ AUDIO_EDGE_FADE_S = 0.008
 # slightly from the anchor that actually played (about 31-33 dB). That difference, added to the
 # first new frames and faded out over this many frames (raised cosine), carries the picture across the
 # join: the first published frame continues from the real anchor, and the correction is gone 1/3 s later.
-# Basis: docs/build-provenance.md "Seamless segments (post-S13 E)".
+# Basis: docs/build-provenance.md "Seamless segments".
 SEAM_RESIDUAL_FRAMES = 8
 
-# --- Scene reference guide (post-S13 D5c) ----------------------------------------------------
+# --- Scene reference guide ----------------------------------------------------
 # A continuation also sees the scene's REFERENCE FRAME (the anchor that opened the scene, or the
 # anchor of the revision that carried out the latest requested appearance change) as an
 # out-of-clip upstream ImageGuide: ImageConditioningInput.guide(reference, frame_idx < 0). Upstream
@@ -150,11 +150,11 @@ SEAM_RESIDUAL_FRAMES = 8
 # just before the shot)") and lowers it to VideoConditionByKeyframeIndex: one latent frame of
 # extra clean tokens the clip attends to, never an output frame. Without it a continuation sees
 # only the previous clip's tail, so small appearance deviations compound along the chain.
-# Basis for the values: docs/build-provenance.md "Scene reference guide (post-S13 D5c)".
+# Basis for the values: docs/build-provenance.md "Scene reference guide".
 REFERENCE_GUIDE_FRAME_IDX = -121  # 5 s before the clip (RoPE time only): "the scene earlier", not the next frame
 REFERENCE_GUIDE_STRENGTH = 1.0  # clean keyframe tokens (denoise mask 1 - strength = 0)
 
-# --- End-frame hold (post-S13 H1) ------------------------------------------------------------------
+# --- End-frame hold ------------------------------------------------------------------
 # A held direction's render carries one more upstream image input after the others: the direction's END STILL (an
 # image edit of the scene's hold reference into the end state the director wrote, imagegen/still.py) as an
 # ImageConditioningInput.guide at the LAST render frame (frames - 1), strength 1.0. In a continuation with a motion
@@ -171,7 +171,7 @@ def hold_guide_frame_idx(frames: int) -> int:
     return frames - 1
 
 
-# --- Redo a segment (post-S13 R1) ------------------------------------------------------------------------
+# --- Redo a segment ------------------------------------------------------------------------
 # A BODY REDO re-renders an earlier segment k with both ends pinned: it starts exactly as the old take did (anchor
 # k-1 as frame 0, the same motion prefix, the scene reference guide) and is end-conditioned on the OLD take's last
 # REDO_TAIL_FRAMES published frames, each an upstream ImageConditioningInput.guide at its own render frame, strength
@@ -182,10 +182,10 @@ def hold_guide_frame_idx(frames: int) -> int:
 # The packet copy needs a closed GOP at the tail: every render therefore encodes an IDR at published frame
 # REDO_TAIL_START (one extra keyframe, the picture is unchanged). A take made before that has none and can only be
 # redone while it is the scene's latest segment (a latest redo replaces the whole segment and pins nothing).
-# Basis: docs/build-provenance.md "Redo a segment (post-S13 R1)".
+# Basis: docs/build-provenance.md "Redo a segment".
 REDO_TAIL_FRAMES = MOTION_PREFIX_FRAMES + 1  # 25: the motion prefix's 24 frames + its anchor
 REDO_TAIL_STRENGTH = 1.0  # H1's guide strength (clean keyframe tokens)
-# 263: the first kept frame of a pre-D6 (288-frame) segment; post-S13 D6 every length has its own (redo_tail_start).
+# 263: the first kept frame of a pre-D6 (288-frame) segment; every length has its own (redo_tail_start).
 REDO_TAIL_START = SEGMENT_FRAMES - REDO_TAIL_FRAMES
 # The body's audio crosses into the old take's audio over this long (raised cosine) at the splice.
 REDO_AUDIO_CROSSFADE_S = AUDIO_EDGE_FADE_S
@@ -204,7 +204,7 @@ def redo_tail_frame_indices(render_frames: int, prefix_frames: int | None) -> tu
     frames), or ``None`` for a render without one (published frame ``i`` is render frame ``i``).
     """
     lead = 0 if prefix_frames is None else prefix_frames + 1
-    output = render_frames - (lead if prefix_frames is not None else 1)  # the published frames (post-S13 D6)
+    output = render_frames - (lead if prefix_frames is not None else 1)  # the published frames
     if output not in SEGMENT_LENGTHS:
         raise ValueError(f"a {render_frames}-frame render does not publish a valid segment length")
     first = lead + output - REDO_TAIL_FRAMES
@@ -212,7 +212,7 @@ def redo_tail_frame_indices(render_frames: int, prefix_frames: int | None) -> tu
         raise ValueError(f"a {render_frames}-frame render has no room for the {REDO_TAIL_FRAMES}-frame pinned tail")
     return tuple(range(first, first + REDO_TAIL_FRAMES))
 
-# --- Identity hold: MSR reference conditioning (post-S13 I5) ---------------------------------------
+# --- Identity hold: MSR reference conditioning ---------------------------------------
 # With identity hold on and the Licon MSR reference adapter loaded (models/reference_adapter.py), the
 # revision's references are VAE-encoded at each stage's size, given their learned slot embedding and
 # appended as clean keyframe tokens just before the clip (inference/msr.py, a port of the plugin's
@@ -225,14 +225,14 @@ MSR_GUIDE_STRENGTH = 1.0  # clean reference tokens
 MSR_STAGE_2_SIGMAS: tuple[float, ...] | None = None
 # Where the reference tokens sit in time (inference/msr.py frame_offset). "plugin": the plugin's -(N - i) pixel
 # frames, which overlap the clip's first frames (I5's C1: broken first frames and cuts at the seams).
-# "before-clip" (post-S13 I5b, candidate C3): one 33-frame window per slot, the last ending at pixel time 0.
+# "before-clip" (candidate C3): one 33-frame window per slot, the last ending at pixel time 0.
 MSR_PLACEMENT = "before-clip"
-# Post-S13 I5b: the reference adapter's LoRA is fused only into the identity-hold bundle, so switching identity
+# The reference adapter's LoRA is fused only into the identity-hold bundle, so switching identity
 # hold starts a GPU worker for the other bundle before the next segment (its RAM fill included). Measured extra
-# time of that next segment over a warm one (docs/build-provenance.md "Identity hold (post-S13 I5b)").
+# time of that next segment over a warm one (docs/build-provenance.md "Identity hold").
 MEASURED_HOLD_SWITCH_S = 60
 
-# --- Identity hold: IC-LoRA Ingredients reference sheet (post-S13 I7) ------------------------------------
+# --- Identity hold: IC-LoRA Ingredients reference sheet ------------------------------------
 # With identity hold on through the Ingredients mechanism (Lightricks' LTX-2.5 IC-LoRA Ingredients, a LoRA of kind
 # "reference-sheet", models/reference_sheet.py), the render is conditioned on ONE composite reference sheet built from
 # the revision's references (media/reference_sheet.py: per subject a face close-up and the full image, the
@@ -253,7 +253,7 @@ INGREDIENTS_PROMPT_CONVENTION = "ingredients-two-part-v1"
 # FACE_CROP_FRACTION of the image height (at most its width), horizontally centred, from the top edge.
 SHEET_FACE_CROP_FRACTION = 0.6
 # How the app offers the mechanism, decided by its measurement (docs/build-provenance.md "Identity hold through IC-LoRA
-# Ingredients (post-S13 I7)"). INGREDIENTS_OFFERED False: an installed reference-sheet LoRA is reported unavailable
+# Ingredients"). INGREDIENTS_OFFERED False: an installed reference-sheet LoRA is reported unavailable
 # with INGREDIENTS_WITHHELD, never fused and never chosen. INGREDIENTS_EXPERIMENTAL: offered, labelled experimental,
 # with INGREDIENTS_CAVEAT under the switch. INGREDIENTS_PREFERRED: the mechanism identity hold uses when both are
 # installed and the Owner never chose (else MSR).
@@ -266,13 +266,13 @@ INGREDIENTS_CAVEAT = ("Experimental: measured only with single-view sheets (one 
                       "reproduced the sheet's panel layout instead of using it as a reference. Off by default; to be "
                       "re-measured with multi-view cast sheets.")
 
-# --- Hold opening look (post-S13 T1) ----------------------------------------------------------------------
+# --- Hold opening look ----------------------------------------------------------------------
 # A request's optional ``tone_hold`` names the scene's anchor look (media/tone.py: global CIELAB statistics of the
 # upload, or of the last frame of the latest segment that carried out a requested lighting change); the worker maps
 # each published frame by one global tone curve on L* (through the 5/50/95 % quantiles) and one affine map on a*
 # and b* (mean and deviation), weighted smoothly from 0 (first frame) to 1 (last frame), that brings the segment's
 # last TONE_HOLD_TAIL_FRAMES toward the anchor look within the bounds below.
-# Basis: docs/build-provenance.md "Hold opening look (post-S13 T1)".
+# Basis: docs/build-provenance.md "Hold opening look".
 TONE_HOLD_MEASURE_BLOCK = 8  # statistics on the frame averaged over 8x8 pixel blocks (global, no detail)
 TONE_HOLD_QUANTILES = (0.05, 0.50, 0.95)  # the L* tone curve's knots: shadows, mid-tones, highlights
 TONE_HOLD_TAIL_FRAMES = 24  # the segment's last 1 s defines the correction at full weight
@@ -301,7 +301,7 @@ RETENTION = "active-units-in-pinned-host-ram-except-text-encoder"
 # Alternative (not selected): OFFLOAD_MODE = "none" with RETENTION = "clean-units-in-host-ram"
 # builds whole blocks on the GPU per call from pageable RAM; ltx_adapter maps both.
 
-# --- Warm-up (post-S13 W1) ------------------------------------------------------------------------------------------
+# --- Warm-up ------------------------------------------------------------------------------------------
 # A worker started with --warm-up fills, right after ``ready``, what a first render would fill (the transformer's RAM
 # fill through upstream's own streaming build, unit by unit, then one build of every other retained block); the text
 # encoder stays disk-streamed per job (RETENTION). It yields to any request between two fill units or two blocks, and
@@ -326,7 +326,7 @@ WARM_UP_MAX_WAIT_S = 5.0
 # Basis: docs/build-provenance.md "Launch-time LoRAs (I3)".
 LORA_FUSE_RULE = "iatdn-dither-v1"
 LORA_DITHER_SEED = 20261119
-LORA_MAX = 4  # one reference adapter, one reference-sheet IC-LoRA (post-S13 I7) + two identity LoRAs
+LORA_MAX = 4  # one reference adapter, one reference-sheet IC-LoRA + two identity LoRAs
 LORA_MAX_PER_KIND = {"reference-adapter": 1, "reference-sheet": 1, "identity": 2}
 LORA_STRENGTH_RANGE = (-2.0, 2.0)
 
@@ -344,7 +344,7 @@ def check_size(width: int, height: int) -> tuple[int, int]:
 
 def render_frames(*, prefix: bool, output_frames: int = SEGMENT_FRAMES, prefix_frames: int = MOTION_PREFIX_FRAMES) -> int:
     """How many frames a segment of ``output_frames`` published frames renders: with a motion prefix (its frames and
-    the anchor are dropped), or without one (the last decoded frame is dropped). Post-S13 D6: per segment."""
+    the anchor are dropped), or without one (the last decoded frame is dropped). Per segment."""
     check_segment_frames(output_frames)
     return output_frames + (prefix_frames + 1 if prefix else 1)
 
@@ -369,7 +369,7 @@ def profile_for(mode: str, width: int = WIDTH, height: int = HEIGHT, *, prefix: 
 def assert_profile(mode: str, width: int, height: int, fps: int, frames: int, *, prefix: bool = False,
                    prefix_frames: int = MOTION_PREFIX_FRAMES) -> None:
     """The size must be one of :data:`SIZES`; FPS is locked; the render must publish a valid segment length
-    (post-S13 D6: :data:`SEGMENT_LENGTHS`, so the render length is 8k + 1 for the mode and prefix)."""
+    (:data:`SEGMENT_LENGTHS`, so the render length is 8k + 1 for the mode and prefix)."""
     check_size(width, height)
     valid = isinstance(frames, int) and not isinstance(frames, bool)
     output = output_frames_of(frames, prefix=prefix, prefix_frames=prefix_frames) if valid else -1

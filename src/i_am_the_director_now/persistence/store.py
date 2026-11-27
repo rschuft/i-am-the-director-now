@@ -16,15 +16,15 @@ foreign keys on), migrated on open (:mod:`.migrations`). What it holds is small 
   browser leases and server holds the S12 reclaimer honours, and the user's render preferences;
 * ``model_launches`` (S11) - per started launch, the effective director/GPU bundle ids and the
   model selection report; the newest row is the last-known-good bundle set;
-* ``scene_references`` / ``reference_descriptions`` (post-S13 I4) - each scene's current ordered
-  reference set (managed uploads with label, role and SHA-256; each also an ``upload`` asset row; since
-  post-S13 I6 a subject's bound identity LoRA id; since post-S13 L1a the cast actor a subject was filled from and
+* ``scene_references`` / ``reference_descriptions`` - each scene's current ordered
+  reference set (managed uploads with label, role and SHA-256; each also an ``upload`` asset row;
+  a subject's bound identity LoRA id; the cast actor a subject was filled from and
   its views, cast crops by kind) and the director's cached description of each reference image;
-* ``actors`` / ``actor_photos`` / ``crop_captions`` / ``lora_detections`` (post-S13 L1a) - the cast
+* ``actors`` / ``actor_photos`` / ``crop_captions`` / ``lora_detections`` - the cast
   (``persistence/cast.py``, its own writer) and the LoRA slot's header detections;
-* ``deletions`` (post-S13 X1) - each delete the user confirmed, with id floors and whether it ended the live scene
+* ``deletions`` - each delete the user confirmed, with id floors and whether it ended the live scene
   (:meth:`SqliteSceneStore.plan_scenes` and the other plans; applied by :meth:`SqliteSceneStore.save_step`);
-* ``sessions.queue_json`` / ``scenes.queue_json`` (post-S13 W2) - each scene's direction queue (the waiting
+* ``sessions.queue_json`` / ``scenes.queue_json`` - each scene's direction queue (the waiting
   directions in order with their reference sets, and the failed one holding them) and what the queue did with a
   revision (removed by the user, cleared and why, held the queue).
 
@@ -96,7 +96,7 @@ from i_am_the_director_now.steering.scene_context import (
 DB_FILE_NAME = "state.sqlite3"
 SEED_PROMPT_PROVENANCE = "user_requested"
 _TERMINAL = tuple(str(p) for p in TERMINAL_PHASES)
-# Post-S13 X1: the note of a media asset the user deleted (its row is ``retiring`` until the reclaimer removed it).
+# The note of a media asset the user deleted (its row is ``retiring`` until the reclaimer removed it).
 USER_DELETED_NOTE = "deleted by the user"
 _LIVE_ASSET_STATES = ("active", "published", "orphan")
 _SHEET_KEY_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -115,7 +115,7 @@ class MediaRoots:
     uploads: Path
     staging: Path
     published: Path
-    cast: Path | None = None  # post-S13 L1a: the cast folder (an actor's views are its crops), when known
+    cast: Path | None = None  # the cast folder (an actor's views are its crops), when known
 
     @classmethod
     def of(cls, media: Any, cast: Path | None = None) -> MediaRoots:
@@ -161,9 +161,9 @@ class SessionRow:
     head_bundle_id: str | None
     head_anchor: AnchorInfo | None
     size: tuple[int, int] | None = None  # the scene's render size; None: the 576x320 of pre-D-ui scenes
-    hold: bool = False  # the scene's "Hold" switch (post-S13 H1; an earlier build's scene: off)
-    model: dict[str, Any] | None = None  # the scene's GPU bundle choice (post-S13 I8, scene_model.SceneModel JSON)
-    framing: dict[str, Any] | None = None  # post-S13 U4: where its starting image was cut (None: centred, pre-U4)
+    hold: bool = False  # the scene's "Hold" switch (an earlier build's scene: off)
+    model: dict[str, Any] | None = None  # the scene's GPU bundle choice (scene_model.SceneModel JSON)
+    framing: dict[str, Any] | None = None  # where its starting image was cut (None: centred, pre-U4)
 
 
 @dataclass(frozen=True)
@@ -173,7 +173,7 @@ class StoredState:
     max_epoch: int
     max_revision: int
     max_context_revision: int
-    session: SessionRow | None  # the live epoch (the latest, unless a delete ended it; post-S13 X1)
+    session: SessionRow | None  # the live epoch (the latest, unless a delete ended it)
     unfinished: tuple[SessionRecord, ...]  # revisions not in a terminal phase (in flight at shutdown/crash)
     known_bundles: frozenset[str]  # bundle ids some scene record committed
 
@@ -193,7 +193,7 @@ def _json(value: Any) -> str:
 
 
 def _walk(value: Any, key: str) -> Iterator[Any]:
-    """Every value stored under ``key`` anywhere in a JSON value (post-S13 X1: sheet keys, image SHA-256)."""
+    """Every value stored under ``key`` anywhere in a JSON value (sheet keys, image SHA-256)."""
     stack = [value]
     while stack:
         item = stack.pop()
@@ -224,7 +224,7 @@ _RECORD_COLUMNS = (
     "prompts_json", "references_json", "recipe_json", "hold_requested", "slot", "redo_json", "part_json",
     "appearance_people", "queue_json",
 )  # fmt: skip
-# Post-S13 R1: a revision's segment slot, and whether it is its slot's active take (no ``takes`` row: the slot's
+# A revision's segment slot, and whether it is its slot's active take (no ``takes`` row: the slot's
 # own revision is). SQL fragments over ``scenes s LEFT JOIN takes t ON t.slot = <SLOT>``.
 _SLOT = "COALESCE(s.slot, s.revision)"
 _ACTIVE = f"s.revision = COALESCE(t.revision, {_SLOT})"
@@ -376,7 +376,7 @@ class SqliteSceneStore:
             return
         now = self._now()
         with self._transaction() as db:
-            if step.deletion is not None:  # post-S13 X1: before the head fallback it may commit
+            if step.deletion is not None:  # before the head fallback it may commit
                 self._apply_deletion(db, step.deletion, now)
             if step.epoch_start is not None:
                 self._insert_epoch(db, step.epoch_start, now)
@@ -384,7 +384,7 @@ class SqliteSceneStore:
                 self._upsert_record(db, record, now)
             if step.commit is not None:
                 self._commit_head(db, *step.commit, now)
-            if step.take_published is not None:  # post-S13 R1: a body redo's take (the head does not move)
+            if step.take_published is not None:  # a body redo's take (the head does not move)
                 bundle_id, epoch, revision = step.take_published
                 self._published_asset(db, bundle_id, epoch, revision, now)
             if step.context is not None:
@@ -400,14 +400,14 @@ class SqliteSceneStore:
                 db.execute("UPDATE sessions SET status = ?, updated_at = ? WHERE epoch = ?", (str(status), now, epoch))
             if step.references is not None:
                 self._replace_references(db, *step.references, now)
-            for queue in step.queue:  # post-S13 W2: after the epoch row exists (a deleted one is no longer updated)
+            for queue in step.queue:  # after the epoch row exists (a deleted one is no longer updated)
                 db.execute("UPDATE sessions SET queue_json = ?, updated_at = ? WHERE epoch = ?",
                            (_json(self._queue_json(queue)), now, queue.epoch))  # fmt: skip
-            for revision, references in step.reference_sets:  # post-S13 W3: after its record row exists
+            for revision, references in step.reference_sets:  # after its record row exists
                 db.execute("UPDATE scenes SET reference_set_json = ? WHERE revision = ?",
                            (_json([self._image_json(r) for r in references]), revision))  # fmt: skip
 
-    # -- the direction queue (post-S13 W2) -----------------------------------------------------------------------
+    # -- the direction queue -----------------------------------------------------------------------
 
     def _image_json(self, ref: ReferenceImage) -> dict[str, Any]:
         """One reference image as the queue and a revision's reference set store it (paths relative to the roots)."""
@@ -430,7 +430,7 @@ class SqliteSceneStore:
                               actor_id=item.get("actor_id"), views=views)  # fmt: skip
 
     def reference_set(self, revision: int) -> tuple[ReferenceImage, ...] | None:
-        """The reference set a revision was made with (post-S13 W3, ``scenes.reference_set_json``); None when none
+        """The reference set a revision was made with (``scenes.reference_set_json``); None when none
         was kept (a revision of an earlier build) or it is unreadable."""
         rows = self._query("SELECT reference_set_json FROM scenes WHERE revision = ?", (revision,))
         data = _loads(rows[0]["reference_set_json"]) if rows else None
@@ -617,7 +617,7 @@ class SqliteSceneStore:
         return [row["bundle_id"] for row in rows]
 
     def epoch_take_bundles(self, epoch: int) -> list[str]:
-        """Every published bundle of the epoch, every take of every slot (post-S13 R1), in revision order."""
+        """Every published bundle of the epoch, every take of every slot, in revision order."""
         rows = self._query(
             "SELECT bundle_id FROM scenes WHERE epoch = ? AND status = 'published' AND bundle_id IS NOT NULL"
             " ORDER BY revision",
@@ -626,12 +626,12 @@ class SqliteSceneStore:
         return [row["bundle_id"] for row in rows]
 
     def active_takes(self, epoch: int | None = None) -> dict[int, int]:
-        """Slot -> active take for the slots whose active take is not their first revision (post-S13 R1)."""
+        """Slot -> active take for the slots whose active take is not their first revision."""
         where, params = ("WHERE epoch = ?", (epoch,)) if epoch is not None else ("", ())
         return {row["slot"]: row["revision"] for row in self._query(f"SELECT slot, revision FROM takes {where}", params)}
 
     def context_after_slot(self, epoch: int, slot: int | None, anchor_sha256: str | None) -> SceneContext | None:
-        """The director context as it was committed after ``slot`` ended on ``anchor_sha256`` (post-S13 R1: the
+        """The director context as it was committed after ``slot`` ended on ``anchor_sha256`` (the
         context a redo of the NEXT segment starts from); ``slot`` None: the epoch's first context (before its
         opening). Its beats are the active takes up to that slot. None when no such context is stored."""
         with self._lock:
@@ -691,21 +691,21 @@ class SqliteSceneStore:
         return [dict(row) for row in self._query("SELECT * FROM leases ORDER BY kind, holder, media")]
 
     def set_scene_hold(self, epoch: int, enabled: bool) -> bool:
-        """The scene's "Hold" switch (post-S13 H1); False when there is no such epoch (nothing changed)."""
+        """The scene's "Hold" switch; False when there is no such epoch (nothing changed)."""
         with self._transaction() as db:
             changed = db.execute("UPDATE sessions SET hold = ?, updated_at = ? WHERE epoch = ?",
                                  (int(bool(enabled)), self._now(), int(epoch))).rowcount  # fmt: skip
         return changed == 1
 
     def set_scene_model(self, epoch: int, model: Mapping[str, Any]) -> bool:
-        """The GPU bundle chosen for the scene when it started (post-S13 I8); False when there is no such epoch."""
+        """The GPU bundle chosen for the scene when it started; False when there is no such epoch."""
         with self._transaction() as db:
             changed = db.execute("UPDATE sessions SET model_json = ?, updated_at = ? WHERE epoch = ?",
                                  (_json(dict(model)), self._now(), int(epoch))).rowcount  # fmt: skip
         return changed == 1
 
     def set_scene_framing(self, epoch: int, framing: Mapping[str, Any]) -> bool:
-        """Where the scene's starting image was cut (post-S13 U4); False when there is no such epoch."""
+        """Where the scene's starting image was cut; False when there is no such epoch."""
         with self._transaction() as db:
             changed = db.execute("UPDATE sessions SET framing_json = ?, updated_at = ? WHERE epoch = ?",
                                  (_json(dict(framing)), self._now(), int(epoch))).rowcount  # fmt: skip
@@ -721,7 +721,7 @@ class SqliteSceneStore:
 
     def save_reference_description(self, sha256: str, role: str, request_sha256: str, director_id: str,
                                    description: str) -> None:  # fmt: skip
-        """Cache the director's description of a reference image (post-S13 I4; the first one stays)."""
+        """Cache the director's description of a reference image (the first one stays)."""
         with self._transaction() as db:
             db.execute(
                 "INSERT OR IGNORE INTO reference_descriptions (sha256, role, request_sha256, director_id, description,"
@@ -739,7 +739,7 @@ class SqliteSceneStore:
             )
             return int(cursor.lastrowid)
 
-    # -- deleting history (post-S13 X1) ------------------------------------------------------------
+    # -- deleting history ------------------------------------------------------------
     #
     # A plan is read here (what goes, from rows) and applied by :meth:`save_step` in ONE transaction with the step that
     # carries it: the rows go, the media's asset rows become ``retiring`` (the reclaimer removes the files at once, or
@@ -955,7 +955,7 @@ class SqliteSceneStore:
         return tuple(_record_from_row(row) for row in reversed(self._query(sql, params)))
 
     def scene_list(self) -> list[tuple[SessionRow, str]]:
-        """Every scene epoch, oldest first, with the time it started (post-S13 D7: the scene list)."""
+        """Every scene epoch, oldest first, with the time it started (the scene list)."""
         rows = self._query("SELECT * FROM sessions ORDER BY epoch")
         return [(self._session_from_row(row), row["started_at"]) for row in rows]
 
@@ -986,8 +986,8 @@ class SqliteSceneStore:
         )
 
     def live_epoch(self) -> int | None:
-        """The epoch a restart resumes: the latest session, unless a delete ended the live scene after it (post-S13
-        X1: then no earlier scene becomes live again)."""
+        """The epoch a restart resumes: the latest session, unless a delete ended the live scene after it
+        (then no earlier scene becomes live again)."""
         with self._lock:
             latest = int(self._conn.execute("SELECT COALESCE(MAX(epoch), 0) FROM sessions").fetchone()[0])
             ended = int(self._conn.execute(
@@ -997,7 +997,7 @@ class SqliteSceneStore:
     def load_state(self) -> StoredState:
         with self._lock:
             one = lambda sql: int(self._conn.execute(sql).fetchone()[0])  # noqa: E731
-            # Post-S13 X1: a deleted epoch or revision number is never used again (the deletions' id floors).
+            # A deleted epoch or revision number is never used again (the deletions' id floors).
             max_epoch = max(one("SELECT COALESCE(MAX(epoch), 0) FROM sessions"),
                             one("SELECT COALESCE(MAX(max_epoch), 0) FROM deletions"))  # fmt: skip
             max_revision = max(one("SELECT COALESCE(MAX(revision), 0) FROM scenes"),
@@ -1041,7 +1041,7 @@ class SqliteSceneStore:
             return self._context_from_row(epoch, row, row["anchor_revision"] if anchor is None else anchor[0])
 
     def _context_from_row(self, epoch: int, row: sqlite3.Row, upto_slot: int) -> SceneContext:
-        """One stored context revision with its facts and the last committed beats: since post-S13 R1 the active take
+        """One stored context revision with its facts and the last committed beats: the active take
         of each slot up to ``upto_slot``, in slot order (the anchor's slot; before any redo, the anchor revision)."""
         with self._lock:
             revision = row["context_revision"]

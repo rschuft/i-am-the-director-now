@@ -1,4 +1,4 @@
-"""Scene export (post-S13 D7): one MP4 joined from a scene's segments, exactly as the player joins them.
+"""Scene export: one MP4 joined from a scene's segments, exactly as the player joins them.
 
 The player (``web/src/playback/stream.ts``) appends each segment's fragmented MP4 behind the previous one on
 one Media Source Extensions timeline: segment ``k`` starts at ``sum(frames_j / fps for j < k)``, every one of
@@ -22,7 +22,7 @@ The file is temporary: it is written under the media root's ``exports/`` directo
 managed areas), removed after its download, when a new export replaces it, at shutdown, and in any case at
 the next start (:class:`ExportJobs` clears the directory). It is capped below 2 GiB (:data:`MAX_EXPORT_BYTES`).
 While an export reads them, its clips are held by playback leases (``export-<id>-<n>`` holders), so the
-reclaimer never retires a segment that is being joined; the published files are only ever read. Post-S13 X1: deleting
+reclaimer never retires a segment that is being joined; the published files are only ever read. Deleting
 a scene (or a segment of it) removes its export file (:meth:`ExportJobs.discard_epochs`, state ``deleted``); one still
 running is removed when it ends, and its leases keep its clips until then.
 """
@@ -331,7 +331,7 @@ class ExportJob:
     error: str | None = None
     holders: tuple[str, ...] = ()
     done: threading.Event = field(default_factory=threading.Event)
-    deleted: bool = False  # post-S13 X1: its scene was deleted while it ran: removed when it ends
+    deleted: bool = False  # its scene was deleted while it ran: removed when it ends
 
     @property
     def expected_frames(self) -> int:
@@ -433,7 +433,7 @@ class ExportJobs:
         return len(sizes), sum(sizes)
 
     def discard_epochs(self, epochs: Collection[int] | None) -> tuple[int, int]:
-        """Post-S13 X1: the scenes ``epochs`` (``None``: every scene) were deleted or changed: remove their export files
+        """The scenes ``epochs`` (``None``: every scene) were deleted or changed: remove their export files
         (state ``deleted``); a running export is removed when it ends. Returns the (files, bytes) removed now."""
         files = size = 0
         with self._lock:
@@ -514,7 +514,7 @@ class ExportJobs:
                 job.path.unlink(missing_ok=True)
             elif self._closed:
                 self._discard(job, "discarded")
-            elif job.deleted:  # post-S13 X1: its scene was deleted meanwhile
+            elif job.deleted:  # its scene was deleted meanwhile
                 self._discard(job, "deleted")
             else:
                 job.state = "done"

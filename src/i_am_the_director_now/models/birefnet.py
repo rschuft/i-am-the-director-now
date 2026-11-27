@@ -1,4 +1,4 @@
-"""BiRefNet, the person segmentation of the LoRA training's background step (post-S13 C2c): pinned, optional.
+"""BiRefNet, the person segmentation of the LoRA training's background step: pinned, optional.
 
 * **Model.** ``model.safetensors`` of ZhengPeng7/BiRefNet at revision ``e2bf8e4`` (:data:`~.manifest.BIREFNET`, the
   published "General" model: Swin-L backbone, 1024x1024 input, FP16 weights), 444,473,596 bytes, SHA-256 from the Hub's

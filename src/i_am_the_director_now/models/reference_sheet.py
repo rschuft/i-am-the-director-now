@@ -1,4 +1,4 @@
-"""The reference-sheet IC-LoRA contract (post-S13 I7; stdlib only, header-only checks).
+"""The reference-sheet IC-LoRA contract (stdlib only, header-only checks).
 
 A *reference-sheet LoRA* is a launch-time LoRA of kind ``reference-sheet`` (``models/lora.py``): Lightricks'
 LTX-2.5 IC-LoRA Ingredients (``Lightricks/LTX-2.5-22b-IC-LoRA-Ingredients``, file
@@ -26,7 +26,7 @@ from i_am_the_director_now.models.manifest import LTX_INGREDIENTS, system_downlo
 MODE_INGREDIENTS = "ingredients"
 METHOD = "LTX-2.5 IC-LoRA Ingredients (reference sheet)"
 KIND = "reference-sheet"
-# Post-S13 R1b: Ingredients is a system download (manifest LTX_INGREDIENTS), not a file the Owner places.
+# Ingredients is a system download (manifest LTX_INGREDIENTS), not a file the Owner places.
 SHEET_LORA_LABEL = "Lightricks' LTX-2.5 IC-LoRA Ingredients"
 UNAVAILABLE_NO_SHEET_LORA = (
     f"No reference-sheet IC-LoRA is installed. {system_download_note(SHEET_LORA_LABEL, LTX_INGREDIENTS)}; "
@@ -44,7 +44,7 @@ class ReferenceSheetInfo:
 
     id: str  # the LoRA folder name
     sha256: str
-    ref: str  # its identity ref: lora/<model>/<id>/<file> (post-S13 L7; overrides/lora/<id>/<file> from the old layout)
+    ref: str  # its identity ref: lora/<model>/<id>/<file> (overrides/lora/<id>/<file> from the old layout)
     method: str
     strength: float  # the LoRA strength (manifest)
 

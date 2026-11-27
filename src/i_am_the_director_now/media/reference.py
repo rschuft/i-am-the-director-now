@@ -1,4 +1,4 @@
-"""Whether a continuation gets the scene's reference guide (post-S13 D5c; torch-free).
+"""Whether a continuation gets the scene's reference guide (torch-free).
 
 A continuation sees the previous clip's tail (the motion prefix, :mod:`.prefix`) and its text. Both
 carry whatever small appearance deviations the previous renders made, so without a further

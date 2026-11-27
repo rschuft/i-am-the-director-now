@@ -5,7 +5,7 @@ browser there, and by default warms the GPU worker in the background (S13). Ctrl
 console stops the server gracefully: the lifespan closes the scene runtime, which stops the
 GPU worker (clean ``shutdown``) and the CPU director; the exit code is then 0.
 
-One copy per port (post-S13 MC1): the port is taken before anything else starts (logs, the scene runtime, the
+One copy per port: the port is taken before anything else starts (logs, the scene runtime, the
 director, the GPU worker), so a second launch stops at once. When the copy holding the port is this app, it says so,
 opens that app's page with ``--open`` (as a normal start would) and exits 0; any other program on the port: exit 3.
 """
@@ -57,7 +57,7 @@ class AppServer(_StreamEndingServer):
 
 def claim_port(host: str, port: int) -> socket.socket | None:
     """The app's listening socket, bound now (not listening yet) so that the port is this launch's before anything
-    starts, or None when it is taken (post-S13 MC1). A plain bind, as asyncio's own on Windows (no ``SO_REUSEADDR``):
+    starts, or None when it is taken. A plain bind, as asyncio's own on Windows (no ``SO_REUSEADDR``):
     a second bind of the same address fails while this socket lives; uvicorn listens on it once the app is ready."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
@@ -92,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
         log.error("%s", exc)
         return 2
     url = f"http://{settings.host}:{settings.port}/"
-    sock = claim_port(settings.host, settings.port)  # post-S13 MC1: before the logs rotate and anything starts
+    sock = claim_port(settings.host, settings.port)  # before the logs rotate and anything starts
     if sock is None:
         version = probe_app(settings.port)
         if version is not None:

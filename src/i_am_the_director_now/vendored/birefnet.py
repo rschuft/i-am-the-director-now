@@ -3,7 +3,7 @@
 # The Swin Transformer backbone below: Copyright (c) 2021 Microsoft, written by Ze Liu, Yutong Lin, Yixuan Wei.
 # Both are licensed under the MIT License; the full text is docs/licenses/BiRefNet.LICENSE.txt.
 #
-# Vendored (post-S13 C2c) from the Hugging Face repository ZhengPeng7/BiRefNet at revision
+# Vendored from the Hugging Face repository ZhengPeng7/BiRefNet at revision
 # e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4 (the revision whose model.safetensors the app pins in models.lock.json):
 #   birefnet.py        91,896 bytes, git blob 8dea801e2b56facb8486ba351e6f91c3e664eb6d,
 #                      SHA-256 208771ae626f653d64128fbf2d6ac9f8e645c5cc5e286258a73ec3322bbfe5ef

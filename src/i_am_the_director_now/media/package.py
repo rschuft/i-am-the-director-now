@@ -211,7 +211,7 @@ def _sha256_text(text: str) -> str:
 
 def action_provenance(request: RenderRequest, result: Complete, direction: DirectorResult | None,
                       models: dict[str, Any] | None = None) -> dict[str, Any]:  # fmt: skip
-    """What produced this action: request, worker, conditioning images and the director; ``models`` (post-S13 U5):
+    """What produced this action: request, worker, conditioning images and the director; ``models``:
     the model picks and every fallback note of the bundle it rendered on."""
     conditioning = []
     for item in request.conditioning:
@@ -248,7 +248,7 @@ def action_provenance(request: RenderRequest, result: Complete, direction: Direc
         "seed": request.seed,
         "profile": {"width": request.width, "height": request.height, "fps": request.fps, "frames": request.frames},
         "conditioning": conditioning,
-        # Post-S13 D5: the played frames that preceded the seam (None: the frame-0 image alone).
+        # The played frames that preceded the seam (None: the frame-0 image alone).
         "prefix": _prefix_provenance(request),
         "output_frames": request.output_frames,
         "director": director,

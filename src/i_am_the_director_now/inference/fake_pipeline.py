@@ -9,13 +9,13 @@ Prompt markers drive failure paths: ``[fake:oom]`` (recoverable OOM), ``[fake:fa
 (lost CUDA context), ``[fake:crash]`` (process dies mid-job), ``[fake:uncaught]`` (an exception
 outside ``Exception`` escapes the worker: a traceback, exit 1), ``[fake:hang]`` (never
 finishes). ``IATDN_GPU_WORKER_FAKE_STARTUP`` = ``hang`` | ``fail`` exercises startup.
-``IATDN_GPU_WORKER_FAKE_ADAPTER`` = ``<id>@<sha256>`` makes the fake hold that reference adapter (post-S13
-I5), so a request with ``reference_adapter`` passes the worker's check; its output JSON echoes the request.
-``IATDN_GPU_WORKER_FAKE_SHEET`` = ``<id>@<sha256>`` likewise makes it hold that reference-sheet LoRA (post-S13 I7).
-Post-S13 D6: a ``length`` request is answered without a model: :func:`fake_seconds` of the prompt (deterministic:
+``IATDN_GPU_WORKER_FAKE_ADAPTER`` = ``<id>@<sha256>`` makes the fake hold that reference adapter
+, so a request with ``reference_adapter`` passes the worker's check; its output JSON echoes the request.
+``IATDN_GPU_WORKER_FAKE_SHEET`` = ``<id>@<sha256>`` likewise makes it hold that reference-sheet LoRA.
+A ``length`` request is answered without a model: :func:`fake_seconds` of the prompt (deterministic:
 1.5 s plus 0.3 s per word), ``[fake:nolength]`` in the prompt answers that no duration head is installed and
 ``[fake:lengthfail]`` that the prediction failed.
-Post-S13 W1: the fake warms up in ``IATDN_GPU_WORKER_FAKE_WARM`` = ``<parts>x<ms>`` steps (default ``3x20``: three
+The fake warms up in ``IATDN_GPU_WORKER_FAKE_WARM`` = ``<parts>x<ms>`` steps (default ``3x20``: three
 parts of 20 ms, each checked every 5 ms for a waiting request, so a long one is preempted as the real warm-up is),
 ``fail`` (it raises) or ``unsupported``.
 """
@@ -53,7 +53,7 @@ FAKE_HEAD = "fake-duration-head@000000000000"
 
 
 def fake_seconds(prompt: str) -> float:
-    """The fake duration head (post-S13 D6): 1.5 s plus 0.3 s per word of the prompt."""
+    """The fake duration head: 1.5 s plus 0.3 s per word of the prompt."""
     return round(1.5 + 0.3 * len(prompt.split()), 3)
 
 
@@ -130,9 +130,9 @@ class FakePipeline:
             peak_vram_reserved_bytes=0,
             vram_allocated_after_bytes=0,
             vram_reserved_after_bytes=0,
-            # Post-S13 T1: no frames to hold; the report says so and echoes the anchor it was given.
+            # No frames to hold; the report says so and echoes the anchor it was given.
             tone=None if request.tone_hold is None else {"fake": True, "anchor": request.tone_hold.anchor.to_json()},
-            # Post-S13 R1: nothing to splice; the report says so and names the frames it was given.
+            # Nothing to splice; the report says so and names the frames it was given.
             splice=None if request.tail is None else {"fake": True, "guides": list(request.tail_frame_indices)},
         )
 

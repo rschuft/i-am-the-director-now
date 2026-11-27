@@ -1,4 +1,4 @@
-"""The MSR reference adapter contract (post-S13 I5; stdlib only, header-only checks).
+"""The MSR reference adapter contract (stdlib only, header-only checks).
 
 A *reference adapter* is a launch-time LoRA of kind ``reference-adapter`` (``models/lora.py``) that
 also carries the learned reference-slot embedding of the Licon "Multiple Subject Reference" (MSR)
@@ -47,7 +47,7 @@ MAX_SLOTS = 5  # pic1..pic4 + background (nodes.py:621-638, :687-689)
 TOKEN_ORDER = "prepend"
 SLOT_TIME_OFFSETS = "pic1_based_negative_time"
 SLOT_EMBEDDING_TYPE = "fourier_mlp"
-# Post-S13 R1b: Licon MSR V2 is a system download (manifest LTX_LICON), not a file the Owner places.
+# Licon MSR V2 is a system download (manifest LTX_LICON), not a file the Owner places.
 UNAVAILABLE_NO_ADAPTER = (
     f"No reference adapter is installed. {system_download_note('Licon MSR V2', LTX_LICON)}; then restart the app."
 )
@@ -63,7 +63,7 @@ class ReferenceAdapterInfo:
 
     id: str  # the LoRA folder name
     sha256: str
-    ref: str  # its identity ref: lora/<model>/<id>/<file> (post-S13 L7; overrides/lora/<id>/<file> from the old layout)
+    ref: str  # its identity ref: lora/<model>/<id>/<file> (overrides/lora/<id>/<file> from the old layout)
     method: str
     embedding_keys: tuple[tuple[str, str], ...]  # (slot tensor name, raw tensor key), SLOT_TENSORS order
     embedding_dim: int

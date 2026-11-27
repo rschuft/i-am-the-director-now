@@ -1,4 +1,4 @@
-"""Video and language models contained in their folders (post-S13 L7; stdlib only, header reads only, no hashing).
+"""Video and language models contained in their folders (stdlib only, header reads only, no hashing).
 
 The Owner's decisions of 2026-11-25: what the system installed lives in ``.local\\models\\downloaded\\``, what he loads by
 hand in ``.local\\models\\overrides\\``, the same shape; "Overrides should act like an overlay/replacement when
@@ -10,7 +10,7 @@ LoRAs in ``lora\\<name>\\`` and (overrides only) the actors' trained LoRAs in ``
 one checkpoint or several (the U5 per-slot picker chooses; with no pick the first found). The scan reads exactly those
 sub-paths of a model folder and never lists the model folder itself (``trained\\`` is the Owner's private cast data: it is
 read only by the LoRA selection, and not at all when ``IATDN_DISABLE_OVERRIDES`` names ``trained``). The system model's
-``training\\`` (post-S13 T1: the trainer's dev transformer, :func:`.layout.training_dir`) is not read here either: it is
+``training\\`` (the trainer's dev transformer, :func:`.layout.training_dir`) is not read here either: it is
 no render part, no LoRA and no part of a bundle's identity.
 
 * **Overlay** (as the image models, L6): ``overrides\\video\\<model>\\`` overlays ``downloaded\\video\\<model>\\`` part by

@@ -2,10 +2,10 @@
 
 Lifecycle: claim stdout for the protocol (any stray library output is redirected to
 stderr), verify the model bundle, initialize CUDA and build the pinned DistilledPipeline
-once, emit ``ready``, then serve ``render`` and ``length`` (post-S13 D6) requests from stdin strictly one
+once, emit ``ready``, then serve ``render`` and ``length`` requests from stdin strictly one
 at a time until ``shutdown`` or end of input. Logs go to stderr only.
 
-Post-S13 W1: stdin is read on its own thread (:class:`Inbox`), and a worker started with ``--warm-up`` warms itself
+Stdin is read on its own thread (:class:`Inbox`), and a worker started with ``--warm-up`` warms itself
 right after ``ready`` (``engine.warm_up``: the weights a first render would fill), reporting ``warm_up`` messages. The
 warm-up yields as soon as any line is waiting (a request, ``shutdown`` or end of input), at its next step, and the
 waiting request is then served exactly as without a warm-up.
@@ -52,11 +52,11 @@ from i_am_the_director_now.inference.protocol import (
 
 LTX_BUNDLE = "ltx"
 # The identity-hold bundle this worker serves, set by the client per generation: "1" = the MSR reference adapter
-# fused (post-S13 I5b), "ingredients" = the reference-sheet IC-LoRA fused (post-S13 I7), else the plain bundle.
+# fused, "ingredients" = the reference-sheet IC-LoRA fused, else the plain bundle.
 REFERENCE_ADAPTER_ENV = "IATDN_REFERENCE_ADAPTER"
 HOLD_ENV_MSR = "1"
 HOLD_ENV_INGREDIENTS = "ingredients"
-# Post-S13 L1: the identity LoRAs fused into the bundle this worker serves (the LoRAs of the cast actors of the segments
+# The identity LoRAs fused into the bundle this worker serves (the LoRAs of the cast actors of the segments
 # that render on it), comma-separated LoRA ids, set by the client per generation; absent or empty: none. An
 # IATDN_GPU_WORKER_ name: the client never passes an inherited one on (client.worker_environment), only its variant's.
 CAST_LORAS_ENV = "IATDN_GPU_WORKER_CAST_LORAS"
@@ -119,19 +119,19 @@ def check_request_paths(request: RenderRequest, roots: tuple[str, ...]) -> Path:
             raise BadRequest(f"motion prefix does not exist: {clip}")
         if clip.stat().st_size > MAX_CONDITIONING_VIDEO_BYTES:
             raise BadRequest(f"motion prefix is larger than {MAX_CONDITIONING_VIDEO_BYTES} bytes: {clip}")
-    if request.tail is not None:  # post-S13 R1: the old take a body redo keeps the end of
+    if request.tail is not None:  # the old take a body redo keeps the end of
         clip = _real_path_within(request.tail.path, roots, "pinned tail")
         if not clip.is_file():
             raise BadRequest(f"pinned tail does not exist: {clip}")
         if clip.stat().st_size > MAX_CONDITIONING_VIDEO_BYTES:
             raise BadRequest(f"pinned tail is larger than {MAX_CONDITIONING_VIDEO_BYTES} bytes: {clip}")
-    if request.reference_sheet is not None:  # post-S13 I7 (its SHA-256 is verified when the engine reads it)
+    if request.reference_sheet is not None:  # its SHA-256 is verified when the engine reads it
         sheet = _real_path_within(request.reference_sheet.path, roots, "reference sheet")
         if not sheet.is_file():
             raise BadRequest(f"reference sheet does not exist: {sheet}")
         if sheet.stat().st_size > MAX_CONDITIONING_IMAGE_BYTES:
             raise BadRequest(f"reference sheet is larger than {MAX_CONDITIONING_IMAGE_BYTES} bytes: {sheet}")
-    if request.reference_adapter is not None:  # post-S13 I5: the references are read only when they condition
+    if request.reference_adapter is not None:  # the references are read only when they condition
         for ref in request.references or ():
             image = _real_path_within(ref.path, roots, "reference image")
             if not image.is_file():
@@ -142,7 +142,7 @@ def check_request_paths(request: RenderRequest, roots: tuple[str, ...]) -> Path:
 
 
 def check_reference_adapter(request: RenderRequest, engine: Engine) -> None:
-    """A request's reference adapter (post-S13 I5) or reference-sheet LoRA (post-S13 I7) must be exactly the one
+    """A request's reference adapter or reference-sheet LoRA must be exactly the one
     this worker loaded."""
     sheet = request.reference_sheet
     if sheet is not None:
@@ -164,7 +164,7 @@ def check_reference_adapter(request: RenderRequest, engine: Engine) -> None:
 
 
 def cast_loras_env(lora_ids) -> str:
-    """The worker environment value naming a cast's identity LoRAs (post-S13 L1; LoRA ids never hold a comma)."""
+    """The worker environment value naming a cast's identity LoRAs (LoRA ids never hold a comma)."""
     return ",".join(sorted(set(lora_ids)))
 
 
@@ -184,10 +184,10 @@ def verify_ltx_bundle(expected_bundle_id: str):
 
     settings = load_settings()
     try:
-        # Post-S13 I5b: the client says per generation whether this is the identity-hold bundle (the reference
-        # adapter fused) or the plain one. Post-S13 I8: the Ingredients bundle is the official transformer's.
+        # The client says per generation whether this is the identity-hold bundle (the reference
+        # adapter fused) or the plain one. The Ingredients bundle is the official transformer's.
         hold = os.environ.get(REFERENCE_ADAPTER_ENV)
-        cast = cast_loras_from_env(os.environ.get(CAST_LORAS_ENV))  # post-S13 L1: the segment cast's identity LoRAs
+        cast = cast_loras_from_env(os.environ.get(CAST_LORAS_ENV))  # the segment cast's identity LoRAs
         if hold == HOLD_ENV_INGREDIENTS:
             bundle = select_ingredients_bundle(settings, cast_loras=cast)
         else:
@@ -207,7 +207,7 @@ def verify_ltx_bundle(expected_bundle_id: str):
     for f in bundle.identity:
         if f.source == "override":
             log.info("LTX override in use: %s -> %s (%d bytes, sha256 %s)", f.role, f.ref, f.bytes, f.sha256)
-        # Post-S13 L7: where each part is read from (the model folder it lies in; the id names only role and file).
+        # Where each part is read from (the model folder it lies in; the id names only role and file).
         log.info("LTX part %s (%s) loaded from %s", f.role, f.source, layout.shown(f.path, models))
     return bundle
 
@@ -223,7 +223,7 @@ def load_engine(bundle_id: str) -> Engine:
 
 
 def find_duration_head():
-    """Post-S13 D6: the verified duration head (optional; ``HeadState.path`` None says why there is none)."""
+    """The verified duration head (optional; ``HeadState.path`` None says why there is none)."""
     from i_am_the_director_now.models.duration_head import HeadState, find_head
     from i_am_the_director_now.settings import load_settings
 
@@ -242,7 +242,7 @@ _READ_CHUNK = 64 * 1024
 
 
 class Inbox:
-    """Request lines from stdin, read on their own thread (post-S13 W1), so the warm-up can see one waiting.
+    """Request lines from stdin, read on their own thread, so the warm-up can see one waiting.
 
     Items: a line (bytes ending in a newline), :data:`_TOO_LONG` for a line over ``MAX_LINE_BYTES`` (the rest of it
     is skipped) or an unterminated last line, and :data:`_EOF` once at the end of input. :meth:`pending` is true while
@@ -327,7 +327,7 @@ class Worker:
         )
 
     def warm_up(self, inbox: Inbox) -> int | None:
-        """Post-S13 W1: warm the engine now, yielding to the first waiting line; returns an exit code only when the
+        """Warm the engine now, yielding to the first waiting line; returns an exit code only when the
         worker must stop (a fatal device failure during the warm-up)."""
         warm = getattr(self.engine, "warm_up", None)
         if warm is None:
@@ -454,7 +454,7 @@ class Worker:
         return None
 
     def length(self, request: LengthRequest) -> None:
-        """Post-S13 D6: the duration head's prediction for one prompt; never fails the worker (a failure is the
+        """The duration head's prediction for one prompt; never fails the worker (a failure is the
         answer's ``failure``, and the app then uses the fallback length)."""
         started = time.perf_counter()
         try:

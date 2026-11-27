@@ -1,4 +1,4 @@
-"""Fragmented-MP4 view of a published action, for gapless playback (post-S13 E).
+"""Fragmented-MP4 view of a published action, for gapless playback.
 
 The player appends each segment to one Media Source Extensions buffer, which needs fragmented MP4
 (a browser cannot append a progressive ``moov``-first file). The published ``action.mp4`` stays the

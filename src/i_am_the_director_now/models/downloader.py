@@ -176,14 +176,14 @@ def sha256_file(path: Path) -> str:
 
 
 def local_path(bundle_dir: Path, item: LockedFile, spec: BundleSpec | None = None) -> Path:
-    """Where ``item`` goes in ``bundle_dir`` (post-S13 L7: its placement, e.g. a video model's part folder)."""
+    """Where ``item`` goes in ``bundle_dir`` (its placement, e.g. a video model's part folder)."""
     rel = spec.local(item.path) if spec is not None else item.path
     return bundle_dir.joinpath(*rel.split("/"))
 
 
 def place_download(bundle_dir: Path, item: LockedFile, spec: BundleSpec) -> None:
     """Move a file the Hub library wrote at its repository path to its placement (same folder tree: a rename) and
-    remove the repository folders it leaves empty (post-S13 L7)."""
+    remove the repository folders it leaves empty."""
     landed, target = local_path(bundle_dir, item), local_path(bundle_dir, item, spec)
     if landed == target or not landed.is_file():
         return
@@ -237,7 +237,7 @@ class BundleResult:
     bundle: LockedBundle
     fetched: list[str] = field(default_factory=list)
     fetched_bytes: int = 0
-    places: dict[str, Path] = field(default_factory=dict)  # post-S13 L7: where each file was verified
+    places: dict[str, Path] = field(default_factory=dict)  # where each file was verified
 
 
 def _gb(n: int) -> str:
@@ -255,7 +255,7 @@ def fetch_bundle(
     disk_free: Callable[[Path], int] = lambda p: shutil.disk_usage(p).free,
     found: Callable[[LockedFile], Path] | None = None,
 ) -> BundleResult:
-    """Make ``bundle_dir`` hold exactly-verified bytes for every file of ``spec``. ``found`` (post-S13 L7): where a
+    """Make ``bundle_dir`` hold exactly-verified bytes for every file of ``spec``. ``found``: where a
     file is now (its place in the layout, or an old layout's); a missing file is fetched into its place."""
     locked = lock.bundles.get(spec.name)
     if locked is None or not locked.covers(spec):
@@ -279,7 +279,7 @@ def fetch_bundle(
     to_fetch: list[LockedFile] = []
     result_places: dict[str, Path] = {}
     for item in locked.files:
-        # Post-S13 L7: a file verified where an earlier layout put it is kept there (never fetched again, never moved).
+        # A file verified where an earlier layout put it is kept there (never fetched again, never moved).
         path = found(item) if found is not None else local_path(bundle_dir, item, spec)
         problem = check_file(path, item)
         if problem is None:
@@ -340,12 +340,12 @@ def run_fetch(
     disk_free: Callable[[Path], int] = lambda p: shutil.disk_usage(p).free,
 ) -> int:
     """Fetch and verify each bundle independently; a failing bundle never blocks another. An optional bundle's
-    failure (post-S13 D6: the duration head) is reported as a warning and does not change the exit code."""
+    failure (the duration head) is reported as a warning and does not change the exit code."""
     lock = ModelLock.load(lock_path)
     manifest = read_bundle_manifest(manifest_path)
     codes: list[int] = []
     for spec in specs:
-        bundle_dir = downloaded_root.joinpath(*spec.directory.split("/"))  # post-S13 L6: a target folder
+        bundle_dir = downloaded_root.joinpath(*spec.directory.split("/"))  # a target folder
         records = {f.get("path"): f for f in (manifest.get(spec.name) or {}).get("files", [])}
 
         def found(item: LockedFile, spec: BundleSpec = spec, records: dict = records) -> Path:
@@ -357,7 +357,7 @@ def run_fetch(
             )
         except ModelAssetError as exc:
             manifest.pop(spec.name, None)
-            if spec.optional:  # post-S13 D6: reported, but the app runs without it (its documented fallback)
+            if spec.optional:  # reported, but the app runs without it (its documented fallback)
                 error(f"[models] {spec.name}: WARNING (optional, the app runs without it): {exc}")
                 continue
             error(f"[models] {spec.name}: ERROR: {exc}")

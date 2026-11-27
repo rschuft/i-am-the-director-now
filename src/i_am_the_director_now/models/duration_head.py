@@ -1,4 +1,4 @@
-"""The official LTX-2.5 duration head (post-S13 D6): pinned, fetched with the other bundles, optional.
+"""The official LTX-2.5 duration head: pinned, fetched with the other bundles, optional.
 
 * **Model.** ``model_patches/ltx-2.5-duration-head-bf16.safetensors`` of Lightricks/LTX-2.5 at the LTX bundle's
   revision ``49b093a`` (:data:`~.manifest.DURATION_HEAD`), 3,843,690 bytes, SHA-256 from the Hub's LFS record

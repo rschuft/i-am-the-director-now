@@ -1,8 +1,8 @@
-"""The Cast screen's face detector model (post-S13 L1a): YuNet, pinned, fetched and verified by the app.
+"""The Cast screen's face detector model: YuNet, pinned, fetched and verified by the app.
 
 * **Model.** ``face_detection_yunet_2023mar.onnx`` from the official OpenCV Zoo (MIT, Shiqi Yu), the Git LFS
   object last changed in opencv/opencv_zoo commit ``f12e1279`` (2023-06-06); its SHA-256 and size are the LFS
-  pointer's ``oid``/``size`` there. The dev identity yardstick (``dev/identity_eval/eval_models.py``, post-S13 I1)
+  pointer's ``oid``/``size`` there. The dev identity yardstick (``dev/identity_eval/eval_models.py``)
   pins the same file. No other model is involved: no person detector, no recognizer.
 * **Location.** The app-owned model area ``.local\\models\\downloaded\\face-detector\\`` (:attr:`Settings.
   face_detector_dir`); never the override folders.

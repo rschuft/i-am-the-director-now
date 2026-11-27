@@ -1,4 +1,4 @@
-"""The cast's rows (post-S13 L1a): actors, their photos, crop caption drafts and the LoRA slot's detections.
+"""The cast's rows: actors, their photos, crop caption drafts and the LoRA slot's detections.
 
 The cast is written by :class:`~..cast.library.CastLibrary` (its own writer, one lock), never by the scene
 runtime's critical section; both share the store's single connection, whose lock serializes every transaction.
@@ -18,7 +18,7 @@ PHOTO_COLUMNS = (
     "photo_id", "actor_id", "position", "file", "sha256", "width", "height", "faces_json", "box_json", "box_origin",
     "framing", "orientation", "crop_file", "crop_sha256", "crop_width", "crop_height", "upscaled", "view",
     "view_origin", "caption", "caption_origin", "caption_error", "created_at", "updated_at",
-    "portrait_json",  # post-S13 P1 (migration 19): a frame of a portrait rendered with the actor's LoRA; NULL: uploaded
+    "portrait_json",  # migration 19: a frame of a portrait rendered with the actor's LoRA; NULL: uploaded
 )  # fmt: skip
 _PHOTO_EDITABLE = frozenset(PHOTO_COLUMNS) - {"photo_id", "actor_id", "created_at", "updated_at"}
 _ACTOR_EDITABLE = frozenset({"name", "trigger", "trigger_origin", "lora_id", "lora_training"})

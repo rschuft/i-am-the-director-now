@@ -1,4 +1,4 @@
-"""Split a direction into its beats (post-S13 D6): one text-only request to the CPU director.
+"""Split a direction into its beats: one text-only request to the CPU director.
 
 A direction such as "she stands, walks to the window, then waves" asks for several actions in order. Each one becomes
 a PART: its own segment, with its own length (``recipe.LENGTH_*``), directed and rendered after the one before it.

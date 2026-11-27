@@ -1,4 +1,4 @@
-"""The Owner's model picks and the fallback chain of a slot (post-S13 U5; stdlib only).
+"""The Owner's model picks and the fallback chain of a slot (stdlib only).
 
 The Owner's requests of 2026-11-24: "if more than one override is present, allow the user to pick and default to the
 first found if no selection has been made", and "If no override is found (file disappears) fall back to the first one
@@ -31,18 +31,18 @@ ORDER_RULE = "case-insensitive name order"
 # The picker keys. Override slots use the slot's own name.
 LORA_KIND_PREFIX = "lora:"  # + an LTX LoRA kind that loads once (reference-adapter, reference-sheet)
 IMAGE_MODEL = "image-model"
-VIDEO_MODEL = "video-model"  # post-S13 L7: the video model folder (<tree>\video\<model>)
-DIRECTOR = "director"  # post-S13 L7: the language model folder the director runs (<tree>\language\<model>)
+VIDEO_MODEL = "video-model"  # the video model folder (<tree>\video\<model>)
+DIRECTOR = "director"  # the language model folder the director runs (<tree>\language\<model>)
 IMAGE_LORA_PREFIX = "image-lora:"  # + <family>:<role>
 # A LoRA switched on or off by hand (the Owner's scope addition of 2026-11-24: "The redo of the layout and the lora
 # directory structure should make it easier to provide default or override lora for either the image generation or the
 # video."): ``lora-on:<base>:<name>`` -> ``on`` | ``off``. Without one, what the app picks by role stays on (an LTX LoRA
 # loads; an image LoRA of a known role is chosen as before) and a LoRA of no known role stays off.
 LORA_ON_PREFIX = "lora-on:"
-# Post-S13 L8 (the Owner's decision of 2026-11-25: "pick use cases for lora in the settings, so we can toggle them on or
+# (the Owner's decision of 2026-11-25: "pick use cases for lora in the settings, so we can toggle them on or
 # off as needed"): an image LoRA is switched per use, ``lora-use:<model>:<name>:<use>`` -> ``on`` | ``off``
 # (``imagegen/detect.py`` USES). An image LoRA's old ``lora-on:<model>:<name>`` is read as the value of every use that
-# has no ``lora-use:`` key (but Fit, post-S13 F2: ``detect.NOT_CARRIED``),
+# has no ``lora-use:`` key (but Fit, ``detect.NOT_CARRIED``),
 # until the first per-use switch replaces it (``domain/models_in_use.set_pick``). The video
 # LoRAs keep ``lora-on:``.
 LORA_USE_PREFIX = "lora-use:"
@@ -92,7 +92,7 @@ def lora_switch_key(base: str, name: str) -> str:
 
 
 def lora_use_key(base: str, name: str, use: str) -> str:
-    """An image LoRA's per-use switch (post-S13 L8)."""
+    """An image LoRA's per-use switch."""
     return f"{LORA_USE_PREFIX}{base}:{name}:{use}"
 
 
@@ -129,8 +129,8 @@ def run_chain(
     refused: tuple[type[BaseException], ...], *, default: str = "the shipped default (no override)",
     reason: Callable[[BaseException], str] = str, keep_order: bool = False,
 ) -> Outcome[T]:
-    """Try ``picked`` (when it is a candidate), then every other candidate in :func:`order` (``keep_order``, post-S13
-    L7: in the given order, e.g. override files before system files); the first ``attempt`` that does not raise one of
+    """Try ``picked`` (when it is a candidate), then every other candidate in :func:`order` (``keep_order``:
+    in the given order, e.g. override files before system files); the first ``attempt`` that does not raise one of
     ``refused`` wins. Notes say what happened at every step."""
     ordered = list(candidates) if keep_order else order(candidates)
     notes: list[str] = []

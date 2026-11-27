@@ -77,8 +77,8 @@ class RenderResult:
     peak_vram_reserved_bytes: int
     vram_allocated_after_bytes: int
     vram_reserved_after_bytes: int
-    tone: dict | None = None  # post-S13 T1: the tone hold's report (only for a request with ``tone_hold``)
-    splice: dict | None = None  # post-S13 R1: the pinned tail's splice report (only for a request with ``tail``)
+    tone: dict | None = None  # the tone hold's report (only for a request with ``tone_hold``)
+    splice: dict | None = None  # the pinned tail's splice report (only for a request with ``tail``)
 
 
 class Engine(Protocol):
@@ -98,7 +98,7 @@ class Engine(Protocol):
 
 @dataclass(frozen=True)
 class WarmUpResult:
-    """Post-S13 W1: how an engine's warm-up ended (``engine.warm_up(should_stop)``, optional on an engine).
+    """How an engine's warm-up ended (``engine.warm_up(should_stop)``, optional on an engine).
 
     ``state``: ``done``, ``preempted`` (``should_stop`` became true: a request is waiting), ``stopped`` (a memory guard
     ended it; ``detail`` says which) or ``unsupported`` (``detail``: why this engine cannot warm up). ``parts``: each
@@ -112,7 +112,7 @@ class WarmUpResult:
 
 @dataclass(frozen=True)
 class LengthPrediction:
-    """Post-S13 D6: the duration head's raw prediction for one prompt (``seconds``), or why there is none."""
+    """The duration head's raw prediction for one prompt (``seconds``), or why there is none."""
 
     seconds: float | None
     failure: str | None

@@ -13,13 +13,13 @@ Runs once, before the scene runtime starts its lanes (so it is the only writer):
 2. **Interrupted work.** Every other revision not in a terminal phase was received, directed
    or rendering when the app stopped: it is marked failed with an "interrupted" error -
    non-publishable, its request kept verbatim as requested (it never becomes a beat or a
-   fact). An interrupted opening fails its epoch (a new upload starts again). Post-S13 W2: the
+   fact). An interrupted opening fails its epoch (a new upload starts again). The
    directions waiting in a ready scene's persisted queue (never on the GPU) are not interrupted:
    they wait again in their order, directed anew against the restored head (a direct prompt stays
    as typed). A direction whose render the stop interrupted is failed as before and, when
    directions wait behind it, holds the queue (a failed render keeps the queue: it does not
    advance past it until the user removes it). A queue kept by an earlier build does not exist
-   (``queue_json`` NULL): everything unfinished is interrupted exactly as before. Post-S13 W3: a
+   (``queue_json`` NULL): everything unfinished is interrupted exactly as before. A
    direction whose render the stop cut off is still marked interrupted (never resumed, never
    published), and a fresh render of it - a NEW revision with the same words, director setting,
    hold toggle and reference set - runs first in line when the queue resumes (once: an automatic
@@ -32,10 +32,10 @@ Runs once, before the scene runtime starts its lanes (so it is the only writer):
    the context rebuilt from SQLite (:meth:`~.store.SqliteSceneStore.scene_context`), so the
    scene plays again from its first segment and the next direction continues from the head
    action's tail, with the director input an uninterrupted run would have sent. A head that no longer verifies fails the epoch. The
-   scene's reference frame (post-S13 D5c: the opening anchor, or the result of the latest
+   scene's reference frame (the opening anchor, or the result of the latest
    requested appearance change) is re-derived from the records and verified the same way; one
    that no longer verifies is not restored (continuations then render without it, recorded). The
-   scene's reference images (post-S13 I4) are re-verified by SHA-256: one that is missing or altered
+   scene's reference images are re-verified by SHA-256: one that is missing or altered
    keeps its slot with that status, every later revision leaves it out and records why.
 5. **Ids** continue after the persisted counters and never below the ids in the media tree or
    in the asset journal (a reclaimed bundle's id is never reused).
@@ -117,12 +117,12 @@ class RecoveryReport:
     first_ids: dict[str, int]
     store: dict[str, Any]
     elapsed_ms: float
-    # Post-S13 I4: the restored scene's reference images (ids and hashes only; labels are never reported).
+    # The restored scene's reference images (ids and hashes only; labels are never reported).
     references: dict[str, Any] | None = None
-    # Post-S13 W2: the directions waiting again (queue order) and the failed or interrupted one they wait behind.
+    # The directions waiting again (queue order) and the failed or interrupted one they wait behind.
     waiting: tuple[int, ...] = ()
     held: int | None = None
-    # Post-S13 W3: the directions whose render the stop cut off: each runs again (a fresh render) when the queue resumes.
+    # The directions whose render the stop cut off: each runs again (a fresh render) when the queue resumes.
     reruns: tuple[int, ...] = ()
 
     def to_json(self) -> dict[str, Any]:
@@ -186,7 +186,7 @@ def adoption_problems(record: SessionRecord, info: PublishedInfo | None, session
     if info is None:
         return ["the published bundle is missing or does not verify"]
     if record.slot is not None or record.redo is not None:
-        # Post-S13 R1: a redo commits a take, never a head the scene was waiting for; one interrupted between its
+        # A redo commits a take, never a head the scene was waiting for; one interrupted between its
         # publish and its commit is left out (an orphan the reclaimer removes): the segment keeps its active take.
         return ["a redo's take is not adopted after a stop: the segment keeps its active take"]
     problems = []
@@ -243,7 +243,7 @@ def _adopt(store: SqliteSceneStore, record: SessionRecord, info: PublishedInfo, 
     return next_context_revision
 
 
-# --- the direction queue (post-S13 W2) --------------------------------------------------------------
+# --- the direction queue --------------------------------------------------------------
 
 # A waiting direction never reached the GPU: received, queued, being directed or directed.
 _WAITING_PHASES = frozenset({Phase.RECEIVED, Phase.QUEUED, Phase.DIRECTING, Phase.DIRECTED})
@@ -267,7 +267,7 @@ def _held_revision(store: SqliteSceneStore, session: SessionRow | None, queue: Q
 
 def _reruns(store: SqliteSceneStore, session: SessionRow | None, queue: QueueState | None,
             interrupted: list[SessionRecord]) -> list[tuple[SessionRecord, tuple[ReferenceImage, ...]]]:
-    """Post-S13 W3: the directions whose render the stop cut off and that run again, with the reference set each was
+    """The directions whose render the stop cut off and that run again, with the reference set each was
     made with: only in a ready scene of this build (a kept queue), never an automatic re-run that was cut off again
     (it holds the queue instead), and only when its set is known (kept per revision, or none: the implicit starting
     image)."""
@@ -313,7 +313,7 @@ def _reference_anchor(store: SqliteSceneStore, media: RecoverableMedia, session:
     a *requested* appearance anchor, else the committed anchor of the epoch's opening revision.
     """
     requested = context.appearance_origin == APPEARANCE_REQUESTED and context.appearance_revision
-    # Post-S13 R1: the opening's active take holds A0 (a redo of the opening may have replaced its first take).
+    # The opening's active take holds A0 (a redo of the opening may have replaced its first take).
     opening = store.active_takes(session.epoch).get(session.opening_revision, session.opening_revision)
     record = store.load_record(context.appearance_revision if requested else opening)
     if record is None or record.status is not Phase.PUBLISHED or record.epoch != session.epoch:
@@ -379,7 +379,7 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
             assert refreshed is not None
             session = refreshed
 
-    # 2. everything else that was in flight is interrupted (non-publishable) - except, post-S13 W2, the directions that
+    # 2. everything else that was in flight is interrupted (non-publishable) - except, the directions that
     #    were waiting in the scene's queue: they never reached the GPU, so they wait again (step 4).
     queue = store.live_queue(session.epoch) if session is not None else None
     keep: list[tuple[SessionRecord, QueuedDirection]] = []
@@ -393,7 +393,7 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
                 keep.append((record, dataclasses.replace(entry, references=verified_references(entry.references))))
     kept = {record.revision for record, _ in keep}
     unfinished = [r for r in unfinished if r.revision not in kept]
-    # Post-S13 W3: a direction whose render the stop cut off has not failed: it runs again first in line as a fresh
+    # A direction whose render the stop cut off has not failed: it runs again first in line as a fresh
     # render (a new revision, when the queue resumes); this one is marked interrupted like every other, never resumed.
     rerun = _reruns(store, session, queue, unfinished)
     rerun_ids = {record.revision for record, _ in rerun}
@@ -456,7 +456,7 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
         reruns = tuple(WaitingDirection(record, QueuedDirection(record.revision, verified_references(refs)))
                        for record, refs in rerun) if ready else ()  # fmt: skip
         waiting: tuple[WaitingDirection, ...] = ()
-        if keep and ready:  # post-S13 W2: the queue waits again, in order, directed anew against the restored head
+        if keep and ready:  # the queue waits again, in order, directed anew against the restored head
             waiting = tuple(WaitingDirection(_waiting_again(record), entry) for record, entry in keep)
             state = QueueState(session.epoch, tuple(entry for _, entry in keep), held)
             store.save_step(Step((), (), tuple(w.record for w in waiting), queue=(state,)))

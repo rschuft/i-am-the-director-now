@@ -1,4 +1,4 @@
-"""The model folder layout (post-S13 U5; image models rebuilt in L6; video and language models contained in L7; stdlib
+"""The model folder layout (image models rebuilt in L6; video and language models contained in L7; stdlib
 only, no I/O).
 
 The Owner's words of 2026-11-25 (L6): "If the system loads it, it doesn't go in the overrides directory. If I load it
@@ -22,8 +22,8 @@ model name.
                                                        ``retired\\`` and ``.staging\\`` inside)
 ``<tree>\\video\\<model>\\video-model.toml``              optional: ``base`` (the model it inherits missing parts from),
                                                        ``family``
-``downloaded\\video\\<model>\\training\\``                the checkpoint the trainer starts from for that model (post-S13
-                                                       T1: ``ltx-2.5``'s dev transformer, ``diffusion_models\\...``,
+``downloaded\\video\\<model>\\training\\``                the checkpoint the trainer starts from for that model
+                                                       (``ltx-2.5``'s dev transformer, ``diffusion_models\\...``,
                                                        verified by ``models/training_assets.py``); training only:
                                                        never a render part, never a LoRA, not in a bundle's identity
 ``<tree>\\language\\<model>\\``                          a language model (the director): its GGUF and its vision
@@ -50,16 +50,16 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 DOWNLOADED, OVERRIDES, IMAGE, LORA = "downloaded", "overrides", "image", "lora"
-VIDEO, LANGUAGE = "video", "language"  # post-S13 L7: the kinds a model folder lives under
-TRAINED = "trained"  # post-S13 L7: overrides\video\<model>\trained\<actor-n>\
+VIDEO, LANGUAGE = "video", "language"  # the kinds a model folder lives under
+TRAINED = "trained"  # overrides\video\<model>\trained\<actor-n>\
 TRAINED_RETIRED, TRAINED_STAGING = "retired", ".staging"  # inside trained\: never LoRAs themselves
-TRAINING = "training"  # post-S13 T1: downloaded\video\<model>\training\, the trainer's base checkpoint (not a part)
-SYSTEM, OVERRIDE = "system", "override"  # an entry's source: the system tree or the overlay (post-S13 L6)
+TRAINING = "training"  # downloaded\video\<model>\training\, the trainer's base checkpoint (not a part)
+SYSTEM, OVERRIDE = "system", "override"  # an entry's source: the system tree or the overlay
 LTX_FAMILY = "ltx"
 LTX_BASE = "ltx-2.5"
-SYSTEM_VIDEO_MODEL = LTX_BASE  # post-S13 L7: the system LTX model's folder name
-SYSTEM_LANGUAGE_MODEL = "gemma-4-E2B"  # post-S13 L7: the system director model's folder name
-TRAINING_BASE = LTX_BASE  # post-S13 L7: the video model the trainer trains for (LTX-2.5 dev, recipe.BASE_MODEL_LABEL)
+SYSTEM_VIDEO_MODEL = LTX_BASE  # the system LTX model's folder name
+SYSTEM_LANGUAGE_MODEL = "gemma-4-E2B"  # the system director model's folder name
+TRAINING_BASE = LTX_BASE  # the video model the trainer trains for (LTX-2.5 dev, recipe.BASE_MODEL_LABEL)
 # The LTX loader's component slots (models.overrides.LTX_SLOTS), as a video model's part folders.
 VIDEO_PARTS = ("transformer", "text_encoder", "video_vae", "audio_vae", "spatial_upscaler")
 VIDEO_MANIFEST = "video-model.toml"
@@ -115,7 +115,7 @@ def image_root(tree: Path) -> Path:
 
 
 def kind_root(models: Path, source: str, kind: str) -> Path:
-    """``<tree>\\<kind>\\`` (post-S13 L7: kind ``video``, ``language`` or ``image``)."""
+    """``<tree>\\<kind>\\`` (kind ``video``, ``language`` or ``image``)."""
     return tree_root(models, source) / kind
 
 
@@ -133,13 +133,13 @@ def video_lora_dir(models: Path, source: str, model: str) -> Path:
 
 
 def trained_dir(models: Path, model: str = TRAINING_BASE) -> Path:
-    """Where the actors' LoRAs trained on ``model`` live (post-S13 L7, Owner decision 2026-11-25): an override, since
+    """Where the actors' LoRAs trained on ``model`` live (Owner decision 2026-11-25): an override, since
     the Owner made them; never ``downloaded\\``."""
     return model_dir(models, OVERRIDE, VIDEO, model) / TRAINED
 
 
 def training_dir(models: Path, model: str = TRAINING_BASE) -> Path:
-    """The training-only checkpoint folder of video model ``model`` (post-S13 T1, Owner decision 2026-11-25:
+    """The training-only checkpoint folder of video model ``model`` (Owner decision 2026-11-25:
     ``.local\\models\\training-dev\\`` moved into the system model): ``downloaded\\video\\<model>\\training\\``. A system
     asset (pinned by the app, placed like the downloaded files), read only by the trainer; the model folder scan
     (``models/containment.py``) reads named part folders only, so it is never a render part or a LoRA."""
@@ -175,7 +175,7 @@ def shown(path: Path | str, models: Path) -> str:
 
 
 def place(source: str, *parts: str) -> str:
-    """A folder of the layout as the page shows it, without a models root (post-S13 R1b: what a user-facing text names
+    """A folder of the layout as the page shows it, without a models root (what a user-facing text names
     as the place for something, derived from these constants, never typed by hand): ``place(OVERRIDE, VIDEO, LTX_BASE,
     LORA)`` is ``.local\\models\\overrides\\video\\ltx-2.5\\lora\\``."""
     return "\\".join((".local", "models", OVERRIDES if source == OVERRIDE else DOWNLOADED, *parts)) + "\\"
@@ -200,24 +200,24 @@ def lora_name(folder: str, base: str) -> str:
 
 def legacy_lora_destination(models: Path, base: str, folder: str, source: str = OVERRIDE) -> str:
     """Where a LoRA folder of an old layout belongs (shown, never moved by the app): an LTX LoRA in its video model's
-    ``lora\\`` (post-S13 L7; ``source``: the system tree for one the app fetched), an image base's in its model."""
+    ``lora\\`` (``source``: the system tree for one the app fetched), an image base's in its model."""
     if base != LTX_BASE:
         return image_lora_destination(models, base, folder)
     return shown(video_lora_dir(models, source, base) / lora_name(folder, base), models)
 
 
 def video_part_destination(models: Path, part: str, source: str = OVERRIDE, model: str = SYSTEM_VIDEO_MODEL) -> str:
-    """Where an old LTX slot folder's files belong: ``<tree>\\video\\ltx-2.5\\<part>\\`` (post-S13 L7)."""
+    """Where an old LTX slot folder's files belong: ``<tree>\\video\\ltx-2.5\\<part>\\``."""
     return shown(video_part_dir(models, source, model, part), models)
 
 
 def language_destination(models: Path, model: str = SYSTEM_LANGUAGE_MODEL, source: str = OVERRIDE) -> str:
-    """Where an old director folder's files belong: ``<tree>\\language\\<model>\\`` (post-S13 L7)."""
+    """Where an old director folder's files belong: ``<tree>\\language\\<model>\\``."""
     return shown(model_dir(models, source, LANGUAGE, model), models)
 
 
 def image_lora_dir(models: Path, model: str, name: str, source: str = OVERRIDE) -> Path:
-    """An image model's LoRA folder: ``<tree>\\image\\<model>\\lora\\<name>`` (post-S13 L6)."""
+    """An image model's LoRA folder: ``<tree>\\image\\<model>\\lora\\<name>``."""
     return image_root(tree_root(models, source)) / model / LORA / name
 
 

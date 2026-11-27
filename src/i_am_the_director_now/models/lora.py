@@ -1,12 +1,12 @@
 """Launch-time LoRAs (I3): the LoRA slot, header-only validation and identity (stdlib only).
 
-Layout: one folder per LoRA in its video model's ``lora\\`` (post-S13 L7, :mod:`.layout`, :mod:`.containment`):
+Layout: one folder per LoRA in its video model's ``lora\\`` (:mod:`.layout`, :mod:`.containment`):
 ``.local\\models\\overrides\\video\\ltx-2.5\\lora\\<id>\\`` for the Owner's,
 ``.local\\models\\downloaded\\video\\ltx-2.5\\lora\\<id>\\`` for the app's own system downloads (Ingredients, Licon MSR
 V2); the earlier places, U5's
 ``.local\\models\\lora\\ltx-2.5\\<id>\\`` and I3's ``.local\\models\\overrides\\lora\\<id>\\``, keep working, flagged
 "move to". A folder holds exactly one
-``.safetensors`` file and optionally a ``manifest.toml``, or (post-S13 L1a) a ``.safetensors`` file put directly
+``.safetensors`` file and optionally a ``manifest.toml``, or a ``.safetensors`` file put directly
 in the folder (its id is the file name without the extension)::
 
     base_model = "LTX-2.5 distilled"   # reported as declared, never verified
@@ -16,7 +16,7 @@ in the folder (its id is the file name without the extension)::
     source = "https://..."               # provenance
     notes = "..."                        # free text
 
-**Detection** (post-S13 L1a; the manifest became optional, :func:`detect`). Every value the manifest does not give
+**Detection** (the manifest became optional, :func:`detect`). Every value the manifest does not give
 is read from the file's safetensors header: the ``kind`` (``reference-adapter`` when it carries the MSR
 ``reference_slot_embedding`` tensors; ``reference-sheet`` when its metadata has ``reference_downscale_factor``, as
 Lightricks' IC-LoRAs do; otherwise ``identity`` when it holds LoRA factor pairs only), the ``base_model`` (metadata
@@ -29,7 +29,7 @@ the file and what is missing. The app never writes into the override folders: wh
 its evidence (:attr:`LoraIdentity.detected`) and recorded in the app's own database (``lora_detections``).
 
 At most :data:`~..inference.recipe.LORA_MAX` LoRAs load: one reference adapter, one reference-sheet IC-LoRA
-(post-S13 I7, ``models/reference_sheet.py``) and two identity LoRAs (``recipe.LORA_MAX_PER_KIND``). Folders
+(``models/reference_sheet.py``) and two identity LoRAs (``recipe.LORA_MAX_PER_KIND``). Folders
 are taken in name order; one over a limit, or one that fails a check, is refused with its reason and the app
 starts without it. A reference-sheet LoRA is an ordinary factor-pair file (no extra tensors); like a reference
 adapter it is fused only into the identity-hold bundle that uses it (``resolver.select_bundle``).
@@ -77,7 +77,7 @@ LORA_DIR_ENV = "IATDN_LORA_DIR"  # test seam: one LTX LoRA folder in place of al
 MANIFEST_NAME = "manifest.toml"
 IDENTITY, REFERENCE_ADAPTER, REFERENCE_SHEET = "identity", "reference-adapter", "reference-sheet"
 KINDS = (IDENTITY, REFERENCE_ADAPTER, REFERENCE_SHEET)
-_REQUIRED = ("base_model", "strength", "kind")  # required before post-S13 L1a; now detected when absent
+_REQUIRED = ("base_model", "strength", "kind")  # required in older manifests; now detected when absent
 _ALLOWED = {*_REQUIRED, "trigger", "source", "notes"}
 DEFAULT_STRENGTH = 1.0
 NOT_DECLARED = "not declared (its factors fit the LTX-2.5 transformer)"
@@ -86,14 +86,14 @@ SHEET_METADATA = "reference_downscale_factor"
 LORA_SUFFIX = ".safetensors"
 _PARTIAL = (".part", ".partial", ".tmp", ".crdownload", ".download", ".incomplete", ".aria2")
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$")
-# Post-S13 P3: the files a TRAINED LoRA's folder may hold beside its .safetensors (``cast/lora_references.py``): the
+# The files a TRAINED LoRA's folder may hold beside its .safetensors (``cast/lora_references.py``): the
 # sidecar describing its actor and the reference image with its crop. Only the trained folder accepts them.
 TRAINED_SIDECAR_FILES = frozenset({"actor.json", "reference.png", "reference-crop.png"})
-TRAINED_ACTOR_KEY = "iatdn.actor_id"  # a trained LoRA's header names the actor it was trained for (post-S13 P3)
+TRAINED_ACTOR_KEY = "iatdn.actor_id"  # a trained LoRA's header names the actor it was trained for
 
 
 def person_lora(lora: Any) -> bool:
-    """Post-S13 L1c: a trained (person) LoRA: it lies in a trained folder, its header names its actor, or its folder
+    """A trained (person) LoRA: it lies in a trained folder, its header names its actor, or its folder
     holds the P3 sidecar (``actor.json``). Such a LoRA is fused only into the segments of the actor it is given to,
     never into every render, whether or not an actor has it now."""
     ref = str(getattr(lora, "ref", "") or "")
@@ -297,7 +297,7 @@ def inspect_file(header: SafetensorsHeader, model: dict[str, tuple[str, tuple[in
 
 
 def read_lora_manifest(path: Path) -> dict[str, Any]:
-    """The manifest's values, checked; a key it leaves out is detected from the header (post-S13 L1a)."""
+    """The manifest's values, checked; a key it leaves out is detected from the header."""
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
@@ -324,7 +324,7 @@ def read_lora_manifest(path: Path) -> dict[str, Any]:
 
 
 
-# --- detection (post-S13 L1a) ---------------------------------------------------------------------
+# --- detection ---------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -467,7 +467,7 @@ class LoraIdentity:
     trigger: str | None
     format: LoraFormat = field(compare=False)
     fuse_rule: str = recipe.LORA_FUSE_RULE
-    detected: tuple[tuple[str, str], ...] = field(default=(), compare=False)  # post-S13 L1a: field -> evidence
+    detected: tuple[tuple[str, str], ...] = field(default=(), compare=False)  # field -> evidence
 
     def identity_entry(self) -> list[Any]:
         return [self.id, self.ref, self.bytes, self.sha256, float(self.strength), self.kind, self.format.descriptor,
@@ -502,12 +502,12 @@ class LoraReport:
     reason: str | None = None
     manifest: dict[str, Any] | None = None
     format: str | None = None
-    kind: str | None = None  # post-S13 U5: known when the header checks passed (also for one over a limit)
+    kind: str | None = None  # known when the header checks passed (also for one over a limit)
 
 
 @dataclass(frozen=True)
 class LoraCandidate:
-    """One entry of a LoRA folder after its header checks (post-S13 U5): the LoRA, or why it is refused."""
+    """One entry of a LoRA folder after its header checks: the LoRA, or why it is refused."""
 
     name: str
     files: tuple[str, ...]
@@ -528,7 +528,7 @@ def _identity(lora_id: str, path: Path, manifest: dict[str, Any] | None,
               ref: str, foreign: Foreign | None = None) -> LoraIdentity:  # fmt: skip
     """Header checks and detection of one LoRA file (``manifest``: its folder's manifest.toml values, if any).
 
-    ``foreign`` (post-S13 U5): names the base folder of a LoRA for another model family (checked before the LTX
+    ``foreign``: names the base folder of a LoRA for another model family (checked before the LTX
     binding, so a Qwen LoRA in ``lora\\ltx-2.5\\`` says where it belongs instead of listing unbound targets)."""
     if sniff(path) != "safetensors":
         raise LoraRejected(f"{path.name} is not a safetensors file")
@@ -581,7 +581,7 @@ def _validate_file(
     path: Path, model: Callable[[], dict[str, tuple[str, tuple[int, ...]]]], sha256: Callable[[Path], str], ref_root: str,
     folders: set[str], foreign: Foreign | None = None,
 ) -> LoraIdentity:
-    """A ``.safetensors`` put directly in the slot (post-S13 L1a): its name is its id; everything is detected."""
+    """A ``.safetensors`` put directly in the slot: its name is its id; everything is detected."""
     lora_id = path.name[: -len(LORA_SUFFIX)]
     if not _ID_RE.match(lora_id):
         raise LoraRejected("the file name (without .safetensors) must be 1-64 letters, digits, spaces, '.', '_' or '-'")
@@ -595,8 +595,8 @@ def collect_loras(
     ref_root: str = "overrides/lora", *, group: str = "", foreign: Foreign | None = None,
     skip: frozenset[str] = frozenset(), extra_ok: frozenset[str] = frozenset(),
 ) -> list[LoraCandidate]:
-    """Every entry of a LoRA folder with its header checks (no limits applied; post-S13 U5). An absent folder: none.
-    ``skip`` (post-S13 L7): entry names (lower case) that are not LoRAs of this folder (an image base's old folder in
+    """Every entry of a LoRA folder with its header checks (no limits applied). An absent folder: none.
+    ``skip``: entry names (lower case) that are not LoRAs of this folder (an image base's old folder in
     overrides\\lora\\, reported by the image detection; a trained\\ folder's retired\\ and .staging\\)."""
     if not directory.is_dir():
         return []
@@ -634,7 +634,7 @@ def apply_limits(
     """The LoRAs that load from ``candidates`` (in their order) within the limits, and a report per candidate.
 
     ``already``: LoRAs loaded first elsewhere (they count towards the limits; their ids cannot be taken again).
-    ``picks`` (post-S13 U5): kind -> the candidate name the Owner picked for a kind that loads once (the reference
+    ``picks``: kind -> the candidate name the Owner picked for a kind that loads once (the reference
     adapter, the reference-sheet LoRA): it takes the kind's place when it passed its checks; otherwise, and with no
     pick, the first found (the candidates' order) does. The LoRAs load in the candidates' order either way.
     """
@@ -688,7 +688,7 @@ def select_loras(
 
     ``model()`` returns the transformer model keys (:func:`transformer_model_keys`); ``sha256``
     hashes a file (cached by the caller). An absent or empty folder loads nothing. ``already``: LoRAs another folder
-    loaded first (post-S13 L1b: the override slot before the trained LoRAs); they count towards the limits and their
+    loaded first (the override slot before the trained LoRAs); they count towards the limits and their
     ids cannot be taken again.
     """
     loras, reports = apply_limits(collect_loras(directory, model, sha256, ref_root), already)

@@ -1,6 +1,6 @@
-"""Model overrides (S11; contained per model since post-S13 L7): header-only validation, file identity and bundle ids.
+"""Model overrides (S11; contained per model): header-only validation, file identity and bundle ids.
 
-Post-S13 L7 (the Owner's decisions of 2026-11-25; ``models/layout.py``, ``models/containment.py``): a video model is
+(the Owner's decisions of 2026-11-25; ``models/layout.py``, ``models/containment.py``): a video model is
 ``<tree>\\video\\<model>\\<slot>\\`` and a language model ``<tree>\\language\\<model>\\``, the overrides tree overlaying the
 system tree part by part (:func:`select_video`, :func:`select_language`); its LoRAs are in its ``lora\\<name>\\`` and the
 actors' trained LoRAs in ``overrides\\video\\<model>\\trained\\`` (:func:`select_lora_slot`). The S11 slot folders below are
@@ -20,11 +20,11 @@ Slot                    Holds
 ``spatial_upscaler\\``   one LTX-2.5 x2 latent spatial upscaler ``.safetensors`` (+ optional manifest)
 ======================  =====================================================================
 
-Post-S13 U5 (the Owner's requests of 2026-11-24, :mod:`.layout`): the LTX LoRAs moved to
+(the Owner's requests of 2026-11-24, :mod:`.layout`): the LTX LoRAs moved to
 ``.local\\models\\lora\\ltx-2.5\\`` from ``overrides\\lora\\`` (launch-time LoRAs, I3: validated in :mod:`.lora` and
-fused into the transformer at its RAM fill); since post-S13 L7 they live in their video model's ``lora\\``
+fused into the transformer at its RAM fill); they now live in their video model's ``lora\\``
 (``<tree>\\video\\ltx-2.5\\lora\\``, :mod:`.containment`), and both earlier places keep working, flagged "move to <new
-path>". Post-S13 L6: image-edit models live in
+path>". Image-edit models live in
 ``overrides\\image\\<model>\\`` (by hand) overlaid on ``downloaded\\image\\<model>\\`` (the app's), their LoRAs inside
 them (detected by ``imagegen.detect``, never adopted here).
 
@@ -57,7 +57,7 @@ otherwise it is refused with a reason, and a slot with nothing usable keeps the 
   the director starts on the default instead.
 * ``IATDN_DISABLE_OVERRIDES`` (:func:`disabled_slots`) makes a launch ignore override slots while
   their files stay in place (testing against the defaults): ``1``/``true``/``all`` ignores every
-  override slot (:data:`OVERRIDE_SLOTS`) and, since post-S13 L6, the whole image overlay (``image``: the image-edit
+  override slot (:data:`OVERRIDE_SLOTS`) and the whole image overlay (``image``: the image-edit
   models and their LoRAs under ``overrides\\image\\`` and in the old places; the system's ``downloaded\\image\\`` stays);
   the LTX LoRAs stay on (``lora\\ltx-2.5\\`` is no override folder; L7 contains the video model's LoRAs). A
   comma-separated list of names (``director``, ``transformer,text_encoder``, ``image``) ignores only those (``lora``
@@ -69,7 +69,7 @@ otherwise it is refused with a reason, and a slot with nothing usable keeps the 
   different file acceptable.
 
 Identity. Each effective bundle id is ``<label>@<12 hex>``: the SHA-256 of a canonical JSON
-identity - every selected file's role, source (default/override), name (post-S13 L7, :func:`part_ref`: the lock's
+identity - every selected file's role, source (default/override), name (:func:`part_ref`: the lock's
 ``downloaded/<bundle>/<repository path>``, else ``<tree>/<slot>/<file name>``, never the folder it is in), byte size and
 SHA-256 (and, for a file decoded at load, its format descriptor and the decoder version), plus
 the LTX upstream commit, recipe id and quantization policy (GPU) or the llama.cpp build
@@ -125,17 +125,17 @@ DIRECTOR_SLOT = "director"
 LTX_SLOTS: dict[str, str] = dict(
     zip(("transformer", "text_encoder", "video_vae", "audio_vae", "spatial_upscaler"), LTX.files, strict=True)
 )
-OVERRIDE_SLOTS = (DIRECTOR_SLOT, *LTX_SLOTS)  # the override slots of the bundles (post-S13 U5)
+OVERRIDE_SLOTS = (DIRECTOR_SLOT, *LTX_SLOTS)  # the override slots of the bundles
 SLOTS = (*OVERRIDE_SLOTS, LORA_SLOT)
-# Post-S13 L1c: the image-edit models for the Cast's reference sheets (``imagegen/detect.py``). Not part of any
+# The image-edit models for the Cast's reference sheets (``imagegen/detect.py``). Not part of any
 # bundle and never adopted here: known, so it is not reported as an unknown folder.
 IMAGE_SLOT = "image"
-TRAINED_SLOT = "trained"  # post-S13 L7: the actors' trained LoRAs (overrides\video\<model>\trained\)
-OVERRIDE_LORA = "overrides-lora"  # post-S13 L7: the LoRAs under overrides\ (a video model's lora\, the old overrides\lora)
-KNOWN_FOLDERS = (*SLOTS, IMAGE_SLOT, layout.VIDEO, layout.LANGUAGE)  # post-S13 L7: + video, language
-# Every name IATDN_DISABLE_OVERRIDES accepts (post-S13 L6: + image; L7: + trained, overrides-lora).
+TRAINED_SLOT = "trained"  # the actors' trained LoRAs (overrides\video\<model>\trained\)
+OVERRIDE_LORA = "overrides-lora"  # the LoRAs under overrides\ (a video model's lora\, the old overrides\lora)
+KNOWN_FOLDERS = (*SLOTS, IMAGE_SLOT, layout.VIDEO, layout.LANGUAGE)  # + video, language
+# Every name IATDN_DISABLE_OVERRIDES accepts (+ image; L7: + trained, overrides-lora).
 DISABLE_NAMES = (*SLOTS, IMAGE_SLOT, TRAINED_SLOT, OVERRIDE_LORA)
-# What IATDN_DISABLE_OVERRIDES=1 ignores: the whole overlay (post-S13 L7, the Owner's brief: video, image, language and
+# What IATDN_DISABLE_OVERRIDES=1 ignores: the whole overlay (the Owner's brief: video, image, language and
 # the LoRAs under overrides\, the trained ones included); the system tree's LoRAs and U5's lora\ltx-2.5\ stay.
 DISABLE_ALL = (*OVERRIDE_SLOTS, IMAGE_SLOT, TRAINED_SLOT, OVERRIDE_LORA)
 DECODED_SLOTS = ("transformer", "text_encoder")  # slots whose override may be decoded at load
@@ -152,7 +152,7 @@ MANIFEST_NAME = "manifest.toml"
 PARTIAL_SUFFIXES = (".part", ".partial", ".tmp", ".crdownload", ".download", ".incomplete", ".aria2")
 
 SELECTED, REJECTED, DISABLED = "selected", "rejected", "disabled"
-OFF = "off"  # post-S13 U5: a LoRA the Owner switched off (Settings > Models in use)
+OFF = "off"  # a LoRA the Owner switched off (Settings > Models in use)
 SWITCHED_OFF = "switched off in Settings → Models → Models in use"
 SWITCHED_OFF_DEFAULT = "off by default (a system LoRA of no known role): switch it on in Settings → Models"
 DISABLE_ENV = "IATDN_DISABLE_OVERRIDES"
@@ -235,7 +235,7 @@ class FileIdentity:
     sha256: str
     format: str = NATIVE_FORMAT  # weight-format descriptor (weight_formats); a default file is native
     weight_format: WeightFormat | None = field(default=None, compare=False, repr=False)
-    # Post-S13 Q1b: a text encoder without its own Gemma configuration is built from the default text encoder's
+    # A text encoder without its own Gemma configuration is built from the default text encoder's
     # configuration and packed tokenizer/processor assets (this file, whose sha256 joins the identity).
     assets_from: Path | None = None
     assets_sha256: str | None = None
@@ -273,7 +273,7 @@ class SlotReport:
     manifest: dict[str, Any] | None = None
     problems: tuple[str, ...] = ()  # extra findings (none since I3; kept for the report shape)
     format: str | None = None  # the weight format of a selected LTX override
-    # Post-S13 U5: the slot's candidates (case-insensitive name order), the Owner's pick, the one adopted and the notes
+    # The slot's candidates (case-insensitive name order), the Owner's pick, the one adopted and the notes
     # of its fallback chain (picks.run_chain); a LoRA's kind (when its header told it) and where an entry of the old
     # layout belongs.
     candidates: tuple[str, ...] = ()
@@ -282,7 +282,7 @@ class SlotReport:
     notes: tuple[str, ...] = ()
     kind: str | None = None
     move_to: str | None = None
-    # Post-S13 L7: the folder of the entry used as the page shows it, its source (system | override | lora | trained) and
+    # The folder of the entry used as the page shows it, its source (system | override | lora | trained) and
     # each candidate (name, shown path, source) a picker offers.
     where: str | None = None
     source: str | None = None
@@ -327,26 +327,26 @@ class SelectedBundle:
     slots: tuple[SlotReport, ...] = ()
     identity_extra: dict[str, str] = field(default_factory=dict)
     loras: tuple[LoraIdentity, ...] = ()  # the LoRAs FUSED into this bundle (I3); see ``cast_loras`` for the order
-    # Post-S13 I5b: the slot's reference adapter, fused only into the identity-hold bundle
+    # The slot's reference adapter, fused only into the identity-hold bundle
     # (select_bundle(reference_adapter=True)); listed here in both, so the app knows it can offer it.
     reference_adapter: LoraIdentity | None = None
-    # Post-S13 I7: the slot's reference-sheet IC-LoRA, fused only into the Ingredients identity-hold bundle
+    # The slot's reference-sheet IC-LoRA, fused only into the Ingredients identity-hold bundle
     # (select_bundle(reference_sheet=True)); listed in every bundle, like the reference adapter.
     reference_sheet: LoraIdentity | None = None
-    # Post-S13 U5: the Owner's picks this bundle was selected with (picker key -> candidate name; part of no id).
+    # The Owner's picks this bundle was selected with (picker key -> candidate name; part of no id).
     picks: dict[str, str] = field(default_factory=dict)
-    # Post-S13 L7: the video or language model folder it was selected from (None: the system default as downloaded,
+    # The video or language model folder it was selected from (None: the system default as downloaded,
     # every model refused) and every model found (models.containment; part of no id).
     model: str | None = None
     catalog: tuple[Any, ...] = field(default=(), compare=False, repr=False)
-    # Post-S13 L1 (the Owner's decision R1, "a LoRA enters a scene only with its cast actor"): every identity LoRA the
+    # The Owner's decision "a LoRA enters a scene only with its cast actor": every identity LoRA the
     # selection loaded, in load order. Only the ones in ``loras`` are fused into this bundle (those of the actors of the
     # segments that render on it and, L1b, those given to no actor; ``resolver.with_cast``); the others are part of no
     # id.
     cast_loras: tuple[LoraIdentity, ...] = ()
 
     def selection_notes(self) -> list[str]:
-        """Every fallback/pick note and "move to" flag of this selection (recorded with each render, post-S13 U5)."""
+        """Every fallback/pick note and "move to" flag of this selection (recorded with each render)."""
         notes = []
         for s in self.slots:
             notes += [f"{s.slot}: {n}" for n in s.notes]
@@ -539,7 +539,7 @@ def validate_ltx_file(
     """Header-only checks of one LTX override against the default components.
 
     Returns its manifest, its weight format and whether it borrows the default's Gemma configuration and packed
-    tokenizer/processor assets (a text encoder without its own ``gemma_config``, post-S13 Q1b): then only its weights
+    tokenizer/processor assets (a text encoder without its own ``gemma_config``): then only its weights
     are compared, and they must equal the default's weight structure exactly (names, shapes, decoded dtypes).
     """
     kind = sniff(path)
@@ -604,11 +604,11 @@ def packed_asset_names(default: dict[str, tuple[str, tuple[int, ...]]]) -> froze
     return frozenset(n for n, (dtype, shape) in default.items() if _packed(dtype, tuple(shape)))
 
 
-TRAINED_REF_ROOT = "training/loras"  # how a trained LoRA's file was shown before post-S13 L7 (old records only)
+TRAINED_REF_ROOT = "training/loras"  # how a trained LoRA's file was shown in older records
 LORA_PICK_KINDS = (REFERENCE_ADAPTER, REFERENCE_SHEET)  # the LTX LoRA kinds that load once: the Owner can pick (U5)
-REPLACED = "replaced"  # post-S13 L7: a LoRA whose name a higher folder of the model has too (that one is used)
+REPLACED = "replaced"  # a LoRA whose name a higher folder of the model has too (that one is used)
 TRAINED_SKIP = frozenset({layout.TRAINED_RETIRED, layout.TRAINED_STAGING})
-TRAINED_FAMILY_KEY = "iatdn.family"  # post-S13 L7: written by training/export.py
+TRAINED_FAMILY_KEY = "iatdn.family"  # written by training/export.py
 TRAINED_BASE_KEY = "iatdn.base_video_model"
 
 
@@ -617,7 +617,7 @@ def lora_pick_key(kind: str) -> str:
 
 
 def default_on(kind: str | None, source: str) -> bool:
-    """Whether an LTX LoRA nobody switched loads (post-S13 L7, L6's rule): one of a known role (Ingredients, MSR: its role
+    """Whether an LTX LoRA nobody switched loads (L6's rule): one of a known role (Ingredients, MSR: its role
     decides when it is used) and one under overrides\\ (the overlay is used when it is there); a system LoRA of no
     known role stays off until switched on. U5's lora\\ltx-2.5\\ (an old layout) keeps its U5 default: on."""
     return kind in LORA_PICK_KINDS or source != layout.SYSTEM
@@ -661,14 +661,14 @@ def select_lora_slot(
     ``transformer()`` is the default transformer's header: every transformer override decodes to its exact names and
     shapes, so LoRA targets bind the same way on either.
 
-    ``folders`` (post-S13 L7, ``models.containment.VideoModel.loras``): the model's LoRA folders in reading order (its
+    ``folders`` (``models.containment.VideoModel.loras``): the model's LoRA folders in reading order (its
     override's ``lora\\``, the old places, its system copy's, its base's); without one, the system model's
     (:func:`ltx_lora_folders`). A LoRA name a higher folder has too is ``replaced``. ``picks`` (``lora:<kind>`` -> name)
     chooses among the kinds that load once; ``lora-on:ltx-2.5:<name>`` switches a LoRA on or off (default:
     :func:`default_on`). ``foreign`` names the base folder of a LoRA for another model (a family mismatch is not used).
 
-    ``trained``: the actors' trained LoRAs, ``(video model, its trained\\ folder, that model's family)`` each (post-S13
-    L7; a bare folder: the training base's), read after the LoRA folders with the same checks and within the same
+    ``trained``: the actors' trained LoRAs, ``(video model, its trained\\ folder, that model's family)`` each
+    (a bare folder: the training base's), read after the LoRA folders with the same checks and within the same
     limits, offered only when trained on a model of ``family``; ``IATDN_DISABLE_OVERRIDES`` with ``lora`` disables the
     LoRA folders, ``trained`` the trained LoRAs (never listed then).
     """
@@ -739,13 +739,13 @@ def select_lora_slot(
             trained = [(layout.TRAINING_BASE, Path(trained), layout.LTX_FAMILY)]
         more: list[LoraCandidate] = []
         # W4: where each trained LoRA really is (its model's trained\<id>\), for the page; the slot name alone says
-        # nothing about the folder (the page showed the folder of before post-S13 L7 for a refused one).
+        # nothing about the folder (the page showed an older folder for a refused one).
         trained_where: dict[int, str] = {}
         for base, folder, its_family in trained:
             try:
                 found = collect_loras(Path(folder), model, hashes.sha256, f"overrides/video/{base}/{layout.TRAINED}",
                                       group="trained", skip=TRAINED_SKIP,
-                                      extra_ok=TRAINED_SIDECAR_FILES)  # post-S13 P3: its actor and reference image  # fmt: skip
+                                      extra_ok=TRAINED_SIDECAR_FILES)  # its actor and reference image  # fmt: skip
             except OSError as exc:
                 reports.append(SlotReport("trained", REJECTED, (), f"unreadable: {exc}",
                                           where=_trained_spot(Path(folder), models)))  # fmt: skip
@@ -780,7 +780,7 @@ def _trained_spot(path: Path, models: Path) -> str:
 
 
 def _trained_family_problem(c: LoraCandidate, base: str, its_family: str | None, family: str) -> str | None:
-    """Why a trained LoRA is not offered for a model of ``family`` (post-S13 L7: the family it was trained on, from its
+    """Why a trained LoRA is not offered for a model of ``family`` (the family it was trained on, from its
     own header, else from the model folder it lives in), or None."""
     recorded = None
     if c.lora is not None:
@@ -799,7 +799,7 @@ def _trained_family_problem(c: LoraCandidate, base: str, its_family: str | None,
 
 def _pick_reports(candidates: list[LoraCandidate], loaded: tuple[LoraIdentity, ...],
                   kind_picks: dict[str, str]) -> list[SlotReport]:  # fmt: skip
-    """One report per LoRA kind that loads once (post-S13 U5): its candidates, the pick, the one loaded and the notes
+    """One report per LoRA kind that loads once: its candidates, the pick, the one loaded and the notes
     of the chain (the pick gone or refused: the first found)."""
     reports = []
     for kind in LORA_PICK_KINDS:
@@ -906,7 +906,7 @@ def _lazy(read: Callable[[Path], Any], path: Path) -> Callable[[], Any]:
 
 
 def part_ref(source: str, slot: str, name: str) -> str:
-    """A part file's name in a bundle's identity (post-S13 L7): its tree, its role's slot and its file name - never the
+    """A part file's name in a bundle's identity: its tree, its role's slot and its file name - never the
     model folder it is in, so moving a model's files between layouts or model folders keeps its bundle id (the
     S11-U5 refs ``overrides/<slot>/<file>`` are exactly these)."""
     return f"{'overrides' if source == layout.OVERRIDE else 'downloaded'}/{slot}/{name}"
@@ -937,7 +937,7 @@ def _options(parts: Iterable[Any]) -> tuple[tuple[str, str, str], ...]:
 
 @dataclass(frozen=True)
 class ModelChoice:
-    """What a video or language model selection chose (post-S13 L7): the files by role, the reports, the model's name
+    """What a video or language model selection chose: the files by role, the reports, the model's name
     (None: every candidate refused, the system default) and every model found (for Settings > Models)."""
 
     files: dict[str, FileIdentity]
@@ -950,7 +950,7 @@ def select_video(
     models: Path, lock: dict[str, FileIdentity], hashes: HashCache, disabled: frozenset[str] = frozenset(),
     picks: dict[str, str] | None = None,
 ) -> ModelChoice:
-    """The video model and its part files (post-S13 L7, ``models/containment.py``).
+    """The video model and its part files (``models/containment.py``).
 
     ``lock``: role -> the system ``ltx-2.5`` model's verified file. The model: the Owner's pick (``video-model``), else
     the first found (override models first), else the next usable one, else the system default (the lock's files).
@@ -1038,7 +1038,7 @@ def select_language(
     models: Path, lock: dict[str, FileIdentity], hashes: HashCache, disabled: frozenset[str] = frozenset(),
     picks: dict[str, str] | None = None,
 ) -> ModelChoice:
-    """The language model the director runs and its two files (post-S13 L7): the Owner's pick (``director``), else the
+    """The language model the director runs and its two files: the Owner's pick (``director``), else the
     first found (override models first), else the next usable one, else the system default (the lock's pair). A pair
     other than the lock's passes :func:`validate_director_pair` against it; the director's startup probe has the last
     word (``steering.director.start_director_service``)."""

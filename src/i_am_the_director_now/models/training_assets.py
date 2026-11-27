@@ -1,11 +1,11 @@
-"""Training-only model assets (post-S13 L1b): the LTX-2.5 dev transformer actor LoRAs are trained on.
+"""Training-only model assets: the LTX-2.5 dev transformer actor LoRAs are trained on.
 
 * **Asset.** ``diffusion_models/ltx-2.5-22b-dev-transformer-bf16.safetensors`` of Lightricks/LTX-2.5 at the revision of
   the app's LTX bundle (``models.lock.json`` ``ltx``), 42,018,190,584 bytes, SHA-256 from the Hub's LFS record
   (verified against the bytes on the target machine, 2026-11-22). Gated like the rest of LTX-2.5 (the LTX-2 Community
   License). The app renders with the distilled transformer; LoRAs are trained on the dev model, as upstream does.
 * **Location.** ``.local\\models\\downloaded\\video\\ltx-2.5\\training\\diffusion_models\\``
-  (:attr:`Settings.training_models_dir`, ``models.layout.training_dir``; post-S13 T1, the Owner's decision of
+  (:attr:`Settings.training_models_dir`, ``models.layout.training_dir``; the Owner's decision of
   2026-11-25: contained in the system video model it trains for, before T1 ``.local\\models\\training-dev\\``, which is
   no longer read), never the override folders and never a render part. The text encoder and the video VAE the trainer
   also needs are the downloaded LTX bundle's own (``.local\\models\\downloaded\\video\\ltx-2.5``), read-only.

@@ -1,4 +1,4 @@
-"""Prompting guidance for the director, composed per request by task and by model (post-S13 PE).
+"""Prompting guidance for the director, composed per request by task and by model.
 
 A director request that writes text for another model (today: the end-frame hold's end state, which FLUX.2 [klein]
 edits into an end still) is its shipped request text followed by short guides, chosen automatically:
@@ -46,8 +46,8 @@ HOLD_END_STILL = "hold-end-still"  # the end-frame hold's end state (single pict
 DRAFT_RESTYLE = "draft-restyle"  # a draft frame restyled to the opening's look (two pictures; dev only)
 SHEET_VIEWS = "sheet-views"  # reference sheet views (fixed templates today; the guide is reference text)
 VIDEO_DIRECTION = "video-direction"  # LTX action prompts (not wired)
-START_FIT = "start-fit"  # post-S13 S1: the starting image's Fit edit prompt (a template the job fills, not a guide)
-START_GENERATE = "start-generate"  # post-S13 S1: the starting image's Generate prompt (likewise)
+START_FIT = "start-fit"  # the starting image's Fit edit prompt (a template the job fills, not a guide)
+START_GENERATE = "start-generate"  # the starting image's Generate prompt (likewise)
 TASKS = (HOLD_END_STILL, DRAFT_RESTYLE, SHEET_VIEWS, VIDEO_DIRECTION, START_FIT, START_GENERATE)
 LTX_FAMILY = "ltx"  # the video model's guide (models/ltx.md)
 

@@ -26,7 +26,7 @@ Eligibility comes from references, never from age (architecture "Storage" contra
   oldest revision first, only while the tree is above the ceiling. History rows (instructions,
   prompts) stay in SQLite without their video files.
 
-Post-S13 X1: media the user deleted is a ``retiring`` row whose note starts with :data:`USER_DELETED_NOTE` (the
+Media the user deleted is a ``retiring`` row whose note starts with :data:`USER_DELETED_NOTE` (the
 delete's own transaction marks it, with its scene rows already gone): like any retiring row it is removed by the next
 run, which the runtime starts right after the delete - unless a browser lease (playing, exporting) or a running job's
 server hold keeps it, exactly as above; then it stays (never served again) and goes in the first run after that hold
@@ -64,7 +64,7 @@ REPORT_LIMIT = 16
 _UPLOAD_FILE_RE = re.compile(r"^(upload_[0-9a-f]{16})\.png$")
 _JOB_RE = re.compile(r"^e(\d+)-r(\d+)-")
 _LIVE_STATES = ("active", "published", "orphan")
-USER_DELETED_NOTE = "deleted by the user"  # persistence.store.USER_DELETED_NOTE (post-S13 X1)
+USER_DELETED_NOTE = "deleted by the user"  # persistence.store.USER_DELETED_NOTE
 
 
 class UnsafePath(RuntimeError):

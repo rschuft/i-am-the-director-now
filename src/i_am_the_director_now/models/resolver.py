@@ -40,7 +40,7 @@ from i_am_the_director_now.models.overrides import (
 from i_am_the_director_now.settings import Settings
 from i_am_the_director_now.models.lora import IDENTITY, REFERENCE_ADAPTER, REFERENCE_SHEET
 
-TRANSFORMER_SLOT = "transformer"  # the override slot an Ingredients scene does without (post-S13 I8)
+TRANSFORMER_SLOT = "transformer"  # the override slot an Ingredients scene does without
 
 
 class BundleUnavailableError(RuntimeError):
@@ -65,7 +65,7 @@ def resolve_bundle(settings: Settings, name: str) -> ResolvedBundle:
             f'"{settings.repo_root / "scripts" / "bootstrap.ps1"}" -Models'
         )
     spec = BUNDLE_SPECS[name]
-    # Post-S13 L7: each file where the layout puts it (downloaded/video/ltx-2.5/<slot>/, downloaded/language/
+    # Each file where the layout puts it (downloaded/video/ltx-2.5/<slot>/, downloaded/language/
     # gemma-4-E2B/), else where the manifest recorded it, else U5's folder (an old layout that keeps working).
     files = {f["path"]: local_file(settings.models_downloaded_dir, spec, f["path"], f) for f in entry["files"]}
     if tuple(files) != spec.files:
@@ -118,21 +118,21 @@ def select_bundle(
     ``disabled`` are the override slots to ignore; ``None`` reads ``IATDN_DISABLE_OVERRIDES``
     (:func:`~.overrides.disabled_slots`, which raises on an unknown value).
 
-    ``reference_adapter`` (post-S13 I5b): fuse the LoRA slot's reference-adapter LoRA too (the identity-hold
+    ``reference_adapter``: fuse the LoRA slot's reference-adapter LoRA too (the identity-hold
     bundle). Without it the adapter is only recorded (``SelectedBundle.reference_adapter``): neither fused nor
     part of the bundle id, so with identity hold off the bundle is exactly the one without the adapter folder.
-    Post-S13 L1 (the Owner's decision R1): identity LoRAs are loaded (``SelectedBundle.cast_loras``) but fused only
+    The Owner's decision: identity LoRAs are loaded (``SelectedBundle.cast_loras``) but fused only
     when named in ``cast_loras`` (the identity LoRAs of a segment's cast actors, :func:`with_cast`); without it the
     bundle has none, and its id is exactly that of a selection without identity LoRAs.
 
-    ``reference_sheet`` (post-S13 I7): the same for the slot's reference-sheet IC-LoRA (the Ingredients
+    ``reference_sheet``: the same for the slot's reference-sheet IC-LoRA (the Ingredients
     identity-hold bundle); recorded as ``SelectedBundle.reference_sheet`` either way. At most one of the two
     identity-hold LoRAs is fused into a bundle.
 
-    ``official_transformer`` (post-S13 I8): the downloaded (official) transformer instead of a transformer override,
+    ``official_transformer``: the downloaded (official) transformer instead of a transformer override,
     every other slot as usual (the scene bundle of an Ingredients scene: :func:`select_ingredients_bundle`).
 
-    ``picks`` (post-S13 U5): the Owner's picks (picker key -> candidate name, :mod:`.picks`); ``None`` reads
+    ``picks``: the Owner's picks (picker key -> candidate name, :mod:`.picks`); ``None`` reads
     ``IATDN_MODEL_PICKS`` (how the GPU worker gets the app's). Each slot's chain: the pick, else the first usable
     candidate, else the default.
     """
@@ -155,13 +155,13 @@ def select_bundle(
         hashes = HashCache(hash_cache_file(settings))
         defaults = {role: f.path for role, f in files.items()}
         models = layout.models_root(settings)
-        if name == "ltx":  # post-S13 L7: the video model (models/containment.py), its parts overlaid
+        if name == "ltx":  # the video model (models/containment.py), its parts overlaid
             choice = select_video(models, dict(files), hashes, disabled, picks)
         else:
             choice = select_language(models, dict(files), hashes, disabled, picks)
         adopted, reports, catalog = dict(choice.files), choice.reports, choice.catalog
         chosen_model = None if choice.model is None else choice.model.name
-        for role, f in adopted.items():  # post-S13 Q1b: borrowed Gemma assets are part of the identity
+        for role, f in adopted.items():  # borrowed Gemma assets are part of the identity
             if f.assets_from is not None:
                 adopted[role] = replace(f, assets_sha256=files[role].sha256)
         if name == "ltx":
@@ -182,7 +182,7 @@ def select_bundle(
         hashes.save()
     adapters = [lora for lora in loras if lora.kind == REFERENCE_ADAPTER]
     sheets = [lora for lora in loras if lora.kind == REFERENCE_SHEET]
-    cast = tuple(lora for lora in loras if lora.kind == IDENTITY)  # post-S13 L1: fused per segment cast (with_cast)
+    cast = tuple(lora for lora in loras if lora.kind == IDENTITY)  # fused per segment cast (with_cast)
     loras = tuple(lora for lora in loras if lora.kind != IDENTITY)
     if not reference_adapter:
         loras = tuple(lora for lora in loras if lora.kind != REFERENCE_ADAPTER)
@@ -214,7 +214,7 @@ def select_bundle(
 
 def with_cast(bundle: SelectedBundle, lora_ids: Iterable[str]) -> SelectedBundle:
     """``bundle`` (selected without identity LoRAs) with the identity LoRAs ``lora_ids`` fused: the bundle a segment
-    whose cast actors carry those LoRAs renders on (post-S13 L1, the Owner's decision R1: "a LoRA enters a scene only
+    whose cast actors carry those LoRAs renders on (the Owner's decision: "a LoRA enters a scene only
     with its cast actor").
 
     Pure: the fused LoRAs are the bundle's own (its identity-hold LoRA, if any) followed by the chosen identity LoRAs in
@@ -238,7 +238,7 @@ def with_cast(bundle: SelectedBundle, lora_ids: Iterable[str]) -> SelectedBundle
 
 
 def cast_key(lora_ids: Iterable[str]) -> tuple[str, ...]:
-    """The canonical key of a cast's identity LoRAs (sorted ids; post-S13 L1)."""
+    """The canonical key of a cast's identity LoRAs (sorted ids)."""
     return tuple(sorted(set(lora_ids)))
 
 
@@ -252,7 +252,7 @@ def cast_subsets(bundle: SelectedBundle) -> list[tuple[str, ...]]:
 
 
 def trained_sources(catalog: tuple, settings: Any) -> list[tuple[str, Path, str | None]]:
-    """Every video model's trained LoRA folder with that model's family (post-S13 L7): the actors' LoRAs live under the
+    """Every video model's trained LoRA folder with that model's family: the actors' LoRAs live under the
     model they were trained on (``Settings.trained_models_root``: the models root, or a test's state root); the
     selection offers them for a model of the same family."""
     root = getattr(settings, "trained_models_root", None) or layout.models_root(settings)
@@ -260,7 +260,7 @@ def trained_sources(catalog: tuple, settings: Any) -> list[tuple[str, Path, str 
 
 
 def used_pick_keys(name: str) -> Callable[[str], bool]:
-    """The picker keys a bundle's selection reads (post-S13 U5)."""
+    """The picker keys a bundle's selection reads."""
     if name == "director":
         return lambda key: key == DIRECTOR_SLOT
     ltx_switch = f"{picks_module.LORA_ON_PREFIX}{layout.LTX_BASE}:"
@@ -270,12 +270,12 @@ def used_pick_keys(name: str) -> Callable[[str], bool]:
 
 def select_ingredients_bundle(settings: Settings, *, disabled: frozenset[str] | None = None,
                               picks: dict[str, str] | None = None, cast_loras: Iterable[str] = ()) -> SelectedBundle:
-    """The GPU bundle a scene that uses Ingredients renders on (post-S13 I8, Owner decision 2026-11-23).
+    """The GPU bundle a scene that uses Ingredients renders on (Owner decision 2026-11-23).
 
     The official (downloaded) LTX transformer, because Ingredients works only there (X5: the remix transformer pastes
     the sheet's face panel in as an inset); every other slot exactly as :func:`select_bundle` adopts it (the text
     encoder override included); the reference-sheet IC-LoRA fused. The app and the worker both select it here.
-    ``cast_loras`` (post-S13 L1): the identity LoRAs of the segment's cast actors, fused too (:func:`with_cast`).
+    ``cast_loras``: the identity LoRAs of the segment's cast actors, fused too (:func:`with_cast`).
     """
     return select_bundle(settings, "ltx", disabled=disabled, reference_sheet=True, official_transformer=True,
                          picks=picks, cast_loras=cast_loras)  # fmt: skip

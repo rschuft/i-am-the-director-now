@@ -1,4 +1,4 @@
-"""The built-in prompts a user may edit in the Settings window (post-S13 D-ui).
+"""The built-in prompts a user may edit in the Settings window.
 
 Every built-in text the application sends to a model, and whether it is editable:
 
@@ -15,7 +15,7 @@ task text              description shown once as something the video model alrea
                        (:func:`~.director.opening_task_text`, ``continuation_task_text``)
 direction notes        CPU director: new person / changed look / changed light / camera    no
                        move notes asking for one typed line, and the nobody note
-                       (:func:`~.director.direction_notes`, post-S13 W1)
+                       (:func:`~.director.direction_notes`)
 constant sentences     LTX: the static-camera pair and the closing shot the application    no
                        appends after the director's action
                        (:func:`~.director.with_constants`)
@@ -23,7 +23,7 @@ reference user turns   CPU director: describe one reference image by its role (I
                        (:data:`~.director.DESCRIBE_TEXT`), and the labels note
 user-turn labels       CPU director: "Seed prompt (the user's exact words)", "Direction"   no
 scene context labels   CPU director: requested / observed provenance labels                no
-direction split        CPU director: split a direction into its beats (post-S13 D6,        no
+direction split        CPU director: split a direction into its beats (no
                        ``config/director.split.default.md``, ``steering/split.py``)
 =====================  ==================================================================  ==========
 

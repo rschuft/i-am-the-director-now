@@ -250,14 +250,14 @@ _V4 = (
 
 # --- migration 5: how each action render was conditioned ------------------------------------
 #
-# Post-S13 D5 (motion prefix / video extend): a continuation is conditioned on the frames that
+# (motion prefix / video extend): a continuation is conditioned on the frames that
 # played just before its seam when the head idle is LTX scene motion, otherwise on the anchor
 # alone. ``scenes.conditioning_json`` records which path each revision's render used and why
 # (media/prefix.py). Existing rows get NULL: they were all conditioned on their frame-0 image.
 
 _V5 = ("ALTER TABLE scenes ADD COLUMN conditioning_json TEXT",)
 
-# --- migration 6: scene size, direct prompts and prompt fingerprints (post-S13 D-ui) ------------
+# --- migration 6: scene size, direct prompts and prompt fingerprints ------------
 #
 # ``sessions.render_width/render_height``: the size every render of the scene uses (chosen for the
 # next new scene in Settings; one of recipe.SIZES). Existing scenes get NULL, read as the 576x320
@@ -273,7 +273,7 @@ _V6 = (
     "ALTER TABLE scenes ADD COLUMN prompts_json TEXT",
 )
 
-# --- migration 7: scene reference images (post-S13 I4) ----------------------------------------
+# --- migration 7: scene reference images ----------------------------------------
 #
 # ``scene_references``: the current ordered reference set of each scene epoch (slot = 1-based order;
 # up to five: at most four subjects and one background). Each row is a managed upload (``uploads/...``,
@@ -313,7 +313,7 @@ _V7 = (
     "ALTER TABLE contexts ADD COLUMN references_sha256 TEXT",
 )
 
-# --- migration 8: the render recipe record (post-S13 I5) -------------------------------------------
+# --- migration 8: the render recipe record -------------------------------------------
 #
 # ``scenes.recipe_json``: how each revision's action render was set up beyond its conditioning record:
 # the reference mode that ran (``msr`` through the identity-hold reference adapter, the scene
@@ -323,7 +323,7 @@ _V7 = (
 
 _V8 = ("ALTER TABLE scenes ADD COLUMN recipe_json TEXT",)
 
-# --- migration 9: identity LoRA bindings (post-S13 I6) ----------------------------------------------
+# --- migration 9: identity LoRA bindings ----------------------------------------------
 #
 # ``scene_references.lora_id``: the identity LoRA (its LoRA slot folder name) a subject reference is
 # bound to; NULL: none. Existing rows get NULL: nothing was bound before I6. Each revision records its
@@ -331,7 +331,7 @@ _V8 = ("ALTER TABLE scenes ADD COLUMN recipe_json TEXT",)
 
 _V9 = ("ALTER TABLE scene_references ADD COLUMN lora_id TEXT",)
 
-# --- migration 10: the cast (post-S13 L1a) -------------------------------------------------------
+# --- migration 10: the cast -------------------------------------------------------
 #
 # ``actors``: each actor defined once - the user's name for them (user words: never logged), a trigger token
 # (generated from the name, unique case-insensitively, then stable; ``trigger_origin`` says whether the user
@@ -408,7 +408,7 @@ _V10 = (
     "ALTER TABLE scene_references ADD COLUMN views_json TEXT",
 )
 
-# --- migration 11: actor LoRA training jobs (post-S13 L1b) ---------------------------------------
+# --- migration 11: actor LoRA training jobs ---------------------------------------
 #
 # ``training_jobs``: one row per "Train" press. The job's state machine (``training/jobs.py``) is persisted here so a
 # restart shows the last job: a job found unfinished at startup is marked ``failed`` (interrupted). ``actor_id`` is
@@ -438,7 +438,7 @@ _V11 = (
     "CREATE INDEX training_jobs_by_actor ON training_jobs (actor_id, created_at)",
 )
 
-# --- migration 12: actors' reference sheets (post-S13 L1c) ----------------------------------------------
+# --- migration 12: actors' reference sheets ----------------------------------------------
 #
 # ``actor_sheet_views``: per actor and view kind, the view the actor has now (made by the local image-edit model,
 # ``imagegen/jobs.py``; a redo replaces it): its file in the actor's cast folder, SHA-256, size, ``proposed`` until the
@@ -477,7 +477,7 @@ _V12 = (
     )""",
 )
 
-# --- migration 13: the end-frame hold switches (post-S13 H1) -------------------------------------------------------
+# --- migration 13: the end-frame hold switches -------------------------------------------------------
 #
 # ``sessions.hold``: the scene's "Hold" switch (1 on, 0 off; NULL: a scene of an earlier build, off). ``scenes
 # .hold_requested``: the direction's own hold toggle as the user submitted it (1 / 0; NULL: the scene's switch decides,
@@ -489,7 +489,7 @@ _V13 = (
     "ALTER TABLE scenes ADD COLUMN hold_requested INTEGER",
 )
 
-# --- migration 14: takes of a segment (post-S13 R1) -------------------------------------------------------------
+# --- migration 14: takes of a segment -------------------------------------------------------------
 #
 # A segment's SLOT is the revision that first published it. ``scenes.slot``: for a redo revision (a new take of an
 # existing segment), its slot; NULL: the revision is its own slot (every revision of an earlier build).
@@ -509,7 +509,7 @@ _V14 = (
     "CREATE INDEX scenes_slot ON scenes (slot)",
 )
 
-# --- migration 15: the GPU bundle a scene renders on (post-S13 I8) ---------------------------------------------------
+# --- migration 15: the GPU bundle a scene renders on ---------------------------------------------------
 #
 # ``sessions.model_json``: the bundle chosen when the scene started (``domain/scene_model.py``: its id, default |
 # official, whether the scene uses Ingredients, and why a wanted Ingredients was released); NULL: a scene of an earlier
@@ -517,7 +517,7 @@ _V14 = (
 
 _V15 = ("ALTER TABLE sessions ADD COLUMN model_json TEXT",)
 
-# --- migration 16: parts of a direction (post-S13 D6) ---------------------------------------------------------------
+# --- migration 16: parts of a direction ---------------------------------------------------------------
 #
 # ``scenes.part_json``: the direction part a revision is (``SessionRecord.part``: the direction's first revision, its
 # 1-based index and the part count, the user's words of the whole direction and, on the first part, how the director
@@ -526,7 +526,7 @@ _V15 = ("ALTER TABLE sessions ADD COLUMN model_json TEXT",)
 
 _V16 = ("ALTER TABLE scenes ADD COLUMN part_json TEXT",)
 
-# --- migration 17: user deletes of scenes, segments and history (post-S13 X1) ------------------------------------------
+# --- migration 17: user deletes of scenes, segments and history ------------------------------------------
 #
 # ``deletions``: one row per delete the user confirmed (a scene, a segment and every later one of its scene, a history
 # entry without published media, a non-active take, or every scene), written in the same transaction as the rows it
@@ -551,7 +551,7 @@ _V17 = (
     )""",
 )
 
-# --- migration 18: where the starting image was cut (post-S13 U4) -----------------------------------------------------
+# --- migration 18: where the starting image was cut -----------------------------------------------------
 #
 # ``sessions.framing_json``: the crop of the scene's starting image (``media/framing.py`` ``Framing.record``: the window
 # in the image's pixels, its axis and offset, and why it lies there: ``faces`` | ``center`` | ``user``); NULL: a scene of
@@ -559,9 +559,9 @@ _V17 = (
 
 _V18 = ("ALTER TABLE sessions ADD COLUMN framing_json TEXT",)
 
-# --- migration 19: an actor's portrait made by their LoRA (post-S13 P1) -------------------------------------------------
+# --- migration 19: an actor's portrait made by their LoRA -------------------------------------------------
 #
-# Post-S13 P3: the portrait feature was withdrawn (the Owner's decision of 2026-11-25); the column stays (migrations go
+# The portrait feature was withdrawn (the Owner's decision of 2026-11-25); the column stays (migrations go
 # forward only) and marks the photos it made, which stay ordinary photos that are never trained on (``training/dataset``).
 #
 # ``actor_photos.portrait_json``: the photo is a frame of a portrait the app rendered with the actor's identity LoRA
@@ -570,7 +570,7 @@ _V18 = ("ALTER TABLE sessions ADD COLUMN framing_json TEXT",)
 
 _V19 = ("ALTER TABLE actor_photos ADD COLUMN portrait_json TEXT",)
 
-# --- migration 20: how many people the scene's appearance anchor describes (post-S13 W1) --------------------------------
+# --- migration 20: how many people the scene's appearance anchor describes --------------------------------
 #
 # The appearance request asks for a typed count ("People: N", director.parse_scene_description). ``contexts`` and
 # ``scenes`` carry it next to their ``appearance``: the count of the anchor that context holds and that revision's prompt
@@ -584,7 +584,7 @@ _V20 = (
     " CHECK (appearance_people IS NULL OR appearance_people >= 0)",
 )
 
-# --- migration 21: the direction queue (post-S13 W2, the Owner's decision "Several entered directions should queue") ---
+# --- migration 21: the direction queue (the Owner's decision "Several entered directions should queue") ---
 #
 # ``sessions.queue_json``: the scene's direction queue as the coordinator keeps it: the waiting directions in order
 # (first in, first out), each with the reference set it renders with and whether it is still to be split, and the
@@ -599,7 +599,7 @@ _V21 = (
     "ALTER TABLE scenes ADD COLUMN queue_json TEXT",
 )
 
-# --- migration 22: the reference set each direction renders with (post-S13 W3) ---------------------------------------
+# --- migration 22: the reference set each direction renders with ---------------------------------------
 #
 # ``scenes.reference_set_json``: the scene's reference set as it was when the revision was made (the images with their
 # label, role, bound LoRA, actor and views; paths relative to the media roots): what a Retry or the automatic re-run of a

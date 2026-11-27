@@ -5,8 +5,8 @@ runtime state lives under the ignored ``.local/`` directory. The web server
 binds to the IPv4 loopback address only; the host is not configurable.
 
 Test seam: ``IATDN_STATE_ROOT=<absolute dir>`` moves the user's state - the scene
-database, the media tree, the run logs, the prompt edit files and the cast (post-S13 L1a) - to
-``<dir>\\data``, ``\\media``, ``\\logs``, ``\\config``, ``\\cast`` and (post-S13 L1b) ``\\training`` (actor LoRA
+database, the media tree, the run logs, the prompt edit files and the cast - to
+``<dir>\\data``, ``\\media``, ``\\logs``, ``\\config``, ``\\cast`` and ``\\training`` (actor LoRA
 training jobs and the trained LoRAs), for ``start.ps1``, the
 doctor and the app alike (models, tools, the recorded FFmpeg and caches stay the
 clone's). Unset, nothing changes. Set, it fails closed: a value that is empty,
@@ -138,12 +138,12 @@ class Settings:
 
     @property
     def cast_dir(self) -> Path:
-        """The Cast (post-S13 L1a): one folder per actor with its photos and crops; outside the media tree and its GC."""
+        """The Cast: one folder per actor with its photos and crops; outside the media tree and its GC."""
         return self._state_dir("cast")
 
     @property
     def training_dir(self) -> Path:
-        """Actor LoRA training (post-S13 L1b): ``jobs\\<job id>`` work folders and the trained LoRAs (``loras``)."""
+        """Actor LoRA training: ``jobs\\<job id>`` work folders and the trained LoRAs (``loras``)."""
         return self._state_dir("training")
 
     @property
@@ -152,26 +152,26 @@ class Settings:
 
     @property
     def trained_lora_dir(self) -> Path:
-        """The actors' trained LoRAs (post-S13 L1b; post-S13 L7, the Owner's decision of 2026-11-25: in the video model
+        """The actors' trained LoRAs (the Owner's decision of 2026-11-25: in the video model
         they were trained on, ``models\\overrides\\video\\ltx-2.5\\trained\\``, one ``<actor id>-<n>\\`` folder each;
         ``models.layout.trained_dir`` under :attr:`trained_models_root`)."""
         return self.trained_models_root / "overrides" / "video" / "ltx-2.5" / "trained"
 
     @property
     def trained_models_root(self) -> Path:
-        """The models root the trained LoRAs are written to and read from (post-S13 L7): ``.local\\models``, or with
+        """The models root the trained LoRAs are written to and read from: ``.local\\models``, or with
         ``IATDN_STATE_ROOT`` (the test seam) ``<state root>\\models``, so a test run never adds a LoRA to the Owner's
         models (and never reads his trained LoRAs)."""
         return self.state_root / "models" if self.state_root is not None else self.models_overrides_dir.parent
 
     @property
     def training_venv_dir(self) -> Path:
-        """The separate training environment (post-S13 L1b), built on first use; the app's ``.venv`` is unchanged."""
+        """The separate training environment, built on first use; the app's ``.venv`` is unchanged."""
         return self.tools_dir / "training-venv"
 
     @property
     def training_models_dir(self) -> Path:
-        """Training-only model assets (post-S13 L1b): the LTX-2.5 dev transformer the trainer starts from. Post-S13 T1
+        """Training-only model assets: the LTX-2.5 dev transformer the trainer starts from
         (the Owner's decision of 2026-11-25): contained in the system video model it trains for,
         ``.local\\models\\downloaded\\video\\ltx-2.5\\training\\`` (``models.layout.training_dir``)."""
         from i_am_the_director_now.models import layout
@@ -180,7 +180,7 @@ class Settings:
 
     @property
     def face_detector_dir(self) -> Path:
-        """The app-owned face-detector model (post-S13 L1a): ``.local\\models\\downloaded\\face-detector``."""
+        """The app-owned face-detector model: ``.local\\models\\downloaded\\face-detector``."""
         return self.models_downloaded_dir / "face-detector"
 
     @property
@@ -212,18 +212,18 @@ class Settings:
 
     @property
     def default_end_state_prompt(self) -> Path:
-        """The end-frame hold's end-state request (post-S13 H1; shipped default, not edited under .local; since PE it
+        """The end-frame hold's end-state request (shipped default, not edited under .local; it
         lives with the director guidance as ``config/guidance/requests/hold-end-still.md``, the same bytes)."""
         return self.default_guidance_dir / "requests" / "hold-end-still.md"
 
     @property
     def default_split_prompt(self) -> Path:
-        """The direction split request (post-S13 D6, ``steering/split.py``; shipped default, not edited under .local)."""
+        """The direction split request (``steering/split.py``; shipped default, not edited under .local)."""
         return self.repo_root / "config" / "director.split.default.md"
 
     @property
     def default_guidance_dir(self) -> Path:
-        """The shipped director guidance by task and by model (post-S13 PE, ``steering/guidance.py``)."""
+        """The shipped director guidance by task and by model (``steering/guidance.py``)."""
         return self.repo_root / "config" / "guidance"
 
     @property
@@ -258,7 +258,7 @@ class Settings:
             "cast": self.cast_dir,
             "training": self.training_dir,
             "training_jobs": self.training_jobs_dir,
-            "trained_loras": self.trained_lora_dir,  # post-S13 L7: only under a state root (see trained_models_root)
+            "trained_loras": self.trained_lora_dir,  # only under a state root (see trained_models_root)
         }
 
     def managed_paths(self) -> dict[str, Path]:

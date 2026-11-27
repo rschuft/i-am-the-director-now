@@ -1,4 +1,4 @@
-"""How served files may be cached by the browser (post-S13 MC1); stdlib only.
+"""How served files may be cached by the browser; stdlib only.
 
 **The rule.** A response marked ``immutable`` (:data:`IMMUTABLE`: the browser keeps it a year and never asks again) has a
 URL that names exactly its bytes on this origin: the URL carries the first :data:`TAG_CHARS` hex digits of the bytes'

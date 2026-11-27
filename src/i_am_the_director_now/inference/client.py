@@ -11,7 +11,7 @@ render never restarts the worker on its own success path.
 When the LTX bundle is not installed and verified, the client does not start anything and
 reports ``bundle_missing`` with an actionable message instead of failing the app.
 
-Post-S13 W1: with ``WorkerConfig.warm_up`` every worker generation starts with ``--warm-up`` and warms itself right
+With ``WorkerConfig.warm_up`` every worker generation starts with ``--warm-up`` and warms itself right
 after ``ready``; its ``warm_up`` reports are taken off the protocol stream by the reader (they belong to no job) and
 kept as the generation's warm-up state (:meth:`GpuWorkerClient.warm_up_view`); ``observer`` is called after each.
 A job sent while the worker warms up is sent as always: the worker yields to it.
@@ -96,7 +96,7 @@ class WorkerConfig:
     extra_env: tuple[tuple[str, str], ...] = ()  # test harness only (e.g. the fake pipeline)
     max_restarts: int = 3
     restart_window_s: float = 600.0
-    warm_up: bool = False  # post-S13 W1: every generation warms itself right after ready (the app's launch config)
+    warm_up: bool = False  # every generation warms itself right after ready (the app's launch config)
 
 
 @dataclass(frozen=True)
@@ -120,7 +120,7 @@ class WorkerStatus:
     last_timings: dict[str, float] | None
     last_peak_vram_bytes: int | None
     last_error: str | None
-    warm_up: dict[str, Any] | None = None  # post-S13 W1: the running generation's warm-up (warm_up_view)
+    warm_up: dict[str, Any] | None = None  # the running generation's warm-up (warm_up_view)
 
 
 def ltx_bundle_probe(settings: Any) -> Callable[[], str]:
@@ -159,13 +159,13 @@ def worker_environment(cfg: WorkerConfig) -> dict[str, str]:
     # No tokens or test switches inherited; the fake pipeline needs an explicit harness opt-in.
     return child_environment(
         drop_prefixes=("HF_", "HUGGING_FACE_", "IATDN_GPU_WORKER_", "IATDN_REFERENCE_ADAPTER"),
-        drop_names=("IATDN_MODEL_PICKS",),  # post-S13 U5: only the app's own video picks reach the worker
+        drop_names=("IATDN_MODEL_PICKS",),  # only the app's own video picks reach the worker
         extra=dict(cfg.extra_env),
     )
 
 
 class _Reader:
-    """Reads one child's stdout into a bounded queue of parsed protocol messages; ``warm_up`` reports (post-S13 W1)
+    """Reads one child's stdout into a bounded queue of parsed protocol messages; ``warm_up`` reports
     go to ``on_warm`` instead (they belong to no job)."""
 
     def __init__(self, stream: IO[bytes], on_warm: Callable[[WarmUp], None] | None = None) -> None:
@@ -211,7 +211,7 @@ class GpuWorkerClient:
         spawn: Callable[..., ManagedChild] = ManagedChild,
         variants: dict[str, tuple[tuple[str, str], ...]] | None = None,
     ) -> None:
-        """``variants`` (post-S13 I5b): bundle id -> the extra environment of a worker serving that bundle (e.g.
+        """``variants``: bundle id -> the extra environment of a worker serving that bundle (e.g.
         identity hold's bundle with the reference adapter fused). A request for another known variant than the
         running worker's makes the client shut that worker down cleanly between jobs and start one for the
         requested bundle; such a switch is not a crash restart (no restart budget is spent)."""
@@ -237,7 +237,7 @@ class GpuWorkerClient:
         self._last: Complete | None = None
         self._last_job_id: str | None = None
         self._last_error: str | None = None
-        # Post-S13 W1: the warm-up of the worker generation that reported last ({"child": ..., view fields}), and who
+        # The warm-up of the worker generation that reported last ({"child": ..., view fields}), and who
         # to tell after each report (the scene runtime; called on the reader thread, outside the client's locks).
         self._warm: dict[str, Any] | None = None
         self.observer: Callable[[], None] | None = None
@@ -252,7 +252,7 @@ class GpuWorkerClient:
         return self._child is not None and self._child.poll() is None and self._ready is not None
 
     def select(self, bundle_id: str) -> None:
-        """Make ``bundle_id`` (a known variant) the bundle the next worker start serves (post-S13 I5b)."""
+        """Make ``bundle_id`` (a known variant) the bundle the next worker start serves."""
         if bundle_id not in self._variants:
             raise WorkerError(f"bundle {bundle_id} is not a variant of this client")
         with self._lock:
@@ -260,10 +260,10 @@ class GpuWorkerClient:
 
     def adopt(self, bundle_id: str, variants: dict[str, tuple[tuple[str, str], ...]] | None = None, *,
               keep: bool = False) -> None:
-        """Serve ``bundle_id`` (and ``variants``) from the next worker start on (post-S13 L1b: the models were
+        """Serve ``bundle_id`` (and ``variants``) from the next worker start on (the models were
         re-selected after a LoRA was trained, while no worker ran). A running worker is not touched.
 
-        ``keep`` (post-S13 U5, a pick applied at a scene start): the known variants stay known too (the new ones win),
+        ``keep`` (a pick applied at a scene start): the known variants stay known too (the new ones win),
         so a render of the scene still running on the previous bundle switches back to it rather than failing."""
         with self._lock:
             self._probe = pinned_bundle_probe(bundle_id)
@@ -273,13 +273,13 @@ class GpuWorkerClient:
             self._target = None
 
     def serving(self) -> str | None:
-        """The bundle the running, ready worker serves; None when no worker is ready (post-S13 I8)."""
+        """The bundle the running, ready worker serves; None when no worker is ready."""
         with self._lock:
             return self._ready.model_bundle_id if self._alive() and self._ready is not None else None
 
     def switch_to(self, bundle_id: str) -> Ready:
         """Serve ``bundle_id`` (a known variant) now: the running worker is shut down cleanly between jobs and a
-        worker for ``bundle_id`` is started (post-S13 I8: a scene's bundle, switched before its first render). Never
+        worker for ``bundle_id`` is started (a scene's bundle, switched before its first render). Never
         two workers at once; a switch is not a crash restart (no restart budget is spent)."""
         if not self._job_lock.acquire(blocking=False):
             raise WorkerBusy("a GPU job is already running")
@@ -348,7 +348,7 @@ class GpuWorkerClient:
                 self._state, self._message = "ready", "GPU worker ready" + (" (FAKE pipeline)" if ready.fake else "")
             return ready
 
-    # -- warm-up (post-S13 W1) -------------------------------------------------------
+    # -- warm-up -------------------------------------------------------
 
     def _warm_reporter(self, child: ManagedChild, generation: int, bundle_id: str) -> Callable[[WarmUp], None]:
         def report(message: WarmUp) -> None:
@@ -507,7 +507,7 @@ class GpuWorkerClient:
                 running = self._ready.model_bundle_id if self._alive() and self._ready is not None else None
                 self._target = bundle_id
             if running is not None and running != bundle_id:
-                # Post-S13 I5b: another variant (identity hold switched): the running worker finished its last
+                # Another variant (identity hold switched): the running worker finished its last
                 # job (the job lock), so it is shut down cleanly and a worker for the requested bundle starts.
                 log.info("GPU worker switching bundle %s -> %s before %s", running, bundle_id, job_id)
                 self.stop()
@@ -523,7 +523,7 @@ class GpuWorkerClient:
         return child, ready, reader
 
     def predict_length(self, request: LengthRequest, *, timeout_s: float) -> LengthResult:
-        """Post-S13 D6: the worker's duration-head prediction for one prompt (one ``length`` exchange, under the job
+        """The worker's duration-head prediction for one prompt (one ``length`` exchange, under the job
         lock, on the worker that will render it). A crash or timeout is handled as for a render."""
         if not self._job_lock.acquire(blocking=False):
             raise WorkerBusy("a GPU job is already running")
@@ -660,9 +660,9 @@ class GpuWorkerClient:
 
 
 def default_worker_config(settings: Any, *, extra_roots: Sequence[Path] = (), warm_up: bool = False) -> WorkerConfig:
-    """The worker of ``settings``' app. Post-S13 L1b: an app on a state root hands it to the worker explicitly
+    """The worker of ``settings``' app. An app on a state root hands it to the worker explicitly
     (``IATDN_STATE_ROOT``): the worker re-selects the models at its start, and the trained LoRAs live in the state.
-    Post-S13 W1: ``warm_up`` (the app's launch) makes every generation warm itself right after ``ready``."""
+    ``warm_up`` (the app's launch) makes every generation warm itself right after ``ready``."""
     from i_am_the_director_now.settings import STATE_ROOT_ENV
 
     state_root = getattr(settings, "state_root", None)

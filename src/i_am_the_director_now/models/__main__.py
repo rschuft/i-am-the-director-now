@@ -3,15 +3,15 @@
 Downloads only the named files of each bundle into ``.local/models/downloaded/<bundle>/``,
 verifies bytes and SHA-256, updates ``models.lock.json`` and writes the read-only
 ``.local/models/bundles.json``. Bundles are processed independently. ``face-detector``
-(post-S13 L1a) is the Cast screen's pinned YuNet model (``models/face_detector.py``), fetched
-from the OpenCV Zoo into ``.local/models/downloaded/face-detector/``. ``duration-head`` (post-S13 D6) is the
+is the Cast screen's pinned YuNet model (``models/face_detector.py``), fetched
+from the OpenCV Zoo into ``.local/models/downloaded/face-detector/``. ``duration-head`` is the
 official LTX-2.5 duration head (``models/duration_head.py``, gated like LTX-2.5), into
 ``.local/models/downloaded/duration-head/model_patches/``; it is optional: its failure is a warning only. ``birefnet``
-(post-S13 C2c) is BiRefNet's weights (``models/birefnet.py``, MIT, ungated) for the LoRA training's background step,
-into ``.local/models/downloaded/birefnet/``; optional as well. Post-S13 L6: the system image-edit models and their
+is BiRefNet's weights (``models/birefnet.py``, MIT, ungated) for the LoRA training's background step,
+into ``.local/models/downloaded/birefnet/``; optional as well. The system image-edit models and their
 LoRAs (``flux2-klein-4b``, ``qwen-image-edit-2511``, ``qwen-image-edit-2511-multiple-angles``,
 ``qwen-image-edit-2511-lightning``) go into ``.local/models/downloaded/image/<model>/`` (a LoRA in its ``lora/<name>/``)
-and are fetched only when named with ``--bundle``. Post-S13 L7: the video model goes into
+and are fetched only when named with ``--bundle``. The video model goes into
 ``.local/models/downloaded/video/ltx-2.5/<part>/`` (one folder per loader slot), the director into
 ``.local/models/downloaded/language/gemma-4-E2B/``; files verified in the old folders (``ltx/``, ``director/``) are kept
 where they are; the video model's system LoRAs (``ic-lora-ingredients``, ``licon-msr-v2``) are fetched only when named.

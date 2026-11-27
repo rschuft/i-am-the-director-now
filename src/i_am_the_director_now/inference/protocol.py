@@ -1,10 +1,10 @@
 """Versioned server <-> GPU-worker protocol: newline-delimited JSON, one persistent child.
 
-Server -> worker (stdin): ``render``, ``length`` (post-S13 D6) and ``shutdown``.
-Worker -> server (stdout): ``ready``, ``progress``, ``complete``, ``length_result`` (post-S13 D6), ``warm_up`` (post-S13
-W1) and ``error``. Logs go to stderr only; stdout carries nothing but these lines.
+Server -> worker (stdin): ``render``, ``length`` and ``shutdown``.
+Worker -> server (stdout): ``ready``, ``progress``, ``complete``, ``length_result``, ``warm_up``
+ and ``error``. Logs go to stderr only; stdout carries nothing but these lines.
 
-A worker started with ``--warm-up`` (post-S13 W1) warms itself right after ``ready``: it reports ``warm_up`` with
+A worker started with ``--warm-up`` warms itself right after ``ready``: it reports ``warm_up`` with
 ``state`` ``running``, fills the weights a first render would fill (:class:`WarmUp`), and reports one final ``warm_up``
 (``done``, ``preempted`` when a request arrived and the warm-up yielded to it, ``stopped`` when a memory guard ended it,
 ``failed`` or ``unsupported``). The requests are unchanged: one that arrives while the worker warms up is served as soon
@@ -18,7 +18,7 @@ paths and recipe violations are rejected with :class:`ProtocolError`.
 Request ``width``/``height`` are FINAL decoded pixels; upstream derives the half-size stage
 1 itself. Each mode has one locked profile per size and segment length (``recipe.profile_for``): a
 segment renders its published length + 1 frames, or + 25 with a motion prefix, at 24 FPS and one of
-``recipe.SIZES`` (768x448 by default; a scene's renders all share its size). Post-S13 D6 the published
+``recipe.SIZES`` (768x448 by default; a scene's renders all share its size). The published
 length is per segment, one of ``recipe.SEGMENT_LENGTHS`` (48..240 frames in steps of 8, 2-10 s, chosen by
 the app from a ``length`` prediction; 288 frames only for a segment made before D6, whose request is the
 one it always was: 289 or 313 render frames). Conditioning images are upstream ``ImageConditioningInput`` values: ``binding``
@@ -27,43 +27,43 @@ any pixel frame), each at a recipe-locked strength:
 
 * ``seeded_opening``: the normalized upload replaces frame 0 (it is the literal first
   frame; the seed prompt describes the motion that starts from it).
-* ``continuation``: the committed anchor replaces frame 0; optionally (post-S13 D5c) the scene's
+* ``continuation``: the committed anchor replaces frame 0; optionally the scene's
   reference frame follows as an out-of-clip guide (``guide`` at the negative
   ``recipe.REFERENCE_GUIDE_FRAME_IDX``: RoPE time before the clip, never an output frame). A
   continuation without that second item is exactly the request it always was.
 
-A continuation may also carry an optional ``prefix`` (:class:`MotionPrefix`, post-S13 D5): the
+A continuation may also carry an optional ``prefix`` (:class:`MotionPrefix`): the
 last frames of the previous action, which, with the anchor as their last frame, are pinned at the
 start of the render and dropped from its output, so the published segment starts on the frame
 right after the anchor. ``complete.frames`` is the produced media's frame count
 (``RenderRequest.output_frames``, always ``recipe.SEGMENT_FRAMES`` for a new segment).
 
-A request may also carry an optional ``references`` list (:class:`ReferenceInput`, post-S13 I4): the
+A request may also carry an optional ``references`` list (:class:`ReferenceInput`): the
 scene's reference images in slot order, each with its role and the user's label. Alone, the worker
 validates the key and ignores it (the render is exactly the render of the same request without it), and the
 worker never logs a label. Absent means the request it always was, byte for byte.
 
-With the optional ``reference_adapter`` key (:class:`ReferenceAdapterRef`, post-S13 I5: identity hold) the
+With the optional ``reference_adapter`` key (:class:`ReferenceAdapterRef`, identity hold) the
 references condition the render through the worker's loaded MSR reference adapter
 (``inference/msr.py``): the key names that adapter (LoRA id and SHA-256) and the worker refuses the job
 (``BAD_REQUEST``) unless it holds exactly that adapter. Such a request carries 1..5 references in MSR slot
 order (subjects first, the background, if any, last), and a continuation then carries no scene reference
 guide: the adapter replaces it. Absent: the references are ignored as before.
 
-With the optional ``reference_sheet`` key (:class:`ReferenceSheetRef`, post-S13 I7: identity hold through the
+With the optional ``reference_sheet`` key (:class:`ReferenceSheetRef`, identity hold through the
 Ingredients IC-LoRA) the render is also conditioned on one composite reference sheet (a local PNG built by the
 app from the references, at the request's size): the worker verifies the sheet's SHA-256, refuses the job unless
 it loaded exactly the named reference-sheet LoRA, and appends the sheet, looped as a static video, as upstream
 IC-LoRA reference tokens (``recipe.INGREDIENTS_*``). The motion prefix and the scene reference guide stay. It
 excludes ``reference_adapter``. Absent: the request it always was.
 
-With the optional ``tone_hold`` key (:class:`ToneHold`, post-S13 T1: hold opening look) the worker holds the
+With the optional ``tone_hold`` key (:class:`ToneHold`, hold opening look) the worker holds the
 published frames' global tone and colour to the scene's anchor look (``media/tone.py``: one global L* tone curve
 and a*/b* affine map per frame, weighted from 0 at the first frame to 1 at the last, bounded per segment), and
 its ``complete`` carries an optional ``tone`` report (the map and the statistics before and after). Absent: the
 frames are written as decoded, and the request and ``complete`` are the ones they always were, byte for byte.
 
-With an optional last conditioning item (post-S13 H1: the end-frame hold) a held render is also guided toward the
+With an optional last conditioning item (the end-frame hold) a held render is also guided toward the
 direction's end still: ``guide`` at the render's last pixel frame (``recipe.hold_guide_frame_idx``), strength
 ``recipe.HOLD_GUIDE_STRENGTH``, after every other item (in a seeded opening after the upload, in a continuation after
 the anchor and, if present, the scene reference guide). The worker passes it to the pipeline like any other image
@@ -71,7 +71,7 @@ input; it never becomes an anchor (the canonical next anchor is still the packag
 excludes ``reference_adapter`` and ``reference_sheet`` (identity hold): the two holds are not combined. Absent: the
 request is the one it always was, byte for byte.
 
-With the optional ``tail`` key (:class:`PinnedTail`, post-S13 R1: a body redo) the render is also end-conditioned on
+With the optional ``tail`` key (:class:`PinnedTail`, a body redo) the render is also end-conditioned on
 the old take's last ``recipe.REDO_TAIL_FRAMES`` published frames, each a ``guide`` at its own render frame (strength
 ``recipe.REDO_TAIL_STRENGTH``), and the produced media keeps the new frames before them and the old take's frames from
 ``recipe.REDO_TAIL_START`` on, bit for bit (their H.264 packets copied; ``complete`` then carries an optional ``splice``
@@ -79,7 +79,7 @@ report). It excludes the end-frame hold. Absent: the request and ``complete`` ar
 render encodes an IDR at published frame ``recipe.REDO_TAIL_START`` so that its tail can later be kept this way.
 
 ``progress`` names the phase a job entered; inside ``diffusion`` it may also carry ``step`` and
-``steps`` (post-S13 D-ui): the denoising steps finished so far out of the distilled schedule's total
+``steps``: the denoising steps finished so far out of the distilled schedule's total
 (stage 1 plus the stage-2 refinement). A progress line without them is the protocol-1 line it always
 was.
 
@@ -111,7 +111,7 @@ MAX_PATH_CHARS = 1024
 
 MODES = recipe.ACTION_MODES
 BINDINGS = ("replace", "guide")
-# Post-S13 W3: "loading" - the render is filling a model into host RAM / VRAM (a cold transformer after a start, a crash
+# "loading" - the render is filling a model into host RAM / VRAM (a cold transformer after a start, a crash
 # or a model switch); it ends at the next reported phase or diffusion step.
 PHASES = ("accepted", "loading", "conditioning", "diffusion", "decode", "encode")
 ERROR_CODES = (
@@ -277,7 +277,7 @@ class Conditioning:
 
 @dataclass(frozen=True)
 class ReferenceInput:
-    """One user-supplied reference image (post-S13 I4): accepted and ignored by this build's worker."""
+    """One user-supplied reference image: accepted and ignored by this build's worker."""
 
     path: str
     role: str
@@ -315,7 +315,7 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 @dataclass(frozen=True)
 class ReferenceAdapterRef:
-    """The reference adapter a request's references condition through (post-S13 I5: identity hold)."""
+    """The reference adapter a request's references condition through (identity hold)."""
 
     id: str
     sha256: str
@@ -341,7 +341,7 @@ class ReferenceAdapterRef:
 
 @dataclass(frozen=True)
 class ReferenceSheetRef:
-    """The reference sheet a request is conditioned on, and the IC-LoRA it goes through (post-S13 I7)."""
+    """The reference sheet a request is conditioned on, and the IC-LoRA it goes through."""
 
     path: str
     sha256: str
@@ -378,7 +378,7 @@ class ReferenceSheetRef:
 
 @dataclass(frozen=True)
 class ToneHold:
-    """Hold the render's published frames to the scene's anchor look (post-S13 T1, ``media/tone.py``)."""
+    """Hold the render's published frames to the scene's anchor look (``media/tone.py``)."""
 
     anchor: ToneStats
 
@@ -444,7 +444,7 @@ class MotionPrefix:
 
 @dataclass(frozen=True)
 class PinnedTail:
-    """A body redo's pinned end (post-S13 R1): the slot's old take and the last frames it keeps.
+    """A body redo's pinned end: the slot's old take and the last frames it keeps.
 
     Decoded frames ``start_frame .. start_frame + frames - 1`` of the local MP4 ``path`` (the old take's published
     action) guide the render at their own frames (``recipe.redo_tail_frame_indices``), strength ``strength``; after
@@ -465,7 +465,7 @@ class PinnedTail:
             raise ProtocolError(f"pinned tail must be one of {_VIDEO_SUFFIXES}: {self.path!r}")
         for key in ("start_frame", "frames"):
             _int({key: getattr(self, key)}, key, low=0)
-        if self.frames != recipe.REDO_TAIL_FRAMES:  # post-S13 D6: its start depends on the segment's length
+        if self.frames != recipe.REDO_TAIL_FRAMES:  # its start depends on the segment's length
             raise ProtocolError(f"a pinned tail is the last {recipe.REDO_TAIL_FRAMES} frames, got {self.frames}")
         if isinstance(self.strength, bool) or not isinstance(self.strength, (int, float)):
             raise ProtocolError("pinned tail strength must be a number")
@@ -488,8 +488,8 @@ def expected_conditioning_shape(mode: str, frames: int, *, reference: bool = Fal
     """(binding, frame_idx, strength) per item, as the locked recipe requires for ``mode``.
 
     ``reference``: a continuation that also carries the scene's reference frame as an
-    out-of-clip guide (post-S13 D5c, ``recipe.REFERENCE_GUIDE_*``). ``hold``: a held render's end still,
-    the last item (post-S13 H1, ``recipe.HOLD_GUIDE_STRENGTH`` at ``recipe.hold_guide_frame_idx(frames)``).
+    out-of-clip guide (``recipe.REFERENCE_GUIDE_*``). ``hold``: a held render's end still,
+    the last item (``recipe.HOLD_GUIDE_STRENGTH`` at ``recipe.hold_guide_frame_idx(frames)``).
     """
     if reference and mode != "continuation":
         raise ProtocolError(f"only a continuation carries a reference guide, not {mode}")
@@ -505,7 +505,7 @@ def expected_conditioning_shape(mode: str, frames: int, *, reference: bool = Fal
 
 def allowed_conditioning_shapes(mode: str, frames: int) -> tuple[tuple[tuple[str, int, float], ...], ...]:
     """Every conditioning shape a ``mode`` request may carry (a continuation: with or without a reference; either
-    mode: with or without the end-frame hold's guide, post-S13 H1)."""
+    mode: with or without the end-frame hold's guide)."""
     shapes = (expected_conditioning_shape(mode, frames),)
     if mode == "continuation":
         shapes += (expected_conditioning_shape(mode, frames, reference=True),)
@@ -531,15 +531,15 @@ class RenderRequest:
     seed: int
     output_dir: str
     prefix: MotionPrefix | None = None  # continuation only: the motion prefix (video extend)
-    # Post-S13 I4: the scene's reference images (slot order); None: the key is absent.
+    # The scene's reference images (slot order); None: the key is absent.
     references: tuple[ReferenceInput, ...] | None = None
-    # Post-S13 I5: the references condition the render through this adapter (identity hold); None: absent.
+    # The references condition the render through this adapter (identity hold); None: absent.
     reference_adapter: ReferenceAdapterRef | None = None
-    # Post-S13 T1: hold the published frames to the scene's anchor look; None: the key is absent.
+    # Hold the published frames to the scene's anchor look; None: the key is absent.
     tone_hold: ToneHold | None = None
-    # Post-S13 I7: condition on this reference sheet through the loaded IC-LoRA (identity hold); None: absent.
+    # Condition on this reference sheet through the loaded IC-LoRA (identity hold); None: absent.
     reference_sheet: ReferenceSheetRef | None = None
-    # Post-S13 R1: a body redo's pinned end (the old take's last frames, guided and then kept); None: absent.
+    # A body redo's pinned end (the old take's last frames, guided and then kept); None: absent.
     tail: PinnedTail | None = None
     type: str = field(default="render", init=False)
 
@@ -624,7 +624,7 @@ class RenderRequest:
                 raise ProtocolError("tail must be a PinnedTail")
             if self.end_guide is not None:
                 raise ProtocolError("a pinned tail already fixes the end: it is not combined with the end-frame hold")
-            start = recipe.redo_tail_start(self.output_frames)  # post-S13 D6: the segment's own last frames
+            start = recipe.redo_tail_start(self.output_frames)  # the segment's own last frames
             if self.tail.start_frame != start:
                 raise ProtocolError(f"a {self.output_frames}-frame segment's pinned tail starts at frame {start}, "
                                     f"got {self.tail.start_frame}")
@@ -635,7 +635,7 @@ class RenderRequest:
 
     @property
     def tail_frame_indices(self) -> tuple[int, ...]:
-        """The render frames a pinned tail's frames guide (post-S13 R1); empty without one."""
+        """The render frames a pinned tail's frames guide; empty without one."""
         if self.tail is None:
             return ()
         return recipe.redo_tail_frame_indices(self.frames, None if self.prefix is None else self.prefix.frames)
@@ -648,7 +648,7 @@ class RenderRequest:
 
     @property
     def reference(self) -> Conditioning | None:
-        """A continuation's scene reference guide (post-S13 D5c), or ``None``."""
+        """A continuation's scene reference guide, or ``None``."""
         if self.mode == "continuation" and len(self.conditioning) >= 2:
             item = self.conditioning[1]
             if item.binding == "guide" and item.frame_idx == recipe.REFERENCE_GUIDE_FRAME_IDX:
@@ -657,7 +657,7 @@ class RenderRequest:
 
     @property
     def end_guide(self) -> Conditioning | None:
-        """A held render's end still (post-S13 H1: the last item, a guide at the last render frame), or ``None``."""
+        """A held render's end still (the last item, a guide at the last render frame), or ``None``."""
         last = self.conditioning[-1] if len(self.conditioning) >= 2 else None
         if last is not None and last.binding == "guide" and last.frame_idx == recipe.hold_guide_frame_idx(self.frames):
             return last
@@ -757,7 +757,7 @@ class RenderRequest:
 
 
 def _end_guide(path: str | None, frames: int) -> tuple[Conditioning, ...]:
-    """The end-frame hold's guide item (post-S13 H1), or nothing."""
+    """The end-frame hold's guide item, or nothing."""
     if path is None:
         return ()
     return (Conditioning(path, recipe.hold_guide_frame_idx(frames), "guide", recipe.HOLD_GUIDE_STRENGTH),)
@@ -766,7 +766,7 @@ def _end_guide(path: str | None, frames: int) -> tuple[Conditioning, ...]:
 def _profile_defaults(mode: str, kw: dict[str, Any], *, prefix: bool = False,
                       prefix_frames: int = recipe.MOTION_PREFIX_FRAMES) -> dict[str, Any]:
     """The mode's locked profile at the requested size (default size when none is given) for a segment of
-    ``kw["output_frames"]`` published frames (post-S13 D6; default the pre-D6 ``recipe.SEGMENT_FRAMES``)."""
+    ``kw["output_frames"]`` published frames (default the pre-D6 ``recipe.SEGMENT_FRAMES``)."""
     size = (kw.get("width", recipe.WIDTH), kw.get("height", recipe.HEIGHT))
     output = kw.pop("output_frames", recipe.SEGMENT_FRAMES)
     try:
@@ -781,7 +781,7 @@ def _profile_defaults(mode: str, kw: dict[str, Any], *, prefix: bool = False,
 
 @dataclass(frozen=True)
 class LengthRequest:
-    """Post-S13 D6: predict a segment's length from its LTX ``prompt`` (``type`` ``length``).
+    """Predict a segment's length from its LTX ``prompt`` (``type`` ``length``).
 
     The worker encodes the prompt exactly as a render of it would (the prompt-encoding cache then serves the render)
     and runs the official LTX-2.5 duration head on the encoding. It answers :class:`LengthResult`: the head's raw
@@ -816,7 +816,7 @@ class LengthRequest:
 
 @dataclass(frozen=True)
 class LengthResult:
-    """Post-S13 D6: the answer to :class:`LengthRequest` (``type`` ``length_result``).
+    """The answer to :class:`LengthRequest` (``type`` ``length_result``).
 
     ``seconds``: the duration head's raw prediction (unclamped, unsnapped), or ``None`` with ``failure`` saying why
     (no head installed, or the prediction failed). ``head``: the head file's identity (``name@sha256[:12]``) when one
@@ -1010,9 +1010,9 @@ class Complete:
     load_count: int
     cuda_init_count: int
     jobs_completed: int
-    # Post-S13 T1: what the tone hold did (only for a request with ``tone_hold``); None: the key is absent.
+    # What the tone hold did (only for a request with ``tone_hold``); None: the key is absent.
     tone: dict[str, Any] | None = None
-    # Post-S13 R1: how a pinned-tail render was spliced (only for a request with ``tail``); None: the key is absent.
+    # How a pinned-tail render was spliced (only for a request with ``tail``); None: the key is absent.
     splice: dict[str, Any] | None = None
     type: str = field(default="complete", init=False)
 
@@ -1133,7 +1133,7 @@ def _warm_numbers(value: Any, what: str) -> dict[str, float] | None:
 
 @dataclass(frozen=True)
 class WarmUp:
-    """Post-S13 W1: the worker warming itself after ``ready`` (``type`` ``warm_up``; see the module).
+    """The worker warming itself after ``ready`` (``type`` ``warm_up``; see the module).
 
     ``state``: one of :data:`WARM_UP_STATES`. ``ms``: the warm-up's time so far (final states). ``parts``: each warmed
     part's time in ms (``transformer`` = the RAM fill of the streamed transformer, then the other blocks). ``detail``:

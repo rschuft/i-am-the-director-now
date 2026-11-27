@@ -15,7 +15,7 @@ Two sources produce an anchor:
   handles only the three rotations - embedded ICC profile converted to sRGB, RGB), then
   fitted with upstream's conditioning geometry, ``resize_and_center_crop``:
   scale to COVER the canvas (``ceil(src * max(H/src_h, W/src_w))``) and center-crop
-  (``(new - target) // 2``). No padding is ever invented. Post-S13 U4: the starting image's cut may
+  (``(new - target) // 2``). No padding is ever invented. The starting image's cut may
   slide along the overflowing axis instead (``framing``: around its faces, or where the Owner dragged it,
   ``media/framing.py``); the scale, size and pixels-only PNG are unchanged. Because the anchor is already
   576x320, upstream's own resize of it at the final stage is an identity. The resampling
@@ -25,7 +25,7 @@ Two sources produce an anchor:
 Either way the anchor PNG is written once from raw pixels (no EXIF/ICC/text chunks), its
 SHA-256 is its identity, and it is never rewritten.
 
-:func:`normalize_reference` (post-S13 I4) stores a scene reference image the same way - the same
+:func:`normalize_reference` stores a scene reference image the same way - the same
 upload guard, decode, orientation and sRGB conversion, a fresh metadata-free PNG written once - but
 never crops it: its long side is scaled down to at most :data:`MAX_REFERENCE_SIDE` (never up).
 """
@@ -51,10 +51,10 @@ from i_am_the_director_now.media.ffmpeg import DEFAULT_TIMEOUT_S, FFmpegTools, f
 ANCHOR_SUFFIX = ".png"
 MAX_UPLOAD_BYTES = 32 << 20
 MAX_UPLOAD_PIXELS = 50_000_000
-# The formats an upload may be in (PIL's name -> MIME type; post-S13 U2b: the page converts any other it can decode).
+# The formats an upload may be in (PIL's name -> MIME type; the page converts any other it can decode).
 UPLOAD_FORMATS = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp"}
 MIN_UPLOAD_SIDE = 64
-MAX_REFERENCE_SIDE = 2048  # a reference image's long side after normalization (post-S13 I4)
+MAX_REFERENCE_SIDE = 2048  # a reference image's long side after normalization
 PNG_COMPRESS_LEVEL = 6
 
 # ffprobe color_space -> swscale matrix name. Anything else (including "unknown") is
@@ -236,7 +236,7 @@ def normalize_upload(
     """Decode an uploaded still and write it as a canonical ``width x height`` anchor PNG.
 
     The upload guard of :func:`_decoded_upload` applies. Metadata never survives: the output is
-    rebuilt from pixels. ``framing`` (post-S13 U4): where the cut lies (made for this image and size);
+    rebuilt from pixels. ``framing``: where the cut lies (made for this image and size);
     None: upstream's centred cut, as before.
     """
     started = time.perf_counter()
@@ -257,13 +257,13 @@ def normalize_upload(
 
 def decode_upload(source: Path) -> Image.Image:
     """An upload decoded exactly as :func:`normalize_upload` decodes it (the upload guard, orientation, sRGB, RGB);
-    post-S13 S1: a Fit start's original pixels are this image scaled (``imagegen/start_compose.py``)."""
+    a Fit start's original pixels are this image scaled (``imagegen/start_compose.py``)."""
     return _decoded_upload(source)
 
 
 def frame_upload(source: Path, width: int, height: int, *, detector: Any = None,
                  frame: dict[str, Any] | None = None) -> tuple[framings.Framing, list[Any]]:  # fmt: skip
-    """Where an upload is cut for a ``width x height`` scene (post-S13 U4), and the faces found (largest first).
+    """Where an upload is cut for a ``width x height`` scene, and the faces found (largest first).
 
     ``frame``: the window the Owner dragged (checked: ``framing.FramingRejected``); else around the faces
     ``detector`` (``cast/faces.FaceDetector``; None: not installed) finds, else centred. The upload guard
@@ -287,7 +287,7 @@ def frame_upload(source: Path, width: int, height: int, *, detector: Any = None,
 
 
 def normalize_reference(source: Path, dest: Path, *, max_side: int = MAX_REFERENCE_SIDE) -> AnchorImage:
-    """Decode an uploaded reference image and store it as a metadata-free PNG, uncropped (post-S13 I4).
+    """Decode an uploaded reference image and store it as a metadata-free PNG, uncropped.
 
     The upload guard of :func:`_decoded_upload` applies. The long side is scaled down to ``max_side``
     (antialiased Lanczos, aspect kept, never enlarged); the PNG is written once from pixels.

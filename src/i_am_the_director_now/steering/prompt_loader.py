@@ -4,7 +4,7 @@ Each prompt has a shipped default that stays in the repository (``config/directo
 for the director system prompt; a text constant for the others, see :mod:`.prompts`) and an
 optional user EDIT, an ignored file under ``.local/config/``. Without that file the prompt is
 *unedited* and follows the shipped default automatically, so a new default ships with an update
-(post-S13 D-ui; before it the loader wrote a full copy on first use, which then hid every later
+(before it the loader wrote a full copy on first use, which then hid every later
 default). Every :meth:`PromptLoader.current` call re-reads the edit, so a change applies to the
 next request only, never to one already in flight (requests carry the revision SHA they were
 issued with and the loader serves that exact text).

@@ -1,4 +1,4 @@
-"""Hold opening look on the GPU (post-S13 T1): ``media/tone.py``'s map applied to a render's published frames.
+"""Hold opening look on the GPU: ``media/tone.py``'s map applied to a render's published frames.
 
 The worker calls :func:`hold` on the decoded frames it keeps (after the motion prefix is dropped and the seam
 residual carried), before the encode, only for a request with ``tone_hold``. The statistics and the map come

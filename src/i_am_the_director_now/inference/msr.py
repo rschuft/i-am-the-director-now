@@ -1,4 +1,4 @@
-"""Licon MSR reference conditioning for the pinned LTX pipeline (post-S13 I5; GPU worker only).
+"""Licon MSR reference conditioning for the pinned LTX pipeline (GPU worker only).
 
 Port of the "ComfyUI-LTX2.5-MSR Multi-Reference Guide" of the Licon MSR plugin:
 
@@ -9,8 +9,8 @@ Port of the "ComfyUI-LTX2.5-MSR Multi-Reference Guide" of the Licon MSR plugin:
     (every change is listed below). The plugin's license: docs/licenses/ComfyUI-LTX2.5-MSR.LICENSE.txt;
     attribution: THIRD_PARTY.md "Ported source".
 
-The plugin calls ComfyUI (GPL-3.0) for positions and resizing; nothing of ComfyUI is reproduced here (post-S13
-I5b). Positions come from the pinned upstream ``get_pixel_coords`` (ltx-core, Apache-2.0), resizing from torch's
+The plugin calls ComfyUI (GPL-3.0) for positions and resizing; nothing of ComfyUI is reproduced here
+. Positions come from the pinned upstream ``get_pixel_coords`` (ltx-core, Apache-2.0), resizing from torch's
 ``interpolate`` and torchvision's ``center_crop`` (BSD-3-Clause): the behaviour the plugin specifies (a centre
 crop to the target aspect, then a bilinear resize; causal-fixed latent-to-pixel coordinates). The weights are
 the Apache-2.0 Licon MSR V2 LoRA (``models/reference_adapter.py``).
@@ -41,7 +41,7 @@ What the guide does, per reference, and where it is here (``nodes.py:<line>``):
    ``get_pixel_coords(causal_fix=True)``) shifted by the offset, pic1 earliest; the time axis is divided by
    the frame rate like every other token. This is :class:`MsrReferenceCondition`. A 33-frame reference then
    spans pixel times ``offset .. offset + 32``, i.e. it overlaps the clip's first frames. Placement
-   ``before-clip`` (post-S13 I5b, :data:`recipe.MSR_PLACEMENT`, candidate C3) keeps the plugin's order and
+   ``before-clip`` (:data:`recipe.MSR_PLACEMENT`, candidate C3) keeps the plugin's order and
    per-reference extent but gives each slot its own 33-frame window ending before the clip,
    ``frame_offset = -(num_slots - slot_index) * 33``: the last reference covers -33 .. -1 and nothing
    overlaps the motion prefix or the clip (the layout the same checkpoint's audio references use,

@@ -13,7 +13,7 @@ direction explicitly changes appearance, clothing or setting; that update is rec
 ``requested`` (by that revision), the first description as ``observed`` (a visual description,
 probabilistic like every observation).
 
-Scene references (post-S13 I4): when the user supplied reference images, the anchor is composed of
+Scene references: when the user supplied reference images, the anchor is composed of
 one short description per reference, labelled with the user's label ("Anna: ...; Ben: ...", the
 background reference as the setting), and :attr:`SceneContext.appearance_references` holds the
 fingerprint of the reference set it was composed from (:func:`reference_set_sha256`); a later change
@@ -40,7 +40,7 @@ MAX_SUMMARY_CHARS = 2800  # ~700 tokens
 MAX_ITEMS = 8
 MAX_ITEM_CHARS = 240
 MAX_APPEARANCE_CHARS = 900  # ~200 tokens: a few sentences (one description)
-# A scene's anchor composed of labelled reference descriptions (post-S13 I4) may be longer; an anchor
+# A scene's anchor composed of labelled reference descriptions may be longer; an anchor
 # written the original way is one description and never exceeds MAX_APPEARANCE_CHARS.
 MAX_SCENE_APPEARANCE_CHARS = 1200
 APPEARANCE_OBSERVED = "observed"  # described by the director from the scene's opening image
@@ -84,10 +84,10 @@ class SceneContext:
     appearance: str = ""  # the scene's appearance anchor ("" = none yet)
     appearance_origin: str = ""  # APPEARANCE_OBSERVED | APPEARANCE_REQUESTED ("" with no anchor)
     appearance_revision: int = 0  # the revision whose direction wrote it
-    # The reference set the anchor was composed from (reference_set_sha256; post-S13 I4). "": written
+    # The reference set the anchor was composed from (reference_set_sha256). "": written
     # the original way, from the scene's opening image (no references supplied).
     appearance_references: str = ""
-    # Post-S13 W1: how many people the anchor describes, as the description request typed it (None: unknown, as
+    # How many people the anchor describes, as the description request typed it (None: unknown, as
     # every anchor before W1, a free-prose description and a whole rewrite are).
     appearance_people: int | None = None
 
@@ -169,7 +169,7 @@ class SceneContext:
         )
 
     def with_replaced_beat(self, *, context_revision: int, replaced: int, revision: int, requested: str) -> SceneContext:
-        """The next context revision after a new take of an earlier segment became active (post-S13 R1).
+        """The next context revision after a new take of an earlier segment became active.
 
         The beat of the take it replaced (``replaced``), if it is among the recent beats, becomes the new take's
         request; the anchor, the appearance and everything else stay (the segment still ends on the same anchor).
@@ -191,7 +191,7 @@ class SceneContext:
     def render(self) -> str:
         """Plain text for the director; labels keep requested and observed apart.
 
-        Post-S13 W1e: an empty section is left out (no "none" lines), so the director reads only what the scene has.
+        An empty section is left out (no "none" lines), so the director reads only what the scene has.
         """
         lines = [f"Scene context (epoch {self.epoch}, anchor revision {self.anchor_revision}):"]
         if self.summary:

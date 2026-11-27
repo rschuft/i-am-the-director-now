@@ -1,4 +1,4 @@
-"""Where the end-frame hold keeps each segment's end still and end-state sentence (post-S13 H1).
+"""Where the end-frame hold keeps each segment's end still and end-state sentence.
 
 ``<media root>\\holds\\<job id>\\`` holds, for one held render:
 

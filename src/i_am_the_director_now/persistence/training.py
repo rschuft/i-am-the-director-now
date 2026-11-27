@@ -1,4 +1,4 @@
-"""Actor LoRA training jobs' rows (post-S13 L1b, migration 11), on the scene store's connection.
+"""Actor LoRA training jobs' rows (migration 11), on the scene store's connection.
 
 Written only by :class:`~..training.jobs.TrainingRunner` (one job at a time). Metadata only: no captions, no paths of
 the user's photos; ``message`` is the user-facing text.

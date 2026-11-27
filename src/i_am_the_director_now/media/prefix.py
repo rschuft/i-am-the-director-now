@@ -1,4 +1,4 @@
-"""Which motion prefix a continuation gets (post-S13 D5 video extend; post-S13 E: the action tail).
+"""Which motion prefix a continuation gets (video extend; the action tail).
 
 A continuation is conditioned on the frames that played just before its first frame: the tail of
 the previous segment's published ACTION, whose exact last frame is the committed anchor.
