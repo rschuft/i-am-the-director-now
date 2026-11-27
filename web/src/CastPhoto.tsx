@@ -1,6 +1,6 @@
 // One cast photo: its face box, crop and caption.
 
-import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   type CastPhoto,
   type CastView,
@@ -10,21 +10,8 @@ import {
   setCastBox,
   setLoraReference,
 } from "./api";
-import {
-  type Box,
-  boxHint,
-  captionStatusText,
-  displayScale,
-  drawnBox,
-  moveBox,
-  type Orientation,
-  orientationOf,
-  PORTRAIT_NOT_TRAINED,
-  portraitPhotoText,
-  resizeBox,
-  syncedCaption,
-  viewControl,
-} from "./castRules";
+import { boxHint, captionStatusText, type Orientation, PORTRAIT_NOT_TRAINED, portraitPhotoText, syncedCaption, viewControl } from "./castRules";
+import { FaceBoxFrame } from "./FaceBoxFrame";
 
 const FRAME_H = 200; // a photo's frame height in the grid (was 360): compact cards
 
@@ -40,70 +27,14 @@ interface PhotoCardProps {
   isReference?: boolean; // this photo is the LoRA's reference image
 }
 
-type Drag = { mode: "move" | "resize" | "draw"; startX: number; startY: number; origin: Box; moved: boolean; box: Box | null };
-
 export function PhotoCard({ photo, trigger, detector, busy, run, loraId = null, isReference = false }: PhotoCardProps) {
-  const frame = useRef<HTMLDivElement>(null);
-  const [draft, setDraft] = useState<Box | null>(null);
-  const drag = useRef<Drag | null>(null);
   const [caption, setCaption] = useState(photo.caption ?? "");
   // A refresh (a draft arriving, the training poll) never replaces words being typed.
   const dirty = useRef(false);
   useEffect(() => setCaption((local) => syncedCaption(local, photo.caption, dirty.current)), [photo.caption]);
-  const box = draft ?? photo.box;
   const orientation: Orientation = photo.orientation ?? (photo.height > photo.width ? "portrait" : "landscape");
   const hint = boxHint(photo.faces.length, photo.box !== null, detector);
   const viewChoice = viewControl(photo.framing, photo.view);
-
-  const toPhoto = (event: ReactPointerEvent): [number, number] => {
-    const rect = frame.current?.getBoundingClientRect();
-    if (!rect) return [0, 0];
-    const k = displayScale(photo.width, rect.width);
-    return [(event.clientX - rect.left) / k, (event.clientY - rect.top) / k];
-  };
-
-  const begin = (mode: Drag["mode"], event: ReactPointerEvent) => {
-    if (busy) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const [x, y] = toPhoto(event);
-    const origin = box ?? { x, y, w: 0, h: 0 };
-    drag.current = { mode, startX: x, startY: y, origin, moved: false, box: null };
-    frame.current?.setPointerCapture(event.pointerId);
-  };
-
-  const onMove = (event: ReactPointerEvent) => {
-    const d = drag.current;
-    if (!d) return;
-    const [x, y] = toPhoto(event);
-    const dx = x - d.startX;
-    const dy = y - d.startY;
-    if (Math.abs(dx) + Math.abs(dy) > 2) d.moved = true;
-    if (!d.moved) return;
-    // The drag's box lives in the ref (the pointerup handler may run before React re-renders); the state draws it.
-    if (d.mode === "move") d.box = moveBox(d.origin, dx, dy, photo.width, photo.height);
-    else if (d.mode === "resize") d.box = resizeBox(d.origin, dx, orientation, photo.width, photo.height);
-    else d.box = drawnBox(d.startX, d.startY, x, y, Math.abs(dy) > Math.abs(dx) ? "portrait" : "landscape", photo.width, photo.height);
-    setDraft(d.box);
-  };
-
-  const end = (event: ReactPointerEvent) => {
-    const d = drag.current;
-    drag.current = null;
-    frame.current?.releasePointerCapture?.(event.pointerId);
-    if (!d || !d.moved || !d.box) {
-      setDraft(null);
-      return;
-    }
-    const chosen = d.box;
-    // A drawn box takes the bucket of the drag's shape (taller than wide: portrait); a moved or resized one keeps its own.
-    const bucket = d.mode === "draw" ? orientationOf(chosen) : orientation;
-    void run(() => setCastBox(photo.photo_id, { box: chosen, orientation: bucket })).finally(() => setDraft(null));
-  };
-
-  const k = 100 / photo.width; // percentages of the photo width
-  const kh = 100 / photo.height;
-  const pct = (b: Box) => ({ left: `${b.x * k}%`, top: `${b.y * kh}%`, width: `${b.w * k}%`, height: `${b.h * kh}%` });
 
   return (
     <article
@@ -115,42 +46,24 @@ export function PhotoCard({ photo, trigger, detector, busy, run, loraId = null, 
       data-view={photo.view ?? ""}
       data-faces={photo.faces.length}
     >
-      <div
-        className="cast-frame"
-        ref={frame}
-        style={{ aspectRatio: `${photo.width} / ${photo.height}`, width: `min(100%, ${Math.round((FRAME_H * photo.width) / photo.height)}px)` }}
-        onPointerDown={(e) => begin("draw", e)}
-        onPointerMove={onMove}
-        onPointerUp={end}
-        onPointerCancel={end}
+      <FaceBoxFrame
+        url={photo.url}
+        width={photo.width}
+        height={photo.height}
+        faces={photo.faces}
+        box={photo.box}
+        orientation={orientation}
+        busy={busy}
+        frameHeight={FRAME_H}
+        onFace={(i) => void run(() => setCastBox(photo.photo_id, { face: i, framing: "head" }))}
+        onBox={(box, bucket) => run(() => setCastBox(photo.photo_id, { box, orientation: bucket }))}
       >
-        <img src={photo.url} alt="" draggable={false} />
         {photo.portrait && (
           <span className="cast-portrait-badge" data-testid="cast-photo-portrait" title={`Made by LoRA ${photo.portrait.lora_id}`}>
             {portraitPhotoText(photo.portrait)}
           </span>
         )}
-        {photo.faces.map((f, i) => (
-          <button
-            key={i}
-            type="button"
-            className="cast-face"
-            data-testid="face-marker"
-            data-index={i}
-            style={pct(f)}
-            title="This person"
-            aria-label={`Face ${i + 1}: choose this person`}
-            disabled={busy}
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={() => void run(() => setCastBox(photo.photo_id, { face: i, framing: "head" }))}
-          />
-        ))}
-        {box && (
-          <div className={`cast-box ${draft ? "dragging" : ""}`} data-testid="cast-box" style={pct(box)} onPointerDown={(e) => begin("move", e)}>
-            <span className="cast-box-handle" data-testid="cast-box-handle" onPointerDown={(e) => begin("resize", e)} />
-          </div>
-        )}
-      </div>
+      </FaceBoxFrame>
       {hint && (
         <p className="field-note cast-hint" data-testid="cast-hint">
           {hint}

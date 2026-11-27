@@ -1,7 +1,7 @@
 // The scene's reference images.
 
 import { call, JSON_HEADERS } from "./apiCore";
-import type { ReferencesView } from "./apiState";
+import type { PictureBox, ReferencesView } from "./apiState";
 
 // --- scene references -----------------------------------------------------------
 
@@ -57,6 +57,24 @@ export function addActorReference(actorId: string): Promise<ReferencesView> {
   return call<ReferencesView>("/api/references/actor", {
     method: "POST",
     body: JSON.stringify({ actor: actorId }),
+    headers: JSON_HEADERS,
+  });
+}
+
+/** Choose the person a reference picture is for: a face found in it, or a box drawn on it (from the next segment). */
+export function pickReferencePerson(refId: string, pick: { face: number } | { box: PictureBox }): Promise<ReferencesView> {
+  return call<ReferencesView>(`/api/references/${encodeURIComponent(refId)}/person`, {
+    method: "PUT",
+    body: JSON.stringify(pick),
+    headers: JSON_HEADERS,
+  });
+}
+
+/** A subject's Face only switch (from the next segment). */
+export function setReferenceFaceOnly(refId: string, on: boolean): Promise<ReferencesView> {
+  return call<ReferencesView>(`/api/references/${encodeURIComponent(refId)}/face-only`, {
+    method: "PUT",
+    body: JSON.stringify({ on }),
     headers: JSON_HEADERS,
   });
 }

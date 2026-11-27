@@ -218,6 +218,27 @@ export interface ReferenceSlotView {
   lora?: LoraBinding | null;
   actor_id?: string | null; // filled from this cast actor
   views?: string[]; // the actor's view kinds the reference sheet uses
+  person?: ReferencePersonView; // the person the picture is for, and Face only
+}
+
+export interface PictureBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** The person a reference picture is for: the faces found, the face picked, its boxes, and the Face only switch. */
+export interface ReferencePersonView {
+  faces: PictureBox[]; // in the picture's pixels, largest first
+  face: number | null; // the face picked (null: a drawn box, or none yet)
+  origin: "proposed" | "user" | "cast" | null;
+  box: PictureBox | null; // the person crop's box (null: the whole picture is used)
+  head: PictureBox | null; // the face crop's box (Face only)
+  detected: boolean; // the face detector looked at it
+  hint: string | null; // what to do ("Several people: pick the one this is for")
+  face_only: boolean;
+  uses: "picture" | "person" | "face"; // what the director and identity hold see
 }
 
 export interface ReferencesView {

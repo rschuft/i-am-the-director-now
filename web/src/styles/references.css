@@ -264,3 +264,43 @@ button.icon {
   max-width: 14em;
   font-size: 13px;
 }
+
+/* The person a picture is for (the Cast's picker, under the row) and the Face only switch (in the row). */
+.ref-item {
+  flex-wrap: wrap;
+}
+
+.ref-picker {
+  flex-basis: 100%;
+  margin-left: 66px; /* under the fields, past the thumbnail */
+}
+
+.ref-picker-toggle {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.ref-picker-toggle:hover,
+.ref-picker-toggle:focus-visible {
+  color: var(--text);
+}
+
+.ref-picker .cast-frame {
+  margin: 6px 0 4px;
+}
+
+.director-switch.ref-face-only {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.cast-face.chosen {
+  border-style: solid;
+  border-color: var(--accent);
+}

@@ -6,6 +6,9 @@
 // actors, each with its LoRA read-only) and "Reference images" (loose photos, which never pick a LoRA; one bound by
 // an earlier build is shown and can be removed). One slot order, one shared limit, and a picker that cannot add says
 // why in plain words.
+// The Owner's requests of 2026-11-27: a reference picture with several people asks which one it is for (the Cast's own
+// picker: click a face or draw a box), and each subject, an actor too, has a "Face only" switch (only the face and
+// hair are described and held, never the picture's clothes).
 
 import { useEffect, useRef, useState } from "react";
 import {
@@ -13,10 +16,12 @@ import {
   addReference,
   bindReferenceLora,
   editReference,
+  pickReferencePerson,
   prepareImage,
   removeReference,
   reorderReferences,
   replaceReference,
+  setReferenceFaceOnly,
   type DraftReference,
   type ReferenceSlotView,
   type ReferencesView,
@@ -47,7 +52,9 @@ import {
   statusLine,
   type ReferenceRole,
 } from "./referenceRules";
-import { canJoin, castPickerNote, noImageNote, photoPending } from "./castRules";
+import { canJoin, castPickerNote, noImageNote, orientationOf, photoPending } from "./castRules";
+import { FaceBoxFrame } from "./FaceBoxFrame";
+import { canPick, FACE_ONLY_HELP, faceLabel, personText, pickerOpen, pickerTitle } from "./personRules";
 import { useCastActors } from "./castStore";
 import { UploadNotes, uploadNote, uploadProblem } from "./UploadNote";
 import { PICKER_ACCEPT } from "./uploadSizing";
@@ -231,6 +238,8 @@ function ActorItem({ slot, chip, first, last, busy, editable, onMove, onRun }: M
             {chip}
           </span>
         )}
+        {editable && <FaceOnlySwitch slot={slot} busy={busy} onRun={onRun} />}
+        <PersonLine slot={slot} actor />
         {warning && <span className="ref-warning">{warning}</span>}
       </span>
       {editable && (
@@ -240,6 +249,82 @@ function ActorItem({ slot, chip, first, last, busy, editable, onMove, onRun }: M
         </span>
       )}
     </li>
+  );
+}
+
+// A subject's "Face only" switch: the director describes only the face, hair, age and build, and identity hold uses
+// only the face (the picture's clothes never come into the scene). From the next segment.
+function FaceOnlySwitch({ slot, busy, onRun }: Pick<MoveRemoveProps, "slot" | "busy" | "onRun">) {
+  if (slot.role !== "subject" || !slot.person) return null;
+  const on = slot.person.face_only;
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      disabled={busy}
+      className={`director-switch ref-face-only ${on ? "on" : "off"}`}
+      data-testid="ref-face-only"
+      title={FACE_ONLY_HELP}
+      onClick={() => void onRun(() => setReferenceFaceOnly(slot.ref_id, !on))}
+    >
+      <span className="switch-track" aria-hidden="true">
+        <span className="switch-thumb" />
+      </span>
+      <span className="switch-label">Face only</span>
+    </button>
+  );
+}
+
+// What the picture gives the scene: the hint when there is something to do, else whom it is used for.
+function PersonLine({ slot, actor = false }: { slot: ReferenceSlotView; actor?: boolean }) {
+  if (slot.role !== "subject") return null;
+  const text = personText(slot.person, actor);
+  if (!text) return null;
+  return (
+    <span className={slot.person?.hint ? "ref-reason" : "field-note"} data-testid="ref-person-line" role={slot.person?.hint ? "status" : undefined}>
+      {text}
+    </span>
+  );
+}
+
+// The picture with a marker on each face found: click the person it is for, or draw a box around them (the Cast's
+// own picker and box rules). Opens by itself while several people wait for a pick. (A button, not a nested
+// <details>: the panel's own summary stays the only one.)
+function PersonPicker({ slot, busy, onRun }: Pick<MoveRemoveProps, "slot" | "busy" | "onRun">) {
+  const person = slot.person;
+  const asks = pickerOpen(person);
+  const [open, setOpen] = useState(asks); // stays as the Owner leaves it (open after a pick: the box shows)
+  useEffect(() => {
+    if (asks) setOpen(true); // a new picture with several people asks again
+  }, [asks]);
+  if (!person || !slot.url || !canPick(slot)) return null;
+  const box = person.box;
+  return (
+    <div className="ref-picker" data-testid="ref-picker" data-open={open ? "yes" : "no"}>
+      <button type="button" className="ref-picker-toggle" data-testid="ref-picker-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? "▾" : "▸"} {pickerTitle(person)}
+      </button>
+      {open && (
+        <>
+          <FaceBoxFrame
+            url={slot.url}
+            width={slot.width}
+            height={slot.height}
+            faces={person.faces}
+            box={box}
+            orientation={box ? orientationOf(box) : "portrait"}
+            busy={busy}
+            frameHeight={220}
+            chosenFace={person.face}
+            faceLabel={(i) => faceLabel(i, person.face)}
+            onFace={(i) => void onRun(() => pickReferencePerson(slot.ref_id, { face: i }))}
+            onBox={(drawn) => onRun(() => pickReferencePerson(slot.ref_id, { box: drawn }))}
+          />
+          <p className="field-note">Click a face, or drag on the picture to draw a box around the person.</p>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -314,6 +399,8 @@ function ReferenceItem({ slot, chip, lora, others, first, last, busy, onMove, on
             {chip}
           </span>
         )}
+        <FaceOnlySwitch slot={slot} busy={busy} onRun={onRun} />
+        <PersonLine slot={slot} />
         {warning && <span className="ref-warning">{warning}</span>}
         {problem && <span className="ref-warning">{problem}</span>}
       </span>
@@ -346,6 +433,7 @@ function ReferenceItem({ slot, chip, lora, others, first, last, busy, onMove, on
         <RemoveButton slot={slot} busy={busy} onRun={onRun} />
       </span>
       <UploadNotes notes={[replaceNote]} problems={[replaceProblem]} testId="ref-replace-reduced" />
+      <PersonPicker slot={slot} busy={busy} onRun={onRun} />
     </li>
   );
 }
@@ -650,7 +738,9 @@ export function DraftReferences({ drafts, onChange }: DraftProps) {
           <details className="inline-more" data-testid="seed-references-more">
             <summary>More</summary>
             One may be the background. Without any, the starting image is reference 1. With Identity hold on
-            (Settings) they condition every render; otherwise they describe the scene.
+            (Settings) they condition every render; otherwise they describe the scene. Once the scene has started,
+            each reference's card lets you pick the person in a picture of several people, and turn on Face only
+            to keep just the face (not the clothes).
           </details>
         </span>
         {drafts.length > 0 && (
