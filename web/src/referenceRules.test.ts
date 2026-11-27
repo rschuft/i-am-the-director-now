@@ -76,7 +76,7 @@ describe("reference set rules", () => {
 
   it("names the mechanism and offers a choice only between loaded ones", () => {
     expect(identityHoldNote({ enabled: true, available: true, mechanism: "ingredients" })).toMatch(
-      /composed into a reference sheet/,
+      /a reference sheet of the scene's reference images/,
     );
     expect(identityHoldNote({ enabled: true, available: true, mechanism: "msr" })).toMatch(/through the reference adapter/);
     expect(
@@ -141,7 +141,7 @@ describe("optional names, the same name is the same person", () => {
 
   it("says what the name is for, and a person's trigger once", () => {
     expect(LABEL_HELP).toBe(
-      "Optional: the name you'll use for this person in your directions; use the same name for more photos of them.",
+      "Names are optional: use the one you'll type in your directions, and the same name for more photos of one person.",
     );
     const lora = { id: "anna-v1", trigger: "ohwx woman", status: "bound" };
     const slots = [

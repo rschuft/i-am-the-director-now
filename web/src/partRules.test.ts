@@ -95,7 +95,7 @@ describe("parts of a direction", () => {
     expect(partLabel(rec(3, "queued", { part: part(2, 2, 3) }))).toBe("part 2 of 3");
     expect(partLabel(rec(3, "queued"))).toBeNull();
     const split = { enabled: true, max_parts: 4, lengths: { min_s: 2, max_s: 10, fallback_s: 10 } };
-    expect(splitNote(split)).toContain("up to 4 parts");
+    expect(splitNote(split)).toContain("up to 4 segments");
     expect(splitNote({ ...split, enabled: false })).toContain("one segment of 2–10 s");
   });
 

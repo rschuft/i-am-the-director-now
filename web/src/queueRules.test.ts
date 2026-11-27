@@ -43,7 +43,7 @@ describe("the direction queue", () => {
 
   it("explains a full queue and keeps the words", () => {
     expect(fullText(view({ count: 7 }))).toBeNull();
-    expect(fullText(view({ count: 8, full: true }))).toMatch(/^The queue is full: 8 directions are waiting\. A new one is kept/);
+    expect(fullText(view({ count: 8, full: true }))).toMatch(/^The queue is full \(8 waiting\)\. Your words stay in the box/);
   });
 
   it("says what the held direction does to the queue", () => {
@@ -75,7 +75,7 @@ describe("the direction queue", () => {
     expect(submittedNote(1, true, false)).toBe("Queued: it starts as soon as the opening is ready.");
     expect(submittedNote(2, false, false)).toBe("Queued #2: it is made after the direction before it.");
     expect(submittedNote(4, false, false)).toBe("Queued #4: it is made after the 3 directions before it.");
-    expect(submittedNote(2, false, true)).toBe("Queued #2: it waits behind the failed direction until that is removed.");
+    expect(submittedNote(2, false, true)).toBe("Queued #2: it waits until the failed direction is retried or removed.");
     expect(submittedNote(null, false, false)).toBe("Directing: it joins the scene as soon as it is ready.");
   });
 });

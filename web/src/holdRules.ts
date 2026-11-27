@@ -6,7 +6,7 @@ export const HOLD_LABEL = "Preserve styling";
 export const DIRECTION_HOLD_LABEL = "This direction: preserve styling";
 export const SCENE_HOLD_LABEL = "Whole scene: preserve styling";
 export const HOLD_TOOLTIP =
-  "Ends each segment on a frame matched to the scene's look, so lighting, faces and clothes don't drift. Turn it off for a direction that should change them.";
+  "Ends each segment on a picture matched to the scene's look, so light, faces and clothes drift less. Turn it off for a direction that should change them.";
 
 export interface SceneHoldLike {
   enabled: boolean;

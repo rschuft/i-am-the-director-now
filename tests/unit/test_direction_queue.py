@@ -143,7 +143,7 @@ def test_at_most_eight_directions_wait_and_a_ninth_is_refused_with_nothing_chang
     before = (sim.c.snapshot(), len(sim.events))
     with pytest.raises(SubmissionRejected) as refused:
         sim.send(InstructionSubmitted("one too many", sim.tick(), direct=True))
-    assert str(refused.value) == QUEUE_FULL and "Your text is kept" in QUEUE_FULL
+    assert str(refused.value) == QUEUE_FULL and "Your words stay in the box" in QUEUE_FULL
     assert sim.c.snapshot() == before[0] and len(sim.events) == before[1]
     # When the next one starts rendering, one more fits.
     sim.complete_action(sim.last(RenderAction))

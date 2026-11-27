@@ -107,12 +107,11 @@ describe("the trigger word says what it is", () => {
   it("explains the made-up letters and that the app adds it", () => {
     const help = triggerHelp("Ryan");
     expect(help).toMatch(/^A made-up word the LoRA learns to mean Ryan/);
-    expect(help).toContain("plus three letters chosen so the word means nothing else");
     expect(help).toContain("not an acronym");
     expect(help).toContain("The app adds it for you");
     expect(help).toContain("in front of every training caption");
-    expect(help).toContain("after Ryan in the director's prompts once the LoRA is bound");
-    expect(help).toContain("You only type it yourself with the director off.");
+    expect(help).toContain("after Ryan in the director's prompts");
+    expect(help).toContain("type it yourself only with the director off.");
   });
 });
 

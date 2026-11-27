@@ -102,7 +102,7 @@ export function caveatFor(view: StartView | null, mode: StartMode, actors: numbe
 
 export const MODE_HELP: Record<StartMode, string> = {
   fill: "Fill: the photo is cut to the scene's shape (the part you choose).",
-  fit: "Fit: the whole photo, nothing cut; the empty sides are painted by the image model, or are a blurred copy of it. The photo's own pixels stay as they are.",
+  fit: "Fit: the whole photo, its pixels unchanged; the image model paints the empty sides, or they are a blurred copy of it.",
   generate: "Generate: the image model makes the starting image from your words (and the actors you pick).",
 };
 

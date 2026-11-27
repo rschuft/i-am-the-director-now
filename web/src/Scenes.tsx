@@ -210,7 +210,7 @@ export function ExportControl({ epoch, segments }: { epoch: number | null; segme
         data-testid="export-start"
         disabled={epoch === null || segments === 0 || running || starting}
         onClick={() => void start()}
-        title="One MP4 of this scene's segments, joined exactly as the player joins them (a temporary file)"
+        title="One MP4 of the scene, joined exactly as the player plays it (a temporary file)"
       >
         {running ? "Exporting…" : "Export scene"}
       </button>

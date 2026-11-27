@@ -279,8 +279,8 @@ export function Player({ state, send, onMode, previewLabel, previewNote, empty, 
               data-testid={`repeat-${mode}`}
               title={
                 mode === "scene"
-                  ? "At the end of the last segment, play the whole scene again from its first segment"
-                  : "Keep repeating the segment that is playing (a new segment plays when this one ends)"
+                  ? "At the end, play the whole scene again from its first segment"
+                  : "Repeat the playing segment; a new segment takes over when this pass ends"
               }
               onClick={() => onMode(mode)}
             >

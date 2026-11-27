@@ -83,7 +83,7 @@ export function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
             placeholder="(optional)"
             data-testid="actor-sheet-outfit-text"
             disabled={busy || Boolean(running)}
-            title="Dress every view in this outfit, e.g. black running jacket and grey leggings; blank keeps the clothes in the photos. Name the colour, sleeves and length: anything left unnamed can differ between the views. Redo keeps each view's outfit."
+            title="Dress every view in this outfit, e.g. black running jacket and grey leggings; blank keeps the photos' clothes. Name colour, sleeves and length: anything unnamed can differ between views. Redo keeps each view's outfit."
             onChange={(e) => setOutfit(e.currentTarget.value)}
           />
           <span className="field-note" data-testid="actor-sheet-outfit-hint">
@@ -104,7 +104,7 @@ export function SheetPanel({ actor, view, busy, run }: TrainingPanelProps) {
             value={sheets.sources.mode}
             data-testid="actor-sheet-sources-mode"
             disabled={busy || Boolean(running)}
-            title="What the image model gets: the photos as they are, or the person cut out on a plain grey (the same photos, the same face size), so the photo's place does not come along"
+            title="What the image model gets: the photos as they are, or the person cut out on plain grey, so the photos' places stay out"
             onChange={(e) => {
               const mode = e.currentTarget.value;
               void run(() => setSheetSources(mode));

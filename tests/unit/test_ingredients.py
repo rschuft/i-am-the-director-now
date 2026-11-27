@@ -334,7 +334,7 @@ def test_as_measured_ingredients_is_experimental_and_msr_stays_the_default(tmp_p
                           "msr": ("Reference adapter (Licon MSR)", False)}  # fmt: skip
         chosen = c.put("/api/settings/identity-hold", json={"enabled": False, "mechanism": "ingredients"}).json()
         assert chosen["identity_hold"]["mechanism"] == "ingredients" and chosen["identity_hold"]["enabled"] is False
-        assert chosen["identity_hold"]["caveat"] == recipe.INGREDIENTS_CAVEAT and "single-view" in recipe.INGREDIENTS_CAVEAT
+        assert chosen["identity_hold"]["caveat"] == recipe.INGREDIENTS_CAVEAT and "one photo per person" in recipe.INGREDIENTS_CAVEAT
     only = BothRig(tmp_path / "only", adapter=None)  # Ingredients alone: it is the mechanism, still experimental
     with _client(only) as c:
         assert c.get("/").status_code == 200

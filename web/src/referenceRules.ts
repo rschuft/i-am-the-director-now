@@ -35,11 +35,11 @@ export function identityHoldNote(
     return `Unavailable: ${reason}`;
   }
   if (!hold.enabled) {
-    return "Off: reference images only describe the scene. Turn it on to condition renders on them from the next segment.";
+    return "Off: the reference images only feed the scene's description. On, they also guide every render.";
   }
   return hold.mechanism === "ingredients"
-    ? "On: from the next segment, the scene's reference images (or, with none, the starting image) are composed into a reference sheet that conditions every render."
-    : "On: from the next segment, the scene's reference images (or, with none, the starting image) condition every render through the reference adapter.";
+    ? "On: from the next segment, a reference sheet of the scene's reference images (or the starting image) guides every render."
+    : "On: from the next segment, the scene's reference images (or the starting image) guide every render through the reference adapter.";
 }
 
 /** The mechanisms the Owner can choose between: offered only when more than one loaded. */
@@ -50,7 +50,7 @@ export function choosableMechanisms<M extends { available: boolean }>(mechanisms
 
 /** The measured limitation shown under the switch while the adapter is available (I5 measurement). */
 export const IDENTITY_HOLD_CAVEAT =
-  "Experimental: in its measurement it kept the opening face closer for a few segments but did not stop faces drifting and darkening. Off by default.";
+  "Experimental, off by default: in its test it kept the opening face closer for a few segments, but faces still drifted and darkened.";
 
 export interface LabelledRole {
   label: string;
@@ -68,7 +68,7 @@ export function normalizedLabel(label: string): string {
 
 /** The panel's one line on what the name is for. */
 export const LABEL_HELP =
-  "Optional: the name you'll use for this person in your directions; use the same name for more photos of them.";
+  "Names are optional: use the one you'll type in your directions, and the same name for more photos of one person.";
 
 // The letters whose full case folding (Python's str.casefold, the server's) is not their lower case.
 const FOLDS: Record<string, string> = {

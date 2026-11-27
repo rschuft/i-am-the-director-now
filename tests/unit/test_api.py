@@ -1452,7 +1452,7 @@ def test_the_queue_is_served_in_order_removed_cleared_and_full(client, rig) -> N
     assert [(w["revision"], w["place"], w["instruction"], w["direct"]) for w in queue["waiting"]] == [
         (a["revision"], n + 1, f"later {n}", True) for n, a in enumerate(accepted)]  # fmt: skip
     full = client.post("/api/scene", json={"instruction": "one too many"})
-    assert full.status_code == 409 and full.json()["detail"].startswith("The queue is full: 8 directions are waiting")
+    assert full.status_code == 409 and full.json()["detail"].startswith("The queue is full (8 waiting)")
 
     removed = client.post("/api/scene/queue/remove", json={"revision": accepted[2]["revision"]})
     assert removed.status_code == 200 and removed.json()["removed"] == [accepted[2]["revision"]]

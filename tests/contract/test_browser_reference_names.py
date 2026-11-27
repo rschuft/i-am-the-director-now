@@ -22,7 +22,7 @@ edge = player.edge
 clips = player.clips
 expect = player.expect
 App = refs.App
-HELP = "Optional: the name you'll use for this person in your directions; use the same name for more photos of them."
+HELP = "Names are optional: use the one you'll type in your directions, and the same name for more photos of one person."
 
 
 def test_a_blank_name_becomes_person_1_and_two_photos_named_anna_are_one_person(edge, clips, tmp_path) -> None:  # noqa: ANN001
@@ -37,7 +37,7 @@ def test_a_blank_name_becomes_person_1_and_two_photos_named_anna_are_one_person(
             [str(images["plain"]), str(images["ben"]), str(images["anna"])])  # fmt: skip
         drafts = page.get_by_test_id("draft-item")
         expect(drafts).to_have_count(3)
-        expect(page.get_by_test_id("seed-references-names")).to_have_text(f"Names: {HELP}")
+        expect(page.get_by_test_id("seed-references-names")).to_have_text(HELP)
         labels = [drafts.nth(i).get_by_test_id("draft-label") for i in range(3)]
         expect(labels[0]).to_have_attribute("placeholder", "Person 1")
         labels[1].fill("Anna")
@@ -68,7 +68,7 @@ def test_a_blank_name_becomes_person_1_and_two_photos_named_anna_are_one_person(
         for i in (1, 2):
             expect(items.nth(i).get_by_test_id("ref-label")).to_have_value("Anna")
             expect(items.nth(i).get_by_test_id("ref-person")).to_have_text("2 photos of Anna")
-        expect(page.get_by_test_id("references-names")).to_have_text(f"Names: {HELP}")
+        expect(page.get_by_test_id("references-names")).to_have_text(HELP)
         refs._shot(page, "u3-02-scene-panel")
 
         # Naming Person 1 "anna" too makes three photos of Anna; a direction records them as one person.

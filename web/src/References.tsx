@@ -135,7 +135,7 @@ export function ReferencePanel({ view, onChanged }: PanelProps) {
         <section className="ref-part" data-testid="ref-photos-part" aria-label="Reference images">
           <h4 className="ref-part-title">Reference images</h4>
           <p className="field-note" data-testid="references-names">
-            Names: {LABEL_HELP}
+            {LABEL_HELP}
           </p>
           {photos.length > 0 && (
             <ol className="ref-list">
@@ -655,7 +655,7 @@ export function DraftReferences({ drafts, onChange }: DraftProps) {
         </span>
         {drafts.length > 0 && (
           <span className="field-note" data-testid="seed-references-names">
-            Names: {LABEL_HELP}
+            {LABEL_HELP}
           </span>
         )}
       </div>

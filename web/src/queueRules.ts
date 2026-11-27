@@ -63,10 +63,10 @@ export function countText(view: QueueView): string {
 /** Shown under the direction bar when no further direction fits. */
 export function fullText(view: QueueView | null | undefined): string | null {
   if (!view || !view.full) return null;
-  return `The queue is full: ${view.max} directions are waiting. A new one is kept in the box until one starts rendering, or remove one.`;
+  return `The queue is full (${view.max} waiting). Your words stay in the box: send them when one starts rendering, or remove one.`;
 }
 
-/** The failed direction the queue waits behind (a later slice adds Retry). */
+/** The failed direction the queue waits behind (until it is retried or removed). */
 export function heldText(view: QueueView): string | null {
   const held = view.held;
   if (!held) return null;
@@ -98,7 +98,7 @@ export function queuedNote(place: number | null | undefined, held: boolean): boo
 }
 
 export function submittedNote(place: number | null | undefined, initializing: boolean, held: boolean): string {
-  if (held && place) return `Queued #${place}: it waits behind the failed direction until that is removed.`;
+  if (held && place) return `Queued #${place}: it waits until the failed direction is retried or removed.`;
   if (!place || place <= 1) {
     return initializing ? "Queued: it starts as soon as the opening is ready." : "Directing: it joins the scene as soon as it is ready.";
   }

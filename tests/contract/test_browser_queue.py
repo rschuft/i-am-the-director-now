@@ -118,7 +118,7 @@ def test_a_full_queue_keeps_the_words_and_stop_clears_it(edge, clips, tmp_path) 
         for n in range(9):  # one rendering, eight waiting
             _type(page, f"step {n}")
         expect(page.get_by_test_id("queue").get_by_test_id("queue-item")).to_have_count(8, timeout=UI_MS)
-        expect(page.get_by_test_id("queue-full")).to_contain_text("The queue is full: 8 directions are waiting")
+        expect(page.get_by_test_id("queue-full")).to_contain_text("The queue is full (8 waiting)")
         box = page.get_by_test_id("direction")
         box.fill("one too many")
         box.press("Enter")

@@ -30,8 +30,8 @@ _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 # The direction queue. At most this many directions wait (a split direction's parts count once); the
 # one being rendered is not waiting.
 MAX_WAITING_DIRECTIONS = 8
-QUEUE_FULL = (f"The queue is full: {MAX_WAITING_DIRECTIONS} directions are waiting. Your text is kept: send it when the "
-              "next one starts rendering, or remove a waiting one.")  # fmt: skip
+QUEUE_FULL = (f"The queue is full ({MAX_WAITING_DIRECTIONS} waiting). Your words stay in the box: send them when one "
+              "starts rendering, or remove one.")  # fmt: skip
 REMOVED_BY_USER = "removed by you"
 # Why the queue was cleared (QueueCleared reasons first: the ones a page asks for), as the page says it.
 CLEAR_REASONS = {

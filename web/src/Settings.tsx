@@ -179,8 +179,8 @@ export function SettingsDialog({ snapshot, onClose, onToneHold, tab: linked = nu
             <section className="settings-section" data-testid="settings-prompts">
               <h3>Prompts</h3>
               <p className="field-note">
-                Each prompt starts as the shipped original. An edit applies from the next direction on (never to a
-                render that is running); “Restore original” goes back to the shipped text.
+                An edit applies from the next direction, never to a render already running. “Restore original”
+                brings back the shipped text.
               </p>
               {settings.prompts.map((p) => (
                 <PromptEditor key={p.id} prompt={p} onSaved={replacePrompt} />
@@ -192,8 +192,8 @@ export function SettingsDialog({ snapshot, onClose, onToneHold, tab: linked = nu
             <section className="settings-section" data-testid="settings-scenes">
               <h3>Scenes</h3>
               <p className="field-note">
-                Delete every scene, with its history, its videos and its exports, to free their disk space. The cast,
-                actors, trained LoRAs, reference sheets, these settings and the models are kept. You confirm first.
+                Deletes every scene with its history, videos and exports. The Cast, trained LoRAs, reference sheets,
+                settings and models stay. You confirm first.
               </p>
               <DeleteButton
                 target={{ kind: "all" }}
@@ -265,8 +265,8 @@ function SizeSection({
         })}
       </div>
       <p className="field-note">
-        Applies to the next new scene; a running scene keeps its size. Times are estimates for one 10 s part, scaled
-        from measured warm renders of a 12 s segment on this PC (a shorter part renders faster).
+        For the next new scene; a running scene keeps its size. Times are estimates for a 10 s part on this PC (a
+        shorter part is faster).
         {scene && (
           <>
             {" "}
@@ -406,7 +406,7 @@ function SplitSection({ split, onChanged }: { split: SplitSetting; onChanged: (s
         <span className="switch-label">Split directions into parts {on ? "on" : "off"}</span>
       </button>
       <p className="field-note" data-testid="split-note">
-        {splitNote(split)} Applies from the next direction; a prompt sent with the director off is always one part.
+        {splitNote(split)} From the next direction; with the director off, a direction is always one segment.
       </p>
       {error && <p className="field-error">{error}</p>}
     </section>

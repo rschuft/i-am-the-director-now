@@ -920,7 +920,7 @@ function DirectionBar({
             testId="direction-hold"
             label={DIRECTION_HOLD_LABEL}
             disabled={!enabled}
-            title={`This direction. ${HOLD_TOOLTIP} Starts as the scene's switch (experimental).`}
+            title={`This direction only. ${HOLD_TOOLTIP} It starts as the whole scene's switch.`}
           />
         )}
         <DirectorSwitch on={directorOn} onChange={onDirector} testId="director-switch" />
@@ -936,7 +936,7 @@ function DirectionBar({
             testId="scene-hold"
             label={SCENE_HOLD_LABEL}
             disabled={!enabled}
-            title={`${HOLD_TOOLTIP}\n${sceneHold.note}\n${sceneHold.model_note}`}
+            title={`Every direction's default. ${HOLD_TOOLTIP}\n${sceneHold.note}\n${sceneHold.model_note}`}
           />
           <span className="pill pill-experimental" title={`${sceneHold.note}\n${sceneHold.model_note}`}>
             experimental
@@ -1219,7 +1219,7 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector,
           onChange={setHold}
           testId="seed-hold"
           label={HOLD_LABEL}
-          title={`${HOLD_TOOLTIP} The new scene's switch (experimental).`}
+          title={`The new scene's switch (experimental). ${HOLD_TOOLTIP}`}
         />
         <button type="submit" className="primary" disabled={!ready || sending || draftProblem !== null} data-testid="seed-start">
           {sending ? "Uploading…" : "Start scene"}

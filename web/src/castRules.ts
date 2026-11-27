@@ -115,9 +115,8 @@ export function triggerProblem(trigger: string, others: string[]): string | null
  * the actor's name in every prompt (domain/lora_bindings.py); with the director off nothing is inserted. */
 export function triggerHelp(name: string): string {
   return (
-    `A made-up word the LoRA learns to mean ${name}: the name's first letters plus three letters chosen so the word ` +
-    "means nothing else (not an acronym). The app adds it for you: in front of every training caption, and " +
-    `after ${name} in the director's prompts once the LoRA is bound. You only type it yourself with the director off.`
+    `A made-up word the LoRA learns to mean ${name} (not an acronym). The app adds it for you, in front of every ` +
+    `training caption and after ${name} in the director's prompts; type it yourself only with the director off.`
   );
 }
 

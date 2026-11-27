@@ -95,8 +95,7 @@ export function splitNote(split: SplitSetting | null | undefined): string {
   const lengths = split.lengths;
   const range = lengths ? `${lengths.min_s}–${lengths.max_s} s` : "2–10 s";
   return split.enabled
-    ? `On: the director splits a direction into up to ${split.max_parts} parts (one per action, e.g. “stands, walks to the ` +
-        `window, then waves”); each part is its own segment of ${range}, queued and played in order. A new direction ` +
-        `waits behind the parts.`
-    : `Off: every direction is one segment of ${range}. Its length still follows the action.`;
+    ? `On: the director splits a direction with several actions (“stands, walks to the window, then waves”) into ` +
+        `up to ${split.max_parts} segments of ${range}, played in order.`
+    : `Off: every direction is one segment of ${range}, as long as its action.`;
 }

@@ -81,7 +81,7 @@ export function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
             value={training.backgrounds.mode}
             data-testid="actor-train-backgrounds-mode"
             disabled={busy || Boolean(running)}
-            title="What a training does with the photos' backgrounds: replaced backgrounds, or a mask that leaves them out of what the LoRA learns, keep it from learning the places the photos were taken"
+            title="How a training treats the photos' backgrounds: replacing or masking them keeps the LoRA from learning the places the photos were taken"
             onChange={(e) => {
               const mode = e.currentTarget.value;
               void run(() => setTrainingBackgrounds(mode));

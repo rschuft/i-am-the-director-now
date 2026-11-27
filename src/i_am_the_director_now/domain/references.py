@@ -567,8 +567,8 @@ def identity_hold_status(enabled: bool, available: bool, note: str, mechanism: s
 
 def reload_note(seconds: float) -> str:
     """What switching identity hold costs, in plain words."""
-    return (f"Switching reloads the video model before the next segment, so that segment takes about {round(seconds)} s "
-            "longer; the scene keeps playing meanwhile.")
+    return (f"Switching reloads the video model: the next segment takes about {round(seconds)} s longer (the scene keeps "
+            "playing).")
 
 
 def msr_slots(user: Sequence[tuple[Any, ReferenceImage]], starting: tuple[str, str] | None) -> list[dict[str, Any]]:

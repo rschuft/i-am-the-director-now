@@ -262,9 +262,8 @@ INGREDIENTS_EXPERIMENTAL = True
 INGREDIENTS_PREFERRED = False
 INGREDIENTS_WITHHELD = ("Identity hold through a reference sheet (IC-LoRA Ingredients) is not offered: it has not "
                         "passed its measurement.")
-INGREDIENTS_CAVEAT = ("Experimental: measured only with single-view sheets (one photo per person), the renders "
-                      "reproduced the sheet's panel layout instead of using it as a reference. Off by default; to be "
-                      "re-measured with multi-view cast sheets.")
+INGREDIENTS_CAVEAT = ("Experimental, off by default: tested only with one photo per person, the renders copied the "
+                      "sheet's panel layout instead of using it as a reference.")
 
 # --- Hold opening look ----------------------------------------------------------------------
 # A request's optional ``tone_hold`` names the scene's anchor look (media/tone.py: global CIELAB statistics of the

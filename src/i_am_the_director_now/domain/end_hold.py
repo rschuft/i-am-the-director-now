@@ -38,15 +38,14 @@ RECORD_KEY = "hold"
 SCENE_DEFAULT = False  # experimental: off until the Owner switches it on for a scene
 # User-facing name (Owner decision 2026-11-23): the UI calls the end-frame hold "Preserve styling".
 LABEL = "Preserve styling"
-TOOLTIP = ("Ends each segment on a frame matched to the scene's look, so lighting, faces and clothes don't drift. "
+TOOLTIP = ("Ends each segment on a picture matched to the scene's look, so light, faces and clothes drift less. "
            "Turn it off for a direction that should change them.")
 EXPERIMENTAL = True
 NOTE = (
-    "Experimental. With Preserve styling on, the app makes an end picture of the scene before each direction (the "
-    "starting image edited into the direction's end pose by the image model) and the render is guided toward it, so "
-    "the light, the face and the framing stay put. A direction you render with it off lets its change through: later "
-    "directions with it on keep that change. Costs about 3-4 s per direction once the image model is loaded (about "
-    "20 s more the first time)."
+    "Experimental. Before each direction the image model edits the starting image into the direction's end pose, and "
+    "the render is guided toward it, so light, face and framing stay put. A direction rendered with it off lets its "
+    "change through; later directions keep that change. About 3-4 s per direction once the image model is loaded "
+    "(about 20 s more the first time)."
 )
 
 # Release reasons (codes recorded in the recipe; the text is shown with the direction).
