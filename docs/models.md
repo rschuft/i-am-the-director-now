@@ -32,13 +32,19 @@ contained in its own folder under its kind (`video`, `language`, `image`):
             lora\<lora name>\          your LoRAs for that model
 ```
 
-**Downloads a training asks for.** A model an operation needs is downloaded for it, after asking. When an actor
-LoRA training needs the dev transformer, or BiRefNet (every photo-background setting but *Keep*), and it is missing or
-does not match its pin, Train asks once, listing each model, its size and the free space on its drive; *Download* runs
-the same fetch as `models fetch` (the pinned size and SHA-256 are checked before a file is moved into its place, the
-lock and `bundles.json` are updated, the Hugging Face sign-in this PC already has is used), then the training starts;
-*Cancel* downloads and trains nothing. One download runs at a time; a stopped or failed download leaves nothing in a
-model's place, and the app never starts the training on its own after a restart.
+**Downloads an operation asks for.** A model an operation needs is downloaded for it, after asking (one service
+for the whole app, `models/downloads.py`). When an actor LoRA training needs the dev transformer, or BiRefNet (every
+photo-background setting but *Keep*), and it is missing or does not match its pin, Train asks once, listing each model,
+its size and the free space on its drive; *Download* runs the same fetch as `models fetch` (the pinned size and SHA-256
+are checked before a file is moved into its place, the lock and `bundles.json` are updated, the Hugging Face sign-in
+this PC already has is used), then the training starts; *Cancel* downloads and trains nothing. The same rule holds for
+every other system model: the length model (a scene's automatic segment lengths), FLUX.2 [klein] 4B and its outpaint
+LoRA (*Preserve styling*, reference sheets, *Generate*, *Fit* → *Outpaint*), BiRefNet (cut-out sheet photos), Licon MSR
+V2 and the Ingredients IC-LoRA (*Identity hold*, used without a restart: the models are selected again), the official
+LTX-2.5 files (a scene on the official transformer) and the face detector (the Cast's and the references' face boxes,
+from the OpenCV Zoo). The README lists when each is asked for and what *No* means. One download runs at a time; a
+stopped or failed download leaves nothing in a model's place (*Retry* downloads it again), and nothing starts on its
+own after a restart. A model you put in the overrides tree (your own image-edit model) counts: then nothing is asked.
 
 **More than one video model.** A second folder `video\<other>\` (in either tree) is a complete model, or names its
 base in `video-model.toml` (`base = "ltx-2.5"`) and takes every part it lacks, and the base's LoRAs, from it. *Settings*
@@ -297,8 +303,9 @@ notes = "..."                        # free text
   takes LoRAs). A `reference-adapter` may carry extra tensors; an `identity` LoRA may not.
   The one reference adapter this build can use is **Licon MSR V2**
   (`LiconStudio/LTX-2.5-Multiple-Subject-Reference`, file `LTX-2.5-Licon-MSR-V2.safetensors`,
-  Apache-2.0), a system download: `.venv\Scripts\python.exe -I -m i_am_the_director_now.models fetch --bundle
-  licon-msr-v2` puts it in `.local\models\downloaded\video\ltx-2.5\lora\licon-msr-v2\`. Its slot embedding drives
+  Apache-2.0), a system download: turning *Identity hold* on asks to download it into
+  `.local\models\downloaded\video\ltx-2.5\lora\licon-msr-v2\` and uses it without a restart (or fetch it ahead with
+  `.venv\Scripts\python.exe -I -m i_am_the_director_now.models fetch --bundle licon-msr-v2`). Its slot embedding drives
   *Identity hold*. Like an `identity` LoRA (fused only into its actor's segments) it is fused only where it is used:
   **only while Identity hold is on**: with the switch off the renders are exactly those without the
   folder (the same GPU bundle id).
@@ -307,7 +314,8 @@ notes = "..."                        # free text
   Community License; file `ltx-2.5-22b-ic-lora-ingredients-0.9.safetensors` in
   `.local\models\downloaded\video\ltx-2.5\lora\ic-lora-ingredients\` with `manifest.toml`: `kind = "reference-sheet"`,
   `strength = 1.0`), also a system download (`... models fetch --bundle ic-lora-ingredients`, after accepting its
-  license on Hugging Face and `hf auth login`). It is Identity hold's **experimental** second mechanism: the scene's references (or the
+  license on Hugging Face with the account this PC is signed in with; a request that turns identity hold on with
+  *Ingredients* while it is missing asks to download it). It is Identity hold's **experimental** second mechanism: the scene's references (or the
   starting image) are composed into one reference sheet (per person a face close-up and the whole photo, the
   background, on black, no text) that conditions every new segment, and the prompt gets the model's two parts
   ("Reference sheet: ... Generated video: ..."). Like the adapter it is fused only while it is the mechanism in

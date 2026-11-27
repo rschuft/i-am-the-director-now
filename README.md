@@ -55,7 +55,8 @@ Run everything from the clone root in PowerShell 7.
    size and SHA-256. Finished files are never downloaded again. If LTX-2.5 is refused, it says what to
    do and exits with code 3.
 
-**Optional models**, fetched only when you name them:
+**Optional models.** You need not fetch any of them: whatever needs one asks first, then downloads, verifies and
+goes ahead (see *Models the app downloads when something needs them* below). To fetch one ahead of time:
 
 ```powershell
 .venv\Scripts\python.exe -I -m i_am_the_director_now.models fetch --bundle <name>
@@ -68,7 +69,27 @@ Run everything from the clone root in PowerShell 7.
 | `qwen-image-edit-2511` (+ `-multiple-angles`, `-lightning`) | Image-edit model for reference sheets (its LoRAs keep clothes consistent, and make it fast) | 58 GB (+ 2 GB) |
 | `licon-msr-v2` | Identity hold through the reference adapter | 2.2 GB |
 | `ic-lora-ingredients` | Identity hold through a reference sheet (experimental; gated) | 1.3 GB |
-| `ltx-dev-transformer` | The LTX-2.5 dev transformer actor LoRAs are trained from (gated). You need not fetch it: the Cast downloads it the first time you train, after asking | 42 GB |
+| `ltx-dev-transformer` | The LTX-2.5 dev transformer actor LoRAs are trained from (gated) | 42 GB |
+| `duration-head`, `birefnet`, `face-detector` | Automatic segment lengths (gated), background removal, the Cast's face boxes | 4 MB, 444 MB, 0.2 MB |
+
+### Models the app downloads when something needs them
+
+Every operation that needs a model that is not on disk asks once, with the same question: each model with its
+size and the free space of its drive, and what *No* means. *Download* fetches and verifies it (the bar at the top
+shows the model, the bytes and the percentage, with *Cancel*; after a failure, the reason and *Retry*), then the
+operation goes ahead. *No* means that operation does not happen. One download runs at a time; scenes keep
+rendering meanwhile; nothing half-downloaded is ever left in place, and nothing starts by itself after a restart.
+
+| When | Model | Yes | No |
+|---|---|---|---|
+| A new scene starts (or a direction of a scene that never answered) | the length model (4 MB) | the scene (or the direction) starts after the download, with predicted lengths | this scene renders every segment at 10 s, and its notes say so; asked again at the next scene |
+| *Preserve styling* turned on (the scene's switch, the new scene's, or one direction's) | FLUX.2 [klein] 4B (16 GB) | the switch turns on (the direction is sent) after the download | the switch stays off (the direction is sent without it) |
+| *Make reference sheet* or a view's redo | an image model (FLUX.2 [klein] 4B) and, with cut-out photos, BiRefNet | the sheet is made after the download | no sheet is made (never the original photos instead) |
+| *Generate*, or *Fit* → *Outpaint* | FLUX.2 [klein] 4B (+ its outpaint LoRA for Fit; BiRefNet for Generate with cut-out actors) | the picture is made after the download | no picture; *Fit* → *Blurred sides* needs no model |
+| *Identity hold* turned on | Licon MSR V2 (or the Ingredients IC-LoRA) | it turns on after the download, without restarting the app | it stays off |
+| A scene starts with identity hold through *Ingredients* | the official LTX-2.5 files | the scene starts on the official transformer after the download | the scene does not start: choose another mechanism or turn identity hold off |
+| A Cast photo or a reference picture is added | the face detector (0.2 MB) | the waiting pictures get their face boxes after the download | draw the boxes by hand (asked once per launch) |
+| *Train LoRA* | the dev transformer and, for most Photo backgrounds, BiRefNet | the training starts after the download | no training |
 
 ## Start and stop
 
@@ -161,8 +182,8 @@ use: yourself, people who agreed, or fictional characters.
   the free space, and asks. *Download* fetches and verifies them (progress and Cancel where the training
   status appears; scenes keep rendering), then the training starts. *Cancel* downloads and trains
   nothing. Without enough free space there is no *Download*: free some (*Settings* → *Storage*) first.
-- **Make reference sheet** (needs an image model): five views of the actor for identity hold through
-  Ingredients.
+- **Make reference sheet** (needs an image model; asks to download one first): five views of the actor for
+  identity hold through Ingredients.
 - An actor's LoRA is used only in the segments that actor is in. Its **strength** is set on the actor's card
   (a number field, -10 to 10 with up to 3 decimals, saved on Enter or when you leave it; *Reset* goes back to the
   LoRA's file or 1.00); it stays with the actor
@@ -241,6 +262,7 @@ pwsh -NoProfile -File scripts\doctor.ps1          # -Deep also re-hashes the mod
 | `FAIL  web` | `scripts\bootstrap.ps1` |
 | `FAIL  ffmpeg` | Install FFmpeg 8.0.1, then `scripts\bootstrap.ps1 -FFmpegDir <folder>` |
 | `WARN  models.training` | Only LoRA training needs it: the Cast downloads it the first time you train, after asking |
+| `WARN  models.duration-head`, `models.face-detector`, `models.image` | Nothing to do: the app downloads each, after asking, the first time something needs it (or fetch it now with the command shown) |
 | *The video worker stopped unexpectedly* | It restarts by itself and your direction runs again. If it repeats, run the doctor and check free RAM; details are in `.local\logs\gpu-worker.log` |
 | `FAIL  database: schema version N is newer` | You went back to an older version: update again, or restore the `.bak` |
 | Bootstrap fails with `Filename too long` | Enable Windows long paths, or clone into a shorter folder such as `C:\src` |
