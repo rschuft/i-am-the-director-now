@@ -15,6 +15,7 @@ import {
   postSeed,
   postStartAgain,
   discardStartImage,
+  fetchPageRules,
   prepareImage,
   putNextScene,
   putSceneHold,
@@ -75,6 +76,7 @@ import { CastScreen } from "./Cast";
 import { elapsedText } from "./crashRules";
 import { refreshCastActors } from "./castStore";
 import { DraftActors, DraftReferences, ReferencePanel } from "./References";
+import { loadPageRules } from "./pageRules";
 import { setProblem, triggerHint } from "./referenceRules";
 import { toneDirectHint } from "./toneRules";
 import { SettingsDialog } from "./Settings";
@@ -188,6 +190,12 @@ export function App() {
   const [viewing, setViewing] = useState<SceneDetail | null>(null);
   const [viewError, setViewError] = useState<string | null>(null);
   const playback = viewing ? archive : live;
+  // The server's own rules for references and the Cast replace the page's defaults once they load; the render after
+  // that uses them.
+  const [, setRulesLoaded] = useState(false);
+  useEffect(() => {
+    void loadPageRules(fetchPageRules).then((loaded) => setRulesLoaded(loaded));
+  }, []);
   usePlaybackLeases(heldMedia(playback.state));
   const [seedOpen, setSeedOpen] = useState(false);
   // Post-S13 U2: every press of an "Add image" button shows the panel: in view, the focus on its "Choose image".

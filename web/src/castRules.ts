@@ -12,13 +12,31 @@ export interface Box {
   h: number;
 }
 
+// The crop buckets, box limits and trigger pattern the server applies (GET /api/page-rules, server/page_rules.py);
+// these are safe defaults until the page has loaded them (pageRules.ts).
 export const BUCKETS: Record<Orientation, { width: number; height: number }> = {
   landscape: { width: 768, height: 448 },
   portrait: { width: 448, height: 768 },
 };
-export const MIN_BOX_SIDE = 64;
-export const UPSCALE_SIDE = 448;
-export const TRIGGER_RE = /^[a-z][a-z0-9]{3,23}$/;
+export let MIN_BOX_SIDE = 64;
+export let UPSCALE_SIDE = 448;
+export let TRIGGER_RE = /^[a-z][a-z0-9]{3,23}$/;
+
+export interface CastRules {
+  trigger_pattern: string;
+  buckets: Record<Orientation, { width: number; height: number }>;
+  min_box_side: number;
+  upscale_side: number;
+}
+
+/** Takes the server's Cast rules (``cast`` of GET /api/page-rules). */
+export function applyCastRules(rules: CastRules): void {
+  TRIGGER_RE = new RegExp(rules.trigger_pattern);
+  BUCKETS.landscape = { ...rules.buckets.landscape };
+  BUCKETS.portrait = { ...rules.buckets.portrait };
+  MIN_BOX_SIDE = rules.min_box_side;
+  UPSCALE_SIDE = rules.upscale_side;
+}
 
 export function aspectOf(orientation: Orientation): number {
   const b = BUCKETS[orientation];

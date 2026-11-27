@@ -353,6 +353,10 @@ export function fetchUploadLimits(): Promise<UploadLimits> {
   return call<UploadLimits>("/api/uploads/limits");
 }
 
+export function fetchPageRules(): Promise<unknown> {
+  return call<unknown>("/api/page-rules");
+}
+
 /** ``file`` as it is sent for ``use``: reduced in the page to the size the app uses when it is bigger (or over the
  * server's limits), else the same file. Without the limits (the API could not be asked) it is sent as it is. */
 export async function prepareImage(file: File, use: UploadUse): Promise<PreparedUpload> {

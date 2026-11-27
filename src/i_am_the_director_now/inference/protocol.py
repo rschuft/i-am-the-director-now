@@ -97,6 +97,9 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
+from i_am_the_director_now.domain.references import MAX_LABEL_CHARS as MAX_REFERENCE_LABEL_CHARS
+from i_am_the_director_now.domain.references import MAX_REFERENCES
+from i_am_the_director_now.domain.references import ROLES as REFERENCE_ROLES
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.media.tone import ToneStats
 
@@ -270,11 +273,6 @@ class Conditioning:
             raise ProtocolError("conditioning entries must be objects")
         _exact_keys(data, cls.KEYS, "conditioning")
         return cls(data["path"], data["frame_idx"], data["binding"], data["strength"])
-
-
-REFERENCE_ROLES = ("subject", "background")
-MAX_REFERENCES = 5
-MAX_REFERENCE_LABEL_CHARS = 40
 
 
 @dataclass(frozen=True)

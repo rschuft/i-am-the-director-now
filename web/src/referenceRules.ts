@@ -3,9 +3,18 @@
 
 export type ReferenceRole = "subject" | "background";
 
-export const MAX_REFERENCES = 5;
-export const MAX_SUBJECTS = 4;
-export const MAX_LABEL_CHARS = 40;
+// The limits the server applies (GET /api/page-rules, server/page_rules.py); these are safe defaults until the
+// page has loaded them (pageRules.ts).
+export let MAX_REFERENCES = 5;
+export let MAX_SUBJECTS = 4;
+export let MAX_LABEL_CHARS = 40;
+
+/** Takes the server's reference limits (``references`` of GET /api/page-rules). */
+export function applyReferenceRules(rules: { max_references: number; max_subjects: number; label_chars: number }): void {
+  MAX_REFERENCES = rules.max_references;
+  MAX_SUBJECTS = rules.max_subjects;
+  MAX_LABEL_CHARS = rules.label_chars;
+}
 export const USE_NOTE = "Used for the scene description; identity hold needs the reference adapter";
 
 /** The panel's status line (the server's identity-hold status), ending in exactly one full stop. */
@@ -61,9 +70,20 @@ export function normalizedLabel(label: string): string {
 export const LABEL_HELP =
   "Optional: the name you'll use for this person in your directions; use the same name for more photos of them.";
 
-/** What makes two names the same person: trimmed, whitespace collapsed, case-insensitive. */
+// The letters whose full case folding (Python's str.casefold, the server's) is not their lower case.
+const FOLDS: Record<string, string> = {
+  "ß": "ss", "ẞ": "ss", "ς": "σ", "ſ": "s", "µ": "μ",
+  "ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st",
+};
+
+/** ``text`` case-folded as the server folds it (``str.casefold``), independent of the browser's language. */
+export function caseFolded(text: string): string {
+  return text.toLowerCase().replace(/[ßẞςſµﬀ-ﬆ]/g, (ch) => FOLDS[ch] ?? ch);
+}
+
+/** What makes two names the same person: trimmed, whitespace collapsed, case-folded (the server's person_key). */
 export function personKey(label: string): string {
-  return normalizedLabel(label).toLocaleLowerCase();
+  return caseFolded(normalizedLabel(label));
 }
 
 /**

@@ -237,9 +237,8 @@ FAVICON_FILE = Path(__file__).with_name("favicon.svg")  # W4: served as /favicon
 
 JSON_BODY_LIMIT = 64 << 10
 PROMPT_BODY_LIMIT = 256 << 10  # a 12000-character prompt, JSON-escaped (\uXXXX) at worst 6 bytes a character
-MAX_REFERENCES = refs.MAX_REFERENCES
 # The image, up to five reference images (post-S13 I4), multipart framing, the prompt and the labels.
-SEED_BODY_LIMIT = (1 + MAX_REFERENCES) * MAX_UPLOAD_BYTES + (256 << 10)
+SEED_BODY_LIMIT = (1 + refs.MAX_REFERENCES) * MAX_UPLOAD_BYTES + (256 << 10)
 REFERENCE_BODY_LIMIT = MAX_UPLOAD_BYTES + (64 << 10)  # one reference image, its label and role
 SEED_PROMPT_MAX_BYTES = MAX_TEXT_CHARS * 4
 RECENT_REVISIONS = 16
@@ -659,7 +658,7 @@ def _cast_part(raw: bytes | None) -> list[str]:
         ids = json.loads(_text_field(raw, "cast part"))
     except json.JSONDecodeError:
         ids = None
-    if not isinstance(ids, list) or len(ids) > MAX_REFERENCES or not all(
+    if not isinstance(ids, list) or len(ids) > refs.MAX_REFERENCES or not all(
             isinstance(i, str) and re.match(r"^actor_[0-9a-f]{16}$", i) for i in ids) or len(set(ids)) != len(ids):  # fmt: skip
         raise HTTPException(422, "'cast' must be a JSON list of distinct actor ids")
     return ids
@@ -694,7 +693,7 @@ async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool, lis
     default on = not direct) and, post-S13 I4, up to five ``reference`` images with one ``references``
     part (a JSON list of ``{"label", "role"}`` in the same order); post-S13 L1a a ``cast`` part (actor ids);
     post-S13 U4 a ``frame`` part (the dragged crop window, :func:`_frame_part`)."""
-    parts = await read_multipart(request, files={"image": 1, "reference": MAX_REFERENCES},
+    parts = await read_multipart(request, files={"image": 1, "reference": refs.MAX_REFERENCES},
                                  fields=("seed_prompt", "direct", "references", "cast", "hold", "frame", "start_image"),
                                  route="POST /api/seed", limit=SEED_BODY_LIMIT)  # fmt: skip
     fields = {name: data for name, data in parts if name != "reference"}
@@ -872,7 +871,7 @@ class ReferenceEdit(BaseModel):
 
 class ReferenceOrder(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    order: list[str] = Field(max_length=MAX_REFERENCES)
+    order: list[str] = Field(max_length=refs.MAX_REFERENCES)
 
 
 class ReferenceLora(BaseModel):
@@ -2043,6 +2042,14 @@ def create_app(
         from i_am_the_director_now.server import upload_limits
 
         return _json(upload_limits.limits())
+
+    @app.get("/api/page-rules")
+    def get_page_rules() -> JSONResponse:
+        """The rules the page checks before it sends (reference limits, the trigger pattern, the crop buckets), from
+        the code that enforces them (``server/page_rules.py``)."""
+        from i_am_the_director_now.server import page_rules
+
+        return _json(page_rules.rules())
 
     @app.get("/api/references")
     def get_references() -> JSONResponse:
