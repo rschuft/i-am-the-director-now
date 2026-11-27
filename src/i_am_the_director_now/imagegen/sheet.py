@@ -1,4 +1,4 @@
-"""The actor's reference card (post-S13 L1c; Pillow + numpy): the five views laid out the way the Ingredients card's
+"""The actor's reference card (Pillow + numpy): the five views laid out the way the Ingredients card's
 own example sheet is (Lightricks' ComfyUI-LTXVideo ``example_workflows/assets/ingredients_input.jpg``): clean panels on
 a plain light-grey studio background, separated by black gutters inside a black frame, no text.
 

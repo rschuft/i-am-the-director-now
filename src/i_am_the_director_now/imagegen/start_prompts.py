@@ -1,4 +1,4 @@
-"""The prompts of the starting image's Fit and Generate requests as editable files (post-S13 S1), the PE way.
+"""The prompts of the starting image's Fit and Generate requests as editable files, the PE way.
 
 The words live in ``config/guidance/tasks/`` beside the sheet views' (``imagegen/sheet_prompts.py``):
 
@@ -8,7 +8,7 @@ The words live in ``config/guidance/tasks/`` beside the sheet views' (``imagegen
 * ``start-generate.md`` - the prompt that makes a starting image. Placeholders: ``{text}`` (what the Owner typed),
   ``{photos}`` (the actors' pictures, e.g. "image 1 and image 2") and ``{cast}`` (who is in which picture, e.g.
   "image 1 shows Wren"). A line that starts with ``[actors]`` is kept only when cast actors are sent, ``[no-actors]``
-  only when not. Post-S13 S1b: ``{count}`` (how many actors, in words: "one person", "two people") and a line that
+  only when not. ``{count}`` (how many actors, in words: "one person", "two people") and a line that
   starts with ``[each-actor]``, kept once per actor in order with ``{name}`` (the actor's name) and ``{picture}``
   (the actor's picture, e.g. "image 1") filled for that actor (no line without actors).
 

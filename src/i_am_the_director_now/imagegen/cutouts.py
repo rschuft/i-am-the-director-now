@@ -1,4 +1,4 @@
-"""The reference sheet's source photos as they are, or cut out (post-S13 C2f).
+"""The reference sheet's source photos as they are, or cut out.
 
 The sheet job (``imagegen/jobs.py``) sends each view one or two of the actor's photos, cut from the ORIGINAL photo
 inside its subject box and scaled to one face size (``imagegen/sources.py``). Whatever the photo shows around the
@@ -22,7 +22,7 @@ photo's own resolution) and exits. The job then pastes each cut-out box onto a s
 result and records why with each view (``sources_mode``: what was used; ``sources_reason``). Its files live in the
 job's folder and go with it.
 
-The default is the measured one, ``cutout`` (post-S13 C2f, ``dev/sheets_c2f/RESULTS.md``).
+The default is the measured one, ``cutout`` (``dev/sheets_c2f/RESULTS.md``).
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ ORIGINAL = "original"
 CUTOUT = "cutout"
 MODES = (ORIGINAL, CUTOUT)
 LABELS = {ORIGINAL: "Original photos", CUTOUT: "Cut out (the person on plain grey)"}
-# The default (post-S13 C2f): cutout, by the predeclared measurement (dev/sheets_c2f/RESULTS.md: mean S 0.603 vs 0.550,
+# The default: cutout, by the predeclared measurement (dev/sheets_c2f/RESULTS.md: mean S 0.603 vs 0.550,
 # one halo view per sheet, outfit/build/age/skin kept 40/40 vs 38/40). It applies where the preference is not stored;
 # a stored choice wins. Without BiRefNet a job uses the original photos and says why.
 DEFAULT_MODE = CUTOUT

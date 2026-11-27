@@ -1,4 +1,4 @@
-"""The identity LoRA training recipe (post-S13 L1b): one recipe, the trainer's configuration built from it.
+"""The identity LoRA training recipe: one recipe, the trainer's configuration built from it.
 
 Pure values and functions (no I/O, no torch). The trainer is Lightricks' ``ltx-trainer`` ``flexible`` strategy in LoRA
 mode on stills: every training item is one cropped photo (a one-frame clip) at one of the Cast's two buckets, 768x448
@@ -13,7 +13,7 @@ checkpointing, 1500 steps at batch 1 (two buckets need batch 1), a checkpoint ev
 Base model: the LTX-2.5 **dev** transformer (``models/training_assets.py``), the model LoRAs are trained on; the app
 renders with the distilled one (and the Owner's INT8 remix of it).
 
-**Result samples (post-S13 C2a).** The trainer's own validation sampling renders one short silent clip
+**Result samples.** The trainer's own validation sampling renders one short silent clip
 (:data:`SAMPLE_SIZE`, :data:`SAMPLE_SEED`, :func:`sample_prompt`: the trigger in a fixed neutral sentence) at step 0
 and every :data:`VALIDATION_EVERY` steps, with upstream's sampling defaults (30 steps, CFG 3, STG on block 28) on the
 model being trained. Step 0 is the base model exactly (a fresh LoRA's B factors are zero), the last step the trained
@@ -39,20 +39,20 @@ SEED = 42
 QUANTIZATION = "int8-quanto"
 BUCKETS = ((768, 448, 1), (448, 768, 1))  # [width, height, frames], as the trainer's YAML takes them
 MIN_PHOTOS = 8  # cropped + captioned photos needed to train
-# Measured on the target machine (RTX 5090, post-S13 L1b): seconds per optimization step at the recipe's buckets and
+# Measured on the target machine (RTX 5090): seconds per optimization step at the recipe's buckets and
 # the fixed cost of one job (preparing, encoding, loading, saving, restarting the renderer); the UI's estimate only.
-MEASURED_STEP_S = 0.625  # 0.60 s per step + a checkpoint every 250 (post-S13 L1b proof, steps 501-1500)
+MEASURED_STEP_S = 0.625  # 0.60 s per step + a checkpoint every 250 (proof, steps 501-1500)
 MEASURED_OVERHEAD_S = 80.0  # preparing, encoding, loading, saving, restarting: 71 s measured (+43 s the very first time)
 GOOD_PHOTOS = 15  # below this the UI warns: identity learned from few photos is weaker
 LATENTS_DIR = "latents"
-# Post-S13 C2a: the result samples (see the module): every VALIDATION_EVERY steps and at step 0, one clip.
+# The result samples (see the module): every VALIDATION_EVERY steps and at step 0, one clip.
 VALIDATION_EVERY = 500
 SAMPLE_SIZE = (576, 320, 25)  # width, height, frames (1 s at 24 fps; divisible by 32, frames % 8 == 1)
 SAMPLE_SEED = 42
 SAMPLE_FPS = 24
 SAMPLE_PROMPT = ("{trigger}, a person, looks into the camera, smiles and slowly turns their head to the side. Soft "
                  "window light, a medium close-up, the camera is still.")  # fmt: skip
-# Post-S13 C2a, the Owner's rule ("before training, unload VRAM where possible"): what must be free when the trainer's
+# The Owner's rule ("before training, unload VRAM where possible"): what must be free when the trainer's
 # process starts a phase (training/handoff.py, driver.check_handoff). VRAM: the encoding step's measured peak with the
 # lean caption encoding (C2a R0b: 27.5 GiB reserved) + its CUDA context (~0.5 GiB); the training step's (L1b: 25.5 GiB
 # reserved) is lower. Host RAM: the 6 GiB floor + the trainer's working set (L1b: 2.6 GiB peak), rounded up.
@@ -147,7 +147,7 @@ def trainer_config(paths: Paths, trigger: str, *, steps: int = STEPS, checkpoint
 
 
 def sample_prompt(trigger: str) -> str:
-    """The result samples' prompt for an actor's trigger (post-S13 C2a)."""
+    """The result samples' prompt for an actor's trigger."""
     return SAMPLE_PROMPT.format(trigger=trigger.strip())
 
 

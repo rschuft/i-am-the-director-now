@@ -1,4 +1,4 @@
-"""The training's health hint (post-S13 T2): one of three plain states instead of the raw loss on the progress line.
+"""The training's health hint: one of three plain states instead of the raw loss on the progress line.
 
 The Owner's decision (2026-11-25): the loss, which bounces 0.5-0.8 from step to step, means nothing to him on the
 progress line; it shows one short hint instead - :data:`EARLY` "Early stage training" (too early for a fair average),

@@ -1,4 +1,4 @@
-"""The reference sheet job (post-S13 L1c): "Make reference sheet" on the Cast screen -> the actor's views.
+"""The reference sheet job: "Make reference sheet" on the Cast screen -> the actor's views.
 
 One job at a time (and never beside a LoRA training: both need the GPU), in its own thread; the render is one
 windowless child process (``childproc.ManagedChild``, kill-on-close job object) running ``imagegen/driver.py`` in
@@ -7,7 +7,7 @@ the app's own ``.venv``. The states (in memory; the views it made are stored as 
 ``queued`` -> ``preparing`` (the installed image model chosen, ``imagegen/detect.py``; per view the actor's photos
 chosen and scaled into the job folder, ``imagegen/sources.py``, with the pose guides; the prompt files read,
 ``imagegen/sheet_prompts.py``; each view planned, ``imagegen/recipe.py``) -> ``pausing`` (new renders
-refused, the LTX GPU worker stopped: the RTX 5090 is the image model's now) -> ``cutting`` (post-S13 C2f, only with
+refused, the LTX GPU worker stopped: the RTX 5090 is the image model's now) -> ``cutting`` (only with
 the sheet setting ``cutout``: the chosen photos cut out onto the studio grey and the pictures prepared again from
 them, ``imagegen/cutouts.py``; without the model or when the step fails the original photos stay, and the result
 says so) -> ``loading`` (the image model) ->
@@ -18,11 +18,11 @@ and the views stored before the end are kept.
 
 A job renders either every view ("Make reference sheet") or one view ("Redo"). A view's seed follows its attempt
 number (``recipe.seed_for``): a redo, or making the sheet again, gives each view a new seed. A redo may name the photos
-the view is made from (post-S13 C2b: the user's pick, ``{"face": photo id, "outfit": photo id or None}``); otherwise
+the view is made from (the user's pick, ``{"face": photo id, "outfit": photo id or None}``); otherwise
 they are chosen (``sources.choose``). Each view records the photos it was made from, how each was scaled and whether
 one is a low-detail source.
 
-**Outfit (post-S13 C2g).** "Make reference sheet" may carry an outfit text (``start(..., outfit=...)``, normalized by
+**Outfit.** "Make reference sheet" may carry an outfit text (``start(..., outfit=...)``, normalized by
 ``sheet_prompts.outfit_text``): every view is dressed in it (the template's ``[new-outfit]`` lines) and records it;
 blank keeps the photos' clothes. A redo keeps the outfit its view was made with (:data:`SAME_OUTFIT`). With an outfit
 text the outfit picture is sent only when ``recipe.OUTFIT_PHOTO_WITH_TEXT`` says so (C2g's rule); otherwise each view
@@ -63,7 +63,7 @@ LABELS = {
     "queued": "Queued",
     "preparing": "Preparing",
     "pausing": "Pausing rendering",
-    "cutting": "Cutting out the photos",  # post-S13 C2f
+    "cutting": "Cutting out the photos",
     "loading": "Loading the image model",
     "rendering": "Rendering the views",
     "restarting": "Restarting rendering",
@@ -78,14 +78,14 @@ JOBS_DIR = "sheet-jobs"
 HEADROOM_GIB = 2.0  # VRAM the driver leaves free (torch's cap), so at least 1.5 GiB stays free
 NO_MODEL = (f"No image model is installed. {detect.IMAGE_MODEL_DOWNLOADS}. Then press Make reference sheet "
             "again.")  # fmt: skip
-# Post-S13 U5: a LoRA of no known role that is on (post-S13 L6: an override one by default, a system one when
-# switched on) is fused at full strength (its image-model.toml strength when it gives one). Post-S13 L6: both
+# A LoRA of no known role that is on (an override one by default, a system one when
+# switched on) is fused at full strength (its image-model.toml strength when it gives one). Both
 # recipes take LoRAs (the FLUX.2 [klein] driver fuses them into its BF16 transformer).
 EXTRA_LORA_STRENGTH = recipe.EXTRA_LORA_STRENGTH
 EXTRA_LORA_FAMILIES = ("qwen-image-edit", "flux2-klein")
 
 
-SAME_OUTFIT = "same"  # post-S13 C2g: a redo keeps the outfit text its view was made with
+SAME_OUTFIT = "same"  # a redo keeps the outfit text its view was made with
 
 
 class SheetRejected(ValueError):
@@ -97,7 +97,7 @@ class SheetFailed(RuntimeError):
 
 
 class JobCancelled(Exception):
-    """A GPU image job was cancelled (the user, or the app stopping); post-S13 S1 shares it with the start images."""
+    """A GPU image job was cancelled (the user, or the app stopping); shares it with the start images."""
 
 
 _Cancelled = JobCancelled
@@ -117,9 +117,9 @@ class SheetSink(Protocol):
     """Where the job's inputs come from and its views go (``imagegen/sheets.py``)."""
 
     def actor_name(self, actor_id: str) -> str: ...  # raises KeyError
-    def sources(self, actor_id: str) -> list[sources.SourcePhoto]: ...  # the cropped photos (post-S13 C2b)
+    def sources(self, actor_id: str) -> list[sources.SourcePhoto]: ...  # the cropped photos
     def attempts(self, actor_id: str) -> dict[str, int]: ...  # the stored views' attempt numbers
-    def outfits(self, actor_id: str) -> dict[str, str | None]: ...  # post-S13 C2g: the stored views' outfit texts
+    def outfits(self, actor_id: str) -> dict[str, str | None]: ...  # the stored views' outfit texts
     def save_view(self, actor_id: str, kind: str, png: Path, record: dict[str, Any]) -> None: ...
     def actor_folder(self, actor_id: str) -> Path: ...
 
@@ -131,7 +131,7 @@ class _Live:
     name: str  # shown to the user, never logged
     kinds: tuple[str, ...]
     picks: dict[str, dict[str, str | None]] = field(default_factory=dict)  # view kind -> the user's source photos
-    outfit: str | None = None  # post-S13 C2g: the outfit text every view is dressed in (None: the photos' clothes)
+    outfit: str | None = None  # the outfit text every view is dressed in (None: the photos' clothes)
     state: str = "queued"
     view_index: int | None = None
     view_kind: str | None = None
@@ -146,7 +146,7 @@ class _Live:
     load_s: float | None = None
     child: Any = None
     cancel: threading.Event = field(default_factory=threading.Event)
-    # Post-S13 C2f: the photos as they are or cut out: what was asked, used and why (recorded with every view) ...
+    # The photos as they are or cut out: what was asked, used and why (recorded with every view) ...
     sources_plan: dict[str, Any] | None = None
     cut_model: Any = None  # ... the verified BiRefNet when cutting out
     prepared_items: list[tuple[sources.SourcePhoto, str, Path]] = field(default_factory=list)  # (photo, canvas, file)
@@ -159,11 +159,11 @@ def default_python(settings: Any) -> Path:
 
 
 def image_picks(stored: Any) -> dict[str, str]:
-    """The Owner's image-model and image-LoRA picks among the stored preferences (post-S13 U5; ``stored``: the app's
-    preferences mapping). Post-S13 S1: the starting-image jobs read the same picks."""
+    """The Owner's image-model and image-LoRA picks among the stored preferences (``stored``: the app's
+    preferences mapping). The starting-image jobs read the same picks."""
     from i_am_the_director_now.models import layout, picks
 
-    ltx = f"{picks.LORA_ON_PREFIX}{layout.LTX_BASE}:"  # post-S13 L6: an image LoRA's switch names its model
+    ltx = f"{picks.LORA_ON_PREFIX}{layout.LTX_BASE}:"  # an image LoRA's switch names its model
     return picks.subset(picks.normalized((stored or {}).get(picks.PREFERENCE_KEY)),
                         lambda k: k == picks.IMAGE_MODEL or k.startswith((picks.IMAGE_LORA_PREFIX, picks.LORA_USE_PREFIX))
                         or (k.startswith(picks.LORA_ON_PREFIX) and not k.startswith(ltx)))  # fmt: skip
@@ -195,7 +195,7 @@ def run_driver(runner: Any, live: Any, command: str, request: Path, events: Path
     :class:`SheetFailed` (``what`` stopped) unless it exits 0, :class:`JobCancelled` when ``live.cancel`` is set.
 
     ``runner``: its ``settings``, ``_spawn``, ``_python`` and ``poll_s``; ``live``: the job's ``cancel`` event and its
-    ``child`` slot (the reference sheet's job and, post-S13 S1, a starting image's)."""
+    ``child`` slot (the reference sheet's job and a starting image's)."""
     python = runner._python or default_python(runner.settings)
     env = child_environment(drop_names=("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX"),
                             extra={"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"})  # fmt: skip
@@ -233,14 +233,14 @@ def run_driver(runner: Any, live: Any, command: str, request: Path, events: Path
 
 
 def default_cutout_model(settings: Any) -> Any:
-    """The verified background-removal model (post-S13 C2f): ``models.birefnet.ModelState``."""
+    """The verified background-removal model: ``models.birefnet.ModelState``."""
     from i_am_the_director_now.models.birefnet import find_model
 
     return find_model(settings)
 
 
 def default_cutout_installed(settings: Any) -> bool:
-    """Whether BiRefNet looks installed (its pinned size; a job verifies the hash): the panel's note (post-S13 C2f)."""
+    """Whether BiRefNet looks installed (its pinned size; a job verifies the hash): the panel's note."""
     from i_am_the_director_now.models import birefnet
 
     pin = birefnet.pinned(settings)
@@ -252,7 +252,7 @@ def default_cutout_installed(settings: Any) -> bool:
 
 
 class SheetRunner:
-    """``store``: where the sheet setting (post-S13 C2f, ``cutouts.PREFERENCE_KEY``) is kept (the scene store's
+    """``store``: where the sheet setting (``cutouts.PREFERENCE_KEY``) is kept (the scene store's
     preferences); without one (test rigs) it lives in memory. ``cutout_model``: the verified BiRefNet, or why not;
     ``cutout_installed``: whether it looks installed (cheap, for the panel)."""
 
@@ -269,7 +269,7 @@ class SheetRunner:
         self._cutout_model = cutout_model
         self._cutout_installed = cutout_installed
         self._spawn = spawn
-        self._scan = scan or detect.installed  # post-S13 L6: overrides\image\ over downloaded\image\, the old places
+        self._scan = scan or detect.installed  # overrides\image\ over downloaded\image\, the old places
         self._python = python
         self.poll_s = poll_s
         self._lock = threading.RLock()
@@ -304,12 +304,12 @@ class SheetRunner:
         return self._scan(self.settings)
 
     def picks(self) -> dict[str, str]:
-        """The Owner's image-model and image-LoRA picks (post-S13 U5; read at each job, so a pick applies at the next
+        """The Owner's image-model and image-LoRA picks (read at each job, so a pick applies at the next
         reference sheet)."""
         stored = self._store.load_preferences() if self._store is not None else self._preferences
         return image_picks(stored)
 
-    # -- the photos as they are or cut out (post-S13 C2f) ------------------------------------------------------
+    # -- the photos as they are or cut out ------------------------------------------------------
 
     def sources_mode(self) -> str:
         """The sheet setting new jobs use (``imagegen/cutouts.py``)."""
@@ -354,8 +354,8 @@ class SheetRunner:
               picks: dict[str, dict[str, str | None]] | None = None,
               outfit: str | None = SAME_OUTFIT) -> dict[str, Any]:  # fmt: skip
         """Render ``kinds`` (default: every view) of ``actor_id`` (raises KeyError / :class:`SheetRejected`);
-        ``picks``: per view kind the user's source photos (``{"face": id, "outfit": id or None}``); ``outfit``
-        (post-S13 C2g): the outfit text every view is dressed in, None or blank for the photos' clothes,
+        ``picks``: per view kind the user's source photos (``{"face": id, "outfit": id or None}``); ``outfit``:
+        the outfit text every view is dressed in, None or blank for the photos' clothes,
         :data:`SAME_OUTFIT` (the default) for the outfit the views were made with (a whole new sheet: none)."""
         whole = kinds is None
         kinds = tuple(recipe.VIEWS if kinds is None else kinds)
@@ -405,7 +405,7 @@ class SheetRunner:
             return self.job_view(live)
 
     def _recorded_outfits(self, actor_id: str) -> dict[str, str | None]:
-        """The outfit text each stored view was made with (post-S13 C2g; a sink without them: none)."""
+        """The outfit text each stored view was made with (a sink without them: none)."""
         read = getattr(self.sink, "outfits", None)
         return dict(read(actor_id)) if read is not None else {}
 
@@ -449,7 +449,7 @@ class SheetRunner:
 
     @staticmethod
     def outfit_view() -> dict[str, Any]:
-        """Post-S13 C2g: the Outfit box: offered, the text's limit, whether the outfit photo is sent with a text."""
+        """The Outfit box: offered, the text's limit, whether the outfit photo is sent with a text."""
         return {"offered": bool(recipe.OUTFIT_OFFERED), "max_chars": sheet_prompts.MAX_OUTFIT_CHARS,
                 "photo_with_text": bool(recipe.OUTFIT_PHOTO_WITH_TEXT)}  # fmt: skip
 
@@ -501,7 +501,7 @@ class SheetRunner:
             paused = True
             self.host.stop_renderer()
             self._check(live)
-            self._cut_out(live, job_dir)  # post-S13 C2f: only with the setting "cutout"
+            self._cut_out(live, job_dir)  # only with the setting "cutout"
             self._check(live)
             self._set(live, "loading")
             self._render(live, job, job_dir)
@@ -546,14 +546,14 @@ class SheetRunner:
         if picked is None:
             raise SheetFailed(NO_MODEL)
         model, lora, fast = picked.model, picked.angle, picked.fast
-        chosen_notes = list(picked.notes)  # post-S13 U5: a pick that fell back is recorded with the job
+        chosen_notes = list(picked.notes)  # a pick that fell back is recorded with the job
         if picked.extra and model.family not in EXTRA_LORA_FAMILIES:
             picked = replace(picked, extra=(), skipped=(*picked.skipped, *(
                 (x.id, f"the {detect.FAMILIES[model.family].label} recipe takes no LoRA") for x in picked.extra)))  # fmt: skip
         fast_steps = None if fast is None else fast.steps
-        sample = recipe.sampling(model.family, fast_steps)  # post-S13 L8: the steps follow the fast LoRA applied
+        sample = recipe.sampling(model.family, fast_steps)  # the steps follow the fast LoRA applied
         live.model = model.to_json()
-        live.sources_plan = self._sources_plan(live)  # post-S13 C2f
+        live.sources_plan = self._sources_plan(live)
         shutil.rmtree(job_dir, ignore_errors=True)
         inputs = job_dir / "inputs"
         inputs.mkdir(parents=True)
@@ -564,9 +564,9 @@ class SheetRunner:
             templates = sheet_prompts.load(sheet_prompts.library_for(self.settings))
         except sheet_prompts.SheetPromptError as exc:
             raise SheetFailed(str(exc)) from None
-        if live.outfit and not sheet_prompts.takes_outfit(templates):  # post-S13 C2g: e.g. an override from before
+        if live.outfit and not sheet_prompts.takes_outfit(templates):  # e.g. an override from before
             raise SheetFailed(sheet_prompts.NO_OUTFIT_LINE.format(file=templates.files[0]))
-        omit_outfit_photo = bool(live.outfit) and not recipe.OUTFIT_PHOTO_WITH_TEXT  # post-S13 C2g (the rule)
+        omit_outfit_photo = bool(live.outfit) and not recipe.OUTFIT_PHOTO_WITH_TEXT
         quality: dict[tuple[str, str], sources.Quality] = {}
         for photo in photos:
             with Image.open(photo.photo) as image:
@@ -610,7 +610,7 @@ class SheetRunner:
         return job
 
     def _cut_out(self, live: _Live, job_dir: Path) -> None:
-        """Post-S13 C2f: with the setting ``cutout`` (and a verified model), each chosen photo's subject box cut out
+        """With the setting ``cutout`` (and a verified model), each chosen photo's subject box cut out
         onto the studio grey by the driver's ``cutout`` command and every picture prepared again from the cut photo
         (the same geometry: only the pixels around the person change). When the step fails, the pictures of the
         original photos are written again and the plan records why."""
@@ -696,11 +696,11 @@ class SheetRunner:
                       "prompt_errors": (job.get("prompts") or {}).get("errors"), "seconds": event.get("seconds"),
                       "vram_reserved_gib": event.get("vram_reserved_gib"), "load_s": live.load_s}  # fmt: skip
             plan_sources = live.sources_plan or {}
-            record.update(sources_setting=plan_sources.get("asked", cutouts.ORIGINAL),  # post-S13 C2f
+            record.update(sources_setting=plan_sources.get("asked", cutouts.ORIGINAL),
                           sources_mode=plan_sources.get("used", cutouts.ORIGINAL),
                           sources_reason=plan_sources.get("reason"), cutout_model=plan_sources.get("model"),
                           cutout_s=plan_sources.get("s"))  # fmt: skip
-            record.update(outfit=live.outfit, outfit_photo_omitted=bool(plan.get("outfit_photo_omitted")))  # post-S13 C2g
+            record.update(outfit=live.outfit, outfit_photo_omitted=bool(plan.get("outfit_photo_omitted")))
             self.sink.save_view(live.actor_id, view_kind, png, record)
             live.done_kinds.append(view_kind)
             if event.get("seconds") is not None:

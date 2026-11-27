@@ -1,4 +1,4 @@
-"""The actors' reference sheets (post-S13 L1c): their views, the composed card, what the user used.
+"""The actors' reference sheets: their views, the composed card, what the user used.
 
 * **Views.** A finished view (``imagegen/jobs.py``) is stored in the actor's cast folder as
   ``sheet-<kind>-<8 hex>.png`` (the PNG the model wrote, unchanged) with its row (``persistence/sheets.py``):
@@ -9,12 +9,12 @@
   card a draft again until the new view is used.
 * **Scenes.** Only an accepted card is used: References -> Add actor sends it as the subject's reference sheet for
   Ingredients (``cast/library.py`` ``SceneMaterial.sheet``).
-* **Sources (post-S13 C2b).** The job's candidates are all of the actor's cropped photos (:meth:`SheetLibrary.sources`:
+* **Sources.** The job's candidates are all of the actor's cropped photos (:meth:`SheetLibrary.sources`:
   the stored photo, its subject box and the face in it). Each view shows the photos it was made from (the crop's
   thumbnail, the role, whether the user picked it, how much it was enlarged and the "low detail source" flag) from its
-  record; a photo removed since is shown as removed. Post-S13 C2f: and whether the photos were cut out
+  record; a photo removed since is shown as removed. And whether the photos were cut out
   (``sources_mode``; a view made before C2f was made from the photos as they are).
-* **Outfit (post-S13 C2g).** Each view records the outfit text it was made with (``outfit``; None: the photos'
+* **Outfit.** Each view records the outfit text it was made with (``outfit``; None: the photos'
   clothes, as every view made before C2g); the sheet's ``outfit`` is the one all its made views share, and
   ``outfit_mixed`` says when they differ (a view made again in another outfit).
 
@@ -42,7 +42,7 @@ from i_am_the_director_now.persistence.cast import CastRows
 from i_am_the_director_now.persistence.sheets import SheetRows
 
 ACTOR_ID_RE = re.compile(r"^actor_[0-9a-f]{16}$")
-# A view's or card's token: 16 hex digits since post-S13 MC1 (8 before; such names stay valid).
+# A view's or card's token: 16 hex digits (older names have 8 and stay valid).
 FILE_RE = re.compile(r"^sheet-(face|front|three_quarter|side|back|card)-(?:[0-9a-f]{8}|[0-9a-f]{16})\.png$")
 CARD = "card"
 
@@ -76,7 +76,7 @@ class SheetLibrary:
         return self.root / actor_id
 
     def sources(self, actor_id: str) -> list[sources.SourcePhoto]:
-        """The actor's cropped photos, each with its stored photo, subject box and face (post-S13 C2b)."""
+        """The actor's cropped photos, each with its stored photo, subject box and face."""
         import json
 
         out = []
@@ -88,12 +88,12 @@ class SheetLibrary:
                 continue
             box = geo.Box.from_json(json.loads(photo["box_json"]))
             face = sources.subject_face(photo["faces_json"], box)
-            view = geo.view_of(photo["framing"], photo["view"], face)  # post-S13 C2e: the crop's framing decides
+            view = geo.view_of(photo["framing"], photo["view"], face)  # the crop's framing decides
             out.append(sources.SourcePhoto(photo["photo_id"], int(photo["position"]), view, path, box, face))
         return out
 
     def scene_sources(self, actor_id: str) -> list[sources.SourcePhoto]:
-        """Post-S13 P3: the pictures Generate may take of the actor: their cropped photos (they win), else the
+        """The pictures Generate may take of the actor: their cropped photos (they win), else the
         reference image of their bound LoRA (``cast/lora_references.py``), as one source."""
         own = self.sources(actor_id)
         if own:
@@ -124,7 +124,7 @@ class SheetLibrary:
         return {v["kind"]: int(v["attempt"]) for v in self.rows.views(actor_id)}
 
     def outfits(self, actor_id: str) -> dict[str, str | None]:
-        """The outfit text each stored view was made with (post-S13 C2g; None: the photos' clothes)."""
+        """The outfit text each stored view was made with (None: the photos' clothes)."""
         return {v["kind"]: (v["record"] or {}).get("outfit") for v in self.rows.views(actor_id)}
 
     def save_view(self, actor_id: str, kind: str, png: Path, record: dict[str, Any]) -> None:
@@ -133,7 +133,7 @@ class SheetLibrary:
         with self._lock:
             self.actor_name(actor_id)
             folder = self.actor_folder(actor_id)
-            name = f"sheet-{kind}-{uuid.uuid4().hex[:16]}.png"  # post-S13 MC1: 64 random bits (served immutable)
+            name = f"sheet-{kind}-{uuid.uuid4().hex[:16]}.png"  # 64 random bits (served immutable)
             target = folder / name
             tmp = target.with_name(name + ".tmp")
             shutil.copyfile(png, tmp)
@@ -194,7 +194,7 @@ class SheetLibrary:
         image, boxes = cards.compose({k: folder / views[k]["file"] for k in recipe.VIEWS})
         data = cards.png_bytes(image)
         sha = hashlib.sha256(data).hexdigest()
-        name = f"sheet-{CARD}-{sha[:16]}.png"  # post-S13 MC1: 64 bits of its hash (served immutable)
+        name = f"sheet-{CARD}-{sha[:16]}.png"  # 64 bits of its hash (served immutable)
         tmp = folder / (name + ".tmp")
         tmp.write_bytes(data)
         os.replace(tmp, folder / name)
@@ -220,13 +220,13 @@ class SheetLibrary:
                              "seed": v["seed"], "attempt": v["attempt"], "width": v["width"], "height": v["height"],
                              "model": (record.get("model") or {}).get("id"), "seconds": record.get("seconds"),
                              "sources": used, "sources_recorded": "sources" in record,
-                             "sources_mode": record.get("sources_mode", "original"),  # post-S13 C2f
+                             "sources_mode": record.get("sources_mode", "original"),
                              "sources_reason": record.get("sources_reason"),
                              "low_detail": any(u["low_detail"] for u in used),
                              "low_detail_note": sources.LOW_DETAIL_NOTE if any(u["low_detail"] for u in used) else None,
                              "prompt_files": record.get("prompt_files"),
                              "prompt_errors": record.get("prompt_errors") or [],
-                             "outfit": record.get("outfit"),  # post-S13 C2g
+                             "outfit": record.get("outfit"),
                              "outfit_photo_omitted": bool(record.get("outfit_photo_omitted"))})  # fmt: skip
             items.append(item)
         card = self.rows.sheet(actor_id)

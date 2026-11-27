@@ -1,4 +1,4 @@
-"""The GPU hand-off to a training (post-S13 C2a): what is measured, and what must be free, before the trainer loads.
+"""The GPU hand-off to a training: what is measured, and what must be free, before the trainer loads.
 
 The Owner's rule (2026-11-24): "before training, we should be unloading vram where possible". The job stops the LTX
 worker and releases klein (and refuses to start beside a reference sheet's image-model child); this module measures

@@ -1,4 +1,4 @@
-"""The pixels of a Fit or Generate start (post-S13 S1): what the image model is given, and the first frame it becomes.
+"""The pixels of a Fit or Generate start: what the image model is given, and the first frame it becomes.
 
 **Fit** (``media/fitting.py`` places the photo):
 
@@ -16,19 +16,19 @@
   fully next to the edge and fading linearly to nothing :data:`FEATHER_PX` pixels into the margin. Farther out the
   margin is the model's output unchanged.
 
-**Fit with blurred sides** (post-S13 F2, the Owner's decision of 2026-11-25: "allow Fit to be set to blurred sides or
+**Fit with blurred sides** (the Owner's decision of 2026-11-25: "allow Fit to be set to blurred sides or
 attempt the outpaint"; the default Fit mode, ``start_jobs.BLURRED``): no model and no GPU (:func:`blurred_sides`). The
 photo's original pixels in their box exactly as above; the margins are the same photo scaled to COVER the scene (cut
 centred, the same Lanczos filter), darkened by :data:`BLURRED_DARKEN` so that the photo reads as the subject, then
 blurred with a Gaussian of :func:`blurred_sigma` (PIL's ``GaussianBlur``: three box passes, no ringing; darkened
 first, so the blur also smooths the darkening's rounding). The edge between the photo and its sides is hard, by intent.
 
-**Fit's outpaint with the green-border LoRA** (post-S13 F3; ``start_jobs`` ``fit_green``): the photo on a canvas whose
+**Fit's outpaint with the green-border LoRA** (``start_jobs`` ``fit_green``): the photo on a canvas whose
 margins are pure green (``recipe.OUTPAINT_FILL``), :func:`green_canvas`, at :func:`green_size` (at most one megapixel,
 multiples of 16, so that FLUX.2 [klein] takes the canvas as its reference without resizing it and its output lines up
 with it). Margins wider than the LoRA was trained on can be grown in passes (:func:`outpaint_passes`: each pass's
 margins at most ``max_margin`` of its canvas along the free axis; pass k + 1's inner picture is pass k's output). The
-composite is the blend band's (:func:`composite` with ``band``). Post-S13 F3b: the LoRA re-tones the whole picture, the
+composite is the blend band's (:func:`composite` with ``band``). The LoRA re-tones the whole picture, the
 photo included, so the restored photo read as a column of another tone; before the composite, the model's output
 (scaled to the scene) can be matched to the photo with the photo's box as the reference (:func:`tone_match`,
 :data:`TONE_MODES`), the margins getting the same correction (:func:`green_composite`).
@@ -57,13 +57,13 @@ FILL = (128, 128, 128)  # the empty margins on the model's canvas: plain mid gre
 FEATHER_PX = 8  # scene pixels into a margin over which the seam blend fades out
 SMOOTH_PX = 9  # the edge difference is averaged over this many pixels along the edge (odd)
 
-# Post-S13 F1b part C (the Owner, 2026-11-25: "you need to show the model some of the other part or it won't know what to
+# Part C (the Owner, 2026-11-25: "you need to show the model some of the other part or it won't know what to
 # blend to"): a blend band. The composite keeps the original pixels exactly only in the photo's box minus that band;
 # inside the band (:func:`band_px` scene pixels) it cross-fades from the original (inner edge) to the model's pixels (the
 # photo's edge) with :func:`band_ramp`, and the margins are the model's output unchanged (no seam blend).
 RAMP = "cosine"  # the model's weight across the band: 0.5 - 0.5 * cos(pi * (i + 0.5) / n), i = 0 at the inner edge
 
-# Post-S13 F2: Fit's blurred sides (:func:`blurred_sides`).
+# Fit's blurred sides (:func:`blurred_sides`).
 BLURRED_DARKEN = 0.8  # the sides' brightness: each channel times 0.8 (20 % darker than the photo)
 BLURRED_SIGMA_DIVISOR = 32  # the Gaussian's standard deviation: the scene's longer side / 32 (24 px at 768x448)
 
@@ -85,12 +85,12 @@ def original_pixels(image: Image.Image, fit: FitBox) -> Image.Image:
 
 
 def blurred_sigma(width: int, height: int) -> float:
-    """The blurred sides' Gaussian standard deviation in scene pixels (post-S13 F2): the longer side / 32."""
+    """The blurred sides' Gaussian standard deviation in scene pixels: the longer side / 32."""
     return max(width, height) / BLURRED_SIGMA_DIVISOR
 
 
 def blurred_sides(image: Image.Image, fit: FitBox) -> Image.Image:
-    """The first frame of a Fit with blurred sides (post-S13 F2; see the module): the scene's size, the photo's original
+    """The first frame of a Fit with blurred sides (see the module): the scene's size, the photo's original
     pixels (:func:`original_pixels`) in its box exactly, the margins a darkened, blurred, cover-scaled copy of the
     photo. Deterministic (no randomness): the same photo and fit give the same bytes."""
     original = original_pixels(image, fit)  # checks the fit is for this image
@@ -104,7 +104,7 @@ def blurred_sides(image: Image.Image, fit: FitBox) -> Image.Image:
 
 
 def blurred_record(fit: FitBox) -> dict[str, Any]:
-    """What a Fit record says about its blurred sides (post-S13 F2)."""
+    """What a Fit record says about its blurred sides."""
     return {"cover": "centred", "darken": BLURRED_DARKEN, "blur": "gaussian",
             "sigma_px": round(blurred_sigma(fit.width, fit.height), 3)}  # fmt: skip
 
@@ -139,7 +139,7 @@ def seam_weight(distance: int, feather: int = FEATHER_PX) -> float:
 
 def band_px(fit: FitBox, canvas_size: tuple[int, int], blend: int) -> int:
     """The blend band in scene pixels: ``blend`` canvas pixels along the free axis, rounded down (so the band lies inside
-    what the mask let the model repaint), at most half the box (post-S13 F1b)."""
+    what the mask let the model repaint), at most half the box."""
     if blend <= 0 or fit.axis is None:
         return 0
     if fit.axis == "x":
@@ -167,7 +167,7 @@ def band_sides(fit: FitBox) -> list[tuple[str, int]]:
 
 def band_weights(fit: FitBox, band: int) -> np.ndarray:
     """The model's weight over the photo's box (``h x w``): 0 inside, :func:`band_ramp` across the band along each side
-    with a margin (post-S13 F1b)."""
+    with a margin."""
     weights = np.zeros((fit.h, fit.w), dtype=np.float64)
     if band <= 0:
         return weights
@@ -186,8 +186,8 @@ def band_weights(fit: FitBox, band: int) -> np.ndarray:
 
 def composite(model_out: Image.Image, original: Image.Image, fit: FitBox, *, feather: int = FEATHER_PX,
               smooth: int = SMOOTH_PX, band: int = 0) -> tuple[Image.Image, dict[str, Any]]:  # fmt: skip
-    """The first frame of a Fit start (see the module) and what the blend did. ``band`` > 0 (scene pixels, post-S13
-    F1b): the blend band instead of the seam blend (see :data:`RAMP`)."""
+    """The first frame of a Fit start (see the module) and what the blend did. ``band`` > 0 (scene
+    pixels): the blend band instead of the seam blend (see :data:`RAMP`)."""
     if band > 0:
         return _band_composite(model_out, original, fit, band)
     size = (fit.width, fit.height)
@@ -226,7 +226,7 @@ def composite(model_out: Image.Image, original: Image.Image, fit: FitBox, *, fea
 
 def _band_composite(model_out: Image.Image, original: Image.Image, fit: FitBox,
                     band: int) -> tuple[Image.Image, dict[str, Any]]:  # fmt: skip
-    """The blend-band composite (post-S13 F1b part C): the model's output scaled to the scene; in the photo's box
+    """The blend-band composite: the model's output scaled to the scene; in the photo's box
     ``rint((1 - w) * original + w * model)`` with ``w`` = :func:`band_weights` (0: the original pixels exactly)."""
     size = (fit.width, fit.height)
     scene = model_out.convert("RGB")
@@ -254,7 +254,7 @@ GREEN_MULTIPLE = 16  # the pipeline's own multiple (vae_scale_factor * 2)
 
 
 def green_size(width: int, height: int) -> tuple[int, int]:
-    """The outpaint canvas for a region of ``width x height`` scene pixels (post-S13 F3): its shape, scaled to at most
+    """The outpaint canvas for a region of ``width x height`` scene pixels: its shape, scaled to at most
     :data:`GREEN_AREA` pixels, each side rounded DOWN to a multiple of 16 (never resized by the pipeline)."""
     scale = math.sqrt(GREEN_AREA / (width * height))
     return (max(GREEN_MULTIPLE, math.floor(width * scale / GREEN_MULTIPLE) * GREEN_MULTIPLE),
@@ -263,7 +263,7 @@ def green_size(width: int, height: int) -> tuple[int, int]:
 
 @dataclass(frozen=True)
 class OutpaintPass:
-    """One outpaint pass (post-S13 F3), in scene pixels: the region it paints (``outer``) around the picture it keeps
+    """One outpaint pass, in scene pixels: the region it paints (``outer``) around the picture it keeps
     (``inner``: the photo's box, or the previous pass's region), both (left, top, right, bottom)."""
 
     outer: tuple[int, int, int, int]
@@ -294,7 +294,7 @@ class OutpaintPass:
 
 
 def outpaint_passes(fit: FitBox, max_margin: float | None = None) -> list[OutpaintPass]:
-    """The passes of a Fit's outpaint (post-S13 F3): one pass from the photo's box to the scene (``max_margin`` None),
+    """The passes of a Fit's outpaint: one pass from the photo's box to the scene (``max_margin`` None),
     or, while the margins would be wider than ``max_margin`` of the region along the free axis, an intermediate region
     centred in the scene, ``floor(inner / (1 - 2 * max_margin))`` wide (so its margins are at most ``max_margin``),
     until the scene's own margins are at most ``max_margin``."""
@@ -320,7 +320,7 @@ def outpaint_passes(fit: FitBox, max_margin: float | None = None) -> list[Outpai
         inner = outer
 
 
-# Post-S13 F3b: matching the model's output to the photo before it is restored (:func:`tone_match`).
+# Matching the model's output to the photo before it is restored (:func:`tone_match`).
 GLOBAL, LOWFREQ = "global", "lowfreq"
 TONE_MODES = (GLOBAL, LOWFREQ)
 TONE_SIGMA_PX = 24  # LOWFREQ: the Gaussian's standard deviation in scene pixels (PIL GaussianBlur radius)
@@ -334,7 +334,7 @@ def _gaussian(arr: np.ndarray, sigma: float) -> np.ndarray:
 
 
 def tone_match(scene: Image.Image, original: Image.Image, fit: FitBox, mode: str) -> tuple[Image.Image, dict[str, Any]]:
-    """The model's output at the scene's size (``scene``) matched to the photo (post-S13 F3b), the photo's box the
+    """The model's output at the scene's size (``scene``) matched to the photo, the photo's box the
     reference (the model's rendition there against ``original``), the whole picture corrected alike:
 
     * :data:`GLOBAL`: per channel ``rint(clip(a * model + b))`` with ``a``, ``b`` the least-squares fit of
@@ -378,7 +378,7 @@ def tone_match(scene: Image.Image, original: Image.Image, fit: FitBox, mode: str
 
 def green_composite(model_out: Image.Image, original: Image.Image, fit: FitBox, blend_px: int,
                     tone: str | None = None) -> tuple[Image.Image, dict[str, Any]]:  # fmt: skip
-    """The first frame of Fit's green-border outpaint (post-S13 F3/F3b): the last pass's output scaled to the scene
+    """The first frame of Fit's green-border outpaint: the last pass's output scaled to the scene
     (Lanczos), matched to the photo when ``tone`` names a mode (:func:`tone_match`), then the blend-band composite of
     ``blend_px`` canvas pixels of that output's canvas (:func:`band_px`, :func:`composite`)."""
     band = band_px(fit, (model_out.width, model_out.height), blend_px)
@@ -394,7 +394,7 @@ def green_composite(model_out: Image.Image, original: Image.Image, fit: FitBox, 
 
 def green_canvas(source: Image.Image, size: tuple[int, int], box: tuple[int, int, int, int],
                  fill: tuple[int, int, int] = (0, 255, 0)) -> Image.Image:  # fmt: skip
-    """An outpaint pass's input (post-S13 F3): ``size``, plain ``fill`` (pure green), ``source`` scaled (Lanczos) into
+    """An outpaint pass's input: ``size``, plain ``fill`` (pure green), ``source`` scaled (Lanczos) into
     ``box`` (left, top, right, bottom)."""
     left, top, right, bottom = box
     if left < 0 or top < 0 or right > size[0] or bottom > size[1] or right <= left or bottom <= top:

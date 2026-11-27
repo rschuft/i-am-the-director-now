@@ -1,4 +1,4 @@
-"""The reference-sheet view prompts as editable files (post-S13 C2b), in the director guidance's layout (PE).
+"""The reference-sheet view prompts as editable files, in the director guidance's layout (PE).
 
 The words of every sheet view's edit prompt live in ``config/guidance/tasks/`` as the task ``sheet-views``:
 
@@ -15,18 +15,18 @@ view needs a prompt), an empty view file makes ``{view}`` empty. The app only re
 **Template.** HTML comments are removed (each file cites its sources in one). Every remaining line is a sentence or
 more; the kept lines are joined with one space. A line that starts with a condition is kept only when it holds:
 ``[outfit]`` (a separate outfit picture is sent), ``[no-outfit]``, ``[pose]`` (a pose guide is sent last),
-``[no-pose]``, and (post-S13 C2g) ``[new-outfit]`` (the sheet is made with an outfit text: the person is dressed
-in it) and ``[no-new-outfit]`` (no outfit text: the photos' clothes are kept), and (post-S13 C2g-b) ``[close-up]`` (the
+``[no-pose]``, and ``[new-outfit]`` (the sheet is made with an outfit text: the person is dressed
+in it) and ``[no-new-outfit]`` (no outfit text: the photos' clothes are kept), and ``[close-up]`` (the
 face close-up view) and ``[full-body]`` (the other four views). A line may start with several conditions
 (``[new-outfit][close-up] ...``); it is kept only when every one holds. Placeholders: ``{view}`` (the view's
 file), ``{photos}`` (every picture of the actor, e.g. "Picture 1 and Picture 2"), ``{face}`` (the face picture),
 ``{outfit}`` (the outfit picture; the face picture when there is none), ``{guide}`` (the pose guide picture),
-``{new_outfit}`` (post-S13 C2g: the outfit text as the user typed it, normalized by :func:`outfit_text`). The names
+``{new_outfit}`` (the outfit text as the user typed it, normalized by :func:`outfit_text`). The names
 follow the model's own ("Picture 1" for Qwen-Image-Edit, "image 1" for FLUX.2 [klein]). Anything else is kept as
 written. With the camera-angle LoRA fused, the LoRA's own words for the view (``recipe.ANGLE_PROMPTS``, its trained
 trigger) are put first by the app.
 
-**Outfit text (post-S13 C2g).** A sheet made with an outfit text needs a template that uses ``{new_outfit}``; an
+**Outfit text.** A sheet made with an outfit text needs a template that uses ``{new_outfit}``; an
 override written before C2g has none, and the job then stops with :data:`NO_OUTFIT_LINE` instead of making views in
 the old clothes (:func:`takes_outfit`).
 """
@@ -44,9 +44,9 @@ from i_am_the_director_now.steering.guidance import OVERRIDE, SHEET_VIEWS, TASKS
 TASK = SHEET_VIEWS
 VIEW_NAMES = {"face": "face", "front": "front", "three_quarter": "three-quarter", "side": "side", "back": "back"}
 CONDITIONS = ("outfit", "no-outfit", "pose", "no-pose", "new-outfit", "no-new-outfit", "close-up", "full-body")
-CLOSE_UP_VIEW = "face"  # post-S13 C2g-b: the view [close-up] holds for (every other view: [full-body])
+CLOSE_UP_VIEW = "face"  # the view [close-up] holds for (every other view: [full-body])
 PLACEHOLDERS = ("view", "photos", "face", "outfit", "guide", "new_outfit")
-MAX_OUTFIT_CHARS = 200  # post-S13 C2g: the outfit text's limit (a garment list, not a prompt)
+MAX_OUTFIT_CHARS = 200  # the outfit text's limit (a garment list, not a prompt)
 NO_OUTFIT_LINE = ("the sheet prompt template {file} has no {{new_outfit}} line, so it cannot dress the views in an "
                   "outfit: add the [new-outfit] lines of the shipped config\\guidance\\tasks\\sheet-views.md to it, "
                   "or remove the override")  # fmt: skip
@@ -136,11 +136,11 @@ def _fill(text: str, values: dict[str, str]) -> str:
 
 
 class OutfitRejected(ValueError):
-    """An outfit text cannot be used (post-S13 C2g); the message is user-facing."""
+    """An outfit text cannot be used; the message is user-facing."""
 
 
 def outfit_text(raw: str | None) -> str | None:
-    """The outfit text as a sheet uses and records it (post-S13 C2g): whitespace collapsed, a trailing full stop
+    """The outfit text as a sheet uses and records it: whitespace collapsed, a trailing full stop
     dropped (the template ends the sentence); None when blank (the photos' clothes). Raises :class:`OutfitRejected`
     for a text over :data:`MAX_OUTFIT_CHARS` or with control characters or chat-template tokens."""
     if raw is None:
@@ -171,8 +171,8 @@ def takes_outfit(templates: Templates) -> bool:
 def render(templates: Templates, kind: str, *, word: str, pictures: int, outfit: bool, guide: bool,
            angle: str | None = None, new_outfit: str | None = None) -> str:  # fmt: skip
     """The prompt of view ``kind`` for ``pictures`` pictures of the actor (the first is the face picture; with
-    ``outfit`` the second is the outfit picture) and, with ``guide``, the pose guide after them; ``new_outfit``
-    (post-S13 C2g): the outfit text the person is dressed in (:func:`outfit_text`), None for the photos' clothes."""
+    ``outfit`` the second is the outfit picture) and, with ``guide``, the pose guide after them; ``new_outfit``:
+    the outfit text the person is dressed in (:func:`outfit_text`), None for the photos' clothes."""
     if pictures < 1:
         raise ValueError("a view needs at least one of the actor's pictures")
     values = {"photos": names(word, 1, pictures), "face": f"{word} 1", "outfit": f"{word} 2" if outfit else f"{word} 1",

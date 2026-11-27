@@ -1,4 +1,4 @@
-"""Actor trigger tokens (post-S13 L1a): rare, stable, unique, derived from the actor's name; editable.
+"""Actor trigger tokens: rare, stable, unique, derived from the actor's name; editable.
 
 A trigger is the one word an identity LoRA is trained on (L1b prepends it to every caption: ``"<trigger> " +
 caption``) and the word a bound LoRA's prompts carry. It is generated once, when the actor is created, and is

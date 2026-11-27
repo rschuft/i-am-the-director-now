@@ -1,4 +1,4 @@
-"""The end-frame hold's end still (post-S13 H1): one image edit per held direction, made beside the idle LTX worker.
+"""The end-frame hold's end still: one image edit per held direction, made beside the idle LTX worker.
 
 The image-edit backend is the one the reference sheets use (``imagegen/detect.py`` finds what the user installed,
 ``imagegen/driver.py`` runs it in a windowless child of the app's ``.venv``), here with one hold-capable family,
@@ -15,7 +15,7 @@ seeded with the render's own seed. The output is then normalized like an upload 
 **Memory custody** (the Owner's 2026-11-23 approval: the image model may share the RTX 5090 during a held scene when it
 fits safely). Before the model is loaded: host RAM available must exceed the app's 6 GiB floor plus klein's load
 need (:data:`KLEIN_HOST_LOAD_GIB`, klein's measured load transient beside the resident LTX worker and director plus a
-margin, post-S13 HR), checked here; and the child checks the real device (``torch.cuda.mem_get_info``)
+margin), checked here; and the child checks the real device (``torch.cuda.mem_get_info``)
 for klein's measured load peak (:data:`KLEIN_LOAD_PEAK_GIB`) plus :data:`HEADROOM_GIB` free, refusing to load
 otherwise, and caps its own allocator to the free memory minus that headroom. After a still the child reports the
 device's free memory with klein loaded and idle; klein **stays resident** (``resident``) only while the scene's hold
@@ -24,11 +24,11 @@ still leaves the headroom; otherwise the child exits after each still (``unload`
 ends, the hold switch goes off, rendering is paused for a reference sheet or a training, and when the app stops.
 Every still's choice and figures are returned for the render's recipe record.
 
-**Preload** (post-S13 W1, :meth:`KleinStills.preload`): when a scene's Hold switch turns on while the GPU is idle, the
+**Preload** (:meth:`KleinStills.preload`): when a scene's Hold switch turns on while the GPU is idle, the
 runtime loads klein early with the same checks and the same residency rule, but no edit (a job without views), so the
 first held direction finds it resident.
 
-**LoRAs** (post-S13 L8, the Owner's decisions of 2026-11-25): the stills take klein's LoRAs that are on for the use
+**LoRAs** (the Owner's decisions of 2026-11-25): the stills take klein's LoRAs that are on for the use
 *Hold stills* (``detect.default_use``: the Owner's own LoRA of no known role by default; a system one when switched on),
 fused into klein's BF16 transformer when it loads (``imagegen/driver.py fuse_loras``). A resident klein is fused once:
 when the set of LoRAs on for the stills changes (a switch, a LoRA file added, removed or replaced), the next still or
@@ -61,7 +61,7 @@ _log = logging.getLogger("i_am_the_director_now.imagegen.still")
 FAMILY = "flux2-klein"
 RECIPE_ID = "iatdn-end-still-v1"
 # DC's edit prompt (dev/darkness_dc/dc.py EDIT_PROMPT) with the input named as klein's pipeline names it (AM).
-# Post-S13 W1e: the style follows the picture (the product accepts artwork as a starting image): "the same style as
+# The style follows the picture (the product accepts artwork as a starting image): "the same style as
 # image 1" instead of a fixed "Photorealistic.", which turned a drawn or painted scene into a photograph.
 EDIT_PROMPT = ("Show the same scene as in image 1 a few seconds later: {end}. Keep the same lighting, the same "
                "exposure and colours, the same framing and camera position, the same person, the same clothing, "
@@ -71,10 +71,10 @@ SIZE_MULTIPLE = 16
 # Memory (GiB). HEADROOM / HOST_FLOOR: the Owner's rule. KLEIN_LOAD_PEAK (device) measured in AM M2 beside the idle LTX
 # worker at 768x448 (dev/anchor_am/RESULTS.md): the device peaked at 22.45 GiB with LTX idle at ~1.8 GiB; a warm LTX
 # render peaked at 10.5 GiB of which ~0.9 GiB is the desktop.
-# KLEIN_HOST_LOAD (host RAM): post-S13 HR (dev/hold_hr/RESULTS.md) measured klein's load in the product beside the
+# KLEIN_HOST_LOAD (host RAM): the hold measurement (dev/hold_hr/RESULTS.md) measured klein's load in the product beside the
 # resident LTX worker (official default bundle) and the director at 50 ms: available RAM fell by 7.62-8.28 GiB over
 # 4 loads (klein child working set peak 8.2-8.4 GiB: its single 7.2 GiB transformer file mapped while it loads), from
-# 15.5-16.5 GiB; HR set 9.0 = the largest fall + 0.7 GiB. Post-S13 W1 loads klein's transformer and text encoder by
+# 15.5-16.5 GiB; HR set 9.0 = the largest fall + 0.7 GiB. Loads klein's transformer and text encoder by
 # positional per-tensor reads (imagegen/driver.py load_positional: nothing mapped): beside the resident worker and
 # the director (dev/warm_w1, run W1-H) available RAM fell by 2.17-2.20 GiB over 4 loads and a preload (child working
 # set peak 1.6-2.1 GiB), and klein alone fell 1.27-1.75 GiB against the mapped loader's 7.12-8.30 (W1-K, the same
@@ -84,7 +84,7 @@ HEADROOM_GIB = 1.5
 HOST_FLOOR_GIB = 6.0
 KLEIN_HOST_LOAD_GIB = 3.0
 KLEIN_LOAD_PEAK_GIB = 20.7
-# Post-S13 L8: fusing LoRAs while klein loads holds their tensors on the host (driver.lora_deltas reads each A and B,
+# Fusing LoRAs while klein loads holds their tensors on the host (driver.lora_deltas reads each A and B,
 # klein_lora_deltas adds B in FP32, diffusers' converter its copies). Measured (dev/lora_l8, arm STILLS, klein alone): with
 # the Owner's t2i LoRA (369,644,360 bytes, 0.344 GiB) klein's load lowered available RAM by 2.71 GiB against 2.09 GiB
 # without it, +0.62 GiB = 1.80x the file. 2.0x the LoRA files' size (rounded up to 0.1 GiB) is added to the load need, so
@@ -137,7 +137,7 @@ def ltx_render_gib(width: int, height: int) -> float:
 
 def plan(reference: str, clause: str, seed: int, width: int, height: int, output: str,
          sample: Mapping[str, Any] | None = None) -> dict[str, Any]:  # fmt: skip
-    """The driver's view of one end still (the klein family recipe, no pose guide; ``sample``: post-S13 L8, the
+    """The driver's view of one end still (the klein family recipe, no pose guide; ``sample``: the
     sampling with the job's fast-sampling LoRA, default the family's own)."""
     sample = sample or recipe.sampling(FAMILY)
     w, h = edit_size(width, height)
@@ -158,7 +158,7 @@ def lora_host_gib(loras: list[dict[str, Any]]) -> float:
 
 
 def lora_signature(loras: list[dict[str, Any]]) -> tuple[tuple[Any, ...], ...]:
-    """What a fused klein was built with (post-S13 L8): each LoRA's id, file, strength and the file's size and
+    """What a fused klein was built with: each LoRA's id, file, strength and the file's size and
     modification time (a replaced file is another LoRA)."""
     out = []
     for x in loras:
@@ -196,7 +196,7 @@ def host_available_gib() -> float | None:
 
 def choose_for(found: detect.ImageModels, picks: Mapping[str, str]) -> tuple[detect.Chosen | None, str]:
     """The first klein found (override models first; the image-model pick is the sheets' and starting images') and its
-    LoRAs on for the use *Hold stills* (post-S13 L8), or None and why there is none."""
+    LoRAs on for the use *Hold stills*, or None and why there is none."""
     klein = replace(found, models=tuple(m for m in found.models if m.family == FAMILY))
     picks = {k: v for k, v in picks.items() if k != detect.IMAGE_MODEL_PICK}
     chosen = klein.choose((FAMILY,), recipe.FAST_STEPS, picks, detect.STILLS)
@@ -218,14 +218,14 @@ class StillJob:
 
 @dataclass
 class StillOutcome:
-    output: Path | None  # the raw edit (klein's size); None for a preload (post-S13 W1)
+    output: Path | None  # the raw edit (klein's size); None for a preload
     residency: str  # RESIDENT | UNLOAD
     seconds: float | None  # the edit itself
     load_s: float  # 0 when klein was already resident
     wall_s: float
     model: dict[str, Any]
     figures: dict[str, Any] = field(default_factory=dict)  # memory and fit figures
-    loras: list[dict[str, Any]] = field(default_factory=list)  # post-S13 L8: the LoRAs fused (recipe.lora_record)
+    loras: list[dict[str, Any]] = field(default_factory=list)  # the LoRAs fused (recipe.lora_record)
     loras_skipped: list[dict[str, str]] = field(default_factory=list)  # ... and klein's LoRAs not used, why
     sampling: dict[str, Any] = field(default_factory=dict)  # ... the steps / guidance and their source
 
@@ -242,10 +242,10 @@ class KleinStills:
                  host_available: Callable[[], float | None] = host_available_gib,
                  timeout_s: float = JOB_TIMEOUT_S, picks: Callable[[], Mapping[str, str]] | None = None) -> None:  # fmt: skip
         self.settings = settings
-        self._picks = picks or (lambda: {})  # post-S13 L8: the Owner's image picks (jobs.image_picks)
+        self._picks = picks or (lambda: {})  # the Owner's image picks (jobs.image_picks)
         self._fused: tuple[tuple[Any, ...], ...] | None = None  # the LoRA set the running child fused
         self._spawn = spawn
-        self._scan = scan or detect.installed  # the first klein found (post-S13 L6: override models first)
+        self._scan = scan or detect.installed  # the first klein found (override models first)
         self._python = python
         self._host_available = host_available
         self.timeout_s = timeout_s
@@ -322,7 +322,7 @@ class KleinStills:
         _log.info("end-still model released: %s", reason)
 
     def resident(self) -> bool:
-        """Whether klein is loaded now (post-S13 C2a: the GPU hand-off reports what it released)."""
+        """Whether klein is loaded now (the GPU hand-off reports what it released)."""
         with self._lock:
             return self._alive()
 
@@ -369,7 +369,7 @@ class KleinStills:
             return outcome
 
     def preload(self, width: int, height: int, work_dir: Path) -> StillOutcome:
-        """Load klein now without an edit (post-S13 W1: a scene's Hold switch turned on while the GPU is idle), with
+        """Load klein now without an edit (a scene's Hold switch turned on while the GPU is idle), with
         the same memory checks and residency rule as a still for a scene of ``width`` x ``height``; it stays resident
         only when that rule allows. Already resident: nothing to do. Raises :class:`StillUnavailable` /
         :class:`StillFailed`."""
@@ -392,7 +392,7 @@ class KleinStills:
     def _run(self, chosen: detect.Chosen, views: list[dict[str, Any]], width: int, height: int, work_dir: Path,
              keep_resident: bool) -> StillOutcome:  # fmt: skip
         """One driver job (its views; none for a preload) under the memory checks and the residency rule; call with
-        the lock held. A resident klein fused with another LoRA set is stopped first and loaded again (post-S13 L8)."""
+        the lock held. A resident klein fused with another LoRA set is stopped first and loaded again."""
         from i_am_the_director_now.domain import end_hold
 
         model = chosen.model

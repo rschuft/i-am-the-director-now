@@ -1,4 +1,4 @@
-"""What is saved with an actor's LoRA (post-S13 P3, the Owner's decisions of 2026-11-25): "just ask for a reference image
+"""What is saved with an actor's LoRA (the Owner's decisions of 2026-11-25): "just ask for a reference image
 to be saved with any trained lora", and "when a lora is detected and it has a photo, it should detect both from the file
 system as the cast details might be cleared but the lora could be still present".
 

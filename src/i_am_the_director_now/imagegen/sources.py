@@ -1,4 +1,4 @@
-"""Which of the actor's photos each reference-sheet view is made from, and how each is scaled (post-S13 C2b).
+"""Which of the actor's photos each reference-sheet view is made from, and how each is scaled.
 
 Owner reports 2026-11-24: the sheet did not use all of the actor's photos, nobody could see which photo made which
 view, and the photos' faces came in very different sizes. So every cropped photo of the actor is a candidate for every

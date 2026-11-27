@@ -1,4 +1,4 @@
-"""The cast library (post-S13 L1a): actors defined once, their photos, subject boxes, crops and captions.
+"""The cast library: actors defined once, their photos, subject boxes, crops and captions.
 
 The app detects and proposes; the user only corrects:
 
@@ -15,7 +15,7 @@ The app detects and proposes; the user only corrects:
   crop SHA-256 (+ director and request revision); a caption the user edited is never overwritten. The trainer's
   caption is ``"<trigger> " + caption``.
 
-Post-S13 P3: the **reference image of the actor's LoRA** (``cast/lora_references.py``, saved with the LoRA) lets an
+The **reference image of the actor's LoRA** (``cast/lora_references.py``, saved with the LoRA) lets an
 actor bound to a LoRA join scenes and Generate without a cropped photo of their own (:meth:`CastLibrary.scene_material`);
 the actor's own cropped photos win when there are any. A photo marked ``portrait_json`` (made by a LoRA in P1's
 withdrawn portrait feature) stays an ordinary photo, never trained on and never captioned.
@@ -66,14 +66,14 @@ MAX_ACTORS = 64
 MAX_PHOTOS = 48  # per actor
 ACTOR_ID_RE = re.compile(r"^actor_[0-9a-f]{16}$")
 PHOTO_ID_RE = re.compile(r"^photo_[0-9a-f]{16}$")
-# A crop's token: 16 hex digits since post-S13 MC1 (8 before; such names stay valid).
+# A crop's token: 16 hex digits (older names have 8 and stay valid).
 FILE_RE = re.compile(r"^photo_[0-9a-f]{16}(?:\.crop-(?:[0-9a-f]{8}|[0-9a-f]{16}))?\.png$")
 PRIMARY_ORDER = (geo.FACE, geo.THREE_QUARTER, geo.PROFILE, geo.FULL)  # the image a scene's subject slot shows
 STATUS_QUEUED, STATUS_DRAFTING = "queued", "drafting"
 NO_DIRECTOR = "captions are drafted by the director, which is not running"
 PORTRAIT_NO_CAPTION = ("a photo made by the actor's LoRA is not used for training, so it has no caption (captions "
-                       "are what the trainer reads)")  # post-S13 P1b
-CARD_VIEW = "sheet"  # post-S13 L1c: the view kind of an actor's accepted reference card (media/reference_sheet.CARD)
+                       "are what the trainer reads)")
+CARD_VIEW = "sheet"  # the view kind of an actor's accepted reference card (media/reference_sheet.CARD)
 _STOP = object()
 
 
@@ -96,7 +96,7 @@ class SceneMaterial:
     lora_id: str | None
     primary: Path  # the primary crop
     views: tuple[ReferenceView, ...]  # one crop per view kind (empty with fewer than two kinds), or the accepted card
-    sheet: tuple[str, str] | None = None  # post-S13 L1c: the accepted reference card (path, SHA-256), else None
+    sheet: tuple[str, str] | None = None  # the accepted reference card (path, SHA-256), else None
 
 
 def _json(value: Any) -> str:
@@ -123,9 +123,9 @@ class CastLibrary:
         self._detector_note: str | None = None if detector is not None or detector_factory is not None else \
             "no face detector in this runtime"  # fmt: skip
         self.captioner = captioner
-        self.sheets: Any = None  # post-S13 L1c: the actors' reference sheets (imagegen.sheets.SheetLibrary), set at launch
-        self.lora_refs: Any = None  # post-S13 P3: the LoRAs' sidecars and reference images (cast.lora_references.LoraStore)
-        self.removal_scheduled: Any = None  # post-S13 P3: () -> actor ids whose LoRAs are removed at the next start
+        self.sheets: Any = None  # the actors' reference sheets (imagegen.sheets.SheetLibrary), set at launch
+        self.lora_refs: Any = None  # the LoRAs' sidecars and reference images (cast.lora_references.LoraStore)
+        self.removal_scheduled: Any = None  # () -> actor ids whose LoRAs are removed at the next start
         self._queue: queue.Queue[Any] = queue.Queue()
         self._status: dict[str, str] = {}
         self._batch = {"total": 0, "done": 0, "failed": 0}
@@ -205,7 +205,7 @@ class CastLibrary:
         """Rename, set the trigger or bind a loaded identity LoRA (``None``: unbind).
 
         ``lora_training`` is kept for the API's sake only: the L1a "train one later" flag, which nothing ever read
-        (post-S13 C2e: no longer shown; training is the Train button, and a finished training binds its LoRA)."""
+        (no longer shown; training is the Train button, and a finished training binds its LoRA)."""
         with self._lock:
             self._check_open()
             row = self._actor_row(actor_id)
@@ -238,7 +238,7 @@ class CastLibrary:
             return self.actor_view(actor_id)
 
     def bind_trained_lora(self, actor_id: str, lora_id: str) -> dict[str, Any]:
-        """Bind a LoRA trained for ``actor_id`` (post-S13 L1b), loaded or not (the status says which)."""
+        """Bind a LoRA trained for ``actor_id``, loaded or not (the status says which)."""
         with self._lock:
             self._check_open()
             self._actor_row(actor_id)
@@ -297,7 +297,7 @@ class CastLibrary:
                 self._set_box(photo_id, face=0, framing=geo.HEAD, origin="proposed")
             return self.photo_view(photo_id)
 
-    # -- the reference image of the actor's LoRA (post-S13 P3) ----------------------------------------------
+    # -- the reference image of the actor's LoRA ----------------------------------------------
 
     def lora_reference(self, lora_id: str | None) -> dict[str, Any] | None:
         """The LoRA's reference image record (with ``photo_path`` / ``crop_path``), or None."""
@@ -346,7 +346,7 @@ class CastLibrary:
             return self.lora_refs.save_reference(lora_id, best, self.root / actor_id, self._view_kind(best),
                                                  ORIGIN_TRAINING, actor=self._sidecar_actor(actor), extra=extra)  # fmt: skip
 
-    # -- LoRAs without an actor (post-S13 P3) ---------------------------------------------------------------
+    # -- LoRAs without an actor ---------------------------------------------------------------
 
     def orphan_loras(self) -> list[dict[str, Any]]:
         """The trained LoRAs on disk no actor is bound to (``LoraStore.scan``), except those of an actor deleted on
@@ -407,7 +407,7 @@ class CastLibrary:
         if ref is None:
             return None
         base = f"/lora-references/{quote(str(lora_id))}"
-        # Post-S13 MC1: each file's URL carries that file's content tag (the route serves it immutable only under it):
+        # Each file's URL carries that file's content tag (the route serves it immutable only under it):
         # a LoRA id can come back with another image (a replaced reference, a reset, another install).
         url = cache_policy.versioned(f"{base}/{PHOTO_FILE}", ref["photo_sha256"])
         crop_url = cache_policy.versioned(f"{base}/{CROP_FILE}", ref["crop_sha256"])
@@ -451,7 +451,7 @@ class CastLibrary:
         if framing == geo.BODY and orientation == geo.LANDSCAPE:
             raise CastRejected(geo.BODY_IS_PORTRAIT)
         if framing is None and orientation == geo.LANDSCAPE and row["framing"] == geo.BODY:
-            framing = geo.HEAD  # post-S13 L1b: a 768x448 crop asked of a full body is a head-and-shoulders crop
+            framing = geo.HEAD  # a 768x448 crop asked of a full body is a head-and-shoulders crop
         framing = framing or row["framing"] or geo.HEAD
         if framing not in geo.FRAMINGS:
             raise CastRejected(f"a framing is one of {', '.join(geo.FRAMINGS)}")
@@ -501,7 +501,7 @@ class CastLibrary:
             "crop_file": crop_name, "crop_sha256": crop_sha, "crop_width": plan.size[0], "crop_height": plan.size[1],
             "upscaled": 1 if plan.upscaled else 0,
         }  # fmt: skip
-        # Post-S13 C2e: the view follows the crop's framing (one source of truth, geometry.view_of): a full body is the
+        # The view follows the crop's framing (one source of truth, geometry.view_of): a full body is the
         # full view; the user's angle is kept only while the crop stays head and shoulders.
         if framing == geo.BODY:
             changes.update(view=geo.FULL, view_origin="detected")
@@ -513,13 +513,13 @@ class CastLibrary:
         if row["crop_file"] and row["crop_file"] != crop_name:
             (self.root / row["actor_id"] / row["crop_file"]).unlink(missing_ok=True)
         if row["caption_origin"] != "edited" and crop_sha != row["crop_sha256"] and not row.get("portrait_json"):
-            self._enqueue(photo_id)  # post-S13 P1b: a portrait is never trained on, so it gets no caption
+            self._enqueue(photo_id)  # a portrait is never trained on, so it gets no caption
 
     def _write_crop(self, row: dict[str, Any], box: geo.Box, size: tuple[int, int]) -> tuple[str, str]:
         with Image.open(self.path_of(row)) as opened:
             crop = opened.convert("RGB").crop((box.x, box.y, box.x + box.w, box.y + box.h))
             crop = crop.resize(size, Image.Resampling.LANCZOS)
-        # Post-S13 MC1: 64 random bits (was 32), so a crop's name, served immutable, is never reused with other pixels.
+        # 64 random bits (was 32), so a crop's name, served immutable, is never reused with other pixels.
         name = f"{row['photo_id']}.crop-{uuid.uuid4().hex[:16]}.png"
         sha, _ = anchors._write_png_once(crop.tobytes(), crop.size, self.root / row["actor_id"] / name)
         return name, sha
@@ -527,7 +527,7 @@ class CastLibrary:
     def update_photo(self, photo_id: str, *, caption: str | None = None, view: str | None = None) -> dict[str, Any]:
         """The user's caption (an empty one asks for a new draft) or view kind for a photo.
 
-        Post-S13 C2e: the view and the framing are one choice. ``full`` makes the crop the full-body crop (as the Full
+        The view and the framing are one choice. ``full`` makes the crop the full-body crop (as the Full
         body button does); an angle of a full-body crop makes it a head-and-shoulders crop with that angle."""
         with self._lock:
             self._check_open()
@@ -585,7 +585,7 @@ class CastLibrary:
                     (self.root / row["actor_id"] / row[key]).unlink(missing_ok=True)
 
     def file(self, actor_id: str, name: str) -> tuple[Path, str] | None:
-        """A stored photo or crop (``(path, sha256)``) for serving, or None (post-S13 L1c: or a reference sheet's view
+        """A stored photo or crop (``(path, sha256)``) for serving, or None (or a reference sheet's view
         or card)."""
         if self.sheets is not None and name.startswith("sheet-"):
             return self.sheets.file(actor_id, name)
@@ -720,7 +720,7 @@ class CastLibrary:
             "caption_origin": row["caption_origin"], "caption_status": caption_status,
             "caption_error": row["caption_error"],
             "training_caption": f"{trigger} {row['caption']}" if row["caption"] else None,
-            # Post-S13 P1/P1b: a photo made by the actor's LoRA (P1's withdrawn portrait feature: its LoRA id), or None;
+            # A photo made by the actor's LoRA (the withdrawn portrait feature: its LoRA id), or None;
             # never trained on (``training_set`` does not count it) and never captioned.
             "portrait": _loads(row.get("portrait_json"), None),
         }  # fmt: skip
@@ -733,19 +733,19 @@ class CastLibrary:
         items = [self._photo_json(p, row["trigger"]) for p in photos]
         if row["lora_id"]:
             lora_status = f"bound {row['lora_id']}" + ("" if row["lora_id"] in loaded else " (not loaded now)")
-        else:  # post-S13 C2e: the "training later" flag did nothing, so it is no state
+        else:  # the "training later" flag did nothing, so it is no state
             lora_status = "none"
         kinds = sorted({self._view_kind(p) for p in photos if p["crop_file"]}, key=geo.VIEW_KINDS.index)
         ready = sum(1 for p in photos if p["crop_file"])
-        reference = self._reference_json(row["lora_id"])  # post-S13 P3
+        reference = self._reference_json(row["lora_id"])
         return {
             "actor_id": row["actor_id"], "name": row["name"], "trigger": row["trigger"],
             "trigger_origin": self._trigger_origin(row), "lora_id": row["lora_id"],
             "lora_loaded": row["lora_id"] in loaded if row["lora_id"] else None,
             "lora_training": bool(row["lora_training"]), "lora_status": lora_status, "photos": items,
             "ready": ready, "views": kinds,
-            "training_set": training_set.readiness(photos),  # post-S13 L1b: photos ready to train / needed
-            # Post-S13 P3: the bound LoRA's reference image (None: none, or no LoRA), what a scene takes from the actor
+            "training_set": training_set.readiness(photos),  # photos ready to train / needed
+            # The bound LoRA's reference image (None: none, or no LoRA), what a scene takes from the actor
             # ("photos": their own cropped photos win; "lora_reference": the LoRA's image; None: nothing yet).
             "lora_reference": reference,
             "scene_image": "photos" if ready else "lora_reference" if reference is not None else None,
@@ -791,7 +791,7 @@ class CastLibrary:
             crops = [p for p in self.rows.photos(actor_id)
                      if p["crop_file"] and (self.root / actor_id / p["crop_file"]).is_file()]  # fmt: skip
             if not crops:
-                # Post-S13 P3: no cropped photo of their own: the bound LoRA's reference image, when it has one.
+                # No cropped photo of their own: the bound LoRA's reference image, when it has one.
                 ref = self.lora_reference(row["lora_id"])
                 if ref is not None:
                     return SceneMaterial(row["actor_id"], row["name"], row["trigger"], row["lora_id"], ref["crop_path"], ())
@@ -800,7 +800,7 @@ class CastLibrary:
             rank = {kind: i for i, kind in enumerate(PRIMARY_ORDER)}
             primary = min(crops, key=lambda p: (rank.get(self._view_kind(p), len(rank)), p["position"]))
             card = None if self.sheets is None else self.sheets.accepted_card(actor_id)
-            if card is not None:  # post-S13 L1c: the accepted reference card is the actor's sheet for Ingredients
+            if card is not None:  # the accepted reference card is the actor's sheet for Ingredients
                 path, sha = card
                 return SceneMaterial(row["actor_id"], row["name"], row["trigger"], row["lora_id"],
                                      self.path_of(primary, "crop_file"),
@@ -817,7 +817,7 @@ class CastLibrary:
     # -- internals ----------------------------------------------------------------------------
 
     def _view_kind(self, row: dict[str, Any]) -> str | None:
-        """A photo's view kind as its crop is (post-S13 C2e, ``geometry.view_of``); None before it has a crop."""
+        """A photo's view kind as its crop is (``geometry.view_of``); None before it has a crop."""
         if not row["crop_file"]:
             return row["view"]
         if row["framing"] == geo.BODY or row["view"] in geo.ANGLES:

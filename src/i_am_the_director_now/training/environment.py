@@ -1,4 +1,4 @@
-"""The training environment (post-S13 L1b): a separate venv for Lightricks' ``ltx-trainer``, built on first use.
+"""The training environment: a separate venv for Lightricks' ``ltx-trainer``, built on first use.
 
 **Why separate.** ``ltx-trainer`` (Apache-2.0, ``packages/ltx-trainer`` of Lightricks/LTX-2 at the same commit as the
 app's ``ltx-core`` / ``ltx-pipelines`` pin) declares 42 more packages than the app has, among them cloud SDKs (wandb,
@@ -20,7 +20,7 @@ installs from PyPI with ``--require-hashes`` (wheels come from uv's cache ``.loc
 trainer from the LTX-2 git commit; then a probe imports the trainer, peft and quanto in the new interpreter. A failure
 removes the half-built venv and says what failed (typically: no network on the very first training).
 
-**The app's packages (post-S13 C2a).** The stamp also records a digest of the distributions installed in the app's
+**The app's packages.** The stamp also records a digest of the distributions installed in the app's
 ``.venv`` (``app_packages_sha256``: their ``.dist-info`` names). When only that changed (the app gained or updated a
 package, as ``diffusers`` for the reference sheets did), nothing is rebuilt: the probe runs again in the existing
 environment, and the stamp is updated when it passes; when it fails the training stops in *preparing* with the
@@ -93,7 +93,7 @@ def app_packages_digest(site: Path) -> str:
 
 def environment_key(settings: Any) -> dict[str, Any]:
     """What the built environment must match (its stamp): requirements, trainer pin, the app's site-packages and
-    (post-S13 C2a) the packages installed there."""
+    the packages installed there."""
     return {
         "schema": STAMP_SCHEMA,
         "requirements_sha256": hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest(),
@@ -164,7 +164,7 @@ def ensure_environment(settings: Any, log: Callable[[str], None] = lambda _l: No
         return TrainingEnvironment(venv, python, read_stamp(venv) or key)
     stamp = read_stamp(venv)
     if stamp is not None and python.is_file() and all(stamp.get(k) == v for k, v in key.items() if k != APP_PACKAGES_KEY):
-        # Post-S13 C2a: only the app's packages changed: check the trainer still imports with them, rebuild nothing.
+        # Only the app's packages changed: check the trainer still imports with them, rebuild nothing.
         log("training environment: the app's packages changed; checking that the trainer still imports")
         try:
             probe = _probe(run, python, child_env(settings))

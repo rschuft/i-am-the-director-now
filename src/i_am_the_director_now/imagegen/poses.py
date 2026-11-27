@@ -1,4 +1,4 @@
-"""Canonical pose guides for the sheet's views (post-S13 L1c; Pillow only, drawn here, never downloaded).
+"""Canonical pose guides for the sheet's views (Pillow only, drawn here, never downloaded).
 
 Each guide is a plain grey mannequin on the studio grey the views are rendered on (``recipe.BACKGROUND``), at the
 view's render size: a face close-up framing (head and shoulders, facing the camera) and four standing full-body

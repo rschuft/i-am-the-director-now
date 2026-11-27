@@ -1,11 +1,11 @@
-"""The training driver (post-S13 L1b): runs INSIDE the training environment (``training/environment.py``).
+"""The training driver: runs INSIDE the training environment (``training/environment.py``).
 
 ``python -I -m i_am_the_director_now.training.driver probe`` imports the trainer and prints one JSON line of versions.
 ``... preprocess <config.json> <events.jsonl>`` precomputes the stills' latents and caption embeddings (Lightricks'
 ``scripts/preprocess.py`` flow, in-process); ``... train <config.json> <events.jsonl>`` trains the LoRA
-(``LtxvTrainer``; post-S13 C2d: ``... train <config.json> <events.jsonl> <loss_masks.json>`` counts only the
+(``LtxvTrainer``; ``... train <config.json> <events.jsonl> <loss_masks.json>`` counts only the
 person's tokens in the loss, :func:`use_loss_masks`). Each is its own process, so every model of a phase is gone when
-it ends; the app runs them one after the other (``training/jobs.py``) and kills the process tree to cancel. Post-S13 C2c: ``... backgrounds
+it ends; the app runs them one after the other (``training/jobs.py``) and kills the process tree to cancel. ``... backgrounds
 <backgrounds.json> <events.jsonl>`` replaces the photos' backgrounds before the encoding (``training/backgrounds.py``,
 BiRefNet on the GPU; it imports nothing of the trainer).
 
@@ -28,7 +28,7 @@ ltx-core's own (``create_shell`` from the checkpoint's config, ``LTXV_MODEL_COMF
 connector exclusion of ``transformer_checkpoint_selection_ops``); every persistent tensor must come from the file.
 Host RAM then holds one block (~0.8 GiB) at a time instead of the model.
 
-**Loss masks (post-S13 C2d, :func:`use_loss_masks`).** The trainer's flexible strategy already carries a per-token loss
+**Loss masks (:func:`use_loss_masks`).** The trainer's flexible strategy already carries a per-token loss
 mask (``ModalityProcessingResult.loss_mask`` -> ``ModelInputs.video_loss_mask`` -> ``compute_modality_loss``, the
 masked MSE normalized by the masked fraction); upstream sets it only through conditioning (a masked token is also
 given clean, at timestep 0). The ``mask`` background setting wants the opposite of conditioning: every token stays
@@ -52,13 +52,13 @@ from typing import Any
 
 
 PROBE_MARK = "IATDN-TRAINING-PROBE "  # the probe's result line (other output: library noise at exit)
-# Post-S13 C2a: packages of the app's .venv the training environment was never resolved with, hidden from the trainer's
+# Packages of the app's .venv the training environment was never resolved with, hidden from the trainer's
 # process (see :func:`isolate_app_packages`).
 APP_ONLY_PACKAGES = ("diffusers",)
 
 
 def isolate_app_packages() -> list[str]:
-    """Hide the app-only packages of ``.venv`` from this process (post-S13 C2a); returns the names hidden.
+    """Hide the app-only packages of ``.venv`` from this process; returns the names hidden.
 
     The training environment borrows the app's ``.venv`` (one ``.pth``), and was resolved and probed against it
     without ``diffusers`` (L1b). ``diffusers`` joined ``.venv`` for the reference sheets (L1c), and optimum-quanto
@@ -122,7 +122,7 @@ def install_shims() -> list[str]:
 
 
 def probe() -> dict[str, Any]:
-    """The versions, importing what the preprocess and train steps import, in their order (post-S13 C2a: the shims,
+    """The versions, importing what the preprocess and train steps import, in their order (the shims,
     whose ``ltx_core`` imports ``colour``, before the trainer and quanto, as in the train step)."""
     from importlib import metadata
 
@@ -174,7 +174,7 @@ def memory() -> dict[str, float]:
 
 
 def use_lean_caption_encoding() -> None:
-    """Encode the training captions with only the embeddings processor's feature extractor on the GPU (post-S13 C2a).
+    """Encode the training captions with only the embeddings processor's feature extractor on the GPU.
 
     Upstream's caption step (``ltx_trainer.preprocessing.captions``) puts the whole embeddings processor on the GPU
     beside the 12B text encoder, but uses only its feature extractor (2.15 GiB); the video and audio connectors
@@ -195,12 +195,12 @@ def use_lean_caption_encoding() -> None:
 
 
 class HandoffRefused(RuntimeError):
-    """What the trainer needs is not free on this machine (post-S13 C2a); the message is user-facing."""
+    """What the trainer needs is not free on this machine; the message is user-facing."""
 
 
 def check_handoff(phase: str, events: Events, *, mem_get_info: Any = None, host: Any = None) -> dict[str, Any]:
     """Before a phase loads anything: free VRAM (this process's CUDA view) and available host RAM against the
-    recipe's needs (post-S13 C2a, the Owner's rule); emits a ``handoff`` event with the numbers, raises
+    recipe's needs (the Owner's rule); emits a ``handoff`` event with the numbers, raises
     :class:`HandoffRefused` when either is short."""
     from i_am_the_director_now.training import recipe
 
@@ -356,7 +356,7 @@ def use_blockwise_loading(events: Events) -> None:
 
 def use_sequential_validation_encoding(events: Events) -> None:
     """Cache the validation prompts' embeddings with the text encoder and the embeddings processor on the GPU one
-    after the other (post-S13 C2a), never together: upstream's ``ValidationRunner._cache_prompt_embeddings`` holds the
+    after the other, never together: upstream's ``ValidationRunner._cache_prompt_embeddings`` holds the
     12B text encoder and the whole processor (5.9 GiB) at once. Here every prompt's hidden states are encoded and moved
     to the CPU (about 0.4 GB each), the encoder is freed, then the processor turns them into the same embeddings (the
     same modules, dtype and device for every computation). Also reports how long the caching took."""
@@ -398,7 +398,7 @@ def use_sequential_validation_encoding(events: Events) -> None:
     runner_mod.ValidationRunner._cache_prompt_embeddings = cache
 
 
-LOSS_MASK_KEY = "iatdn_loss_mask"  # the batch key of the person's token mask (post-S13 C2d)
+LOSS_MASK_KEY = "iatdn_loss_mask"  # the batch key of the person's token mask
 
 
 def read_loss_masks(path: Path) -> dict[str, list[str]]:
@@ -464,7 +464,7 @@ def train(config_path: Path, events: Events, loss_masks: Path | None = None) -> 
     check_handoff("train", events)
     use_blockwise_loading(events)
     use_sequential_validation_encoding(events)
-    if loss_masks is not None:  # post-S13 C2d
+    if loss_masks is not None:
         use_loss_masks(read_loss_masks(loss_masks), events)
     config = load_config(config_path, "train")
     total = config.optimization.steps
@@ -478,7 +478,7 @@ def train(config_path: Path, events: Events, loss_masks: Path | None = None) -> 
             events.emit("phase", phase="train", total=total, **memory())
 
         def _run_validation(self, progress: Any) -> Any:
-            """Post-S13 C2a: report each validation sample (the result view's samples and with/without pair)."""
+            """Report each validation sample (the result view's samples and with/without pair)."""
             step = self._global_step
             events.emit("sampling", step=step)
             started = time.time()
@@ -524,7 +524,7 @@ def main(argv: list[str]) -> int:
         return 2
     events = Events(Path(argv[2]))
     hidden = isolate_app_packages()
-    if command == "backgrounds":  # post-S13 C2c: the photos' backgrounds (training/backgrounds.py); no trainer import
+    if command == "backgrounds":  # the photos' backgrounds (training/backgrounds.py); no trainer import
         from i_am_the_director_now.training.backgrounds import run_request
 
         events.emit("start", command=command, hidden=hidden, pid=os.getpid())

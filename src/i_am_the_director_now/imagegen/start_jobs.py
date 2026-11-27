@@ -1,4 +1,4 @@
-"""Three ways to begin a scene (post-S13 S1, the Owner's requests of 2026-11-24): Fill, Fit and Generate.
+"""Three ways to begin a scene (the Owner's requests of 2026-11-24): Fill, Fit and Generate.
 
 "It might be good to allow 'fill' vs 'fit' approaches as options. Then a vertical photo could be used without zooming,
 but the image edit model would need to engage to fill in the blanks." and "There's still one last option which is text
@@ -6,15 +6,15 @@ to image where there's no starting upload at all, it just generates."
 
 * **Fill** (the default) is the U4 cut (``media/framing.py``): no job here; ``POST /api/seed`` cuts the upload.
 * **Fit** (:data:`FIT`): the whole photo scaled to fit inside the scene, centred (``media/fitting.py``), its original
-  pixels in its box exactly. Post-S13 F2 (the Owner's decision of 2026-11-25, after four outpaint rounds failed their
+  pixels in its box exactly. (the Owner's decision of 2026-11-25, after four outpaint rounds failed their
   predeclared tests, ``dev/start_s1/RESULTS.md``: "allow Fit to be set to blurred sides or attempt the outpaint"), the
   empty margins are filled by one of :data:`FIT_MODES`: :data:`BLURRED` (the default before F4, :data:`DEFAULT_FIT_MODE`) a
   darkened, blurred copy of the photo, made at once on the CPU (no model, no GPU, no job thread:
   ``start_compose.blurred_sides``); :data:`OUTPAINT` (experimental, :data:`FIT_CAVEAT`) the installed image-edit model
   paints them, and the photo's original pixels are put back over its box with a narrow seam blend inside the margins
-  only (``imagegen/start_compose.py``; S1's method, unchanged); post-S13 F3b, when FLUX.2 [klein] and its outpaint LoRA
+  only (``imagegen/start_compose.py``; S1's method, unchanged); when FLUX.2 [klein] and its outpaint LoRA
   are installed, the green-border path instead (:data:`FIT_GREEN`, :func:`green_choice`: the green canvas, the LoRA,
-  the output matched to the photo, the blend band). Post-S13 F4 (the Owner's decision of 2026-11-25: "Outpaint worked
+  the output matched to the photo, the blend band). (the Owner's decision of 2026-11-25: "Outpaint worked
   great for me and should be the default"): on the green path outpaint is the default (:func:`default_fit_mode`),
   labelled :data:`GREEN_LABEL` with :data:`GREEN_CAVEAT`; without it blurred sides stays the default and the earlier
   outpaint stays experimental. The Owner's last choice is a preference (:data:`FIT_MODE_PREFERENCE_KEY`) and wins
@@ -41,7 +41,7 @@ an idle LTX worker during a held scene, while Fit may use Qwen-Image-Edit, which
 **Which model** (the U5 picks and fallback chain, ``detect.ImageModels.choose``): the Owner's image-model pick when it
 is installed and can do the mode, else the first found in the mode's family order: Fit :data:`FIT_FAMILIES`, Generate
 :data:`T2I_FAMILIES` (only FLUX.2 [klein] makes a picture from text; Qwen-Image-Edit only edits). Without a usable
-model the mode is unavailable, with the reason. Post-S13 L8: each mode takes the model's LoRAs that are on for it
+model the mode is unavailable, with the reason. Each mode takes the model's LoRAs that are on for it
 (``detect.default_use``: by default Fit takes only the fast-sampling LoRA, Lightning-8 with Qwen, and no LoRA that changes
 the look; Generate takes the Owner's own LoRAs), and the steps follow the fast-sampling LoRA applied
 (``recipe.sampling``: none, the family's full-step recipe). The record lists each LoRA applied and each one skipped, why.
@@ -86,10 +86,10 @@ RECIPE_ID = "iatdn-start-image-v1"
 # + implausible margins, dev/start_s1/RESULTS.md): Qwen-Image-Edit 7 of 8 against FLUX.2 [klein]'s 8 of 8 (klein
 # left the grey bands unpainted in 4 of 4). Neither passed Fit's test: FIT_CAVEAT says so in the panel.
 FIT_FAMILIES = ("qwen-image-edit", "flux2-klein")
-# Post-S13 F2: how Fit fills the margins (see the module). S1's outpaint path did not pass its predeclared tests (S1,
+# How Fit fills the margins (see the module). S1's outpaint path did not pass its predeclared tests (S1,
 # S1b, F1, F1b; 6 of 6 seams again in F3): it is offered, as the experimental choice marked with its result
-# (FIT_CAVEAT), when the green-border LoRA path is not installed. Post-S13 F3b: the green-border path with the tone
-# match passed (no seam in 6 of 6, RESULTS.md section F3b) and is Fit's outpaint when installed. Post-S13 F4 (the
+# (FIT_CAVEAT), when the green-border LoRA path is not installed. The green-border path with the tone
+# match passed (no seam in 6 of 6, RESULTS.md section F3b) and is Fit's outpaint when installed. Per the
 # Owner's decision of 2026-11-25, after using it: "Outpaint worked great for me and should be the default"): when Fit's
 # outpaint takes the green path it is the default (GREEN_FIT_MODE, :func:`default_fit_mode`), labelled "Outpaint"
 # (GREEN_LABEL) with a short note (GREEN_CAVEAT); without it the earlier path stays "Outpaint (experimental)" with
@@ -97,19 +97,19 @@ FIT_FAMILIES = ("qwen-image-edit", "flux2-klein")
 BLURRED, OUTPAINT = "blurred", "outpaint"
 FIT_MODES = (BLURRED, OUTPAINT)
 DEFAULT_FIT_MODE = BLURRED  # without the green path, and for a request that names no Fit mode (older pages)
-GREEN_FIT_MODE = OUTPAINT  # post-S13 F4: the default when Fit's outpaint takes the green path
+GREEN_FIT_MODE = OUTPAINT  # the default when Fit's outpaint takes the green path
 FIT_MODE_LABELS = {BLURRED: "Blurred sides", OUTPAINT: "Outpaint (experimental)"}
-GREEN_LABEL = "Outpaint"  # post-S13 F4: Fit's outpaint on the green path
+GREEN_LABEL = "Outpaint"  # Fit's outpaint on the green path
 FIT_MODE_PREFERENCE_KEY = "start_fit_mode"
 FIT_CAVEAT = ("Experimental: in its tests the edge between the photo and the painted sides showed in 4 of 4 pictures "
               "with either image model (6 of 6 again in a later test), also when the model repainted only the sides "
               "(the photo's own pixels were kept exactly), and no later variant passed, a dedicated outpainting LoRA "
               "included (3 of 6). Blurred sides is the reliable option.")  # fmt: skip
-GREEN_CAVEAT = "If the sides look wrong, try Blurred sides."  # post-S13 F4
+GREEN_CAVEAT = "If the sides look wrong, try Blurred sides."
 # Generate with actors passed S1b's test with the reworded prompt file (the actor once in 4 of 4, identity S >= T in
 # 4 of 4; dev/start_s1/RESULTS.md, section S1b): no caveat (None; the panel shows one only when this names one).
 ACTORS_CAVEAT: str | None = None
-# Post-S13 F3: Fit's outpaint with fal's green-border outpainting LoRA for FLUX.2 [klein] (``detect.OUTPAINT``,
+# Fit's outpaint with fal's green-border outpainting LoRA for FLUX.2 [klein] (``detect.OUTPAINT``,
 # ``recipe.OUTPAINT_*``): the photo on a pure-green canvas (``start_compose.green_canvas``), the klein edit pipeline with
 # the LoRA fused at the card's scale, its instance prompt, the family's steps; margins wider than
 # FIT_GREEN_MAX_MARGIN grown in passes (``start_compose.outpaint_passes``; None: one pass); the blend-band composite
@@ -122,7 +122,7 @@ ACTORS_CAVEAT: str | None = None
 # seam in 6 of 6: the green path is on, one pass (the stepped path is not used).
 FIT_GREEN = True
 FIT_GREEN_MAX_MARGIN: float | None = None
-# Post-S13 F3b: the model's output matched to the photo before it is restored (``start_compose.tone_match``: None,
+# The model's output matched to the photo before it is restored (``start_compose.tone_match``: None,
 # "global" or "lowfreq"); set by F3b's predeclared rule (dev/start_s1/PREDECLARED.md, addendum F3b).
 FIT_GREEN_TONE: str | None = start_compose.GLOBAL
 FIT_GREEN_BLEND_PX = 64
@@ -185,7 +185,7 @@ class _Live:
     text: str | None = None
     actors: tuple[str, ...] = ()
     fit: FitBox | None = None
-    fit_mode: str | None = None  # post-S13 F2: Fit's BLURRED or OUTPAINT (None for Generate)
+    fit_mode: str | None = None  # Fit's BLURRED or OUTPAINT (None for Generate)
     source_sha256: str | None = None
     state: str = "queued"
     step: int | None = None
@@ -227,7 +227,7 @@ class Result:
 
 
 def default_fit_mode(green: bool) -> str:
-    """Fit's mode when the Owner has chosen none (post-S13 F4, the Owner's decision of 2026-11-25: "Outpaint worked
+    """Fit's mode when the Owner has chosen none (the Owner's decision of 2026-11-25: "Outpaint worked
     great for me and should be the default"): :data:`GREEN_FIT_MODE` (outpaint) when Fit's outpaint takes the
     green-border path (``green``: FLUX.2 [klein] and its outpaint LoRA installed and :data:`FIT_GREEN`,
     :func:`green_choice`), else :data:`DEFAULT_FIT_MODE` (blurred sides: the earlier outpaint path failed its tests)."""
@@ -236,12 +236,12 @@ def default_fit_mode(green: bool) -> str:
 
 def effective_fit_mode(stored: Any, green: bool) -> str:
     """The Fit mode in use: the Owner's stored choice (the preference :data:`FIT_MODE_PREFERENCE_KEY`, his last choice)
-    when it is one of :data:`FIT_MODES`, else :func:`default_fit_mode` (post-S13 F4; nothing stored is migrated)."""
+    when it is one of :data:`FIT_MODES`, else :func:`default_fit_mode` (nothing stored is migrated)."""
     return stored if stored in FIT_MODES else default_fit_mode(green)
 
 
 def green_choice(found: detect.ImageModels, picks: dict[str, str]) -> detect.Chosen | None:
-    """What Fit's green-border outpaint uses (post-S13 F3), or None when no FLUX.2 [klein] model with an outpaint LoRA is
+    """What Fit's green-border outpaint uses, or None when no FLUX.2 [klein] model with an outpaint LoRA is
     installed: the Owner's picked image model when it is such a klein model, else the first found; its LoRAs that are
     on for Fit (``detect.default_use``: by default none of the look-changing ones) and its first outpaint LoRA."""
     able = [m for m in found.ranked_models((GREEN_FAMILY,)) if m.family == GREEN_FAMILY and found.outpaint_loras(m)]
@@ -264,7 +264,7 @@ def green_choice(found: detect.ImageModels, picks: dict[str, str]) -> detect.Cho
 def choose_for(found: detect.ImageModels, mode: str, picks: dict[str, str],
                green: bool | None = None) -> tuple[detect.Chosen | None, list[str], str | None]:  # fmt: skip
     """(what ``mode`` uses, notes, why nothing) of the installed image models under the Owner's picks (see the
-    module; post-S13 L8: also for Settings > Models, which shows what each use takes). ``green`` (post-S13 F3, default
+    module; also for Settings > Models, which shows what each use takes). ``green`` (default
     :data:`FIT_GREEN`): Fit's outpaint takes the green-border LoRA path when it is installed (:func:`green_choice`)."""
     notes: list[str] = []
     if mode == FIT:
@@ -389,11 +389,11 @@ class StartImageRunner:
                 m = chosen.model
                 model = {"id": m.id, "family": m.family, "label": detect.FAMILIES[m.family].label}
             out[mode] = {"available": chosen is not None, "note": why, "model": model, "notes": notes,
-                         "green": chosen is not None and chosen.outpaint is not None}  # post-S13 F3b: Fit's path
+                         "green": chosen is not None and chosen.outpaint is not None}  # Fit's path
         return out
 
     def modes_view(self, choices: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
-        """Fill, Fit and Generate. Fit is always available (post-S13 F2: its default, blurred sides, needs no model);
+        """Fill, Fit and Generate. Fit is always available (its default, blurred sides, needs no model);
         what its outpaint uses is in :meth:`fit_modes_view`."""
         choices = choices if choices is not None else self._choices()
         return [{"id": FILL, "label": MODE_LABELS[FILL], "available": True, "note": None, "model": None, "notes": []},
@@ -402,8 +402,8 @@ class StartImageRunner:
                 {"id": GENERATE, "label": MODE_LABELS[GENERATE], **choices[GENERATE], "caveat": None}]  # fmt: skip
 
     def fit_modes_view(self, choices: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
-        """Fit's two ways to fill the sides (post-S13 F2): blurred sides (always) and outpaint (with an image model). On
-        the green path (post-S13 F4) outpaint is labelled :data:`GREEN_LABEL` with :data:`GREEN_CAVEAT`; on the earlier
+        """Fit's two ways to fill the sides: blurred sides (always) and outpaint (with an image model). On
+        the green path outpaint is labelled :data:`GREEN_LABEL` with :data:`GREEN_CAVEAT`; on the earlier
         path it stays experimental (:data:`FIT_CAVEAT`)."""
         choices = choices if choices is not None else self._choices()
         green = bool(choices[FIT].get("green"))
@@ -414,12 +414,12 @@ class StartImageRunner:
 
     def fit_mode(self, choices: dict[str, dict[str, Any]] | None = None) -> str:
         """The Fit mode in use (:func:`effective_fit_mode`): the Owner's last choice when one is stored, else outpaint
-        when Fit's outpaint takes the green path and blurred sides when not (post-S13 F4)."""
+        when Fit's outpaint takes the green path and blurred sides when not."""
         choices = choices if choices is not None else self._choices()
         return effective_fit_mode(self._stored().get(FIT_MODE_PREFERENCE_KEY), bool(choices[FIT].get("green")))
 
     def set_fit_mode(self, mode: str) -> dict[str, Any]:
-        """Keep ``mode`` as the Owner's Fit mode (post-S13 F2; a preference, so it outlives the launch); the view."""
+        """Keep ``mode`` as the Owner's Fit mode (a preference, so it outlives the launch); the view."""
         if mode not in FIT_MODES:
             raise StartRejected(f"Fit fills the sides by {' or '.join(FIT_MODES)}")
         if self._store is not None:
@@ -502,7 +502,7 @@ class StartImageRunner:
               actors: Sequence[str] = (), attempt: int = 0, fit_mode: str | None = None) -> dict[str, Any]:  # fmt: skip
         """Make a starting image (raises :class:`StartRejected`, ``KeyError`` for an unknown actor). ``image``: Fit's
         photo (read before this returns); ``text`` and ``actors``: Generate's words and cast; ``attempt``: 0 for the
-        first picture, one more for each *again* (the seed); ``fit_mode`` (post-S13 F2): how Fit fills the sides, one of
+        first picture, one more for each *again* (the seed); ``fit_mode``: how Fit fills the sides, one of
         :data:`FIT_MODES` (None: :data:`BLURRED`, made at once without a model)."""
         if mode not in JOB_MODES:
             raise StartRejected(f"a starting image is made by {' or '.join(JOB_MODES)} ({FILL} needs no job)")
@@ -592,7 +592,7 @@ class StartImageRunner:
         return self._last
 
     def _blurred_fit(self, live: _Live) -> dict[str, Any]:
-        """Fit with blurred sides (post-S13 F2): the photo's pixels in its box, the margins a darkened, blurred copy of
+        """Fit with blurred sides: the photo's pixels in its box, the margins a darkened, blurred copy of
         it (``start_compose.blurred_sides``); made at once on the CPU: no model, no GPU, rendering never paused."""
         assert live.fit is not None
         with Image.open(live.folder / SOURCE_FILE) as opened:
@@ -699,7 +699,7 @@ class StartImageRunner:
         if chosen.extra and model.family not in jobs.EXTRA_LORA_FAMILIES:
             chosen = replace(chosen, extra=(), skipped=(*chosen.skipped, *(
                 (x.id, f"the {detect.FAMILIES[model.family].label} recipe takes no LoRA") for x in chosen.extra)))  # fmt: skip
-        loras = recipe.job_loras(chosen)  # post-S13 L8: the LoRAs on for this mode
+        loras = recipe.job_loras(chosen)  # the LoRAs on for this mode
         fast = chosen.fast
         sample = recipe.sampling(model.family, None if fast is None else fast.steps)  # the steps follow the fast LoRA
         steps, true_cfg, negative = sample["steps"], sample["true_cfg"], sample["negative"]
@@ -710,7 +710,7 @@ class StartImageRunner:
         inputs.mkdir(parents=True, exist_ok=True)
         images: list[str] = []
         names: list[str] = []
-        green = live.mode == FIT and chosen.outpaint is not None  # post-S13 F3: the green-border LoRA path
+        green = live.mode == FIT and chosen.outpaint is not None  # the green-border LoRA path
         passes: list[start_compose.OutpaintPass] = []
         if green:
             assert live.fit is not None
@@ -821,7 +821,7 @@ class StartImageRunner:
         return first.photo, dest, sources.record(first, prepared, quality[(first.photo.photo_id, sources.CLOSE)])
 
     def _actor_sources(self, actor_id: str) -> list[sources.SourcePhoto]:
-        """The actor's cropped photos, else (post-S13 P3) the reference image of their LoRA."""
+        """The actor's cropped photos, else the reference image of their LoRA."""
         scene_sources = getattr(self.actors, "scene_sources", None)
         return scene_sources(actor_id) if scene_sources is not None else self.actors.sources(actor_id)
 
@@ -889,7 +889,7 @@ class StartImageRunner:
 
     def _compose(self, live: _Live, job: dict[str, Any]) -> Path:
         started = time.perf_counter()
-        out = Path(job["views"][-1]["output"])  # post-S13 F3: the last pass's
+        out = Path(job["views"][-1]["output"])  # the last pass's
         if not out.is_file():
             raise jobs.SheetFailed("the image model reported a picture but wrote none")
         width, height = live.size
@@ -901,7 +901,7 @@ class StartImageRunner:
                 original = start_compose.original_pixels(opened.convert("RGB"), live.fit)
             green = live.record.get("fit_path") == "green"
             blend = self.fit_green_blend_px if green else 0  # the edit path: the seam blend, no band
-            if green:  # post-S13 F3/F3b: scaled to the scene, matched to the photo when FIT_GREEN_TONE says so
+            if green:  # scaled to the scene, matched to the photo when FIT_GREEN_TONE says so
                 final, info = start_compose.green_composite(made, original, live.fit, blend, self.fit_green_tone)
                 band, seam = info["band"], info["seam"]
                 if "tone" in info:
@@ -910,7 +910,7 @@ class StartImageRunner:
                 band = 0
                 final, seam = start_compose.composite(made, original, live.fit)
             live.record["seam"] = seam
-            if blend:  # post-S13 F1b part C / F3 (a record without a band is as before)
+            if blend:  # the green path's band (an edit-path record has no blend)
                 live.record["blend"] = {"canvas_px": blend, "scene_px": band, "ramp": start_compose.RAMP}
         else:
             final = start_compose.generated(made, width, height)

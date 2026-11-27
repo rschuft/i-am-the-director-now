@@ -1,4 +1,4 @@
-"""The training photos' backgrounds (post-S13 C2c): keep them, or replace them before the LoRA trains.
+"""The training photos' backgrounds: keep them, or replace them before the LoRA trains.
 
 The Owner (2026-11-24): "Often training prep will strip the background to make the LoRA more effective." C2a showed
 why: a LoRA trained on one photo's framings learned the person *and* the photo's room. The setting
@@ -8,7 +8,7 @@ encodes it:
 * ``keep``: the crop as it is (the L1b behaviour: the same files, the same captions);
 * ``grey``: the person cut out (BiRefNet, ``models/birefnet.py``) and put on one plain neutral grey studio background;
 * ``varied``: cut out and put on a plain background whose colour varies from photo to photo (:data:`PALETTE`);
-* ``mask`` (post-S13 C2d): the crops and captions as they are, but the trainer's loss counts only the person's tokens
+* ``mask``: the crops and captions as they are, but the trainer's loss counts only the person's tokens
   (:func:`token_mask`, :func:`loss_mask_record`; the training driver's :func:`~.driver.use_loss_masks`). The Owner
   (2026-11-24): "The masking is what I was after, not literally repainting the background."
 
@@ -23,7 +23,7 @@ plain colour; same size as the crop (the trainer's bucket), PNG.
 sentences about the background and the phrases that place the subject somewhere (:func:`strip_setting`), then names
 the new background ("Plain neutral grey studio background."). ``keep`` leaves the caption exactly as it is.
 
-**Captions of what is trained (post-S13 C2e).** The Owner: "The director categorizes and describes the source, not the
+**Captions of what is trained.** The Owner: "The director categorizes and describes the source, not the
 resulting masked image, so some descriptions may bleed through." The Cast drafts each caption from the crop as it is,
 before any job; the job's prepared images only exist after this step. So, after the step, the job has the director
 describe what the trainer learns (``training/jobs.py``), each image with a note that says what it is
@@ -36,7 +36,7 @@ new background named). The crop's pixels the trainer gets are unchanged (``mask`
 the director could not describe; ``keep``, and any job whose backgrounds were kept (no model, a failed step), trains
 today's captions, and the job records why.
 
-**The loss mask (``mask``, post-S13 C2d).** The background step computes the same foreground probability for each
+**The loss mask (``mask``).** The background step computes the same foreground probability for each
 crop and turns it into one boolean per latent token (the VAE's 32x32-pixel cell of a one-frame clip), by the
 predeclared rule (``dev/train_c2d/PREDECLARED.md``): the probability dilated by :data:`MASK_DILATE_PX` pixels (a grey
 max filter: hair wisps and the soft edge the matte under-calls), averaged per cell, a cell is the person's when the
@@ -65,7 +65,7 @@ from typing import Any
 KEEP = "keep"
 GREY = "grey"
 VARIED = "varied"
-MASK = "mask"  # post-S13 C2d: the loss counts only the person's tokens
+MASK = "mask"  # the loss counts only the person's tokens
 MODES = (KEEP, GREY, VARIED, MASK)
 REPLACING = (GREY, VARIED)  # the modes that change the pixels (and the captions)
 LABELS = {
@@ -74,7 +74,7 @@ LABELS = {
     VARIED: "Varied plain backgrounds",
     MASK: "Mask (learn the person only)",
 }
-# The default (post-S13 C2d-default, 2026-11-24): mask, on the Owner's instruction ("Expect masking to be the default
+# The default (2026-11-24): mask, on the Owner's instruction ("Expect masking to be the default
 # unless it doesn't work"), decided by the supervisor after the C2d rule (dev/train_c2d/RESULTS.md, "Supervisor
 # decision"): the predeclared rule failed, but measured against the Owner's words the masked training works (no scene
 # leakage, identity not lower, it trains, binds and renders). It applies to trainings that start without a stored
@@ -89,14 +89,14 @@ REQUEST_FILE = "backgrounds.json"
 PREPARED_SCHEMA = "iatdn-training-backgrounds.v1"
 
 GREY_BACKGROUND = ("neutral grey", (128, 128, 128))
-PERSON_BACKGROUND = GREY_BACKGROUND  # post-S13 C2e: what a masked crop's person is shown on to be described
+PERSON_BACKGROUND = GREY_BACKGROUND  # what a masked crop's person is shown on to be described
 PERSON_SUFFIX = ".person.png"
-CAPTION_NOTE_PLAIN = (  # post-S13 C2e: the describer's note for a prepared (grey / varied) training image
+CAPTION_NOTE_PLAIN = (  # the describer's note for a prepared (grey / varied) training image
     "This training image is the photo's person cut out and put on a plain {background} studio background, exactly as "
     "the model learns it. Describe the person as the task asks; of the background say only that it is a plain "
     "{background} studio background."
 )
-CAPTION_NOTE_PERSON = (  # post-S13 C2e: ... and for a masked crop's person, shown cut out on a plain background
+CAPTION_NOTE_PERSON = (  # ... and for a masked crop's person, shown cut out on a plain background
     "This image shows only the photo's person, cut out and put on a plain neutral background so that you see the "
     "person alone: the model learns the person and nothing of the photo's background. Describe the person as the "
     "task asks and leave out the background, the place and the setting entirely: say nothing about where the photo "
@@ -114,7 +114,7 @@ PALETTE = (  # VARIED: (name used in the caption, sRGB), one per photo in the tr
 )
 NEED_VRAM_GIB = 6.0  # what the background step's process needs free on the GPU (C2c: 2.9 GiB reserved, + margin)
 
-# Post-S13 C2d, the loss mask (predeclared in dev/train_c2d/PREDECLARED.md before any GPU run; see the module).
+# The loss mask (predeclared in dev/train_c2d/PREDECLARED.md before any GPU run; see the module).
 MASK_BLOCK_PX = 32  # one latent token of a still: the video VAE's spatial factor (the driver checks the latent grid)
 MASK_DILATE_PX = 8  # the foreground probability's grey dilation radius (a 17x17 max filter)
 MASK_TOKEN_COVERAGE = 0.10  # a cell is the person's when its mean dilated probability reaches this
@@ -170,7 +170,7 @@ _PLACE_PHRASE = re.compile(
     r"(?:\s+(?:on|to|at)\s+(?:the\s+)?(?:left|right|far left|far right)(?:\s+side)?)?"
     r"(?=\s*(?:[,.;:!?)]|$|\b(?:and|with|while|as|under|looking|facing|smiling)\b))",
     re.IGNORECASE)  # fmt: skip
-# Post-S13 C2f: a phrase that puts the person in front of a background ("stands against a plain grey studio
+# A phrase that puts the person in front of a background ("stands against a plain grey studio
 # background", ", set against a beige backdrop"). C2e's note asks the director to name the plain background, and it
 # often does so inside the sentence that describes the person: that phrase is removed, not the whole sentence (which
 # would drop who is trained). The words in between are not prepositions, so a phrase never starts earlier in the
@@ -189,13 +189,13 @@ _SENTENCES = re.compile(r"(?<=[.!?;])\s+")  # a ";" part is judged on its own ("
 
 
 def strip_setting(caption: str) -> str:
-    """``caption`` without what it says about the place: background phrases inside a sentence (post-S13 C2f), then
+    """``caption`` without what it says about the place: background phrases inside a sentence, then
     background sentences and place phrases (see the module)."""
     kept = []
     for sentence in _SENTENCES.split(" ".join(caption.split())):
         if not sentence:
             continue
-        shorter = _BACKGROUND_PHRASE.sub("", sentence)  # post-S13 C2f: "... against a plain grey background."
+        shorter = _BACKGROUND_PHRASE.sub("", sentence)  # "... against a plain grey background."
         if shorter != sentence:
             sentence = _DANGLING_VERB.sub("", shorter)
         if _BACKGROUND_SENTENCE.search(sentence):  # keep only its clauses that say nothing about the background
@@ -238,14 +238,14 @@ def training_caption(caption: str, mode: str, index: int) -> str:
     """The caption the trainer gets for the training set's ``index``-th photo (without the trigger, which the trainer
     prepends): unchanged for ``keep``; otherwise the place removed and the new background named."""
     text = " ".join(caption.split())
-    if not replaces(mode):  # keep and mask (post-S13 C2d): the caption as it is
+    if not replaces(mode):  # keep and mask: the caption as it is
         return text
     stripped = strip_setting(text)
     return f"{stripped} {background_sentence(mode, index)}".strip()
 
 
 def caption_note(mode: str, index: int) -> str:
-    """What the describer is told about the training set's ``index``-th image (post-S13 C2e; ``mode`` replaces or
+    """What the describer is told about the training set's ``index``-th image (``mode`` replaces or
     masks the background)."""
     if mode == MASK:
         return CAPTION_NOTE_PERSON
@@ -254,8 +254,8 @@ def caption_note(mode: str, index: int) -> str:
 
 
 def described_caption(description: str, mode: str, index: int) -> str:
-    """The trainer's caption (without the trigger) from the director's description of what is trained (post-S13
-    C2e): ``mask``: the description without the place; ``grey`` / ``varied``: the caption rule (the new background
+    """The trainer's caption (without the trigger) from the director's description of what is trained
+    : ``mask``: the description without the place; ``grey`` / ``varied``: the caption rule (the new background
     named). Empty when nothing about the person is left."""
     if mode == MASK:
         return strip_setting(description)
@@ -263,7 +263,7 @@ def described_caption(description: str, mode: str, index: int) -> str:
 
 
 def person_file(dest: str | Path) -> Path:
-    """Where the background step puts a masked crop's person cut out for the describer (post-S13 C2e)."""
+    """Where the background step puts a masked crop's person cut out for the describer."""
     dest = Path(dest)
     return dest.with_name(dest.stem + PERSON_SUFFIX)
 
@@ -286,7 +286,7 @@ def composite(image: Any, alpha: Any, color: tuple[int, int, int]) -> Any:
     return (np.clip(out, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
 
 
-# --- the loss mask (post-S13 C2d) ---------------------------------------------------------------------------------
+# --- the loss mask ---------------------------------------------------------------------------------
 
 
 def _dilate(alpha: Any, radius: int) -> Any:
@@ -340,7 +340,7 @@ def loss_mask_record(alpha: Any, **rule: Any) -> dict[str, Any]:
 
 
 def masked_outputs(image: Any, alpha: Any) -> tuple[dict[str, Any], Any, Any]:
-    """One masked crop's outputs (post-S13 C2d/C2e): ``image`` HxWx3 uint8, ``alpha`` HxW in [0, 1] -> (the loss-mask
+    """One masked crop's outputs: ``image`` HxWx3 uint8, ``alpha`` HxW in [0, 1] -> (the loss-mask
     record, the prepared image: the overlay, or the crop as it is when guarded; the person cut out onto
     :data:`PERSON_BACKGROUND`, what the director describes)."""
     import numpy as np
@@ -385,15 +385,15 @@ def mask_overlay(image: Any, rows: list[str], block: int = MASK_BLOCK_PX) -> Any
 
 def request_for(job_dir: Path, items: list[dict[str, Any]], mode: str, model: Path, model_sha256: str) -> dict[str, Any]:
     """The background step's request (``backgrounds.json``): ``items`` are ``{photo_id, src, media}`` (absolute paths
-    of the job's copied crops; ``media``: the crop's path in ``dataset.json``), in the training set's order. ``mask``
-    (post-S13 C2d): no background colour; the step also writes the loss masks (``masks_file``)."""
+    of the job's copied crops; ``media``: the crop's path in ``dataset.json``), in the training set's order. ``mask``:
+    no background colour; the step also writes the loss masks (``masks_file``)."""
     rows = []
     for index, item in enumerate(items):
         row = {"photo_id": item["photo_id"], "src": str(item["src"]),
                "dest": str(Path(job_dir) / PREPARED_DIR / f"{item['photo_id']}.png")}  # fmt: skip
         if mode == MASK:
             row["media"] = item["media"]
-            row["person"] = str(person_file(row["dest"]))  # post-S13 C2e: the person for the describer
+            row["person"] = str(person_file(row["dest"]))  # the person for the describer
         else:
             name, rgb = background_for(mode, index)
             row.update(background=name, color=list(rgb))
@@ -407,7 +407,7 @@ def request_for(job_dir: Path, items: list[dict[str, Any]], mode: str, model: Pa
 
 
 def mask_rule() -> dict[str, Any]:
-    """The loss mask's rule as recorded with every masks file and job (post-S13 C2d)."""
+    """The loss mask's rule as recorded with every masks file and job."""
     return {"block_px": MASK_BLOCK_PX, "dilate_px": MASK_DILATE_PX, "token_coverage": MASK_TOKEN_COVERAGE,
             "min_fraction": MASK_MIN_FRACTION}  # fmt: skip
 
@@ -422,8 +422,8 @@ def _save_png(array: Any, dest: Path) -> None:
 
 
 def run_request(request_path: Path, events: Any) -> None:
-    """The driver's ``backgrounds`` command: every item's prepared image (see the module); ``mask`` (post-S13 C2d):
-    every item's loss mask and its overlay (post-S13 C2e: and its person cut out, for the describer). Runs in its own
+    """The driver's ``backgrounds`` command: every item's prepared image (see the module); ``mask``:
+    every item's loss mask and its overlay (and its person cut out, for the describer). Runs in its own
     process."""
     import numpy as np
     import torch
@@ -481,7 +481,7 @@ def run_request(request_path: Path, events: Any) -> None:
 
 
 def write_masks(path: Path, items: list[dict[str, Any]]) -> None:
-    """The loss masks file (atomic): the rule and every training image's grid (post-S13 C2d)."""
+    """The loss masks file (atomic): the rule and every training image's grid."""
     data = {"schema": LOSS_MASKS_SCHEMA, "rule": mask_rule(), "items": items}
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")

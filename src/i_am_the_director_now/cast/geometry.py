@@ -1,4 +1,4 @@
-"""Subject boxes, crops and view kinds of cast photos (post-S13 L1a): pure geometry, no I/O.
+"""Subject boxes, crops and view kinds of cast photos: pure geometry, no I/O.
 
 **Training geometry.** Every crop is one of two buckets the trainer takes (W and H divisible by 32):
 ``landscape`` 768x448 or ``portrait`` 448x768 (:data:`BUCKETS`). A subject box always has its bucket's exact
@@ -11,12 +11,12 @@ aspect ratio, so the crop is the box resized (never stretched); a box whose shor
   it, ``1.5 fw`` either side of the face centre, then widened or heightened to the bucket aspect around that
   region's centre. The bucket follows the photo: portrait for a portrait photo, else landscape.
 * ``body`` (full body, derived by adult body proportions; no person detector): ``0.6 fh`` above the face box to
-  ``9 fh`` below its top, ``2 fw`` either side; always the portrait bucket (post-S13 L1b: only that bucket is
+  ``9 fh`` below its top, ``2 fw`` either side; always the portrait bucket (only that bucket is
   tried, so a photo too short for the body gives a portrait box on the face, never a landscape strip).
 
 A box larger than the photo is shrunk (centre kept) to the largest bucket box that fits, then moved inside
 the photo, and moved again to hold the face (with its head room) if the shrink left it out; a box that would take in
-part of another face is shrunk around this one (:func:`propose`). **A crop always holds its face** (post-S13 L1b,
+part of another face is shrunk around this one (:func:`propose`). **A crop always holds its face** (
 :func:`hold_face`): a box shorter or narrower than the face needs is enlarged around the face first. ``fits`` says
 whether the whole proposal region stayed inside. The subject is thus centred with a margin whenever the photo allows it.
 
@@ -26,7 +26,7 @@ the eye distance (``yaw``), and the eye distance relative to the face width: ``p
 overlap (ratio under :data:`PROFILE_EYE_RATIO`) or the nose is far out (``|yaw| > 0.6``), ``three_quarter`` when
 ``|yaw| > 0.18``, else ``face``. Without a face: ``full`` for a body box, else ``face``. The user can change it.
 
-**One source of truth** (post-S13 C2e, :func:`view_of`): whether a crop is the ``full`` view is its framing, nothing else:
+**One source of truth** (:func:`view_of`): whether a crop is the ``full`` view is its framing, nothing else:
 a full-body crop is always ``full`` (even where the photo cuts the body off: the user asked for the full body), and a
 head-and-shoulders crop is always one of the :data:`ANGLES` (the user's or the detected one). Before C2e the view was
 a second, independent choice, so "Full body" could be picked in one control and not in the other.
@@ -44,14 +44,14 @@ HEAD, BODY = "head", "body"
 FRAMINGS = (HEAD, BODY)
 FACE, THREE_QUARTER, PROFILE, FULL = "face", "three_quarter", "profile", "full"
 VIEW_KINDS = (FACE, THREE_QUARTER, PROFILE, FULL)  # media/reference_sheet.VIEW_KINDS
-ANGLES = (FACE, THREE_QUARTER, PROFILE)  # the views of a head-and-shoulders crop (post-S13 C2e)
+ANGLES = (FACE, THREE_QUARTER, PROFILE)  # the views of a head-and-shoulders crop
 VIEW_LABELS = {FACE: "Face close-up", THREE_QUARTER: "Three-quarter", PROFILE: "Profile", FULL: "Full body"}
 MIN_BOX_SIDE = 64  # a box's short side in photo pixels
 UPSCALE_SIDE = 448  # a crop from a region with a shorter short side is enlarged
 PROFILE_EYE_RATIO = 0.28
 _HEAD = (0.5, 1.3, 1.5)  # above the face box, below it, either side (in fh, fh, fw)
 _BODY = (0.6, 9.0, 2.0)  # above the face box, below its top, either side
-HOLD_FACE = (1.2, 1.7)  # the smallest box that holds a face: face width and height multiples (post-S13 L1b)
+HOLD_FACE = (1.2, 1.7)  # the smallest box that holds a face: face width and height multiples
 HOLD_FACE_CHIN = 0.2  # of the face height below the face box, within HOLD_FACE's height
 BODY_IS_PORTRAIT = "a full-body crop is always 448x768 (portrait); choose Head & shoulders for a 768x448 crop"
 FACE_TOO_LARGE = "the face is too large for a {size} crop of this photo: a crop always holds the whole face"
@@ -207,7 +207,7 @@ def _keep_face(box: Box, face: Face, width: int, height: int) -> Box:
 
 
 def hold_face(box: Box, face: Face, width: int, height: int, orientation: str) -> Box:
-    """``box`` grown (bucket aspect kept) and moved so that it holds ``face`` with its head room (post-S13 L1b).
+    """``box`` grown (bucket aspect kept) and moved so that it holds ``face`` with its head room.
 
     A region larger than the photo (a full body from a close portrait) is shrunk to fit the photo, and a box
     from the other bucket can be shorter than the face: either could leave the face out. The crop always holds its
@@ -245,7 +245,7 @@ def propose(face: Face, width: int, height: int, framing: str = HEAD, orientatio
     if framing == BODY and orientation not in (None, PORTRAIT):
         raise ValueError(BODY_IS_PORTRAIT)
     preferred = orientation or (PORTRAIT if framing == BODY else photo_orientation(width, height))
-    if orientation or framing == BODY:  # a full body is always the portrait bucket (post-S13 L1b)
+    if orientation or framing == BODY:  # a full body is always the portrait bucket
         order: tuple[str, ...] = (preferred,)
     else:
         order = (preferred, PORTRAIT if preferred == LANDSCAPE else LANDSCAPE)
@@ -257,7 +257,7 @@ def propose(face: Face, width: int, height: int, framing: str = HEAD, orientatio
         coverage = _coverage(box, region)
         # Prefer: no other face; then coverage (the preferred bucket wins within 5 points).
         held = hold_face(box, face, width, height, kind)
-        # Prefer: a box that can hold the face (post-S13 L1b); no other face; then coverage (the preferred bucket wins
+        # Prefer: a box that can hold the face; no other face; then coverage (the preferred bucket wins
         # within 5 points).
         scored.append(((_holds_face(held, face), alone, coverage + (0.05 if rank == 0 else 0.0)), held, kind))
     _, box, kind = max(scored, key=lambda item: item[0])
@@ -297,7 +297,7 @@ def view_kind(face: Face | None, framing: str, fits: bool) -> str:
 
 
 def view_of(framing: str | None, view: str | None, face: Face | None) -> str:
-    """A cropped photo's view kind from its framing (post-S13 C2e, see the module): ``full`` for a full-body crop,
+    """A cropped photo's view kind from its framing (see the module): ``full`` for a full-body crop,
     else the stored angle, else the angle detected from ``face`` (a head crop stored as ``full`` before C2e)."""
     if framing == BODY:
         return FULL

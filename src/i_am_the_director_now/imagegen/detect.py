@@ -1,6 +1,6 @@
-"""The image-edit models the user installed for reference sheets (post-S13 L1c; stdlib only, header reads only).
+"""The image-edit models the user installed for reference sheets (stdlib only, header reads only).
 
-Post-S13 L6 (``models/layout.py``): an image-edit model lives in ``<tree>\\image\\<model>\\`` and its LoRAs inside it,
+The layout (``models/layout.py``): an image-edit model lives in ``<tree>\\image\\<model>\\`` and its LoRAs inside it,
 in ``<tree>\\image\\<model>\\lora\\<name>\\`` (the model folder names the model the LoRA is for; a LoRA whose detected
 family is another one is not used, with the reason shown). The tree is ``downloaded\\`` for what the app (or its
 maintainers, recorded in ``models.lock.json``) fetched and ``overrides\\`` for what the Owner loads by hand.
@@ -25,8 +25,8 @@ override folders and flagged "move to <new path>".
     / ``multi-angle``; its ``<sks> <azimuth> <elevation> <distance>`` prompts the Qwen recipe uses,
     ``imagegen/recipe.py``), or a **fast-sampling** (step-distilled) LoRA with its step count: from its header
     metadata where present (``steps`` / ``num_inference_steps`` / ``distill_steps``), else by the file-name rule
-    :data:`FAST_NAME` (post-S13 L2): the name contains Lightning, Turbo, Hyper or LCM **and** ``<N>steps`` /
-    ``<N>-step`` gives N; or (post-S13 F3) an **outpaint** LoRA, by its card's tags (``outpainting``) or, without a
+    :data:`FAST_NAME`: the name contains Lightning, Turbo, Hyper or LCM **and** ``<N>steps`` /
+    ``<N>-step`` gives N; or an **outpaint** LoRA, by its card's tags (``outpainting``) or, without a
     card, its file name (:data:`OUTPAINT_NAME`), applied only by Fit's outpaint path, never by a switch. Any other
     LoRA is reported and used only where it is switched on. A LoRA folder may hold several LoRA files (each is
     one LoRA, its id ``<folder>/<file stem>``).
@@ -56,7 +56,7 @@ from i_am_the_director_now.models import layout
 from i_am_the_director_now.models.manifest import FLUX2_KLEIN, QWEN_IMAGE_EDIT, fetch_command, system_download_note
 
 LTX_FAMILY = layout.LTX_FAMILY
-# Post-S13 R1b: where the Owner puts a LoRA or image model by hand, as the messages name it (from the layout, never
+# Where the Owner puts a LoRA or image model by hand, as the messages name it (from the layout, never
 # the old places), and how a missing system image model is fetched (a system download, never placed by hand).
 LTX_LORA_PLACE = layout.place(layout.OVERRIDE, layout.VIDEO, layout.LTX_BASE, layout.LORA)
 IMAGE_LORA_PLACE = layout.place(layout.OVERRIDE, layout.IMAGE, "<model>", layout.LORA, "<name>")
@@ -75,20 +75,20 @@ MANIFEST_NAME = "image-model.toml"
 MANIFEST_KEYS = frozenset({"family", "kind", "role", "components", "strength", "steps"})
 HF_CACHE = Path(".cache") / "huggingface" / "download"
 NOT_PARTS = frozenset({".cache", layout.LORA})  # a model folder's subfolders that are no pipeline component (L6)
-REPLACED = "replaced"  # a Rejected's state: another folder's entry of the same name is used (post-S13 L6)
+REPLACED = "replaced"  # a Rejected's state: another folder's entry of the same name is used
 IGNORED_NAMES = frozenset({".cache", ".gitattributes", "readme.md", "license.md", "license", "license.txt", MANIFEST_NAME})
 MODEL_PREFIXES = ("model.diffusion_model.", "diffusion_model.")
 LORA_PREFIXES = ("transformer.", "diffusion_model.", "base_model.model.")
 DIFFUSERS, SINGLE_FILE = "diffusers", "single-file"
 CAMERA_ANGLES, FAST_SAMPLING, OTHER_ROLE = "camera-angles", "fast-sampling", "other"
-# Post-S13 F3: a green-border outpainting LoRA (fal's flux-2-klein-4B-outpaint-lora): applied by Fit's outpaint path
+# A green-border outpainting LoRA (fal's flux-2-klein-4B-outpaint-lora): applied by Fit's outpaint path
 # only, automatically, never by a switch (:func:`default_use`, :meth:`ImageModels.use_on`). Its role from its model
 # card's tags (``outpainting``) or, without a card, its file name (:data:`OUTPAINT_NAME`: the system download keeps
 # the repository's file name, ``flux-outpaint-lora.safetensors``, and no README).
 OUTPAINT = "outpaint"
 OUTPAINT_NAME = re.compile(r"(?i)outpaint")
 OUTPAINT_TAGS = frozenset({"outpainting", "outpaint"})
-# The file-name rule for a step-distilled LoRA without step metadata (post-S13 L2, predeclared in
+# The file-name rule for a step-distilled LoRA without step metadata (predeclared in
 # dev/cast_l2/PREDECLARED.md): a distillation word, and the step count before "step(s)".
 FAST_NAME = re.compile(r"(?i)(lightning|turbo|hyper|lcm)")
 FAST_STEPS = re.compile(r"(?i)(\d+)[-_ ]?steps?\b")
@@ -102,11 +102,11 @@ def lora_pick_key(family: str, role: str) -> str:
     return f"image-lora:{family}:{role}"
 
 
-# Post-S13 L8, the Owner's decisions of 2026-11-25: "pick use cases for lora in the settings, so we can toggle them on
+# The Owner's decisions of 2026-11-25: "pick use cases for lora in the settings, so we can toggle them on
 # or off as needed"; his LoRA of no known role "can go on every request unless performing outpaint"; "Maybe Fit
 # defaults to loras off but allows the user to toggle it on". An image LoRA is switched per use (USES), each switch a
 # preference ``lora-use:<model>:<name>:<use>`` (:func:`use_key`); with none stored, the LoRA's old single switch
-# ``lora-on:<model>:<name>`` (U5/L6) stands for every use but Fit (NOT_CARRIED, post-S13 F2: Fit starts with its
+# ``lora-on:<model>:<name>`` (U5/L6) stands for every use but Fit (NOT_CARRIED, Fit starts with its
 # default, look-changing LoRAs off, as the Owner decided), and with neither the default of its role and source
 # (:func:`default_use`).
 SHEETS, GENERATE, FIT, STILLS = "sheets", "generate", "fit", "stills"  # GENERATE / FIT: start_jobs' modes
@@ -117,7 +117,7 @@ USE_LABELS = {SHEETS: "Reference sheets", GENERATE: "Generate", FIT: "Fit", STIL
 # end-frame hold's stills only FLUX.2 [klein] (imagegen/still.py: Qwen does not fit beside the LTX worker).
 USE_FAMILIES = {SHEETS: ("qwen-image-edit", "flux2-klein"), GENERATE: ("flux2-klein",),
                 FIT: ("qwen-image-edit", "flux2-klein"), STILLS: ("flux2-klein",)}  # fmt: skip
-# Post-S13 F2 (fix-forward of L8): the uses the old single switch is NOT carried to (read or written): Fit keeps its
+# The uses the old single switch is NOT carried to (read or written): Fit keeps its
 # default (:func:`default_use`) until a ``lora-use:...:fit`` switch is set.
 NOT_CARRIED = frozenset({FIT})
 NOT_SERVED = {GENERATE: "Generate makes the picture from words with FLUX.2 [klein] only (Qwen-Image-Edit only edits)",
@@ -167,7 +167,7 @@ FAMILIES: dict[str, Family] = {
     )
 }  # fmt: skip
 PIPELINE_FAMILY = {p: f.id for f in FAMILIES.values() for p in f.pipelines}
-# Post-S13 L6: the order a LoRA's family is read in. FLUX.2 [klein] first: its original naming (ai-toolkit, BFL:
+# The order a LoRA's family is read in. FLUX.2 [klein] first: its original naming (ai-toolkit, BFL:
 # ``double_blocks.N.img_mlp.0``, ``txt_mlp``) contains Qwen-Image-Edit's ``img_mlp`` / ``txt_mlp`` markers, while none
 # of klein's markers occurs in Qwen's module names (``transformer_blocks.N.img_mod.1``, ``img_mlp.net.2``, ``attn.to_q``).
 LORA_FAMILY_ORDER = ("flux2-klein", "qwen-image-edit")
@@ -200,9 +200,9 @@ class ImageModel:
     bytes: int
     evidence: str  # how it was recognized (plain words)
     pairs: str | None = None  # SINGLE_FILE: the id of the diffusers folder it pairs with
-    where: str = ""  # post-S13 U5: its folder as the page shows it (.local\models\<tree>\image\<id>)
-    move_to: str | None = None  # post-S13 U5: where it belongs when it was found in the old layout
-    # Post-S13 L6: "override" when any of its parts comes from the overrides folder, else "system"; each part
+    where: str = ""  # its folder as the page shows it (.local\models\<tree>\image\<id>)
+    move_to: str | None = None  # where it belongs when it was found in the old layout
+    # "override" when any of its parts comes from the overrides folder, else "system"; each part
     # (model_index.json and the component folders the index names) as (name, path, source).
     source: str = layout.OVERRIDE
     parts: tuple[tuple[str, str, str], ...] = ()
@@ -227,10 +227,10 @@ class ImageLora:
     strength: float | None  # the manifest's, else None (the recipe's)
     evidence: str
     steps: int | None = None  # FAST_SAMPLING: the step count it was distilled for
-    where: str = ""  # post-S13 U5: its folder as the page shows it (.local\models\<tree>\image\<model>\lora\<name>)
-    move_to: str | None = None  # post-S13 U5: where it belongs when it was found in the old layout
-    source: str = layout.OVERRIDE  # post-S13 L6: "override" or "system"
-    model: str = ""  # post-S13 L6: the model folder it is for (the base); an old layout's: its base folder
+    where: str = ""  # its folder as the page shows it (.local\models\<tree>\image\<model>\lora\<name>)
+    move_to: str | None = None  # where it belongs when it was found in the old layout
+    source: str = layout.OVERRIDE  # "override" or "system"
+    model: str = ""  # the model folder it is for (the base); an old layout's: its base folder
 
     @property
     def base(self) -> str:
@@ -248,11 +248,11 @@ class Chosen:
     model: ImageModel
     angle: ImageLora | None = None
     fast: ImageLora | None = None
-    notes: tuple[str, ...] = ()  # post-S13 U5: what the Owner's picks changed (a pick gone: the first found)
-    extra: tuple[ImageLora, ...] = ()  # post-S13 U5: LoRAs of no known role that are on (L8: for ``use``)
-    use: str = SHEETS  # post-S13 L8: the use the LoRAs were chosen for
-    skipped: tuple[tuple[str, str], ...] = ()  # post-S13 L8: (id, why) of every LoRA of the model not used
-    outpaint: ImageLora | None = None  # post-S13 F3: Fit's outpaint LoRA (start_jobs.choose_for only)
+    notes: tuple[str, ...] = ()  # what the Owner's picks changed (a pick gone: the first found)
+    extra: tuple[ImageLora, ...] = ()  # LoRAs of no known role that are on (L8: for ``use``)
+    use: str = SHEETS  # the use the LoRAs were chosen for
+    skipped: tuple[tuple[str, str], ...] = ()  # (id, why) of every LoRA of the model not used
+    outpaint: ImageLora | None = None  # Fit's outpaint LoRA (start_jobs.choose_for only)
 
     @property
     def applied(self) -> tuple[ImageLora, ...]:
@@ -263,8 +263,8 @@ class Chosen:
 class Rejected:
     id: str
     reason: str
-    where: str = ""  # post-S13 U5: the folder as the page shows it
-    state: str = "refused"  # post-S13 L6: or REPLACED (an entry of the same name in a higher folder is used)
+    where: str = ""  # the folder as the page shows it
+    state: str = "refused"  # or REPLACED (an entry of the same name in a higher folder is used)
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -285,9 +285,8 @@ class ImageModels:
                 "rejected": [r.to_json() for r in self.rejected], "note": self.note}  # fmt: skip
 
     def ranked_models(self, order: Iterable[str]) -> list[ImageModel]:
-        """The usable models in "first found" order: override models first (post-S13 L6), then the families in
-        ``order`` (the recipe's preference), then any other, each family's models in case-insensitive name order
-        (post-S13 U5)."""
+        """The usable models in "first found" order: override models first, then the families in
+        ``order`` (the recipe's preference), then any other, each family's models in case-insensitive name order."""
         order = list(order)
         ranked = order + sorted(f for f in FAMILIES if f not in order)
         return sorted(self.models, key=lambda m: (m.source != layout.OVERRIDE,
@@ -296,7 +295,7 @@ class ImageModels:
 
     @staticmethod
     def switched(picks: Mapping[str, str] | None, lora: ImageLora, use: str) -> tuple[bool | None, str | None]:
-        """The Owner's switch of ``lora`` for ``use`` and where it comes from (post-S13 L8): ``(on, "set")`` from its
+        """The Owner's switch of ``lora`` for ``use`` and where it comes from: ``(on, "set")`` from its
         ``lora-use:`` key, ``(on, "carried")`` from the old single ``lora-on:`` key (read for every use that has no
         ``lora-use:`` key, except :data:`NOT_CARRIED`: Fit), ``(None, None)`` when he never switched it."""
         picks = picks or {}
@@ -312,7 +311,7 @@ class ImageModels:
 
     def use_on(self, picks: Mapping[str, str] | None, lora: ImageLora, use: str) -> bool:
         """Whether ``lora`` is on for ``use``: never where its family cannot serve the use; else the Owner's switch
-        (:meth:`switched`), else :func:`default_use`. Post-S13 F3: an outpaint LoRA is never on by a switch (Fit's
+        (:meth:`switched`), else :func:`default_use`. An outpaint LoRA is never on by a switch (Fit's
         outpaint path applies it itself, :func:`outpaint_loras`)."""
         if serves(lora.family, use) is not None or lora.role == OUTPAINT:
             return False
@@ -335,22 +334,22 @@ class ImageModels:
         return f"off for {label} by default: {default_use(lora, use)[1]}"
 
     def loras_of(self, model: ImageModel) -> list[ImageLora]:
-        """The LoRAs of ``model`` (post-S13 L6: in its folder; a single file's also those of the folder it pairs
+        """The LoRAs of ``model`` (in its folder; a single file's also those of the folder it pairs
         with)."""
         names = {model.id.lower(), (model.pairs or "").lower()} - {""}
         return [x for x in self.loras if x.family == model.family and x.base.lower() in names]
 
     def outpaint_loras(self, model: ImageModel) -> list[ImageLora]:
-        """The outpaint LoRAs of ``model`` (post-S13 F3) in "first found" order: override first, then name order."""
+        """The outpaint LoRAs of ``model`` in "first found" order: override first, then name order."""
         found = [x for x in self.loras_of(model) if x.role == OUTPAINT]
         return sorted(found, key=lambda x: (x.source != layout.OVERRIDE, x.id.lower(), x.id))
 
     def lora_candidates(self, family: str, role: str, fast_steps: Iterable[int] = (),
                         picks: Mapping[str, str] | None = None, model: ImageModel | None = None,
                         use: str = SHEETS) -> list[ImageLora]:  # fmt: skip
-        """A family's (or, post-S13 L6, ``model``'s) LoRAs of one role in "first found" order: override LoRAs first,
+        """A family's (or ``model``'s) LoRAs of one role in "first found" order: override LoRAs first,
         a fast-sampling LoRA by the recipe's step order (``fast_steps``; others after), then case-insensitive name
-        order (post-S13 U5). One that is off for ``use`` (post-S13 L8, :meth:`use_on`) is no candidate."""
+        order. One that is off for ``use`` (:meth:`use_on`) is no candidate."""
         steps = list(fast_steps)
         pool = self.loras_of(model) if model is not None else [x for x in self.loras if x.family == family]
         found = [x for x in pool if x.role == role and self.use_on(picks, x, use)]
@@ -361,12 +360,12 @@ class ImageModels:
 
     def choose(self, order: Iterable[str], fast_steps: Iterable[int] = (),
                picks: Mapping[str, str] | None = None, use: str = SHEETS) -> Chosen | None:  # fmt: skip
-        """What a job of ``use`` uses (post-S13 L8; a sheet by default): the first installed family in ``order``
+        """What a job of ``use`` uses (a sheet by default): the first installed family in ``order``
         (then any), its camera-angle LoRA, the first installed fast-sampling LoRA of that family whose step count is
         in ``fast_steps`` (in that order) and its LoRAs of no known role, each only when it is on for ``use``
         (:meth:`use_on`); every other LoRA of the model is in ``skipped`` with the reason.
 
-        ``picks`` (post-S13 U5, ``models/picks.py``): the Owner's image model (``image-model``) and LoRA of a role
+        ``picks`` (``models/picks.py``): the Owner's image model (``image-model``) and LoRA of a role
         (``image-lora:<family>:<role>``) replace the first found while they are installed and usable; a pick that is
         gone (or of another family than the model) falls back to the first found, with a note."""
         picks = picks or {}
@@ -395,7 +394,7 @@ class ImageModels:
                 if found_lora is not None:
                     lora = found_lora
                 elif any(x.id == pick and x.role == role for x in self.loras_of(model)):
-                    pass  # post-S13 L8: the pick is off for this use (in ``skipped``), not gone
+                    pass  # the pick is off for this use (in ``skipped``), not gone
                 else:
                     notes.append(f"the picked {role} LoRA {pick} is not usable with {model.id}; "
                                  + (f"using {lora.id}, the first found" if lora is not None else "none is used"))
@@ -423,13 +422,13 @@ ROLE_WORDS = {CAMERA_ANGLES: "camera-angle", FAST_SAMPLING: "fast-sampling", OTH
 
 
 def switch_key(lora: ImageLora) -> str:
-    """An image LoRA's old single on/off switch (post-S13 U5/L6; ``models/picks.py``): ``lora-on:<model>:<id>``. Since
-    post-S13 L8 only read (for every use without a per-use switch, :meth:`ImageModels.switched`)."""
+    """An image LoRA's old single on/off switch (``models/picks.py``): ``lora-on:<model>:<id>``. Since
+    only read (for every use without a per-use switch, :meth:`ImageModels.switched`)."""
     return f"lora-on:{lora.base}:{lora.id}"
 
 
 def use_key(lora: ImageLora, use: str) -> str:
-    """An image LoRA's switch for one use (post-S13 L8): ``lora-use:<model>:<id>:<use>``."""
+    """An image LoRA's switch for one use: ``lora-use:<model>:<id>:<use>``."""
     if use not in USES:
         raise ValueError(f"a LoRA use is one of {', '.join(USES)}")
     return f"lora-use:{lora.base}:{lora.id}:{use}"
@@ -441,15 +440,15 @@ def serves(family: str, use: str) -> str | None:
 
 
 def default_use(lora: ImageLora, use: str) -> tuple[bool, str]:
-    """Whether a LoRA nobody switched is on for ``use``, and why (post-S13 L8, the Owner's decisions of 2026-11-25).
+    """Whether a LoRA nobody switched is on for ``use``, and why (the Owner's decisions of 2026-11-25).
 
     * no known role, an override (the Owner's own): on for every use but Fit ("can go on every request unless
       performing outpaint"; "Fit defaults to loras off but allows the user to toggle it on");
-    * no known role, a system LoRA: off everywhere until switched on (post-S13 L6's rule);
+    * no known role, a system LoRA: off everywhere until switched on;
     * camera-angle: the reference sheets' views only (it turns the view; Fit keeps the photo's);
     * fast-sampling: where the recipe used it before L8, the reference sheets and Fit (Lightning-8 with Qwen); the
       steps follow the LoRA actually applied (``recipe.sampling``);
-    * outpaint (post-S13 F3): off for every use and never switched; Fit's outpaint path applies it itself."""
+    * outpaint: off for every use and never switched; Fit's outpaint path applies it itself."""
     if lora.role == OUTPAINT:
         return False, OUTPAINT_WHY
     if lora.role == OTHER_ROLE:
@@ -551,8 +550,8 @@ def transformer_shape(folder: Path) -> tuple[int, int]:
 
 
 def part_path(model: ImageModel | Mapping[str, Any], name: str) -> Path:
-    """Where one part (``transformer``, ``vae``, ..., ``model_index.json``) of a model is: its overlay ``parts``
-    (post-S13 L6), else the folder its components come from."""
+    """Where one part (``transformer``, ``vae``, ..., ``model_index.json``) of a model is: its overlay ``parts``,
+    else the folder its components come from."""
     parts = model.parts if isinstance(model, ImageModel) else model.get("parts") or ()
     for entry in parts:
         if entry[0] == name:
@@ -564,7 +563,7 @@ def part_path(model: ImageModel | Mapping[str, Any], name: str) -> Path:
 def diffusers_model(name: str, index: tuple[Path, str] | None, parts: Mapping[str, tuple[Path, str]],
                     manifest: Mapping[str, Any], *, hint: str = "") -> ImageModel:  # fmt: skip
     """A diffusers model from its ``model_index.json`` and its component folders, each ``(path, source)``: one
-    folder's own, or (post-S13 L6) the overlay of an override folder on a system folder of the same name. ``hint``
+    folder's own, or the overlay of an override folder on a system folder of the same name. ``hint``
     follows a refusal for a missing part (e.g. that there was no system model to take it from)."""
     if index is None:
         raise ImageModelRejected(f"it has no model_index.json{hint}")
@@ -664,7 +663,7 @@ OUTPAINT_WHY = "applied automatically by Fit's outpaint only (green borders), ne
 
 
 def card_role(folder: Path) -> str:
-    """A LoRA's role from its model card's YAML front matter tags (``README.md``): camera-angle, or (post-S13 F3)
+    """A LoRA's role from its model card's YAML front matter tags (``README.md``): camera-angle, or
     outpaint; else :data:`OTHER_ROLE`."""
     for name in ("README.md", "readme.md"):
         path = folder / name
@@ -715,7 +714,7 @@ def detect_single(folder: Path, file: Path, manifest: Mapping[str, Any], many: i
             steps, source = int(manifest["steps"]), MANIFEST_NAME
         role = manifest.get("role") or (FAST_SAMPLING if steps else card_role(folder))
         if role == OTHER_ROLE and "role" not in manifest and OUTPAINT_NAME.search(file.stem):
-            role = OUTPAINT  # post-S13 F3: no card (the system download has none), the file name says outpaint
+            role = OUTPAINT  # no card (the system download has none), the file name says outpaint
         how = f"LoRA tensors (rank {rank}) targeting {FAMILIES[family].label} modules; role {role}"
         if role == FAST_SAMPLING:
             how += f", {steps} steps (from the {source})"
@@ -742,7 +741,7 @@ def detect_single(folder: Path, file: Path, manifest: Mapping[str, Any], many: i
 
 
 def lora_family(keys: Iterable[str]) -> str | None:
-    """The model family a LoRA's tensor names target (post-S13 U5): an image family (:data:`FAMILIES` markers),
+    """The model family a LoRA's tensor names target: an image family (:data:`FAMILIES` markers),
     ``ltx`` (LTX-2.5's attention module names), or None."""
     lora_keys = [k for k in keys if _LORA_SUFFIX.search(k)]
     modules = {_strip(k, LORA_PREFIXES) for k in lora_keys}
@@ -755,7 +754,7 @@ def lora_family(keys: Iterable[str]) -> str | None:
 
 
 def foreign_to_ltx(header: Any) -> str | None:
-    """Why a LoRA in an LTX LoRA folder is not used when it is an image-edit model's LoRA (post-S13 U5: its base
+    """Why a LoRA in an LTX LoRA folder is not used when it is an image-edit model's LoRA (its base
     folder names another model), else None."""
     family = lora_family(header.tensors)
     if family is None or family == LTX_FAMILY:
@@ -785,7 +784,7 @@ def _pair(model: ImageModel, folders: Mapping[str, ImageModel]) -> ImageModel:
                              f"({shape[0]} blocks, width {shape[1]})")  # fmt: skip
 
 
-# --- the trees (post-S13 L6) -----------------------------------------------------------------------
+# --- the trees -----------------------------------------------------------------------
 
 
 @dataclass
@@ -988,7 +987,7 @@ def _merge_model(name: str, stack: list[_Entry]) -> ImageModel | None:
 
 def _assemble(layers: list[_Layer], based: list[ImageLora], root: str, models_root: Path | None,
               extra_rejected: list[Rejected], note: str | None = None) -> ImageModels:  # fmt: skip
-    """The models and LoRAs of the image folders ``layers`` (top first; post-S13 L6): one model per name, its
+    """The models and LoRAs of the image folders ``layers`` (top first): one model per name, its
     parts overlaid; the LoRAs of a model and LoRA name from the top folder that has them."""
     rejected = [r for layer in layers for r in layer.rejected] + list(extra_rejected)
     names: list[str] = []
@@ -1075,7 +1074,7 @@ def scan(root: Path, *, models_root: Path | None = None, legacy: bool = False) -
 
 
 def scan_installed(models_root: Path, overrides: Path | None = None, *, disabled: Iterable[str] = ()) -> ImageModels:
-    """Every image-edit model and image LoRA installed (post-S13 L6): ``overrides\\image\\`` overlaid on
+    """Every image-edit model and image LoRA installed: ``overrides\\image\\`` overlaid on
     ``downloaded\\image\\`` (:mod:`i_am_the_director_now.models.layout`), and the old places, read as override folders
     and flagged "move to": the top-level ``image\\`` (U5) and the U5 LoRA folders ``lora\\<base>\\<name>\\`` and
     ``overrides\\lora\\<base>\\<name>\\``. ``disabled`` (``IATDN_DISABLE_OVERRIDES``): with ``image`` in it, nothing

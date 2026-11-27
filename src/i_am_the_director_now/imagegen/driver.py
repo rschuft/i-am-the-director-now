@@ -1,23 +1,23 @@
-"""The reference-sheet render driver (post-S13 L1c): one windowless child process per job (``imagegen/jobs.py``).
+"""The reference-sheet render driver: one windowless child process per job (``imagegen/jobs.py``).
 
 ``python -I -m i_am_the_director_now.imagegen.driver probe`` imports diffusers and prints one JSON line of versions.
 ``... render <job.json> <events.jsonl>`` loads the job's image-edit model, renders each of the job's views
-(``recipe.ViewPlan`` JSON) to its PNG and ends; the app kills the process tree to cancel. Post-S13 S1: the starting
+(``recipe.ViewPlan`` JSON) to its PNG and ends; the app kills the process tree to cancel. The starting
 image's jobs (``imagegen/start_jobs.py``) use the same command: Fit sends one picture (the photo on a canvas with empty
 margins), Generate none or the actors' pictures; a view without pictures is text-to-image (FLUX.2 [klein] only).
-Post-S13 F3: a view with ``canvas`` (Fit's outpaint
+A view with ``canvas`` (Fit's outpaint
 with the green-border LoRA) has its one picture built here just before it renders (:func:`prepare_view`): ``source``
 (the photo, or an earlier view's output: a later pass) scaled into ``box`` on a ``size`` canvas of ``fill`` green
 (``start_compose.green_canvas``), saved to ``save``.
-``... cutout <request.json> <events.jsonl>`` (post-S13 C2f) cuts the job's photos out onto the studio grey with
+``... cutout <request.json> <events.jsonl>`` cuts the job's photos out onto the studio grey with
 BiRefNet (``imagegen/cutouts.py``, the training's background step) and ends, before ``render`` starts.
-``... serve`` (post-S13 H1, the end-frame hold's end stills, ``imagegen/still.py``) reads one job file path per stdin
+``... serve`` (the end-frame hold's end stills, ``imagegen/still.py``) reads one job file path per stdin
 line (``EXIT`` ends it), renders its views as ``render`` does, keeps the model loaded between jobs and answers each
 job with one ``RESULT <json>`` stdout line (everything else it prints goes to stderr, the log). Before the first load
 it checks the real device (``torch.cuda.mem_get_info``) against the job's ``fit`` (the model's measured load peak
 plus the headroom that must stay free), answers ``no_fit`` without loading when it does not fit, and caps torch to
 the free memory minus that headroom; after each job it empties the cache and reports the device's free memory with
-the model idle (the app decides from it whether the model may stay resident beside an LTX render). Post-S13 L8: the
+the model idle (the app decides from it whether the model may stay resident beside an LTX render). The
 model is fused with the first job's LoRAs; a later job naming other LoRAs fails (the app loads a new child for it), so
 a resident model never renders with a stale fusion. Progress goes to the events
 file, one JSON object per line (``phase``, ``load``, ``view``, ``step``, ``view_done`` with its time and memory,
@@ -27,11 +27,11 @@ file, one JSON object per line (``phase``, ``load``, ``view``, ``step``, ``view_
 ``dev/cast_l1c/RESULTS.md``); torch is capped at the GPU's total minus ``headroom_gib`` so that much VRAM stays free.
 
 * **flux2-klein** (4B transformer 7.2 GiB + Qwen3-4B text encoder 7.0 GiB, BF16): the whole pipeline on the GPU, as
-  the card runs it. Post-S13 W1: the transformer and the text encoder are built empty and filled tensor by tensor from
+  the card runs it. The transformer and the text encoder are built empty and filled tensor by tensor from
   their safetensors files by positional reads (:func:`load_positional`: nothing is mapped, so host RAM holds one tensor
   at a time instead of a whole mapped file; HR measured the mapped load lowering available RAM by up to 8.3 GiB),
   straight onto the GPU in BF16, then handed to the pipeline; the VAE, tokenizer and scheduler load as before. A
-  single-file transformer (another naming) still loads through ``from_single_file``. Post-S13 L6: the job's LoRAs (an
+  single-file transformer (another naming) still loads through ``from_single_file``. The job's LoRAs (an
   Owner's LoRA in ``overrides\\image\\<model>\\lora\\``, on by default) are fused into the BF16 transformer once it is
   built, each ``W += strength * alpha / rank * B @ A`` (:func:`fuse_loras`); a LoRA in the original FLUX.2 naming
   (``double_blocks`` / ``single_blocks``, ai-toolkit's layout) is mapped to the diffusers module names by diffusers' own
@@ -47,7 +47,7 @@ file, one JSON object per line (``phase``, ``load``, ``view``, ``step``, ``view_
   before its FP8 cast, each ``W += strength * alpha / rank * B @ A``. A job's ``scheduler`` (a fast-sampling LoRA's
   config) replaces the folder's scheduler config.
 
-**Parts (post-S13 L6).** A job's model may be an overlay (``imagegen/detect.py``): its ``parts`` name the folder each
+**Parts.** A job's model may be an overlay (``imagegen/detect.py``): its ``parts`` name the folder each
 part comes from (``overrides\\image\\<model>\\<part>`` or the system copy's); every part is read from there
 (:func:`part`). The pipeline's other components (VAE, tokenizer, scheduler) load from the ``model_index.json``
 folder, each one that the overlay takes from elsewhere explicitly from its own folder.
@@ -129,7 +129,7 @@ def lora_deltas(path: str, strength: float, alpha: float | None) -> dict[str, tu
 
 
 def klein_lora_deltas(path: str, strength: float, alpha: float | None) -> dict[str, tuple[Any, Any, float]]:
-    """:func:`lora_deltas` of a FLUX.2 [klein] LoRA on the diffusers ``Flux2Transformer2DModel`` names (post-S13 L6).
+    """:func:`lora_deltas` of a FLUX.2 [klein] LoRA on the diffusers ``Flux2Transformer2DModel`` names.
 
     The original FLUX.2 naming (``double_blocks.N.img_attn.qkv``, ``single_blocks.N.linear1``, ...; ai-toolkit and
     BFL) goes through diffusers' own converter (``_convert_non_diffusers_flux2_lora_to_diffusers``, what
@@ -159,7 +159,7 @@ def klein_lora_deltas(path: str, strength: float, alpha: float | None) -> dict[s
 
 def fuse_loras(model: Any, loras: list[dict[str, Any]], events: Events,
                deltas_of: Any = klein_lora_deltas) -> int:  # fmt: skip
-    """Fuse ``loras`` into the built ``model``'s weights in place (post-S13 L6, FLUX.2 [klein]): every target is
+    """Fuse ``loras`` into the built ``model``'s weights in place (FLUX.2 [klein]): every target is
     checked first (a weight the model does not have, or of another shape, fails before anything changes); then each
     ``W += B @ A`` in FP32, stored back in the weight's dtype. Returns the number of weights fused."""
     import torch
@@ -246,7 +246,7 @@ def load_transformer_fp8(transformer_cls: Any, config_dir: Path, files: list[Pat
 
 def load_positional(model: Any, files: list[Path], *, dtype: Any, events: Events, part: str,
                     prefixes: tuple[str, ...] = (), device: str = "cuda") -> list[str]:  # fmt: skip
-    """Fill the empty (meta) ``model`` tensor by tensor from ``files`` onto ``device`` in ``dtype`` (post-S13 W1).
+    """Fill the empty (meta) ``model`` tensor by tensor from ``files`` onto ``device`` in ``dtype``.
 
     Positional reads (``PositionalSafeOpen``: the header plus one ``readinto`` per tensor, nothing mapped), so the
     host holds one tensor at a time. Every tensor in the files must belong to the model (else ``ValueError``); returns
@@ -328,7 +328,7 @@ def _by_dtype(model: Any) -> dict[Any, list[Any]]:
 
 
 def part(model: dict[str, Any], name: str) -> Path:
-    """Where the job's model has one part (post-S13 L6: an overlay's own folder for it)."""
+    """Where the job's model has one part (an overlay's own folder for it)."""
     return part_path(model, name)
 
 
@@ -347,8 +347,8 @@ def transformer_files(model: dict[str, Any]) -> list[Path]:
 
 
 def elsewhere(model: dict[str, Any], passed: dict[str, Any], dtype: Any) -> dict[str, Any]:
-    """The pipeline components the overlay takes from another folder than the ``model_index.json`` one (post-S13
-    L6), each loaded from its own folder with the class the index names (models in ``dtype`` on the GPU)."""
+    """The pipeline components the overlay takes from another folder than the ``model_index.json`` one
+    , each loaded from its own folder with the class the index names (models in ``dtype`` on the GPU)."""
     from diffusers import ModelMixin
 
     index_file = part(model, "model_index.json")
@@ -452,11 +452,11 @@ class Flux2Klein:
             events.emit("loaded", part="transformer", **memory())
         extra["text_encoder"] = klein_text_encoder(part(model, "text_encoder"), events)
         events.emit("loaded", part="text_encoder", **memory())
-        extra.update(elsewhere(model, extra, bf16))  # post-S13 L6: an overlay's parts from their own folders
+        extra.update(elsewhere(model, extra, bf16))  # an overlay's parts from their own folders
         pipe = Flux2KleinPipeline.from_pretrained(str(part(model, "model_index.json").parent), torch_dtype=bf16,
                                                   device_map="cuda", **extra)  # fmt: skip
-        self.fused = 0  # post-S13 L8: the weights the job's LoRAs changed (reported by serve)
-        if job.get("loras"):  # post-S13 L6: fused into the built BF16 transformer
+        self.fused = 0  # the weights the job's LoRAs changed (reported by serve)
+        if job.get("loras"):  # fused into the built BF16 transformer
             self.fused = fuse_loras(pipe.transformer, job["loras"], events)
         pipe.set_progress_bar_config(disable=True)
         self.pipe = pipe
@@ -468,7 +468,7 @@ class Flux2Klein:
 
         generator = torch.Generator("cuda").manual_seed(int(view["seed"]))
         images = [Image.open(p).convert("RGB") for p in view["images"]]
-        with torch.inference_mode():  # no picture (post-S13 S1, Generate from text): the pipeline's text-to-image
+        with torch.inference_mode():  # no picture (Generate from text): the pipeline's text-to-image
             out = self.pipe(image=images or None, prompt=view["prompt"], height=view["height"], width=view["width"],
                             num_inference_steps=view["steps"], guidance_scale=view.get("guidance") or 1.0,
                             generator=generator, callback_on_step_end=on_step)  # fmt: skip
@@ -479,7 +479,7 @@ RUNNERS = {"qwen-image-edit": QwenEdit, "flux2-klein": Flux2Klein}
 
 
 def prepare_view(view: dict[str, Any]) -> dict[str, Any]:
-    """The view to render (post-S13 F3): a view with ``canvas`` gets its one picture built now (an earlier view of the
+    """The view to render: a view with ``canvas`` gets its one picture built now (an earlier view of the
     same job may have made its source); any other view as it is."""
     spec = view.get("canvas")
     if not spec:
@@ -547,7 +547,7 @@ def _render_views(runner: Any, job: dict[str, Any], events: Events) -> dict[str,
 
 
 def lora_set(job: dict[str, Any]) -> tuple[tuple[str, str, float], ...]:
-    """The LoRAs a job's model is fused with (post-S13 L8): id, file and strength of each."""
+    """The LoRAs a job's model is fused with: id, file and strength of each."""
     return tuple((str(x["id"]), str(x["path"]), float(x["strength"])) for x in job.get("loras") or [])
 
 
@@ -623,7 +623,7 @@ def main(argv: list[str]) -> int:
     if len(argv) == 4 and argv[1] == "render":
         render(Path(argv[2]), Events(Path(argv[3])))
         return 0
-    if len(argv) == 4 and argv[1] == "cutout":  # post-S13 C2f: the sheet's photos cut out (imagegen/cutouts.py)
+    if len(argv) == 4 and argv[1] == "cutout":  # the sheet's photos cut out (imagegen/cutouts.py)
         from i_am_the_director_now.imagegen import cutouts
 
         cutouts.run(Path(argv[2]), Events(Path(argv[3])))

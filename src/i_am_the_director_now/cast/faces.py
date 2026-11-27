@@ -1,4 +1,4 @@
-"""YuNet face detection for the Cast screen (post-S13 L1a; OpenCV DNN, CPU).
+"""YuNet face detection for the Cast screen (OpenCV DNN, CPU).
 
 The pinned model (``models/face_detector.py``) runs on a copy of the photo scaled to at most
 :data:`DETECT_WIDTH` pixels wide: YuNet scores large faces low (a ~500 px face scores ~0.65 at full

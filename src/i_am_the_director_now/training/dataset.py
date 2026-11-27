@@ -1,4 +1,4 @@
-"""An actor's training set (post-S13 L1b): its cropped, captioned photos, copied into the job's folder.
+"""An actor's training set: its cropped, captioned photos, copied into the job's folder.
 
 A photo counts when it has a crop (``crop_file``, verified by its SHA-256) and a caption (drafted or edited): the
 trainer's caption is the Cast's ``training_caption``, i.e. ``"<trigger> " + caption`` (the trigger is prepended by the
@@ -34,24 +34,24 @@ class Still:
     caption: str
     width: int
     height: int
-    origin: str | None = None  # the Cast caption's origin: "drafted" by the director or "edited" (post-S13 C2e)
+    origin: str | None = None  # the Cast caption's origin: "drafted" by the director or "edited"
 
 
 def is_portrait(photo: dict[str, Any]) -> bool:
-    """Post-S13 P1b: a photo made by the actor's LoRA (P1's withdrawn portrait feature, ``portrait_json``): never part
+    """A photo made by the actor's LoRA (the withdrawn portrait feature, ``portrait_json``): never part
     of a training set, since a LoRA trained on its own output would reinforce its errors."""
     return bool(photo.get("portrait_json"))
 
 
 def usable(photo: dict[str, Any]) -> bool:
-    """A photo row the trainer can use: cropped and captioned, and not a portrait made by the LoRA (post-S13 P1b)."""
+    """A photo row the trainer can use: cropped and captioned, and not a portrait made by the LoRA."""
     return bool(photo.get("crop_file") and photo.get("crop_sha256") and (photo.get("caption") or "").strip()
                 and not is_portrait(photo))  # fmt: skip
 
 
 def readiness(photos: list[dict[str, Any]]) -> dict[str, Any]:
-    """Whether an actor can be trained now (``photos``: its photo rows), with the user-facing reason. Post-S13 P1b:
-    photos made by the LoRA count nowhere here (``portraits``: how many were left out, which the note says)."""
+    """Whether an actor can be trained now (``photos``: its photo rows), with the user-facing reason.
+    Photos made by the LoRA count nowhere here (``portraits``: how many were left out, which the note says)."""
     portraits = sum(1 for p in photos if is_portrait(p))
     photos = [p for p in photos if not is_portrait(p)]
     cropped = sum(1 for p in photos if p.get("crop_file"))
@@ -113,7 +113,7 @@ def write_dataset(stills: list[Still], job_dir: Path) -> dict[str, Any]:
 
 
 def set_digest(items: list[tuple[str, str]]) -> str:
-    """The training set's hash: its images' SHA-256 and captions, in order (post-S13 C2c: also of prepared images)."""
+    """The training set's hash: its images' SHA-256 and captions, in order (also of prepared images)."""
     return hashlib.sha256("\n".join(f"{sha} {caption}" for sha, caption in items).encode()).hexdigest()
 
 
