@@ -101,8 +101,11 @@ def test_continuation_and_opening_share_one_resident_server(service: DirectorSer
         # Each scene's first request writes its appearance anchor from the image; the prompt is the
         # anchor verbatim followed by the action.
         assert result.appearance_origin == "observed" and 5 <= len(result.appearance) <= MAX_APPEARANCE_CHARS
-        assert result.prompt == compose_prompt(result.appearance, result.action)
+        # Post-S13 W1: the action, then the application's constant sentences (camera, closing shot).
+        assert result.prompt.startswith(compose_prompt(result.appearance, result.action))
+        assert result.prompt.endswith(".") and "A lingering shot holds on" in result.prompt[len(result.appearance):]
         assert result.prompt.count(result.appearance) == 1  # never repeated by the action
+        assert isinstance(result.appearance_people, int) and not LABEL_RE.search(result.prompt), result.prompt
         print(f"\n{result.mode}: {result.prompt}")
     assert cont.original_text == "set the table"
     # The action may name the table as the anchor does ("wooden surface") rather than "table".
@@ -156,6 +159,11 @@ def test_timeout_returns_literal_and_service_survives(service: DirectorService) 
 # fixed seeds; what the guard guarantees is checked on every sample, what the model must do on most.
 
 SEEDS = (11, 12, 13)
+# Post-S13 W1: no label of the description reply or of a typed line ever reaches the LTX text.
+LABEL_RE = re.compile(
+    r"\b(?:people|place|person\s*\d+|new person|changed look|changed light|updated appearance)\s*:",
+    re.I,
+)
 
 
 class Seeded:
@@ -186,7 +194,7 @@ def _samples(service: DirectorService, image: Path, direction: str) -> list:
     for seed in SEEDS:
         transport.seed = seed
         result = director.resolve_direction(AnchorRef("a1", image, 1), direction, ctx, sha)
-        assert "updated appearance" not in result.prompt.lower()  # the label never reaches LTX
+        assert not LABEL_RE.search(result.prompt), result.prompt  # no label ever reaches LTX
         assert not any(is_paraphrased_description(s, look) for s in result.action.split(". "))
         print(f"\n[{seed}] {result.appearance_origin}: {result.prompt}")
         results.append(result)
@@ -213,6 +221,33 @@ def test_a_clothing_change_is_carried_out_in_the_prompt(service: DirectorService
     results = _samples(service, PORTRAIT, "he puts on a bright red scarf")
     for r in results:
         assert "scarf" in r.prompt.lower()  # the change is in the action (or the literal words on fallback)
-    # Whether the small director ALSO writes the "Updated appearance" section varies from run to run with
-    # the same seeds (3 of 3, then 0 of 3, in two runs on 2026-11-18): reported, not asserted.
+    # Whether the small director ALSO writes the "Changed look:" line (post-S13 W1; before it, a whole "Updated
+    # appearance" section, 3 of 3 then 0 of 3 in two runs on 2026-11-18) varies from run to run: reported, not asserted.
     print(f"requested appearance updates: {sum(r.appearance_origin == 'requested' for r in results)} of {len(results)}")
+
+
+def test_a_people_free_scene_stays_people_free(service: DirectorService, tmp_path: Path) -> None:
+    """Post-S13 W1: a drawn empty room (made here, no person) is described as ``People: 0`` and its opening action,
+    when directed, names no person (the nobody note, and the backstop's literal fallback otherwise)."""
+    from PIL import Image, ImageDraw
+
+    image = tmp_path / "empty_room.png"
+    im = Image.new("RGB", (768, 448), (150, 132, 110))
+    d = ImageDraw.Draw(im)
+    d.rectangle((0, 280, 768, 448), fill=(92, 70, 52))
+    d.rectangle((490, 60, 680, 230), fill=(186, 206, 226), outline=(70, 60, 50), width=6)
+    d.rectangle((150, 235, 550, 280), fill=(120, 84, 58))
+    im.save(image)
+    transport = Seeded(service.server)
+    director = Director(transport, service.prompts, service.director.bundle_id)
+    sha = service.prompts.current().sha256
+    results = []
+    for seed in SEEDS:
+        transport.seed = seed
+        result = director.resolve_opening(image, "The light from the window slowly brightens.", sha)
+        print(f"\n[{seed}] People={result.appearance_people} {result.failure_reason}: {result.prompt}")
+        assert not LABEL_RE.search(result.prompt), result.prompt
+        if result.enhanced and result.appearance_people == 0:
+            assert not re.search(r"\b(?:man|woman|person|she|he|her|his|hand|hands|someone)\b", result.action, re.I)
+        results.append(result)
+    assert sum(r.appearance_people == 0 for r in results) >= 2
