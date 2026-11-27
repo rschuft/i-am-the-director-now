@@ -16,7 +16,7 @@ served on `127.0.0.1` only.
 | GPU | NVIDIA RTX 5090-class, 32 GB VRAM, a current driver (no CUDA toolkit needed) |
 | RAM | about 64 GB |
 | Python | 64-bit CPython 3.12 as `py -3.12` (`py install 3.12`; 3.12.10 is verified) |
-| FFmpeg | 8.0.1 full build (gyan.dev) with `ffmpeg.exe`, `ffprobe.exe`, `libx264` and `aac` |
+| FFmpeg | Nothing to install: setup uses an FFmpeg 8.0.1 full build already on this PC, or downloads the pinned one (235 MB) into `.local\tools\ffmpeg` and checks it |
 | Node.js | 24 with npm, only to build the page during setup |
 | Browser | Microsoft Edge or another current browser that plays H.264/AAC |
 | Disk | about 80 GB for the default download (models about 76 GB, `.venv` about 3.5 GB); about 217 GB with every optional model (measured 2026-11). The doctor and *Settings* → *Storage* show the real numbers. |
@@ -31,9 +31,12 @@ Run everything from the clone root in PowerShell 7.
    pwsh -NoProfile -File scripts\bootstrap.ps1
    ```
 
-   It creates `.venv`, installs the pinned tools and packages, records FFmpeg and builds the page.
-   It is safe to run again; a re-run only checks. Pass `-FFmpegDir <folder>` if FFmpeg is not in the
-   default place. Never `pip install` into `.venv`: re-run bootstrap to repair it.
+   It creates `.venv`, installs the pinned tools and packages, sets up FFmpeg and builds the page.
+   FFmpeg: an 8.0.1 full build already on this PC (in `C:\tools\ffmpeg-8.0.1-full_build\bin`, on `PATH`, or
+   the folder you pass with `-FFmpegDir <folder>`) is used; otherwise bootstrap downloads the pinned build,
+   checks the download and both programs against their SHA-256 pins, and keeps it in `.local\tools\ffmpeg`.
+   It is safe to run again; a re-run only checks. Never `pip install` into `.venv`: re-run bootstrap to
+   repair it.
 
 2. **Download the models** (optional now; the app asks for what is missing):
 
@@ -44,7 +47,9 @@ Run everything from the clone root in PowerShell 7.
    This fetches the director (about 4 GB), LTX-2.5 (about 71 GB), the duration head that sets each
    segment's length, BiRefNet (for LoRA training) and the Cast's face detector, and checks every file's
    size and SHA-256. Finished files are never downloaded again. LTX-2.5 is gated on Hugging Face: when
-   this PC has no access yet, bootstrap says so and finishes anyway.
+   this PC has no access yet, bootstrap says so and finishes anyway. Any other download that fails is
+   reported too, and setup still finishes: the app asks for whatever is missing when it needs it (the
+   director as well).
 
 **Hugging Face sign-in and licenses are handled in the app.** You need no account to set up. When the first
 scene needs the video model (or anything else needs a gated model: LTX-2.5, the duration head, the dev
@@ -90,7 +95,8 @@ rendering meanwhile; nothing half-downloaded is ever left in place, and nothing 
 | A scene starts with identity hold through *Ingredients* | the official LTX-2.5 files | the scene starts on the official transformer after the download | the scene does not start: choose another mechanism or turn identity hold off |
 | A Cast photo or a reference picture is added, the starting image's crop is proposed, or a new scene needs faces (its crop placed by face, its reference pictures) | the face detector (0.2 MB) | the waiting pictures get their face boxes, the crop is placed around the faces, the scene starts after the download | draw the boxes by hand; the crop is centred and you place it (asked once per launch) |
 | The app restarted with directions waiting in a scene that never answered the length question | the length model (4 MB) | the waiting directions render after the download, with predicted lengths | they render at 10 s, and their notes say so |
-| *Train LoRA* | the dev transformer and, for most Photo backgrounds, BiRefNet | the training starts after the download | no training |
+| *Train LoRA* | the dev transformer, the training environment (about 80 MB of Python packages and the LTX-2 trainer, built once) and, for most Photo backgrounds, BiRefNet and the director | the training starts after the download | no training |
+| A direction or a new scene with the director on, *Retry*, a Cast photo's caption (or *Draft again*) | the director's model (about 4 GB), when setup did not fetch it | the director starts on it (no restart) and what you asked for goes ahead; waiting captions are drafted | nothing that needs the director happens and the message says so; the director off still sends your words as typed |
 
 ## Start and stop
 
@@ -154,8 +160,9 @@ plays it), sound and full screen.
     holds up a direction. With no face found, drag on the picture to draw a box around the person. The
     director and identity hold then see only that person. You can change the pick or the box later.
   - **Face only** (on each reference and each actor in the scene, off by default): the director
-    describes only the person's face, hair, age, build and glasses, never the picture's clothes, and
-    identity hold uses only the face and hair. Their clothes then come from the scene itself or from
+    describes only the person's face, hair, age, build and glasses, never the picture's clothes (it looks
+    at the whole person, so the age and build stay as they are), and identity hold uses only the face and
+    hair. Their clothes then come from the scene itself or from
     your words. Use it when a reference's outfit should not come into the scene.
 - **Scenes**: every scene you made. Earlier scenes can be watched and exported, not continued.
 - **History**: each direction as typed, the prompt it rendered with, and what happened. From here you
@@ -261,7 +268,8 @@ pwsh -NoProfile -File scripts\doctor.ps1          # -Deep also re-hashes the mod
 | `WARN  port: the app ... is already running` | It is already open at that URL |
 | `FAIL  venv-sync` or `FAIL  pip-check` | `.venv` was changed by hand: `scripts\bootstrap.ps1` restores it |
 | `FAIL  web` | `scripts\bootstrap.ps1` |
-| `FAIL  ffmpeg` | Install FFmpeg 8.0.1, then `scripts\bootstrap.ps1 -FFmpegDir <folder>` |
+| `FAIL  ffmpeg` | `scripts\bootstrap.ps1` (it downloads the pinned FFmpeg when none is on this PC), or `-FFmpegDir <folder>` for one you have |
+| `WARN  models.director: ... not downloaded yet` | Nothing to do: the first direction, new scene or caption asks to download it |
 | `WARN  models.training` | Only LoRA training needs it: the Cast downloads it the first time you train, after asking |
 | `WARN  models.duration-head`, `models.face-detector`, `models.image` | Nothing to do: the app downloads each, after asking, the first time something needs it (or fetch it now with the command shown) |
 | *The video worker stopped unexpectedly* | It restarts by itself and your direction runs again. If it repeats, run the doctor and check free RAM; details are in `.local\logs\gpu-worker.log` |

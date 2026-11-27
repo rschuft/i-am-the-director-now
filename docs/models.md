@@ -55,6 +55,21 @@ for an access token signs in (the Hugging Face library's own login; the token is
 or its logs), and *Check again* continues. *Settings* → *General* signs in and out. A video model downloaded this
 way is used at once: the models are selected again and the GPU worker starts on it, without a restart.
 
+**The director and the training environment, asked for too** (W17). The director's model (`gemma-4-E2B`, ungated) is
+fetched by setup when it can be; when it is missing the app still starts (the doctor says WARN, "the app asks to
+download it"), and the first operation that needs the director asks for it with the same question: a direction or a
+redo with the director on, a new scene whose opening is directed, *Retry*, a Cast photo's caption (asked once per
+launch; *Draft again* asks each time) and a training that describes what it trains. *Download* fetches and verifies it,
+then the director starts on it as at launch (llama.cpp's server on CPU, no restart) and what was asked goes ahead; the
+photos waiting for a caption get theirs. *No*: that operation does not happen and its message says so; with the
+director off, words still go to LTX as typed. A director that is there but does not verify or start is still a FAIL.
+The **training environment** (`.local\tools\training-venv`: the pinned packages of `training/requirements.txt` with
+their hashes, and the LTX-2 trainer at the pinned commit) is one more thing Train's question fetches when it is missing
+or stale, shown with an estimated size (about 80 MB); *Download* builds it in the download's own process, *Cancel*
+builds nothing, and nothing else builds it (a training job only uses it). Its stamp records the requirements by a
+digest that does not depend on line endings, so a checkout with `core.autocrlf=true` and one without build the same
+environment.
+
 **More than one video model.** A second folder `video\<other>\` (in either tree) is a complete model, or names its
 base in `video-model.toml` (`base = "ltx-2.5"`) and takes every part it lacks, and the base's LoRAs, from it. *Settings*
 -> *Models* has a **video model** picker (with no pick the first found: yours first; a pick that is gone or refused
