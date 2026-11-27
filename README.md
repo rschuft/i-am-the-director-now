@@ -149,7 +149,9 @@ use: yourself, people who agreed, or fictional characters.
   nothing. Without enough free space there is no *Download*: free some (*Settings* → *Storage*) first.
 - **Make reference sheet** (needs an image model): five views of the actor for identity hold through
   Ingredients.
-- An actor's LoRA is used only in the segments that actor is in. You can also drop your own LoRAs into
+- An actor's LoRA is used only in the segments that actor is in. Its **strength** is set on the actor's card
+  (a slider and a number box, -2 to 2; *Reset* goes back to the LoRA's file or 1.0); it stays with the actor
+  when the LoRA is retrained, and applies from the next segment. You can also drop your own LoRAs into
   the model folders; see [docs/models.md](docs/models.md).
 
 ## Settings
@@ -159,7 +161,10 @@ use: yourself, people who agreed, or fictional characters.
 - **Identity and look**: *Identity hold* (condition renders on the reference images) and *Hold opening
   look* (keep the opening's brightness and colour). Both are experimental and off: neither stopped faces
   drifting in its measurement.
-- **Models**: which model files are in use, where they are, and pickers when there are several.
+- **Models**: which model files are in use, where they are, and pickers when there are several. Each LoRA has
+  its switch and a **strength** control: a video LoRA's change applies from the next segment (the video model
+  reloads, so that segment starts later), an image LoRA's from the next image job. A `strength` in a LoRA's
+  `manifest.toml` is only the fallback when none is set here.
 - **Prompts**: edit the director's prompts; *Restore original* brings back the shipped text.
 - **Storage**: what takes disk space, cleanups, and *Delete all scenes*.
 

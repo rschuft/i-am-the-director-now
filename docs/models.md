@@ -134,7 +134,8 @@ FLUX.2 [klein] only). With no switch set:
 | fast-sampling (Lightning) | on | - | on | - |
 
 Fit keeps the photo's look, so a LoRA that changes the look is off for Fit unless you switch it on. A LoRA that is on
-for a use is fused into that use's jobs at its `image-model.toml` strength (1.0 without one); FLUX.2 [klein] takes
+for a use is fused into that use's jobs at the strength set in *Settings* → *Models* (see "Strength" below), else its
+`image-model.toml` strength, else its role's (1.0; a camera-angle LoRA its family's); FLUX.2 [klein] takes
 LoRAs too (a LoRA in the original FLUX.2 naming, as ai-toolkit writes it, is mapped by diffusers' own
 converter). **The steps follow the fast-sampling LoRA applied**: Lightning 8-step -> 8 steps, 4-step -> 4 (true CFG
 1.0, Lightning's scheduler); none -> the model's own full-step settings from its model card (Qwen-Image-Edit-2511: 40
@@ -269,14 +270,14 @@ adapter by its `reference_slot_embedding` tensors, an IC-LoRA reference sheet su
 `reference_downscale_factor` metadata, otherwise an identity LoRA), the **base model** (header metadata such as
 `modelspec.architecture`, kohya's `ss_base_model_version` or `model_version`) and the **trigger** (`modelspec.
 trigger_phrase`, the most frequent tag of kohya's `ss_tag_frequency`, or kohya's `<repeats>_<trigger>` dataset
-folder); the strength is 1.0. What was detected, and from where, is shown in `diagnostics.models` and kept in
+folder); the strength is set in the app (see "Strength" below), 1.0 by default. What was detected, and from where, is shown in `diagnostics.models` and kept in
 the app's database; the app never writes into your override folders. A file whose kind cannot be told is refused
 with a message naming it and what is missing. A `manifest.toml` in the folder still **overrides** any of these
 values:
 
 ```toml
 base_model = "LTX-2.5 distilled"   # what the LoRA was trained for (reported, not checked)
-strength = 0.8                       # -2 .. 2; the total multiplier (0 = loaded, but changes nothing)
+strength = 0.8                       # optional fallback; -2 .. 2 (the app's own setting wins)
 kind = "identity"                    # "identity", "reference-adapter" or "reference-sheet"
 trigger = "ohwx man"                 # the word it was trained with (see "Binding" below)
 source = "https://..."               # provenance
@@ -332,6 +333,24 @@ notes = "..."                        # free text
 - **Turning them off** without moving files: the LoRA's switch in *Settings* → *Models* (from the next
   scene), or all of them for one launch with `IATDN_DISABLE_OVERRIDES=lora`.
 
+### Strength
+
+Every LoRA's strength is set in the app: a slider and a number box (-2 to 2, steps of 0.05) under each LoRA in
+*Settings* → *Models* (video and image LoRAs, yours and the system's, such as Ingredients and MSR), and on an actor's
+card in the *Cast* for the actor's LoRA. The control says where the value comes from: *set here*, *from the LoRA's
+file* (a `manifest.toml` or `image-model.toml` strength) or *default* (1.0; an image LoRA's role default). *Reset*
+removes the app's value, so the file's (or the default) applies again. The app keeps the value with its model picks
+in its own database, never in your folders; a value outside -2..2 is clamped.
+
+- **When it applies:** a video LoRA's change from the next segment; the video model reloads for it, so that segment
+  starts later. A render already running keeps its strength. An image LoRA's change applies from the next image job.
+  A retry of an older segment renders with the strength set now, as the LoRA switches do.
+- **An actor's LoRA** keeps its strength by actor: when the actor's LoRA is retrained (or the actor is given another
+  one), the new LoRA gets the actor's strength.
+- **Records:** each segment records the strength of every LoRA fused into it (its `models` record) and the GPU bundle
+  id changes with a strength.
+- A `strength` in a LoRA's `manifest.toml` / `image-model.toml` is now only the **fallback** when the app has none.
+
 ### Binding an identity LoRA to a person
 
 A loaded `identity` LoRA can be **bound** to one person of the scene, so that its trigger
@@ -346,7 +365,6 @@ trigger `ohwx woman`:
 
 ```toml
 base_model = "LTX-2.5 distilled"
-strength = 0.8
 kind = "identity"
 trigger = "ohwx woman"
 ```
