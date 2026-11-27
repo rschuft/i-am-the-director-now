@@ -285,6 +285,12 @@ def test_built_web_dist_is_served_with_the_cookie(rig, tmp_path) -> None:
     assert asset.status_code == 200 and asset.text == "console.log(1)"
 
 
+def test_start_again_is_refused_plainly_without_a_failed_opening(client) -> None:
+    """W6: POST /api/scene/start-again (tests/unit/test_start_again.py covers the runtime)."""
+    r = client.post("/api/scene/start-again", json={})
+    assert r.status_code == 409 and r.json()["detail"] == "only a scene whose opening failed can start again"
+
+
 def test_the_page_has_an_icon_so_no_page_load_asks_for_a_missing_favicon(rig, tmp_path) -> None:
     """W4: every page load's /favicon.ico was a 404 (built or not)."""
     for dist in (rig.settings.repo_root / "no-dist", tmp_path / "dist"):

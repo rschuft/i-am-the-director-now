@@ -172,6 +172,7 @@ from i_am_the_director_now.domain.types import (
     RevisionKind,
     TakeSelected,
     DirectionFailed,
+    DirectionMode,
     DirectionResolved,
     DirectionSplit,
     DirectorPromptObserved,
@@ -854,8 +855,14 @@ class SceneRuntime:
         hold: bool = end_hold.SCENE_DEFAULT,
         frame: Mapping[str, Any] | None = None,
         start: Mapping[str, Any] | None = None,
+        exact: bool = False,
+        carried: Sequence[ReferenceImage] = (),
     ) -> int:
         """Normalize a starting image and open a new scene epoch; return its revision.
+
+        ``exact`` (W6, :meth:`start_again`): ``image`` is already a scene's first frame at the scene's size (no cut);
+        ``start`` is then that scene's framing record, kept as it was (None: none). ``carried``: reference images of an
+        earlier scene, copied into the managed uploads with their actor, views and LoRA (a LoRA not loaded now drops).
 
         ``start`` (post-S13 S1): ``image`` is a Fit or Generate result (``imagegen/start_jobs.py``) and this is its
         record: the image must already be the scene's size (it becomes the first frame pixel for pixel: no cut), and
@@ -874,7 +881,7 @@ class SceneRuntime:
         """
         self._check_open()
         self._check_renders()
-        if len(references) + len(actors) > refs.MAX_REFERENCES:
+        if len(references) + len(actors) + len(carried) > refs.MAX_REFERENCES:
             raise SubmissionRejected(f"a scene has at most {refs.MAX_REFERENCES} references")
         for item in references:
             try:
@@ -888,7 +895,7 @@ class SceneRuntime:
         except (TypeError, ValueError) as exc:
             raise SubmissionRejected(str(exc)) from None
         dest = self.media.uploads_root / f"upload_{uuid.uuid4().hex[:16]}.png"  # see UPLOAD_ID_RE
-        if start is not None:
+        if start is not None or exact:
             if frame is not None:
                 raise SubmissionRejected("a made starting image is not cut: it takes no frame")
             self._check_start_size(Path(image), width, height)
@@ -903,6 +910,11 @@ class SceneRuntime:
                 images.append(self._normalized_reference(item.source, item.label, item.role))
             for actor_id in actors:
                 images.append(self._actor_reference(actor_id))
+            loaded = {lora.id for lora in self.identity_loras}
+            for item in carried:  # W6: an earlier scene's images, each a new managed copy
+                copy = self._normalized_reference(Path(item.path), item.label, item.role)
+                images.append(dataclasses.replace(copy, actor_id=item.actor_id, views=item.views,
+                                                  lora_id=item.lora_id if item.lora_id in loaded else None))  # fmt: skip
             try:
                 images = list(refs.check_set(refs.labelled(images)))  # post-S13 U3: blank names filled, persons
             except refs.ReferenceRejected as exc:
@@ -938,7 +950,7 @@ class SceneRuntime:
                 self._scene_model = chosen
         except (AnchorError, SubmissionRejected, KeyError):
             # Nothing was accepted: the images normalized for this submission are not kept.
-            self._drop_files([upload.path, *(r.path for r in images)] if references or actors else
+            self._drop_files([upload.path, *(r.path for r in images)] if references or actors or carried else
                              [r.path for r in images])  # fmt: skip
             raise
         assert step.revision is not None
@@ -1209,6 +1221,31 @@ class SceneRuntime:
             step = self._deliver(DirectionRetried(record, references, self._clock()))
         assert step.revision is not None
         return step.revision
+
+    def start_again(self) -> int:
+        """Start a scene whose opening failed again (W6; the supervisor's decision on W4: the failed scene stays failed
+        and its opening revision never moves): a NEW scene (a new epoch) from the same starting image (its first frame
+        as it was cut), seed prompt, director setting, Preserve styling switch, size and references. Returns the new
+        opening's revision. Raises ``SubmissionRejected`` (no failed opening, or its starting image is gone)."""
+        self._check_open()
+        with self._lock:
+            snap = self._coordinator.snapshot()
+        if snap.epoch_status != EpochStatus.FAILED or snap.epoch <= 0:
+            raise SubmissionRejected("only a scene whose opening failed can start again")
+        session = self.store.session(snap.epoch)
+        record = None if session is None else self.store.load_record(session.opening_revision)
+        if session is None or record is None or record.status != Phase.FAILED:
+            raise SubmissionRejected("only a scene whose opening failed can start again")
+        image = Path(session.upload.path)
+        if not image.is_file():
+            raise SubmissionRejected("its starting image is gone: add an image again")
+        size = session.size or (self._coordinator.config.profile.width, self._coordinator.config.profile.height)
+        try:
+            return self.submit_seed(image, session.seed_prompt, size=size,
+                                    direct=record.direction_mode == DirectionMode.DIRECT, hold=bool(session.hold),
+                                    start=session.framing, exact=True, carried=self.store.references(snap.epoch))  # fmt: skip
+        except AnchorError as exc:
+            raise SubmissionRejected(f"its starting image cannot be used again: {exc}") from None
 
     def _references_of(self, record: SessionRecord) -> tuple[ReferenceImage, ...]:
         """The reference set ``record`` was made with: kept with it (post-S13 W3), else none (the implicit starting

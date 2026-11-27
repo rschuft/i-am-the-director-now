@@ -46,7 +46,9 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          Stop is the only reason, playback never clears the queue). Post-S13 W3: ``POST /api/scene/retry``
                          JSON ``{"revision"}`` makes a failed direction again (a new revision, first in line: the one
                          holding the queue, or any failed one while nothing waits); ``GET /api/state`` ``gpu.recovery``
-                         follows a GPU worker crash (restarting, loading, the re-run). ``GET /api/state`` ``queue``: the waiting directions in order, the
+                         follows a GPU worker crash (restarting, loading, the re-run). W6: ``POST
+                         /api/scene/start-again`` ``{}``: a scene whose opening failed starts again as a new scene
+                         (same starting image, seed prompt and settings). ``GET /api/state`` ``queue``: the waiting directions in order, the
                          held one and the last clear.
 ``POST /api/scene/redo``  (post-S13 R1) JSON ``{"slot", "instruction", "direct", "hold"}``: a new take of a
                          segment of the current scene (the latest: free; an earlier one: both ends pinned);
@@ -1748,6 +1750,28 @@ def create_app(
         except SubmissionRejected as exc:
             return _json({"detail": str(exc)}, 409)
         return _json({"revision": revision, "retry_of": body.revision, "queue": queue_view(rt.snapshot())}, 202)
+
+    @app.post("/api/scene/start-again")
+    def start_again() -> JSONResponse:
+        """W6: a scene whose opening failed starts again as a new scene (the same starting image, seed prompt and
+        settings); the failed scene stays failed. 409 with the plain reason."""
+        rt = runtime()
+        try:
+            revision = rt.start_again()
+        except SubmissionRejected as exc:
+            return _json({"detail": str(exc)}, 409)
+        snap = rt.snapshot()
+        record = snap.record(revision)
+        epoch = record.epoch if record is not None else snap.epoch
+        return _json({
+            "revision": revision,
+            "epoch": epoch,
+            "mode": None if record is None else str(record.kind),
+            "status": None if record is None else str(record.status),
+            "direct": None if record is None else record.direction_mode == "direct",
+            "instruction": None if record is None else record.instruction,
+            "preview": holder["library"].upload_view(snap.preview) if snap.epoch == epoch else None,
+        }, 202)  # fmt: skip
 
     @app.post("/api/scene")
     def scene(body: SceneBody, request: Request) -> JSONResponse:
