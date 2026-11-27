@@ -157,15 +157,21 @@ def _row(view: dict, row_id: str) -> dict:
 # --- the stored value -------------------------------------------------------------------------------------------------
 
 
-def test_a_strength_is_checked_clamped_and_kept_as_exact_text() -> None:
+def test_a_strength_is_checked_refused_outside_the_range_and_kept_to_3_decimals_as_exact_text() -> None:
+    """W12b: -10..10, rounded to 3 decimals; a value outside the range is refused, never clamped."""
     assert model_picks.checked_strength(0.85) == 0.85 and model_picks.checked_strength(1) == 1.0
-    assert model_picks.checked_strength(7.5) == 2.0 and model_picks.checked_strength(-3) == -2.0  # clamped
-    for bad in (True, "0.5", None, math.nan, math.inf, -math.inf, [1.0]):
-        with pytest.raises(ValueError):
+    assert model_picks.checked_strength(7.5) == 7.5 and model_picks.checked_strength(-3) == -3.0  # no clamping
+    assert model_picks.checked_strength(10) == 10.0 and model_picks.checked_strength(-10) == -10.0  # the ends
+    assert model_picks.checked_strength(0.097) == 0.097 and model_picks.strength_text(0.097) == "0.097"
+    assert model_picks.checked_strength(0.0975) == 0.098 and model_picks.checked_strength(0.1 + 0.2) == 0.3
+    assert math.copysign(1.0, model_picks.checked_strength(-0.0001)) == 1.0  # never a stored "-0.0"
+    for bad in (True, "0.5", None, math.nan, math.inf, -math.inf, [1.0], 10.5, -10.001, 11, 10.0004):
+        with pytest.raises(ValueError, match="from -10 to 10"):
             model_picks.checked_strength(bad)
-    for value in (0.85, -1.95, 0.1 + 0.2, 2.0, 0.0):
+    for value in (0.85, -1.95, 0.3, 2.0, 0.0, 0.097, -10.0, 10.0, 9.999):
         assert float(model_picks.strength_text(value)) == value  # the worker parses exactly the stored value
-    assert model_picks.strength_value("2.5") is None and model_picks.strength_value("nan") is None
+    assert model_picks.strength_value("7.5") == 7.5 and model_picks.strength_value("-10.0") == -10.0
+    assert model_picks.strength_value("10.5") is None and model_picks.strength_value("nan") is None
     assert model_picks.strength_value("x") is None and model_picks.strength_value(None) is None
 
 
@@ -204,7 +210,7 @@ def test_the_apps_value_wins_over_the_file_then_the_default_and_reset_removes_it
         control = _row(view, "lora:look")["strength_control"]
         assert control["value"] == 0.8 and control["source"] == "file" and control["app"] is None
         assert control["source_label"] == "from the LoRA's file" and control["file"] == 0.8
-        assert (control["min"], control["max"], control["step"]) == (-2.0, 2.0, 0.05)
+        assert (control["min"], control["max"], control["decimals"]) == (-10.0, 10.0, 3)
         assert control["applies_to"] == "the next segment" and "reloads the video model" in control["note"]
         default = _row(view, "lora:plain")["strength_control"]
         assert default["value"] == 1.0 and default["source"] == "default" and default["source_label"] == "default"
@@ -223,21 +229,34 @@ def test_the_apps_value_wins_over_the_file_then_the_default_and_reset_removes_it
         assert _row(view, "lora:look")["strength"] == 0.8
 
 
-def test_the_server_clamps_and_validates_the_value_and_the_key(models, tmp_path: Path) -> None:
+def test_the_server_refuses_a_value_outside_the_range_and_validates_the_key(models, tmp_path: Path) -> None:
+    """W12b: -10..10 is accepted (rounded to 3 decimals); 10.5, -10.001 or text is refused with 422 and nothing is
+    stored (W12 clamped to -2..2)."""
     rig = StrengthRig(tmp_path / "rig", models)
     key = model_picks.strength_key(LTX, "look")
     with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as c:
         assert c.get("/").status_code == 200
         view = c.put("/api/settings/lora-strength", json={"key": key, "value": 9}).json()["models"]
-        assert _row(view, "lora:look")["strength_control"]["value"] == 2.0  # clamped to the range
+        assert _row(view, "lora:look")["strength_control"]["value"] == 9.0  # beyond W12's 2: kept as given
         view = c.put("/api/settings/lora-strength", json={"key": key, "value": -4.25}).json()["models"]
-        assert _row(view, "lora:look")["strength_control"]["value"] == -2.0
+        assert _row(view, "lora:look")["strength_control"]["value"] == -4.25
+        view = c.put("/api/settings/lora-strength", json={"key": key, "value": 0.0975}).json()["models"]
+        assert _row(view, "lora:look")["strength_control"]["value"] == 0.098  # rounded to 3 decimals
+        view = c.put("/api/settings/lora-strength", json={"key": key, "value": -2}).json()["models"]
+        assert rig.runtime.models_context.picks()[key] == "-2.0"
+        before = dict(rig.runtime.models_context.picks())
+        for value in (10.5, -10.001, "abc", 11, -1e9):
+            refused = c.put("/api/settings/lora-strength", json={"key": key, "value": value})
+            assert refused.status_code == 422, value
+            assert rig.runtime.models_context.picks() == before, value  # nothing stored, nothing clamped
+        out = c.put("/api/settings/lora-strength", json={"key": key, "value": 10.5}).json()["detail"]
+        assert out == "a LoRA strength is a number from -10 to 10, not 10.5"
         for body in ({"key": key, "value": "1.2"}, {"key": key, "value": True}, {"key": key},
                      {"key": key, "value": 1.0, "extra": 1}, {"key": "", "value": 1.0}):  # fmt: skip
             assert c.put("/api/settings/lora-strength", json=body).status_code == 422, body
         nan = c.put("/api/settings/lora-strength", content=json.dumps({"key": key, "value": math.nan}),
                     headers={"Content-Type": "application/json"})  # fmt: skip
-        assert nan.status_code in (409, 422) and rig.runtime.models_context.picks()[key] == "-2.0"
+        assert nan.status_code == 422 and rig.runtime.models_context.picks()[key] == "-2.0"
         missing = c.put("/api/settings/lora-strength", json={"key": model_picks.strength_key(LTX, "nope"), "value": 1})
         assert missing.status_code == 409 and "no video LoRA" in missing.json()["detail"]
         actor = c.put("/api/settings/lora-strength", json={"key": model_picks.actor_strength_key("nobody"), "value": 1})
@@ -246,6 +265,33 @@ def test_the_server_clamps_and_validates_the_value_and_the_key(models, tmp_path:
         assert odd.status_code == 409
         pick = c.put("/api/settings/model-pick", json={"key": key, "choice": "1.0"})  # never through the picker
         assert pick.status_code == 409 and "strength control" in pick.json()["detail"]
+    assert rig.runtime.faults == []
+
+
+@pytest.mark.parametrize("value", [0.097, -10, 10, 1])
+def test_a_strength_reaches_the_next_segments_lora_entry_exactly(models, tmp_path: Path, value: float) -> None:
+    """W12b: a value set over HTTP (-10..10, up to 3 decimals) is stored as exact text, the next segment renders on a
+    bundle whose ``look`` LoRA has exactly that strength (its per-segment LoRA entry), and the GPU worker's own
+    selection from the picks it is given (through its environment) fuses exactly that value."""
+    rig = StrengthRig(tmp_path / "rig", models)
+    key = model_picks.strength_key(LTX, "look")
+    with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as c:
+        assert c.get("/").status_code == 200
+        rt = rig.runtime
+        rig.published(rt.submit_seed(rig.image, SEED))
+        reply = c.put("/api/settings/lora-strength", json={"key": key, "value": value})
+        assert reply.status_code == 200, reply.text
+        control = _row(reply.json()["models"], "lora:look")["strength_control"]
+        assert control["value"] == value and control["source"] == "app"
+        assert rt.models_context.picks()[key] == repr(float(value))  # "0.097", "-10.0", "10.0", "1.0"
+        nxt = rig.published(rt.submit_instruction("he waves"))
+        notes = rt.render_model_notes(rig.request(nxt.revision).model_bundle_id)
+        entry = next(x for x in notes["loras"] if x["id"] == "look")
+        assert entry == {"id": "look", "kind": "identity", "strength": value, "strength_from": "app"}
+        assert notes["picks"][key] == repr(float(value))
+        worker = model_picks.from_env({model_picks.PICKS_ENV: model_picks.to_env(notes["picks"])})
+        again = select_bundle(models.settings, "ltx", picks=worker)
+        assert _lora(again, "look").strength == value  # exactly, not approximately
     assert rig.runtime.faults == []
 
 
@@ -338,7 +384,7 @@ def test_the_fake_gpu_worker_is_started_on_the_new_bundle_with_exactly_the_store
         bundle_probe=pinned_bundle_probe(launch_gpu.bundle_id), spawn=spawn, variants=launch_hold.variants)  # fmt: skip
     rig = StrengthRig(root, models, renderer=client)
     rt = rig.start()
-    stored = 1.25
+    stored = 0.097  # W12b: 3 decimals reach the worker process unchanged
     key = model_picks.strength_key(LTX, "look")
     try:
         before = rig.published(rt.submit_seed(rig.image, SEED)).gpu_bundle_id
@@ -350,7 +396,7 @@ def test_the_fake_gpu_worker_is_started_on_the_new_bundle_with_exactly_the_store
     assert before != after and [s["bundle"] for s in spawned] == [before, after]
     env = spawned[-1]["env"]
     received = model_picks.from_env(env)
-    assert received[key] == model_picks.strength_text(stored) == "1.25"
+    assert received[key] == model_picks.strength_text(stored) == "0.097"
     again = select_bundle(models.settings, "ltx", picks=received,
                           cast_loras=cast_loras_from_env(env.get(CAST_LORAS_ENV)))  # the worker's own selection
     assert again.bundle_id == after

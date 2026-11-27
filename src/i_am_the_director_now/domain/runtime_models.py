@@ -403,9 +403,10 @@ class ModelsMixin:
         return self._apply_strengths("an actor's LoRA changed")
 
     def set_lora_strength(self, key: str, value: Any) -> dict[str, Any]:
-        """W12: store (``value``) or remove (None: "Reset") a LoRA strength set in the app, checked and clamped to the
-        range. A video LoRA's (or an actor's) applies from the next segment (:meth:`_apply_strengths`), an image
-        LoRA's at the next image job (which reads the stored picks). Returns Settings > Models in use."""
+        """W12: store (``value``) or remove (None: "Reset") a LoRA strength set in the app, checked against the range
+        and rounded to 3 decimals (W12b: never clamped). A video LoRA's (or an actor's) applies from the next segment
+        (:meth:`_apply_strengths`), an image LoRA's at the next image job (which reads the stored picks). Returns
+        Settings > Models in use."""
         from i_am_the_director_now.domain import models_in_use as miu
 
         self._check_open()

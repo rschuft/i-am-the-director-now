@@ -10,7 +10,7 @@ V2); the earlier places, U5's
 in the folder (its id is the file name without the extension)::
 
     base_model = "LTX-2.5 distilled"   # reported as declared, never verified
-    strength = 0.8                       # the total multiplier, -2..2 (0 = loaded, no effect)
+    strength = 0.8                       # the total multiplier, -10..10 (0 = loaded, no effect)
     kind = "identity"                    # "identity" | "reference-adapter" | "reference-sheet"
     trigger = "ohwx man"                 # the word the LoRA was trained on
     source = "https://..."               # provenance

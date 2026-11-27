@@ -288,8 +288,8 @@ def test_a_file_outside_the_supported_lora_formats_is_refused_by_name(site, tens
 @pytest.mark.parametrize(
     ("manifest", "match"),
     [
-        ('base_model = "x"\nstrength = 2.5\nkind = "identity"\n', r"outside -2\.\.2"),
-        ('base_model = "x"\nstrength = -2.01\nkind = "identity"\n', r"outside -2\.\.2"),
+        ('base_model = "x"\nstrength = 10.5\nkind = "identity"\n', r"outside -10\.\.10"),
+        ('base_model = "x"\nstrength = -10.01\nkind = "identity"\n', r"outside -10\.\.10"),
         ('base_model = "x"\nstrength = "1"\nkind = "identity"\n', "must be a number"),
         ('base_model = "x"\nstrength = true\nkind = "identity"\n', "must be a number"),
         ('base_model = "x"\nstrength = nan\nkind = "identity"\n', "must be a number"),
@@ -306,11 +306,19 @@ def test_an_invalid_manifest_is_refused(site, manifest, match) -> None:
 
 
 def test_the_strength_range_ends_and_zero_are_accepted(site) -> None:
-    add_lora(site, "a", strength=-2.0)
+    add_lora(site, "a", strength=-10.0)
     add_lora(site, "b", strength=0)
-    add_lora(site, "c", strength=2, kind="reference-adapter")
+    add_lora(site, "c", strength=10, kind="reference-adapter")
     both = select_bundle(site.settings, "ltx", reference_adapter=True, cast_loras=["a", "b"])
-    assert [lora.strength for lora in both.loras] == [2.0, -2.0, 0.0]
+    assert [lora.strength for lora in both.loras] == [10.0, -10.0, 0.0]
+
+
+def test_a_manifest_strength_beyond_2_is_accepted(site) -> None:
+    """W12b: a slider-concept LoRA's manifest may say 7.5 (-10..10)."""
+    add_lora(site, "wide", strength=7.5)
+    gpu = select_bundle(site.settings, "ltx", cast_loras=["wide"])
+    wide = next(x for x in (*gpu.loras, *gpu.cast_loras) if x.id == "wide")
+    assert wide.strength == 7.5 and wide.file_strength == 7.5 and wide.strength_from == "file"
 
 
 # --- the identity LoRAs of a segment's cast (post-S13 L1) -----------------------------------------------------------

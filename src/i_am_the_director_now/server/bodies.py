@@ -129,8 +129,9 @@ class ModelPickBody(BaseModel):
 
 
 class LoraStrengthBody(BaseModel):
-    """W12: a LoRA's strength set in the app (null: "Reset", the LoRA's file or the default applies). The number is
-    checked and clamped to -2..2 by the runtime (``models.picks.checked_strength``)."""
+    """W12: a LoRA's strength set in the app (null: "Reset", the LoRA's file or the default applies). The value is
+    a number from -10 to 10 (W12b), rounded to 3 decimals; one outside the range is refused with 422, never clamped
+    (``models.picks.checked_strength``)."""
 
     model_config = ConfigDict(extra="forbid")
     key: str = Field(min_length=1, max_length=240)

@@ -307,8 +307,9 @@ def video_lora_names(ctx: ModelsContext) -> set[str]:
 
 def set_strength(ctx: ModelsContext, key: str, value: Any) -> tuple[dict[str, str], str]:
     """Store (``value``) or remove (None: "Reset") a LoRA strength set in the app (W12); returns the stored picks and
-    when it applies. ``value`` is checked and clamped to the range (``picks.checked_strength``). Refuses a key that
-    names no LoRA (or no actor with a LoRA) now."""
+    when it applies. ``value`` is checked against the range and rounded to 3 decimals (``picks.checked_strength``;
+    W12b: a value outside it is refused, never clamped). Refuses a key that names no LoRA (or no actor with a LoRA)
+    now."""
     if value is not None:
         try:
             value = picks_module.checked_strength(value)
@@ -571,12 +572,13 @@ def _hold_state(kind: str, is_fused: bool, identity_hold: tuple[bool, str | None
 def strength_control(key: str, *, app: float | None, file: float | None, default: float, applies: str,
                      note: str) -> dict[str, Any]:  # fmt: skip
     """A LoRA's strength control (W12): the value in effect and where it comes from (the app's setting, else the
-    LoRA's file, else the default), the range and step, and when a change applies. "Reset" removes the app's value."""
+    LoRA's file, else the default), the range and its decimals (W12b), and when a change applies. "Reset" removes the
+    app's value."""
     source = "app" if app is not None else "file" if file is not None else "default"
     value = app if app is not None else file if file is not None else default
     return {"key": key, "value": float(value), "app": app, "file": file, "default": float(default), "source": source,
             "source_label": STRENGTH_FROM[source], "min": picks_module.STRENGTH_MIN, "max": picks_module.STRENGTH_MAX,
-            "step": picks_module.STRENGTH_STEP, "applies_to": applies, "note": note}  # fmt: skip
+            "decimals": picks_module.STRENGTH_DECIMALS, "applies_to": applies, "note": note}  # fmt: skip
 
 
 def actors_of(ctx: ModelsContext) -> dict[str, str]:

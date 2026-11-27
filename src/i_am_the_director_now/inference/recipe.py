@@ -327,7 +327,7 @@ LORA_FUSE_RULE = "iatdn-dither-v1"
 LORA_DITHER_SEED = 20261119
 LORA_MAX = 4  # one reference adapter, one reference-sheet IC-LoRA + two identity LoRAs
 LORA_MAX_PER_KIND = {"reference-adapter": 1, "reference-sheet": 1, "identity": 2}
-LORA_STRENGTH_RANGE = (-2.0, 2.0)
+LORA_STRENGTH_RANGE = (-10.0, 10.0)  # W12b: a manifest.toml strength, as the app's (models/picks.py)
 
 # Default-size profile (a scene at another size uses profile_for(mode, width, height)).
 ACTION_PROFILE: tuple[int, int, int, int] = (WIDTH, HEIGHT, FPS, SEGMENT_FRAMES)

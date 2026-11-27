@@ -9,6 +9,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
+from i_am_the_director_now.models import picks as model_picks
 from i_am_the_director_now.server.bodies import (
     HoldBody,
     IdentityHoldBody,
@@ -170,8 +171,14 @@ def register(app: FastAPI, context: RouteContext) -> None:
         setter = getattr(rt, "set_lora_strength", None)
         if setter is None:
             return _json({"detail": "LoRA strengths are not available in this runtime"}, 409)
+        value = body.value
+        if value is not None:  # W12b: a value outside -10..10 is refused (422), never clamped; kept to 3 decimals
+            try:
+                value = model_picks.checked_strength(value)
+            except ValueError as exc:
+                return _json({"detail": str(exc)}, 422)
         try:
-            view = setter(body.key, body.value)
+            view = setter(body.key, value)
         except SubmissionRejected as exc:
             return _json({"detail": str(exc)}, 409)
         except RuntimeError:

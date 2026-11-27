@@ -56,7 +56,10 @@ ON, OFF = "on", "off"
 # text from :data:`PICKS_ENV` and so applies exactly the stored value.
 STRENGTH_PREFIX = "lora-strength:"
 ACTOR_STRENGTH_PREFIX = "actor-strength:"
-STRENGTH_MIN, STRENGTH_MAX, STRENGTH_STEP = -2.0, 2.0, 0.05
+# W12b (the Owner's decision of 2026-11-27: "-2 to 2 will be fine for most LoRA. I know some slider concept LoRA
+# expect a broader range, like -10 to 10 with .097 being a typical precision." and "Just use an input field and
+# default to 1.00."): -10..10, kept to 3 decimals; a value outside the range is refused, never clamped.
+STRENGTH_MIN, STRENGTH_MAX, STRENGTH_DECIMALS = -10.0, 10.0, 3
 _KEY_RE = re.compile(r"^[^\x00-\x1f]{1,240}$")
 MAX_NAME = 200
 
@@ -127,14 +130,15 @@ def is_strength_key(key: str) -> bool:
 
 
 def checked_strength(value: Any) -> float:
-    """A strength the app may store: a finite number, clamped to :data:`STRENGTH_MIN`..:data:`STRENGTH_MAX`.
-    Raises ValueError for anything else (a bool, text, NaN or infinity)."""
+    """A strength the app may store: a finite number in :data:`STRENGTH_MIN`..:data:`STRENGTH_MAX`, rounded to
+    :data:`STRENGTH_DECIMALS` decimals (W12b: 0.097 stays exactly 0.097). Raises ValueError for anything else (a
+    bool, text, NaN, infinity, or a number outside the range: refused, never clamped)."""
     if isinstance(value, bool) or not isinstance(value, int | float):
-        raise ValueError("a LoRA strength is a number")
+        raise ValueError(f"a LoRA strength is a number from {STRENGTH_MIN:g} to {STRENGTH_MAX:g}")
     value = float(value)
-    if not math.isfinite(value):
-        raise ValueError("a LoRA strength is a finite number")
-    return min(STRENGTH_MAX, max(STRENGTH_MIN, value))
+    if not math.isfinite(value) or not STRENGTH_MIN <= value <= STRENGTH_MAX:
+        raise ValueError(f"a LoRA strength is a number from {STRENGTH_MIN:g} to {STRENGTH_MAX:g}, not {value!r}")
+    return round(value, STRENGTH_DECIMALS) + 0.0  # + 0.0: -0.0 is stored as 0.0
 
 
 def strength_text(value: float) -> str:
