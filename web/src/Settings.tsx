@@ -33,6 +33,8 @@ import { splitNote } from "./partRules";
 import { IDENTITY_HOLD_CAVEAT, choosableMechanisms, identityHoldNote } from "./referenceRules";
 import { NEXT_SCENE_NOTE } from "./sceneModelRules";
 import { toneHoldCaveat, toneHoldNote } from "./toneRules";
+import { fetchHub, type HubStatus } from "./apiDownloads";
+import { HubSection } from "./HubSignIn";
 import { isWaiting, WAITING_IDENTITY } from "./downloadRules";
 import { DOWNLOAD_DONE_EVENT, useModelsGate } from "./ModelsGate";
 
@@ -64,6 +66,11 @@ function browserStorage(): Storage | null {
 
 export function SettingsDialog({ snapshot, onClose, onToneHold, tab: linked = null, place = null }: SettingsDialogProps) {
   const [settings, setSettings] = useState<SettingsView | null>(null);
+  // W16c: the Hugging Face sign-in (General): signed in or not, Sign in / Sign out. Never the token.
+  const [hub, setHub] = useState<HubStatus | null>(null);
+  useEffect(() => {
+    void fetchHub().then(setHub).catch(() => setHub(null));
+  }, []);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<SettingsTab>(() => linked ?? rememberedTab(browserStorage()));
   const dialog = useRef<HTMLDivElement>(null);
@@ -160,6 +167,7 @@ export function SettingsDialog({ snapshot, onClose, onToneHold, tab: linked = nu
               {settings.split && (
                 <SplitSection split={settings.split} onChanged={(split) => setSettings({ ...settings, split })} />
               )}
+              <HubSection status={hub} onChanged={setHub} />
             </>
           )}
           {settings && tab === "identity" && (

@@ -42,18 +42,27 @@ export function useModelsGate(): Gate {
   const ctx = useContext(Context);
   return useCallback(
     async <T,>(send: (download: boolean | null) => Promise<T>, options?: GateOptions): Promise<T | null> => {
+      let offer: ModelsOfferLike | null;
       try {
         return await send(null);
       } catch (err) {
-        const offer = err instanceof ApiError ? modelsOfferFrom(err.body) : null;
+        offer = err instanceof ApiError ? modelsOfferFrom(err.body) : null;
         if (!offer || !ctx) throw err;
+      }
+      // W16c: a yes may come back with what to do first (sign in, accept a license): the same question again, with
+      // Check again, until the download starts or the Owner says no.
+      for (;;) {
         const answer = await ctx.ask(offer);
-        if (answer === "download") {
+        if (answer !== "download") return options?.declineSends ? await send(false) : null;
+        try {
           const result = await send(true);
           ctx.kick();
           return result;
+        } catch (err) {
+          const next = err instanceof ApiError ? modelsOfferFrom(err.body) : null;
+          if (!next) throw err;
+          offer = next;
         }
-        return options?.declineSends ? await send(false) : null;
       }
     },
     [ctx],
@@ -66,11 +75,21 @@ export function useModelsAsk(): (body: unknown, answer: (download: boolean) => P
   const ctx = useContext(Context);
   return useCallback(
     async (body: unknown, answer: (download: boolean) => Promise<unknown>) => {
-      const offer = modelsOfferFrom(body);
+      let offer = modelsOfferFrom(body);
       if (!offer || !ctx) return;
-      const choice = await ctx.ask(offer);
-      await answer(choice === "download");
-      if (choice === "download") ctx.kick();
+      for (;;) {
+        const choice = await ctx.ask(offer);
+        try {
+          await answer(choice === "download");
+        } catch (err) {
+          const next = err instanceof ApiError ? modelsOfferFrom(err.body) : null; // sign in or a license first
+          if (!next || choice !== "download") throw err;
+          offer = next;
+          continue;
+        }
+        if (choice === "download") ctx.kick();
+        return;
+      }
     },
     [ctx],
   );
@@ -182,6 +201,12 @@ export function DownloadBar({ kicks }: { kicks: number }) {
           <span className={view.state === "failed" ? "field-error" : "field-note"} data-testid="download-bar-message">
             {view.message}
           </span>
+          {view.kind === "access" &&
+            (view.licenses ?? []).map((l) => (
+              <a key={l.repo} className="button secondary small" href={l.url} target="_blank" rel="noopener noreferrer" data-testid="download-bar-license">
+                Open license page ({l.repo})
+              </a>
+            ))}
           {view.state === "failed" && view.kind !== "start" && (
             <button type="button" className="primary small" data-testid="download-bar-retry" disabled={busy} onClick={() => void act(retryDownload)}>
               Retry

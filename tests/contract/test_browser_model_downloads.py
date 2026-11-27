@@ -26,6 +26,8 @@ from i_am_the_director_now.inference.protocol import LengthResult
 from i_am_the_director_now.models.reference_adapter import UNAVAILABLE_NO_ADAPTER, ReferenceAdapterInfo
 from i_am_the_director_now.models.reference_sheet import UNAVAILABLE_NO_SHEET_LORA
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
+from i_am_the_director_now.domain.runtime_startup import NO_VIDEO_BUNDLE
+from i_am_the_director_now.models.hub_account import HubAccount
 from i_am_the_director_now.settings import Settings
 from i_am_the_director_now.steering.prompts import PromptCatalog
 
@@ -101,9 +103,15 @@ ADAPTER = ReferenceAdapterInfo(  # as tests/unit/byte_scenario.py's (a header-ch
 
 
 class App(cast_contract.App):
-    def __init__(self, root: Path, clips_: list[Path], hub, *, preinstall=(), detector: bool = True) -> None:  # noqa: ANN001
+    def __init__(self, root: Path, clips_: list[Path], hub, *, preinstall=(), detector: bool = True,  # noqa: ANN001
+                 video: bool = True, library=None) -> None:  # noqa: ANN001
         super().__init__(root, clips_)
         self.hub = hub
+        # W16c: the launch has the video model unless ``video`` is False; the Hugging Face sign-in is a fake library
+        # (signed in, every fixture license accepted, unless a test hands in its own): never the real one.
+        self.video = video
+        self.library = library or download_fakes.FakeHubLibrary(
+            signed_in=True, accepted={s.repo_id for s in download_fakes.APP_SPECS.values()})
         # The face detector is there unless a test asks about it (W16b: a new scene's crop asks for it too).
         self.preinstall = tuple(preinstall) + (("face-detector",) if detector else ())
         self.settings_ = Settings(repo_root=root, port=self.port)
@@ -116,6 +124,10 @@ class App(cast_contract.App):
         return HoldOptions(ADAPTER, "MSR", None, UNAVAILABLE_NO_SHEET_LORA, {False: player.GPU, "msr": HOLD_MSR}, None)
 
     def reselect(self, picks=None) -> GpuSelection:  # noqa: ANN001
+        from i_am_the_director_now.models.resolver import BundleUnavailableError
+
+        if not self.video and not download_fakes.installed(self.settings_, "ltx"):
+            raise BundleUnavailableError("Model bundle 'ltx' is not installed and verified.")
         self.reselected += 1
         return GpuSelection(player.GPU, (), self.hold_options(), None)
 
@@ -131,12 +143,16 @@ class App(cast_contract.App):
         store = SqliteSceneStore.open(self.cast_root.parent / "state.sqlite3", MediaRoots.of(self.media, self.cast_root))
         cast = CastLibrary(self.cast_root, store, detector_factory=self.detector, captioner=self.captioner)
         self.runtime = SceneRuntime(director=player.FakeDirector(), renderer=self.renderer, media=self.media,
-                                    gpu_bundle_id=player.GPU, store=store, cast=cast, reselect=self.reselect,
+                                    gpu_bundle_id=player.GPU if self.video else NO_VIDEO_BUNDLE, store=store,
+                                    cast=cast, reselect=self.reselect,
                                     prompts=PromptCatalog.open(settings.config_dir,
                                                                player.REPO / "config" / "director.system.default.md"),
                                     stills=Stills(lambda: download_fakes.installed(settings, "flux2-klein-4b")),
                                     **self.hold_options().runtime_kwargs())  # fmt: skip
-        self.runtime.downloads = download_fakes.make_app_downloads(settings, self.hub, free=812_400_000_000)
+        self.runtime.hub_account = HubAccount(self.library)
+        self.runtime.downloads = download_fakes.make_app_downloads(settings, self.hub, free=812_400_000_000,
+                                                                   access=self.runtime.hub_account.check_access)
+        self.runtime.video_model_missing = not self.video
         return self.runtime
 
 
@@ -303,4 +319,65 @@ def test_the_starting_images_crop_asks_for_the_detector_and_yes_places_it_by_fac
         expect(frame).to_have_attribute("data-reason", "faces")  # proposed again around the face
         expect(page.get_by_test_id("seed-frame-face")).to_have_count(1)
         _shot(page, "w16b-02-crop-placed-by-face")
+        page.close()
+
+
+
+def test_a_first_scene_without_the_video_model_asks_with_its_license_and_the_sign_in(edge, clips, tmp_path) -> None:
+    """W16c (the Owner: "We don't need it in the setup instructions, which users often skip, if the app just supports
+    the condition"): the app started without the gated video model; the first scene asks for it with its license page;
+    the yes finds this PC not signed in: the sign-in field (a password field, cleared after use) signs in and checks
+    again; the license is not accepted yet: its page, Check again; then the download, and the scene starts."""
+    library = download_fakes.FakeHubLibrary(signed_in=False)
+    with Hub() as hub, App(tmp_path / "app", clips, hub, video=False, library=library,
+                           preinstall=("duration-head",)) as app:  # fmt: skip
+        page = edge.new_page()
+        page.set_viewport_size({"width": 1280, "height": 1000})
+        page.goto(app.base + "/")
+        page.get_by_test_id("seed-file").set_input_files(str(player.IMAGE))
+        page.get_by_test_id("seed-prompt").fill("she smiles at the window")
+        page.get_by_test_id("seed-start").click()
+        question = _question(page, "video")
+        license_ = question.get_by_test_id("models-question-license")
+        expect(license_).to_have_count(1)
+        expect(license_).to_have_text("Open license page")
+        expect(license_).to_have_attribute("href", "https://huggingface.co/org/ltx")
+        expect(license_).to_have_attribute("target", "_blank")
+        expect(license_).to_have_attribute("rel", "noopener noreferrer")
+        _shot(page, "w16c-01-video-model-question-with-license")
+        question.get_by_test_id("models-question-download").click()
+        question = _question(page, "video")
+        expect(question.get_by_test_id("models-question-access")).to_have_attribute("data-state", "not_signed_in")
+        token = question.get_by_test_id("models-question-sign-in-token")
+        expect(token).to_have_attribute("type", "password")
+        expect(question.get_by_test_id("models-question-sign-in-tokens")).to_have_attribute(
+            "href", "https://huggingface.co/settings/tokens")
+        expect(question.get_by_test_id("models-question-download")).to_have_text("Check again")
+        _shot(page, "w16c-02-not-signed-in-sign-in-field")
+        token.fill(download_fakes.FakeHubLibrary.NAME + "-wrong")
+        question.get_by_test_id("models-question-sign-in-submit").click()
+        expect(question.get_by_test_id("models-question-sign-in-error")).to_have_text(
+            "Hugging Face did not accept that token: check it and try again.")
+        expect(token).to_have_value("")  # cleared after each try
+        token.fill("good-token-0001")
+        question.get_by_test_id("models-question-sign-in-submit").click()  # signs in, then checks again
+        expect(question.get_by_test_id("models-question-access")).to_have_attribute("data-state", "license")
+        expect(question.get_by_test_id("models-question-sign-in-token")).to_have_count(0)
+        assert library.token == "good-token-0001" and "good-token-0001" not in page.content()
+        _shot(page, "w16c-03-license-not-accepted")
+        library.accepted.add("org/ltx")  # accepted on the license page
+        question.get_by_test_id("models-question-download").click()  # Check again
+        expect(page.get_by_test_id("models-gate")).to_have_count(0)
+        _wait_idle(app)
+        opening = app.record(lambda r: r.kind == "seeded_opening")
+        app.published(opening.revision)
+        assert app.reselected == 1 and not app.runtime.video_model_missing  # selected again: no restart
+        expect(page.get_by_test_id("direction")).to_be_visible()
+        page.get_by_test_id("settings-open").click()
+        expect(page.get_by_test_id("settings-hub-status")).to_contain_text("Signed in as fixture-user")
+        _shot(page, "w16c-04-settings-signed-in")
+        page.get_by_test_id("settings-hub-sign-out").click()
+        expect(page.get_by_test_id("settings-hub-status")).to_contain_text("Not signed in")
+        expect(page.get_by_test_id("settings-hub-sign-in-token")).to_have_attribute("type", "password")
+        assert library.token is None
         page.close()

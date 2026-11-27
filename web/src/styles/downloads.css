@@ -58,3 +58,37 @@
   background: var(--accent);
   transition: width 0.4s ease;
 }
+
+/* W16c: the gated repositories' license pages and the Hugging Face sign-in (in the question and in Settings). */
+.models-question-licenses {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.models-question-licenses a,
+.download-bar a {
+  display: inline-block;
+  padding: 2px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.hub-sign-in {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 6px 10px;
+}
+
+.hub-sign-in-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+
+.hub-sign-in-field input {
+  min-width: 260px;
+}

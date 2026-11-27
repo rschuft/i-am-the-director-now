@@ -20,7 +20,25 @@ export function neededModelText(m: NeededModelLike): string {
   return `${m.label} · ${m.size_text} · ${m.drive} has ${decimalSize(m.free_bytes)} free`;
 }
 
+/** A gated repository's license page (opened in the browser; the address is never shown as text). */
+export interface LicenseLink {
+  repo: string;
+  url: string;
+}
+
+/** W16c: why a yes could not download yet: not signed in, a license not accepted, or no answer from Hugging Face. */
+export interface AccessProblem {
+  state: "not_signed_in" | "license" | "network" | string;
+  text: string;
+  name?: string | null;
+  repos?: { repo: string; url: string; accepted: boolean | null }[];
+}
+
+export const TOKENS_URL = "https://huggingface.co/settings/tokens";
+
 export interface ModelsOfferLike {
+  licenses?: LicenseLink[]; // the gated repositories this download needs
+  access?: AccessProblem | null; // after a yes: what to do first (Check again asks once more)
   operation?: string; // training | length | hold | sheet | generate | fit | identity | scene-model | detection
   operations?: string[]; // a question for several operations at once (a new scene)
   subject?: string;
@@ -58,6 +76,7 @@ export interface DownloadLike {
   percent?: number | null;
   message?: string;
   kind?: string;
+  licenses?: LicenseLink[]; // an access failure's license pages
 }
 
 /** The download's line: "Downloading LTX-2.5 dev transformer (1 of 2) · 12.3 of 42.5 GB · 29%". */
@@ -106,3 +125,9 @@ export const WAITING_SCENE = "Downloading the models it needs; the scene starts 
 export const WAITING_HOLD = "Downloading the image model; Preserve styling turns on when it is ready.";
 export const WAITING_IDENTITY = "Downloading the LoRA identity hold needs; it turns on when it is ready, without a restart.";
 export const WAITING_PICTURE = "Downloading the models it needs; the picture is made when they are ready.";
+
+/** The license pages a question shows (an access problem's not-yet-accepted ones first, else every gated one). */
+export function licenseLinks(offer: ModelsOfferLike): LicenseLink[] {
+  const pending = (offer.access?.repos ?? []).filter((r) => r.accepted === false).map((r) => ({ repo: r.repo, url: r.url }));
+  return pending.length > 0 ? pending : (offer.licenses ?? []);
+}

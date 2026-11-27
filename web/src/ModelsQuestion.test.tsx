@@ -8,6 +8,7 @@ import {
   downloadPurpose,
   finishedOperation,
   isWaiting,
+  licenseLinks,
   type ModelsOfferLike,
   modelsOfferFrom,
   WAITING_DIRECTION,
@@ -103,5 +104,49 @@ describe("the download's state on the page", () => {
       expect(text).toMatch(/^Downloading /);
       expect(text).not.toMatch(/python|bootstrap|--bundle|restart the app/i);
     }
+  });
+});
+
+describe("the license and sign-in steps (W16c)", () => {
+  const GATED: ModelsOfferLike = {
+    ...LENGTH,
+    operation: "video",
+    models: [{ label: "LTX-2.5 video model", size_text: "71.1 GB", drive: "D:", free_bytes: 812_400_000_000 }],
+    licenses: [{ repo: "Lightricks/LTX-2.5", url: "https://huggingface.co/Lightricks/LTX-2.5" }],
+  };
+
+  it("lists each gated repository with an Open license page button: a link opened in the browser, never text", () => {
+    const html = render(GATED);
+    expect(html).toMatch(/<a[^>]*href="https:\/\/huggingface.co\/Lightricks\/LTX-2.5"[^>]*target="_blank"[^>]*rel="noopener noreferrer"[^>]*>Open license page<\/a>/);
+    expect(html).not.toMatch(/>https:\/\/huggingface/); // the address is not shown as text
+    expect(html).toMatch(/data-testid="models-question-download"[^>]*>Download</);
+  });
+
+  it("after a yes without a sign-in: the reason, a password field cleared after use, the tokens page, Check again", () => {
+    const html = render({ ...GATED, access: { state: "not_signed_in", text: "This PC is not signed in to Hugging Face …" } });
+    expect(html).toContain('data-testid="models-question-access"');
+    expect(html).toMatch(/<input[^>]*type="password"[^>]*data-testid="models-question-sign-in-token"/);
+    expect(html).toMatch(/href="https:\/\/huggingface.co\/settings\/tokens"[^>]*target="_blank"/);
+    expect(html).toMatch(/data-testid="models-question-download"[^>]*>Check again</);
+    expect(html).not.toMatch(/auth login/);
+  });
+
+  it("a license not accepted: only its page, no sign-in field", () => {
+    const offer: ModelsOfferLike = {
+      ...GATED,
+      licenses: [...GATED.licenses!, { repo: "Lightricks/LTX-2.5-22b-IC-LoRA-Ingredients", url: "https://huggingface.co/Lightricks/LTX-2.5-22b-IC-LoRA-Ingredients" }],
+      access: {
+        state: "license",
+        text: "The license for Lightricks/LTX-2.5 is not accepted yet …",
+        repos: [
+          { repo: "Lightricks/LTX-2.5", url: "https://huggingface.co/Lightricks/LTX-2.5", accepted: false },
+          { repo: "Lightricks/LTX-2.5-22b-IC-LoRA-Ingredients", url: "https://huggingface.co/Lightricks/LTX-2.5-22b-IC-LoRA-Ingredients", accepted: true },
+        ],
+      },
+    };
+    expect(licenseLinks(offer).map((l) => l.repo)).toEqual(["Lightricks/LTX-2.5"]);
+    const html = render(offer);
+    expect(html).not.toContain("models-question-sign-in-token");
+    expect(html.match(/Open license page/g)).toHaveLength(1);
   });
 });

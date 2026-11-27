@@ -4,7 +4,8 @@
 // operation (ModelsGate) show this same component.
 
 import type { ReactNode } from "react";
-import { declineLabel, type ModelsOfferLike, neededModelText } from "./downloadRules";
+import { declineLabel, licenseLinks, type ModelsOfferLike, neededModelText } from "./downloadRules";
+import { HubSignIn } from "./HubSignIn";
 
 export interface ModelsQuestionProps {
   offer: ModelsOfferLike;
@@ -35,6 +36,25 @@ export function ModelsQuestion({ offer, testid, busy = false, onDownload, onDecl
           </li>
         ))}
       </ul>
+      {licenseLinks(offer).length > 0 && (
+        // W16c: each gated repository's license page, opened in the browser (accept it there with your account).
+        <ul className="models-question-licenses" data-testid={`${testid}-licenses`}>
+          {licenseLinks(offer).map((l) => (
+            <li key={l.repo}>
+              <span>{l.repo} is gated: its license must be accepted with your Hugging Face account. </span>
+              <a className="button secondary small" href={l.url} target="_blank" rel="noopener noreferrer" data-testid={`${testid}-license`}>
+                Open license page
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
+      {offer.access && (
+        <p className={offer.access.state === "network" ? "ref-warning" : "field-error"} data-testid={`${testid}-access`} data-state={offer.access.state}>
+          {offer.access.text}
+        </p>
+      )}
+      {offer.access?.state === "not_signed_in" && <HubSignIn testid={`${testid}-sign-in`} onSignedIn={(s) => s.signed_in && onDownload()} />}
       {offer.no_text && offer.operation !== "training" && (
         <p className="field-note" data-testid={`${testid}-no`}>
           {offer.no_text}
@@ -48,7 +68,7 @@ export function ModelsQuestion({ offer, testid, busy = false, onDownload, onDecl
       <div className="models-question-actions cast-train-confirm-actions">
         {offer.enough_space && (
           <button type="button" className="primary small" data-testid={`${testid}-download`} disabled={busy} onClick={onDownload}>
-            Download
+            {offer.access ? "Check again" : "Download"}
           </button>
         )}
         <button type="button" className="secondary small" data-testid={`${testid}-cancel`} disabled={busy} onClick={onDecline}>
