@@ -68,6 +68,10 @@ def test_the_rule_takes_out_each_phrase_that_names_clothing(text: str, kept: str
     ("She doesn't wear glasses. She has green eyes.", "She has green eyes."),
     ("No glasses. A man with a beard.", "A man with a beard."),
     ("The man has no glasses.", ""),
+    # W17: the real Face only description of the whole person; the features before it stay.
+    ("The woman has long dark hair, has a round face, and has no glasses.",
+     "The woman has long dark hair, has a round face."),
+    ("She has red hair and has no glasses.", "She has red hair."),
     ("A man with round glasses.", "A man with round glasses."),
 ])  # fmt: skip
 def test_glasses_said_to_be_absent_are_not_mentioned(text: str, kept: str) -> None:

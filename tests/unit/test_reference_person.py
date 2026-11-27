@@ -235,11 +235,14 @@ def test_face_only_describes_and_holds_the_face_from_the_next_segment(tmp_path: 
         assert on.status_code == 200 and on.json()["slots"][0]["person"]["face_only"] is True
         assert on.json()["slots"][0]["person"]["uses"] == "face"
         record = _direct(rig, c, "Wren looks up")
-        head = _ref(rig).person.head
+        head, person = _ref(rig).person.head, _ref(rig).person.person
         sent = _last_director_refs(rig)[0]
-        assert sent.face_only is True and (str(sent.path), sent.sha256) == (head.path, head.sha256)
+        # W17: the director sees the whole person (apparent age and build), its Face only request keeping clothes out;
+        # identity hold holds the face crop.
+        assert sent.face_only is True and (str(sent.path), sent.sha256) == (person.path, person.sha256)
         slot = record.references["slots"][0]
         assert slot["face_only"] == {"box": list(head.box), "sha256": head.sha256} and slot["used_sha256"] == head.sha256
+        assert slot["described_sha256"] == person.sha256
         off = c.put(f"/api/references/{ref.ref_id}/face-only", json={"on": False})
         assert off.status_code == 200 and off.json()["slots"][0]["person"]["uses"] == "person"
         again = _direct(rig, c, "Wren smiles")
@@ -379,7 +382,7 @@ def test_a_cast_actor_has_the_face_only_switch_with_the_face_the_cast_chose(tmp_
     crop = Image.open(ref.path)
     assert 0 < head.box[0] and head.box[0] + head.box[2] < crop.width and head.box[3] < crop.height
     sent = _last_director_refs(rig)[0]
-    assert sent.face_only is True and sent.sha256 == head.sha256
+    assert sent.face_only is True and sent.sha256 == ref.sha256  # W17: the actor's whole crop (age and build)
     assert [r.path for r in rig.renderer.requests[-1].references] == [head.path]
     assert dressed.references["slots"][0]["actor_id"] == actor_id and "face_only" not in dressed.references["slots"][0]
     assert face.references["slots"][0]["face_only"]["sha256"] == head.sha256

@@ -103,7 +103,8 @@ def test_pick_the_person_and_face_only_for_a_picture_and_an_actor(edge, clips, t
         page.get_by_test_id("ref-cast-part").scroll_into_view_if_needed()
         cast_ui._shot(page, "w13-04-actor-face-only")
 
-        # The next segment: both described by their face crops, marked Face only.
+        # The next segment: both marked Face only, described from the whole person (W17: the age and build stay; the
+        # Face only request and the clothing rule keep the clothes out), held by their face crops.
         player._direct(page, "Ann and Wren smile")
         record = app.runtime.wait_for_revision(app.record(lambda r: r.instruction == "Ann and Wren smile").revision,
                                                player.TIMEOUT)  # fmt: skip
@@ -111,7 +112,9 @@ def test_pick_the_person_and_face_only_for_a_picture_and_an_actor(edge, clips, t
         sent = app.runtime.director.kwargs[-1]["references"]
         now = {r.label: r for r in app.runtime.references()}
         assert [(r.label, r.face_only) for r in sent] == [("Ann", True), ("Wren", True)]
-        assert {r.label: r.sha256 for r in sent} == {"Ann": now["Ann"].person.head.sha256,
-                                                     "Wren": now["Wren"].person.head.sha256}  # fmt: skip
+        assert {r.label: r.sha256 for r in sent} == {"Ann": now["Ann"].person.person.sha256,
+                                                     "Wren": now["Wren"].sha256}  # fmt: skip
+        held = app.renderer.requests[-1].references
+        assert sorted(r.path for r in held) == sorted((now["Ann"].person.head.path, now["Wren"].person.head.path))
         assert record.references["change"] == "user_supplied"
         page.close()

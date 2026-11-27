@@ -29,6 +29,12 @@ from i_am_the_director_now.domain.types import (
 )
 
 
+def _described(rec: _Revision) -> tuple:
+    """The references the director describes for ``rec`` (W17: a Face only subject as the whole person, identity hold
+    keeping its face crop: ``refs.described``); the same images as the renders use otherwise."""
+    return refs.described(rec.ref_set) if rec.ref_set else rec.ref_images
+
+
 class DirectorLaneMixin:
     """Runs the director lane for :class:`~.coordinator.Coordinator`."""
 
@@ -207,7 +213,7 @@ class DirectorLaneMixin:
             self._set_phase(opening, Phase.DIRECTING, image="upload")
             self._effects.append(
                 StartOpeningDirection(eid, self._epoch, opening.revision, self._preview.path, opening.instruction,
-                                      self._prompt_sha, opening.ref_images)  # fmt: skip
+                                      self._prompt_sha, _described(opening))  # fmt: skip
             )
             return True
         rec = self._rev(self._pending)
@@ -237,7 +243,7 @@ class DirectorLaneMixin:
             starting = self._preview.path
         self._effects.append(
             StartContinuationDirection(eid, self._epoch, rec.revision, self._head_anchor, rec.instruction,
-                                       self._context, self._prompt_sha, rec.ref_images, starting)  # fmt: skip
+                                       self._context, self._prompt_sha, _described(rec), starting)  # fmt: skip
         )
         return True
 
@@ -250,7 +256,7 @@ class DirectorLaneMixin:
         if spec.base is None:
             self._set_phase(rec, Phase.DIRECTING, image="upload")
             self._effects.append(StartOpeningDirection(eid, self._epoch, rec.revision, self._preview.path,
-                                                       rec.instruction, self._prompt_sha, rec.ref_images))  # fmt: skip
+                                                       rec.instruction, self._prompt_sha, _described(rec)))  # fmt: skip
             return True
         self._set_phase(rec, Phase.DIRECTING, anchor_id=spec.base.anchor_id)
         context = spec.base_context
@@ -259,7 +265,7 @@ class DirectorLaneMixin:
             starting = self._preview.path
         self._effects.append(
             StartContinuationDirection(eid, self._epoch, rec.revision, spec.base, rec.instruction, context,
-                                       self._prompt_sha, rec.ref_images, starting)  # fmt: skip
+                                       self._prompt_sha, _described(rec), starting)  # fmt: skip
         )
         return True
 

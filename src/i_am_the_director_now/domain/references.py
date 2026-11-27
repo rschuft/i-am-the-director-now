@@ -483,8 +483,27 @@ def as_used(r: ReferenceImage) -> ReferenceImage:
 
 
 def used(references: Sequence[ReferenceImage]) -> tuple[ReferenceImage, ...]:
-    """The usable references as a revision's director and renders use them (:func:`as_used`), in slot order."""
+    """The usable references as a revision's renders use them (:func:`as_used`), in slot order."""
     return tuple(as_used(r) for r in usable(references))
+
+
+def as_described(r: ReferenceImage) -> ReferenceImage:
+    """``r`` as the director describes it: :func:`as_used`, except a Face only subject (W17): its person crop, else its
+    picture, never the face crop alone. Seeing only the face, the director misread an adult's age ("the girl", and she
+    rendered younger); with the whole person it reads the apparent age and build too, while Face only's own request
+    and the clothing rule (``steering/clothing.py``) keep everything the person wears out of the description. Identity
+    hold still uses the face crop (:func:`as_used`)."""
+    if not face_only(r):
+        return as_used(r)
+    p = r.person
+    out = r if p is None or p.person is None else replace(r, path=p.person.path, sha256=p.person.sha256,
+                                                          width=p.person.width, height=p.person.height)  # fmt: skip
+    return replace(out, views=())
+
+
+def described(references: Sequence[ReferenceImage]) -> tuple[ReferenceImage, ...]:
+    """The usable references as a revision's director describes them (:func:`as_described`), in slot order."""
+    return tuple(as_described(r) for r in usable(references))
 
 
 def _key(r: ReferenceImage) -> str:
@@ -654,6 +673,9 @@ def person_record(r: ReferenceImage) -> dict[str, Any]:
     used_sha = as_used(r).sha256
     if used_sha != r.sha256:
         out["used_sha256"] = used_sha
+    described_sha = as_described(r).sha256
+    if described_sha != used_sha:  # W17: Face only: the director described the person, identity hold used the face
+        out["described_sha256"] = described_sha
     return out
 
 
@@ -696,8 +718,8 @@ def with_descriptions(record: dict[str, Any] | None, descriptions: dict[str, str
     reported."""
     if record is None or not descriptions:
         return record
-    slots = [{**slot, "description_sha256": descriptions.get(slot.get("used_sha256", slot["sha256"]),
-                                                             slot.get("description_sha256"))}
+    slots = [{**slot, "description_sha256": descriptions.get(
+        slot.get("described_sha256", slot.get("used_sha256", slot["sha256"])), slot.get("description_sha256"))}
              for slot in record.get("slots", ())]  # fmt: skip
     return {**record, "slots": slots}
 

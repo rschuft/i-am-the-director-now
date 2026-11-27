@@ -177,7 +177,9 @@ def _sentence_without_clothing(sentence: str) -> str:
 _NO_GLASSES = r"(?:glasses|spectacles|eyeglasses|eyewear)\b"
 _NEGATED_GLASSES_RE = re.compile(
     r"(?:,?\s+and\s+(?:a|her|his|their)\s+face)?,?\s+(?:with\s+no|without(?:\s+any)?|and\s+no)\s+" + _NO_GLASSES
-    + r"|,?\s+and\s+(?:does|do)(?:\s+not|n't)\s+wear\s+(?:any\s+)?" + _NO_GLASSES,
+    + r"|,?\s+and\s+(?:does|do)(?:\s+not|n't)\s+wear\s+(?:any\s+)?" + _NO_GLASSES
+    # W17: "..., and has no glasses" after other features (the sentence keeps them); alone, the sentence goes below.
+    + r"|(?:,\s+(?:and\s+)?|\s+and\s+)(?:has|have)\s+no\s+" + _NO_GLASSES,
     re.IGNORECASE,
 )  # fmt: skip
 _NEGATED_GLASSES_SENTENCE_RE = re.compile(
