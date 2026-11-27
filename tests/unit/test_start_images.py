@@ -1155,6 +1155,20 @@ def test_the_fit_mode_over_the_api_a_preference_that_never_changes_the_requests_
         assert refused.status_code == 422 and words in refused.json()["detail"], refused.text
 
 
+def test_a_preview_the_owner_did_not_use_is_removed_when_the_panel_is_closed(start_client) -> None:
+    """W7: a Generate preview the Owner closed the panel on stayed until the next launch."""
+    client, rig = start_client
+    result = _made(client, rig, mode="generate", text="A red barn in snow.", attempt="0")
+    folder = rig.runtime.start_images.result_file(result["job_id"]).parent
+    assert folder.is_dir()
+    gone = client.post("/api/seed/start-image/discard", json={"job_id": result["job_id"]})
+    assert gone.status_code == 200 and gone.json()["result"] is None and not folder.exists()
+    assert client.get(result["url"]).status_code == 404
+    again = client.post("/api/seed/start-image/discard", json={"job_id": result["job_id"]})  # nothing left: no error
+    assert again.status_code == 200
+    assert client.post("/api/seed/start-image/discard", json={"job_id": "../x"}).status_code == 422
+
+
 def test_generate_over_the_api_and_the_refusals(start_client) -> None:
     client, rig = start_client
     result = _made(client, rig, mode="generate", text="A red barn in snow.", attempt="2")

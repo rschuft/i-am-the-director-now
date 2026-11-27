@@ -513,11 +513,20 @@ class StartImageRunner:
             raise StartRejected("that starting image changed on disk: make it again")
         return result.path, dict(result.record)
 
-    def discard(self, job_id: str) -> None:
-        """Remove a result once a scene started from it."""
+    def discard(self, job_id: str) -> bool:
+        """Remove a result once a scene started from it, or when the Owner closes the starting-image panel without
+        using it (W7: it no longer waits for the next launch); False when ``job_id`` is not the result shown."""
         with self._lock:
             if self._result is not None and self._result.job_id == job_id:
                 shutil.rmtree(self._result.path.parent, ignore_errors=True)
+                self._result = None
+                return True
+        return False
+
+    def forget_cleared(self) -> None:
+        """Settings > Storage cleared the previews (W7): the result whose file is gone is no longer offered."""
+        with self._lock:
+            if self._result is not None and not self._result.path.is_file():
                 self._result = None
 
     # -- commands ------------------------------------------------------------------------------

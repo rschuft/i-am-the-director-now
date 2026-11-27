@@ -781,6 +781,20 @@ class QueueClearBody(BaseModel):
     reason: Literal["stop"]
 
 
+class StartDiscardBody(BaseModel):
+    """W7: the starting-image preview the Owner did not use."""
+
+    model_config = ConfigDict(extra="forbid")
+    job_id: str = Field(pattern=r"^start_[0-9a-f]{16}$")
+
+
+class StorageCleanBody(BaseModel):
+    """W7: one Settings > Storage cleanup."""
+
+    model_config = ConfigDict(extra="forbid")
+    action: str
+
+
 class RetryBody(BaseModel):
     """Post-S13 W3: the failed direction to make again."""
 
@@ -1685,6 +1699,13 @@ def create_app(
         runner = start_runner()
         if runner.cancel() is None:
             return _json({"detail": "no starting image is being made", **runner.view()}, 409)
+        return _json(runner.view())
+
+    @app.post("/api/seed/start-image/discard")
+    def discard_start_image(body: StartDiscardBody) -> JSONResponse:
+        """W7: the Owner closed the starting-image panel without using its preview: it is removed now."""
+        runner = start_runner()
+        runner.discard(body.job_id)
         return _json(runner.view())
 
     @app.get("/api/seed/start-image/{job_id}/image.png")
