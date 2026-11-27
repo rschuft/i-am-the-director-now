@@ -18,7 +18,13 @@ operation's question, yes and no are:
 * **This scene's model** (:data:`~..models.downloads.SCENE_MODEL`): a scene that starts with identity hold through
   Ingredients needs the official LTX-2.5 transformer; No: the scene does not start.
 * **Face detection** (:data:`~..models.downloads.DETECTION`): a Cast photo or a reference picture added while the face
-  detector is missing; once per launch. Yes: the pictures waiting get their faces found after the download.
+  detector is missing, the starting image's crop proposal (``POST /api/seed/frame``) and a new scene whose crop or
+  reference pictures need faces found; once per launch (one answer for all of them). Yes: the pictures waiting get their
+  faces found after the download, the proposal is made again around the faces, a new scene starts after it. No: boxes
+  are drawn by hand and the starting image's crop is centred (the Owner drags it), never placed by face.
+* **A restored queue** (W16b): directions restored after a restart in a scene that never answered the length question
+  wait (the queue is held, :meth:`DownloadsMixin.resume_restored_queue`) until the Owner answers; yes downloads the
+  length model and then renders them with predicted lengths, no renders them at 10 s, each record saying so.
 """
 
 from __future__ import annotations
@@ -100,6 +106,17 @@ class DownloadsMixin:
 
     def models_gate(self, gates: Sequence[Gate], download: bool | None, act: Callable[[], T], *,
                     key: str | None = None, who: str | None = None) -> T | Downloading:  # fmt: skip
+        if any(g.op == dl.LENGTH and g.names for g in gates):  # the length answered: a held restored queue goes on
+            first = act
+
+            def act() -> T:  # type: ignore[no-redef]
+                self._release_length_hold()
+                return first()
+
+        return self._models_gate(gates, download, act, key=key, who=who)
+
+    def _models_gate(self, gates: Sequence[Gate], download: bool | None, act: Callable[[], T], *,
+                     key: str | None = None, who: str | None = None) -> T | Downloading:  # fmt: skip
         """Run ``act()`` now when no gate misses a model (or this runtime has no download service). Missing: without an
         answer (``download`` None) raise :class:`ModelsNeeded` with the question; with the Owner's yes start the download
         (one at a time: ``SubmissionRejected`` when one runs) and run ``act`` when every model verified, returning
@@ -113,7 +130,7 @@ class DownloadsMixin:
             raise ValueError("a declined operation is handled by its caller")
         names = [m["name"] for m in offer["models"]]
         try:
-            view = self.downloads.start(gates[0].op, act, names=names, key=key, who=who)
+            view = self.downloads.start(offer["operation"], act, names=names, key=key, who=who)
         except dl.DownloadBusy as exc:
             raise SubmissionRejected(str(exc)) from None
         except ValueError as exc:  # installed meanwhile, or the space went
@@ -153,6 +170,57 @@ class DownloadsMixin:
                 self._length_next = self._coordinator.snapshot().epoch + 1
             else:
                 self._save_declined(epoch)
+        if epoch is not None:
+            self._release_length_hold()  # the restored queue renders at 10 s now
+
+    # -- a restored queue that never answered ---------------------------------------------------------
+
+    def resume_restored_queue(self) -> bool:
+        """The launch's start of a restored queue (``resume_queue``), unless its scene never answered the length
+        question while the length model is missing: then the queue is held until the Owner answers (the page asks,
+        ``length_question``). Returns whether it was held."""
+        recovery = getattr(self, "recovery", None)
+        waiting = bool(recovery is not None and (recovery.waiting or recovery.reruns))
+        if waiting and self.needed_offer([self.length_gate(new_scene=False)]) is not None:
+            with self._lock:
+                self._length_held = True
+            _log.info("the restored queue waits for the length question (its scene never answered it)")
+            return True
+        self.resume_queue()
+        return False
+
+    def _release_length_hold(self) -> None:
+        with self._lock:
+            held, self._length_held = getattr(self, "_length_held", False), False
+        if held:
+            self.resume_queue()
+
+    def length_question(self) -> dict[str, Any] | None:
+        """The question a held restored queue asks (None: nothing is held, or its download runs)."""
+        if not getattr(self, "_length_held", False):
+            return None
+        downloads = getattr(self, "downloads", None)
+        if downloads is not None and downloads.running_for(dl.LENGTH):
+            return None
+        offer = self.needed_offer([self.length_gate(new_scene=False)])
+        if offer is None:  # installed or answered meanwhile
+            self._release_length_hold()
+        return offer
+
+    def answer_length_question(self, download: bool) -> dict[str, Any] | None:
+        """The Owner's answer for a held restored queue: yes downloads the length model and then lets the queue render
+        with predicted lengths; no renders it at 10 s (the scene's records say so). Returns the download's view, or
+        None (nothing to download, or no)."""
+        with self._lock:
+            held = getattr(self, "_length_held", False)
+            epoch = self._coordinator.snapshot().epoch
+        if not held:
+            raise SubmissionRejected("no restored direction waits for the length question")
+        if not download:
+            self.decline_length(epoch)
+            return None
+        result = self.models_gate([self.length_gate(new_scene=False)], True, lambda: None)
+        return result.view if isinstance(result, Downloading) else None
 
     def length_gate(self, *, new_scene: bool) -> Gate:
         """The length model a scene start (``new_scene``) or a direction of the current scene needs: none when every
@@ -230,6 +298,27 @@ class DownloadsMixin:
 
     # -- face detection -----------------------------------------------------------------------------
 
+    def detection_gate(self, wanted: bool) -> Gate:
+        """The face detector a new scene needs when ``wanted`` (its crop placed by face, or reference pictures whose
+        faces are found): asked unless a detector is there or the Owner said No in this launch. While its download
+        runs the start is refused (it would cut without it)."""
+        downloads = getattr(self, "downloads", None)
+        detector = getattr(self.cast, "detector", None)
+        if not wanted or downloads is None or not callable(detector) or downloads.declined(dl.DETECTION):
+            return Gate(dl.DETECTION, ())
+        if detector() is not None:
+            return Gate(dl.DETECTION, ())
+        if downloads.running_for(dl.DETECTION):
+            raise SubmissionRejected("The face detector is downloading: start the scene when it is ready (the bar at "
+                                     "the top shows it).")  # fmt: skip
+        return Gate(dl.DETECTION, (DETECTOR_MODEL,))
+
+    def rearm_detector(self) -> None:
+        """After the face detector was downloaded: the cast builds it again at its next use."""
+        rearm = getattr(self.cast, "rearm_detector", None)
+        if callable(rearm):
+            rearm()
+
     def detection_offer(self) -> dict[str, Any] | None:
         """The question a picture added without a face detector asks (None: a detector is there, the Owner said No
         in this launch, or its download runs)."""
@@ -257,9 +346,7 @@ class DownloadsMixin:
     def detect_waiting(self) -> dict[str, int]:
         """After the detector arrived: the Cast photos and the scene's reference pictures that no detector looked at
         get their faces found now (the only face chosen at once, as when they were added)."""
-        rearm = getattr(self.cast, "rearm_detector", None)
-        if callable(rearm):
-            rearm()
+        self.rearm_detector()
         photos = self.cast.detect_waiting() if callable(getattr(self.cast, "detect_waiting", None)) else 0
         pictures = self.detect_waiting_references()
         _log.info("face detection after the detector download: %d photo(s), %d reference picture(s)", photos, pictures)

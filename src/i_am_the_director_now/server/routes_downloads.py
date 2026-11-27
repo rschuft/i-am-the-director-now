@@ -55,6 +55,22 @@ def register(app: FastAPI, context: RouteContext) -> None:
             return _json({"detail": str(exc), "download": downloads.view()}, 409)
         return _json({"download": view}, 202)
 
+    @app.post("/api/downloads/length")
+    def answer_length(body: AnswerBody) -> JSONResponse:
+        """W16b: the length question of a queue restored after a restart (its scene never answered): yes downloads the
+        length model, then the queue renders with predicted lengths; no renders it at 10 s (each record says so)."""
+        if body.download is None:
+            raise HTTPException(422, "'download' is the answer: true or false")
+        rt = runtime()
+        answer = getattr(rt, "answer_length_question", None)
+        if answer is None:
+            return _json({"detail": "model downloads are not available in this runtime"}, 409)
+        try:
+            view = answer(body.download)
+        except SubmissionRejected as exc:
+            return _json({"detail": str(exc), "download": rt.download_view()}, 409)
+        return _json({"download": view, "declined": not body.download}, 202 if view is not None else 200)
+
     @app.post("/api/downloads/detection")
     def answer_detection(body: AnswerBody) -> JSONResponse:
         """The face-detection question's answer: yes downloads the detector, then the waiting pictures get their faces

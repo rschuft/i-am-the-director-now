@@ -261,6 +261,9 @@ def decode_upload(source: Path) -> Image.Image:
     return _decoded_upload(source)
 
 
+NO_DETECTOR_NOTE = "no face detector is installed"  # a centred cut, never placed by face (the page says so)
+
+
 def frame_upload(source: Path, width: int, height: int, *, detector: Any = None,
                  frame: dict[str, Any] | None = None) -> tuple[framings.Framing, list[Any]]:  # fmt: skip
     """Where an upload is cut for a ``width x height`` scene, and the faces found (largest first).
@@ -273,7 +276,7 @@ def frame_upload(source: Path, width: int, height: int, *, detector: Any = None,
     if frame is not None:
         return framings.user_framing(image.width, image.height, width, height, frame), []
     if detector is None:
-        return framings.centre_framing(image.width, image.height, width, height, note="no face detector is installed"), []
+        return framings.centre_framing(image.width, image.height, width, height, note=NO_DETECTOR_NOTE), []
     try:
         faces = list(detector.detect(image))
     except Exception as exc:  # noqa: BLE001 - the centred cut still works

@@ -134,6 +134,7 @@ class SceneRuntime(
         # nothing is asked) and a No to the length model given for the next scene (its first epoch).
         self.downloads: Any = None
         self._length_next: int | None = None
+        self._length_held = False  # a restored queue waits for the length question (W16b)
         self._reselect = reselect
         # The plain GPU bundle now adopted (the launch's, or a later selection's: a pick applied at a scene
         # start, a LoRA trained) and what Settings > Models in use reads (domain.models_in_use.ModelsContext, set by

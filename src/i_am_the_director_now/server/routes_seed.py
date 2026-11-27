@@ -12,7 +12,7 @@ from starlette.concurrency import run_in_threadpool
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.domain.runtime import ReferenceUpload
-from i_am_the_director_now.media.anchors import AnchorError
+from i_am_the_director_now.media.anchors import NO_DETECTOR_NOTE, AnchorError
 from i_am_the_director_now.server.bodies import FitModeBody, StartDiscardBody
 from i_am_the_director_now.server.forms import (
     REFERENCE_BODY_LIMIT,
@@ -47,8 +47,16 @@ def register(app: FastAPI, context: RouteContext) -> None:
         styling, the official transformer for Ingredients); a yes starts the scene after the download, a no starts it
         without (10 s segments; not held) or, for the official transformer, does not start it."""
         rt = runtime()
-        gates = [rt.length_gate(new_scene=True), rt.hold_gate(hold), rt.scene_model_gate()] \
-            if hasattr(rt, "length_gate") else []  # fmt: skip
+        gates = []
+        if hasattr(rt, "length_gate"):
+            # The crop is placed by face (Fill without a dragged window) and reference pictures get their faces found:
+            # both need the face detector (W16b; one answer per launch with the Cast's photos).
+            faces = bool(references) or (start_image is None and frame is None)
+            try:
+                gates = [rt.length_gate(new_scene=True), rt.hold_gate(hold), rt.scene_model_gate(),
+                         rt.detection_gate(faces)]  # fmt: skip
+            except SubmissionRejected as exc:
+                return 409, {"detail": str(exc)}
         if download is False and gates:
             ops = declined_ops(rt.needed_offer(gates))
             if dl.SCENE_MODEL in ops:
@@ -57,9 +65,12 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 rt.decline_length(None)
             if dl.HOLD in ops:
                 hold = False
+            if dl.DETECTION in ops:  # no: a centred crop (or the dragged one), boxes drawn by hand
+                rt.downloads.decline(dl.DETECTION)
             gates = []
         if gates and rt.needed_offer(gates) is not None:
             def start_later() -> None:  # after the download (the models are there now)
+                rt.rearm_detector()
                 rt.reselect_for_scene_model()
                 status, body = start_seed(image, prompt, direct, references, actors, hold, frame, start_image)
                 if status >= 400:
@@ -156,7 +167,11 @@ def register(app: FastAPI, context: RouteContext) -> None:
             size = (preferences["width"], preferences["height"])  # the size the next new scene renders at
         try:
             incoming.write_bytes(image)
-            return 200, rt.propose_frame(incoming, size)
+            proposal = rt.propose_frame(incoming, size)
+            # W16b: centred because no face detector is installed: the face-detection question (once per launch).
+            ask = getattr(rt, "detection_offer", None)
+            offer = ask() if ask is not None and proposal.get("note") == NO_DETECTOR_NOTE else None
+            return 200, {**proposal, **({"models_needed": offer} if offer is not None else {})}
         except AnchorError as exc:
             return 422, {"detail": f"unusable image: {exc}"}
         except SubmissionRejected as exc:

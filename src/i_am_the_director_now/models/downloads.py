@@ -123,9 +123,11 @@ OPERATIONS: dict[str, Operation] = {op.id: op for op in (
               "No: the scene does not start; choose another identity-hold mechanism or turn identity hold off in "
               "Settings, then start it.", " Nothing was installed and the scene did not start.",
               "the scene did not start"),
-    Operation(DETECTION, "Face detection", ("The waiting pictures get their face boxes when it's ready.",
-                                            "The waiting pictures get their face boxes when they're ready."),
-              "No: draw the boxes by hand.", " Nothing was installed; draw the boxes by hand.",
+    Operation(DETECTION, "Face detection",
+              ("The waiting pictures get their face boxes (and the starting image's crop its place by face) when it's "
+               "ready.", "The waiting pictures get their face boxes when they're ready."),
+              "No: draw the boxes by hand, and place the starting image's crop yourself (it is centred).",
+              " Nothing was installed; draw the boxes by hand.",
               "the waiting pictures were not looked at"),
 )}  # fmt: skip
 

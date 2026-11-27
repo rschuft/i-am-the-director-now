@@ -240,5 +240,7 @@ def start_scene_runtime(
         raise
     if warm_up:
         warm_gpu_worker(client)
-    runtime.resume_queue()  # a restored queue and re-runs go on (everything its renders use is set)
+    # A restored queue and re-runs go on (everything its renders use is set), unless the scene never answered the
+    # length question while the length model is missing: then it waits for the answer (W16b).
+    runtime.resume_restored_queue()
     return runtime

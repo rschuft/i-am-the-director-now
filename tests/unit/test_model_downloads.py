@@ -12,6 +12,7 @@ download service over the fixture models (``runtime.downloads``). No GPU, no net
 
 from __future__ import annotations
 
+import json
 import shutil
 import threading
 import time
@@ -101,13 +102,15 @@ class W16Rig(CastRig):
     ``ingredients``: the reference-sheet IC-LoRA is installed (identity hold's Ingredients mechanism) while the official
     transformer is not; the models are selected again (``reselect``, the app's reload path) from what is on disk."""
 
-    def __init__(self, root: Path, hub: FakeHub, *, ingredients: bool = False, preinstall=()) -> None:  # noqa: ANN001
+    def __init__(self, root: Path, hub: FakeHub, *, ingredients: bool = False, preinstall=(),  # noqa: ANN001
+                 detector: bool = True) -> None:  # fmt: skip
         super().__init__(root, loras=())
         self.settings = Settings(repo_root=root, port=self.settings.port, state_root=root / "state")
         shutil.copytree(REPO / "config" / "guidance", root / "config" / "guidance", dirs_exist_ok=True)
         self.hub = hub
         self.ingredients = ingredients
-        self.preinstall = tuple(preinstall)
+        # The face detector is there unless a test asks about it (W16b: a new scene's crop asks for it too).
+        self.preinstall = tuple(preinstall) + (("face-detector",) if detector else ())
         self.renderer = LengthRenderer(lambda: installed(self.settings, "duration-head"))
         self.stills = DiskStills(lambda: installed(self.settings, "flux2-klein-4b"))
         self.reselected = 0
@@ -217,6 +220,14 @@ def _answer(c, download: str):  # noqa: ANN001, ANN202
     """The new-scene form sent again with the Owner's answer (``download`` true / false)."""
     files = {"image": ("photo.jpg", _jpeg(), "image/jpeg")}
     return c.post("/api/seed", files=files, data={"seed_prompt": "she smiles", "download": download})
+
+
+def _placed_seed(c, image: bytes | None = None):  # noqa: ANN001, ANN202
+    """A new scene whose crop the Owner placed (the proposal's window sent back as the frame): no face detection."""
+    image = image if image is not None else _jpeg()
+    box = c.post("/api/seed/frame", files={"image": ("photo.jpg", image, "image/jpeg")}).json()["box"]
+    files = {"image": ("photo.jpg", image, "image/jpeg")}
+    return c.post("/api/seed", files=files, data={"seed_prompt": "she smiles", "frame": json.dumps(box)})
 
 
 def _no_command(text: str | None) -> None:
@@ -478,7 +489,7 @@ def test_a_scene_on_the_official_transformer_asks_yes_starts_it_there_and_no_doe
 
 
 def test_face_detection_asks_once_yes_finds_the_waiting_faces_and_no_leaves_the_boxes_to_draw(make_rig) -> None:
-    rig = make_rig()
+    rig = make_rig(detector=False)
     with _client(rig) as c:
         assert c.get("/").status_code == 200
         actor = next(a for a in c.post("/api/cast/actors", json={"name": "Ada"}).json()["actors"])
@@ -498,7 +509,7 @@ def test_face_detection_asks_once_yes_finds_the_waiting_faces_and_no_leaves_the_
 
 
 def test_face_detection_no_is_remembered_for_the_launch(make_rig) -> None:
-    rig = make_rig()
+    rig = make_rig(detector=False)
     with _client(rig) as c:
         assert c.get("/").status_code == 200
         actor = next(a for a in c.post("/api/cast/actors", json={"name": "Ada"}).json()["actors"])
@@ -514,10 +525,10 @@ def test_face_detection_no_is_remembered_for_the_launch(make_rig) -> None:
 
 
 def test_a_reference_picture_asks_and_yes_finds_its_faces(make_rig) -> None:
-    rig = make_rig(preinstall=("duration-head",))
+    rig = make_rig(preinstall=("duration-head",), detector=False)
     with _client(rig) as c:
         assert c.get("/").status_code == 200
-        rig.wait_published(_seed(c, prompt="she smiles").json()["revision"])
+        rig.wait_published(_placed_seed(c).json()["revision"])  # the Owner placed the crop: no face needed
         files = {"image": ("ref.png", _png_bytes(), "image/png")}
         r = c.post("/api/references", files=files, data={"label": "Ada"})
         assert r.status_code == 200 and r.json()["models_needed"]["operation"] == dl.DETECTION, r.text
@@ -596,7 +607,7 @@ def test_a_failed_download_installs_nothing_and_retry_downloads_then_runs_the_op
 
 
 def test_a_url_model_is_staged_verified_and_placed_and_a_restart_clears_its_leftovers(make_rig, hub) -> None:
-    rig = make_rig()
+    rig = make_rig(detector=False)
     with _client(rig) as c:
         assert c.get("/").status_code == 200
         downloads = rig.runtime.downloads
@@ -689,3 +700,212 @@ def test_restart_leaves_nothing_half_installed_and_starts_nothing(make_rig, hub)
         assert not downloader.staging_dir(app_path(rig.settings, "flux2-klein-4b").parent).exists()
     assert not installed(rig.settings, "flux2-klein-4b")
 
+
+
+# --- W16b: the starting image's crop, a new scene's reference pictures, a restored queue ---------------------------
+
+
+def _tall_png() -> bytes:
+    return _png_bytes((900, 1600), (90, 110, 130))  # the fake detector finds a face near the top of a portrait
+
+
+def test_the_crop_proposal_without_the_detector_asks_yes_places_it_by_face_no_leaves_it_centred(make_rig) -> None:
+    """(1) The page lets the Owner drag the crop (SeedFrame), so a no leaves the centred proposal to him; it says it
+    was not placed by face (the note)."""
+    from i_am_the_director_now.media.anchors import NO_DETECTOR_NOTE
+
+    def propose(c):  # noqa: ANN001, ANN202
+        r = c.post("/api/seed/frame", files={"image": ("tall.png", _tall_png(), "image/png")})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    rig = make_rig(detector=False)
+    with _client(rig) as c:
+        assert c.get("/").status_code == 200
+        first = propose(c)
+        assert first["reason"] == "center" and first["note"] == NO_DETECTOR_NOTE and first["faces"] == []
+        assert first["models_needed"]["operation"] == dl.DETECTION  # the face-detection question
+        assert c.post("/api/downloads/detection", json={"download": True}).status_code == 202
+        assert rig.wait_download() is None
+        again = propose(c)
+    assert again["reason"] == "faces" and len(again["faces"]) == 1 and "models_needed" not in again
+    assert again["box"]["y"] < first["box"]["y"]  # around the face near the top, not centred
+
+    rig = make_rig(detector=False)
+    with _client(rig) as c:
+        assert c.get("/").status_code == 200
+        assert "models_needed" in propose(c)
+        assert c.post("/api/downloads/detection", json={"download": False}).status_code == 200
+        declined = propose(c)  # the same once-per-launch answer: not asked again, never placed by face
+    assert declined["reason"] == "center" and declined["note"] == NO_DETECTOR_NOTE and "models_needed" not in declined
+    # The page says it plainly from the same note (web/src/framingRules.ts NO_DETECTOR_NOTE).
+    assert f'NO_DETECTOR_NOTE = "{NO_DETECTOR_NOTE}"' in (REPO / "web" / "src" / "framingRules.ts").read_text(encoding="utf-8")
+    assert not installed(rig.settings, "face-detector") and rig.detectors_built == 0  # nothing downloaded
+
+
+def _seed_with_reference(c, download: str | None = None):  # noqa: ANN001, ANN202
+    files = [("image", ("photo.jpg", _jpeg(), "image/jpeg")), ("reference", ("ada.png", _png_bytes(), "image/png"))]
+    data = {"seed_prompt": "she smiles", "references": json.dumps([{"label": "Ada", "role": "subject"}])}
+    if download is not None:
+        data["download"] = download
+    return c.post("/api/seed", files=files, data=data)
+
+
+def test_a_new_scene_with_reference_pictures_asks_for_the_detector_first(make_rig) -> None:
+    """(2) A new scene's reference pictures (and its crop placed by face) need the face detector: asked, never a
+    silent no-detector path. Yes: the scene starts after the download with the faces found; no: it starts with the
+    boxes left to draw and a centred crop."""
+    rig = make_rig(preinstall=("duration-head",), detector=False)
+    with _client(rig) as c:
+        assert c.get("/").status_code == 200
+        offer = _offer(_seed_with_reference(c))
+        assert offer["operation"] == dl.DETECTION and [m["name"] for m in offer["models"]] == ["face-detector"]
+        assert rig.runtime.snapshot().epoch == 0  # nothing started while it asks
+        r = _seed_with_reference(c, "true")
+        assert r.status_code == 202 and r.json()["download"]["operation"] == dl.DETECTION, r.text
+        assert rig.wait_download() is None
+        rig.opening()
+        person = rig.runtime.references()[0].person
+        session = rig.runtime.store.session(rig.runtime.snapshot().epoch)
+    assert person.detector == "fake-detector" and len(person.faces) == 1  # found: the scene waited for it
+    assert session.framing["reason"] == "faces"
+
+    rig = make_rig(preinstall=("duration-head",), detector=False)
+    with _client(rig) as c:
+        assert c.get("/").status_code == 200
+        assert _seed_with_reference(c).status_code == 409
+        r = _seed_with_reference(c, "false")
+        assert r.status_code == 202, r.text
+        rig.opening()
+        person = rig.runtime.references()[0].person
+        session = rig.runtime.store.session(rig.runtime.snapshot().epoch)
+        assert _seed(c, prompt="again").status_code == 202  # the answer lasts the launch: no question again
+    assert person.detector is None and person.faces == ()  # the box is the Owner's to draw
+    assert session.framing["reason"] == "center" and rig.detectors_built == 0
+    assert not installed(rig.settings, "face-detector")  # nothing downloaded
+
+
+def test_a_new_scenes_crop_placed_by_face_asks_but_a_crop_the_owner_placed_does_not(make_rig) -> None:
+    rig = make_rig(preinstall=("duration-head",), detector=False)
+    with _client(rig) as c:
+        assert c.get("/").status_code == 200
+        assert _offer(_seed(c, prompt="she smiles"))["operation"] == dl.DETECTION  # Fill, placed by face
+        r = _placed_seed(c)  # the Owner dragged the window: no face is needed
+        assert r.status_code == 202, r.text
+
+
+class QueueSite:
+    """One installation (media tree + database) whose launches restore the queue, with the app's downloads."""
+
+    def __init__(self, root: Path, hub: FakeHub) -> None:
+        from .test_scene_runtime import Site
+
+        self.site = Site(root)
+        self.settings = Settings(repo_root=root / "repo", port=8799, state_root=root / "state")
+        self.renderer = LengthRenderer(lambda: installed(self.settings, "duration-head"))
+        self.hub = hub
+
+    def start(self) -> SceneRuntime:
+        from .download_fakes import make_app_downloads
+        from .test_scene_runtime import FakeDirector
+
+        self.director = FakeDirector()
+        store = SqliteSceneStore.open(self.site.db, MediaRoots.of(self.site.media))
+        rt = SceneRuntime(director=self.director, renderer=self.renderer, media=self.site.media, gpu_bundle_id=GPU,
+                          store=store)  # fmt: skip
+        rt.downloads = make_app_downloads(self.settings, self.hub)
+        return rt
+
+
+def _restored_queue(tmp_path, hub) -> tuple[QueueSite, list[int]]:  # noqa: ANN001
+    """A scene whose head was installed (no question), two directions waiting when the app stopped, and the length
+    model gone at the next launch: the restored scene never answered the length question."""
+    from i_am_the_director_now.domain.types import Phase
+
+    from .test_scene_runtime import _published, _status
+
+    q = QueueSite(tmp_path, hub)
+    install(q.settings, "duration-head")
+    rt = q.start()
+    try:
+        _published(rt, rt.submit_seed(q.site.image))
+        q.director.gate = gate = threading.Event()  # the director is busy with the next one when the app stops
+        waiting = [rt.submit_instruction("pour the wine"), rt.submit_instruction("light the candles", direct=True)]
+        rt.wait_until(_status(waiting[0], Phase.DIRECTING), TIMEOUT)
+    finally:
+        rt.close(timeout_s=0.05)
+        gate.set()
+        rt._director_lane.thread.join(TIMEOUT)
+    app_path(q.settings, "duration-head").unlink()
+    return q, waiting
+
+
+def test_a_restored_queue_of_an_unanswered_scene_waits_for_the_length_question_yes(tmp_path, hub) -> None:
+    """(3) yes: the queue is held (nothing renders) until the Owner answers; the length model downloads and the
+    waiting directions render with predicted lengths."""
+    from .test_scene_runtime import _published
+
+    q, waiting = _restored_queue(tmp_path, hub)
+    rt = q.start()
+    try:
+        before = len(q.renderer.requests)
+        assert rt.resume_restored_queue() is True  # held
+        question = rt.length_question()
+        assert question is not None and question["operation"] == dl.LENGTH
+        assert rt.snapshot().pending_revision == waiting[0] and len(q.renderer.requests) == before  # nothing moved
+        view = rt.answer_length_question(True)
+        assert view is not None and view["operation"] == dl.LENGTH
+        assert rt.downloads.wait_idle(TIMEOUT) and rt.downloads.view() is None
+        records = [_published(rt, r) for r in waiting]
+        assert rt.length_question() is None
+    finally:
+        rt.close()
+    assert [r.recipe["length"]["source"] for r in records] == ["duration-head", "duration-head"]
+
+
+def test_a_restored_queue_of_an_unanswered_scene_no_renders_at_10s_and_says_so(tmp_path, hub) -> None:
+    from .test_scene_runtime import _published
+
+    q, waiting = _restored_queue(tmp_path, hub)
+    rt = q.start()
+    try:
+        assert rt.resume_restored_queue() is True
+        assert rt.answer_length_question(False) is None
+        records = [_published(rt, r) for r in waiting]
+        assert rt.length_question() is None
+        with pytest.raises(Exception, match="no restored direction waits"):
+            rt.answer_length_question(False)
+    finally:
+        rt.close()
+    assert [r.recipe["length"]["reason"] for r in records] == [LENGTH_DECLINED, LENGTH_DECLINED]
+    assert [r.recipe["length"]["frames"] for r in records] == [recipe.LENGTH_FALLBACK_FRAMES] * 2
+    assert q.hub.requests == []
+
+
+def test_a_restored_queue_with_the_length_model_is_not_held(tmp_path, hub) -> None:
+    from .test_scene_runtime import _published
+
+    q, waiting = _restored_queue(tmp_path, hub)
+    install(q.settings, "duration-head")  # back on disk: nothing to ask
+    rt = q.start()
+    try:
+        assert rt.resume_restored_queue() is False and rt.length_question() is None
+        assert _published(rt, waiting[-1]).recipe["length"]["source"] == "duration-head"
+    finally:
+        rt.close()
+
+
+def test_the_page_reads_and_answers_the_held_queues_question_through_the_api(make_rig) -> None:
+    """The held queue's question in /api/state and its answer route."""
+    rig = make_rig(preinstall=("duration-head",))
+    with _client(rig) as c:
+        assert c.get("/").status_code == 200
+        assert c.get("/api/state").json()["length_question"] is None
+        assert c.post("/api/downloads/length", json={"download": True}).status_code == 409  # nothing is held
+        rig.wait_published(_seed(c, prompt="she smiles").json()["revision"])
+        rig.runtime._length_held = True  # as a launch that restored an unanswered queue leaves it
+        app_path(rig.settings, "duration-head").unlink()
+        assert c.get("/api/state").json()["length_question"]["operation"] == dl.LENGTH
+        r = c.post("/api/downloads/length", json={"download": False})
+        assert r.status_code == 200 and r.json() == {"download": None, "declined": True}
+        assert c.get("/api/state").json()["length_question"] is None
