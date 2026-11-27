@@ -17,6 +17,7 @@ function pending(view: CastView | null): boolean {
   if (!view?.available) return false;
   if ((view.captions?.pending ?? 0) > 0) return true;
   if (view.training?.running) return true; // follow the training job
+  if (view.training?.download?.running) return true; // follow the download of the models it needs
   if (view.sheets?.running) return true; // follow the reference sheet job
   return (view.actors ?? []).some((a) => a.photos.some((p) => p.caption_status === "queued" || p.caption_status === "drafting"));
 }

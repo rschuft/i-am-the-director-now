@@ -53,6 +53,31 @@
   background: var(--error);
 }
 
+/* The question before a training whose models are not downloaded, and its answers. */
+.cast-train-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.cast-train-confirm p {
+  margin: 0;
+}
+
+.cast-train-confirm-models {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.cast-train-confirm-actions {
+  display: flex;
+  gap: 8px;
+}
+
 /* --- the training result ------------------------------------------------------------ */
 
 .cast-train-result {

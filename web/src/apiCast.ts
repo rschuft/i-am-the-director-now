@@ -288,6 +288,43 @@ export interface TrainingJob {
   prepared?: PreparedImages | null;
 }
 
+/** One model a training needs and has not downloaded, with the free space of the drive that will hold it. */
+export interface NeededModel {
+  name: string;
+  label: string;
+  bytes: number | null;
+  size_text: string;
+  gated: boolean;
+  drive: string;
+  free_bytes: number;
+}
+
+/** The question Train asks when the training needs models that are not downloaded (training/downloads.py). */
+export interface ModelsOffer {
+  models: NeededModel[];
+  bytes: number;
+  size_text: string;
+  enough_space: boolean;
+  text: string;
+  space_text: string | null;
+}
+
+/** The download of the models a training needs: running (bytes, %, the model), or how the last one ended. */
+export interface TrainingDownload {
+  running: boolean;
+  state: string; // downloading | verifying | failed | cancelled | dismissed
+  actor_id?: string;
+  model?: string;
+  index?: number;
+  count?: number;
+  done_bytes?: number;
+  total_bytes?: number;
+  percent?: number | null;
+  message?: string;
+  kind?: string;
+  offer?: ModelsOffer | null; // a failure asks the same question again
+}
+
 export interface TrainingView {
   available: boolean;
   running: TrainingJob | null;
@@ -296,6 +333,7 @@ export interface TrainingView {
   good_photos: number;
   paused_note: string | null;
   backgrounds?: BackgroundsView;
+  download?: TrainingDownload | null;
 }
 
 export interface CastView {
@@ -369,9 +407,15 @@ export function removeCastPhoto(photoId: string): Promise<CastView> {
   return call<CastView>(`/api/cast/photos/${encodeURIComponent(photoId)}`, { method: "DELETE", body: "{}", headers: JSON_HEADERS });
 }
 
-/** Train the actor's identity LoRA (the job runs in the background; the cast view reports it). */
-export function trainActor(actorId: string): Promise<CastView> {
-  return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/train`, { method: "POST", body: "{}", headers: JSON_HEADERS });
+/** Train the actor's identity LoRA (the job runs in the background; the cast view reports it). When the training
+ * needs models that are not downloaded the server refuses with the question (``models_needed``); ``download`` is the
+ * Owner's yes: they download first and the training starts when they verify. */
+export function trainActor(actorId: string, download = false): Promise<CastView> {
+  return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/train`, {
+    method: "POST",
+    body: JSON.stringify(download ? { download: true } : {}),
+    headers: JSON_HEADERS,
+  });
 }
 
 /** One of the actor's cropped photos becomes the reference image of their LoRA. */

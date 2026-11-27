@@ -4,6 +4,7 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly body: unknown = null, // the refusal's JSON (e.g. the models a training needs)
   ) {
     super(message);
   }
@@ -30,7 +31,7 @@ function detail(body: unknown, status: number): string {
 export async function call<T>(input: string, init?: RequestInit): Promise<T> {
   const response = await fetch(input, { credentials: "same-origin", cache: "no-store", ...init });
   const body = await readJson(response);
-  if (!response.ok) throw new ApiError(response.status, detail(body, response.status));
+  if (!response.ok) throw new ApiError(response.status, detail(body, response.status), body);
   return body as T;
 }
 

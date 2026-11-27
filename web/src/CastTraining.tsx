@@ -1,6 +1,9 @@
-// An actor's LoRA training: the panel, its progress, the prepared images and the result.
+// An actor's LoRA training: the panel, its progress, the prepared images and the result; before it, the question
+// and the download of the models the training needs when they are not on disk (training/downloads.py).
 
+import { useState } from "react";
 import {
+  ApiError,
   cancelTraining,
   type CastActor,
   type CastView,
@@ -11,11 +14,16 @@ import {
   type TrainingResult,
 } from "./api";
 import {
+  downloadFraction,
+  downloadProgressText,
   HEALTH_TEXT,
   lossPath,
   lossSummary,
   maskCaption,
+  type ModelsOfferLike,
+  modelsOfferFrom,
   movingAverage,
+  neededModelText,
   preparedHeadline,
   trainingFraction,
   trainingProgressParts,
@@ -38,8 +46,37 @@ export function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
   const mine = running && running.actor_id === actor.actor_id ? running : null;
   const last = !mine ? training?.last?.[actor.actor_id] ?? null : null;
   const set = actor.training_set;
-  const gate = trainState(set, running, actor.actor_id, Boolean(training?.available));
+  const download = training?.download ?? null;
+  const gate = trainState(set, running, actor.actor_id, Boolean(training?.available), download);
   const fraction = mine ? trainingFraction(mine) : null;
+  // The download of the models this actor's training needs: running, or how it ended (failed / cancelled).
+  const myDownload = download && download.actor_id === actor.actor_id ? download : null;
+  const downloading = myDownload?.running ? myDownload : null;
+  const failed = myDownload && !myDownload.running && myDownload.state === "failed" ? myDownload : null;
+  const ended = myDownload && !myDownload.running && myDownload.state === "cancelled" ? myDownload : null;
+  const [asked, setAsked] = useState<ModelsOfferLike | null>(null); // the question of the last Train press
+  const offer = downloading ? null : (asked ?? failed?.offer ?? null);
+  const downloadFill = downloading ? downloadFraction(downloading) : null;
+
+  // Train: the server asks first when models are missing (409 with the question); Download is the yes.
+  const train = (withDownload: boolean) =>
+    run(async () => {
+      try {
+        const next = await trainActor(actor.actor_id, withDownload);
+        setAsked(null);
+        return next;
+      } catch (err) {
+        const question = err instanceof ApiError ? modelsOfferFrom(err.body) : null;
+        if (!question || !(err instanceof ApiError)) throw err;
+        setAsked(question);
+        return err.body as CastView; // the refusal carries the cast view: nothing changed
+      }
+    });
+  // Cancel in the question: nothing is created, queued or downloaded (a failure's note is dismissed).
+  const decline = () => {
+    setAsked(null);
+    if (failed) void run(() => cancelTraining());
+  };
   return (
     <div className="cast-training" data-testid="actor-training" data-state={mine?.state ?? last?.state ?? ""}>
       <div className="cast-training-head">
@@ -47,9 +84,9 @@ export function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
           type="button"
           className="primary small"
           data-testid="actor-train"
-          disabled={busy || !gate.enabled}
+          disabled={busy || !gate.enabled || Boolean(downloading)}
           title="Train an identity LoRA from this actor's cropped, captioned photos, here on this PC"
-          onClick={() => void run(() => trainActor(actor.actor_id))}
+          onClick={() => void train(false)}
         >
           {actor.lora_id && (actor.training_result || actor.lora_id.startsWith(`${actor.actor_id}-`)) ? "Train again" : "Train LoRA"}
         </button>
@@ -58,12 +95,65 @@ export function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
             {trainingSetText(set)}
           </span>
         )}
-        {mine && (
+        {(mine || downloading) && (
           <button type="button" className="secondary small" data-testid="actor-train-cancel" disabled={busy} onClick={() => void run(() => cancelTraining())}>
             Cancel
           </button>
         )}
       </div>
+      {offer && !mine && (
+        <div className="cast-train-confirm" role="group" aria-label="Models the training needs" data-testid="actor-train-confirm" data-enough={String(offer.enough_space)}>
+          {failed && (
+            <p className="field-error" data-testid="actor-train-download-failed" data-kind={failed.kind}>
+              {failed.message}
+            </p>
+          )}
+          <p data-testid="actor-train-confirm-text">{offer.text}</p>
+          <ul className="cast-train-confirm-models">
+            {offer.models.map((m) => (
+              <li key={m.label} data-testid="actor-train-confirm-model">
+                {neededModelText(m)}
+              </li>
+            ))}
+          </ul>
+          {!offer.enough_space && offer.space_text && (
+            <p className="ref-warning" data-testid="actor-train-confirm-space">
+              {offer.space_text}
+            </p>
+          )}
+          <div className="cast-train-confirm-actions">
+            {offer.enough_space && (
+              <button type="button" className="primary small" data-testid="actor-train-confirm-download" disabled={busy} onClick={() => void train(true)}>
+                Download
+              </button>
+            )}
+            <button type="button" className="secondary small" data-testid="actor-train-confirm-cancel" disabled={busy} onClick={decline}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+      {downloading && (
+        <div className="cast-training-progress" role="status" data-testid="actor-train-download-progress" data-state={downloading.state}>
+          <span data-testid="actor-train-download-status">{downloadProgressText(downloading)}</span>
+          {downloadFill !== null && (
+            <span className="cast-training-bar" aria-hidden="true">
+              <span style={{ width: `${Math.round(downloadFill * 100)}%` }} />
+            </span>
+          )}
+          <span className="field-note">The training starts when every model is downloaded and verified; scenes keep rendering meanwhile.</span>
+        </div>
+      )}
+      {failed && !offer && (
+        <p className="field-error" data-testid="actor-train-download-failed" data-kind={failed.kind}>
+          {failed.message}
+        </p>
+      )}
+      {ended && !offer && (
+        <p className="field-note" data-testid="actor-train-download-note">
+          {ended.message}
+        </p>
+      )}
       {gate.reason && !mine && (
         <p className={set && !set.can_train ? "field-note" : "ref-warning"} data-testid="actor-train-note">
           {gate.reason}
@@ -80,7 +170,7 @@ export function TrainingPanel({ actor, view, busy, run }: TrainingPanelProps) {
           <select
             value={training.backgrounds.mode}
             data-testid="actor-train-backgrounds-mode"
-            disabled={busy || Boolean(running)}
+            disabled={busy || Boolean(running) || Boolean(download?.running)}
             title="How a training treats the photos' backgrounds: replacing or masking them keeps the LoRA from learning the places the photos were taken"
             onChange={(e) => {
               const mode = e.currentTarget.value;
