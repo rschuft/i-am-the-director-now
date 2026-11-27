@@ -164,9 +164,11 @@ def image_picks(stored: Any) -> dict[str, str]:
     from i_am_the_director_now.models import layout, picks
 
     ltx = f"{picks.LORA_ON_PREFIX}{layout.LTX_BASE}:"  # an image LoRA's switch names its model
+    ltx_strength = picks.strength_key(layout.LTX_BASE, "")  # W12: an image LoRA's strength names its model too
     return picks.subset(picks.normalized((stored or {}).get(picks.PREFERENCE_KEY)),
                         lambda k: k == picks.IMAGE_MODEL or k.startswith((picks.IMAGE_LORA_PREFIX, picks.LORA_USE_PREFIX))
-                        or (k.startswith(picks.LORA_ON_PREFIX) and not k.startswith(ltx)))  # fmt: skip
+                        or (k.startswith(picks.LORA_ON_PREFIX) and not k.startswith(ltx))
+                        or (k.startswith(picks.STRENGTH_PREFIX) and not k.startswith(ltx_strength)))  # fmt: skip
 
 
 def follow_events(events: Path, offset: int, handle: Callable[[dict[str, Any]], None]) -> int:

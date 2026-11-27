@@ -264,8 +264,9 @@ def used_pick_keys(name: str) -> Callable[[str], bool]:
     if name == "director":
         return lambda key: key == DIRECTOR_SLOT
     ltx_switch = f"{picks_module.LORA_ON_PREFIX}{layout.LTX_BASE}:"
+    ltx_strength = picks_module.strength_key(layout.LTX_BASE, "")  # W12: a strength set in the app
     return lambda key: key in LTX_SLOTS or key == picks_module.VIDEO_MODEL or key.startswith(
-        (picks_module.LORA_KIND_PREFIX, ltx_switch))  # fmt: skip
+        (picks_module.LORA_KIND_PREFIX, ltx_switch, ltx_strength))  # fmt: skip
 
 
 def select_ingredients_bundle(settings: Settings, *, disabled: frozenset[str] | None = None,

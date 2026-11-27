@@ -19,6 +19,7 @@ with in :data:`PICKS_ENV` (canonical JSON), exactly like ``IATDN_DISABLE_OVERRID
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -47,6 +48,15 @@ LORA_ON_PREFIX = "lora-on:"
 # LoRAs keep ``lora-on:``.
 LORA_USE_PREFIX = "lora-use:"
 ON, OFF = "on", "off"
+# (the Owner's decision of 2026-11-27: "I need the strength to be adjustable in the app, not with flat files.")
+# A LoRA's strength set in the app: ``lora-strength:<base>:<name>`` -> the number as text (an LTX LoRA's base is
+# ``ltx-2.5``, an image LoRA's its image model), and an actor's LoRA by actor, ``actor-strength:<actor id>``, so that it
+# carries over to the actor's next trained LoRA. Without one, the LoRA's file (``manifest.toml`` / ``image-model.toml``)
+# gives it, else the default. The app's value is canonical text (:func:`strength_text`); the GPU worker reads the same
+# text from :data:`PICKS_ENV` and so applies exactly the stored value.
+STRENGTH_PREFIX = "lora-strength:"
+ACTOR_STRENGTH_PREFIX = "actor-strength:"
+STRENGTH_MIN, STRENGTH_MAX, STRENGTH_STEP = -2.0, 2.0, 0.05
 _KEY_RE = re.compile(r"^[^\x00-\x1f]{1,240}$")
 MAX_NAME = 200
 
@@ -100,6 +110,74 @@ def switches(picks: Mapping[str, str], base: str) -> dict[str, bool]:
     """The LoRAs of ``base`` switched on (True) or off (False) by hand, by name."""
     prefix = f"{LORA_ON_PREFIX}{base}:"
     return {k[len(prefix):]: v == ON for k, v in normalized(picks).items() if k.startswith(prefix) and v in (ON, OFF)}
+
+
+def strength_key(base: str, name: str) -> str:
+    """A LoRA's strength set in the app."""
+    return f"{STRENGTH_PREFIX}{base}:{name}"
+
+
+def actor_strength_key(actor_id: str) -> str:
+    """An actor's LoRA strength set in the app (whichever LoRA the actor has)."""
+    return f"{ACTOR_STRENGTH_PREFIX}{actor_id}"
+
+
+def is_strength_key(key: str) -> bool:
+    return key.startswith((STRENGTH_PREFIX, ACTOR_STRENGTH_PREFIX))
+
+
+def checked_strength(value: Any) -> float:
+    """A strength the app may store: a finite number, clamped to :data:`STRENGTH_MIN`..:data:`STRENGTH_MAX`.
+    Raises ValueError for anything else (a bool, text, NaN or infinity)."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError("a LoRA strength is a number")
+    value = float(value)
+    if not math.isfinite(value):
+        raise ValueError("a LoRA strength is a finite number")
+    return min(STRENGTH_MAX, max(STRENGTH_MIN, value))
+
+
+def strength_text(value: float) -> str:
+    """The stored text of a strength (exact: ``float(strength_text(x)) == x``)."""
+    return repr(float(value))
+
+
+def strength_value(text: Any) -> float | None:
+    """A stored strength, or None when there is none or it cannot be read (then the file's value applies)."""
+    if not isinstance(text, str):
+        return None
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    if not math.isfinite(value) or not STRENGTH_MIN <= value <= STRENGTH_MAX:
+        return None
+    return value
+
+
+def strengths(picks: Mapping[str, str], base: str) -> dict[str, float]:
+    """The strengths set in the app for the LoRAs of ``base``, by LoRA name."""
+    prefix = f"{STRENGTH_PREFIX}{base}:"
+    out = {}
+    for key, text in normalized(picks).items():
+        value = strength_value(text) if key.startswith(prefix) else None
+        if value is not None:
+            out[key[len(prefix):]] = value
+    return out
+
+
+def with_actor_strengths(video: Mapping[str, str], stored: Mapping[str, str], actor_loras: Iterable[tuple[str, str]],
+                         base: str) -> dict[str, str]:  # fmt: skip
+    """The video picks a selection uses: ``video`` with each actor's strength (``actor-strength:<actor>`` among the
+    ``stored`` picks) written as the strength of the LoRA that actor has now (``actor_loras``: ``(actor id, LoRA
+    id)`` pairs). An actor's strength wins over one set for the LoRA itself; the GPU worker gets the result."""
+    out = dict(video)
+    stored = normalized(stored)
+    for actor_id, lora_id in sorted(actor_loras):
+        value = strength_value(stored.get(actor_strength_key(actor_id)))
+        if value is not None and lora_id:
+            out[strength_key(base, lora_id)] = strength_text(value)
+    return out
 
 
 def order(names: Iterable[str]) -> list[str]:

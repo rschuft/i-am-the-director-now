@@ -115,6 +115,7 @@ from i_am_the_director_now.models.lora import (
     collect_loras,
     lora_dir,
     transformer_model_keys,
+    with_strength,
 )
 from i_am_the_director_now.models.manifest import DIRECTOR, LTX
 from i_am_the_director_now.models.picks import LORA_KIND_PREFIX
@@ -722,7 +723,9 @@ def select_lora_slot(
             folder = where[id(c)]
             by_default = switched.get(c.name) is None
             reports.append(SlotReport(f"{c.group}/{c.name}", OFF, c.files,
-                                      SWITCHED_OFF_DEFAULT if by_default else SWITCHED_OFF, kind=c.lora.kind,  # type: ignore[union-attr]
+                                      SWITCHED_OFF_DEFAULT if by_default else SWITCHED_OFF,
+                                      {"strength": c.lora.file_strength},  # type: ignore[union-attr]  # W12: its file's
+                                      kind=c.lora.kind,  # type: ignore[union-attr]
                                       move_to=legacy_lora_move(models, folder, c.name, c.lora.kind),  # type: ignore[union-attr]
                                       where=layout.shown(folder.path / c.name, models), source=folder.source))  # fmt: skip
         loras, entries = apply_limits(candidates, (), kind_picks)
@@ -764,6 +767,10 @@ def select_lora_slot(
         reports += [SlotReport(f"trained/{e.name}", SELECTED if e.status == "selected" else REJECTED, e.files, e.reason,
                                e.manifest, format=e.format, kind=e.kind, source=TRAINED_SLOT,
                                where=trained_where.get(id(c))) for c, e in entries]  # fmt: skip
+    # W12: a strength set in the app (``lora-strength:ltx-2.5:<id>``; an actor's is written there by the app) wins
+    # over the file's; the GPU worker selects with the same picks, so it fuses exactly that value.
+    chosen = picks_module.strengths(picks or {}, layout.LTX_BASE)
+    loras = tuple(with_strength(lora, chosen.get(lora.id)) for lora in loras)
     return loras, tuple(reports)
 
 

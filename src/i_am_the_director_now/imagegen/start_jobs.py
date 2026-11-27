@@ -252,7 +252,8 @@ def green_choice(found: detect.ImageModels, picks: dict[str, str]) -> detect.Cho
     chosen = found.choose((GREEN_FAMILY,), recipe.FAST_STEPS, {**picks, detect.IMAGE_MODEL_PICK: model.id}, detect.FIT)
     if chosen is None or chosen.model.id != model.id:
         return None
-    lora = found.outpaint_loras(model)[0]
+    lora = detect.with_app_strength(found.outpaint_loras(model)[0], picks)  # W12: a strength set in the app wins
+    assert lora is not None
     notes = list(chosen.notes)
     if wanted is not None and wanted != model.id:
         notes.append(f"Fit's outpaint uses {model.id} with its outpaint LoRA {lora.id} (the picked image model "
@@ -779,7 +780,8 @@ class StartImageRunner:
             live.record.update(live.fit.record(), fit_mode=OUTPAINT, source_sha256=live.source_sha256, fit_path="green",
                                outpaint={"fill": list(recipe.OUTPAINT_FILL), "max_margin": self.fit_green_max_margin,
                                          "passes": [p.record() for p in passes], "source": recipe.OUTPAINT_SOURCE,
-                                         "lora_strength": recipe.OUTPAINT_LORA_STRENGTH},
+                                         "lora_strength": next((x["strength"] for x in loras if x["role"] == detect.OUTPAINT),
+                                                               recipe.OUTPAINT_LORA_STRENGTH)},  # W12: as fused
                                edit_size=list(passes[-1].canvas))  # fmt: skip
         elif live.mode == FIT:
             assert live.fit is not None

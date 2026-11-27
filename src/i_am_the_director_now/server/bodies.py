@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
 
 import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.coordinator import MAX_TEXT_CHARS
@@ -126,6 +126,15 @@ class ModelPickBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     key: str = Field(min_length=1, max_length=80)
     choice: str | None = Field(default=None, min_length=1, max_length=200)
+
+
+class LoraStrengthBody(BaseModel):
+    """W12: a LoRA's strength set in the app (null: "Reset", the LoRA's file or the default applies). The number is
+    checked and clamped to -2..2 by the runtime (``models.picks.checked_strength``)."""
+
+    model_config = ConfigDict(extra="forbid")
+    key: str = Field(min_length=1, max_length=240)
+    value: StrictFloat | StrictInt | None
 
 
 class ReferenceEdit(BaseModel):

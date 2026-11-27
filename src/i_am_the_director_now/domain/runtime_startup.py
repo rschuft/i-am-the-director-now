@@ -11,10 +11,12 @@ from typing import Any
 
 from i_am_the_director_now.domain.runtime_bundles import (
     GpuSelection,
+    actor_lora_pairs,
     identity_hold_options,
     identity_loras_of,
     official_checker,
     picks_subset,
+    video_selection_picks,
 )
 from i_am_the_director_now.domain.runtime_core import SceneRuntime
 from i_am_the_director_now.domain.runtime_ports import FFmpegMedia, ServiceDirector
@@ -139,9 +141,12 @@ def start_scene_runtime(
     def save_picks(picks: dict[str, str]) -> None:
         scene_store.save_preferences({model_picks.PREFERENCE_KEY: picks})
 
+    def actor_loras() -> list[tuple[str, str]]:  # W12: an actor's LoRA strength is kept by actor
+        return actor_lora_pairs(scene_store)
+
     try:
         launch_picks = stored_picks()
-        video_picks = picks_subset(launch_picks, "ltx")
+        video_picks = video_selection_picks(launch_picks, actor_loras())
         try:
             gpu = select_bundle(settings, "ltx", disabled=disabled, picks=video_picks)
         except (BundleUnavailableError, ValueError, OSError) as exc:
@@ -168,10 +173,11 @@ def start_scene_runtime(
         raise
     director = ServiceDirector(service)
 
-    def reselect() -> GpuSelection:
+    def reselect(picks: dict[str, str] | None = None) -> GpuSelection:
         """The models selected again (a trained LoRA was added), as at launch; with the
-        Owner's current video picks."""
-        picks = picks_subset(stored_picks(), "ltx")
+        Owner's current video picks (``picks``: these instead, W12's strength change keeps the other picks)."""
+        if picks is None:
+            picks = video_selection_picks(stored_picks(), actor_loras())
         again = select_bundle(settings, "ltx", disabled=disabled, picks=picks)
         options = identity_hold_options(settings, again, disabled, picks)
         record_lora_detections(store, again)
@@ -179,7 +185,8 @@ def start_scene_runtime(
         return GpuSelection(again.bundle_id, identity_loras_of(again), options, report, picks, dict(options.bundles))
 
     models = ModelsContext(settings, disabled, stored_picks, save_picks, service.selection, service.fallback_reason,
-                           dict(hold.bundles), gpu.bundle_id, dict(video_picks), reselect)  # fmt: skip
+                           dict(hold.bundles), gpu.bundle_id, dict(video_picks), reselect,
+                           actor_loras=actor_loras)  # fmt: skip
     cast = None
     try:
         cast = start_cast(settings, store, captioner=director)

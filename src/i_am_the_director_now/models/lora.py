@@ -64,7 +64,7 @@ import os
 import re
 import tomllib
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -468,6 +468,15 @@ class LoraIdentity:
     format: LoraFormat = field(compare=False)
     fuse_rule: str = recipe.LORA_FUSE_RULE
     detected: tuple[tuple[str, str], ...] = field(default=(), compare=False)  # field -> evidence
+    # W12: the strength its file gives (its manifest.toml's; None: the file gives none, DEFAULT_STRENGTH), and whether
+    # ``strength`` is the app's setting instead (:func:`with_strength`).
+    file_strength: float | None = field(default=None, compare=False)
+    strength_set: bool = field(default=False, compare=False)
+
+    @property
+    def strength_from(self) -> str:
+        """Where its strength comes from: "app" (set in the app), "file" (its manifest.toml), or "default"."""
+        return "app" if self.strength_set else "file" if self.file_strength is not None else "default"
 
     def identity_entry(self) -> list[Any]:
         return [self.id, self.ref, self.bytes, self.sha256, float(self.strength), self.kind, self.format.descriptor,
@@ -475,7 +484,8 @@ class LoraIdentity:
 
     def to_json(self) -> dict[str, Any]:
         data = {"id": self.id, "ref": self.ref, "bytes": self.bytes, "sha256": self.sha256,
-                "strength": float(self.strength), "kind": self.kind, "base_model": self.base_model,
+                "strength": float(self.strength), "strength_from": self.strength_from,
+                "kind": self.kind, "base_model": self.base_model,
                 "base_model_verified": False, "trigger": self.trigger, "format": self.format.descriptor,
                 "fuse_rule": self.fuse_rule, "dither_seed": recipe.LORA_DITHER_SEED,
                 "extras": list(self.format.extras)}  # fmt: skip
@@ -548,7 +558,19 @@ def _identity(lora_id: str, path: Path, manifest: dict[str, Any] | None,
         id=lora_id, ref=ref, path=path, bytes=os.stat(path).st_size, sha256=sha256(path), strength=found.strength,
         kind=found.kind, base_model=found.base_model, trigger=found.trigger, format=fmt,
         detected=tuple(sorted(found.evidence.items())),
+        file_strength=float(manifest["strength"]) if manifest and "strength" in manifest else None,
     )  # fmt: skip
+
+
+def with_strength(lora: LoraIdentity, strength: float | None) -> LoraIdentity:
+    """``lora`` at the strength set in the app (W12; None: its file's, else the default). The strength is part of
+    the bundle id (:meth:`LoraIdentity.identity_entry`), so a change selects another bundle."""
+    if strength is None:
+        if not lora.strength_set:
+            return lora
+        file = lora.file_strength
+        return replace(lora, strength=DEFAULT_STRENGTH if file is None else file, strength_set=False)
+    return replace(lora, strength=float(strength), strength_set=True)
 
 
 def _validate_folder(

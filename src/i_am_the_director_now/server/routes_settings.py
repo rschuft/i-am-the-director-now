@@ -12,6 +12,7 @@ from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.server.bodies import (
     HoldBody,
     IdentityHoldBody,
+    LoraStrengthBody,
     ModelPickBody,
     NextSceneBody,
     PreferencesPatch,
@@ -156,6 +157,21 @@ def register(app: FastAPI, context: RouteContext) -> None:
             return _json({"detail": "model picks are not available in this runtime"}, 409)
         try:
             view = setter(body.key, body.choice)
+        except SubmissionRejected as exc:
+            return _json({"detail": str(exc)}, 409)
+        except RuntimeError:
+            raise HTTPException(503, "the scene runtime is not running") from None
+        return _json({"models": view})
+
+    @app.put("/api/settings/lora-strength")
+    def put_lora_strength(body: LoraStrengthBody) -> JSONResponse:
+        """W12: a LoRA's strength set in the app (null: Reset)."""
+        rt = runtime()
+        setter = getattr(rt, "set_lora_strength", None)
+        if setter is None:
+            return _json({"detail": "LoRA strengths are not available in this runtime"}, 409)
+        try:
+            view = setter(body.key, body.value)
         except SubmissionRejected as exc:
             return _json({"detail": str(exc)}, 409)
         except RuntimeError:

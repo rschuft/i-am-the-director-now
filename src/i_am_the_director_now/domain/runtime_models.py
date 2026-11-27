@@ -344,6 +344,82 @@ class ModelsMixin:
         _startup_log.info("model picks applied at a scene start: GPU bundle %s", selection.bundle_id)
         return True
 
+    def _apply_strengths(self, why: str) -> bool:
+        """W12: a LoRA strength set in the app applies from the next segment. The GPU models are selected again with
+        the adopted picks and every strength as set now (a pending pick stays pending until the next scene start), the
+        new bundle and its variants are adopted (the old ones stay known, so a render still running on them finishes
+        with its strength), and the coordinator renders the next segment on the new bundle (``GpuBundleRequested``:
+        applied when no transaction is active; the GPU client switches the worker before that render). A failed
+        selection keeps the current models (logged; the next scene start selects again). Returns whether it applied."""
+        ctx = self.models_context
+        if ctx is None or ctx.reselect is None:
+            return False
+        picks = ctx.strength_picks()
+        if picks == ctx.adopted_picks:
+            return False
+        previous_plain, previous_picks = self._plain_bundle, dict(ctx.adopted_picks)
+        try:
+            selection = ctx.reselect(picks)
+        except Exception as exc:  # noqa: BLE001 - the current models stay; the next scene start selects again
+            _startup_log.warning("LoRA strength not applied (the current models stay): %s", str(exc).splitlines()[0][:300])
+            return False
+        from i_am_the_director_now.models import picks as model_picks
+
+        previous = {previous_plain: ((model_picks.PICKS_ENV, model_picks.to_env(previous_picks)),)} \
+            if previous_plain and previous_plain != selection.bundle_id else {}  # fmt: skip
+        self._adopt_selection(selection, why, keep=True, previous=previous)
+        if ctx.dirty:  # the picks still waiting for the next scene start, planned again on the new strengths
+            try:
+                ctx.planned = ctx.reselect()
+                ctx.remember(ctx.planned)
+            except Exception:  # noqa: BLE001 - shown as not selected; the next scene start tries again
+                ctx.planned = None
+        target = self._scene_target() if self.hold_bundles is not None else selection.bundle_id
+        self._deliver(GpuBundleRequested(target, why, self._clock(), tuple(self.identity_loras),
+                                         self._cast_bundles_now()))  # fmt: skip
+        _startup_log.info("LoRA strength applied from the next segment: GPU bundle %s (%s)", target, why)
+        return True
+
+    def cast_loras_changed(self) -> bool:
+        """W12: after a Cast change: an actor's LoRA strength follows the LoRA the actor has now (from the next
+        segment), and the strength of an actor that no longer exists is forgotten. Returns whether it applied."""
+        ctx = self.models_context
+        rows = getattr(getattr(self.cast, "rows", None), "actors", None)
+        if ctx is None or rows is None:
+            return False
+        from i_am_the_director_now.models import picks as model_picks
+
+        try:
+            actors = {a["actor_id"] for a in rows()}
+        except Exception:  # noqa: BLE001 - nothing is forgotten when the cast cannot be read
+            actors = None
+        if actors is not None:
+            with ctx.lock:
+                stored = ctx.picks()
+                gone = [k for k in stored if k.startswith(model_picks.ACTOR_STRENGTH_PREFIX)
+                        and k[len(model_picks.ACTOR_STRENGTH_PREFIX):] not in actors]  # fmt: skip
+                if gone:
+                    ctx.save_picks({k: v for k, v in stored.items() if k not in gone})
+        return self._apply_strengths("an actor's LoRA changed")
+
+    def set_lora_strength(self, key: str, value: Any) -> dict[str, Any]:
+        """W12: store (``value``) or remove (None: "Reset") a LoRA strength set in the app, checked and clamped to the
+        range. A video LoRA's (or an actor's) applies from the next segment (:meth:`_apply_strengths`), an image
+        LoRA's at the next image job (which reads the stored picks). Returns Settings > Models in use."""
+        from i_am_the_director_now.domain import models_in_use as miu
+
+        self._check_open()
+        ctx = self.models_context
+        if ctx is None:
+            raise SubmissionRejected("LoRA strengths are not available in this runtime")
+        try:
+            _, applies = miu.set_strength(ctx, key, value)
+        except miu.PickRejected as exc:
+            raise SubmissionRejected(str(exc)) from None
+        if applies == miu.NEXT_SEGMENT:
+            self._apply_strengths(f"LoRA strength {key} " + ("reset" if value is None else "set"))
+        return self.models_in_use()
+
     def _cast_bundles_now(self) -> dict[str, dict[tuple[str, ...], str]] | None:
         """A copy of the per-cast bundles the runtime knows, for the coordinator."""
         with self._lock:
@@ -484,7 +560,11 @@ class ModelsMixin:
         bundle = None if ctx is None else ctx.bundles.get(bundle_id)
         if bundle is None:
             return None
-        return {"bundle_id": bundle_id, "picks": dict(bundle.picks), "notes": bundle.selection_notes()}
+        # W12: each fused LoRA with the strength this render used and where it came from (the bundle id changes with
+        # it; ``picks`` holds the switches and the strengths set in the app).
+        loras = [{"id": lora.id, "kind": lora.kind, "strength": float(lora.strength),
+                  "strength_from": getattr(lora, "strength_from", None)} for lora in getattr(bundle, "loras", ())]  # fmt: skip
+        return {"bundle_id": bundle_id, "picks": dict(bundle.picks), "notes": bundle.selection_notes(), "loras": loras}
 
     def _identity_hold_plan(self, job: Any, sent: Sequence[ReferenceInput],
                             dropped: Sequence[dict[str, Any]]) -> tuple[dict[str, Any] | None, dict[str, Any]]:  # fmt: skip

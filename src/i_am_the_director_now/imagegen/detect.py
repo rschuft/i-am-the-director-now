@@ -415,10 +415,24 @@ class ImageModels:
                 other = chosen.get(x.role)
                 why = f"another {ROLE_WORDS.get(x.role, x.role)} LoRA is used ({other.id if other else 'none'})"
             skipped.append((x.id, why))
-        return Chosen(model, chosen[CAMERA_ANGLES], chosen[FAST_SAMPLING], tuple(notes), extra, use, tuple(skipped))
+        return Chosen(model, with_app_strength(chosen[CAMERA_ANGLES], picks),
+                      with_app_strength(chosen[FAST_SAMPLING], picks), tuple(notes),
+                      tuple(with_app_strength(x, picks) for x in extra), use, tuple(skipped))  # fmt: skip
 
 
 ROLE_WORDS = {CAMERA_ANGLES: "camera-angle", FAST_SAMPLING: "fast-sampling", OTHER_ROLE: "other", OUTPAINT: "outpaint"}
+
+
+def with_app_strength(lora: ImageLora | None, picks: Mapping[str, str] | None) -> ImageLora | None:
+    """``lora`` at the strength set in the app (W12: ``lora-strength:<model>:<id>``), which wins over its
+    ``image-model.toml`` strength and its role's recipe strength; unchanged without one. A job reads the stored picks
+    when it starts, so a change applies from the next image job."""
+    from i_am_the_director_now.models import picks as picks_module
+
+    if lora is None:
+        return None
+    value = picks_module.strength_value((picks or {}).get(picks_module.strength_key(lora.base, lora.id)))
+    return lora if value is None else replace(lora, strength=value)
 
 
 def switch_key(lora: ImageLora) -> str:

@@ -57,13 +57,14 @@ class ObservedMixin:
     def _on_bundle_requested(self, ev: GpuBundleRequested) -> None:
         if not isinstance(ev.bundle_id, str) or not ev.bundle_id:
             raise SubmissionRejected("a GPU bundle id is required")
-        loras = self._loras if ev.identity_loras is None else {lora.id: lora for lora in ev.identity_loras}
-        cast_bundles = self._cast_bundles if ev.cast_bundles is None else ev.cast_bundles
+        now_loras, now_cast = self._next_models if self._next_models is not None else (self._loras, self._cast_bundles)
+        loras = now_loras if ev.identity_loras is None else {lora.id: lora for lora in ev.identity_loras}
+        cast_bundles = now_cast if ev.cast_bundles is None else ev.cast_bundles
         problem = bindings.cast_bundles_problem(cast_bundles, ev.bundle_id, loras)
         if problem is not None:
             raise SubmissionRejected(problem)
         self._next_gpu_bundle = ev.bundle_id
-        self._loras, self._cast_bundles = loras, cast_bundles  # the models were re-selected
+        self._next_models = (loras, cast_bundles)  # the models were re-selected: they land with the bundle
         self._emit("gpu.bundle_requested", None, bundle_id=ev.bundle_id, reason=ev.reason)
         self._apply_bundle()
 
@@ -99,6 +100,8 @@ class ObservedMixin:
         if wanted is None or self._active is not None:
             return
         self._next_gpu_bundle = None
+        if self._next_models is not None:  # W12: a render still running kept the models it was dispatched with
+            (self._loras, self._cast_bundles), self._next_models = self._next_models, None
         if wanted != self._gpu_bundle:
             previous, self._gpu_bundle = self._gpu_bundle, wanted
             self._emit("gpu.bundle", None, bundle_id=wanted, previous=previous)

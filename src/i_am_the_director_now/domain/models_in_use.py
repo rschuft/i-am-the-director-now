@@ -74,6 +74,13 @@ class PickRejected(ValueError):
 
 
 LTX_SWITCH = f"{picks_module.LORA_ON_PREFIX}{layout.LTX_BASE}:"  # an image LoRA's switch names its model (L6)
+LTX_STRENGTH = picks_module.strength_key(layout.LTX_BASE, "")  # W12: an LTX LoRA's strength set in the app
+NEXT_SEGMENT, NEXT_IMAGE_JOB = "the next segment", "the next image job"
+# W12: what a strength control says (the Owner's decision of 2026-11-27: the strength is adjusted in the app).
+STRENGTH_RELOAD_NOTE = ("Changing it reloads the video model at the next segment, so that segment starts later. "
+                        "A render already running keeps its strength.")  # fmt: skip
+STRENGTH_IMAGE_NOTE = "A change applies from the next image job; a job already running keeps its strength."
+STRENGTH_FROM = {"app": "set here", "file": "from the LoRA's file", "default": "default"}
 ROLE_NAMES = {"reference-sheet": "Ingredients", "reference-adapter": "MSR", "identity": "actor identity",
               "camera-angles": "camera-angle", "fast-sampling": "fast-sampling", "other": "other",
               "outpaint": "outpaint"}  # fmt: skip
@@ -83,13 +90,14 @@ def is_video_key(key: str) -> bool:
     from i_am_the_director_now.models.overrides import LTX_SLOTS
 
     return key in LTX_SLOTS or key == picks_module.VIDEO_MODEL or key.startswith((picks_module.LORA_KIND_PREFIX,
-                                                                                    LTX_SWITCH))  # fmt: skip
+                                                                                    LTX_SWITCH, LTX_STRENGTH))  # fmt: skip
 
 
 def is_image_key(key: str) -> bool:
     return key == picks_module.IMAGE_MODEL or key.startswith((picks_module.IMAGE_LORA_PREFIX,
                                                               picks_module.LORA_USE_PREFIX)) or (
-        key.startswith(picks_module.LORA_ON_PREFIX) and not key.startswith(LTX_SWITCH))  # fmt: skip
+        key.startswith(picks_module.LORA_ON_PREFIX) and not key.startswith(LTX_SWITCH)) or (
+        key.startswith(picks_module.STRENGTH_PREFIX) and not key.startswith(LTX_STRENGTH))  # fmt: skip
 
 
 def is_switch_key(key: str) -> bool:
@@ -123,12 +131,26 @@ class ModelsContext:
     planned: Any = None  # a GpuSelection with picks not applied yet (the next scene adopts them)
     director_planned: Any = None  # the director SelectedBundle the next launch would use (None: the running one)
     lock: threading.RLock = field(default_factory=threading.RLock)
+    # W12: the cast's (actor id, LoRA id) pairs now: an actor's LoRA strength is kept by actor and selected as the
+    # strength of the LoRA that actor has (None: no cast).
+    actor_loras: Callable[[], Any] | None = None
 
     def picks(self) -> dict[str, str]:
         return picks_module.normalized(self.load_picks())
 
     def video_picks(self) -> dict[str, str]:
-        return picks_module.subset(self.picks(), is_video_key)
+        """The video picks a selection now would use (the actors' strengths written per LoRA)."""
+        stored = self.picks()
+        pairs = self.actor_loras() if self.actor_loras is not None else ()
+        return picks_module.with_actor_strengths(picks_module.subset(stored, is_video_key), stored, pairs,
+                                                 layout.LTX_BASE)  # fmt: skip
+
+    def strength_picks(self) -> dict[str, str]:
+        """The picks a strength change selects with now (W12: it applies from the next segment): the adopted picks,
+        with every LoRA strength as set now. Every other pick stays pending until the next scene start."""
+        current = {k: v for k, v in self.video_picks().items() if picks_module.is_strength_key(k)}
+        kept = {k: v for k, v in self.adopted_picks.items() if not picks_module.is_strength_key(k)}
+        return {**kept, **current}
 
     def remember(self, selection: Any) -> None:
         for bundle in getattr(selection, "bundles", {}).values():
@@ -229,6 +251,8 @@ def _switch(key: str, on: bool, default_on: bool, picks: Mapping[str, str], appl
 def set_pick(ctx: ModelsContext, key: str, choice: str | None) -> dict[str, str]:
     """Store (``choice``) or clear (None) one pick; returns the stored picks. Refuses a key that is no picker now and
     a choice that is no current candidate."""
+    if picks_module.is_strength_key(key):
+        raise PickRejected("a LoRA strength is set with its strength control (PUT /api/settings/lora-strength)")
     keys: set[str] | None = None
     if choice is not None and is_switch_key(key):
         if choice not in (picks_module.ON, picks_module.OFF):
@@ -262,6 +286,64 @@ def set_pick(ctx: ModelsContext, key: str, choice: str | None) -> dict[str, str]
             stored[key] = choice
         ctx.save_picks(stored)
         return stored
+
+
+def video_lora_names(ctx: ModelsContext) -> set[str]:
+    """Every LTX LoRA a strength can be set for now: the ones the current (or planned) selection loaded, and the
+    switched-off ones of its LoRA folders."""
+    names: set[str] = set()
+    for bundle in (ctx.bundles.get(ctx.plain), ctx.planned.bundles.get(ctx.planned.bundle_id) if ctx.planned else None):
+        if bundle is None:
+            continue
+        for lora in (*getattr(bundle, "loras", ()), *getattr(bundle, "cast_loras", ()),
+                     getattr(bundle, "reference_sheet", None), getattr(bundle, "reference_adapter", None)):  # fmt: skip
+            if lora is not None:
+                names.add(lora.id)
+        for s in getattr(bundle, "slots", ()):
+            if s.status == "off" and s.slot.startswith(("lora/", "trained/")):
+                names.add(s.slot.rsplit("/", 1)[1].removesuffix(".safetensors"))
+    return names
+
+
+def set_strength(ctx: ModelsContext, key: str, value: Any) -> tuple[dict[str, str], str]:
+    """Store (``value``) or remove (None: "Reset") a LoRA strength set in the app (W12); returns the stored picks and
+    when it applies. ``value`` is checked and clamped to the range (``picks.checked_strength``). Refuses a key that
+    names no LoRA (or no actor with a LoRA) now."""
+    if value is not None:
+        try:
+            value = picks_module.checked_strength(value)
+        except ValueError as exc:
+            raise PickRejected(str(exc)) from None
+    actor_lora = None
+    if key.startswith(picks_module.ACTOR_STRENGTH_PREFIX):
+        actor = key[len(picks_module.ACTOR_STRENGTH_PREFIX):]
+        actor_lora = next((lora_id for lora_id, a in actors_of(ctx).items() if a == actor), None)
+        if actor_lora is None:
+            raise PickRejected(f"the actor {actor!r} has no LoRA whose strength could be set")
+        applies = NEXT_SEGMENT
+    elif key.startswith(LTX_STRENGTH):
+        name = key[len(LTX_STRENGTH):]
+        if name not in video_lora_names(ctx):
+            raise PickRejected(f"there is no video LoRA {name!r}")
+        applies = NEXT_SEGMENT
+    elif key.startswith(picks_module.STRENGTH_PREFIX):
+        from i_am_the_director_now.imagegen import detect
+
+        if key not in {picks_module.strength_key(x.base, x.id) for x in detect.installed(ctx.settings).loras}:
+            raise PickRejected(f"there is no image LoRA {key[len(picks_module.STRENGTH_PREFIX):]!r}")
+        applies = NEXT_IMAGE_JOB
+    else:
+        raise PickRejected("a strength key is lora-strength:<model>:<name> or actor-strength:<actor id>")
+    with ctx.lock:
+        stored = ctx.picks()
+        if actor_lora is not None:  # one value per LoRA: the actor's replaces one set for the LoRA itself
+            stored.pop(picks_module.strength_key(layout.LTX_BASE, actor_lora), None)
+        if value is None:
+            stored.pop(key, None)
+        else:
+            stored[key] = picks_module.strength_text(value)
+        ctx.save_picks(stored)
+        return stored, applies
 
 
 # --- the view ------------------------------------------------------------------------------------------------------
@@ -486,11 +568,52 @@ def _hold_state(kind: str, is_fused: bool, identity_hold: tuple[bool, str | None
     return "in use", ["loaded into the bundle of each scene with identity hold on"]
 
 
+def strength_control(key: str, *, app: float | None, file: float | None, default: float, applies: str,
+                     note: str) -> dict[str, Any]:  # fmt: skip
+    """A LoRA's strength control (W12): the value in effect and where it comes from (the app's setting, else the
+    LoRA's file, else the default), the range and step, and when a change applies. "Reset" removes the app's value."""
+    source = "app" if app is not None else "file" if file is not None else "default"
+    value = app if app is not None else file if file is not None else default
+    return {"key": key, "value": float(value), "app": app, "file": file, "default": float(default), "source": source,
+            "source_label": STRENGTH_FROM[source], "min": picks_module.STRENGTH_MIN, "max": picks_module.STRENGTH_MAX,
+            "step": picks_module.STRENGTH_STEP, "applies_to": applies, "note": note}  # fmt: skip
+
+
+def actors_of(ctx: ModelsContext) -> dict[str, str]:
+    """LoRA id -> the actor who has it now (W12: an actor's LoRA strength is kept by actor)."""
+    if ctx.actor_loras is None:
+        return {}
+    try:
+        return {lora_id: actor_id for actor_id, lora_id in ctx.actor_loras()}
+    except Exception:  # noqa: BLE001 - the controls then key by LoRA
+        return {}
+
+
+def video_strength_key(lora_id: str, actors: Mapping[str, str]) -> str:
+    """The key a video LoRA's strength control sets: its actor's when an actor has it, else the LoRA's own."""
+    actor = actors.get(lora_id)
+    return picks_module.actor_strength_key(actor) if actor else picks_module.strength_key(layout.LTX_BASE, lora_id)
+
+
+def video_strength_control(picks: Mapping[str, str], lora_id: str, actors: Mapping[str, str],
+                           file: float | None) -> dict[str, Any]:  # fmt: skip
+    """A video LoRA's control: the app's value (its actor's, else the LoRA's own), else its file's, else 1.0."""
+    from i_am_the_director_now.models.lora import DEFAULT_STRENGTH
+
+    key = video_strength_key(lora_id, actors)
+    app = picks_module.strength_value(picks.get(key))
+    if app is None:
+        app = picks_module.strength_value(picks.get(picks_module.strength_key(layout.LTX_BASE, lora_id)))
+    return strength_control(key, app=app, file=file, default=DEFAULT_STRENGTH, applies=NEXT_SEGMENT,
+                            note=STRENGTH_RELOAD_NOTE)  # fmt: skip
+
+
 def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mapping[str, str],
                      identity_hold: tuple[bool, str | None] | None = None) -> list[dict[str, Any]]:  # fmt: skip
     from i_am_the_director_now.models.overrides import SWITCHED_OFF_DEFAULT, lora_pick_key
 
     picks = ctx.picks()
+    actors = actors_of(ctx)
     fused = {lora.sha256 for lora in getattr(loaded, "loras", ())} if loaded is not None else None
     # An actor LoRA is fused now when the worker's bundle carries that very LoRA (two LoRA folders may
     # hold the same bytes: the id tells them apart).
@@ -545,9 +668,11 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
         if report is not None and source != "trained":
             key = LTX_SWITCH + report.slot.rsplit("/", 1)[1]
             switch = _switch(key, True, True, picks, NEXT_SCENE)
-        listed.append(_component(f"lora:{lora.id}", label, path, source, state=state, loaded=components_loaded, notes=notes,
-                                 move_to=move_to, picker=picker, role=ROLE_NAMES.get(lora.kind, lora.kind),
-                                 strength=float(lora.strength), switch=switch, used_by=used_by))  # fmt: skip
+        row = _component(f"lora:{lora.id}", label, path, source, state=state, loaded=components_loaded, notes=notes,
+                         move_to=move_to, picker=picker, role=ROLE_NAMES.get(lora.kind, lora.kind),
+                         strength=float(lora.strength), switch=switch, used_by=used_by)  # fmt: skip
+        row["strength_control"] = video_strength_control(picks, lora.id, actors, getattr(lora, "file_strength", None))
+        listed.append(row)
     for s in planned.slots:
         if s.status == "selected" or not (s.slot == "lora" or s.slot.startswith(("lora/", "trained/"))):
             continue
@@ -556,10 +681,15 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
         name = s.slot.split("/")[-1]
         default_on = s.reason != SWITCHED_OFF_DEFAULT
         switch = _switch(LTX_SWITCH + name, False, default_on, picks, NEXT_SCENE) if s.status == "off" else None
-        listed.append(_component(f"refused:{s.slot}", f"LoRA {name}", getattr(s, "where", None) or _slot_path(ctx, s.slot),
-                                 "trained" if s.slot.startswith("trained/") else (getattr(s, "source", None) or "lora"),
-                                 state="refused" if s.status == "rejected" else s.status, notes=[s.reason or ""],
-                                 move_to=s.move_to, role=ROLE_NAMES.get(s.kind or "", s.kind), switch=switch))  # fmt: skip
+        row = _component(f"refused:{s.slot}", f"LoRA {name}", getattr(s, "where", None) or _slot_path(ctx, s.slot),
+                         "trained" if s.slot.startswith("trained/") else (getattr(s, "source", None) or "lora"),
+                         state="refused" if s.status == "rejected" else s.status, notes=[s.reason or ""],
+                         move_to=s.move_to, role=ROLE_NAMES.get(s.kind or "", s.kind), switch=switch)  # fmt: skip
+        if s.status == "off":  # W12: its strength can be set before it is switched on
+            file = (s.manifest or {}).get("strength")
+            row["strength_control"] = video_strength_control(picks, name.removesuffix(".safetensors"), actors,
+                                                             None if file is None else float(file))  # fmt: skip
+        listed.append(row)
     return listed
 
 
@@ -743,16 +873,16 @@ def image_lora_components(found: Any, per_use: Mapping[str, Any], picks: Mapping
     for x in sorted(found.loras, key=lambda x: (x.family, x.base.lower(), x.role, x.source != layout.OVERRIDE,
                                                 x.id.lower(), x.id)):  # fmt: skip
         if x.role == detect.OUTPAINT:  # no switches (see outpaint_component)
-            out.append(outpaint_component(x, per_use))
+            out.append(outpaint_component(x, per_use, picks))
             continue
-        if x.strength is not None:
-            strength = float(x.strength)
-        elif x.role == detect.CAMERA_ANGLES:
-            strength = float(recipe.FAMILY_RECIPES[x.family].lora_strength or 0.0)
+        if x.role == detect.CAMERA_ANGLES:
+            role_strength = float(recipe.FAMILY_RECIPES[x.family].lora_strength or 0.0)
         elif x.role == detect.FAST_SAMPLING:
-            strength = float(recipe.FAST_LORA_STRENGTH)
+            role_strength = float(recipe.FAST_LORA_STRENGTH)
         else:
-            strength = recipe.EXTRA_LORA_STRENGTH
+            role_strength = float(recipe.EXTRA_LORA_STRENGTH)
+        control = image_strength_control(picks, x, role_strength)
+        strength = control["value"]
         uses = lora_uses(found, x, per_use, picks)
         in_use = any(u["in_use"] for u in uses)
         picker = None
@@ -770,11 +900,21 @@ def image_lora_components(found: Any, per_use: Mapping[str, Any], picks: Mapping
                                loaded=None, move_to=x.move_to, picker=picker, role=ROLE_NAMES.get(x.role),
                                strength=strength)  # fmt: skip
         component["uses"] = uses
+        component["strength_control"] = control
         out.append(component)
     return out
 
 
-def outpaint_component(x: Any, per_use: Mapping[str, Any]) -> dict[str, Any]:
+def image_strength_control(picks: Mapping[str, str], x: Any, role_strength: float) -> dict[str, Any]:
+    """An image LoRA's control (W12): the app's value, else its ``image-model.toml`` strength, else its role's
+    recipe strength (the default)."""
+    key = picks_module.strength_key(x.base, x.id)
+    file = None if x.strength is None else float(x.strength)
+    return strength_control(key, app=picks_module.strength_value(picks.get(key)), file=file, default=role_strength,
+                            applies=NEXT_IMAGE_JOB, note=STRENGTH_IMAGE_NOTE)  # fmt: skip
+
+
+def outpaint_component(x: Any, per_use: Mapping[str, Any], picks: Mapping[str, str] | None = None) -> dict[str, Any]:
     """An outpaint LoRA (``detect.OUTPAINT``): shown without per-use switches, so that it cannot be turned
     on for another use or off for Fit by accident. Fit's outpaint applies it itself when its path is the green-border
     one (``start_jobs.FIT_GREEN``); it is never fused into a reference sheet, Generate or a hold still."""
@@ -789,12 +929,13 @@ def outpaint_component(x: Any, per_use: Mapping[str, Any]) -> dict[str, Any]:
                 "measurement); never used by sheets, Generate or hold stills")  # fmt: skip
     else:
         note = "not used now: Fit's outpaint uses another FLUX.2 [klein] model's outpaint LoRA"
-    strength = float(x.strength) if x.strength is not None else recipe.OUTPAINT_LORA_STRENGTH
+    control = image_strength_control(picks or {}, x, float(recipe.OUTPAINT_LORA_STRENGTH))
     label = f"Outpaint LoRA {x.id} of {x.base} ({detect.FAMILIES[x.family].label})"
     component = _component(detect.switch_key(x), label, x.where + ("\\" + Path(x.path).name if "/" in x.id else ""),
                            x.source, state="in use" if in_use else "off", loaded=None, move_to=x.move_to,
-                           role=ROLE_NAMES.get(x.role, x.role), strength=strength, notes=[note])  # fmt: skip
+                           role=ROLE_NAMES.get(x.role, x.role), strength=control["value"], notes=[note])  # fmt: skip
     component["uses"] = []
+    component["strength_control"] = control
     return component
 
 

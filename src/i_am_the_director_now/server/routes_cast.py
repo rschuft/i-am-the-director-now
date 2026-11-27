@@ -66,6 +66,9 @@ def register(app: FastAPI, context: RouteContext) -> None:
             return _json({"detail": str(exc)}, 409)
         except RuntimeError:
             raise HTTPException(503, "the scene runtime is not running") from None
+        follow = getattr(runtime(), "cast_loras_changed", None)  # W12: an actor's strength follows their LoRA
+        if follow is not None:
+            follow()
         return _json(cast_body())
 
     @app.get("/api/cast")

@@ -248,6 +248,9 @@ class Coordinator(DirectionsMixin, TakesMixin, ObservedMixin, DirectorLaneMixin,
         self._director_id = config.director_id
         self._gpu_bundle = config.gpu_bundle_id  # the scene's base bundle (no identity LoRA fused)
         self._next_gpu_bundle: str | None = None  # a requested bundle switch, applied between transactions
+        # W12: the re-selected identity LoRAs and per-cast bundles that come with it (applied with it: a render still
+        # running validates and publishes with the models it was dispatched with).
+        self._next_models: tuple[dict, Any] | None = None
         self._cast_bundles = config.cast_bundles  # a render's bundle adds its cast's identity LoRAs
         self._actor_loras = frozenset(config.actor_loras)  # the rest are fused into every render
         problem = bindings.cast_bundles_problem(self._cast_bundles, self._gpu_bundle, self._loras)

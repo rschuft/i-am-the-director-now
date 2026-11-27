@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -54,6 +54,27 @@ def picks_subset(picks: Mapping[str, str], bundle: str) -> dict[str, str]:
     from i_am_the_director_now.models.resolver import used_pick_keys
 
     return model_picks.subset(picks, used_pick_keys(bundle))
+
+
+def video_selection_picks(stored: Mapping[str, str], actor_loras: Iterable[tuple[str, str]] = ()) -> dict[str, str]:
+    """The picks the GPU models are selected with (by the app and, through ``IATDN_MODEL_PICKS``, by the GPU worker):
+    the stored video picks, with each actor's LoRA strength (W12, kept by actor) written as the strength of the LoRA
+    that actor has now (``actor_loras``: ``(actor id, LoRA id)`` pairs)."""
+    from i_am_the_director_now.models import layout
+    from i_am_the_director_now.models import picks as model_picks
+
+    return model_picks.with_actor_strengths(picks_subset(stored, "ltx"), stored, actor_loras, layout.LTX_BASE)
+
+
+def actor_lora_pairs(store: Any) -> list[tuple[str, str]]:
+    """The cast's ``(actor id, LoRA id)`` pairs, read from the store (none when it holds no cast)."""
+    from i_am_the_director_now.persistence.cast import CastRows
+
+    try:
+        return [(a["actor_id"], a["lora_id"]) for a in CastRows(store).actors() if a.get("lora_id")]
+    except Exception as exc:  # noqa: BLE001 - a store without the cast's tables: no actor strengths
+        _startup_log.warning("the actors' LoRAs could not be read for their strengths: %s", exc)
+        return []
 
 
 def identity_hold_options(settings: Any, gpu: Any, disabled: frozenset[str],

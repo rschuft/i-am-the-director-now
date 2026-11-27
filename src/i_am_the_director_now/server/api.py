@@ -76,6 +76,11 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          the first found); persisted; a video pick applies at the next scene, an image pick at the
                          next reference sheet, the director's at the next launch. 409 with the reason for a key or
                          choice that is not offered.
+``PUT /api/settings/lora-strength`` ``{"key": str, "value": number | null}``: a LoRA's strength set in the app
+                         (``lora-strength:<model>:<name>``, ``actor-strength:<actor id>``; null: Reset, the LoRA's
+                         file or the default applies), clamped to -2..2; a video LoRA's applies from the next segment
+                         (the video model reloads), an image LoRA's at the next image job. 409 with the reason for a
+                         key that names no LoRA or a value that is not a finite number.
 ``PUT /api/settings/split-directions`` ``{"enabled": bool}``: split director-on directions into parts
                          , persisted, applied from the next direction. ``GET /api/state`` ``split`` and every
                          revision's ``part`` (the direction it belongs to, its index and count) and ``length``
@@ -201,6 +206,7 @@ from i_am_the_director_now.server.bodies import (
     HoldBody,
     IdentityHoldBody,
     LoraReferenceBody,
+    LoraStrengthBody,
     ModelPickBody,
     NextSceneBody,
     PhotoEdit,

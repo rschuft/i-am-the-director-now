@@ -113,6 +113,7 @@ class ReferencesMixin:
         result_view = getattr(self.training, "result_view", None)  # what each actor's LoRA learned
         for actor in view["actors"]:
             actor["training_result"] = None if result_view is None else result_view(actor["actor_id"], actor["lora_id"])
+            actor["lora_strength"] = self._actor_strength_control(actor["actor_id"], actor["lora_id"])
         # Reference sheets (the running job, the image model, and each actor's views and card).
         library = getattr(self.cast, "sheets", None)
         if self.sheets is not None and library is not None:
@@ -126,6 +127,18 @@ class ReferencesMixin:
         orphans = getattr(self.cast, "orphan_loras", None)
         view["orphan_loras"] = orphans() if orphans is not None else []
         return view
+
+    def _actor_strength_control(self, actor_id: str, lora_id: str | None) -> dict[str, Any] | None:
+        """W12: the strength control on an actor's card, kept by actor (None: the actor has no LoRA, or this runtime
+        selects no models). Its file value is that of the LoRA the actor has now, when it is loaded."""
+        from i_am_the_director_now.domain import models_in_use as miu
+
+        ctx = getattr(self, "models_context", None)
+        if ctx is None or not lora_id:
+            return None
+        bundle = ctx.bundles.get(ctx.plain)
+        lora = next((x for x in getattr(bundle, "cast_loras", ()) if x.id == lora_id), None)
+        return miu.video_strength_control(ctx.picks(), lora_id, {lora_id: actor_id}, getattr(lora, "file_strength", None))
 
     def replace_reference(self, ref_id: str, source: Path) -> ReferenceImage:
         """Replace a reference's image (it keeps its slot, label and role)."""
