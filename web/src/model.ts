@@ -247,9 +247,8 @@ export function statusFor(model: Model): Status {
   const waiting = queued > 0 ? `${queued} direction${queued > 1 ? "s" : ""} queued` : null;
   if (s.epoch_status === "none") return status("Add a starting image", "neutral");
   if (s.epoch_status === "failed") {
-    const opening = s.revisions.find((r) => r.epoch === s.epoch && r.kind !== "continuation" && r.status === "failed");
-    // W6: plain words (no exception class or job id); the page offers Start again.
-    return status("The opening failed", "error", plainError(opening?.error ?? s.last_error) ?? "It could not be made.");
+    // W6b: the short state only; the reason, in plain words, is in the Start again box (screenRules.failedOpening).
+    return status("The opening failed", "error");
   }
   if (s.epoch_status === "initializing") return status(openingLabel(s), "busy", waiting);
   const r = s.rendering;

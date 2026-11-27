@@ -2,6 +2,9 @@
 // The UI calls it "Preserve styling" (Owner decision 2026-11-23); the code and the API keep "hold".
 
 export const HOLD_LABEL = "Preserve styling";
+// W6b: with a scene, two switches: this direction's (a one-off) and the whole scene's (every direction's default).
+export const DIRECTION_HOLD_LABEL = "This direction: preserve styling";
+export const SCENE_HOLD_LABEL = "Whole scene: preserve styling";
 export const HOLD_TOOLTIP =
   "Ends each segment on a frame matched to the scene's look, so lighting, faces and clothes don't drift. Turn it off for a direction that should change them.";
 

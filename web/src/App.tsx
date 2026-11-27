@@ -38,11 +38,19 @@ import {
   fullText,
   heldText,
   queueHasWork,
+  queuedNote,
   submittedNote,
 } from "./queueRules";
 import { DeleteContext, DeleteDialog } from "./Delete";
 import { touchedScenes } from "./deleteRules";
-import { directionHoldDefault, HOLD_LABEL, HOLD_TOOLTIP, holdUnavailableHint } from "./holdRules";
+import {
+  DIRECTION_HOLD_LABEL,
+  directionHoldDefault,
+  HOLD_LABEL,
+  HOLD_TOOLTIP,
+  holdUnavailableHint,
+  SCENE_HOLD_LABEL,
+} from "./holdRules";
 import { useSceneFeed } from "./feed";
 import { OPEN_STATUSES, playbackSegment, statusFor, type Model, type Status } from "./model";
 import { heldMedia, Player, usePlayback, usePlaybackLeases, type PlaybackSegment, type RepeatMode } from "./playback";
@@ -819,7 +827,7 @@ function DirectionBar({
     }
   };
   const [sending, setSending] = useState(false);
-  const [note, setNote] = useState<{ text: string; error: boolean; revision: number | null } | null>(null);
+  const [note, setNote] = useState<{ text: string; error: boolean; revision: number | null; queued?: boolean } | null>(null);
   const initializing = model.snapshot?.epoch_status === "initializing";
   // An acknowledgement stays only while its direction is still on its way to the screen.
   const noteRecord = note?.revision != null ? model.snapshot?.revisions.find((r) => r.revision === note.revision) : undefined;
@@ -846,6 +854,7 @@ function DirectionBar({
         text: submittedNote(accepted.queue_place, initializing, (accepted.queue?.held ?? null) !== null),
         error: false,
         revision: accepted.revision,
+        queued: queuedNote(accepted.queue_place, (accepted.queue?.held ?? null) !== null),
       });
     } catch (err) {
       setNote({ text: message(err), error: true, revision: null }); // the words stay in the box (a full queue too)
@@ -900,7 +909,7 @@ function DirectionBar({
             on={holdOn}
             onChange={setHoldOn}
             testId="direction-hold"
-            label={HOLD_LABEL}
+            label={DIRECTION_HOLD_LABEL}
             disabled={!enabled}
             title={`This direction. ${HOLD_TOOLTIP} Starts as the scene's switch (experimental).`}
           />
@@ -916,7 +925,7 @@ function DirectionBar({
             on={sceneHoldOn}
             onChange={(on) => void switchScene(on)}
             testId="scene-hold"
-            label={`Scene: ${HOLD_LABEL.toLowerCase()}`}
+            label={SCENE_HOLD_LABEL}
             disabled={!enabled}
             title={`${HOLD_TOOLTIP}\n${sceneHold.note}\n${sceneHold.model_note}`}
           />
@@ -935,7 +944,7 @@ function DirectionBar({
           {holdHint}
         </p>
       )}
-      {note && showNote && (
+      {note && showNote && !(note.queued && queueHasWork(model.snapshot?.queue)) && (
         <p className={note.error ? "field-error" : "field-note"} data-testid="direction-note">
           {note.text}
         </p>

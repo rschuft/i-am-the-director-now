@@ -70,7 +70,8 @@ def test_four_quick_directions_queue_one_is_removed_and_the_rest_render_in_order
         expect(queue.locator(".queue-place")).to_have_text(["1", "2", "3"])
         expect(queue.get_by_test_id("queue-count")).to_have_text("3 of 8 waiting")
         expect(queue.get_by_test_id("queue-remove")).to_have_count(3)
-        expect(page.get_by_test_id("direction-note")).to_have_text("Queued #3: it is made after the 2 directions before it.")
+        # W6b: the queue strip is the one place for queue status (no "Queued #3" note under the bar while it shows).
+        expect(page.get_by_test_id("direction-note")).to_have_count(0)
         _shot(page, "queue-four-typed")
 
         removed = app.record(lambda r: r.instruction == TYPED[2]).revision

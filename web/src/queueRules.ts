@@ -92,6 +92,11 @@ export function freshCleared(view: QueueView | null | undefined, seen: number | 
 }
 
 /** The acknowledgement under the direction bar once a direction is accepted. */
+/** W6b: whether the acknowledgement only says the direction's place in the queue (the queue strip shows that). */
+export function queuedNote(place: number | null | undefined, held: boolean): boolean {
+  return Boolean(place && (place > 1 || held));
+}
+
 export function submittedNote(place: number | null | undefined, initializing: boolean, held: boolean): string {
   if (held && place) return `Queued #${place}: it waits behind the failed direction until that is removed.`;
   if (!place || place <= 1) {

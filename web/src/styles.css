@@ -1149,6 +1149,16 @@ button.icon {
   .progress-label {
     max-width: 40vw;
   }
+
+  /* W6b: the direction's switches carry longer labels ("This direction: preserve styling"): below 900 px the box
+     takes its own line and the buttons the next (no sideways scrolling). */
+  .direction-row {
+    flex-wrap: wrap;
+  }
+
+  .direction-input {
+    flex-basis: 100%;
+  }
 }
 
 @media (max-width: 640px) {
