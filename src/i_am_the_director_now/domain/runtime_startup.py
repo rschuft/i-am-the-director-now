@@ -1,0 +1,233 @@
+"""Starting the scene runtime: the director, GPU worker, cast and stores it runs with."""
+
+from __future__ import annotations
+
+import dataclasses
+import logging
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from i_am_the_director_now.domain.runtime_bundles import (
+    GpuSelection,
+    identity_hold_options,
+    identity_loras_of,
+    official_checker,
+    picks_subset,
+)
+from i_am_the_director_now.domain.runtime_core import SceneRuntime
+from i_am_the_director_now.domain.runtime_ports import FFmpegMedia, ServiceDirector
+from i_am_the_director_now.domain.runtime_support import _startup_log
+from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
+
+
+def warm_gpu_worker(client: Any, *, log: logging.Logger = _startup_log) -> threading.Thread:
+    """Start the GPU worker now, in the background (S13 startup warm-up).
+
+    The worker loads the pipeline before ``ready``; nothing is rendered. A job submitted meanwhile
+    waits for that start (the client starts one worker at a time). A failure is logged; the first
+    job then starts the worker as before. Closing the runtime stops a worker that is still starting.
+    """
+
+    def run() -> None:
+        started = time.perf_counter()
+        log.info("GPU worker warm-up: loading the pipeline")
+        try:
+            ready = client.start()
+        except Exception as exc:  # noqa: BLE001 - reported; the first job retries the start
+            if client.status().state == "stopped":
+                log.info("GPU worker warm-up cancelled: the app is stopping")
+            else:
+                log.warning("GPU worker warm-up failed (the first scene retries): %s", str(exc).splitlines()[0][:300])
+            return
+        log.info("GPU worker ready in %.1f s (generation %d, worker pid %d)%s", time.perf_counter() - started,
+                 ready.generation, ready.worker_pid, " [FAKE pipeline]" if ready.fake else "")  # fmt: skip
+
+    thread = threading.Thread(target=run, name="gpu-warmup", daemon=True)
+    thread.start()
+    return thread
+
+
+def start_cast(settings: Any, store: SqliteSceneStore, *, captioner: Any = None) -> Any:
+    """The launch's cast: the cast folder, the pinned face detector (built on first use; without it
+    boxes are drawn by hand) and the director as captioner."""
+    from i_am_the_director_now.cast.library import CastLibrary
+
+    def detector() -> Any:
+        from i_am_the_director_now.cast.faces import FaceDetector
+
+        return FaceDetector(settings.face_detector_dir)
+
+    from i_am_the_director_now.cast.lora_references import LoraStore
+    from i_am_the_director_now.training import export
+
+    settings.cast_dir.mkdir(parents=True, exist_ok=True)
+    cast = CastLibrary(settings.cast_dir, store, detector_factory=detector, captioner=captioner)
+    # The LoRAs' sidecars and reference images (the trained-LoRA storage), and the actors deleted on purpose.
+    cast.lora_refs = LoraStore(settings.trained_lora_dir, settings.training_dir)
+    cast.removal_scheduled = lambda: export.scheduled(settings.training_dir)
+    return cast
+
+
+def record_lora_detections(store: SqliteSceneStore, gpu: Any) -> None:
+    """Persist what the LoRA slot's header detection found: the app never writes into the override
+    folders, so detected kinds, base models and triggers live in app-owned state."""
+    from i_am_the_director_now.persistence.cast import CastRows
+
+    found = {lora.sha256: lora for lora in (*getattr(gpu, "loras", ()), *getattr(gpu, "cast_loras", ()),
+                                            getattr(gpu, "reference_adapter", None),
+                                            getattr(gpu, "reference_sheet", None)) if lora is not None}  # fmt: skip
+    CastRows(store).save_lora_detections(lora.detection_row() for lora in found.values()
+                                         if hasattr(lora, "detection_row"))  # fmt: skip
+
+
+def start_scene_runtime(
+    settings: Any,
+    *,
+    media_root: Path | None = None,
+    worker_config: Any = None,
+    store: SqliteSceneStore | None = None,
+    warm_up: bool = False,
+) -> SceneRuntime:
+    """Start the resident CPU director and wire it with the GPU worker.
+
+    Without ``warm_up`` the GPU worker starts lazily on the first job; with it (the app's
+    launch) the worker starts at once in the background (:func:`warm_gpu_worker`) and every worker
+    generation warms itself right after ``ready`` (``WorkerConfig.warm_up``). Scene memory is ``settings.state_db_file``
+    (``.local\\data\\state.sqlite3``) unless ``store`` is given; the runtime restores its last
+    committed scene from it.
+    """
+    from i_am_the_director_now.inference.client import (
+        BUNDLE_MISSING_MESSAGE,
+        GpuWorkerClient,
+        WorkerUnavailable,
+        default_worker_config,
+        pinned_bundle_probe,
+    )
+    from i_am_the_director_now.media.ffmpeg import FFmpegTools
+    from i_am_the_director_now.models.overrides import DISABLE_ENV, disabled_setting, disabled_slots
+    from i_am_the_director_now.models.resolver import BundleUnavailableError, launch_report, select_bundle
+    from i_am_the_director_now.steering.director import start_director_service
+    from i_am_the_director_now.steering.prompts import PromptCatalog
+
+    # Model overrides are read here, once per launch (S11): every worker generation of this launch
+    # gets the same pinned bundle id, and the director is selected (with its fallback) at its start.
+    # IATDN_DISABLE_OVERRIDES is parsed once too (an unknown value raises OverrideSettingError) and
+    # handed to the worker explicitly, so its own re-selection ignores exactly the same slots.
+    disabled = disabled_slots()
+    from i_am_the_director_now.training import export as trained_loras
+
+    removed = trained_loras.purge_scheduled(settings.training_dir, settings.trained_lora_dir)  # L1b/L7: deleted actors' LoRAs, first
+    if removed:
+        _startup_log.info("removed %d trained LoRA folder(s) of deleted actors", len(removed))
+    from i_am_the_director_now.domain.models_in_use import ModelsContext
+    from i_am_the_director_now.models import picks as model_picks
+
+    tools = FFmpegTools.from_settings(settings)
+    media = FFmpegMedia(tools, media_root or settings.media_dir)
+    opened = store is None
+    if store is None:
+        store = SqliteSceneStore.open(settings.state_db_file, MediaRoots.of(media, settings.cast_dir))
+    scene_store = store
+
+    # The Owner's model picks (Settings > Models in use), stored with the preferences; the video ones are
+    # selected with here and handed to the GPU worker (IATDN_MODEL_PICKS), the director's at its start.
+    def stored_picks() -> dict[str, str]:
+        return model_picks.normalized(scene_store.load_preferences().get(model_picks.PREFERENCE_KEY))
+
+    def save_picks(picks: dict[str, str]) -> None:
+        scene_store.save_preferences({model_picks.PREFERENCE_KEY: picks})
+
+    try:
+        launch_picks = stored_picks()
+        video_picks = picks_subset(launch_picks, "ltx")
+        try:
+            gpu = select_bundle(settings, "ltx", disabled=disabled, picks=video_picks)
+        except (BundleUnavailableError, ValueError, OSError) as exc:
+            raise WorkerUnavailable(BUNDLE_MISSING_MESSAGE) from exc
+        hold = identity_hold_options(settings, gpu, disabled, video_picks)
+    except BaseException:
+        if opened:
+            store.close()
+        raise
+    identity_loras = identity_loras_of(gpu)
+    try:
+        # The editable prompts; opening them adopts an edit file that only repeats
+        # its default (the pre-D-ui first-use copy of the director prompt) as unedited.
+        prompts = PromptCatalog.for_settings(settings)
+        worker_config = worker_config or default_worker_config(settings, warm_up=warm_up)
+        worker_env = tuple((k, v) for k, v in worker_config.extra_env if k not in (DISABLE_ENV, model_picks.PICKS_ENV))
+        worker_config = dataclasses.replace(worker_config, extra_env=(
+            *worker_env, (DISABLE_ENV, disabled_setting(disabled)), (model_picks.PICKS_ENV, model_picks.to_env(video_picks))))
+        client = GpuWorkerClient(worker_config, bundle_probe=pinned_bundle_probe(gpu.bundle_id), variants=hold.variants)
+        service = start_director_service(settings, disabled=disabled, catalog=prompts,
+                                         picks=picks_subset(launch_picks, "director"))  # fmt: skip
+    except BaseException:
+        store.close()
+        raise
+    director = ServiceDirector(service)
+
+    def reselect() -> GpuSelection:
+        """The models selected again (a trained LoRA was added), as at launch; with the
+        Owner's current video picks."""
+        picks = picks_subset(stored_picks(), "ltx")
+        again = select_bundle(settings, "ltx", disabled=disabled, picks=picks)
+        options = identity_hold_options(settings, again, disabled, picks)
+        record_lora_detections(store, again)
+        report = launch_report(service.selection, again, settings, director_fallback=service.fallback_reason)
+        return GpuSelection(again.bundle_id, identity_loras_of(again), options, report, picks, dict(options.bundles))
+
+    models = ModelsContext(settings, disabled, stored_picks, save_picks, service.selection, service.fallback_reason,
+                           dict(hold.bundles), gpu.bundle_id, dict(video_picks), reselect)  # fmt: skip
+    cast = None
+    try:
+        cast = start_cast(settings, store, captioner=director)
+        runtime = SceneRuntime(
+            director=director, renderer=client, media=media, gpu_bundle_id=gpu.bundle_id,
+            store=store, owned=(service.close, client.stop), prompts=prompts, identity_loras=identity_loras,
+            cast=cast, reselect=reselect, official_check=official_checker(settings, disabled, lambda: models.adopted_picks),
+            **hold.runtime_kwargs(),
+        )  # fmt: skip
+        runtime.models_context = models
+        media.model_notes = runtime.render_model_notes  # recorded with each render
+        from i_am_the_director_now.training.jobs import TrainingRunner
+
+        runtime.training = TrainingRunner(settings, store, cast, runtime)
+        from i_am_the_director_now.imagegen.jobs import SheetRunner
+        from i_am_the_director_now.imagegen.sheets import SheetLibrary
+
+        cast.sheets = SheetLibrary(cast.root, store)  # actors' reference sheets
+        cast.sheets.lora_refs = cast.lora_refs  # Generate takes a LoRA's reference image without photos
+        orphans = cast.orphan_loras()
+        if orphans:
+            _startup_log.info("%d trained LoRA(s) without an actor (the Cast offers Restore actor)", len(orphans))
+        runtime.sheets = SheetRunner(settings, cast.sheets, runtime, store=store)  # its setting
+        from i_am_the_director_now.imagegen.start_jobs import ROOT_DIR, StartImageRunner
+
+        runtime.start_images = StartImageRunner(settings, runtime, root=Path(media.uploads_root).parent / ROOT_DIR,
+                                                actors=cast.sheets, store=store)  # Fit and Generate
+        from i_am_the_director_now.imagegen.still import KleinStills
+
+        from i_am_the_director_now.imagegen.jobs import image_picks
+
+        # The end-frame hold's end stills; with klein's LoRAs on for hold stills.
+        runtime.stills = KleinStills(settings, picks=lambda: image_picks(store.load_preferences()))
+    except BaseException:
+        if cast is not None:
+            cast.close()
+        service.close()
+        client.stop()
+        store.close()
+        raise
+    try:
+        report = launch_report(service.selection, gpu, settings, director_fallback=service.fallback_reason)
+        runtime.record_model_launch(service.director.bundle_id, gpu.bundle_id, report)
+        record_lora_detections(store, gpu)
+    except BaseException:
+        runtime.close()
+        raise
+    if warm_up:
+        warm_gpu_worker(client)
+    runtime.resume_queue()  # a restored queue and re-runs go on (everything its renders use is set)
+    return runtime

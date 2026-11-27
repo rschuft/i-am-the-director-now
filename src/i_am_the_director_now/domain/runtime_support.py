@@ -1,0 +1,213 @@
+"""The scene runtime's shared pieces: its constants, small helpers, the worker lanes and the GPU labels."""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import logging
+import queue
+import re
+import threading
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from i_am_the_director_now.domain.types import Effect, Proposal, ReferenceImage, ReferenceView, SessionRecord
+from i_am_the_director_now.inference import recipe
+from i_am_the_director_now.inference.protocol import Complete, RenderRequest
+from i_am_the_director_now.media import reference_sheet as sheets
+from i_am_the_director_now.steering.director import DescriptionKey, DirectorReference, DirectorResult
+
+if TYPE_CHECKING:
+    from i_am_the_director_now.domain.runtime_core import SceneRuntime
+
+
+DEFAULT_RENDER_TIMEOUT_S = 1800.0
+# Split director-on directions into parts when the Owner turns it on. OFF by default, by D6's predeclared
+# rule (dev/length_d6/RESULTS.md): on the target PC the director split both multi-beat directions into their beats, but
+# it also split one single long action in two ("... leading it by its rope" / "the yak plods after her step by step").
+# Off, every direction is one segment whose length still follows its action.
+SPLIT_PREFERENCE_KEY = "split_directions"
+# Render steps the runtime itself reports as progress phases (the worker reports its own), so the header
+# names what runs between a render's start and the worker's first phase.
+PROMPT_PHASE = "encoding_prompt"  # the length prediction: the worker encodes the prompt, then the duration head
+END_STATE_PHASE = "end_state"  # the end-frame hold: the director writes the end state (CPU)
+END_STILL_PHASE = "end_still"  # ... and the image model makes the end still
+SPLIT_DEFAULT = False
+EVENT_LOG_LIMIT = 2048
+# The reclaimer also runs on this timer: browser leases expire and deferred (open-handle)
+# removals are retried even when no publish happens. Each run scans a bounded tree (ms).
+GC_INTERVAL_S = 60.0
+# A normalized upload is ``<uploads_root>/<upload id>.png``; the id is also its media id (S07).
+UPLOAD_ID_RE = re.compile(r"^upload_[0-9a-f]{16}$")
+_STOP = object()
+
+
+MAX_JOB_ERROR_CHARS = 4000
+
+
+def take_frames(record: SessionRecord) -> int:
+    """A published take's length (its record's ``render_profile.frames``; a take made before D6 has the
+    fixed 288)."""
+    frames = record.render_profile.frames
+    return frames if frames in recipe.SEGMENT_LENGTHS else recipe.SEGMENT_FRAMES
+
+
+def clip_error(text: str, limit: int = MAX_JOB_ERROR_CHARS) -> str:
+    """Bound a failure text, keeping its first line (the summary) and its END (a crash report's
+    exception line comes last), never just the head."""
+    if len(text) <= limit:
+        return text
+    head = text.split("\n", 1)[0][: limit // 4]
+    marker = "\n[...]\n"
+    return head + marker + text[-(limit - len(head) - len(marker)) :]
+
+
+def proposal_from(result: DirectorResult) -> Proposal:
+    src = result.source
+    return Proposal(
+        mode=result.mode,
+        original_text=result.original_text,
+        prompt=result.prompt,
+        enhanced=result.enhanced,
+        failure_reason=result.failure_reason,
+        image_sha256=src.image_sha256,
+        anchor_id=src.anchor_id,
+        epoch=src.epoch,
+        context_revision=src.context_revision,
+        prompt_sha256=src.system_prompt_sha256,
+        director_id=src.director_bundle_id,
+        director_ms=result.timings.total_ms,
+        appearance=result.appearance,
+        appearance_origin=result.appearance_origin,
+        appearance_prompt_sha256=result.appearance_prompt_sha256,
+        appearance_references=getattr(result, "appearance_references", None),
+        reference_descriptions=getattr(result, "reference_descriptions", None),
+        appearance_people=getattr(result, "appearance_people", None),
+    )
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _with_verified_views(image: ReferenceImage) -> ReferenceImage:
+    """``image`` keeping only the views whose crop still matches its SHA-256; fewer than two: none.
+
+    An actor's accepted reference card (view kind ``sheet``) is one view on its own: kept when its file
+    still matches."""
+    if not image.views:
+        return image
+    kept: list[ReferenceView] = []
+    for view in image.views:
+        try:
+            if _sha256_file(Path(view.path)) == view.sha256:
+                kept.append(view)
+        except OSError:
+            continue
+    if any(v.kind == sheets.CARD for v in kept):
+        return dataclasses.replace(image, views=tuple(v for v in kept if v.kind == sheets.CARD))
+    if any(v.kind == sheets.CARD for v in image.views):
+        return dataclasses.replace(image, views=())
+    return dataclasses.replace(image, views=tuple(kept) if len(kept) >= 2 else ())
+
+
+class StoreDescriptionCache:
+    """The director's reference descriptions, cached in SQLite; writes go through the runtime."""
+
+    def __init__(self, runtime: SceneRuntime) -> None:
+        self._runtime = runtime
+
+    def get(self, key: DescriptionKey) -> str | None:
+        if self._runtime.closed:
+            return None
+        return self._runtime.store.reference_description(key.sha256, key.role, key.request_sha256, key.director_id)
+
+    def put(self, key: DescriptionKey, text: str) -> None:
+        with self._runtime._lock:
+            if not self._runtime.closed:
+                self._runtime.store.save_reference_description(key.sha256, key.role, key.request_sha256,
+                                                               key.director_id, text)  # fmt: skip
+
+
+def director_references(references: Sequence[ReferenceImage]) -> tuple[DirectorReference, ...]:
+    return tuple(DirectorReference(slot, r.role, r.label, Path(r.path), r.sha256) for slot, r in enumerate(references, 1))
+
+
+# --- runtime -----------------------------------------------------------------------------
+
+
+class _Lane:
+    """One worker thread executing one lane's effects in order."""
+
+    def __init__(
+        self,
+        name: str,
+        run: Callable[[Effect], None],
+        on_fault: Callable[[str], None],
+        on_done: Callable[[Effect], None] = lambda _: None,
+    ) -> None:
+        self._queue: queue.Queue[Any] = queue.Queue()
+        self._run = run
+        self._on_fault = on_fault
+        self._on_done = on_done
+        self.thread = threading.Thread(target=self._loop, name=f"scene-{name}", daemon=True)
+        self.thread.start()
+
+    def put(self, effect: Effect) -> None:
+        self._queue.put(effect)
+
+    def pending(self) -> bool:
+        """True while an item waits (not the one running)."""
+        return not self._queue.empty()
+
+    def stop(self) -> None:
+        self._queue.put(_STOP)
+
+    def _loop(self) -> None:
+        while True:
+            item = self._queue.get()
+            if item is _STOP:
+                return
+            try:
+                self._run(item)
+            except Exception as exc:  # noqa: BLE001 - a driver defect; surfaced, the lane keeps serving
+                self._on_fault(f"{self.thread.name}: {type(exc).__name__}: {exc}"[:1000])
+            finally:
+                self._on_done(item)  # the effect no longer uses its inputs (server holds)
+
+
+@dataclass
+class _JobState:
+    request: RenderRequest | None = None
+    complete: Complete | None = None
+
+
+class _RestartGpu:
+    """A GPU-lane item that starts the GPU worker again right after a crash (it warms itself after ready),
+    ahead of the re-run's render."""
+
+
+class _PrepareGpu:
+    """A GPU-lane item that does the outstanding early work (:meth:`SceneRuntime._run_prepare`)."""
+
+
+# What the page shows while the GPU lane works ahead (``gpu.indicator``), and its words.
+GPU_WARMING, GPU_SWITCHING, GPU_LOADING_IMAGE = "warming_up", "switching", "loading_image_model"
+GPU_RESTARTING = "restarting"  # the worker crashed; it is started again at once
+GPU_HANDOFF_WAIT_S = 120.0  # a bound on early GPU work in flight at a hand-off (a switch, a klein load)
+GPU_LABELS = {
+    GPU_WARMING: "Warming up the video model…",
+    GPU_SWITCHING: "Switching the video model for the next scene…",
+    GPU_LOADING_IMAGE: "Loading the image model to preserve styling…",
+    GPU_RESTARTING: "Restarting the video worker…",
+}
+
+
+_startup_log = logging.getLogger("i_am_the_director_now.startup")
+_log = logging.getLogger("i_am_the_director_now.runtime")  # W4: what a plain note leaves out

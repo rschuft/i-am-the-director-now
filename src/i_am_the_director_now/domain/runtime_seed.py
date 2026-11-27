@@ -1,0 +1,225 @@
+"""Starting a scene: the starting image, its framing and starting again after a failed opening."""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+import uuid
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+import i_am_the_director_now.domain.end_hold as end_hold
+import i_am_the_director_now.domain.references as refs
+from i_am_the_director_now.domain.coordinator import SubmissionRejected
+from i_am_the_director_now.domain.runtime_ports import ReferenceUpload
+from i_am_the_director_now.domain.types import (
+    DirectionMode,
+    EpochStatus,
+    GpuBundleRequested,
+    Phase,
+    ReferenceImage,
+    SeedSubmitted,
+)
+from i_am_the_director_now.inference import recipe
+from i_am_the_director_now.media.anchors import AnchorError
+
+
+class SeedMixin:
+    """Starts scenes for :class:`~.runtime_core.SceneRuntime`."""
+
+    # -- submissions -----------------------------------------------------------------
+
+    def submit_seed(
+        self,
+        image: Path,
+        seed_prompt: str | None = None,
+        *,
+        size: tuple[int, int] | None = None,
+        direct: bool = False,
+        references: Sequence[ReferenceUpload] = (),
+        actors: Sequence[str] = (),
+        hold: bool = end_hold.SCENE_DEFAULT,
+        frame: Mapping[str, Any] | None = None,
+        start: Mapping[str, Any] | None = None,
+        exact: bool = False,
+        carried: Sequence[ReferenceImage] = (),
+    ) -> int:
+        """Normalize a starting image and open a new scene epoch; return its revision.
+
+        ``exact`` (W6, :meth:`start_again`): ``image`` is already a scene's first frame at the scene's size (no cut);
+        ``start`` is then that scene's framing record, kept as it was (None: none). ``carried``: reference images of an
+        earlier scene, copied into the managed uploads with their actor, views and LoRA (a LoRA not loaded now drops).
+
+        ``start``: ``image`` is a Fit or Generate result (``imagegen/start_jobs.py``) and this is its
+        record: the image must already be the scene's size (it becomes the first frame pixel for pixel: no cut), and
+        the record is kept as the scene's ``framing`` (its ``mode`` says how the first frame was made).
+
+        ``frame``: the crop window the Owner dragged (``{x, y, w, h}`` in the image's pixels; checked,
+        ``SubmissionRejected``); without it the cut is placed around the image's faces (:meth:`propose_frame`).
+
+        Image only -> literal anchor; image + non-blank seed prompt -> seeded opening. ``size``: the
+        new scene's render size (one of ``recipe.SIZES``; default the recipe default): the upload is
+        normalized to it and every render of the scene uses it. ``direct``: the seed prompt is sent
+        to LTX as typed (no director). ``references``: the scene's reference images in slot order
+        , each normalized into the managed uploads. ``actors``: cast actors filling subject slots after
+        those. ``hold``: the new scene's "Hold" switch (the opening follows it). Raises ``AnchorError`` for an unusable image, ``KeyError`` for an unknown actor and
+        ``SubmissionRejected`` for an unsupported size or reference set (nothing changes).
+        """
+        self._check_open()
+        self._check_renders()
+        if len(references) + len(actors) + len(carried) > refs.MAX_REFERENCES:
+            raise SubmissionRejected(f"a scene has at most {refs.MAX_REFERENCES} references")
+        for item in references:
+            try:
+                refs.checked_label(item.label, blank=True), refs.checked_role(item.role)
+            except refs.ReferenceRejected as exc:
+                raise SubmissionRejected(str(exc)) from None
+        if size is None:
+            size = (self._coordinator.config.profile.width, self._coordinator.config.profile.height)
+        try:
+            width, height = recipe.check_size(*size)
+        except (TypeError, ValueError) as exc:
+            raise SubmissionRejected(str(exc)) from None
+        dest = self.media.uploads_root / f"upload_{uuid.uuid4().hex[:16]}.png"  # see UPLOAD_ID_RE
+        if start is not None or exact:
+            if frame is not None:
+                raise SubmissionRejected("a made starting image is not cut: it takes no frame")
+            self._check_start_size(Path(image), width, height)
+            framing = None
+        else:
+            framing = self._framing(Path(image), width, height, frame)
+        extra = {} if framing is None or (framing.reason == "center" and framing.centred) else {"framing": framing}
+        upload = self.media.normalize_upload(Path(image), dest, width=width, height=height, **extra)
+        images: list[ReferenceImage] = []
+        try:
+            for item in references:
+                images.append(self._normalized_reference(item.source, item.label, item.role))
+            for actor_id in actors:
+                images.append(self._actor_reference(actor_id))
+            loaded = {lora.id for lora in self.identity_loras}
+            for item in carried:  # W6: an earlier scene's images, each a new managed copy
+                copy = self._normalized_reference(Path(item.path), item.label, item.role)
+                images.append(dataclasses.replace(copy, actor_id=item.actor_id, views=item.views,
+                                                  lora_id=item.lora_id if item.lora_id in loaded else None))  # fmt: skip
+            try:
+                images = list(refs.check_set(refs.labelled(images)))  # blank names filled, persons
+            except refs.ReferenceRejected as exc:
+                raise SubmissionRejected(str(exc)) from None
+            if not isinstance(hold, bool):
+                raise SubmissionRejected("the scene's Preserve styling switch is on or off")
+            applied = self._apply_model_picks()  # a video-model pick applies at the scene start
+            chosen = self._choose_scene_model()  # may check the official files (outside the lock)
+            with self._lock:
+                switch = None
+                if chosen.bundle_id != self._coordinator.snapshot().gpu_bundle_id or applied:
+                    switch = self._coordinator.snapshot().gpu_bundle_id
+                    # Re-selected models may load other identity LoRAs (a LoRA switched off or on) with the
+                    # same base bundle: the coordinator gets them and their per-cast bundles with the request.
+                    self._deliver(GpuBundleRequested(
+                        chosen.bundle_id, f"scene start ({chosen.model} model)", self._clock(),
+                        tuple(self.identity_loras) if applied else None,
+                        self._cast_bundles_now() if applied else None))  # fmt: skip
+                try:
+                    step = self._deliver(SeedSubmitted(os.path.realpath(upload.path), upload.sha256, seed_prompt,
+                                                       self._clock(), (width, height), direct, tuple(images), hold))  # fmt: skip
+                except BaseException:
+                    if switch is not None:  # the scene was refused: the current scene keeps its bundle
+                        self._deliver(GpuBundleRequested(switch, "scene start refused", self._clock()))
+                    raise
+                self._scene_hold = hold
+                epoch = self._coordinator.snapshot().epoch
+                self.store.set_scene_model(epoch, chosen.to_json())
+                if framing is not None:  # where the starting image was cut, and why
+                    self.store.set_scene_framing(epoch, framing.record())
+                elif start is not None:  # how a Fit or Generate first frame was made
+                    self.store.set_scene_framing(epoch, dict(start))
+                self._scene_model = chosen
+        except (AnchorError, SubmissionRejected, KeyError):
+            # Nothing was accepted: the images normalized for this submission are not kept.
+            self._drop_files([upload.path, *(r.path for r in images)] if references or actors or carried else
+                             [r.path for r in images])  # fmt: skip
+            raise
+        assert step.revision is not None
+        with self._lock:  # the next scene started; its render switches (I8) and holds as before
+            preloaded_for_it = hold and self._next_scene_hold  # klein loaded early for this held scene stays
+            self._next_scene_hold = False
+            self._prepare_bundle = None
+            self._prepare_klein = None
+        if not preloaded_for_it:
+            self._release_stills("the scene ended (a new starting image)")
+        return step.revision
+
+    # -- the starting image's crop --------------------------------------------
+
+    @staticmethod
+    def _check_start_size(image: Path, width: int, height: int) -> None:
+        """A made starting image must be the scene's size already, so that the normalized upload is it
+        pixel for pixel (the cover scale is then 1 and nothing is cut)."""
+        from i_am_the_director_now.media.anchors import decode_upload
+
+        decoded = decode_upload(image)
+        if decoded.size != (width, height):
+            raise SubmissionRejected(f"the made starting image is {decoded.width}x{decoded.height}, not the scene's "
+                                     f"{width}x{height}: make it again")  # fmt: skip
+
+    def _face_detector(self) -> Any:
+        """The Cast's face detector (built on first use), or None (no cast, or no detector installed)."""
+        detector = getattr(self.cast, "detector", None)
+        return detector() if callable(detector) else None
+
+    def _framing(self, image: Path, width: int, height: int, frame: Mapping[str, Any] | None) -> Any:
+        """Where the starting image is cut (``media/framing.py``); None: no cast and no dragged window (a runtime
+        without a cast cuts at the centre, as before U4, and records nothing)."""
+        from i_am_the_director_now.media.anchors import frame_upload
+        from i_am_the_director_now.media.framing import FramingRejected
+
+        if frame is None and self.cast is None:
+            return None
+        try:
+            framing, _ = frame_upload(image, width, height, detector=None if frame is not None else self._face_detector(),
+                                      frame=None if frame is None else dict(frame))  # fmt: skip
+        except FramingRejected as exc:
+            raise SubmissionRejected(str(exc)) from None
+        return framing
+
+    def propose_frame(self, image: Path, size: tuple[int, int] | None = None) -> dict[str, Any]:
+        """The crop the starting-image panel shows before the scene starts (``POST /api/seed/frame``): the window
+        around the faces (else centred) in the image's pixels, the faces found and the scene size. Raises
+        AnchorError for an unusable image and SubmissionRejected for an unsupported size."""
+        from i_am_the_director_now.media.anchors import frame_upload
+
+        if size is None:
+            size = (self._coordinator.config.profile.width, self._coordinator.config.profile.height)
+        try:
+            width, height = recipe.check_size(*size)
+        except (TypeError, ValueError) as exc:
+            raise SubmissionRejected(str(exc)) from None
+        framing, faces = frame_upload(Path(image), width, height, detector=self._face_detector())
+        return {**framing.record(), "faces": [{"x": round(f.x, 1), "y": round(f.y, 1), "w": round(f.w, 1),
+                                               "h": round(f.h, 1)} for f in faces]}  # fmt: skip
+
+    def start_again(self) -> int:
+        """Start a scene whose opening failed again (W6; the supervisor's decision on W4: the failed scene stays failed
+        and its opening revision never moves): a NEW scene (a new epoch) from the same starting image (its first frame
+        as it was cut), seed prompt, director setting, Preserve styling switch, size and references. Returns the new
+        opening's revision. Raises ``SubmissionRejected`` (no failed opening, or its starting image is gone)."""
+        self._check_open()
+        with self._lock:
+            snap = self._coordinator.snapshot()
+        if snap.epoch_status != EpochStatus.FAILED or snap.epoch <= 0:
+            raise SubmissionRejected("only a scene whose opening failed can start again")
+        session = self.store.session(snap.epoch)
+        record = None if session is None else self.store.load_record(session.opening_revision)
+        if session is None or record is None or record.status != Phase.FAILED:
+            raise SubmissionRejected("only a scene whose opening failed can start again")
+        image = Path(session.upload.path)
+        if not image.is_file():
+            raise SubmissionRejected("its starting image is gone: add an image again")
+        size = session.size or (self._coordinator.config.profile.width, self._coordinator.config.profile.height)
+        try:
+            return self.submit_seed(image, session.seed_prompt, size=size,
+                                    direct=record.direction_mode == DirectionMode.DIRECT, hold=bool(session.hold),
+                                    start=session.framing, exact=True, carried=self.store.references(snap.epoch))  # fmt: skip
+        except AnchorError as exc:
+            raise SubmissionRejected(f"its starting image cannot be used again: {exc}") from None

@@ -1,0 +1,441 @@
+"""The scene runtime: the single writer around the coordinator (see :mod:`.runtime`)."""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections import deque
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+import i_am_the_director_now.domain.end_hold as end_hold
+import i_am_the_director_now.domain.references as refs
+import i_am_the_director_now.domain.scene_model as scene_models
+import i_am_the_director_now.domain.tone_hold as tones
+from i_am_the_director_now.domain.coordinator import Coordinator, CoordinatorConfig
+from i_am_the_director_now.domain.runtime_bundles import GpuSelection
+from i_am_the_director_now.domain.runtime_directions import DirectionsMixin
+from i_am_the_director_now.domain.runtime_gpu import GpuMixin
+from i_am_the_director_now.domain.runtime_history import HistoryMixin
+from i_am_the_director_now.domain.runtime_holds import HoldsMixin
+from i_am_the_director_now.domain.runtime_jobs import JobsMixin
+from i_am_the_director_now.domain.runtime_media import MediaMixin
+from i_am_the_director_now.domain.runtime_models import ModelsMixin
+from i_am_the_director_now.domain.runtime_ports import DirectorPort, MediaPort, RendererPort
+from i_am_the_director_now.domain.runtime_references import ReferencesMixin
+from i_am_the_director_now.domain.runtime_seed import SeedMixin
+from i_am_the_director_now.domain.runtime_support import (
+    DEFAULT_RENDER_TIMEOUT_S,
+    EVENT_LOG_LIMIT,
+    GC_INTERVAL_S,
+    SPLIT_DEFAULT,
+    SPLIT_PREFERENCE_KEY,
+    StoreDescriptionCache,
+    _JobState,
+    _Lane,
+)
+from i_am_the_director_now.domain.types import (
+    TERMINAL_PHASES,
+    DirectorPromptObserved,
+    DiscardStaging,
+    IdentityLora,
+    InstructionSubmitted,
+    Lane,
+    PublishBundle,
+    RedoSubmitted,
+    RenderProfile,
+    SceneSnapshot,
+    SeedSubmitted,
+    SessionRecord,
+    StateEvent,
+    Step,
+    TakeSelected,
+)
+from i_am_the_director_now.inference import recipe
+from i_am_the_director_now.media import reference_sheet as sheets
+from i_am_the_director_now.media.gc import CEILING_BYTES, MediaReclaimer
+from i_am_the_director_now.media.hold_stills import HoldStills
+from i_am_the_director_now.media.leases import Lease, LeaseBook, from_iso_utc, iso_utc
+from i_am_the_director_now.models.reference_adapter import UNAVAILABLE_NO_ADAPTER
+from i_am_the_director_now.models.reference_sheet import UNAVAILABLE_NO_SHEET_LORA
+from i_am_the_director_now.persistence.recovery import RecoveryReport, recover
+from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
+from i_am_the_director_now.steering.director import DirectorResult
+from i_am_the_director_now.steering.split import MAX_DIRECTION_PARTS
+
+
+class SceneRuntime(
+    SeedMixin,
+    ReferencesMixin,
+    DirectionsMixin,
+    ModelsMixin,
+    HoldsMixin,
+    MediaMixin,
+    HistoryMixin,
+    GpuMixin,
+    JobsMixin,
+):
+    def __init__(
+        self,
+        *,
+        director: DirectorPort,
+        renderer: RendererPort,
+        media: MediaPort,
+        gpu_bundle_id: str,
+        store: SqliteSceneStore | None = None,
+        profile: RenderProfile | None = None,
+        render_timeout_s: float = DEFAULT_RENDER_TIMEOUT_S,
+        clock: Callable[[], float] = time.perf_counter,  # monotonic, sub-ms (time.monotonic ticks ~16 ms on Windows)
+        owned: Sequence[Callable[[], None]] = (),
+        media_ceiling_bytes: int = CEILING_BYTES,
+        wall_clock: Callable[[], float] = time.time,  # lease deadlines (durable across restarts)
+        gc_interval_s: float | None = GC_INTERVAL_S,
+        prompts: Any = None,
+        reference_adapter: Any = None,
+        reference_adapter_note: str | None = None,
+        hold_bundles: Mapping[Any, str] | None = None,
+        identity_loras: Sequence[IdentityLora] = (),
+        reference_sheet: Any = None,
+        reference_sheet_note: str | None = None,
+        cast: Any = None,
+        reselect: Callable[[], GpuSelection] | None = None,
+        stills: Any = None,
+        official_check: Callable[[str], str | None] | None = None,
+        official_note: str | None = None,
+        fixed_length: int | None = None,
+        cast_bundles: Mapping[str, Mapping[tuple[str, ...], str]] | None = None,
+    ) -> None:
+        self.director = director
+        # Every new segment at this published length (tests and harnesses; None: the duration head).
+        self.fixed_length = None if fixed_length is None else recipe.check_segment_frames(fixed_length)
+        # The end-still maker (imagegen.still.KleinStills, or a test fake); None: holds always release.
+        self.stills = stills
+        self.renderer = renderer
+        self.media = media
+        self.prompts = prompts  # the editable prompts (steering.prompts.PromptCatalog), for Settings
+        # The runtime owns its store (closed with it); without one, a private in-memory database.
+        self.store = store if store is not None else SqliteSceneStore.in_memory(
+            MediaRoots.of(media, None if cast is None else cast.root))  # fmt: skip
+        # The cast (cast.library.CastLibrary built on this store, closed with the runtime) or None.
+        self.cast = cast
+        # Actor LoRA training (training.jobs.TrainingRunner, set by start_scene_runtime) and what it
+        # needs: the models re-selected after a LoRA was trained, and new renders refused while it trains.
+        self.training: Any = None
+        # The actors' reference sheets (imagegen.jobs.SheetRunner, set by start_scene_runtime); it pauses
+        # rendering like a training does, and the two never run together.
+        self.sheets: Any = None
+        # The starting image's Fit and Generate jobs (imagegen.start_jobs.StartImageRunner, set by
+        # start_scene_runtime); the third GPU job of that kind: it pauses rendering and excludes the other two.
+        self.start_images: Any = None
+        self._reselect = reselect
+        # The plain GPU bundle now adopted (the launch's, or a later selection's: a pick applied at a scene
+        # start, a LoRA trained) and what Settings > Models in use reads (domain.models_in_use.ModelsContext, set by
+        # start_scene_runtime; None in test rigs).
+        self._plain_bundle = gpu_bundle_id
+        self.models_context: Any = None
+        self._renders_paused: str | None = None
+        self.render_timeout_s = render_timeout_s
+        self._clock = clock
+        self._owned = list(owned)
+        self._lock = threading.RLock()
+        self._changed = threading.Condition(self._lock)
+        self._log: deque[StateEvent] = deque(maxlen=EVENT_LOG_LIMIT)
+        self._prompt_sha = director.current_prompt_sha()
+        profile = profile or RenderProfile(*recipe.ACTION_PROFILE)  # the default scene size
+        # The launch's usable MSR reference adapter (models.reference_adapter.ReferenceAdapterInfo)
+        # or None with the plain reason, the identity-hold preference, and the GPU bundle per hold state.
+        self.reference_adapter = reference_adapter
+        self.reference_adapter_note = reference_adapter_note or (
+            f"Reference adapter {reference_adapter.id} (Licon MSR) is loaded." if reference_adapter is not None
+            else UNAVAILABLE_NO_ADAPTER
+        )  # fmt: skip
+        # The launch's usable reference-sheet IC-LoRA (models.reference_sheet.ReferenceSheetInfo) or None
+        # with the plain reason: identity hold's Ingredients mechanism.
+        self.reference_sheet = reference_sheet
+        self.reference_sheet_note = reference_sheet_note or (
+            f"Reference-sheet IC-LoRA {reference_sheet.id} (Ingredients) is loaded." if reference_sheet is not None
+            else UNAVAILABLE_NO_SHEET_LORA
+        )  # fmt: skip
+        self._sheets = sheets.SheetCache.for_media(media)
+        stored_preferences = self.store.load_preferences()
+        stored = stored_preferences.get(refs.IDENTITY_HOLD_KEY)
+        self._identity_hold = stored if isinstance(stored, bool) else refs.IDENTITY_HOLD_DEFAULT
+        stored = stored_preferences.get(refs.IDENTITY_HOLD_MECHANISM_KEY)
+        self._hold_mechanism = stored if stored in refs.HOLD_MECHANISMS else None
+        stored = stored_preferences.get(tones.PREFERENCE_KEY)  # hold opening look
+        self._tone_hold = stored if isinstance(stored, bool) else tones.DEFAULT
+        stored = stored_preferences.get(SPLIT_PREFERENCE_KEY)  # split directions into parts
+        self._split = stored if isinstance(stored, bool) else SPLIT_DEFAULT
+        # The GPU bundle per identity-hold state: False = off (the launch bundle), "msr" / "ingredients" = that
+        # mechanism's bundle (True is accepted for "msr", the I5b form).
+        self.hold_bundles = None if hold_bundles is None else {
+            (refs.MECHANISM_MSR if k is True else k): v for k, v in hold_bundles.items()}
+        # The identity LoRAs this launch loaded, what subjects can be bound to.
+        self.identity_loras = tuple(identity_loras)
+        # Each base bundle's per-cast bundles (lora_bindings.CastBundles): a render fuses only the identity
+        # LoRAs of its cast actors. None: every render on the scene's base bundle (test rigs without per-cast bundles).
+        self.cast_bundles = None if cast_bundles is None else {b: dict(m) for b, m in cast_bundles.items()}
+        # The identity LoRAs the cast's actors are given (the rest are fused into every render).
+        self._actor_loras: frozenset[tuple[str, str]] = frozenset()
+        self._actor_loras = self._actor_loras_now()
+        # Why the official-transformer (Ingredients) bundle could not be selected at launch (None: it was,
+        # or no reference-sheet LoRA is offered), the scene-start check that it still verifies (``official_check(
+        # bundle_id)``: None, or why not), and the current scene's bundle choice (restored with the scene).
+        self.official_note = official_note
+        self._official_check = official_check
+        self._scene_model: scene_models.SceneModel | None = self._restored_scene_model()
+        if self.hold_bundles is not None:
+            keys = set(self.hold_bundles)
+            if False not in keys or not keys <= {False, *refs.HOLD_MECHANISMS} \
+                    or gpu_bundle_id != self.hold_bundles[False]:
+                raise ValueError("hold_bundles names the plain bundle (False, the launch bundle) and each mechanism's "
+                                 "hold bundle (True or 'msr', 'ingredients')")
+            gpu_bundle_id = self._scene_target()
+            select = getattr(renderer, "select", None)
+            if select is not None:
+                select(gpu_bundle_id)  # the warm-up starts the worker the preference needs
+        recovery = recover(self.store, media)  # before any lane runs: the only writer
+        self.recovery: RecoveryReport = recovery.report
+        self._coordinator = Coordinator(
+            CoordinatorConfig(gpu_bundle_id=gpu_bundle_id, director_id=director.bundle_id,
+                              prompt_sha256=self._prompt_sha, profile=profile, first_epoch=recovery.first_epoch,
+                              first_revision=recovery.first_revision,
+                              first_context_revision=recovery.first_context_revision, sizes=recipe.SIZES,
+                              identity_loras=self.identity_loras, segment_lengths=recipe.SEGMENT_LENGTHS,
+                              max_parts=MAX_DIRECTION_PARTS, cast_bundles=self.cast_bundles,
+                              actor_loras=self._actor_loras),
+            recovery.restored,
+        )  # fmt: skip
+        if self.cast_bundles:  # the warm-up starts the worker the restored scene's renders need
+            target = self._render_target()
+            select = getattr(renderer, "select", None)
+            if select is not None and target != gpu_bundle_id:
+                select(target)
+        self._directions: dict[int, DirectorResult] = {}
+        self._descriptions = StoreDescriptionCache(self)
+        # The current scene's "Hold" switch (persisted per scene) and where the stills are kept.
+        self._hold_stills = HoldStills.for_media(media)
+        restored_epoch = self._coordinator.snapshot().epoch
+        row = self.store.session(restored_epoch) if restored_epoch else None
+        self._scene_hold = bool(row.hold) if row is not None else end_hold.SCENE_DEFAULT
+        self._jobs: dict[str, _JobState] = {}
+        self._closed = False
+        self.faults: list[str] = []  # driver defects caught on a lane (should stay empty)
+        self.models: dict[str, Any] | None = None  # this launch's model selection (S11), read-only
+
+        # S12: durable leases and the lease-aware reclaimer, reconciled before any lane runs.
+        roots = {Path(media.uploads_root).parent, Path(media.staging_root).parent, Path(media.published_root).parent}
+        if len(roots) != 1:
+            raise ValueError("uploads, staging and published must share one managed media root")
+        self.reclaimer = MediaReclaimer(roots.pop(), self.store, ceiling_bytes=media_ceiling_bytes)
+        self.leases = LeaseBook(wall_clock)
+        self._effect_inputs: dict[int, tuple[str, tuple[str, ...]]] = {}  # effect id -> (role, input paths)
+        self._server_holds: tuple[tuple[str, str], ...] | None = None  # last journaled server holds
+        self._gc_due: str | None = None
+        self.gc_last: dict[str, Any] | None = None
+        self._deleted_pending: set[str] = set()  # deleted media still kept by a lease or a running job
+        self._scene_over_ceiling = False  # the last run's verdict, so the log line is written once
+        now = iso_utc(wall_clock())
+        pruned = self.store.prune_leases(now)
+        live = self.leases.restore(
+            Lease(row["holder"], row["media"], from_iso_utc(row["deadline"])) for row in self.store.browser_leases(now)
+        )
+        self.lease_reconciliation = {**pruned, "restored_browser": live}
+        self.gc_startup = self._collect("startup", startup=True)
+
+        # The GPU lane's early work. ``_prepare_bundle``: (bundle id, why) the idle worker should serve
+        # before the next render needs it (a scene that will use another bundle); ``_prepare_klein``: (width, height,
+        # why) to load the image model for while the GPU is idle (a Hold switch turned on). Each is done once, on the
+        # GPU lane, when nothing blocks it (:meth:`_prepare_blockers`), and replaced by a newer intent.
+        self._prepare_bundle: tuple[str, str] | None = None
+        self._prepare_klein: tuple[int, int, str] | None = None
+        self._prepare_queued = False
+        self._gpu_activity: str | None = None  # GPU_SWITCHING / GPU_LOADING_IMAGE while the lane does it
+        self._gpu_indicator: str | None = None  # the last indicator the page was told about
+        self._crash: dict[str, Any] | None = None  # the last GPU worker crash until its re-run finished
+        self.prepared: list[dict[str, Any]] = []  # the early actions of this launch and their outcome (diagnostics)
+        self._next_scene_hold = False  # the seed panel's Hold choice while it is open (klein for the next scene)
+        self._director_lane = _Lane("director", self._run_director, self._fault, self._effect_done)
+        self._gpu_lane = _Lane("gpu", self._run_gpu, self._fault, self._effect_done)
+        if hasattr(renderer, "observer"):
+            renderer.observer = self._worker_changed  # the worker's warm-up reports
+        self._gc_stop = threading.Event()
+        self._gc_thread: threading.Thread | None = None
+        if gc_interval_s:
+            self._gc_thread = threading.Thread(target=self._gc_loop, args=(gc_interval_s,), name="scene-gc",
+                                               daemon=True)  # fmt: skip
+            self._gc_thread.start()
+
+    # -- observation ----------------------------------------------------------------
+
+    def snapshot(self) -> SceneSnapshot:
+        with self._lock:
+            return self._coordinator.snapshot()
+
+    def events_after(self, seq: int, *, timeout_s: float | None = None) -> list[StateEvent]:
+        """Events with ``seq`` greater than ``seq``; blocks up to ``timeout_s`` for the first one."""
+        with self._changed:
+            if timeout_s:
+                self._changed.wait_for(lambda: self._last_seq() > seq or self._closed, timeout_s)
+            return [e for e in self._log if e.seq > seq]
+
+    def wait_until(self, predicate: Callable[[SceneSnapshot], bool], timeout_s: float) -> SceneSnapshot:
+        """Block until ``predicate(snapshot)`` holds (re-checked on every state change)."""
+        with self._changed:
+            ok = self._changed.wait_for(lambda: predicate(self._coordinator.snapshot()), timeout_s)
+            snap = self._coordinator.snapshot()
+        if not ok:
+            raise TimeoutError(f"scene state did not reach the expected condition in {timeout_s:g}s: {snap.to_json()}")
+        return snap
+
+    def wait_for_revision(self, revision: int, timeout_s: float) -> SessionRecord:
+        """Block until ``revision`` reaches a terminal phase; return its record."""
+
+        def done(snap: SceneSnapshot) -> bool:
+            record = snap.record(revision)
+            return record is None or record.status in TERMINAL_PHASES
+
+        snap = self.wait_until(done, timeout_s)
+        record = snap.record(revision) or self.store_record(revision)
+        assert record is not None
+        return record
+
+    def store_record(self, revision: int) -> SessionRecord | None:
+        return self.store.load_record(revision)
+
+    # -- preferences (persisted through the single writer) ---------------------------------
+
+    def load_preferences(self) -> dict[str, Any]:
+        return self.store.load_preferences()
+
+    def save_preferences(self, preferences: Mapping[str, Any]) -> None:
+        with self._lock:
+            self._check_open()
+            self.store.save_preferences(preferences)
+
+    def _last_seq(self) -> int:
+        return self._log[-1].seq if self._log else 0
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def close(self, timeout_s: float = 60.0) -> None:
+        """Stop accepting work, let each lane finish its current effect, close owned services."""
+        if self.training is not None:
+            self.training.close()  # a running training's process tree is killed first
+        if self.sheets is not None:
+            self.sheets.close()  # likewise a reference sheet's render
+        if self.start_images is not None:
+            self.start_images.close()  # and a starting image's
+        with self._changed:
+            self._closed = True
+            self._changed.notify_all()
+        self._gc_stop.set()
+        if self._gc_thread is not None:
+            self._gc_thread.join(timeout_s)
+        self._director_lane.stop()
+        self._gpu_lane.stop()
+        for lane in (self._director_lane, self._gpu_lane):
+            lane.thread.join(timeout_s)
+        self._release_stills("the app is stopping")
+        if self.cast is not None:
+            self.cast.close()  # its caption thread ends before the director it drafts with
+        for close in reversed(self._owned):
+            try:
+                close()
+            except Exception:  # noqa: BLE001 - best effort; each owner logs its own failure
+                pass
+        with self._lock:
+            self.store.close()
+
+    def __enter__(self) -> SceneRuntime:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def _fault(self, message: str) -> None:
+        with self._changed:
+            self.faults.append(message)
+            self._changed.notify_all()
+
+    def _check_open(self) -> None:
+        if self._closed:
+            raise RuntimeError("the scene runtime is closed")
+
+    # -- the single writer ----------------------------------------------------------
+
+    def _deliver(self, event: object) -> Step:
+        with self._changed:
+            if self._closed and not isinstance(event, (SeedSubmitted, InstructionSubmitted, RedoSubmitted, TakeSelected)):
+                return Step((), (), ())
+            self._observe_prompt()
+            self._observe_actor_loras()  # a LoRA given to an actor or taken away
+            step = self._apply(event)
+            if self._gc_due is not None and not self._closed:
+                # After the step's commit (one transaction) and inside the same critical section:
+                # the head the reclaimer sees is the one just committed.
+                trigger, self._gc_due = self._gc_due, None
+                self._collect(trigger)
+            return step
+
+    def refresh_prompts(self) -> None:
+        """Observe the editable prompts now (after a Settings change); they apply to work created next."""
+        with self._changed:
+            if not self._closed:
+                self._observe_prompt()
+
+    def _observe_prompt(self) -> None:
+        try:
+            sha = self.director.current_prompt_sha()
+        except Exception:  # noqa: BLE001 - keep the last observed revision
+            sha = self._prompt_sha
+        if sha != self._prompt_sha:
+            self._prompt_sha = sha
+            self._apply(DirectorPromptObserved(sha, self._clock()))
+
+    def _apply(self, event: object) -> Step:
+        step = self._coordinator.handle(event)  # SubmissionRejected propagates, nothing changed
+        for effect in step.effects:
+            if effect.lane is Lane.INLINE:  # before observers see the step: no half-cleaned state
+                assert isinstance(effect, DiscardStaging)
+                self._run_inline(effect)
+        self._absorb(step)
+        for effect in step.effects:
+            if effect.lane is Lane.DIRECTOR:
+                self._hold_inputs(effect)
+                self._director_lane.put(effect)
+            elif effect.lane is Lane.GPU:
+                self._hold_inputs(effect)
+                self._gpu_lane.put(effect)
+            elif effect.lane is Lane.COMMIT:
+                assert isinstance(effect, PublishBundle)
+                self._apply(self._publish(effect))  # atomic with the coordinator's checks
+        return step
+
+    def _absorb(self, step: Step) -> None:
+        self._log.extend(step.events)
+        # One transaction per step, inside the critical section: a published bundle's commit
+        # (records + head + context) lands before any other event is handled. A crash between
+        # the rename and this commit is converged by startup recovery (adopt or report).
+        self.store.save_step(step)
+        if step.deletion is not None:  # the deleted media goes now (what a lease keeps, when it ends)
+            self._gc_due = "delete"
+        elif step.commit is not None or step.take_published is not None:
+            self._gc_due = "publish"
+        elif step.epoch_start is not None or step.epoch_status is not None:
+            self._gc_due = self._gc_due or "epoch"
+        elif any(isinstance(e, DiscardStaging) for e in step.effects):
+            self._gc_due = self._gc_due or "discard"
+        for record in step.records:
+            if record.status in TERMINAL_PHASES:
+                self._directions.pop(record.revision, None)
+                if record.job_id is not None:
+                    self._jobs.pop(record.job_id, None)
+                crash = self._crash
+                if crash is not None and crash.get("rerun") == record.revision and not (record.queue or {}).get(
+                        "rerun_by"):  # fmt: skip
+                    self._crash = None  # the re-run finished (published, or failed and holds)
+        self._changed.notify_all()
