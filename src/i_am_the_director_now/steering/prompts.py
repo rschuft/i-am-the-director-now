@@ -9,10 +9,16 @@ director system        CPU director, system turn of every request               
                        (``config/director.system.default.md``)
 appearance request     CPU director, the scene's appearance description request            yes
                        (:data:`~.director.APPEARANCE_TASK`)
-opening / continuation CPU director, the mode switch after the system prompt               no
-task text              (:func:`~.director.opening_task_text`, ``continuation_task_text``)
-fixed-appearance note  CPU director: "the application places this description verbatim"    no
-direction notes        CPU director: new person / changed look / camera move notes         no
+opening / continuation CPU director, the mode switch after the system prompt; the scene    no
+task text              description shown once as something the video model already has,
+                       and the closing "never write the scene description again" sentence
+                       (:func:`~.director.opening_task_text`, ``continuation_task_text``)
+direction notes        CPU director: new person / changed look / changed light / camera    no
+                       move notes asking for one typed line, and the nobody note
+                       (:func:`~.director.direction_notes`, post-S13 W1)
+constant sentences     LTX: the static-camera pair and the closing shot the application    no
+                       appends after the director's action
+                       (:func:`~.director.with_constants`)
 reference user turns   CPU director: describe one reference image by its role (I4)         no
                        (:data:`~.director.DESCRIBE_TEXT`), and the labels note
 user-turn labels       CPU director: "Seed prompt (the user's exact words)", "Direction"   no
@@ -22,11 +28,14 @@ direction split        CPU director: split a direction into its beats (post-S13 
 =====================  ==================================================================  ==========
 
 The non-editable texts are contracts with code, not style: the task texts switch the system
-prompt's modes by name; the fixed-appearance note and the direction notes promise output the
-application parses (the appearance is prepended verbatim, ``Updated appearance:`` is split off,
-static-camera sentences are removed for a requested move); the labels keep the requested/observed
-separation (architecture). The literal fallback has no wording of its own: it renders the user's
-words as typed.
+prompt's modes by name and present the description the application prepends verbatim; the
+direction notes promise output the application parses (one typed line, ``New person:`` /
+``Changed look:`` / ``Changed light:``, split off and applied to the description); the appearance
+request's reply form (``People: N``, one sentence per person, ``Place:``) is parsed too, and an
+edited request that drops it is handled as free prose; the constant sentences are the
+application's own (static camera unless a move is asked for or written, the closing shot of the
+typed people); the labels keep the requested/observed separation (architecture). The literal
+fallback has no wording of its own: it renders the user's words as typed.
 
 Each editable prompt is a :class:`~.prompt_loader.PromptLoader`: the shipped default in the
 repository and an optional edit file under ``.local/config/``; without the file it follows the
