@@ -46,6 +46,15 @@ from the OpenCV Zoo). The README lists when each is asked for and what *No* mean
 stopped or failed download leaves nothing in a model's place (*Retry* downloads it again), and nothing starts on its
 own after a restart. A model you put in the overrides tree (your own image-edit model) counts: then nothing is asked.
 
+**Gated models: the sign-in and the licenses in the app** (W16c). LTX-2.5 (the video model, the duration head,
+the dev transformer) and the Ingredients IC-LoRA are gated on Hugging Face. Setup needs no account: the app starts
+without the video model, and the first scene asks to download it. Every question for a gated model shows its *Open
+license page* button; after *Download* the app checks the access before anything is downloaded (this PC signed in
+with a token Hugging Face accepts, and the license accepted with that account) and says which is missing: a field
+for an access token signs in (the Hugging Face library's own login; the token is never in the clone, the app's data
+or its logs), and *Check again* continues. *Settings* → *General* signs in and out. A video model downloaded this
+way is used at once: the models are selected again and the GPU worker starts on it, without a restart.
+
 **More than one video model.** A second folder `video\<other>\` (in either tree) is a complete model, or names its
 base in `video-model.toml` (`base = "ltx-2.5"`) and takes every part it lacks, and the base's LoRAs, from it. *Settings*
 -> *Models* has a **video model** picker (with no pick the first found: yours first; a pick that is gone or refused

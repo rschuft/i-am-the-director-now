@@ -35,16 +35,7 @@ Run everything from the clone root in PowerShell 7.
    It is safe to run again; a re-run only checks. Pass `-FFmpegDir <folder>` if FFmpeg is not in the
    default place. Never `pip install` into `.venv`: re-run bootstrap to repair it.
 
-2. **Get access to LTX-2.5** (the weights are gated): sign in at https://huggingface.co, accept the
-   license on https://huggingface.co/Lightricks/LTX-2.5, then log this PC in:
-
-   ```powershell
-   .venv\Scripts\hf.exe auth login
-   ```
-
-   The token stays in the Hugging Face library's own per-user place, never in the clone.
-
-3. **Download the models:**
+2. **Download the models** (optional now; the app asks for what is missing):
 
    ```powershell
    pwsh -NoProfile -File scripts\bootstrap.ps1 -Models
@@ -52,8 +43,17 @@ Run everything from the clone root in PowerShell 7.
 
    This fetches the director (about 4 GB), LTX-2.5 (about 71 GB), the duration head that sets each
    segment's length, BiRefNet (for LoRA training) and the Cast's face detector, and checks every file's
-   size and SHA-256. Finished files are never downloaded again. If LTX-2.5 is refused, it says what to
-   do and exits with code 3.
+   size and SHA-256. Finished files are never downloaded again. LTX-2.5 is gated on Hugging Face: when
+   this PC has no access yet, bootstrap says so and finishes anyway.
+
+**Hugging Face sign-in and licenses are handled in the app.** You need no account to set up. When the first
+scene needs the video model (or anything else needs a gated model: LTX-2.5, the duration head, the dev
+transformer, the Ingredients IC-LoRA), the app asks to download it and shows each gated model's *Open license
+page* button. After *Download* it checks the access first: if this PC is not signed in, it shows a field for a
+Hugging Face access token (with a link to make one; read access is enough) and signs in with it; if the license
+is not accepted yet, it says which one. *Check again* continues once it is fixed; nothing is downloaded before
+that. *Settings* → *General* shows whether this PC is signed in, with *Sign in* and *Sign out*. The token is
+kept by the Hugging Face library in its own per-user place, never in the clone, the app's data or its logs.
 
 **Optional models.** You need not fetch any of them: whatever needs one asks first, then downloads, verifies and
 goes ahead (see *Models the app downloads when something needs them* below). To fetch one ahead of time:
@@ -256,7 +256,7 @@ pwsh -NoProfile -File scripts\doctor.ps1          # -Deep also re-hashes the mod
 |---|---|
 | `[start] Not installed yet (no .venv)` | `scripts\bootstrap.ps1 -Models` |
 | `[start] The browser UI is not built` | Install Node.js 24, then `scripts\bootstrap.ps1` |
-| `FAIL  models.ltx: ... not installed` | Accept the LTX-2.5 license, `hf auth login`, then `scripts\bootstrap.ps1 -Models` |
+| `WARN  models.ltx: ... not downloaded yet` | Nothing to do: start a scene and the app asks to download it, with the Hugging Face sign-in and the license in the app |
 | `FAIL  port: 127.0.0.1:8765 is in use` | `scripts\start.ps1 -Port <another port>` |
 | `WARN  port: the app ... is already running` | It is already open at that URL |
 | `FAIL  venv-sync` or `FAIL  pip-check` | `.venv` was changed by hand: `scripts\bootstrap.ps1` restores it |
