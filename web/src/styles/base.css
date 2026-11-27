@@ -1,0 +1,55 @@
+:root {
+  color-scheme: dark;
+  --bg: #0b0c0e;
+  --panel: #15171b;
+  --panel-2: #1c1f24;
+  --line: #2a2e35;
+  --text: #e8eaed;
+  --muted: #9aa0a8;
+  --accent: #f2b33d;
+  --accent-text: #1a1406;
+  --ok: #57c785;
+  --busy: #f2b33d;
+  --error: #ff6b6b;
+  /* Vertical room kept for the status bar, the direction row and the history line. */
+  --chrome: 270px; /* status bar, direction row, references and history lines */
+  font-family: system-ui, "Segoe UI", Roboto, sans-serif;
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+button,
+textarea,
+select,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+.app {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+
+.main {
+  width: 100%;
+  /* The player fills the width up to what the viewport height allows at 16:9. */
+  max-width: max(320px, calc((100dvh - var(--chrome)) * 16 / 9));
+  margin: 0 auto;
+  padding: 0 16px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}

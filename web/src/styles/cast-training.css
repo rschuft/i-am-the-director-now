@@ -1,0 +1,197 @@
+/* --- actor LoRA training ------------------------------------------------------ */
+
+.cast-training {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.cast-training-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.cast-training-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.cast-training-bar {
+  display: block;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.cast-training-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.4s ease;
+}
+
+/* The health hint on the progress line; "Something's wrong" is a warning. */
+.cast-training-health {
+  cursor: help;
+}
+
+.cast-training-health.is-wrong {
+  color: var(--error);
+  font-weight: 600;
+}
+
+.cast-training-bar.is-wrong > span {
+  background: var(--error);
+}
+
+/* --- the training result ------------------------------------------------------------ */
+
+.cast-train-result {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.cast-train-result summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.cast-compare {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.cast-compare figure,
+.cast-samples figure {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.cast-compare video {
+  width: 288px;
+  height: auto;
+  border-radius: 6px;
+  background: #000;
+}
+
+.cast-compare-note {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.cast-loss {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.cast-loss svg {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  max-width: 100%;
+}
+
+.cast-loss-raw {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 0.6;
+  opacity: 0.6;
+}
+
+.cast-loss-trend {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.cast-samples {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.cast-samples video {
+  width: 100%;
+  border-radius: 4px;
+  background: #000;
+}
+
+/* --- the reference sheet's Outfit box ------------------------------------------------ */
+
+.cast-sheet-outfit {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+.cast-sheet-outfit input {
+  flex: 1 1 16rem;
+  max-width: 28rem;
+}
+
+/* --- the prepared training images -------------------------------------------------- */
+
+.cast-backgrounds select {
+  margin-left: 4px;
+}
+
+.cast-prepared {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.cast-prepared p {
+  margin: 0;
+}
+
+.cast-prepared-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 6px;
+}
+
+.cast-prepared-grid figure {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.cast-prepared-grid img {
+  width: 100%;
+  height: 120px;
+  object-fit: contain;
+  border-radius: 4px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+}
+
+.renders-paused {
+  margin: 6px 0;
+  color: var(--accent);
+  font-size: 13px;
+}

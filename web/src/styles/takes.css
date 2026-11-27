@@ -1,0 +1,59 @@
+/* Takes of a segment (the Redo control and the take list in the history). */
+.segment-takes {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 8px 0 0;
+}
+
+.take-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+
+.take-list .take {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.take-list .take.active .take-label {
+  color: var(--accent);
+}
+
+.redo-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.redo-form .redo-text {
+  width: 100%;
+  resize: vertical;
+}
+
+.redo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.redo-blocked {
+  font-size: 12px;
+}
+
+.history-item .pill.pill-muted {
+  border-color: var(--line);
+  color: var(--muted);
+}

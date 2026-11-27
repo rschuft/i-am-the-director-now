@@ -1,0 +1,45 @@
+/* Deleting scenes, segments and history (one confirmation dialog for every delete). */
+.scene-actions {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+button.link.danger-link {
+  color: var(--error);
+}
+
+.history-head button.danger-link {
+  margin-left: 4px;
+}
+
+.modal-backdrop.delete-backdrop {
+  z-index: 60; /* above the Settings window it may be opened from */
+}
+
+.modal.delete-modal {
+  width: min(480px, 100%);
+}
+
+.delete-lines {
+  margin: 12px 0 6px;
+  padding-left: 20px;
+}
+
+.delete-lines li {
+  margin: 2px 0;
+}
+
+.delete-space {
+  margin: 6px 0;
+  font-weight: 600;
+}
+
+.delete-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}

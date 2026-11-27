@@ -1,0 +1,160 @@
+/* --- status bar --------------------------------------------------------------------------- */
+
+.statusbar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 16px;
+  font-size: 13px;
+  letter-spacing: 0.02em;
+}
+
+.brand {
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  white-space: nowrap;
+}
+
+.status {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.status .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+  align-self: center;
+  flex: none;
+}
+
+.tone-ok .dot {
+  background: var(--ok);
+}
+
+.tone-busy .dot {
+  background: var(--busy);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+.tone-error .dot {
+  background: var(--error);
+}
+
+.tone-error .status-detail {
+  color: var(--error);
+}
+
+.status-detail {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Render progress of the current direction (one bar): the fill is the finished share of the
+   direction's phases (and diffusion steps); a phase without a count shows a striped span for its share. */
+.progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.progress-bar {
+  position: relative;
+  display: inline-block;
+  width: clamp(120px, 22vw, 260px);
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+  flex: none;
+}
+
+.progress-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--busy);
+  transition: width 0.3s ease-out;
+}
+
+.progress-current {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+.progress-current.indeterminate {
+  background: repeating-linear-gradient(-45deg, rgb(242 179 61 / 0.85) 0 6px, rgb(242 179 61 / 0.3) 6px 12px);
+  background-size: 17px 100%;
+  animation: stripes 0.8s linear infinite;
+}
+
+@keyframes stripes {
+  to {
+    background-position: 17px 0;
+  }
+}
+
+.progress-label,
+.progress-queue {
+  color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.progress-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.progress-queue {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0 8px;
+}
+
+/* The GPU lane works ahead of the next render (quiet: a direction sent now goes first). */
+.gpu-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.gpu-indicator .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--busy);
+  animation: pulse 1.4s ease-in-out infinite;
+  flex: none;
+}
+
+.resolution {
+  margin-left: auto;
+  color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-button {
+  flex: none;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 4px 12px;
+  cursor: pointer;
+}

@@ -1,0 +1,170 @@
+/* Parts of a direction: one chip per part, in order, as they queue, render and play. */
+.parts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 0;
+  min-width: 0;
+}
+
+.parts-label {
+  flex: none;
+  font-size: 13px;
+}
+
+.parts-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.part {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 320px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel-2);
+  padding: 1px 10px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.part-index,
+.part-length,
+.part-state {
+  flex: none;
+  color: var(--muted);
+}
+
+.part-beat {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.part-rendering,
+.part-directing {
+  border-color: var(--busy);
+}
+
+.part-playing {
+  border-color: var(--ok);
+}
+
+.part-playing .part-state {
+  color: var(--ok);
+}
+
+.part-superseded,
+.part-removed,
+.part-failed {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+
+/* The direction queue: the waiting directions in order, just under the direction bar. */
+.queue {
+  margin: 6px 0 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  padding: 6px 10px;
+  font-size: 13px;
+  min-width: 0;
+}
+
+.queue-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.queue-title {
+  font-weight: 600;
+}
+
+.queue-head button {
+  margin-left: auto;
+}
+
+.queue-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.queue-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.queue-place {
+  flex: none;
+  min-width: 1.6em;
+  text-align: center;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+
+.queue-next .queue-place,
+.queue-directing .queue-place,
+.queue-ready .queue-place {
+  border-color: var(--busy);
+}
+
+.queue-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queue-state,
+.queue-item button {
+  flex: none;
+}
+
+.queue-held {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 6px 0 0;
+}
+
+.queue-cleared {
+  margin: 6px 0 0;
+}
+
+/* A failed or cut-off direction's raw error, behind Details; the loading phase's elapsed time. */
+.history-error-details {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.history-error-details pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 12em;
+  overflow: auto;
+  margin: 4px 0 0;
+}
+
+.progress-elapsed {
+  flex: none;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}

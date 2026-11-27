@@ -1,0 +1,266 @@
+/* --- scene references: one summary line under the direction row ------------------ */
+
+.references summary {
+  cursor: pointer;
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  color: var(--muted);
+  font-size: 13px;
+  padding: 2px 2px;
+  min-width: 0;
+}
+
+.references-title {
+  color: var(--text);
+}
+
+.ref-count {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0 7px;
+  font-size: 12px;
+}
+
+.ref-summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.ref-body,
+.ref-drafts {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ref-drafts {
+  background: var(--bg);
+  margin-top: 0;
+}
+
+.ref-body > .field-note,
+.ref-drafts .field-note {
+  margin: 0;
+}
+
+.ref-drafts-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ref-drafts-title {
+  font-size: 13px;
+}
+
+.ref-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ref-item {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.ref-thumb {
+  position: relative;
+  flex: none;
+  width: 56px;
+  height: 42px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+}
+
+.ref-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ref-missing {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  font-size: 11px;
+  color: var(--error);
+}
+
+.ref-slot {
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.7);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+}
+
+.ref-fields {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.ref-label,
+.ref-role {
+  height: 32px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0 8px;
+  outline: none;
+}
+
+.ref-label {
+  width: 12em;
+  max-width: 100%;
+}
+
+/* R1b: a photo's Role select keeps the width of "Background": a choice it cannot take now says why in its option
+   text, which the open list shows whole, but must not widen the row (and push its LoRA onto another line). */
+.ref-item .ref-role {
+  width: 8.5em;
+}
+
+/* A fixed width, so the select's widest option (a LoRA bound to another subject) cannot push it onto its
+   own line: the open list still shows the whole text. */
+.ref-lora {
+  width: 13em;
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+
+.ref-lora-caption {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* R1: the References area's two parts (the cast in the scene, the reference images) of one set. */
+.ref-part {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.ref-part-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ref-part > .field-note {
+  margin: 0;
+}
+
+.ref-actor-select {
+  width: 13em;
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+
+.ref-actor-name {
+  font-size: 14px;
+  min-width: 6em;
+}
+
+.ref-actor-lora,
+.ref-photo-lora {
+  font-size: 12px;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ref-lora-remove {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  padding: 0;
+  line-height: 1;
+}
+
+/* Why a picker cannot add now: plain words, never a silently disabled choice. */
+.ref-reason {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.direction-hint {
+  margin: 6px 0 0;
+}
+
+.ref-label:focus,
+.ref-role:focus {
+  border-color: var(--accent);
+}
+
+.ref-warning {
+  font-size: 12px;
+  color: var(--error);
+}
+
+.ref-item.status-missing .ref-thumb,
+.ref-item.status-altered .ref-thumb {
+  border-color: var(--error);
+}
+
+.ref-actions {
+  flex: none;
+  display: flex;
+  gap: 4px;
+}
+
+button.icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  padding: 0;
+}
+
+.ref-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.ref-add-name {
+  max-width: 14em;
+  font-size: 13px;
+}

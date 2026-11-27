@@ -1,0 +1,156 @@
+/* --- history -------------------------------------------------------------------------------- */
+
+.history summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+  padding: 4px 2px;
+}
+
+.history-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.history-item {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.history-head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 12px;
+}
+
+.history-kind {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.history-rev {
+  margin-left: auto;
+  color: var(--muted);
+}
+
+.pill {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0 8px;
+}
+
+.status-published .pill {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+.status-failed .pill {
+  border-color: var(--error);
+  color: var(--error);
+}
+
+.history-instruction {
+  margin: 6px 0 0;
+}
+
+.history-prompt {
+  margin: 4px 0 0;
+  font-size: 13px;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+@media (max-width: 900px) {
+  .statusbar {
+    flex-wrap: wrap;
+  }
+
+  .progress-label {
+    max-width: 40vw;
+  }
+
+  /* W6b: the direction's switches carry longer labels ("This direction: preserve styling"): below 900 px the box
+     takes its own line and the buttons the next (no sideways scrolling). */
+  .direction-row {
+    flex-wrap: wrap;
+  }
+
+  .direction-input {
+    flex-basis: 100%;
+  }
+}
+
+@media (max-width: 640px) {
+  .statusbar {
+    flex-wrap: wrap;
+  }
+
+  .direction-row {
+    flex-wrap: wrap;
+  }
+
+  .direction-input {
+    flex-basis: 100%;
+  }
+}
+
+/* The player bar under the picture: where the scene is, and what happens at its end. */
+.player {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.player-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.segment-position {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.repeat-toggle {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.repeat-option {
+  background: var(--panel);
+  border: 0;
+  color: var(--muted);
+  padding: 5px 12px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.repeat-option + .repeat-option {
+  border-left: 1px solid var(--line);
+}
+
+.repeat-option.on {
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.repeat-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}

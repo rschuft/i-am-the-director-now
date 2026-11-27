@@ -1,0 +1,146 @@
+/* --- starting image ------------------------------------------------------------------------- */
+
+.seed {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.seed .seed-prompt {
+  background: var(--bg);
+}
+
+/* The starting image's crop, before the scene starts (the kept part bright, the rest dimmed). */
+.seed-frame {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.seed-frame-stage {
+  position: relative;
+  display: inline-block;
+  overflow: hidden;
+  border-radius: 8px;
+  max-width: 100%;
+  line-height: 0;
+}
+
+.seed-frame-stage img {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  user-select: none;
+}
+
+.seed-frame-window {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid var(--accent);
+  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.6);
+  touch-action: none;
+}
+
+.seed-frame-window.axis-y {
+  cursor: ns-resize;
+}
+
+.seed-frame-window.axis-x {
+  cursor: ew-resize;
+}
+
+.seed-frame-window:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+/* Fit and Generate, the picture made before Start scene. */
+.seed [hidden] {
+  display: none;
+}
+
+.start-modes {
+  flex: none;
+}
+
+.seed-row {
+  flex-wrap: wrap; /* Fit's mode buttons join the row */
+}
+
+.seed-file-choice {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.start-modes .repeat-option:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.start-image {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.start-image-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.start-preview {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.start-preview img {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  border-radius: 8px;
+}
+
+.seed-frame-face {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px dashed rgba(255, 255, 255, 0.7);
+  border-radius: 4px;
+  pointer-events: none;
+}
+
+.seed-file {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.seed-actions {
+  justify-content: flex-end;
+}
+
+.seed-actions .field-note {
+  margin: 0 auto 0 0;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}

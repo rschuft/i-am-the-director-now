@@ -1,0 +1,119 @@
+/* --- player --------------------------------------------------------------------------------- */
+
+.stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 10px 40px rgb(0 0 0 / 0.45);
+}
+
+.stage-video,
+.stage-still img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  /* Keep the scene's aspect (576x320, 768x448 or 1024x576); the browser scales it smoothly. */
+  object-fit: contain;
+  image-rendering: auto;
+  background: #000;
+}
+
+/* The container is its own stacking context, so badges and controls stay above the picture. */
+.stage-media {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+}
+
+/* Nothing plays yet: keep the element loading (its first segment is on the way) but unseen. */
+.stage-media[hidden] {
+  display: block;
+  visibility: hidden;
+}
+
+.stage-still {
+  margin: 0;
+}
+
+.stage-still img {
+  filter: saturate(0.85) brightness(0.92);
+}
+
+.badge {
+  position: absolute;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 0.62);
+  backdrop-filter: blur(6px);
+  font-size: 13px;
+}
+
+.badge-still {
+  left: 16px;
+  bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-radius: 10px;
+}
+
+.badge-still strong {
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  font-size: 12px;
+  color: var(--accent);
+}
+
+.badge-error {
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  color: var(--error);
+}
+
+.stage-controls {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  gap: 8px;
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+
+.stage:hover .stage-controls,
+.stage-controls:focus-within,
+.stage-controls:has(.attention) {
+  opacity: 1;
+}
+
+.stage-controls button {
+  border: 1px solid rgb(255 255 255 / 0.25);
+  background: rgb(0 0 0 / 0.55);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.stage-controls button.attention {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.stage-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(ellipse at center, #1a1d22 0%, #000 75%);
+}
+
+.empty {
+  text-align: center;
+  color: var(--muted);
+}

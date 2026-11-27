@@ -1,0 +1,27 @@
+/* W6: a failed opening's Start again, and the short "More" of a long explanation. */
+.start-again {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--error, #c0504d);
+  border-radius: 10px;
+}
+.start-again > p {
+  margin: 0;
+  flex: 1 1 100%;
+}
+.inline-more {
+  display: inline;
+}
+.inline-more > summary {
+  display: inline;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.inline-more[open] {
+  display: block;
+  margin-top: 4px;
+}

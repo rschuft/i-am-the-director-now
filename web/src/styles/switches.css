@@ -1,0 +1,86 @@
+/* --- director switch ------------------------------------------------------------------------ */
+
+.director-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 48px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+}
+
+.switch-track {
+  position: relative;
+  width: 30px;
+  height: 16px;
+  border-radius: 8px;
+  background: var(--line);
+  transition: background 0.15s;
+}
+
+.switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--text);
+  transition: transform 0.15s;
+}
+
+.director-switch.on .switch-track {
+  background: var(--accent);
+}
+
+.director-switch.on .switch-thumb {
+  transform: translateX(14px);
+  background: var(--accent-text);
+}
+
+.director-switch.off .switch-label {
+  color: var(--muted);
+}
+
+/* --- end-frame hold ----------------------------------------------------------- */
+
+.director-switch:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.hold-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.hold-row .director-switch {
+  height: 32px;
+}
+
+.hold-note {
+  flex: 1 1 240px;
+  margin: 0;
+}
+
+.pill.pill-experimental {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.history-item .pill.pill-held {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.history-item .pill.pill-unheld {
+  color: var(--muted);
+}
