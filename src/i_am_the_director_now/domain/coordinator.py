@@ -27,9 +27,9 @@ What it owns:
   renders, so it is resolved against the scene description, context and cast exactly as the directions before it
   left them, and its anchor, scene reference frame and motion prefix come from the previous segment's actual render.
   Its reference set (the cast) is the one the scene had when it was typed. The user can remove a waiting direction
-  (:class:`QueuedDirectionRemoved`, phase ``removed``); Stop, playing from a segment and switching scenes
-  (:class:`QueueCleared`), a new scene and deleting the scene clear the queue (superseded, ``queue.cleared`` names
-  the count). A direction that fails first in line while others wait HOLDS the queue (``_held``): it stays first,
+  (:class:`QueuedDirectionRemoved`, phase ``removed``); Stop (:class:`QueueCleared`), a new scene and deleting the
+  scene clear the queue (superseded, ``queue.cleared`` names the count); post-S13 W3: playback (play from a segment,
+  Replay, watching another scene) never clears it. A direction that fails first in line while others wait HOLDS the queue (``_held``): it stays first,
   the queue does not advance past it until the user removes it (a later slice adds Retry). A latest redo runs before
   the waiting directions (they continue from its take). The queue (order, held direction, each waiting direction's
   reference set) is persisted per scene, so a restart restores it.
@@ -200,13 +200,13 @@ REMOVED_BY_USER = "removed by you"
 # Why the queue was cleared (QueueCleared reasons first: the ones a page asks for), as the page says it.
 CLEAR_REASONS = {
     "stop": "Stop",
-    "play_from": "playing from a segment",
-    "switch_scene": "switching scenes",
     "new_scene": "a new scene",
     "delete": "deleting the scene",
     "opening_failed": "the scene opening failed",
 }
-USER_CLEAR_REASONS = ("stop", "play_from", "switch_scene")
+# Post-S13 W3 (fix-forward of W2): only Stop clears the queue on request; playback (play from a segment, Replay,
+# watching another scene) never touches generation, so it leaves the queue alone.
+USER_CLEAR_REASONS = ("stop",)
 
 
 def _reference_basis(anchor: AnchorInfo, context: SceneContext | None, *, opening: bool | None = None) -> str:

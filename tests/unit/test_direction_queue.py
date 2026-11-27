@@ -1,5 +1,5 @@
 """Post-S13 W2, the Owner's decision "Several entered directions should queue": first in, first out, the cap, Remove,
-clearing (a new scene, Stop, play-from, switching scenes, deleting the scene), a redo while directions wait, the
+clearing (a new scene, Stop, deleting the scene; post-S13 W3: never playback), a redo while directions wait, the
 scene description and the cast in queue order, a failed render holding the queue, a restart restoring it, and the
 additive migration 21.
 
@@ -215,8 +215,8 @@ def test_removing_a_part_removes_the_parts_after_it() -> None:
 # --- clearing ----------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("reason", ["stop", "play_from", "switch_scene"])
-def test_stop_play_from_and_switching_scenes_clear_the_queue_but_never_the_render(reason) -> None:
+@pytest.mark.parametrize("reason", ["stop"])
+def test_stop_clears_the_queue_but_never_the_render(reason) -> None:
     sim = ready_sim()
     rendering = sim.send(InstructionSubmitted("rendering", sim.tick(), direct=True)).revision
     waiting = [sim.instruct(f"later {n}").revision for n in range(3)]
@@ -237,6 +237,10 @@ def test_a_clear_with_an_unknown_reason_is_refused_and_an_empty_queue_reports_no
     sim = ready_sim()
     with pytest.raises(SubmissionRejected, match="unknown reason"):
         sim.send(QueueCleared("whatever", sim.tick()))
+    # Post-S13 W3 (fix-forward of W2): playback never clears the queue: play-from and switching scenes are no reasons.
+    for playback in ("play_from", "switch_scene"):
+        with pytest.raises(SubmissionRejected, match="unknown reason"):
+            sim.send(QueueCleared(playback, sim.tick()))
     sim.send(QueueCleared("stop", sim.tick()))
     assert queue_events(sim, "cleared") == [] and sim.c.snapshot().queue_cleared is None
 

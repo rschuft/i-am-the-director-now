@@ -468,7 +468,7 @@ export interface QueueEntry {
 /** The last time this launch cleared the queue. */
 export interface QueueCleared {
   count: number;
-  reason: string; // stop | play_from | switch_scene | new_scene | delete | opening_failed
+  reason: string; // stop | new_scene | delete | opening_failed
   label: string;
   revisions: number[];
   seq: number;
@@ -483,7 +483,7 @@ export interface QueueView {
   cleared: QueueCleared | null;
 }
 
-export type QueueClearReason = "stop" | "play_from" | "switch_scene";
+export type QueueClearReason = "stop"; // post-S13 W3: playback never clears the queue
 
 export function removeQueued(revision: number): Promise<{ removed: number[]; queue: QueueView }> {
   return call("/api/scene/queue/remove", {

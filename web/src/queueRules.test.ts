@@ -60,8 +60,8 @@ describe("the direction queue (post-S13 W2)", () => {
   it("says how many waiting directions a clear took, once", () => {
     const cleared = { count: 3, reason: "stop", label: "Stop", revisions: [4, 5, 6], seq: 40 };
     expect(clearedText(cleared)).toBe("Cleared 3 waiting directions (Stop).");
-    expect(clearedText({ ...cleared, count: 1, reason: "play_from" })).toBe("Cleared 1 waiting direction (you played from a segment).");
-    expect(clearedText({ ...cleared, reason: "switch_scene" })).toBe("Cleared 3 waiting directions (you opened another scene).");
+    expect(clearedText({ ...cleared, count: 1 })).toBe("Cleared 1 waiting direction (Stop).");
+    expect(clearedText({ ...cleared, reason: "delete" })).toBe("Cleared 3 waiting directions (the scene was deleted).");
     expect(clearedText({ ...cleared, reason: "new_scene" })).toBe("Cleared 3 waiting directions (a new scene started).");
     expect(clearedText({ ...cleared, reason: "opening_failed", count: 2 })).toBe("The opening failed: 2 waiting directions could not be made.");
     expect(clearedText({ ...cleared, count: 0 })).toBeNull();

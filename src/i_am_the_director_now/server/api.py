@@ -42,8 +42,8 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          first out (``queue_place``: its place in line); 409 when 8 already wait (the page keeps the
                          words). ``POST /api/scene/queue/remove`` JSON ``{"revision"}`` takes a waiting direction out
                          ("removed by you"; the failed direction holding the queue: the queue goes on);
-                         ``POST /api/scene/queue/clear`` JSON ``{"reason": "stop" | "play_from" | "switch_scene"}``
-                         clears it (the count). ``GET /api/state`` ``queue``: the waiting directions in order, the
+                         ``POST /api/scene/queue/clear`` JSON ``{"reason": "stop"}`` clears it (the count; post-S13 W3:
+                         Stop is the only reason, playback never clears the queue). ``GET /api/state`` ``queue``: the waiting directions in order, the
                          held one and the last clear.
 ``POST /api/scene/redo``  (post-S13 R1) JSON ``{"slot", "instruction", "direct", "hold"}``: a new take of a
                          segment of the current scene (the latest: free; an earlier one: both ends pinned);
@@ -768,11 +768,11 @@ class QueueRemoveBody(BaseModel):
 
 
 class QueueClearBody(BaseModel):
-    """Post-S13 W2: why every waiting direction leaves the queue (the Stop button, playing from a segment, switching
-    to an earlier scene)."""
+    """Post-S13 W2: why every waiting direction leaves the queue: the Stop button (post-S13 W3: the only reason;
+    playing from a segment and watching another scene are playback and never clear it)."""
 
     model_config = ConfigDict(extra="forbid")
-    reason: Literal["stop", "play_from", "switch_scene"]
+    reason: Literal["stop"]
 
 
 class TakeBody(BaseModel):

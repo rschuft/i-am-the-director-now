@@ -239,8 +239,9 @@ export function App() {
     live.send({ type: "seek", bundleId: live.state.current }); // a fresh timeline from where it was
   }, [live]);
 
-  // Post-S13 W2: playing the current scene from a segment, and switching to another scene, clear the waiting
-  // directions (the segment being made still finishes); the queue strip then says how many were cleared.
+  // Post-S13 W2: Stop clears the waiting directions (the segment being made still finishes); the queue strip then
+  // says how many were cleared. Post-S13 W3: only Stop - playing from a segment, Replay and watching another scene are
+  // playback and never touch generation, so they leave the queue alone.
   const [queueError, setQueueError] = useState<string | null>(null);
   const clearWaiting = useCallback(
     async (reason: QueueClearReason) => {
@@ -262,13 +263,9 @@ export function App() {
     async (epoch: number, from: string | null = null) => {
       if (snapshot && epoch === snapshot.epoch) {
         backToCurrent();
-        if (from) {
-          void clearWaiting("play_from");
-          live.send({ type: "seek", bundleId: from });
-        }
+        if (from) live.send({ type: "seek", bundleId: from });
         return;
       }
-      void clearWaiting("switch_scene");
       try {
         const detail = await fetchScene(epoch);
         const segments = detail.segments
@@ -283,17 +280,15 @@ export function App() {
         setViewError(message(err));
       }
     },
-    [snapshot, archive, live, backToCurrent, clearWaiting],
+    [snapshot, archive, live, backToCurrent],
   );
 
   const playFrom = useCallback(
     (epoch: number, bundleId: string) => {
-      if (epoch === shownEpoch) {
-        if (!viewing) void clearWaiting("play_from");
-        playback.send({ type: "seek", bundleId });
-      } else void openScene(epoch, bundleId);
+      if (epoch === shownEpoch) playback.send({ type: "seek", bundleId });
+      else void openScene(epoch, bundleId);
     },
-    [shownEpoch, playback, openScene, viewing, clearWaiting],
+    [shownEpoch, playback, openScene],
   );
 
   // Post-S13 X1: after a delete the lists re-read; an earlier scene on screen closes (deleted) or reloads (changed).
@@ -359,7 +354,6 @@ export function App() {
           previewLabel={viewing ? `Scene ${viewing.scene.epoch}` : "Starting image"}
           previewNote={viewing ? "An earlier scene, view only." : previewNote}
           tools={<ExportControl epoch={shownEpoch} segments={playback.state.segments.length} />}
-          onPlayFrom={viewing ? undefined : () => void clearWaiting("play_from")}
           empty={
             <div className="empty">
               <p>Add a starting image to open the scene.</p>
@@ -382,14 +376,13 @@ export function App() {
           }
           onHoldChanged={() => dispatch({ type: "resync" })}
         />
-        {!viewing && (
-          <QueueStrip
-            view={snapshot?.queue ?? null}
-            error={queueError}
-            onStop={() => void clearWaiting("stop")}
-            onChanged={() => dispatch({ type: "resync" })}
-          />
-        )}
+        {/* Post-S13 W3: also while an earlier scene is watched: the current scene keeps generating behind it. */}
+        <QueueStrip
+          view={snapshot?.queue ?? null}
+          error={queueError}
+          onStop={() => void clearWaiting("stop")}
+          onChanged={() => dispatch({ type: "resync" })}
+        />
         {hasScene && !viewing && (
           <PartsStrip view={partsOf(snapshot, currentSegment(live.state)?.revision ?? null)} />
         )}

@@ -428,9 +428,9 @@ class QueuedDirectionRemoved:
 
 @dataclass(frozen=True)
 class QueueCleared:
-    """Every waiting direction leaves the queue (post-S13 W2): ``reason`` is ``stop`` (the Stop button), ``play_from``
-    (the user plays the scene from a segment) or ``switch_scene`` (an earlier scene is opened). The segment being made
-    is never interrupted. A new scene and deleting the scene clear the queue inside their own steps."""
+    """Every waiting direction leaves the queue (post-S13 W2): ``reason`` is ``stop`` (the Stop button; post-S13 W3:
+    the only one: playback never clears it). The segment being made is never interrupted. A new scene and deleting the
+    scene clear the queue inside their own steps."""
 
     reason: str
     at: float | None = None
@@ -821,8 +821,7 @@ class SessionRecord:
     # earlier build's revision).
     appearance_people: int | None = None
     # Post-S13 W2: what the direction queue did with it: {"removed": "you"} (the user removed it while it waited),
-    # {"cleared": <reason>} (the queue was cleared: stop | play_from | switch_scene | new_scene | delete |
-    # opening_failed), {"held": true} (it failed or was interrupted first in line and the waiting directions waited
+    # {"cleared": <reason>} (the queue was cleared: stop | new_scene | delete | opening_failed), {"held": true} (it failed or was interrupted first in line and the waiting directions waited
     # behind it); None: none of these (every earlier build's revision).
     queue: dict[str, Any] | None = None
 

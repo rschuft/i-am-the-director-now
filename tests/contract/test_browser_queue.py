@@ -4,8 +4,8 @@ synthetic clips and fake services of ``test_browser_player.py``.
 
 Four directions typed quickly queue near the direction bar (their words, their place in line, Remove); one is
 removed; the other three render in the order typed and the History shows them published in order and the removed one
-"removed by you". A full queue keeps the typed words and says so; Stop and playing from a segment clear the queue and
-the page says how many waiting directions were cleared.
+"removed by you". A full queue keeps the typed words and says so; Stop clears the queue and the page says how many
+waiting directions were cleared. Post-S13 W3: Replay, play-from and watching another scene leave the queue alone.
 
 Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves full-page screenshots of each state.
 """
@@ -18,6 +18,9 @@ from pathlib import Path
 _spec = importlib.util.spec_from_file_location("browser_player", Path(__file__).with_name("test_browser_player.py"))
 player = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(player)
+_tspec = importlib.util.spec_from_file_location("browser_timeline", Path(__file__).with_name("test_browser_timeline.py"))
+timeline = importlib.util.module_from_spec(_tspec)
+_tspec.loader.exec_module(timeline)
 
 pytestmark = player.pytestmark
 edge = player.edge
@@ -104,7 +107,7 @@ def test_four_quick_directions_queue_one_is_removed_and_the_rest_render_in_order
         page.close()
 
 
-def test_a_full_queue_keeps_the_words_and_stop_and_play_from_clear_it(edge, clips, tmp_path) -> None:
+def test_a_full_queue_keeps_the_words_and_stop_clears_it(edge, clips, tmp_path) -> None:
     app = player.App(tmp_path, clips)
     with app:
         page = edge.new_page()
@@ -130,23 +133,46 @@ def test_a_full_queue_keeps_the_words_and_stop_and_play_from_clear_it(edge, clip
         expect(page.get_by_test_id("queue-cleared")).to_have_count(0)
 
         gate.set()  # the one being made still finishes
-        first = app.record(lambda r: r.instruction == "step 0").revision
-        bundle = app.published(first)
-        app.renderer.gates["continuation"] = gate = threading.Event()
-        box.fill("")
-        for n in range(3):
-            _type(page, f"again {n}")
-        expect(page.get_by_test_id("queue-item")).to_have_count(2, timeout=UI_MS)
-        page.get_by_test_id("history").locator("summary").first.click()
-        page.get_by_test_id("history").locator(f".history-item[data-revision='{first}']").get_by_test_id(
-            "history-play-from").click()  # fmt: skip
-        expect(page.get_by_test_id("queue-cleared")).to_have_text(
-            "Cleared 2 waiting directions (you played from a segment). OK", timeout=UI_MS)  # fmt: skip
-        _shot(page, "queue-play-from")
-        gate.set()
-        app.published(app.record(lambda r: r.instruction == "again 0").revision)
+        app.published(app.record(lambda r: r.instruction == "step 0").revision)
         cleared = [r for r in app.runtime.snapshot().records if (r.queue or {}).get("cleared")]
         assert sorted((r.queue["cleared"], r.instruction) for r in cleared) == sorted(
-            [("stop", f"step {n}") for n in range(1, 9)] + [("play_from", "again 1"), ("play_from", "again 2")])
-        assert bundle
+            ("stop", f"step {n}") for n in range(1, 9))  # fmt: skip
+        page.close()
+
+
+def test_playback_never_clears_the_queue(edge, clips, tmp_path) -> None:
+    """Post-S13 W3 (fix-forward of W2): Replay, the segment strip, History "Play from here" and watching an earlier
+    scene are playback only; the current scene keeps generating behind them and its queue stays as it was."""
+    app = player.App(tmp_path, clips)
+    with app:
+        page = edge.new_page()
+        page.goto(app.base + "/")
+        first, second = timeline._two_scenes(page, app)  # scene 1: 2 segments; scene 2 (current): 3 segments
+        player._wait_playing(page, second[0])
+        app.renderer.gates["continuation"] = gate = threading.Event()
+        for n in range(3):
+            _type(page, f"waiting {n}")
+        items = page.get_by_test_id("queue").get_by_test_id("queue-item")
+        expect(items).to_have_count(2, timeout=UI_MS)  # one rendering, two waiting
+
+        page.get_by_test_id("replay").click()
+        page.get_by_test_id("play-from-2").click()
+        timeline._open(page, "history")
+        page.get_by_test_id("history").locator(".history-item[data-status='published']").first.get_by_test_id(
+            "history-play-from").click()  # fmt: skip
+        expect(items).to_have_count(2)
+        _shot(page, "queue-after-replay-and-play-from")
+        timeline._open(page, "scenes")
+        page.get_by_test_id("scene-open-1").click()
+        expect(page.get_by_test_id("view-only")).to_be_visible(timeout=UI_MS)
+        expect(items).to_have_count(2)  # the current scene's queue stays on screen while scene 1 is watched
+        _shot(page, "queue-while-watching-scene-1")
+        assert page.get_by_test_id("queue-cleared").count() == 0
+        snap = app.runtime.snapshot()
+        assert snap.queue_cleared is None and len(snap.queued_revisions) + (snap.pending_revision is not None) == 2
+
+        gate.set()  # generation went on in the background: all three render, in order
+        made = [app.published(app.record(lambda r, n=n: r.instruction == f"waiting {n}").revision) for n in range(3)]
+        assert len(set(made)) == 3
+        assert not any((r.queue or {}).get("cleared") for r in app.runtime.snapshot().records)
         page.close()

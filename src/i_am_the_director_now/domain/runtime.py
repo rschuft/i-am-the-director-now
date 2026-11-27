@@ -1169,7 +1169,7 @@ class SceneRuntime:
         return []
 
     def clear_queue(self, reason: str) -> int:
-        """Every waiting direction leaves the queue (Stop, play from a segment, switching scenes); returns how many
+        """Every waiting direction leaves the queue (Stop; post-S13 W3: playback never clears it); returns how many
         directions were waiting. The segment being made is not interrupted."""
         self._check_open()
         step = self._deliver(QueueCleared(reason, self._clock()))

@@ -1430,6 +1430,8 @@ def test_the_queue_is_served_in_order_removed_cleared_and_full(client, rig) -> N
     assert rendering.status_code == 409 and "never interrupted" in rendering.json()["detail"]
 
     assert client.post("/api/scene/queue/clear", json={"reason": "later"}).status_code == 422
+    for playback in ("play_from", "switch_scene"):  # post-S13 W3: playback never clears the queue
+        assert client.post("/api/scene/queue/clear", json={"reason": playback}).status_code == 422
     cleared = client.post("/api/scene/queue/clear", json={"reason": "stop"}).json()
     assert cleared["cleared"] == 7 and cleared["queue"]["waiting"] == []
     assert cleared["queue"]["cleared"]["count"] == 7 and cleared["queue"]["cleared"]["reason"] == "stop"

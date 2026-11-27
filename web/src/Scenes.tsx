@@ -264,8 +264,6 @@ const STATUS_TEXT: Record<string, string> = {
 // Post-S13 W2: why the queue let a waiting direction go (it never rendered).
 const CLEARED_TEXT: Record<string, string> = {
   stop: "Stop",
-  play_from: "you played from a segment",
-  switch_scene: "you opened another scene",
   new_scene: "a new scene started",
   delete: "the scene was deleted",
   opening_failed: "the opening failed",
