@@ -38,6 +38,14 @@ from i_am_the_director_now.server.views import (
 RECENT_REVISIONS = 16
 
 
+def opening_directed(snap: SceneSnapshot) -> bool:
+    """Whether the current scene's opening was directed (a start again repeats it: W17's director question)."""
+    opening = min((r for r in snap.records if r.epoch == snap.epoch), key=lambda r: r.revision, default=None)
+    if opening is None:
+        return True
+    return opening.direction_mode != "direct" and bool(opening.instruction)
+
+
 def register(app: FastAPI, context: RouteContext) -> None:
     """Directions, redos and takes, and the scene's state."""
     stream = context.stream
@@ -49,17 +57,22 @@ def register(app: FastAPI, context: RouteContext) -> None:
     runtime = context.runtime
     library = context.library
 
-    def direction_gates(rt: Any, hold: bool | None, download: bool | None) -> tuple[list[Any], bool | None]:
+    def direction_gates(rt: Any, hold: bool | None, download: bool | None,
+                        direct: bool = False) -> tuple[list[Any], bool | None]:  # fmt: skip
         """W16: a direction's models: the length model when this scene has not answered yet, the image model when it
-        asks to preserve styling. A No is applied here (the scene renders at 10 s; the direction is not held) and
-        leaves no gate. Returns (the gates, the hold toggle)."""
+        asks to preserve styling; W17: the director's model when the direction is directed (``direct``: the words as
+        typed need no director). A No is applied here (the scene renders at 10 s; the direction is not held; without
+        the director or the video model it is not sent) and leaves no gate. Returns (the gates, the hold toggle)."""
         if not hasattr(rt, "length_gate"):
             return [], hold
-        gates = [rt.video_model_gate(), rt.length_gate(new_scene=False), rt.hold_gate(hold)]
+        gates = [rt.video_model_gate(), rt.director_gate(not direct), rt.length_gate(new_scene=False),
+                 rt.hold_gate(hold)]  # fmt: skip
         if download is False:
             ops = declined_ops(rt.needed_offer(gates))
             if dl.VIDEO in ops:
                 raise SubmissionRejected(dl.OPERATIONS[dl.VIDEO].no)
+            if dl.DIRECTOR in ops:
+                raise SubmissionRejected(dl.DIRECTOR_DECLINED["direction"])
             if dl.LENGTH in ops:
                 rt.decline_length(rt.snapshot().epoch)
             if dl.HOLD in ops:
@@ -71,7 +84,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
                      download: bool | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
         rt = runtime()
         try:
-            gates, hold = direction_gates(rt, hold, download)
+            gates, hold = direction_gates(rt, hold, download, direct)
         except SubmissionRejected as exc:
             return 409, {"detail": str(exc)}
         extra = {} if hold is None else {"hold": hold}
@@ -107,10 +120,12 @@ def register(app: FastAPI, context: RouteContext) -> None:
         model and the official transformer as a start does (``download``: the Owner's answer)."""
         rt = runtime()
         download = None if body is None else body.download
-        gates = [rt.video_model_gate(), rt.length_gate(new_scene=True), rt.scene_model_gate()] \
-            if hasattr(rt, "length_gate") else []  # fmt: skip
+        gates = [rt.video_model_gate(), rt.director_gate(opening_directed(rt.snapshot())), rt.length_gate(new_scene=True),
+                 rt.scene_model_gate()] if hasattr(rt, "length_gate") else []  # fmt: skip
         if download is False and gates:
             ops = declined_ops(rt.needed_offer(gates))
+            if dl.DIRECTOR in ops:
+                return _json({"detail": dl.DIRECTOR_DECLINED["scene"]}, 409)
             for op in (dl.VIDEO, dl.SCENE_MODEL):
                 if op in ops:
                     return _json({"detail": dl.OPERATIONS[op].no}, 409)
@@ -158,7 +173,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
     def submit_redo(body: RedoBody) -> tuple[int, dict[str, Any]]:
         rt = runtime()
         try:
-            gates, hold = direction_gates(rt, body.hold, body.download)
+            gates, hold = direction_gates(rt, body.hold, body.download, body.direct)
         except SubmissionRejected as exc:
             return 409, {"detail": str(exc)}
 

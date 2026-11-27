@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -111,47 +112,93 @@ class MediaPort(Protocol):
 # --- real adapters -----------------------------------------------------------------------
 
 
-class ServiceDirector:
-    """:class:`DirectorPort` over the resident :class:`~...steering.director.DirectorService`."""
+class DirectorNotDownloaded(RuntimeError):
+    """W17: this launch started without the director's model; the operation that needs it asks to download it."""
 
-    def __init__(self, service: Any) -> None:
+
+# W17: the director id the coordinator holds while the launch has no director (its model is not downloaded yet).
+NO_DIRECTOR_BUNDLE = "director@000000000000"
+DIRECTOR_NOT_DOWNLOADED = "the director's model is not downloaded yet: the app asks to download it when it is needed"
+
+
+class ServiceDirector:
+    """:class:`DirectorPort` over the resident :class:`~...steering.director.DirectorService`.
+
+    W17: ``service`` is None when the launch had no director model; ``prompts`` (the director's prompt loader) then
+    answers the prompt revision and :meth:`attach` gives it the service started after the download. Until then a
+    caption or a status raises :class:`DirectorNotDownloaded`, and a direction the coordinator dispatched anyway (one a
+    restart restored) waits on the director lane for the director, its inputs still held, until :meth:`attach` (or
+    :meth:`stop_waiting`, the runtime closing: then it raises)."""
+
+    def __init__(self, service: Any, prompts: Any = None) -> None:
+        self.service = service
+        self._prompts = prompts
+        self.bundle_id = service.director.bundle_id if service is not None else NO_DIRECTOR_BUNDLE
+        self._ready = threading.Event()
+        if service is not None:
+            self._ready.set()
+
+    def attach(self, service: Any) -> None:
+        """The director started after its model was downloaded (no restart)."""
         self.service = service
         self.bundle_id = service.director.bundle_id
+        self._ready.set()
+
+    def stop_waiting(self) -> None:
+        """The runtime is closing: a direction waiting for the director fails now."""
+        self._ready.set()
+
+    @property
+    def running(self) -> bool:
+        return self.service is not None
+
+    def _service(self, wait: bool = False) -> Any:
+        if self.service is None and wait:
+            self._ready.wait()  # the completion signal: attach (or the runtime closing)
+        if self.service is None:
+            raise DirectorNotDownloaded(DIRECTOR_NOT_DOWNLOADED)
+        return self.service
+
+    def close(self) -> None:
+        if self.service is not None:
+            self.service.close()
 
     def current_prompt_sha(self) -> str:
-        return self.service.prompts.current().sha256
+        if self.service is None and self._prompts is not None:
+            return self._prompts.current().sha256
+        return self._service().prompts.current().sha256
 
     def status(self) -> Any:
         """The resident director's :class:`~...steering.director.DirectorStatus` (diagnostics)."""
-        return self.service.status()
+        return self._service().status()
 
     def resolve_opening(self, image: Path, seed_prompt: str, prompt_sha: str, **references: Any) -> DirectorResult:
-        return self.service.director.resolve_opening(image, seed_prompt, prompt_sha, **references)
+        return self._service(wait=True).director.resolve_opening(image, seed_prompt, prompt_sha, **references)
 
     def resolve_direction(
         self, anchor: AnchorRef, instruction: str, context: SceneContext, prompt_sha: str, **references: Any
     ) -> DirectorResult:
-        return self.service.director.resolve_direction(anchor, instruction, context, prompt_sha, **references)
+        return self._service(wait=True).director.resolve_direction(anchor, instruction, context, prompt_sha, **references)
 
     def split_direction(self, text: str) -> SplitResult:
         """A direction's ordered beats, by the resident director."""
-        return self.service.director.split_direction(text)
+        return self._service(wait=True).director.split_direction(text)
 
     def end_state(self, image: Path, action: str, family: str | None = None) -> Any:
         """The end state of ``action`` from ``image`` (the end-frame hold), by the resident director;
         ``family``: the image-edit model family that edits the still (its prompting guide)."""
-        return self.service.director.end_state(image, action, family=family)
+        return self._service(wait=True).director.end_state(image, action, family=family)
 
     def caption_image(self, image: Path, previous: str | None = None, *, note: str | None = None) -> Any:
         """A cast crop's training caption, drafted by the resident director; ``note``:
         what the image is when a training job describes the image it trains."""
-        return self.service.director.caption_image(image, previous, note=note)
+        return self._service().director.caption_image(image, previous, note=note)
 
     def caption_key(self) -> tuple[str, str]:
         """``(director id, caption request SHA-256)``: with the crop's SHA-256, a caption draft's cache key."""
         from i_am_the_director_now.steering.director import caption_request_sha256
 
-        return self.service.director.bundle_id, caption_request_sha256()
+        return self._service().director.bundle_id, caption_request_sha256()
 
 
 class FFmpegMedia:

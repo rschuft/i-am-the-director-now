@@ -189,8 +189,10 @@ def test_preflight_prints_only_failures(tmp_path, capsys) -> None:
                                   lambda c: lines.append(c.line()))  # fmt: skip
     # Post-S13 D6 / C2c: the duration head and BiRefNet are optional (WARN); L6: the image models on request (OK).
     # W16c: the gated video model not downloaded yet is a WARN (the app asks at the first scene): start.ps1 starts.
-    assert [c.status for c in checks] == [FAIL, WARN, WARN, WARN, *(OK for _ in (*IMAGE_SPECS, *VIDEO_LORA_SPECS)), OK]
-    assert len(lines) == 1 and lines[0].startswith("FAIL  models.director") and "-Models" in lines[0]
+    # W17: so is the director's model (the first direction, scene start or caption asks): nothing is printed.
+    assert [c.status for c in checks] == [WARN, WARN, WARN, WARN, *(OK for _ in (*IMAGE_SPECS, *VIDEO_LORA_SPECS)), OK]
+    assert lines == []
+    assert "the app asks to download it" in checks[0].detail and "-Models" in checks[0].fix
 
 
 # --- environment ------------------------------------------------------------------------------
@@ -501,3 +503,45 @@ def test_birefnet_is_optional_a_warn_naming_the_download_when_training(tmp_path)
     paths["birefnet"][0].parent.mkdir(parents=True, exist_ok=True)
     paths["birefnet"][0].write_bytes(b"birefnet-0")  # the lock's bytes (no bundles.json entry needed)
     assert doctor.check_models(_ctx(root))[3].status == OK
+
+
+# --- W17 ------------------------------------------------------------------------------------------------------------
+
+
+def test_a_missing_director_is_a_warning_and_a_broken_one_still_fails(tmp_path) -> None:
+    root = _clone(tmp_path)
+    paths = _install_models(root, installed=("ltx", "duration-head", "birefnet"))
+    check = next(c for c in doctor.check_models(_ctx(root)) if c.name == "models.director")
+    assert check.status == WARN and "the app asks to download it" in check.detail and "-Models" in check.fix
+    root = _clone(tmp_path / "b")
+    paths = _install_models(root)
+    paths["director"][0].write_bytes(b"truncated")  # there, but not the verified file
+    check = next(c for c in doctor.check_models(_ctx(root)) if c.name == "models.director")
+    assert check.status == FAIL and "bytes, not" in check.detail
+    lines: list[str] = []
+    doctor.run_preflight(_ctx(root, port=_free_port()), lambda c: lines.append(c.line()))
+    assert any(line.startswith("FAIL  models.director") for line in lines)  # start.ps1 does not start
+
+
+def test_ffmpeg_is_found_in_the_downloaded_folder_without_a_record(tmp_path, monkeypatch) -> None:
+    root = _clone(tmp_path)
+    bindir = root / ".local" / "tools" / "ffmpeg" / "bin"
+    bindir.mkdir(parents=True)
+    (bindir / "ffmpeg.exe").write_bytes(b"ffmpeg")
+    (bindir / "ffprobe.exe").write_bytes(b"ffprobe")
+    encoders = " V....D libx264              libx264 H.264\n A....D aac                  AAC\n"
+
+    def answer(args):
+        if "-version" in args:
+            return CommandResult(0, "ffmpeg version 8.0.1-full_build-www.gyan.dev Copyright\n")
+        return CommandResult(0, encoders)
+
+    ctx = _ctx(root, Runner({"ffmpeg.exe": answer}))
+    pins = ctx.components()["ffmpeg"]
+    monkeypatch.setitem(pins, "ffmpeg_sha256", hashlib.sha256(b"ffmpeg").hexdigest())
+    monkeypatch.setitem(pins, "ffprobe_sha256", hashlib.sha256(b"ffprobe").hexdigest())
+    check = doctor.check_ffmpeg(ctx)
+    assert check.status == OK and str(bindir) in check.detail
+    (bindir / "ffprobe.exe").unlink()
+    check = doctor.check_ffmpeg(ctx)
+    assert check.status == FAIL and "downloads the pinned FFmpeg" in check.fix

@@ -70,7 +70,8 @@ PHOTO_ID_RE = re.compile(r"^photo_[0-9a-f]{16}$")
 FILE_RE = re.compile(r"^photo_[0-9a-f]{16}(?:\.crop-(?:[0-9a-f]{8}|[0-9a-f]{16}))?\.png$")
 PRIMARY_ORDER = (geo.FACE, geo.THREE_QUARTER, geo.PROFILE, geo.FULL)  # the image a scene's subject slot shows
 STATUS_QUEUED, STATUS_DRAFTING = "queued", "drafting"
-NO_DIRECTOR = "captions are drafted by the director, which is not running"
+NO_DIRECTOR = ("captions are drafted by the director, whose model is not downloaded yet: the app asks to download it "
+               "when a caption is drafted")  # W17: the launch started without the director's model
 PORTRAIT_NO_CAPTION = ("a photo made by the actor's LoRA is not used for training, so it has no caption (captions "
                        "are what the trainer reads)")
 CARD_VIEW = "sheet"  # the view kind of an actor's accepted reference card (media/reference_sheet.CARD)
@@ -678,6 +679,19 @@ class CastLibrary:
             else:
                 self.rows.update_photo(photo_id, {"caption_error": f"no caption drafted ({error})"[:300]})
                 self._batch["failed"] += 1
+
+    def draft_waiting(self) -> int:
+        """W17: the director started after its model was downloaded: every photo whose crop has no caption yet (not the
+        user's, not a portrait) gets its draft now. Returns how many were queued."""
+        with self._lock:
+            if self.captioner is None or self._closed:
+                return 0
+            waiting = [row["photo_id"] for row in self.rows.photos()
+                       if row["crop_sha256"] and not row["caption"] and row["caption_origin"] != "edited"
+                       and not row.get("portrait_json")]  # fmt: skip
+            for photo_id in waiting:
+                self._enqueue(photo_id)
+            return len(waiting)
 
     def captions_view(self) -> dict[str, Any]:
         with self._lock:

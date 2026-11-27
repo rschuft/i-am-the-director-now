@@ -120,6 +120,22 @@ def register(app: FastAPI, context: RouteContext) -> None:
             return _json({"detail": str(exc), "download": rt.download_view()}, 409)
         return _json({"download": view, "declined": not body.download}, 202 if view is not None else 200)
 
+    @app.post("/api/downloads/director")
+    def answer_director(body: AnswerBody) -> JSONResponse:
+        """W17: the director question a Cast photo's caption asked: yes downloads the director's model, starts the
+        director and drafts the waiting captions; no is remembered until the app restarts (no caption is drafted)."""
+        if body.download is None:
+            raise HTTPException(422, "'download' is the answer: true or false")
+        rt = runtime()
+        answer = getattr(rt, "download_director", None)
+        if answer is None:
+            return _json({"detail": "model downloads are not available in this runtime"}, 409)
+        try:
+            view = answer(body.download)
+        except SubmissionRejected as exc:
+            return _json({"detail": str(exc), "download": rt.download_view()}, 409)
+        return _json({"download": view, "declined": not body.download}, 202 if view is not None else 200)
+
     @app.post("/api/downloads/detection")
     def answer_detection(body: AnswerBody) -> JSONResponse:
         """The face-detection question's answer: yes downloads the detector, then the waiting pictures get their faces

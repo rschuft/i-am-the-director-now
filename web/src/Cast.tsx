@@ -4,7 +4,7 @@
 // by the director in the background and stay editable. Everything is read and written through the local API.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { answerDetection, type CastView, createActor, fetchCast, type IdentityHold } from "./api";
+import { answerDetection, answerDirector, type CastView, createActor, fetchCast, type IdentityHold } from "./api";
 import { modelsOfferFrom } from "./downloadRules";
 import { DOWNLOAD_DONE_EVENT, useModelsAsk } from "./ModelsGate";
 import { captionProgressText } from "./castRules";
@@ -91,6 +91,8 @@ export function CastScreen({ onClose, hasScene = false, hold = null }: CastScree
       setView(next);
       // A photo added without the face detector asks once whether to download it (no: boxes drawn by hand).
       if (modelsOfferFrom(next)?.operation === "detection") await askModels(next, (download) => answerDetection(download));
+      // W17: its caption needs the director, whose model is not downloaded: asked once (no: no caption is drafted).
+      if (modelsOfferFrom(next)?.operation === "director") await askModels(next, (download) => answerDirector(download));
       return next;
     } catch (err) {
       setError(message(err));

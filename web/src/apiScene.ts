@@ -154,11 +154,14 @@ export function postStartAgain(download: boolean | null = null): Promise<SeedAcc
   return call("/api/scene/start-again", { method: "POST", body, headers: { "Content-Type": "application/json" } });
 }
 
-/** Make a failed direction again (a new revision, first in line). */
-export function retryDirection(revision: number): Promise<{ revision: number; retry_of: number; queue: QueueView }> {
+/** Make a failed direction again (a new revision, first in line). W17: ``download`` answers the director question. */
+export function retryDirection(
+  revision: number,
+  download: boolean | null = null,
+): Promise<{ revision: number; retry_of: number; queue: QueueView }> {
   return call("/api/scene/retry", {
     method: "POST",
-    body: JSON.stringify({ revision }),
+    body: JSON.stringify(download === null ? { revision } : { revision, download }),
     headers: { "Content-Type": "application/json" },
   });
 }

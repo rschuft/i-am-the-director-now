@@ -424,8 +424,11 @@ export function editCastPhoto(photoId: string, change: { caption?: string; view?
   });
 }
 
-export function redraftCaption(photoId: string): Promise<CastView> {
-  return call<CastView>(`/api/cast/photos/${encodeURIComponent(photoId)}/caption`, { method: "POST", body: "{}", headers: JSON_HEADERS });
+/** Draft the caption again. W17: without the director's model the server asks first (``models_needed``);
+ * ``download`` is the Owner's answer. */
+export function redraftCaption(photoId: string, download: boolean | null = null): Promise<CastView> {
+  const body = download === null ? "{}" : JSON.stringify({ download });
+  return call<CastView>(`/api/cast/photos/${encodeURIComponent(photoId)}/caption`, { method: "POST", body, headers: JSON_HEADERS });
 }
 
 export function removeCastPhoto(photoId: string): Promise<CastView> {

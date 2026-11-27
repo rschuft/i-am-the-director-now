@@ -8,8 +8,11 @@ but if they say no, no training will happen." and, for every other operation tha
   the LTX-2.5 dev transformer (training), BiRefNet (training, reference sheets, Generate with actors), the length model
   (automatic segment lengths), FLUX.2 [klein] 4B (Preserve styling, reference sheets, Generate, Fit's outpaint), its
   outpaint LoRA (Fit's outpaint), Licon MSR V2 and the Ingredients IC-LoRA (identity hold), the official LTX-2.5 files
-  (a scene on the official transformer) and the face detector (face boxes). Hub models are the pinned bundles of
-  ``models.lock.json``; the face detector is the pinned OpenCV Zoo file (``models/face_detector.py``).
+  (a scene on the official transformer), the face detector (face boxes) and, since W17, the director's model (a
+  direction, a scene start, a caption, a training's descriptions) and the training environment (training; built, not
+  downloaded as one file: its size is an estimate). Hub models are the pinned bundles of ``models.lock.json``; the face
+  detector is the pinned OpenCV Zoo file (``models/face_detector.py``); the training environment is built by
+  ``training/environment.py`` in the download's own process.
 * **Asking** (:meth:`ModelDownloads.offer`). An operation that needs a missing model asks first: each model with the
   bytes still to fetch, the free space of the drive that will hold it, and whether that space covers them plus
   :data:`~.downloader.DISK_MARGIN_BYTES`; without it there is no Download, only the space needed and Settings ->
@@ -46,6 +49,7 @@ from i_am_the_director_now.childproc import ManagedChild, child_environment, des
 from i_am_the_director_now.models import downloader
 from i_am_the_director_now.models.manifest import (
     BIREFNET,
+    DIRECTOR as DIRECTOR_SPEC,
     DURATION_HEAD,
     FLUX2_KLEIN,
     FLUX2_KLEIN_OUTPAINT,
@@ -75,6 +79,7 @@ IDENTITY = "identity"  # identity hold's reference adapter or reference-sheet Lo
 SCENE_MODEL = "scene-model"  # a scene on the official LTX transformer (Ingredients)
 DETECTION = "detection"  # face boxes proposed for Cast photos and reference pictures
 VIDEO = "video"  # W16c: a scene needs the LTX-2.5 video model, not downloaded at setup (gated: sign-in and license)
+DIRECTOR = "director"  # W17: a direction, a scene start, a caption or a description needs the director's model
 
 
 @dataclass(frozen=True)
@@ -127,6 +132,11 @@ OPERATIONS: dict[str, Operation] = {op.id: op for op in (
     Operation(VIDEO, "A scene", ("The scene starts when it's ready.", "The scene starts when they're ready."),
               "No: no scene starts until the video model is downloaded.",
               " Nothing was installed and the scene did not start.", "the scene did not start", plural=False),
+    Operation(DIRECTOR, "The director", ("The director starts when it's ready, and what you asked for goes ahead.",
+                                         "The director starts when they're ready, and what you asked for goes ahead."),
+              "No: nothing that needs the director happens (a direction or scene with the director off still runs "
+              "with your words as typed).", " Nothing was installed and the director did not start.",
+              "the director did not start"),
     Operation(DETECTION, "Face detection",
               ("The waiting pictures get their face boxes (and the starting image's crop its place by face) when it's "
                "ready.", "The waiting pictures get their face boxes when they're ready."),
@@ -134,6 +144,33 @@ OPERATIONS: dict[str, Operation] = {op.id: op for op in (
               " Nothing was installed; draw the boxes by hand.",
               "the waiting pictures were not looked at"),
 )}  # fmt: skip
+
+# W17: what a No to the director's model means for each operation that asked (said plainly; nothing happened).
+DIRECTOR_DECLINED = {
+    "direction": "The direction was not sent: it needs the director, whose model is not downloaded. Turn the director "
+                 "off to send your words as typed.",
+    "scene": "The scene did not start: its opening needs the director, whose model is not downloaded. Turn the "
+             "director off to start it with your words as typed.",
+    "caption": "No caption was drafted: captions need the director, whose model is not downloaded. Type the caption "
+               "yourself, or draft it again to be asked once more.",
+}  # fmt: skip
+
+
+@dataclass(frozen=True)
+class EnvironmentBuild:
+    """W17: something an operation needs that is built, not one pinned file: the training environment (its pinned
+    packages from PyPI and the pinned LTX-2 trainer commit from GitHub, ``training/environment.py``). ``bytes`` is an
+    estimate of what the build downloads (shown as "about")."""
+
+    name: str
+    bytes: int
+    folder: Callable[[Any], Path]
+
+
+# About what a first build of the training environment downloads with an empty uv cache: the seven pinned packages
+# and the trainer's commit (measured at W15: about 78 MB). Shown as an estimate.
+TRAINING_ENVIRONMENT_BYTES = 80_000_000
+TRAINING_ENVIRONMENT = "training-environment"
 
 
 @dataclass(frozen=True)
@@ -160,18 +197,30 @@ class Requirement:
     for_mode: Callable[[str], bool] = lambda mode: True
     operations: tuple[str, ...] = (TRAINING,)
     url: UrlFile | None = None
+    build: EnvironmentBuild | None = None
 
     def __post_init__(self) -> None:
-        if (self.spec is None) == (self.url is None):
-            raise ValueError("a requirement is a Hub bundle or a URL file")
+        if sum(x is not None for x in (self.spec, self.url, self.build)) != 1:
+            raise ValueError("a requirement is a Hub bundle, a URL file or an environment build")
 
     @property
     def name(self) -> str:
-        return self.spec.name if self.spec is not None else self.url.name  # type: ignore[union-attr]
+        if self.spec is not None:
+            return self.spec.name
+        return self.url.name if self.url is not None else self.build.name  # type: ignore[union-attr]
 
     @property
     def repo(self) -> str:
-        return self.spec.repo_id if self.spec is not None else self.url.url  # type: ignore[union-attr]
+        if self.spec is not None:
+            return self.spec.repo_id
+        return self.url.url if self.url is not None else "PyPI and GitHub"  # type: ignore[union-attr]
+
+    @property
+    def host(self) -> str:
+        """Where a failed download could not be reached (plain words)."""
+        if self.spec is not None:
+            return "Hugging Face"
+        return "its download site" if self.url is not None else "PyPI or GitHub"
 
     @property
     def gated(self) -> bool:
@@ -180,7 +229,9 @@ class Requirement:
     def folder(self, settings: Any) -> Path:
         if self.spec is not None:
             return Path(settings.models_downloaded_dir).joinpath(*self.spec.directory.split("/"))
-        return Path(self.url.folder(settings))  # type: ignore[union-attr]
+        if self.url is not None:
+            return Path(self.url.folder(settings))
+        return Path(self.build.folder(settings))  # type: ignore[union-attr]
 
 
 # -- the app's models -----------------------------------------------------------------------------
@@ -237,6 +288,17 @@ def _detector_needed(settings: Any) -> bool:
     return False
 
 
+def _environment_needed(settings: Any) -> bool:
+    from i_am_the_director_now.training.environment import build_needed
+
+    return build_needed(settings)
+
+
+def _training_environment() -> EnvironmentBuild:
+    return EnvironmentBuild(TRAINING_ENVIRONMENT, TRAINING_ENVIRONMENT_BYTES,
+                            lambda settings: Path(settings.training_venv_dir))  # fmt: skip
+
+
 def _face_detector_url() -> UrlFile:
     from i_am_the_director_now.models import face_detector
 
@@ -264,6 +326,13 @@ def app_requirements() -> tuple[Requirement, ...]:
                     operations=(IDENTITY,)),
         Requirement(LTX, "LTX-2.5 video model", lambda s: bundle_missing(s, LTX), operations=(SCENE_MODEL, VIDEO)),
         Requirement(None, "Face detector (YuNet)", _detector_needed, operations=(DETECTION,), url=_face_detector_url()),
+        # W17: the director (ungated; fetched at setup when it can be). A training describes what it trains with it,
+        # except with the photos' backgrounds kept (then the captions describe the crops as they are).
+        Requirement(DIRECTOR_SPEC, "Gemma 4 E2B director model", lambda s: bundle_missing(s, DIRECTOR_SPEC),
+                    lambda mode: mode != backgrounds.KEEP, operations=(DIRECTOR, TRAINING)),
+        # W17: the training environment, built only after the training's question (never silently).
+        Requirement(None, "Training environment (Python packages and the LTX-2 trainer)", _environment_needed,
+                    operations=(TRAINING,), build=_training_environment()),
     )  # fmt: skip
 
 
@@ -299,7 +368,7 @@ def operation(op: str) -> Operation:
 
 def offer_text(models: Sequence[dict[str, Any]], op: str = TRAINING) -> str:
     o = operation(op)
-    listed = ", ".join(f"{m['label']} ({size_text(m['bytes'])})" for m in models)
+    listed = ", ".join(f"{m['label']} ({'about ' if m.get('estimated') else ''}{size_text(m['bytes'])})" for m in models)
     verb = "need" if o.plural else "needs"
     if len(models) == 1:
         return f"{o.subject} {verb} a model that isn't downloaded yet: {listed}. Download it now? {o.then[0]}"
@@ -323,7 +392,16 @@ FAILURES = {
     "space": "The disk filled up while downloading {label}; the partial file was deleted. Free some space "
              "(Settings → Storage), then download again.",
     "failed": "Downloading {label} failed.",
+    "build": "Building {label} failed: one of its install steps did not work (the log says which).",
 }  # fmt: skip
+
+
+def environment_paths(settings: Any) -> dict[str, str]:
+    """What the download child needs to build the training environment as the app would (``training/environment.py``):
+    the folders and files of this clone."""
+    return {"training_venv_dir": str(settings.training_venv_dir), "venv_dir": str(settings.venv_dir),
+            "tools_dir": str(settings.tools_dir), "cache_dir": str(settings.cache_dir),
+            "components_lock_file": str(settings.components_lock_file)}  # fmt: skip
 NOTHING_INSTALLED = OPERATIONS[TRAINING].nothing
 
 
@@ -461,6 +539,8 @@ class ModelDownloads:
         them when each is there but one does not verify)."""
         if req.url is not None:
             return req.url.bytes
+        if req.build is not None:
+            return req.build.bytes
         locked = _locked(self.settings, req.spec)  # type: ignore[arg-type]
         if locked is None:
             return None
@@ -489,8 +569,9 @@ class ModelDownloads:
                 drives[drive] = {"drive": drive, "free_bytes": self._disk_free(where), "bytes": 0}
             size = self._bytes(req)
             drives[drive]["bytes"] += size or 0
-            models.append({"name": req.name, "label": req.label, "bytes": size, "size_text": size_text(size),
-                           "gated": req.gated, "drive": drive, "free_bytes": drives[drive]["free_bytes"],
+            estimated = req.build is not None  # a build's download is an estimate
+            models.append({"name": req.name, "label": req.label, "bytes": size, "estimated": estimated,
+                           "size_text": ("about " if estimated else "") + size_text(size), "gated": req.gated, "drive": drive, "free_bytes": drives[drive]["free_bytes"],
                            "repo": req.repo if req.gated else None,
                            "license_url": f"https://huggingface.co/{req.repo}" if req.gated else None})  # fmt: skip
         for d in drives.values():
@@ -572,6 +653,8 @@ class ModelDownloads:
                 "urls": [{"name": r.url.name, "url": r.url.url, "path": r.url.path, "bytes": r.url.bytes,
                           "sha256": r.url.sha256, "folder": str(r.folder(self.settings))}
                          for r in chosen if r.url is not None],
+                "builds": [{"name": r.build.name, "bytes": r.build.bytes, **environment_paths(self.settings)}
+                           for r in chosen if r.build is not None],
                 "lock": str(self.settings.models_lock_file),
                 "downloaded_root": str(self.settings.models_downloaded_dir),
                 "manifest": str(self.settings.bundle_manifest_file),
@@ -579,8 +662,9 @@ class ModelDownloads:
                 "repo_root": str(self.settings.repo_root),
             }, indent=1) + "\n", encoding="utf-8")  # fmt: skip
             events.write_bytes(b"")
-            # The child fetches the Hub bundles first, then the URL files: the models in that order.
-            ordered = [r for r in chosen if r.spec is not None] + [r for r in chosen if r.url is not None]
+            # The child fetches the Hub bundles first, then the URL files, then builds: the models in that order.
+            ordered = ([r for r in chosen if r.spec is not None] + [r for r in chosen if r.url is not None]
+                       + [r for r in chosen if r.build is not None])  # fmt: skip
             by_name = {m["name"]: m for m in offer["models"]}
             live = _Live(request, [dict(by_name[r.name], repo=r.repo) for r in ordered])
             env = self._env if self._env is not None else child_environment(
@@ -700,7 +784,7 @@ class ModelDownloads:
             model = next((m for m in live.models if m["name"] == failure.get("bundle")), live.models[live.index]
                          if live.index < len(live.models) else live.models[-1])  # fmt: skip
             kind = failure.get("kind") or "failed"
-            host = "Hugging Face" if self.requirement(model["name"]).spec is not None else "its download site"
+            host = self.requirement(model["name"]).host
             message = failure_text(kind, model["label"], model["repo"], request.op, host)
             if not failure:
                 message = (f"Downloading {model['label']} stopped (exit {describe_exit_code(code)})."

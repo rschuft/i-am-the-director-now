@@ -17,6 +17,7 @@ from i_am_the_director_now.media.anchors import AnchorError
 from i_am_the_director_now.server.bodies import (
     ActorBody,
     ActorEdit,
+    AnswerBody,
     BackgroundsBody,
     BoxBody,
     LoraReferenceBody,
@@ -255,6 +256,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
             response = _cast_change(change)
             ask = getattr(runtime(), "detection_offer", None)  # W16: no face detector: one question (Yes / No)
             offer = ask() if response.status_code == 200 and ask is not None else None
+            if offer is None and response.status_code == 200:  # W17: its caption needs the director's model
+                offer = director_offer()
             if offer is None:
                 return response
             import json
@@ -270,15 +273,42 @@ def register(app: FastAPI, context: RouteContext) -> None:
         return _cast_change(lambda: cast_library().set_box(photo_id, face=body.face, framing=body.framing,
                                                            orientation=body.orientation, box=body.box))  # fmt: skip
 
+    def director_offer() -> dict[str, Any] | None:
+        """W17: the question a caption asks when the launch has no director's model (once per launch)."""
+        ask = getattr(runtime(), "director_offer", None)
+        return ask() if ask is not None else None
+
+    def asking(response: JSONResponse, offer: dict[str, Any] | None) -> JSONResponse:
+        if offer is None or response.status_code != 200:
+            return response
+        import json
+
+        return _json({**json.loads(response.body), "models_needed": offer})
+
     @app.patch("/api/cast/photos/{photo_id}")
     def edit_cast_photo(photo_id: str, body: PhotoEdit) -> JSONResponse:
         if body.caption is None and body.view is None:
             raise HTTPException(422, "nothing to change: give a caption or a view")
-        return _cast_change(lambda: cast_library().update_photo(photo_id, caption=body.caption, view=body.view))
+        response = _cast_change(lambda: cast_library().update_photo(photo_id, caption=body.caption, view=body.view))
+        # An emptied caption asks for a new draft (W17: by the director, whose model may not be downloaded yet).
+        return asking(response, director_offer() if body.caption is not None and not body.caption.strip() else None)
 
     @app.post("/api/cast/photos/{photo_id}/caption")
-    def redraft_cast_caption(photo_id: str) -> JSONResponse:
-        return _cast_change(lambda: cast_library().redraft(photo_id))
+    def redraft_cast_caption(photo_id: str, body: AnswerBody | None = None) -> JSONResponse:
+        """Draft the photo's caption again. W17: without the director's model this asks first (409 ``models_needed``;
+        ``download``: the Owner's answer); a yes drafts it after the download, a no drafts nothing."""
+        rt = runtime()
+        download = None if body is None else body.download
+        gate = rt.director_gate() if hasattr(rt, "director_gate") else None
+        if gate is None or not gate.names:
+            return _cast_change(lambda: cast_library().redraft(photo_id))
+        from i_am_the_director_now.models import downloads as dl
+
+        if download is False:
+            return _json({"detail": dl.DIRECTOR_DECLINED["caption"], **cast_body()}, 409)
+        status, result = gated(lambda: rt.models_gate([gate], download, lambda: cast_library().redraft(photo_id)),
+                               lambda _: (200, cast_body()), extra=cast_body)  # fmt: skip
+        return _json(result, status)
 
     @app.delete("/api/cast/photos/{photo_id}")
     def remove_cast_photo(photo_id: str) -> JSONResponse:

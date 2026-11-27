@@ -30,14 +30,18 @@ def register(app: FastAPI, context: RouteContext) -> None:
         rt = runtime()
         snap = rt.snapshot()
         status_fn = getattr(rt.director, "status", None)
-        if status_fn is not None:
+        if status_fn is not None and getattr(rt.director, "running", True):
             status = asdict(status_fn())
         else:
             status = {"model_id": snap.director_id, "bundle_id": snap.director_id, "multimodal_validated": None,
                       "prompt_revision": snap.director_prompt_sha256}  # fmt: skip
+        if getattr(rt, "director_missing", False):  # W17: no director yet (its model is asked for when needed)
+            from i_am_the_director_now.domain.runtime_ports import DIRECTOR_NOT_DOWNLOADED
+
+            status = {**status, "not_downloaded": DIRECTOR_NOT_DOWNLOADED, "server_alive": False}
         models = getattr(rt, "models", None) or {}
         director_models = None
         if models:
-            director_models = {**models.get("director", {}), "last_known_good": models.get("last_known_good"),
+            director_models = {**(models.get("director") or {}), "last_known_good": models.get("last_known_good"),
                                "launch_id": models.get("launch_id")}  # fmt: skip
         return _json({**status, "models": director_models, "context_health": context_health(snap)})

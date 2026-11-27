@@ -7,6 +7,9 @@
   own defaults; nothing here reads, logs or passes them.
 * **URL files** (W16): a model that is not on the Hub (the face detector, from the OpenCV Zoo) is fetched the same way:
   into its folder's staging folder, its size and SHA-256 verified there, then one rename into place.
+* **Builds** (W17): the training environment is built here, after the files, by the app's own
+  ``training.environment.ensure_environment`` (pinned packages with their hashes, the pinned trainer commit, the import
+  probe); its progress is one step at a time over the estimated size, and a failure deletes the half-built venv.
 * **Events.** JSON lines appended to ``events.jsonl``: ``downloading`` (a file starts: bundle, path, bytes),
   ``progress`` (``done`` bytes of that file, read from its staging folder about twice a second), ``verifying``,
   ``verified``, ``failed`` (bundle, ``kind``: ``access`` / ``network`` / ``mismatch`` / ``space`` / ``failed``, and
@@ -150,6 +153,54 @@ def fetch_url(item: dict[str, Any], progress: Callable[[dict[str, Any]], None],
     progress({"event": "verified", "bundle": item["name"], "path": item["path"], "bytes": int(item["bytes"])})
 
 
+class BuildFailed(Exception):
+    """A build did not finish (``kind``: ``network`` when a package or the trainer could not be fetched, else
+    ``build``); nothing it made is used (the half-built environment is deleted)."""
+
+    def __init__(self, message: str, kind: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+BUILD_STEPS = 4  # the venv, the hashed packages, the trainer, the import probe (training/environment.py)
+_NETWORK_WORDS = ("failed to fetch", "failed to download", "connect", "network", "dns", "timed out", "resolve host")
+
+
+def build_environment(item: dict[str, Any], progress: Callable[[dict[str, Any]], None],
+                      log: Callable[[str], None], *, ensure: Callable[..., Any] | None = None) -> None:  # fmt: skip
+    """W17: build the training environment exactly as the app would (``training.environment.ensure_environment``, its
+    pinned packages and trainer commit); each finished step is reported as progress over the estimate ``bytes``.
+    Raises :class:`BuildFailed`."""
+    from types import SimpleNamespace
+
+    from i_am_the_director_now.training import environment
+
+    ensure = ensure or environment.ensure_environment
+    settings = SimpleNamespace(**{k: Path(item[k]) for k in ("training_venv_dir", "venv_dir", "tools_dir", "cache_dir",
+                                                                 "components_lock_file")})  # fmt: skip
+    total = int(item.get("bytes") or 0)
+    name = str(item["name"])
+    progress({"event": "downloading", "bundle": name, "path": "training-venv", "bytes": total, "staging": None})
+    steps = 0
+
+    def step(line: str) -> None:
+        nonlocal steps
+        log(line)
+        if line.startswith("training environment: ") and not line.startswith("training environment: building"):
+            steps = min(BUILD_STEPS, steps + 1)
+            progress({"event": "progress", "bundle": name, "path": "training-venv",
+                      "done": total * steps // (BUILD_STEPS + 1), "total": total})  # fmt: skip
+
+    try:
+        ensure(settings, step, build=True)
+    except environment.TrainingEnvironmentError as exc:
+        text = str(exc)
+        kind = "network" if any(w in text.lower() for w in _NETWORK_WORDS) else "build"
+        raise BuildFailed(text, kind) from None
+    progress({"event": "verifying", "bundle": name, "path": "training-venv", "bytes": total})
+    progress({"event": "verified", "bundle": name, "path": "training-venv", "bytes": total})
+
+
 def main(argv: list[str] | None = None, *, hub: Any = None, every_s: float = PROGRESS_EVERY_S) -> int:
     """``hub``: the Hub client (default: ``huggingface_hub``'s; a test hands in its own)."""
     args = sys.argv[1:] if argv is None else argv
@@ -161,6 +212,7 @@ def main(argv: list[str] | None = None, *, hub: Any = None, every_s: float = PRO
     events = Events(Path(args[1]))
     specs = [spec_from_json(s) for s in request["bundles"]]
     urls = list(request.get("urls") or [])
+    builds = list(request.get("builds") or [])
     log: Callable[[str], None] = lambda line: print(line, flush=True)  # noqa: E731
     if hub is None and specs:
         downloader.configure_hub_environment(Path(request["hub_cache"]))
@@ -189,6 +241,15 @@ def main(argv: list[str] | None = None, *, hub: Any = None, every_s: float = PRO
                 events.emit("failed", bundle=item["name"], kind=exc.kind, detail=str(exc)[:1000])
                 log(f"[models] {item['name']}: ERROR: {exc}")
                 code = exc.exit_code
+                break
+        for item in builds if code == downloader.EXIT_OK else ():
+            try:
+                build_environment(item, progress, log)
+                log(f"[models] {item['name']}: built")
+            except BuildFailed as exc:
+                events.emit("failed", bundle=item["name"], kind=exc.kind, detail=str(exc)[:1000])
+                log(f"[models] {item['name']}: ERROR: {exc}")
+                code = downloader.EXIT_FAILED
                 break
     finally:
         progress.stop()

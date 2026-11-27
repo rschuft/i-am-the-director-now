@@ -403,11 +403,14 @@ def test_the_page_facing_refusal_names_no_terminal_command(tmp_path) -> None:
 
 
 def test_the_production_requirements_name_the_real_models() -> None:
-    from i_am_the_director_now.models.manifest import BIREFNET, LTX_DEV_TRANSFORMER
+    from i_am_the_director_now.models.downloads import TRAINING_ENVIRONMENT
+    from i_am_the_director_now.models.manifest import BIREFNET, DIRECTOR, LTX_DEV_TRANSFORMER
     from i_am_the_director_now.training.downloads import REQUIREMENTS as REAL
 
-    assert [(r.spec, r.for_mode("keep"), r.for_mode("mask")) for r in REAL] == [
-        (LTX_DEV_TRANSFORMER, True, True), (BIREFNET, False, True)]
+    # W17: the director (it describes what is trained, except with the backgrounds kept) and the environment too.
+    assert [(r.spec or r.name, r.for_mode("keep"), r.for_mode("mask")) for r in REAL] == [
+        (LTX_DEV_TRANSFORMER, True, True), (BIREFNET, False, True), (DIRECTOR, False, True),
+        (TRAINING_ENVIRONMENT, True, True)]
     assert all(r.for_mode(m) for m in ("grey", "varied") for r in REAL)
 
 

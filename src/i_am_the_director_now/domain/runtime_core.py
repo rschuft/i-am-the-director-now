@@ -139,6 +139,11 @@ class SceneRuntime(
         # Hugging Face sign-in (models.hub_account.HubAccount; None in rigs).
         self.video_model_missing = False
         self.hub_account: Any = None
+        # W17: this launch started without the director's model (the first operation that needs it asks to download
+        # it); ``start_director`` (set by start_scene_runtime) starts the director service after the download.
+        self.director_missing = False
+        self.start_director: Any = None
+        self._director_start = threading.Lock()  # one director start at a time
         self._reselect = reselect
         # The plain GPU bundle now adopted (the launch's, or a later selection's: a pick applied at a scene
         # start, a LoRA trained) and what Settings > Models in use reads (domain.models_in_use.ModelsContext, set by
@@ -348,6 +353,9 @@ class SceneRuntime(
         self._gc_stop.set()
         if self._gc_thread is not None:
             self._gc_thread.join(timeout_s)
+        stop_waiting = getattr(self.director, "stop_waiting", None)  # W17: a direction waiting for the director
+        if callable(stop_waiting):
+            stop_waiting()
         self._director_lane.stop()
         self._gpu_lane.stop()
         for lane in (self._director_lane, self._gpu_lane):

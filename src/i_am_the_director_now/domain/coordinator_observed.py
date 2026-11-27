@@ -9,6 +9,7 @@ import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.coordinator_records import SubmissionRejected, _Revision
 from i_am_the_director_now.domain.types import (
     ActorLorasObserved,
+    DirectorAdopted,
     DirectorPromptObserved,
     EpochStatus,
     GpuBundleRequested,
@@ -109,6 +110,15 @@ class ObservedMixin:
     def _on_actor_loras(self, ev: ActorLorasObserved) -> None:
         """From the next job on, LoRAs given to an actor are fused only into its segments."""
         self._actor_loras = frozenset(ev.bindings)
+
+    def _on_director_adopted(self, ev: DirectorAdopted) -> None:
+        """W17: the director the launch did not have started: proposals are its from now on (a direction dispatched before,
+        one a restart restored, waited for it and is computed by it)."""
+        if not isinstance(ev.director_id, str) or not ev.director_id:
+            raise SubmissionRejected("a director id is required")
+        if ev.director_id != self._director_id:
+            previous, self._director_id = self._director_id, ev.director_id
+            self._emit("director.adopted", None, director_id=ev.director_id, previous=previous)
 
     def _on_prompt(self, ev: DirectorPromptObserved) -> None:
         if ev.sha256 and ev.sha256 != self._prompt_sha:

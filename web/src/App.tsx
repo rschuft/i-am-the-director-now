@@ -687,6 +687,7 @@ function QueueStrip({
   }, [view, seen]);
   const [busy, setBusy] = useState<number | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  const gate = useModelsGate(); // W17: a Retry of a directed direction asks for the director's model when it is missing
   const cleared = freshCleared(view, seen);
   const remove = async (revision: number) => {
     setBusy(revision);
@@ -705,7 +706,7 @@ function QueueStrip({
     setBusy(revision);
     setFailure(null);
     try {
-      await retryDirection(revision);
+      await gate((download) => retryDirection(revision, download), { declineSends: true }); // no: not retried
     } catch (err) {
       setFailure(message(err));
     } finally {

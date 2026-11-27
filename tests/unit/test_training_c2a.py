@@ -109,7 +109,7 @@ def test_the_environment_is_probed_again_when_only_the_apps_packages_change(tmp_
     site.mkdir(parents=True, exist_ok=True)
     (site / "torch-2.13.0.dist-info").mkdir()
     calls: list = []
-    environment.ensure_environment(settings, run=_build(settings, calls))
+    environment.ensure_environment(settings, run=_build(settings, calls), build=True)
     built = len(calls)
     assert environment.is_current(settings)
     (site / "diffusers-0.43.0.dist-info").mkdir()  # the app gained a package (L1c)

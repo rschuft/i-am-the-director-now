@@ -42,6 +42,12 @@ export function answerLengthQuestion(download: boolean): Promise<{ download: Mod
   return call("/api/downloads/length", { method: "POST", body: JSON.stringify({ download }), headers: JSON_HEADERS });
 }
 
+/** W17: the director question a Cast photo's caption asked: yes downloads the director's model, starts the director
+ * and drafts the waiting captions; no drafts nothing until the app restarts. */
+export function answerDirector(download: boolean): Promise<{ download: ModelDownload | null; declined: boolean }> {
+  return call("/api/downloads/director", { method: "POST", body: JSON.stringify({ download }), headers: JSON_HEADERS });
+}
+
 /** The face-detection question's answer: yes downloads the detector (the waiting pictures get their faces found), no
  * leaves the boxes to draw by hand until the app restarts. */
 export function answerDetection(download: boolean): Promise<{ download: ModelDownload | null; declined: boolean }> {

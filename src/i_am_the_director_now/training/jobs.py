@@ -4,7 +4,8 @@ One job at a time, in its own thread; each heavy step is a separate windowless p
 kill-on-close job object) running ``training/driver.py`` in the training environment. The states, persisted in
 ``training_jobs`` (migration 11) so a restart shows the last job:
 
-``queued`` -> ``preparing`` (the dev transformer verified, the training environment built on first use, the actor's
+``queued`` -> ``preparing`` (the dev transformer verified, the training environment there: since W17 it is built only
+by the download after Train's question, never here; the actor's
 cropped and captioned photos copied into the job folder, the trainer's config written) -> ``pausing`` (new renders
 refused, early GPU work finished, klein released and the GPU worker stopped: the RTX 5090 and ~30 GB of host RAM it
 holds are the trainer's now; the CPU director stays up, the trainer's host RAM is small, see the driver's block-wise
@@ -695,7 +696,11 @@ class TrainingRunner:
         return self.downloads.offer(TRAINING_OP, mode=mode)
 
     def _downloaded(self, actor_id: str) -> None:
-        """Every model the training needed verified: start it as Train would have (raises TrainingRejected)."""
+        """Every model the training needed verified: start it as Train would have (raises TrainingRejected). W17: a
+        director model downloaded for its descriptions starts the director first."""
+        adopt = getattr(self.host, "adopt_director", None)
+        if callable(adopt):
+            adopt()
         try:
             self.start(actor_id)
         except KeyError:

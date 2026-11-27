@@ -114,6 +114,34 @@ def no_hold_options() -> Any:
     return HoldOptions(None, UNAVAILABLE_NO_ADAPTER, None, UNAVAILABLE_NO_SHEET_LORA, None, None)
 
 
+def launch_director_missing(settings: Any) -> bool:
+    """W17: whether the launch has no director's model (a file of the pinned director bundle is not at its place with its
+    size): the app then starts without the director and the first operation that needs it asks to download it. A
+    director that is there but does not verify or start still stops the launch, as before."""
+    from i_am_the_director_now.models.downloads import bundle_missing
+    from i_am_the_director_now.models.manifest import DIRECTOR
+
+    return bundle_missing(settings, DIRECTOR)
+
+
+def model_report(service: Any, gpu: Any, settings: Any) -> dict[str, Any]:
+    """The launch's model selection (S11's report), also without the director's or the video model."""
+    from i_am_the_director_now.domain.runtime_ports import DIRECTOR_NOT_DOWNLOADED
+    from i_am_the_director_now.models.resolver import launch_report
+
+    if service is not None and gpu is not None:
+        return launch_report(service.selection, gpu, settings, director_fallback=service.fallback_reason)
+    report: dict[str, Any] = {
+        "director": None if service is None else {**service.selection.to_json(),
+                                                  "fallback_reason": service.fallback_reason},
+        "gpu": None if gpu is None else gpu.to_json(), "unassigned": []}  # fmt: skip
+    if service is None:
+        report["director_model"] = DIRECTOR_NOT_DOWNLOADED
+    if gpu is None:
+        report["video_model"] = VIDEO_NOT_DOWNLOADED
+    return report
+
+
 def no_video_probe() -> str:
     """The GPU worker's bundle before the video model is downloaded: none (a scene start asks first)."""
     from i_am_the_director_now.inference.client import WorkerUnavailable
@@ -140,9 +168,9 @@ def start_scene_runtime(
     from i_am_the_director_now.inference.client import GpuWorkerClient, default_worker_config, pinned_bundle_probe
     from i_am_the_director_now.media.ffmpeg import FFmpegTools
     from i_am_the_director_now.models.overrides import DISABLE_ENV, disabled_setting, disabled_slots
-    from i_am_the_director_now.models.resolver import launch_report, select_bundle
+    from i_am_the_director_now.models.resolver import select_bundle
     from i_am_the_director_now.steering.director import start_director_service
-    from i_am_the_director_now.steering.prompts import PromptCatalog
+    from i_am_the_director_now.steering.prompts import DIRECTOR_SYSTEM, PromptCatalog
 
     # Model overrides are read here, once per launch (S11): every worker generation of this launch
     # gets the same pinned bundle id, and the director is selected (with its fallback) at its start.
@@ -196,12 +224,20 @@ def start_scene_runtime(
             *worker_env, (DISABLE_ENV, disabled_setting(disabled)), (model_picks.PICKS_ENV, model_picks.to_env(video_picks))))
         probe = pinned_bundle_probe(gpu.bundle_id) if gpu is not None else no_video_probe
         client = GpuWorkerClient(worker_config, bundle_probe=probe, variants=hold.variants)
-        service = start_director_service(settings, disabled=disabled, catalog=prompts,
-                                         picks=picks_subset(launch_picks, "director"))  # fmt: skip
+
+        def start_director() -> Any:  # at launch, or after its model was downloaded (W17): the same start
+            return start_director_service(settings, disabled=disabled, catalog=prompts,
+                                          picks=picks_subset(launch_picks, "director"))  # fmt: skip
+
+        if launch_director_missing(settings):  # W17: the first operation that needs the director asks for it
+            _startup_log.info("starting without the director: its model is not downloaded yet")
+            service = None
+        else:
+            service = start_director()
     except BaseException:
         store.close()
         raise
-    director = ServiceDirector(service)
+    director = ServiceDirector(service, prompts.loader(DIRECTOR_SYSTEM))
 
     def reselect(picks: dict[str, str] | None = None) -> GpuSelection:
         """The models selected again (a trained LoRA was added), as at launch; with the
@@ -211,18 +247,19 @@ def start_scene_runtime(
         again = select_bundle(settings, "ltx", disabled=disabled, picks=picks)
         options = identity_hold_options(settings, again, disabled, picks)
         record_lora_detections(store, again)
-        report = launch_report(service.selection, again, settings, director_fallback=service.fallback_reason)
+        report = model_report(director.service, again, settings)
         return GpuSelection(again.bundle_id, identity_loras_of(again), options, report, picks, dict(options.bundles))
 
-    models = ModelsContext(settings, disabled, stored_picks, save_picks, service.selection, service.fallback_reason,
+    models = ModelsContext(settings, disabled, stored_picks, save_picks, None if service is None else service.selection,
+                           None if service is None else service.fallback_reason,
                            dict(hold.bundles), gpu_bundle_id, dict(video_picks), reselect,
                            actor_loras=actor_loras)  # fmt: skip
     cast = None
     try:
-        cast = start_cast(settings, store, captioner=director)
+        cast = start_cast(settings, store, captioner=director if service is not None else None)
         runtime = SceneRuntime(
             director=director, renderer=client, media=media, gpu_bundle_id=gpu_bundle_id,
-            store=store, owned=(service.close, client.stop), prompts=prompts, identity_loras=identity_loras,
+            store=store, owned=(director.close, client.stop), prompts=prompts, identity_loras=identity_loras,
             cast=cast, reselect=reselect, official_check=official_checker(settings, disabled, lambda: models.adopted_picks),
             **hold.runtime_kwargs(),
         )  # fmt: skip
@@ -237,6 +274,8 @@ def start_scene_runtime(
         runtime.hub_account = HubAccount()
         runtime.downloads = ModelDownloads(settings, access=runtime.hub_account.check_access)
         runtime.video_model_missing = gpu is None
+        runtime.director_missing = service is None
+        runtime.start_director = start_director
         from i_am_the_director_now.training.jobs import TrainingRunner
 
         runtime.training = TrainingRunner(settings, store, cast, runtime, downloads=runtime.downloads)
@@ -262,18 +301,15 @@ def start_scene_runtime(
     except BaseException:
         if cast is not None:
             cast.close()
-        service.close()
+        director.close()
         client.stop()
         store.close()
         raise
     try:
+        report = model_report(service, gpu, settings)
         if gpu is not None:
-            report = launch_report(service.selection, gpu, settings, director_fallback=service.fallback_reason)
             record_lora_detections(store, gpu)
-        else:
-            report = {"director": {**service.selection.to_json(), "fallback_reason": service.fallback_reason},
-                      "gpu": None, "video_model": VIDEO_NOT_DOWNLOADED, "unassigned": []}  # fmt: skip
-        runtime.record_model_launch(service.director.bundle_id, gpu_bundle_id, report)
+        runtime.record_model_launch(director.bundle_id, gpu_bundle_id, report)
     except BaseException:
         runtime.close()
         raise

@@ -63,10 +63,11 @@ class StorageCleanBody(BaseModel):
 
 
 class RetryBody(BaseModel):
-    """The failed direction to make again."""
+    """The failed direction to make again (W17: ``download`` answers the director question)."""
 
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(ge=1)
+    download: StrictBool | None = None
 
 
 class TakeBody(BaseModel):

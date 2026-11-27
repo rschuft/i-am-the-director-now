@@ -303,7 +303,7 @@ def test_the_environment_is_built_once_from_hashed_pins_and_the_app_site(tmp_pat
         assert env["UV_CACHE_DIR"].endswith("cache\\uv") or env["UV_CACHE_DIR"].endswith("cache/uv")
         return 0, ""
 
-    env = environment.ensure_environment(settings, run=run)
+    env = environment.ensure_environment(settings, run=run, build=True)
     assert env.stamp["probe"] == {"ltx-trainer": "1.6.2"} and environment.is_current(settings)
     hashed = next(c for c in calls if "--require-hashes" in c)
     assert "--no-deps" in hashed and hashed[-1] == str(environment.REQUIREMENTS)
@@ -312,7 +312,7 @@ def test_the_environment_is_built_once_from_hashed_pins_and_the_app_site(tmp_pat
     pth = (environment.site_packages(settings.training_venv_dir) / environment.APP_SITE_PTH).read_text(encoding="utf-8")
     assert pth.startswith("import site; site.addsitedir(") and ".venv" in pth
     count = len(calls)
-    environment.ensure_environment(settings, run=run)
+    environment.ensure_environment(settings, run=run, build=True)
     assert len(calls) == count  # current: nothing rebuilt
 
 
@@ -326,7 +326,7 @@ def test_a_failed_environment_build_leaves_nothing_behind(tmp_path) -> None:
         return 1, "error: Failed to fetch: https://pypi.org/simple/peft/\n"
 
     with pytest.raises(environment.TrainingEnvironmentError, match="Failed to fetch"):
-        environment.ensure_environment(settings, run=run)
+        environment.ensure_environment(settings, run=run, build=True)
     assert not settings.training_venv_dir.exists()
 
 

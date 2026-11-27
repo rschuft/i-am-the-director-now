@@ -655,7 +655,8 @@ def test_every_operation_says_what_no_means_and_names_no_terminal_command(tmp_pa
                      "duration-head": {dl.LENGTH}, "flux2-klein-4b": {dl.HOLD, dl.SHEET, dl.GENERATE, dl.FIT},
                      "flux2-klein-4b-outpaint": {dl.FIT}, "licon-msr-v2": {dl.IDENTITY},
                      "ic-lora-ingredients": {dl.IDENTITY}, "ltx": {dl.SCENE_MODEL, dl.VIDEO},
-                     "face-detector": {dl.DETECTION}}  # fmt: skip
+                     "face-detector": {dl.DETECTION}, "director": {dl.DIRECTOR, dl.TRAINING},
+                     "training-environment": {dl.TRAINING}}  # fmt: skip
     from i_am_the_director_now.models.face_detector import YUNET
 
     detector = next(r for r in dl.app_requirements() if r.url is not None)

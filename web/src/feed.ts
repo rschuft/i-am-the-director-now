@@ -35,6 +35,8 @@ export const EVENT_KINDS = [
   // The direction queue changed (a direction removed, the queue cleared, held behind a failed direction
   // or released): the page re-reads the state so the queue strip and the cleared notice follow at once.
   "queue.changed",
+  // W17: the director started after its model was downloaded (the page re-reads the state: its director id).
+  "director.adopted",
 ] as const;
 
 const RETRY_MS = 2000;

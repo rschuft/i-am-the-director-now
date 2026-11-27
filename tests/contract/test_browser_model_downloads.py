@@ -26,6 +26,7 @@ from i_am_the_director_now.inference.protocol import LengthResult
 from i_am_the_director_now.models.reference_adapter import UNAVAILABLE_NO_ADAPTER, ReferenceAdapterInfo
 from i_am_the_director_now.models.reference_sheet import UNAVAILABLE_NO_SHEET_LORA
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
+from i_am_the_director_now.domain.runtime_ports import ServiceDirector
 from i_am_the_director_now.domain.runtime_startup import NO_VIDEO_BUNDLE
 from i_am_the_director_now.models.hub_account import HubAccount
 from i_am_the_director_now.settings import Settings
@@ -104,9 +105,12 @@ ADAPTER = ReferenceAdapterInfo(  # as tests/unit/byte_scenario.py's (a header-ch
 
 class App(cast_contract.App):
     def __init__(self, root: Path, clips_: list[Path], hub, *, preinstall=(), detector: bool = True,  # noqa: ANN001
-                 video: bool = True, library=None) -> None:  # noqa: ANN001
+                 video: bool = True, library=None, director: bool = True) -> None:  # noqa: ANN001
         super().__init__(root, clips_)
         self.hub = hub
+        # W17: the launch has the director's model unless ``director`` is False (then the first directed operation asks).
+        self.director_present = director
+        self.directors_started = 0
         # W16c: the launch has the video model unless ``video`` is False; the Hugging Face sign-in is a fake library
         # (signed in, every fixture license accepted, unless a test hands in its own): never the real one.
         self.video = video
@@ -141,8 +145,12 @@ class App(cast_contract.App):
         for name in self.preinstall:
             download_fakes.install(settings, name)
         store = SqliteSceneStore.open(self.cast_root.parent / "state.sqlite3", MediaRoots.of(self.media, self.cast_root))
-        cast = CastLibrary(self.cast_root, store, detector_factory=self.detector, captioner=self.captioner)
-        self.runtime = SceneRuntime(director=player.FakeDirector(), renderer=self.renderer, media=self.media,
+        captioner = self.captioner if self.director_present else None
+        cast = CastLibrary(self.cast_root, store, detector_factory=self.detector, captioner=captioner)
+        fake = player.FakeDirector()
+        service = DirectorService(fake)
+        director = fake if self.director_present else ServiceDirector(None, service.prompts)
+        self.runtime = SceneRuntime(director=director, renderer=self.renderer, media=self.media,
                                     gpu_bundle_id=player.GPU if self.video else NO_VIDEO_BUNDLE, store=store,
                                     cast=cast, reselect=self.reselect,
                                     prompts=PromptCatalog.open(settings.config_dir,
@@ -153,7 +161,31 @@ class App(cast_contract.App):
         self.runtime.downloads = download_fakes.make_app_downloads(settings, self.hub, free=812_400_000_000,
                                                                    access=self.runtime.hub_account.check_access)
         self.runtime.video_model_missing = not self.video
+        if not self.director_present:
+            self.runtime.director_missing = True
+
+            def start() -> DirectorService:
+                assert download_fakes.installed(settings, "director"), "the director's model is not there"
+                self.directors_started += 1
+                return service
+
+            self.runtime.start_director = start
         return self.runtime
+
+
+class DirectorService:
+    """W17: the director service the app starts after the download, around the page contract's fake director."""
+
+    def __init__(self, director) -> None:  # noqa: ANN001
+        from types import SimpleNamespace
+
+        self.director = director
+        self.prompts = SimpleNamespace(current=lambda: SimpleNamespace(sha256=director.current_prompt_sha()))
+        self.selection = SimpleNamespace(to_json=lambda: {"bundle_id": director.bundle_id}, picks={}, slots=())
+        self.fallback_reason = None
+
+    def close(self) -> None:
+        pass
 
 
 class Hub:
@@ -380,4 +412,50 @@ def test_a_first_scene_without_the_video_model_asks_with_its_license_and_the_sig
         expect(page.get_by_test_id("settings-hub-status")).to_contain_text("Not signed in")
         expect(page.get_by_test_id("settings-hub-sign-in-token")).to_have_attribute("type", "password")
         assert library.token is None
+        page.close()
+
+
+def test_a_first_directed_scene_without_the_director_asks_no_says_so_and_yes_starts_it(edge, clips, tmp_path) -> None:
+    """W17 (the Owner: the app handles its own preconditions instead of relying on setup instructions): the app started
+    without the director's model; a new scene with words and the director on asks for it with the same question; No
+    says plainly that the scene did not start; asked again, Download fetches it in the bar, the director starts on it
+    (no restart) and the scene starts."""
+    with Hub() as hub, App(tmp_path / "app", clips, hub, director=False, preinstall=("duration-head",)) as app:
+        hub.hold_after = 1 << 20  # the bar is seen mid-way
+        page = edge.new_page()
+        page.set_viewport_size({"width": 1280, "height": 900})
+        page.goto(app.base + "/")
+        page.get_by_test_id("seed-file").set_input_files(str(player.IMAGE))
+        page.get_by_test_id("seed-prompt").fill("she smiles at the window")
+        page.get_by_test_id("seed-start").click()
+        question = _question(page, "director")
+        expect(question.get_by_test_id("models-question-text")).to_contain_text(
+            "The director needs a model that isn't downloaded yet: Fixture director (")
+        expect(question.get_by_test_id("models-question-no")).to_contain_text("No: nothing that needs the director happens")
+        expect(question.get_by_test_id("models-question-license")).to_have_count(0)  # ungated
+        _shot(page, "w17-01-director-question")
+        question.get_by_test_id("models-question-cancel").click()  # No
+        expect(page.get_by_test_id("models-gate")).to_have_count(0)
+        error = page.get_by_test_id("seed-panel").locator(".field-error")
+        expect(error).to_have_text(
+            "The scene did not start: its opening needs the director, whose model is not downloaded. Turn the director "
+            "off to start it with your words as typed.")
+        assert app.runtime.snapshot().epoch == 0 and app.directors_started == 0 and hub.requests == []
+        _shot(page, "w17-02-director-declined")
+        page.get_by_test_id("seed-start").click()  # asked again
+        question = _question(page, "director")
+        question.get_by_test_id("models-question-download").click()
+        bar = page.get_by_test_id("download-bar")
+        expect(bar).to_have_attribute("data-operation", "director")
+        expect(page.get_by_test_id("download-bar-status")).to_contain_text("Downloading Fixture director")
+        _shot(page, "w17-03-director-downloading")
+        hub.release.set()
+        _wait_idle(app)
+        expect(bar).to_have_count(0)
+        opening = app.record(lambda r: r.kind == "seeded_opening")
+        app.published(opening.revision)
+        assert app.directors_started == 1 and not app.runtime.director_missing  # started on it: no restart
+        assert app.runtime.snapshot().director_id == player.FakeDirector().bundle_id
+        expect(page.get_by_test_id("direction")).to_be_visible()
+        _shot(page, "w17-04-director-scene-started")
         page.close()

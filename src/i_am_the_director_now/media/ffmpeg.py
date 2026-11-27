@@ -38,11 +38,17 @@ class FFmpegTools:
 
     @classmethod
     def from_settings(cls, settings: Settings) -> FFmpegTools:
-        """The FFmpeg build bootstrap resolved and recorded for this clone."""
+        """The FFmpeg build bootstrap resolved and recorded for this clone; without a record, the pinned build bootstrap
+        downloads into ``.local\\tools\\ffmpeg`` when it is there (W17)."""
         record_file = settings.ffmpeg_config_file
         try:
-            record = json.loads(record_file.read_text(encoding="utf-8"))
+            record = json.loads(record_file.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as exc:
+            from i_am_the_director_now.media.ffmpeg_setup import installed_tools
+
+            found = installed_tools(settings.repo_root)
+            if found is not None and not record_file.exists():
+                return cls(found[0], found[1])
             raise FFmpegError(f"FFmpeg is not resolved ({record_file}: {exc}); run scripts\\bootstrap.ps1") from None
         tools = cls(Path(record["ffmpeg"]), Path(record["ffprobe"]), str(record.get("version_line", "")))
         for exe in (tools.ffmpeg, tools.ffprobe):

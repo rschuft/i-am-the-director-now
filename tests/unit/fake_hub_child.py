@@ -67,6 +67,32 @@ class HttpHub:
             raise
 
 
+def fake_build(mode: str):
+    """W17: the training environment's build as the child runs it, without uv or the network: ``ok`` writes the venv's
+    marker (the fixture requirement then verifies), ``network`` / ``fail`` raise as a failed fetch / step does."""
+    from i_am_the_director_now.training import environment
+
+    def ensure(settings, log, *, build=False):  # noqa: ANN001, ANN202
+        assert build, "the download child always builds"
+        venv = Path(settings.training_venv_dir)
+        for step in ("create the venv", "install the trainer's packages (hashed)", "install ltx-trainer (pinned commit)"):
+            log(f"training environment: {step}")
+        if mode == "network":
+            raise environment.TrainingEnvironmentError("could not install the trainer's packages (exit 2): error: "
+                                                       "Failed to fetch: https://files.example/pandas.whl")  # fmt: skip
+        if mode == "fail":
+            raise environment.TrainingEnvironmentError("the training environment does not import the trainer: boom")
+        venv.mkdir(parents=True, exist_ok=True)
+        (venv / "built.txt").write_text("built\n", encoding="utf-8")
+        log("training environment: ready (ltx-trainer 1.6.2)")
+
+    environment.ensure_environment = ensure
+
+
 if __name__ == "__main__":
+    import os
+
+    if os.environ.get("IATDN_TEST_BUILD"):
+        fake_build(os.environ["IATDN_TEST_BUILD"])
     base, quota, request, events = sys.argv[1:5]
     sys.exit(fetch_child.main([request, events], hub=HttpHub(base, int(quota)), every_s=0.05))

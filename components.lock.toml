@@ -87,11 +87,21 @@ install_dir = ".local/tools/llama"
 server = "llama-server.exe"
 
 [ffmpeg]
-# Existing local build, resolved (not downloaded) at bootstrap; the resolved paths and
-# observed hashes are recorded in state_file.
+# W17: an existing build of this version (with the required encoders) is used when bootstrap finds one: in
+# -FFmpegDir, the recorded folder, install_dir, default_dir or on PATH. Otherwise bootstrap downloads the pinned
+# archive into install_dir (media/ffmpeg_setup.py): archive size and SHA-256 verified before it is opened, then
+# only bin/ffmpeg.exe and bin/ffprobe.exe taken out and verified against ffmpeg_sha256 / ffprobe_sha256 below.
+# gyan.dev no longer publishes the 8.0.1 package; the archive is the same build's release on its GitHub mirror
+# (GyanD/codexffmpeg 8.0.1, published 2025-11-20; its binaries are byte-identical to the pins below). The
+# resolved paths and observed hashes are recorded in state_file.
 version = "8.0.1-full_build-www.gyan.dev"
 default_dir = 'C:\tools\ffmpeg-8.0.1-full_build\bin'
 ffmpeg_sha256 = "74db6c184a03dba2bdfe23e1a1f41cf5a8385bc1de6a7a1b26db1dc541abef93"
 ffprobe_sha256 = "55bb6c6289367ae2383efa86b26bf2596f8adb72ac747360eb13df162354161c"
 required_encoders = ["libx264", "aac"]
 state_file = ".local/config/ffmpeg.json"
+install_dir = ".local/tools/ffmpeg"
+archive_url = "https://github.com/GyanD/codexffmpeg/releases/download/8.0.1/ffmpeg-8.0.1-full_build.zip"
+archive_bytes = 234481599
+archive_sha256 = "467cde100a47ed4b03a897988aeb4a296890c1e2b2d2864204657d002bc5fb90"
+archive_root = "ffmpeg-8.0.1-full_build"

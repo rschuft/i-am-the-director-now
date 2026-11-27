@@ -168,11 +168,12 @@ APP_SPECS = {
     "ic-lora-ingredients": _app_spec("ic-lora-ingredients", "ingredients-fixture.safetensors",
                                      "video/ltx-2.5/lora/ic-lora-ingredients", gated=True),
     "ltx": _app_spec("ltx", "transformer/official-fixture.safetensors", "video/ltx-2.5", gated=True),
+    "director": _app_spec("director", "director-fixture.gguf", "language/gemma-4-E2B"),  # W17 (ungated)
 }  # fmt: skip
 APP_OPERATIONS = {"duration-head": ("length",), "birefnet": ("sheet", "generate"),  # training: W11's fixture-bg
                   "flux2-klein-4b": ("hold", "sheet", "generate", "fit"), "flux2-klein-4b-outpaint": ("fit",),
                   "licon-msr-v2": ("identity",), "ic-lora-ingredients": ("identity",), "ltx": ("scene-model", "video"),
-                  "face-detector": ("detection",)}  # fmt: skip
+                  "face-detector": ("detection",), "director": ("director",)}  # fmt: skip
 DETECTOR_FILE = "face-fixture.onnx"
 ZOO_PATH = f"zoo/{DETECTOR_FILE}"
 

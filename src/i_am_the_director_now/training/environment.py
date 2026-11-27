@@ -14,8 +14,11 @@ state): a stdlib venv created from the app's own interpreter, whose site-package
 site-packages (``site.addsitedir``), so torch, ltx-core, transformers, accelerate and this package are exactly the
 app's, read-only. Nothing is written into ``.venv``.
 
-**Build.** :func:`ensure_environment`, on the first training (or when the requirements, the trainer pin or the app's
-site-packages changed: the stamp ``iatdn-training-env.json`` records them): the pinned ``uv`` (``.local\\tools\\uv``)
+**Build.** :func:`ensure_environment` with ``build=True``, only after the training's question (W17: the environment
+is one of the things a training asks to fetch, ``models/downloads.py``; the download's own process builds it), when it
+is missing or the requirements, the trainer pin or the app's site-packages changed (the stamp
+``iatdn-training-env.json`` records them; the requirements by their line-ending-independent digest): the pinned ``uv``
+(``.local\\tools\\uv``)
 installs from PyPI with ``--require-hashes`` (wheels come from uv's cache ``.local\\cache\\uv`` when present) and the
 trainer from the LTX-2 git commit; then a probe imports the trainer, peft and quanto in the new interpreter. A failure
 removes the half-built venv and says what failed (typically: no network on the very first training).
@@ -91,12 +94,22 @@ def app_packages_digest(site: Path) -> str:
     return hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest()
 
 
+REQUIREMENTS_KEY = "requirements_sha256"
+
+
+def requirements_digests(data: bytes) -> tuple[str, str]:
+    """The requirements' SHA-256 with LF line endings (the stamp's) and with CRLF ones (a stamp written before W17 by
+    a checkout with ``core.autocrlf=true``): the same requirements in either checkout give the same environment."""
+    lf = data.replace(b"\r\n", b"\n")
+    return hashlib.sha256(lf).hexdigest(), hashlib.sha256(lf.replace(b"\n", b"\r\n")).hexdigest()
+
+
 def environment_key(settings: Any) -> dict[str, Any]:
     """What the built environment must match (its stamp): requirements, trainer pin, the app's site-packages and
     the packages installed there."""
     return {
         "schema": STAMP_SCHEMA,
-        "requirements_sha256": hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest(),
+        REQUIREMENTS_KEY: requirements_digests(REQUIREMENTS.read_bytes())[0],
         "trainer": trainer_requirement(settings),
         "app_site_packages": str(site_packages(settings.venv_dir)),
         "python": f"{sys.version_info.major}.{sys.version_info.minor}",
@@ -112,14 +125,40 @@ def read_stamp(venv: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def matches(stamp: dict[str, Any], key: dict[str, Any], *, skip: tuple[str, ...] = ()) -> bool:
+    """Whether ``stamp`` records ``key`` (but ``skip``); the requirements match in either line ending."""
+    accepted = set(requirements_digests(REQUIREMENTS.read_bytes()))
+    for k, v in key.items():
+        if k in skip:
+            continue
+        if k == REQUIREMENTS_KEY and stamp.get(k) in accepted:
+            continue
+        if stamp.get(k) != v:
+            return False
+    return True
+
+
 def is_current(settings: Any) -> bool:
     """Whether the training environment exists and matches this clone (no build needed)."""
     venv = settings.training_venv_dir
     stamp = read_stamp(venv)
     if stamp is None or not venv_python(venv).is_file():
         return False
-    key = environment_key(settings)
-    return all(stamp.get(k) == v for k, v in key.items())
+    return matches(stamp, environment_key(settings))
+
+
+def build_needed(settings: Any) -> bool:
+    """Whether a training must first build the environment (missing, or its requirements, trainer pin, Python or the
+    app's site-packages folder changed). Only the app's packages changed is no build: the probe checks them."""
+    venv = settings.training_venv_dir
+    stamp = read_stamp(venv)
+    if stamp is None or not venv_python(venv).is_file():
+        return True
+    try:
+        key = environment_key(settings)
+    except TrainingEnvironmentError:
+        return True
+    return not matches(stamp, key, skip=(APP_PACKAGES_KEY,))
 
 
 def uv_executable(settings: Any) -> Path:
@@ -153,9 +192,14 @@ def probe_args(python: Path) -> list[str]:
     return [str(python), "-I", "-m", "i_am_the_director_now.training.driver", "probe"]
 
 
+class BuildNeeded(TrainingEnvironmentError):
+    """The environment must be built first, and this caller may not build it (the training asks first, W17)."""
+
+
 def ensure_environment(settings: Any, log: Callable[[str], None] = lambda _l: None, *,
-                       run: Runner = run_child) -> TrainingEnvironment:  # fmt: skip
-    """The training environment, built when missing or stale (see the module). Raises
+                       run: Runner = run_child, build: bool = False) -> TrainingEnvironment:  # fmt: skip
+    """The training environment, built when missing or stale (see the module) when ``build``; without it a needed build
+    raises :class:`BuildNeeded` (nothing is fetched: the training's question builds it). Raises
     :class:`TrainingEnvironmentError` with the failing step's message."""
     venv = Path(settings.training_venv_dir)
     python = venv_python(venv)
@@ -163,7 +207,7 @@ def ensure_environment(settings: Any, log: Callable[[str], None] = lambda _l: No
     if is_current(settings):
         return TrainingEnvironment(venv, python, read_stamp(venv) or key)
     stamp = read_stamp(venv)
-    if stamp is not None and python.is_file() and all(stamp.get(k) == v for k, v in key.items() if k != APP_PACKAGES_KEY):
+    if stamp is not None and python.is_file() and matches(stamp, key, skip=(APP_PACKAGES_KEY,)):
         # Only the app's packages changed: check the trainer still imports with them, rebuild nothing.
         log("training environment: the app's packages changed; checking that the trainer still imports")
         try:
@@ -175,6 +219,8 @@ def ensure_environment(settings: Any, log: Callable[[str], None] = lambda _l: No
         (venv / STAMP).write_text(json.dumps(stamp, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         log("training environment: ready with the app's current packages")
         return TrainingEnvironment(venv, python, stamp)
+    if not build:
+        raise BuildNeeded("the training environment is not built yet: Train asks to build it first")
     app_python = venv_python(settings.venv_dir)
     uv = uv_executable(settings)
     for what, path in (("the app's Python", app_python), ("the pinned uv", uv)):

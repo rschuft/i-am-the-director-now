@@ -547,6 +547,14 @@ class ActorLorasObserved:
 
 
 @dataclass(frozen=True)
+class DirectorAdopted:
+    """W17: the director started after its model was downloaded (the launch had none): its bundle id from now on."""
+
+    director_id: str
+    at: float | None = None
+
+
+@dataclass(frozen=True)
 class DirectorPromptObserved:
     """The driver saw the active director system prompt revision (it may have been edited)."""
 
@@ -702,6 +710,7 @@ InputEvent = (
     | DirectionRetried
     | ReferencesChanged
     | DirectorPromptObserved
+    | DirectorAdopted
     | RenderProgress
     | DirectionResolved
     | DirectionFailed

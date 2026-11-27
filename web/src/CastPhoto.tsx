@@ -5,6 +5,7 @@ import {
   type CastPhoto,
   type CastView,
   editCastPhoto,
+  fetchCast,
   redraftCaption,
   removeCastPhoto,
   setCastBox,
@@ -12,6 +13,7 @@ import {
 } from "./api";
 import { boxHint, captionStatusText, type Orientation, PORTRAIT_NOT_TRAINED, portraitPhotoText, syncedCaption, viewControl } from "./castRules";
 import { FaceBoxFrame } from "./FaceBoxFrame";
+import { useModelsGate } from "./ModelsGate";
 
 const FRAME_H = 200; // a photo's frame height in the grid (was 360): compact cards
 
@@ -35,6 +37,7 @@ export function PhotoCard({ photo, trigger, detector, busy, run, loraId = null, 
   const orientation: Orientation = photo.orientation ?? (photo.height > photo.width ? "portrait" : "landscape");
   const hint = boxHint(photo.faces.length, photo.box !== null, detector);
   const viewChoice = viewControl(photo.framing, photo.view);
+  const gate = useModelsGate(); // W17: drafting again asks for the director's model when it is missing
 
   return (
     <article
@@ -179,7 +182,9 @@ export function PhotoCard({ photo, trigger, detector, busy, run, loraId = null, 
               className="secondary small"
               data-testid="cast-redraft"
               disabled={busy || photo.caption_status === "queued" || photo.caption_status === "drafting"}
-              onClick={() => void run(() => redraftCaption(photo.photo_id))}
+              onClick={() =>
+                void run(async () => (await gate((download) => redraftCaption(photo.photo_id, download), { declineSends: true })) ?? fetchCast())
+              }
             >
               Draft again
             </button>

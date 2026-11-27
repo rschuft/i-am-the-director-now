@@ -53,12 +53,16 @@ def register(app: FastAPI, context: RouteContext) -> None:
             # both need the face detector (W16b; one answer per launch with the Cast's photos).
             faces = bool(references) or (start_image is None and frame is None)
             try:
-                gates = [rt.video_model_gate(), rt.length_gate(new_scene=True), rt.hold_gate(hold),
-                         rt.scene_model_gate(), rt.detection_gate(faces)]  # fmt: skip
+                # W17: an opening with words and the director on is directed.
+                directed = bool(prompt and prompt.strip()) and not direct
+                gates = [rt.video_model_gate(), rt.director_gate(directed), rt.length_gate(new_scene=True),
+                         rt.hold_gate(hold), rt.scene_model_gate(), rt.detection_gate(faces)]  # fmt: skip
             except SubmissionRejected as exc:
                 return 409, {"detail": str(exc)}
         if download is False and gates:
             ops = declined_ops(rt.needed_offer(gates))
+            if dl.DIRECTOR in ops:  # W17: its opening is directed: without the director it does not start
+                return 409, {"detail": dl.DIRECTOR_DECLINED["scene"]}
             for op in (dl.VIDEO, dl.SCENE_MODEL):  # without these models the scene does not start
                 if op in ops:
                     return 409, {"detail": dl.OPERATIONS[op].no}
@@ -78,6 +82,11 @@ def register(app: FastAPI, context: RouteContext) -> None:
                     raise RuntimeError(body.get("detail") or f"refused ({status})")
 
             return gated(lambda: rt.models_gate(gates, download, start_later), lambda _: (202, {"started": True}))
+        if gates:  # nothing to download, but a model downloaded earlier may still need starting (W17) or selecting
+            try:
+                rt.models_gate(gates, None, lambda: None)
+            except SubmissionRejected as exc:
+                return 409, {"detail": str(exc)}
         return start_seed(image, prompt, direct, references, actors, hold, frame, start_image)
 
     def start_seed(image: bytes, prompt: str | None, direct: bool, references: list[FormReference],

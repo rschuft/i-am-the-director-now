@@ -9,7 +9,8 @@
     3. Syncs .venv exactly from the committed uv.lock (uv sync --locked) and runs pip check.
     4. Maintains the read-only pinned LTX-2 source checkout under .local/upstream/LTX-2.
     5. Acquires the pinned CPU llama.cpp release into .local/tools/llama/ and verifies SHA-256.
-    6. Resolves the existing FFmpeg build and records it in .local/config/ffmpeg.json.
+    6. Resolves FFmpeg (an existing build of the pinned version, else the pinned archive downloaded
+       and verified into .local/tools/ffmpeg) and records it in .local/config/ffmpeg.json.
     7. Builds the browser UI into web/dist (npm ci + npm run build) when it is missing or its
        sources, lock or the Node version changed (a stamp in .local/cache/web-build.json,
        computed by python -m i_am_the_director_now.ops web-stamp; doctor reads the same stamp).
@@ -37,8 +38,8 @@
     Equivalent to: .venv\Scripts\python.exe -I -m i_am_the_director_now.models fetch
 
 .PARAMETER FFmpegDir
-    Directory holding ffmpeg.exe and ffprobe.exe. Overrides the recorded path and the
-    components.lock.toml default; the choice is recorded for later runs.
+    Directory holding ffmpeg.exe and ffprobe.exe. Overrides the recorded path, the downloaded
+    build and the components.lock.toml default; the choice is recorded for later runs.
 #>
 [CmdletBinding()]
 param(
@@ -252,51 +253,15 @@ function Install-LlamaCpp($Pin) {
     Write-Step "$label installed, SHA-256 verified"
 }
 
-function Resolve-FFmpeg($Pin, [string]$Override) {
-    $stateFile = Resolve-RepoPath $Pin.state_file
-    $state = $null
-    if (Test-Path -LiteralPath $stateFile -PathType Leaf) {
-        $state = Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json
-    }
-    $dir = if ($Override) { $Override } elseif ($state) { $state.dir } else { $Pin.default_dir }
-    $ffmpeg = Join-Path $dir 'ffmpeg.exe'
-    $ffprobe = Join-Path $dir 'ffprobe.exe'
-    if (-not (Test-Path -LiteralPath $ffmpeg -PathType Leaf) -or -not (Test-Path -LiteralPath $ffprobe -PathType Leaf)) {
-        throw "FFmpeg $($Pin.version) not found: expected ffmpeg.exe and ffprobe.exe in '$dir'. Install it there or rerun with -FFmpegDir <folder containing ffmpeg.exe and ffprobe.exe>."
-    }
-    $versionLine = "$(& $ffmpeg -hide_banner -version | Select-Object -First 1)".Trim()
-    if ($versionLine -notmatch "^ffmpeg version $([regex]::Escape($Pin.version))\b") {
-        throw "FFmpeg at '$dir' reports '$versionLine'; version $($Pin.version) is required."
-    }
-    $encoders = & $ffmpeg -hide_banner -encoders
-    foreach ($enc in $Pin.required_encoders) {
-        if (-not ($encoders | Select-String -Pattern "^\s*[VAS][\.A-Z]{5}\s+$([regex]::Escape($enc))\s")) {
-            throw "FFmpeg at '$dir' lacks the required '$enc' encoder."
-        }
-    }
-    $record = [ordered]@{
-        dir             = $dir
-        ffmpeg          = $ffmpeg
-        ffprobe         = $ffprobe
-        version_line    = $versionLine
-        ffmpeg_sha256   = Get-Sha256 $ffmpeg
-        ffprobe_sha256  = Get-Sha256 $ffprobe
-        encoders        = @($Pin.required_encoders)
-        matches_pinned  = $false
-    }
-    $record.matches_pinned = ($record.ffmpeg_sha256 -eq $Pin.ffmpeg_sha256) -and ($record.ffprobe_sha256 -eq $Pin.ffprobe_sha256)
-    if (-not $record.matches_pinned) {
-        Write-Warning "FFmpeg at '$dir' is version $($Pin.version) but its SHA-256 differs from components.lock.toml; recording the observed binary."
-    }
-    $json = $record | ConvertTo-Json
-    $existing = if (Test-Path -LiteralPath $stateFile -PathType Leaf) { Get-Content -LiteralPath $stateFile -Raw } else { '' }
-    if ($existing.Trim() -ne $json.Trim()) {
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $stateFile) | Out-Null
-        Set-Content -LiteralPath $stateFile -Value $json -Encoding utf8NoBOM
-        Write-Step "FFmpeg resolved and recorded: $ffmpeg"
-    }
-    else {
-        Write-Step "FFmpeg $($Pin.version) at '$dir' verified (libx264, aac)"
+function Resolve-FFmpeg([string]$Override) {
+    # W17: an existing FFmpeg of the pinned version with the required encoders (-FFmpegDir, the recorded folder,
+    # .local	oolsfmpeg, the pinned default_dir, PATH), else the pinned archive downloaded, verified and its two
+    # binaries verified against their pins before they run (i_am_the_director_now/media/ffmpeg_setup.py).
+    $ffmpegArgs = @('-I', '-m', 'i_am_the_director_now.media.ffmpeg_setup', '--repo', $Repo)
+    if ($Override) { $ffmpegArgs += @('--dir', $Override) }
+    & $Py @ffmpegArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "FFmpeg could not be set up (see the message above). Rerun with -FFmpegDir <folder containing ffmpeg.exe and ffprobe.exe> to use another build."
     }
 }
 
@@ -377,7 +342,7 @@ Invoke-Checked $Py @('-I', '-m', 'pip', 'check')
 
 Sync-LtxSource $Pins.ltx
 Install-LlamaCpp $Pins.llama_cpp
-Resolve-FFmpeg $Pins.ffmpeg $FFmpegDir
+Resolve-FFmpeg $FFmpegDir
 Build-Web
 
 if ($Models) {
@@ -389,8 +354,9 @@ if ($Models) {
         # sign-in and the license itself, and downloads the video model when a scene starts.
         Write-Step 'The gated LTX-2.5 video model was not downloaded (no Hugging Face access yet): the app asks for it when you start a scene.'
     } elseif ($code -ne 0) {
-        Write-Step "Model bundles incomplete (exit $code); follow the message above and rerun with -Models."
-        exit $code
+        # W17: not fatal either. The app starts without a model that is missing and asks to download it when an
+        # operation first needs it (the director: a direction, a scene start or a caption).
+        Write-Step "Model bundles incomplete (exit $code; see the message above). The app asks to download what is missing when it is first needed; or rerun with -Models."
     }
 }
 

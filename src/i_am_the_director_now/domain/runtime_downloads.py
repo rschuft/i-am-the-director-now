@@ -24,7 +24,16 @@ operation's question, yes and no are:
   are drawn by hand and the starting image's crop is centred (the Owner drags it), never placed by face.
 * **A restored queue** (W16b): directions restored after a restart in a scene that never answered the length question
   wait (the queue is held, :meth:`DownloadsMixin.resume_restored_queue`) until the Owner answers; yes downloads the
-  length model and then renders them with predicted lengths, no renders them at 10 s, each record saying so.
+  length model and then renders them with predicted lengths, no renders them at 10 s, each record saying so. W17: the
+  same when the launch has no director's model: the question names it too; no leaves the queue held (nothing that needs
+  the director runs) until a later operation's yes starts the director.
+* **The director** (W17, :data:`~..models.downloads.DIRECTOR`): a launch without the director's model (not downloaded
+  at setup, or deleted) starts without it. A direction or redo with the director on, a scene start whose opening is
+  directed, a Retry of a directed direction, a caption draft (a Cast photo added, or drafted again) and a training's
+  descriptions ask for it. Yes: it downloads, the director service starts on it (:meth:`DownloadsMixin.adopt_director`:
+  the same start as at launch, no restart) and the operation goes ahead; the Cast's photos waiting for a caption get
+  theirs. No: that operation does not happen and its message says so (``downloads.DIRECTOR_DECLINED``); the question a
+  photo's caption asks is asked once per launch.
 """
 
 from __future__ import annotations
@@ -52,6 +61,7 @@ HOLD_MODEL = "flux2-klein-4b"
 MECHANISM_MODELS = {refs.MECHANISM_MSR: "licon-msr-v2", refs.MECHANISM_INGREDIENTS: "ic-lora-ingredients"}
 OFFICIAL_MODEL = "ltx"
 DETECTOR_MODEL = "face-detector"  # models.face_detector.BUNDLE
+DIRECTOR_MODEL = "director"  # models.manifest.DIRECTOR
 
 
 @dataclass(frozen=True)
@@ -112,6 +122,13 @@ class DownloadsMixin:
             def act() -> T:  # type: ignore[no-redef]
                 self.adopt_video_model()
                 return video_first()
+
+        if any(g.op == dl.DIRECTOR and g.names for g in gates):  # W17: the downloaded director is started first
+            director_first = act
+
+            def act() -> T:  # type: ignore[no-redef]
+                self.adopt_director()
+                return director_first()
 
         if any(g.op == dl.LENGTH and g.names for g in gates):  # the length answered: a held restored queue goes on
             first = act
@@ -188,7 +205,8 @@ class DownloadsMixin:
         ``length_question``). Returns whether it was held."""
         recovery = getattr(self, "recovery", None)
         waiting = bool(recovery is not None and (recovery.waiting or recovery.reruns))
-        if waiting and self.needed_offer([self.length_gate(new_scene=False)]) is not None:
+        held = self.director_gate().names or self.needed_offer([self.length_gate(new_scene=False)]) is not None
+        if waiting and held:
             with self._lock:
                 self._length_held = True
             _log.info("the restored queue waits for the length question (its scene never answered it)")
@@ -209,8 +227,11 @@ class DownloadsMixin:
         downloads = getattr(self, "downloads", None)
         if downloads is not None and downloads.running_for(dl.LENGTH):
             return None
-        offer = self.needed_offer([self.length_gate(new_scene=False)])
-        if offer is None:  # installed or answered meanwhile
+        director = self.director_gate()
+        if director.names and downloads is not None and (downloads.declined(dl.DIRECTOR) or downloads.running):
+            return None  # W17: the Owner said No to the director (the queue stays held), or a download runs
+        offer = self.needed_offer([director, self.length_gate(new_scene=False)])
+        if offer is None and not director.names:  # installed or answered meanwhile
             self._release_length_hold()
         return offer
 
@@ -223,10 +244,19 @@ class DownloadsMixin:
             epoch = self._coordinator.snapshot().epoch
         if not held:
             raise SubmissionRejected("no restored direction waits for the length question")
+        gates = [self.director_gate(), self.length_gate(new_scene=False)]
         if not download:
-            self.decline_length(epoch)
+            director_missing = bool(gates[0].names)
+            if director_missing:  # W17: nothing that needs the director runs; the queue stays held
+                self.downloads.decline(dl.DIRECTOR)
+            if self.needed_offer([gates[1]]) is not None:
+                if director_missing:
+                    with self._lock:
+                        self._save_declined(epoch)
+                else:
+                    self.decline_length(epoch)
             return None
-        result = self.models_gate([self.length_gate(new_scene=False)], True, lambda: None)
+        result = self.models_gate(gates, True, lambda: None)
         return result.view if isinstance(result, Downloading) else None
 
     def length_gate(self, *, new_scene: bool) -> Gate:
@@ -325,6 +355,77 @@ class DownloadsMixin:
             raise SubmissionRejected(f"The video model is downloaded but could not be selected: {first}") from None
         with self._lock:
             self.video_model_missing = False
+
+    # -- the director (W17) --------------------------------------------------------------------------
+
+    def director_gate(self, needed: bool = True) -> Gate:
+        """The director's model an operation needs (``needed``: it is directed or described), when this launch has no
+        director."""
+        return Gate(dl.DIRECTOR, (DIRECTOR_MODEL,) if needed and getattr(self, "director_missing", False) else ())
+
+    def adopt_director(self) -> None:
+        """After the director's model was downloaded: the director service starts on it as at launch (no restart), the
+        coordinator directs with it from now on, the Cast drafts the captions that waited, and a restored queue held
+        only for it goes on. Raises ``SubmissionRejected`` when it does not start (the next operation asks again)."""
+        from i_am_the_director_now.domain.types import DirectorAdopted
+
+        if not getattr(self, "director_missing", False):
+            return
+        with self._director_start:
+            if not self.director_missing:
+                return
+            starter = getattr(self, "start_director", None)
+            if starter is None or not callable(getattr(self.director, "attach", None)):
+                raise SubmissionRejected("the director cannot be started in this runtime")
+            try:
+                service = starter()
+            except Exception as exc:  # noqa: BLE001 - said plainly; the next operation asks again
+                first = str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__
+                raise SubmissionRejected(f"the director's server reported: {first}") from None
+            # The coordinator first: a direction waiting on the director lane resolves as soon as the port has it.
+            self._deliver(DirectorAdopted(service.director.bundle_id, self._clock()))
+            self.director.attach(service)
+            context = getattr(self, "models_context", None)
+            if context is not None:
+                context.director, context.director_fallback = service.selection, service.fallback_reason
+            models = getattr(self, "models", None)
+            if isinstance(models, dict):
+                self.models = {**models, "director": {**service.selection.to_json(),
+                                                      "fallback_reason": service.fallback_reason}}  # fmt: skip
+                self.models.pop("director_model", None)
+            with self._lock:
+                self.director_missing = False
+        _log.info("the director started after its model was downloaded (%s)", service.director.bundle_id)
+        if self.cast is not None:
+            self.cast.captioner = self.director
+            drafted = self.cast.draft_waiting() if callable(getattr(self.cast, "draft_waiting", None)) else 0
+            if drafted:
+                _log.info("%d Cast photo caption(s) are drafted now", drafted)
+        if getattr(self, "_length_held", False) and self.needed_offer([self.length_gate(new_scene=False)]) is None:
+            self._release_length_hold()
+
+    def director_offer(self) -> dict[str, Any] | None:
+        """The question a Cast photo's caption asks (None: the director is there, the Owner said No in this launch, or
+        a download runs)."""
+        downloads = getattr(self, "downloads", None)
+        if downloads is None or not getattr(self, "director_missing", False):
+            return None
+        if downloads.declined(dl.DIRECTOR) or downloads.running_for(dl.DIRECTOR):
+            return None
+        return downloads.offer(dl.DIRECTOR)
+
+    def download_director(self, download: bool) -> dict[str, Any] | None:
+        """The Owner's answer to the caption's director question: yes downloads the model, starts the director and
+        drafts the waiting captions; no is remembered for this launch (no caption is drafted). Returns the download's
+        view (None for a no, or when nothing is missing)."""
+        downloads = getattr(self, "downloads", None)
+        if downloads is None:
+            raise SubmissionRejected("model downloads are not available in this runtime")
+        if not download:
+            downloads.decline(dl.DIRECTOR)
+            return None
+        result = self.models_gate([self.director_gate()], True, lambda: None)
+        return result.view if isinstance(result, Downloading) else None
 
     # -- face detection -----------------------------------------------------------------------------
 

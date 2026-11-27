@@ -247,14 +247,21 @@ def check_llama(ctx: Context) -> Check:
 def check_ffmpeg(ctx: Context) -> Check:
     pin = ctx.components()["ffmpeg"]
     state_file = ctx.root / Path(pin["state_file"])
-    fix = f"install FFmpeg {pin['version']} and run {BOOTSTRAP} -FFmpegDir <folder with ffmpeg.exe and ffprobe.exe>"
+    fix = (f"run {BOOTSTRAP} (it downloads the pinned FFmpeg {pin['version']} into .local\\tools\\ffmpeg), or "
+           f"-FFmpegDir <folder with ffmpeg.exe and ffprobe.exe>")  # fmt: skip
     if not state_file.is_file():
-        return Check("ffmpeg", FAIL, "FFmpeg is not recorded (bootstrap has not resolved it)", fix)
-    try:
-        state = json.loads(state_file.read_text(encoding="utf-8-sig"))
-        ffmpeg, ffprobe = Path(state["ffmpeg"]), Path(state["ffprobe"])
-    except (OSError, ValueError, KeyError) as exc:
-        return Check("ffmpeg", FAIL, f"unreadable {state_file.name}: {exc}", fix)
+        from i_am_the_director_now.media.ffmpeg_setup import installed_tools
+
+        found = installed_tools(ctx.root, pin)  # W17: the downloaded build, also without a record
+        if found is None:
+            return Check("ffmpeg", FAIL, "FFmpeg is not recorded (bootstrap has not resolved it)", fix)
+        ffmpeg, ffprobe = found
+    else:
+        try:
+            state = json.loads(state_file.read_text(encoding="utf-8-sig"))
+            ffmpeg, ffprobe = Path(state["ffmpeg"]), Path(state["ffprobe"])
+        except (OSError, ValueError, KeyError) as exc:
+            return Check("ffmpeg", FAIL, f"unreadable {state_file.name}: {exc}", fix)
     if not ffmpeg.is_file() or not ffprobe.is_file():
         return Check("ffmpeg", FAIL, f"ffmpeg.exe/ffprobe.exe not found in {ffmpeg.parent}", fix)
     version = ctx.run([str(ffmpeg), "-hide_banner", "-version"], 30.0, None, False)
@@ -439,6 +446,12 @@ def check_models(ctx: Context, states: Sequence[BundleState] | None = None) -> l
                                 f"or fetch it now: run {BOOTSTRAP} -Models"))  # fmt: skip
             continue
         absent = state.missing_bytes and "SHA-256" not in state.detail and "not the pinned" not in state.detail
+        if state.name == "director" and not state.installed and absent and " bytes, not " not in state.detail:
+            # W17: not downloaded is no failure (the app asks); a director that is there but wrong still FAILs.
+            checks.append(Check(name, WARN, f"director model: {state.detail}; not downloaded yet: the app asks to "
+                                            "download it when a direction, a scene start or a caption first needs it",
+                                f"or fetch it now: run {BOOTSTRAP} -Models"))  # fmt: skip
+            continue
         if state.name == "ltx" and not state.installed and absent:  # W16c: not downloaded is no failure; the app asks
             checks.append(Check(name, WARN, f"LTX-2.5 video model: {state.detail}; not downloaded yet: the app asks "
                                             "to download it when a scene starts (with the Hugging Face sign-in and its "
@@ -485,7 +498,8 @@ def check_training(ctx: Context) -> Check:
     name = "models.training"
     state = status(ctx.settings)
     file_name = DEV_TRANSFORMER.path.split("/")[-1]
-    env = "the training environment is built" if is_current(ctx.settings) else         "the training environment is built at the first training (needs the network once)"  # fmt: skip
+    env = "the training environment is built" if is_current(ctx.settings) else (
+        "the training environment is not built yet: Train asks to build it (about 80 MB from PyPI and GitHub)")  # fmt: skip
     fallback = (f"or fetch it now with {fetch_command(LTX_DEV_TRANSFORMER)} ({GATED_NOTE}), or put {file_name} "
                 f"({DEV_TRANSFORMER.size:,} bytes, Lightricks/LTX-2.5 at {DEV_TRANSFORMER.revision[:12]}) in "
                 f"{ctx.settings.training_models_dir / 'diffusion_models'}")  # fmt: skip
