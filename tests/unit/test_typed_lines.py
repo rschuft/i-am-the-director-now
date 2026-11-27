@@ -190,3 +190,48 @@ def test_a_light_change_is_applied_to_the_place_and_keeps_the_count(prompts, png
     assert (result.appearance, result.appearance_people, result.appearance_origin) == (f"{MAN} {WOMAN} {dusk}", 2,
                                                                                          "requested")  # fmt: skip
     assert result.lighting_requested and result.prompt.endswith("A lingering shot holds on them.")
+
+
+# --- post-S13 W1e: a typed line is a state, never an action ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("kind", "line", "state"),
+    [
+        (CHANGED_LOOK, "The man has a full white beard and wears glasses and puts on a bright red scarf.",
+         "The man has a full white beard and wears glasses and wears a bright red scarf."),
+        (CHANGED_LOOK, "The man has short dark hair and is putting on a yellow hat.",
+         "The man has short dark hair and wears a yellow hat."),
+        (CHANGED_LOOK, "He changes into a red jacket.", "He wears a red jacket."),
+        (CHANGED_LOOK, "The man has short dark hair and takes off his sweater.",
+         "The man has short dark hair and is without his sweater."),
+        (CHANGED_LOOK, "The man wears a red scarf, and adjusts it around his neck.", "The man wears a red scarf."),
+        (CHANGED_LOOK, "The man adjusts his scarf.", None),  # no state left
+        (CHANGED_LOOK, MAN, MAN),  # a state stays as written
+        (NEW_PERSON, "A woman in a green coat walks in from the left.", "A woman in a green coat."),
+        (NEW_PERSON, "a woman in a green coat", "A woman in a green coat."),
+        (CHANGED_LIGHT, "The room is bathed in a warm evening glow.", "The room is bathed in a warm evening glow."),
+        (CHANGED_LIGHT, "The lights dim to a warm evening glow.", None),  # the change itself, not a state
+    ],
+)  # fmt: skip
+def test_the_applied_sentence_is_a_state(kind, line, state) -> None:
+    from i_am_the_director_now.steering.director import _typed_sentence, state_sentence
+
+    assert state_sentence(kind, _typed_sentence(line)) == state
+    applied, _ = apply_typed_line(TWO, 2, kind, line)
+    if state is None:
+        assert applied is None  # the scene keeps its description
+    else:
+        assert state in applied and "puts on" not in applied and "walks" not in applied
+
+
+def test_a_look_line_with_its_verb_never_reaches_later_prompts(prompts, png) -> None:
+    context = SceneContext(appearance=f"{MAN} {ROOM}", appearance_origin="observed", appearance_revision=1,
+                           appearance_people=1)  # fmt: skip
+    line = "The man has short dark hair and wears a green sweater and puts on a bright red scarf."
+    action = "The man lifts a bright red scarf and wraps it around his neck."
+    result = Director(FakeTransport(f"Changed look: {line}\n\n{action}"), prompts, BUNDLE).resolve_direction(
+        AnchorRef("a", png, 1), "He puts on a bright red scarf.", context, prompts.current().sha256)
+    assert result.appearance == ("The man has short dark hair and wears a green sweater and wears a bright red scarf. "
+                                 f"{ROOM}")  # fmt: skip
+    assert result.appearance_origin == "requested" and "puts on" not in result.appearance

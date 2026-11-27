@@ -1066,6 +1066,70 @@ def _typed_sentence(line: str | None) -> str | None:
     return text if re.search(r"[.!?][\"')\]]*$", text) else text + "."
 
 
+# -- a typed line is a state, never an action (post-S13 W1e) -------------------------------------------------------
+#
+# The applied sentence becomes part of the scene description, which starts every later prompt: an action in it ("...
+# and puts on a bright red scarf") would be asked for again in every later segment. A look's change verbs become the
+# state they lead to ("puts on" / "changes into" -> "wears", "takes off" / "removes" -> "is without"); any other action
+# ends a new person's words before the verb and a look's sentence before the clause holding it; a light sentence with
+# an action, or a sentence left without a usable state, is not applied (the scene keeps its description).
+_PUT_ON_RE = re.compile(
+    r"\b(?:is\s+|has\s+)?(?:(?:putting|puts|put|pulling|pulls|pulled|slipping|slips|slipped)\s+on"
+    r"|(?:changing|changes|changed)\s+(?:into|to)|dons|donning|donned)\b",
+    re.IGNORECASE,
+)
+_TAKE_OFF_RE = re.compile(
+    r"\b(?:is\s+|has\s+)?(?:(?:taking|takes|took|taken)\s+off|removing|removes|removed)\b", re.IGNORECASE
+)
+# A person's action (third person or -ing forms only: "a dim light", "a set table", "the steps" are no actions).
+_ACTION_VERB_RE = re.compile(
+    r"\b(?:puts|putting|takes|taking|took|changes|changing|removes|removing|pulls|pulling|slips|slipping|ties|tying"
+    r"|wraps|wrapping|adjusts|adjusting|walks|walking|walked|enters|entering|entered|comes|coming|runs|running"
+    r"|arrives|arriving|appears|appearing|joins|joining|rushes|rushing|wanders|wandering|strolls|strolling|bursts"
+    r"|bursting|hurries|hurrying|sneaks|sneaking|moves|moving|leans|leaning|sets|setting|sits|sitting|places|placing"
+    r"|picks|picking|reaches|reaching|lifts|lifting|raises|raising|turns|turning|settles|settling)\b",
+    re.IGNORECASE,
+)
+# The light changing (a place sentence holding one describes the change, not the place after it).
+_LIGHT_CHANGE_RE = re.compile(
+    r"\b(?:dims|dimming|dimmed|brightens|brightening|brightened|fades|fading|faded|flickers|flickering|shifts"
+    r"|shifting|grows|growing|goes|going|becomes|becoming|turns|turning|changes|changing|darkens|darkening"
+    r"|(?:dim|brighten|fade|darken|turn|change|shift|go|grow)\s+(?:to|into|down|up)\b)\b",
+    re.IGNORECASE,
+)
+_CLAUSE_START_RE = re.compile(r"(?:,\s*(?:and\s+|then\s+|while\s+|as\s+)?|\s+(?:and|then|while|as|who|that)\s+)", re.I)
+_MIN_STATE_WORDS = 3
+
+
+def state_sentence(kind: str, sentence: str | None) -> str | None:
+    """``sentence`` as a state of the scene for a typed line of ``kind`` (``None``: no usable state is left)."""
+    if not sentence:
+        return None
+    text = sentence.rstrip()
+    end = re.search(r"[.!?][\"')\]]*$", text)
+    body, tail = (text[: end.start()], text[end.start() :]) if end else (text, ".")
+    if kind == CHANGED_LOOK:
+        body = _TAKE_OFF_RE.sub("is without", _PUT_ON_RE.sub("wears", body))
+    if kind == CHANGED_LIGHT and _LIGHT_CHANGE_RE.search(body):  # the change itself, not the place after it
+        return None
+    verb = _ACTION_VERB_RE.search(body)
+    if verb is not None:
+        if kind == CHANGED_LIGHT:
+            return None
+        if kind == NEW_PERSON:
+            cut = verb.start()
+        else:  # the start of the clause that holds the verb
+            starts = [m.start() for m in _CLAUSE_START_RE.finditer(body, 0, verb.start())]
+            cut = starts[-1] if starts else 0
+        body = body[:cut].rstrip(" ,;:-")
+        body = re.sub(r"\s+(?:and|then|while|as|who|that|with)$", "", body, flags=re.IGNORECASE).rstrip(" ,;:-")
+        if _ACTION_VERB_RE.search(body):
+            return None
+    if len(body.split()) < (2 if kind == NEW_PERSON else _MIN_STATE_WORDS):
+        return None
+    return body + tail
+
+
 def _overlap(a: str, b: str) -> int:
     return len((set(_words(a)) & set(_words(b))) - _STATIVE_WORDS)
 
@@ -1079,7 +1143,7 @@ def apply_typed_line(appearance: str, people: int | None, kind: str, line: str |
     that person's sentence (the one sharing the most words with it); a changed light replaces the place. A labelled
     reference description takes only new people (its entries are not one sentence per person).
     """
-    sentence = _typed_sentence(line)
+    sentence = state_sentence(kind, _typed_sentence(line))
     if sentence is None or not appearance:
         return None, people
     units = [u for u in _SENTENCE_SPLIT_RE.split(appearance.strip()) if u.strip()]
