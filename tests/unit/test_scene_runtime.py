@@ -429,14 +429,23 @@ def test_coordinator_is_pure() -> None:
     import ast
 
     import i_am_the_director_now.domain.coordinator as coordinator
+    import i_am_the_director_now.domain.coordinator_director as coordinator_director
+    import i_am_the_director_now.domain.coordinator_directions as coordinator_directions
+    import i_am_the_director_now.domain.coordinator_gpu as coordinator_gpu
+    import i_am_the_director_now.domain.coordinator_observed as coordinator_observed
+    import i_am_the_director_now.domain.coordinator_records as coordinator_records
+    import i_am_the_director_now.domain.coordinator_takes as coordinator_takes
     import i_am_the_director_now.domain.lora_bindings as lora_bindings
     import i_am_the_director_now.domain.references as references
     import i_am_the_director_now.domain.types as types
 
+    parts = (coordinator_records, coordinator_directions, coordinator_takes, coordinator_observed,
+             coordinator_director, coordinator_gpu)  # fmt: skip
     allowed = {"__future__", "hashlib", "re", "dataclasses", "enum", "typing", "collections.abc",
                "i_am_the_director_now.domain.types", "i_am_the_director_now.domain.references",
-               "i_am_the_director_now.domain.lora_bindings", "i_am_the_director_now.steering.scene_context"}  # fmt: skip
-    for module in (coordinator, types, references, lora_bindings):
+               "i_am_the_director_now.domain.lora_bindings", "i_am_the_director_now.steering.scene_context",
+               *(part.__name__ for part in parts)}  # fmt: skip
+    for module in (coordinator, *parts, types, references, lora_bindings):
         tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
         imported = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         imported |= {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
