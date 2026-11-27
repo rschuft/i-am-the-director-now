@@ -88,7 +88,8 @@ rendering meanwhile; nothing half-downloaded is ever left in place, and nothing 
 | *Generate*, or *Fit* → *Outpaint* | FLUX.2 [klein] 4B (+ its outpaint LoRA for Fit; BiRefNet for Generate with cut-out actors) | the picture is made after the download | no picture; *Fit* → *Blurred sides* needs no model |
 | *Identity hold* turned on | Licon MSR V2 (or the Ingredients IC-LoRA) | it turns on after the download, without restarting the app | it stays off |
 | A scene starts with identity hold through *Ingredients* | the official LTX-2.5 files | the scene starts on the official transformer after the download | the scene does not start: choose another mechanism or turn identity hold off |
-| A Cast photo or a reference picture is added | the face detector (0.2 MB) | the waiting pictures get their face boxes after the download | draw the boxes by hand (asked once per launch) |
+| A Cast photo or a reference picture is added, the starting image's crop is proposed, or a new scene needs faces (its crop placed by face, its reference pictures) | the face detector (0.2 MB) | the waiting pictures get their face boxes, the crop is placed around the faces, the scene starts after the download | draw the boxes by hand; the crop is centred and you place it (asked once per launch) |
+| The app restarted with directions waiting in a scene that never answered the length question | the length model (4 MB) | the waiting directions render after the download, with predicted lengths | they render at 10 s, and their notes say so |
 | *Train LoRA* | the dev transformer and, for most Photo backgrounds, BiRefNet | the training starts after the download | no training |
 
 ## Start and stop
