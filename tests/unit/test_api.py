@@ -40,7 +40,7 @@ from i_am_the_director_now.media.bundle import (
 from i_am_the_director_now.media.prefix import first_frame
 from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
-from i_am_the_director_now.server import api
+from i_am_the_director_now.server import api, forms
 from i_am_the_director_now.server.api import create_app, uvicorn_config
 from i_am_the_director_now.server.security import LoopbackGuard, token_cookie_name
 from i_am_the_director_now.settings import Settings, load_settings
@@ -473,9 +473,9 @@ def test_seed_rejects_oversize_invalid_and_malformed_uploads(client, rig, monkey
     pixels = _seed(client, bomb)
     assert pixels.status_code == 422 and "pixels" in pixels.json()["detail"]
 
-    monkeypatch.setattr(api, "MAX_UPLOAD_BYTES", 1000)  # the in-stream cap
+    monkeypatch.setattr(forms, "MAX_UPLOAD_BYTES", 1000)  # the in-stream cap
     assert _seed(client).status_code == 413
-    monkeypatch.setattr(api, "SEED_BODY_LIMIT", 500)  # the declared-length cap, before any read
+    monkeypatch.setattr(forms, "SEED_BODY_LIMIT", 500)  # the declared-length cap, before any read
     assert _seed(client).status_code == 413
     monkeypatch.undo()
 

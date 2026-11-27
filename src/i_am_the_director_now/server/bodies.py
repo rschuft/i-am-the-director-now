@@ -1,0 +1,229 @@
+"""The JSON request bodies of the API routes (each refuses fields it does not know)."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
+
+import i_am_the_director_now.domain.references as refs
+from i_am_the_director_now.domain.coordinator import MAX_TEXT_CHARS
+from i_am_the_director_now.media.leases import DEFAULT_TTL_S, MAX_MEDIA_PER_HOLDER
+
+
+# --- request bodies ----------------------------------------------------------------------
+
+
+class SceneBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    instruction: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
+    direct: bool = False  # the director switch is off: the instruction is the LTX prompt as typed
+    hold: StrictBool | None = None  # the direction's hold toggle (None: the scene's "Hold" switch decides)
+
+
+class RedoBody(BaseModel):
+    """A new take of segment ``slot`` of the current scene (its direction, editable)."""
+
+    model_config = ConfigDict(extra="forbid")
+    slot: int = Field(ge=1)
+    instruction: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
+    direct: bool = False
+    hold: StrictBool | None = None  # the latest segment only (an earlier one keeps its own end)
+
+
+class QueueRemoveBody(BaseModel):
+    """The waiting direction to take out of the queue."""
+
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=1)
+
+
+class QueueClearBody(BaseModel):
+    """Why every waiting direction leaves the queue: the Stop button (the only reason;
+    playing from a segment and watching another scene are playback and never clear it)."""
+
+    model_config = ConfigDict(extra="forbid")
+    reason: Literal["stop"]
+
+
+class StartDiscardBody(BaseModel):
+    """W7: the starting-image preview the Owner did not use."""
+
+    model_config = ConfigDict(extra="forbid")
+    job_id: str = Field(pattern=r"^start_[0-9a-f]{16}$")
+
+
+class StorageCleanBody(BaseModel):
+    """W7: one Settings > Storage cleanup."""
+
+    model_config = ConfigDict(extra="forbid")
+    action: str
+
+
+class RetryBody(BaseModel):
+    """The failed direction to make again."""
+
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=1)
+
+
+class TakeBody(BaseModel):
+    """The take to make active."""
+
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=1)
+
+
+class HoldBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: StrictBool
+
+
+class DeleteBody(BaseModel):
+    """A delete is sent only after the page's confirmation (``confirm`` must be true)."""
+
+    model_config = ConfigDict(extra="forbid")
+    confirm: StrictBool
+
+
+class NextSceneBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    preparing: StrictBool
+    hold: StrictBool = False
+
+
+class PromptBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(max_length=64_000)
+
+
+class PreferencesPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    width: int | None = None
+    height: int | None = None
+    fps: int | None = None
+
+
+class IdentityHoldBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: StrictBool
+    mechanism: StrictStr | None = None  # "ingredients" | "msr" (None: keep the current choice)
+
+
+class ToneHoldBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: StrictBool
+
+
+class SplitBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: StrictBool
+
+
+class ModelPickBody(BaseModel):
+    """One picker's choice (None: no pick, the first found)."""
+
+    model_config = ConfigDict(extra="forbid")
+    key: str = Field(min_length=1, max_length=80)
+    choice: str | None = Field(default=None, min_length=1, max_length=200)
+
+
+class ReferenceEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    label: str | None = Field(default=None, max_length=200)
+    role: Literal["subject", "background"] | None = None
+
+
+class ReferenceOrder(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    order: list[str] = Field(max_length=refs.MAX_REFERENCES)
+
+
+class ReferenceLora(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    lora: str | None = Field(max_length=64)  # a loaded identity LoRA's id (its folder name); null: unbind
+
+
+class ActorBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: StrictStr = Field(max_length=200)
+
+
+class LoraReferenceBody(BaseModel):
+    """The actor's cropped photo that becomes their LoRA's reference image."""
+
+    model_config = ConfigDict(extra="forbid")
+    photo_id: StrictStr = Field(max_length=64)
+
+
+class ActorEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: StrictStr | None = Field(default=None, max_length=200)
+    trigger: StrictStr | None = Field(default=None, max_length=64)
+    lora: StrictStr | None = Field(default=None, max_length=64)  # a loaded identity LoRA id; null: unbind
+    lora_training: StrictBool | None = None
+
+
+class BoxBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    face: int | None = Field(default=None, ge=0, le=999)
+    box: dict[str, float] | None = None
+    framing: Literal["head", "body"] | None = None
+    orientation: Literal["landscape", "portrait"] | None = None
+
+
+class SheetMakeBody(BaseModel):
+    """"Make reference sheet". ``outfit``: the outfit text every view is dressed in (blank or None: the
+    photos' clothes)."""
+
+    model_config = ConfigDict(extra="forbid")
+    outfit: StrictStr | None = Field(default=None, max_length=400)
+
+
+class SheetRedoBody(BaseModel):
+    """A sheet view's redo. ``face``: the photo the view's face comes from (None: the app chooses both);
+    ``outfit``: the photo for its clothes and build (None: none)."""
+
+    model_config = ConfigDict(extra="forbid")
+    face: StrictStr | None = Field(default=None, max_length=64)
+    outfit: StrictStr | None = Field(default=None, max_length=64)
+
+
+class BackgroundsBody(BaseModel):
+    """The training photos' background setting."""
+
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["keep", "grey", "varied", "mask"]  # mask
+
+
+class FitModeBody(BaseModel):
+    """How Fit fills the sides (the Owner's last choice, a preference)."""
+
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["blurred", "outpaint"]
+
+
+class SheetSourcesBody(BaseModel):
+    """The reference sheet's photos as they are, or cut out."""
+
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["original", "cutout"]
+
+
+class PhotoEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    caption: StrictStr | None = Field(default=None, max_length=4000)
+    view: Literal["face", "three_quarter", "profile", "full"] | None = None
+
+
+class ActorReferenceBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    actor: StrictStr = Field(pattern=r"^actor_[0-9a-f]{16}$")
+
+
+class PlaybackBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    holder: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    action: Literal["heartbeat", "release"]
+    media: list[str] = Field(default_factory=list, max_length=MAX_MEDIA_PER_HOLDER)
+    ttl_s: float = Field(default=DEFAULT_TTL_S, gt=0)

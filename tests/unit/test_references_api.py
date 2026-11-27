@@ -26,7 +26,7 @@ from i_am_the_director_now.domain.runtime import StoreDescriptionCache
 from i_am_the_director_now.inference.protocol import ReferenceInput, encode
 from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
-from i_am_the_director_now.server import api
+from i_am_the_director_now.server import forms
 from i_am_the_director_now.steering.director import references_sha256
 
 from .schema_undo import UNDO_V22, UNDO_V21, UNDO_V20, UNDO_V19, UNDO_V18, UNDO_V10, UNDO_V11, UNDO_V12, UNDO_V13, UNDO_V14, UNDO_V15, UNDO_V16, UNDO_V17
@@ -286,9 +286,9 @@ def test_the_limits_and_the_upload_guard(client, rig, monkeypatch) -> None:
     pixels = _add(client, "Bomb", image=bomb)
     assert pixels.status_code == 422 and "pixels" in pixels.json()["detail"]
     assert _add(client, "Junk", image=b"not an image").status_code == 422
-    monkeypatch.setattr(api, "MAX_UPLOAD_BYTES", 1000)
+    monkeypatch.setattr(forms, "MAX_UPLOAD_BYTES", 1000)
     assert _add(client, "Big").status_code == 413
-    monkeypatch.setattr(api, "REFERENCE_BODY_LIMIT", 500)  # the declared-length cap, before any read
+    monkeypatch.setattr(forms, "REFERENCE_BODY_LIMIT", 500)  # the declared-length cap, before any read
     assert _add(client, "Big").status_code == 413
     monkeypatch.undo()
 

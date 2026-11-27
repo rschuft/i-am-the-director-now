@@ -1,0 +1,43 @@
+"""Diagnostics: the scene context and the director's context and status."""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+
+from i_am_the_director_now.server.routes_common import RouteContext, _json
+from i_am_the_director_now.server.views import context_health, director_context_view, scene_context_view
+
+
+def register(app: FastAPI, context: RouteContext) -> None:
+    """The scene context and the director's context and status."""
+    runtime = context.runtime
+
+    # -- diagnostics -------------------------------------------------------------------------
+
+    @app.get("/api/scene-context")
+    def scene_context() -> JSONResponse:
+        return _json(scene_context_view(runtime().snapshot()))
+
+    @app.get("/api/director/context")
+    def director_context() -> JSONResponse:
+        return _json(director_context_view(runtime().snapshot()))
+
+    @app.get("/api/director/status")
+    def director_status() -> JSONResponse:
+        rt = runtime()
+        snap = rt.snapshot()
+        status_fn = getattr(rt.director, "status", None)
+        if status_fn is not None:
+            status = asdict(status_fn())
+        else:
+            status = {"model_id": snap.director_id, "bundle_id": snap.director_id, "multimodal_validated": None,
+                      "prompt_revision": snap.director_prompt_sha256}  # fmt: skip
+        models = getattr(rt, "models", None) or {}
+        director_models = None
+        if models:
+            director_models = {**models.get("director", {}), "last_known_good": models.get("last_known_good"),
+                               "launch_id": models.get("launch_id")}  # fmt: skip
+        return _json({**status, "models": director_models, "context_health": context_health(snap)})
