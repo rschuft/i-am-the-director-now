@@ -64,7 +64,8 @@ def test_find_model_verifies_the_pin_and_says_why_not(tmp_path) -> None:
     assert "pins no background-removal model" in birefnet.find_model(Settings(repo_root=root)).reason
     settings = _pin(root, b"birefnet-weights")
     state = birefnet.find_model(settings)
-    assert state.path is None and "not installed" in state.reason and "-Models" in state.reason
+    assert state.path is None and "not installed" in state.reason and "asks to download it" in state.reason
+    assert "bootstrap" not in state.reason and "python" not in state.reason  # a page-facing reason (W16)
     path = birefnet.model_path(settings)
     assert path == root / ".local" / "models" / "downloaded" / "birefnet" / "model.safetensors"
     path.parent.mkdir(parents=True)

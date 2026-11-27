@@ -156,7 +156,7 @@ def test_the_reference_panel_in_each_state(edge, clips, tmp_path) -> None:
 
         _open(page)
         expect(page.get_by_test_id("references-status")).to_contain_text(
-            "Identity hold is unavailable: No reference adapter is installed.")  # post-S13 I5: no reference adapter in this rig
+            "Identity hold is unavailable: No reference adapter is installed:")  # post-S13 I5: no reference adapter in this rig
         assert _items(page) == [("1", "subject", "Ben"), ("2", "background", "Room")]
         assert _row_box(page) == collapsed  # opening the panel never moves or resizes the prompt bar
         _shot(page, "i4-03-panel-open")

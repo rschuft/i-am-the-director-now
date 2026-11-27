@@ -70,7 +70,9 @@ def test_the_setting_defaults_to_the_cut_out_photos_is_stored_and_checked(cast_s
     assert again.sources_mode() == "original"
     store.save_preferences({cutouts.PREFERENCE_KEY: "cutout"})
     missing = again.view()["sources"]
-    assert not missing["available"] and "not installed, so reference sheets use the original photos" in missing["note"]
+    assert not missing["available"] and "asks to download it first" in missing["note"]  # W16: no silent fall-back
+    assert again.models_needed() == ("birefnet",)  # the sheet's question (the image model is installed here)
+    assert runner.models_needed() == ()
     with pytest.raises(jobs.SheetRejected, match="one of original, cutout"):
         runner.set_sources_mode("grey")
     store.save_preferences({cutouts.PREFERENCE_KEY: "nonsense"})
@@ -149,7 +151,10 @@ def test_cutout_cuts_each_chosen_photo_once_and_sends_the_same_pictures_on_grey(
     assert last["cut_done"] == 2 and last["cut_total"] == 2
 
 
-def test_without_the_model_the_original_photos_are_used_and_the_result_says_why(cast_site) -> None:
+def test_without_the_model_no_sheet_is_made_from_the_original_photos(cast_site) -> None:
+    """W16 (the Owner: "if they say no, no training will happen", the same rule for sheets): the cut-out setting without
+    BiRefNet never falls back to the original photos; the start asks for the model, and a job that runs without it
+    fails plainly with nothing rendered and no view stored."""
     cast, sheets, actor, store, tmp, (small, big, body) = cast_site
     seen = []
     runner, host = _runner(tmp, sheets, store, seen, model=MISSING)
@@ -157,14 +162,9 @@ def test_without_the_model_the_original_photos_are_used_and_the_result_says_why(
     runner.start(actor, ["face"])
     _wait(runner)
     last = runner.view()["last"][actor]
-    assert [p.args[-3] for p in seen] == ["render"]
-    assert last["state"] == "done" and last["message"].endswith(f"The original photos were used: {MISSING.reason}.")
-    record = sheets.rows.view(actor, "face")["record"]
-    assert (record["sources_setting"], record["sources_mode"]) == ("cutout", "original")
-    assert record["sources_reason"] == MISSING.reason
-    item = sheets.actor_view(actor)["views"][0]
-    assert item["sources_mode"] == "original" and item["sources_reason"] == MISSING.reason
-    assert np.array_equal(seen[0].pictures[f"src-{big}-close.png"], _as_sent(sheets, actor, big, "close", tmp))
+    assert seen == []  # nothing rendered
+    assert last["state"] == "failed" and jobs.NO_CUTOUT in last["message"] and MISSING.reason in last["message"]
+    assert sheets.rows.view(actor, "face") is None
 
 
 def test_a_failed_cut_out_step_falls_back_to_the_original_photos(cast_site) -> None:

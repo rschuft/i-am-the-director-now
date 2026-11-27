@@ -19,12 +19,14 @@ from i_am_the_director_now.server.forms import (
     START_JOB_RE,
     FormReference,
     _cast_part,
+    _flag,
     _text_field,
     read_multipart,
     read_seed_form,
 )
 from i_am_the_director_now.server.idempotency import _fingerprint, _idempotency_key
-from i_am_the_director_now.server.routes_common import NO_STORE, RouteContext, _json
+from i_am_the_director_now.models import downloads as dl
+from i_am_the_director_now.server.routes_common import NO_STORE, RouteContext, _json, declined_ops, gated
 
 
 def register(app: FastAPI, context: RouteContext) -> None:
@@ -40,7 +42,35 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     def submit_seed(image: bytes, prompt: str | None, direct: bool, references: list[FormReference],
                     actors: list[str] | None = None, hold: bool | None = None, frame: dict[str, float] | None = None,
-                    start_image: str | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
+                    start_image: str | None = None, download: bool | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
+        """W16: a new scene asks first for the models it needs (the length model, the image model when it preserves
+        styling, the official transformer for Ingredients); a yes starts the scene after the download, a no starts it
+        without (10 s segments; not held) or, for the official transformer, does not start it."""
+        rt = runtime()
+        gates = [rt.length_gate(new_scene=True), rt.hold_gate(hold), rt.scene_model_gate()] \
+            if hasattr(rt, "length_gate") else []  # fmt: skip
+        if download is False and gates:
+            ops = declined_ops(rt.needed_offer(gates))
+            if dl.SCENE_MODEL in ops:
+                return 409, {"detail": dl.OPERATIONS[dl.SCENE_MODEL].no}
+            if dl.LENGTH in ops:
+                rt.decline_length(None)
+            if dl.HOLD in ops:
+                hold = False
+            gates = []
+        if gates and rt.needed_offer(gates) is not None:
+            def start_later() -> None:  # after the download (the models are there now)
+                rt.reselect_for_scene_model()
+                status, body = start_seed(image, prompt, direct, references, actors, hold, frame, start_image)
+                if status >= 400:
+                    raise RuntimeError(body.get("detail") or f"refused ({status})")
+
+            return gated(lambda: rt.models_gate(gates, download, start_later), lambda _: (202, {"started": True}))
+        return start_seed(image, prompt, direct, references, actors, hold, frame, start_image)
+
+    def start_seed(image: bytes, prompt: str | None, direct: bool, references: list[FormReference],
+                   actors: list[str] | None = None, hold: bool | None = None, frame: dict[str, float] | None = None,
+                   start_image: str | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
         rt = runtime()
         with preferences_lock:
             size = (preferences["width"], preferences["height"])  # the size chosen for the next new scene
@@ -105,7 +135,9 @@ def register(app: FastAPI, context: RouteContext) -> None:
         runtime()
         image, prompt, direct, references, actors = await read_seed_form(request)
         hold, frame, start = request.state.seed_hold, request.state.seed_frame, request.state.seed_start
+        download = request.state.seed_download
         fingerprint = _fingerprint(image, *([] if start is None else [b"start=" + start.encode()]),
+                                   *([] if download is None else [b"download=%d" % download]),
                                    b"-" if prompt is None else b"+" + prompt.encode("utf-8"),
                                    b"direct" if direct else b"director",
                                    *(part for r in references for part in (r.image, r.label.encode(), r.role.encode())),
@@ -113,7 +145,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
                                    *([] if frame is None else [json.dumps(frame, sort_keys=True).encode()]))  # fmt: skip
         status, body, replayed = await run_in_threadpool(
             idempotency.run, "seed", key, fingerprint,
-            lambda: submit_seed(image, prompt, direct, references, actors, hold, frame, start),
+            lambda: submit_seed(image, prompt, direct, references, actors, hold, frame, start, download),
         )
         return _json(body, status, {"Idempotent-Replayed": "true"} if replayed else None)
 
@@ -167,26 +199,49 @@ def register(app: FastAPI, context: RouteContext) -> None:
         return _json(runner.view())
 
     def start_image_job(mode: str, image: bytes | None, text: str | None, actors: list[str],
-                        attempt: int, fit_mode: str | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
+                        attempt: int, fit_mode: str | None = None,
+                        download: bool | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
+        """W16: Generate and Fit's outpaint ask first for the models they need; a yes makes the picture after the
+        download, a no makes none (Fit's Blurred sides needs no model)."""
+        from i_am_the_director_now.domain.runtime_downloads import Gate
         from i_am_the_director_now.imagegen.start_jobs import StartRejected
 
         rt = runtime()
         runner = start_runner()
         with preferences_lock:
             size = (preferences["width"], preferences["height"])  # the size the next new scene renders at
-        incoming = None
+
+        def make() -> dict[str, Any]:
+            incoming = None
+            try:
+                if image is not None:
+                    incoming = _incoming(rt)
+                    incoming.write_bytes(image)
+                return runner.start(mode, size=size, image=incoming, text=text, actors=actors, attempt=attempt,
+                                    fit_mode=fit_mode)  # fmt: skip
+            finally:
+                if incoming is not None:
+                    incoming.unlink(missing_ok=True)
+
+        needs = getattr(runner, "models_needed", None)
+        names = tuple(needs(mode, fit_mode, actors)) if needs is not None else ()
+        gates = [Gate(dl.GENERATE if mode == "generate" else dl.FIT, names)] if names else []
+        if download is False:
+            if gates and rt.needed_offer(gates) is not None:
+                return 409, {"detail": dl.OPERATIONS[gates[0].op].no, **runner.view()}
+            gates = []
         try:
-            if image is not None:
-                incoming = _incoming(rt)
-                incoming.write_bytes(image)
-            runner.start(mode, size=size, image=incoming, text=text, actors=actors, attempt=attempt, fit_mode=fit_mode)
+            if gates and hasattr(rt, "models_gate"):
+                status, body = gated(lambda: rt.models_gate(gates, download, make), lambda _: (202, {}),
+                                     extra=runner.view)  # fmt: skip
+                if status != 202 or "download" in body:
+                    return status, {**runner.view(), **body}
+            else:
+                make()
         except KeyError:
             return 422, {"detail": "no such actor in the cast"}
         except StartRejected as exc:
             return 409, {"detail": str(exc), **runner.view()}
-        finally:
-            if incoming is not None:
-                incoming.unlink(missing_ok=True)
         return 202, runner.view()
 
     @app.post("/api/seed/start-image")
@@ -195,7 +250,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         scene starts)."""
         runtime()
         parts = dict(await read_multipart(request, files={"image": 1},
-                                          fields=("mode", "text", "cast", "attempt", "fit_mode"),
+                                          fields=("mode", "text", "cast", "attempt", "fit_mode", "download"),
                                           route="POST /api/seed/start-image", limit=REFERENCE_BODY_LIMIT))  # fmt: skip
         mode = _text_field(parts.get("mode", b""), "mode").strip()
         if mode not in ("fit", "generate"):
@@ -214,8 +269,9 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 raise HTTPException(422, "'fit_mode' is Fit's alone")
             if fit_mode not in ("blurred", "outpaint"):
                 raise HTTPException(422, "'fit_mode' must be blurred or outpaint")
+        download = _flag(parts, "download")  # W16: the answer to downloading the models it needs (absent: ask)
         status, body = await run_in_threadpool(start_image_job, mode, image or None, text,
-                                               _cast_part(parts.get("cast")), int(raw_attempt), fit_mode)  # fmt: skip
+                                               _cast_part(parts.get("cast")), int(raw_attempt), fit_mode, download)  # fmt: skip
         return _json(body, status)
 
     @app.put("/api/seed/start-image/fit-mode")

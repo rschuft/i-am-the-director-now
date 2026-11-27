@@ -162,14 +162,14 @@ def test_without_enough_free_space_there_is_no_download(tmp_path, hub) -> None:
 
 
 def test_background_removal_is_needed_only_by_the_settings_that_use_it(rig, hub) -> None:
-    labels = lambda mode: [m["label"] for m in (rig.runner.downloads.offer(mode) or {"models": []})["models"]]  # noqa: E731
+    labels = lambda mode: [m["label"] for m in (rig.runner.models_offer(mode) or {"models": []})["models"]]  # noqa: E731
     assert labels("keep") == ["Dev transformer"]
     for mode in ("mask", "grey", "varied"):
         assert labels(mode) == ["Dev transformer", "Background removal"]
     path = assets.asset_path(rig.settings, DEV_ASSET)  # the dev transformer in place: keep needs nothing
     path.parent.mkdir(parents=True)
     path.write_bytes(DEV_BYTES)
-    assert rig.runner.downloads.offer("keep") is None and labels("mask") == ["Background removal"]
+    assert rig.runner.models_offer("keep") is None and labels("mask") == ["Background removal"]
     rig.store.save_preferences({backgrounds.PREFERENCE_KEY: "keep"})
     rig.runner.start(rig.actor())  # no question: it trains
     assert rig.wait_job()["state"] == "done" and hub.requests == []
@@ -449,7 +449,7 @@ def test_the_free_space_is_read_on_the_drive_that_will_hold_the_models(tmp_path,
     rig = DownloadRig(tmp_path, hub)
     try:
         rig.runner.downloads._disk_free = lambda p: seen.append(p) or 10**15
-        offer = rig.runner.downloads.offer("mask")
+        offer = rig.runner.models_offer("mask")
         assert seen and all(Path(rig.settings.repo_root) in [p, *p.parents] for p in seen)  # the nearest existing folder
         assert offer["drives"][0]["drive"] == str(tmp_path)[:2]
     finally:

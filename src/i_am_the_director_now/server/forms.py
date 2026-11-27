@@ -212,7 +212,8 @@ async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool, lis
     part (a JSON list of ``{"label", "role"}`` in the same order); a ``cast`` part (actor ids);
     a ``frame`` part (the dragged crop window, :func:`_frame_part`)."""
     parts = await read_multipart(request, files={"image": 1, "reference": refs.MAX_REFERENCES},
-                                 fields=("seed_prompt", "direct", "references", "cast", "hold", "frame", "start_image"),
+                                 fields=("seed_prompt", "direct", "references", "cast", "hold", "frame", "start_image",
+                                         "download"),
                                  route="POST /api/seed", limit=SEED_BODY_LIMIT)  # fmt: skip
     fields = {name: data for name, data in parts if name != "reference"}
     images = [data for name, data in parts if name == "reference"]
@@ -245,6 +246,7 @@ async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool, lis
         raise HTTPException(422, "a reference image is empty")
     references = [FormReference(data, m["label"], m.get("role", "subject")) for data, m in zip(images, meta)]
     request.state.seed_hold = _flag(fields, "hold")  # the new scene's "Hold" switch (absent: off)
+    request.state.seed_download = _flag(fields, "download")  # W16: the answer to downloading models (absent: ask)
     request.state.seed_frame = _frame_part(fields.get("frame"))  # the dragged crop window
     return image, prompt, direct, references, _cast_part(fields.get("cast"))
 

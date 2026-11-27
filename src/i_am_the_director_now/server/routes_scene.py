@@ -12,11 +12,12 @@ import i_am_the_director_now.domain.takes as takes
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.domain.types import SceneSnapshot, StateEvent
 from i_am_the_director_now.inference import recipe
-from i_am_the_director_now.server.bodies import RedoBody, SceneBody, TakeBody
+from i_am_the_director_now.models import downloads as dl
+from i_am_the_director_now.server.bodies import AnswerBody, RedoBody, SceneBody, TakeBody
 from i_am_the_director_now.server.events import StaleResumePoint, event_stream, parse_resume_point
 from i_am_the_director_now.server.idempotency import _fingerprint, _idempotency_key
 from i_am_the_director_now.server.media_library import MediaLibrary
-from i_am_the_director_now.server.routes_common import PROFILES, RouteContext, _json
+from i_am_the_director_now.server.routes_common import PROFILES, RouteContext, _json, declined_ops, gated
 from i_am_the_director_now.server.views import (
     _media_status,
     _revision_view,
@@ -48,13 +49,39 @@ def register(app: FastAPI, context: RouteContext) -> None:
     runtime = context.runtime
     library = context.library
 
-    def submit_scene(text: str, direct: bool, hold: bool | None = None) -> tuple[int, dict[str, Any]]:
+    def direction_gates(rt: Any, hold: bool | None, download: bool | None) -> tuple[list[Any], bool | None]:
+        """W16: a direction's models: the length model when this scene has not answered yet, the image model when it
+        asks to preserve styling. A No is applied here (the scene renders at 10 s; the direction is not held) and
+        leaves no gate. Returns (the gates, the hold toggle)."""
+        if not hasattr(rt, "length_gate"):
+            return [], hold
+        gates = [rt.length_gate(new_scene=False), rt.hold_gate(hold)]
+        if download is False:
+            ops = declined_ops(rt.needed_offer(gates))
+            if dl.LENGTH in ops:
+                rt.decline_length(rt.snapshot().epoch)
+            if dl.HOLD in ops:
+                hold = False
+            return [], hold
+        return gates, hold
+
+    def submit_scene(text: str, direct: bool, hold: bool | None = None,
+                     download: bool | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
         rt = runtime()
         try:
-            extra = {} if hold is None else {"hold": hold}
-            revision = rt.submit_instruction(text, direct=direct, **extra)
+            gates, hold = direction_gates(rt, hold, download)
         except SubmissionRejected as exc:
             return 409, {"detail": str(exc)}
+        extra = {} if hold is None else {"hold": hold}
+
+        def submit() -> int:
+            return rt.submit_instruction(text, direct=direct, **extra)
+
+        status, result = gated(lambda: rt.models_gate(gates, download, submit) if gates else submit(),
+                               lambda r: (200, {"revision": r}))  # fmt: skip
+        if status != 200:
+            return status, {**result, "instruction": text, "direct": direct, "hold": hold}
+        revision = result["revision"]
         snap = rt.snapshot()
         record = snap.record(revision)
         view = queue_view(snap)
@@ -72,14 +99,31 @@ def register(app: FastAPI, context: RouteContext) -> None:
         }
 
     @app.post("/api/scene/start-again")
-    def start_again() -> JSONResponse:
+    def start_again(body: AnswerBody | None = None) -> JSONResponse:
         """W6: a scene whose opening failed starts again as a new scene (the same starting image, seed prompt and
-        settings); the failed scene stays failed. 409 with the plain reason."""
+        settings); the failed scene stays failed. 409 with the plain reason. W16: a new scene asks for the length
+        model and the official transformer as a start does (``download``: the Owner's answer)."""
         rt = runtime()
-        try:
-            revision = rt.start_again()
-        except SubmissionRejected as exc:
-            return _json({"detail": str(exc)}, 409)
+        download = None if body is None else body.download
+        gates = [rt.length_gate(new_scene=True), rt.scene_model_gate()] if hasattr(rt, "length_gate") else []
+        if download is False and gates:
+            ops = declined_ops(rt.needed_offer(gates))
+            if dl.SCENE_MODEL in ops:
+                return _json({"detail": dl.OPERATIONS[dl.SCENE_MODEL].no}, 409)
+            if dl.LENGTH in ops:
+                rt.decline_length(None)
+            gates = []
+
+        def again() -> int:
+            if gates:
+                rt.reselect_for_scene_model()
+            return rt.start_again()
+
+        status, result = gated(lambda: rt.models_gate(gates, download, again) if gates else again(),
+                               lambda r: (200, {"revision": r}))  # fmt: skip
+        if status != 200:
+            return _json(result, status)
+        revision = result["revision"]
         snap = rt.snapshot()
         record = snap.record(revision)
         epoch = record.epoch if record is not None else snap.epoch
@@ -99,9 +143,10 @@ def register(app: FastAPI, context: RouteContext) -> None:
         if not body.instruction.strip():
             raise HTTPException(422, "the instruction is empty")
         fingerprint = _fingerprint(body.instruction.encode("utf-8"), b"direct" if body.direct else b"director",
-                                   *([] if body.hold is None else [b"hold=%d" % body.hold]))  # fmt: skip
-        status, payload, replayed = idempotency.run("scene", key, fingerprint,
-                                                    lambda: submit_scene(body.instruction, body.direct, body.hold))  # fmt: skip
+                                   *([] if body.hold is None else [b"hold=%d" % body.hold]),
+                                   *([] if body.download is None else [b"download=%d" % body.download]))  # fmt: skip
+        status, payload, replayed = idempotency.run(
+            "scene", key, fingerprint, lambda: submit_scene(body.instruction, body.direct, body.hold, body.download))
         return _json(payload, status, {"Idempotent-Replayed": "true"} if replayed else None)
 
     # -- redo a segment ------------------------------------------------------
@@ -109,11 +154,21 @@ def register(app: FastAPI, context: RouteContext) -> None:
     def submit_redo(body: RedoBody) -> tuple[int, dict[str, Any]]:
         rt = runtime()
         try:
-            revision = rt.submit_redo(body.slot, body.instruction, direct=body.direct, hold=body.hold)
-        except KeyError:
-            return 404, {"detail": "that segment is not part of the current scene"}
+            gates, hold = direction_gates(rt, body.hold, body.download)
         except SubmissionRejected as exc:
             return 409, {"detail": str(exc)}
+
+        def submit() -> int:
+            return rt.submit_redo(body.slot, body.instruction, direct=body.direct, hold=hold)
+
+        try:
+            status, result = gated(lambda: rt.models_gate(gates, body.download, submit) if gates else submit(),
+                                   lambda r: (200, {"revision": r}))  # fmt: skip
+        except KeyError:
+            return 404, {"detail": "that segment is not part of the current scene"}
+        if status != 200:
+            return status, {**result, "slot": body.slot, "instruction": body.instruction}
+        revision = result["revision"]
         record = rt.snapshot().record(revision)
         return 202, {
             "revision": revision,
@@ -123,7 +178,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             "mode": None if record is None or record.redo is None else record.redo.get("mode"),
             "instruction": body.instruction,
             "direct": body.direct,
-            "hold": body.hold,
+            "hold": hold,
         }
 
     @app.post("/api/scene/redo")
@@ -133,7 +188,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
             raise HTTPException(422, "the direction is empty")
         fingerprint = _fingerprint(b"redo:%d" % body.slot, body.instruction.encode("utf-8"),
                                    b"direct" if body.direct else b"director",
-                                   *([] if body.hold is None else [b"hold=%d" % body.hold]))  # fmt: skip
+                                   *([] if body.hold is None else [b"hold=%d" % body.hold]),
+                                   *([] if body.download is None else [b"download=%d" % body.download]))  # fmt: skip
         status, payload, replayed = idempotency.run("redo", key, fingerprint, lambda: submit_redo(body))
         return _json(payload, status, {"Idempotent-Replayed": "true"} if replayed else None)
 
@@ -181,6 +237,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 "queued_revisions": list(snap.queued_revisions),  # every waiting revision behind
                 "queue": queue_view(snap),  # the waiting directions near the direction bar
                 "hold": scene_hold_view(rt),  # the scene's "Hold" switch and the image model
+                # W16: the app's model download (running, or how the last one failed), or None.
+                "download": rt.download_view() if hasattr(rt, "download_view") else None,
                 "gpu": gpu_view(rt),  # warming up, switching early, loading the image model early
                 # Why new segments are refused now (an actor's LoRA trains), or None.
                 "renders_paused": getattr(rt, "renders_paused", None),

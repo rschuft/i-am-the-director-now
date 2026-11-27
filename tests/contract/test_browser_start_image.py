@@ -84,6 +84,8 @@ class App(cast_contract.App):
             settings, runtime, root=Path(runtime.media.uploads_root).parent / start_jobs.ROOT_DIR,
             actors=runtime.cast.sheets, spawn=spawn, scan=lambda s: detect.scan(self.slot), poll_s=0.02,
             store=runtime.store, cutout_model=lambda s: fakes.NO_CUTOUT_MODEL)  # fmt: skip
+        # No BiRefNet in this rig: the Owner chose the original photos (W16: never a silent fall-back to them).
+        runtime.store.save_preferences({"sheet_sources": "original"})
         return runtime
 
 

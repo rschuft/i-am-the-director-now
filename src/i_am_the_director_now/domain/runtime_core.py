@@ -16,6 +16,7 @@ import i_am_the_director_now.domain.tone_hold as tones
 from i_am_the_director_now.domain.coordinator import Coordinator, CoordinatorConfig
 from i_am_the_director_now.domain.runtime_bundles import GpuSelection
 from i_am_the_director_now.domain.runtime_directions import DirectionsMixin
+from i_am_the_director_now.domain.runtime_downloads import DownloadsMixin
 from i_am_the_director_now.domain.runtime_gpu import GpuMixin
 from i_am_the_director_now.domain.runtime_history import HistoryMixin
 from i_am_the_director_now.domain.runtime_holds import HoldsMixin
@@ -75,6 +76,7 @@ class SceneRuntime(
     HistoryMixin,
     GpuMixin,
     JobsMixin,
+    DownloadsMixin,
 ):
     def __init__(
         self,
@@ -128,6 +130,10 @@ class SceneRuntime(
         # The starting image's Fit and Generate jobs (imagegen.start_jobs.StartImageRunner, set by
         # start_scene_runtime); the third GPU job of that kind: it pauses rendering and excludes the other two.
         self.start_images: Any = None
+        # W16: the app's model downloads (models.downloads.ModelDownloads, set by start_scene_runtime; None in rigs:
+        # nothing is asked) and a No to the length model given for the next scene (its first epoch).
+        self.downloads: Any = None
+        self._length_next: int | None = None
         self._reselect = reselect
         # The plain GPU bundle now adopted (the launch's, or a later selection's: a pick applied at a scene
         # start, a LoRA trained) and what Settings > Models in use reads (domain.models_in_use.ModelsContext, set by
@@ -323,6 +329,8 @@ class SceneRuntime(
 
     def close(self, timeout_s: float = 60.0) -> None:
         """Stop accepting work, let each lane finish its current effect, close owned services."""
+        if self.downloads is not None:
+            self.downloads.close()  # a model download is stopped (nothing installed half-way, nothing runs after it)
         if self.training is not None:
             self.training.close()  # a running training's process tree is killed first
         if self.sheets is not None:

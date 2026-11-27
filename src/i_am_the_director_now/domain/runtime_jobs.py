@@ -11,6 +11,7 @@ from typing import Any
 import i_am_the_director_now.domain.end_hold as end_hold
 import i_am_the_director_now.domain.references as refs
 import i_am_the_director_now.domain.tone_hold as tones
+from i_am_the_director_now.domain.runtime_downloads import LENGTH_DECLINED
 from i_am_the_director_now.domain.runtime_support import (
     PROMPT_PHASE,
     _JobState,
@@ -155,6 +156,8 @@ class JobsMixin:
         if self.fixed_length is not None:
             return chosen(self.fixed_length, "fixed", reason="a fixed length (test or harness)")
         fallback = recipe.LENGTH_FALLBACK_FRAMES
+        if self.length_declined(job.epoch):  # W16: the Owner said No to the length model for this scene
+            return chosen(fallback, "fallback", predicted_s=None, reason=LENGTH_DECLINED)
         predict = getattr(self.renderer, "predict_length", None)
         if predict is None:
             return chosen(fallback, "fallback", predicted_s=None, reason="this renderer cannot predict a length")

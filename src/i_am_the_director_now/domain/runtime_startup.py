@@ -198,9 +198,13 @@ def start_scene_runtime(
         )  # fmt: skip
         runtime.models_context = models
         media.model_notes = runtime.render_model_notes  # recorded with each render
+        from i_am_the_director_now.models.downloads import ModelDownloads
+
+        # W16: one model download service for every operation that needs a model (training included).
+        runtime.downloads = ModelDownloads(settings)
         from i_am_the_director_now.training.jobs import TrainingRunner
 
-        runtime.training = TrainingRunner(settings, store, cast, runtime)
+        runtime.training = TrainingRunner(settings, store, cast, runtime, downloads=runtime.downloads)
         from i_am_the_director_now.imagegen.jobs import SheetRunner
         from i_am_the_director_now.imagegen.sheets import SheetLibrary
 

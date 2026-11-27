@@ -76,8 +76,12 @@ INTERRUPTED = "Interrupted: the app stopped while this reference sheet was made.
 LOG_NAME = "imagegen.log"
 JOBS_DIR = "sheet-jobs"
 HEADROOM_GIB = 2.0  # VRAM the driver leaves free (torch's cap), so at least 1.5 GiB stays free
-NO_MODEL = (f"No image model is installed. {detect.IMAGE_MODEL_DOWNLOADS}. Then press Make reference sheet "
-            "again.")  # fmt: skip
+NO_MODEL = (f"No image model is installed. Press Make reference sheet: it asks to download one ({detect.KLEIN_LABEL}); "
+            f"your own image-edit model (a diffusers folder) goes in {detect.OWN_IMAGE_MODEL_PLACE}")  # fmt: skip
+NO_CUTOUT = ("The photos are set to be cut out, but the background-removal model (BiRefNet) is not installed: press "
+             "Make reference sheet again to download it, or choose Original photos.")  # fmt: skip
+KLEIN_MODEL = "flux2-klein-4b"  # W16: the image model a sheet downloads when none is installed (models/downloads.py)
+CUTOUT_MODEL = "birefnet"
 # A LoRA of no known role that is on (an override one by default, a system one when
 # switched on) is fused at full strength (its image-model.toml strength when it gives one). Both
 # recipes take LoRAs (the FLUX.2 [klein] driver fuses them into its BF16 transformer).
@@ -327,13 +331,21 @@ class SheetRunner:
             self._preferences[cutouts.PREFERENCE_KEY] = mode
         return self.sources_view()
 
+    def models_needed(self) -> tuple[str, ...]:
+        """W16: the models a sheet needs that are not installed: an image-edit model when none can make the views
+        (FLUX.2 [klein] is offered), BiRefNet when the photos are set to be cut out."""
+        names = []
+        if self.models().choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS, self.picks()) is None:
+            names.append(KLEIN_MODEL)
+        if self.sources_mode() == cutouts.CUTOUT and not self._cutout_installed(self.settings):
+            names.append(CUTOUT_MODEL)
+        return tuple(names)
+
     def sources_view(self) -> dict[str, Any]:
         """The setting, its choices and whether the model is installed (its size only here; a job verifies the hash)."""
-        from i_am_the_director_now.models.birefnet import FETCH_HINT
-
         available = self._cutout_installed(self.settings)
-        note = None if available else ("The background-removal model is not installed, so reference sheets use the "
-                                       f"original photos; to install it, {FETCH_HINT}.")  # fmt: skip
+        note = None if available else ("The background-removal model is not downloaded yet: making a sheet with cut-out "
+                                       "photos asks to download it first.")  # fmt: skip
         return {"mode": self.sources_mode(), "default": cutouts.DEFAULT_MODE, "available": available, "note": note,
                 "modes": [{"id": m, "label": cutouts.LABELS[m]} for m in cutouts.MODES]}  # fmt: skip
 
@@ -343,11 +355,10 @@ class SheetRunner:
         plan: dict[str, Any] = {"asked": mode, "used": mode, "reason": None, "model": None, "s": None}
         if mode == cutouts.CUTOUT:
             state = self._cutout_model(self.settings)
-            if state.path is None:
-                plan.update(used=cutouts.ORIGINAL, reason=state.reason)
-            else:
-                live.cut_model = state
-                plan["model"] = state.id
+            if state.path is None:  # W16: never the original photos instead (the start asked for the model)
+                raise SheetFailed(f"{NO_CUTOUT} ({state.reason})")
+            live.cut_model = state
+            plan["model"] = state.id
         return plan
 
     # -- commands ------------------------------------------------------------------------------
@@ -474,6 +485,7 @@ class SheetRunner:
                      "notes": list(chosen.notes)}  # fmt: skip
         return {"running": current if current is not None and current["running"] else None, "last": last,
                 "model": model, "available": chosen is not None, "note": None if chosen is not None else NO_MODEL,
+                "download": chosen is None,  # W16: no image model, but Make reference sheet asks to download one
                 "rejected": [r.to_json() for r in found.rejected], "sources": self.sources_view(),
                 "outfit": self.outfit_view(),
                 "paused_note": None if current is None or not current["running"] else PAUSED_NOTE.format(name=live.name)}  # fmt: skip

@@ -27,7 +27,7 @@ from i_am_the_director_now.server.bodies import (
     TrainBody,
 )
 from i_am_the_director_now.server.forms import read_reference_form
-from i_am_the_director_now.server.routes_common import RouteContext, _json
+from i_am_the_director_now.server.routes_common import RouteContext, _json, gated
 from i_am_the_director_now.server.views import identity_loras
 
 
@@ -152,27 +152,44 @@ def register(app: FastAPI, context: RouteContext) -> None:
         return runner
 
     def _start_sheet(actor_id: str, kinds: list[str] | None, picks: dict[str, Any] | None = None,
-                     outfit: str | None = None) -> JSONResponse:  # fmt: skip
+                     outfit: str | None = None, download: bool | None = None) -> JSONResponse:  # fmt: skip
+        """W16: a sheet asks first for the models it needs (the image-edit model; BiRefNet when the photos are cut out);
+        a yes makes it after the download, a no makes none."""
+        from i_am_the_director_now.domain.runtime_downloads import Gate
         from i_am_the_director_now.imagegen.jobs import SheetRejected
+        from i_am_the_director_now.models import downloads as dl
 
         runner = sheet_runner()
-        try:
+        rt = runtime()
+
+        def make() -> Any:
             if kinds is None:  # a whole sheet: the outfit typed
-                runner.start(actor_id, kinds, outfit=outfit)
-            elif picks:  # a redo keeps its view's outfit
-                runner.start(actor_id, kinds, picks)
-            else:
-                runner.start(actor_id, kinds)
+                return runner.start(actor_id, kinds, outfit=outfit)
+            if picks:  # a redo keeps its view's outfit
+                return runner.start(actor_id, kinds, picks)
+            return runner.start(actor_id, kinds)
+
+        needs = getattr(runner, "models_needed", None)
+        names = tuple(needs()) if needs is not None else ()
+        gates = [Gate(dl.SHEET, names)] if names and hasattr(rt, "models_gate") else []
+        if download is False and gates and rt.needed_offer(gates) is not None:
+            return _json({"detail": dl.OPERATIONS[dl.SHEET].no, **cast_body()}, 409)
+        try:
+            if gates:
+                cast_library()._actor_row(actor_id)  # an unknown actor is refused before asking (KeyError)
+            status, body = gated(lambda: rt.models_gate(gates, download, make) if gates else make(),
+                                 lambda _: (202, {}), extra=cast_body)  # fmt: skip
         except KeyError:
             return _json({"detail": "no such actor in the cast"}, 404)
         except SheetRejected as exc:
             return _json({"detail": str(exc), **cast_body()}, 409)
-        return _json(cast_body(), 202)
+        return _json({**cast_body(), **body}, status)
 
     @app.post("/api/cast/actors/{actor_id}/sheet")
     def make_sheet(actor_id: str, body: SheetMakeBody | None = None) -> JSONResponse:
         """Make the actor's reference sheet: every view, in the background (in ``outfit``, if given)."""
-        return _start_sheet(actor_id, None, outfit=None if body is None else body.outfit)
+        return _start_sheet(actor_id, None, outfit=None if body is None else body.outfit,
+                            download=None if body is None else body.download)
 
     @app.post("/api/cast/actors/{actor_id}/sheet/views/{kind}/redo")
     def redo_sheet_view(actor_id: str, kind: str, body: SheetRedoBody | None = None) -> JSONResponse:
@@ -180,7 +197,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         if body is not None and body.face is None and body.outfit is not None:
             raise HTTPException(422, "pick the photo for the face too")
         picks = None if body is None or body.face is None else {kind: {"face": body.face, "outfit": body.outfit}}
-        return _start_sheet(actor_id, [kind], picks)
+        return _start_sheet(actor_id, [kind], picks, download=None if body is None else body.download)
 
     @app.post("/api/cast/actors/{actor_id}/sheet/use-all")
     def use_all_sheet_views(actor_id: str) -> JSONResponse:
@@ -234,7 +251,17 @@ def register(app: FastAPI, context: RouteContext) -> None:
             finally:
                 incoming.unlink(missing_ok=True)
 
-        return await run_in_threadpool(_cast_change, change)
+        def added() -> JSONResponse:
+            response = _cast_change(change)
+            ask = getattr(runtime(), "detection_offer", None)  # W16: no face detector: one question (Yes / No)
+            offer = ask() if response.status_code == 200 and ask is not None else None
+            if offer is None:
+                return response
+            import json
+
+            return _json({**json.loads(response.body), "models_needed": offer})
+
+        return await run_in_threadpool(added)
 
     @app.put("/api/cast/photos/{photo_id}/box")
     def set_cast_box(photo_id: str, body: BoxBody) -> JSONResponse:

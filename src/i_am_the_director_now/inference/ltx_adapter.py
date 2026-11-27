@@ -1202,6 +1202,17 @@ class LtxAdapter:
             self.duration_head_note = "the duration head could not be loaded (the GPU worker log has the details)"
             log.exception("duration head not usable")
 
+    def refresh_duration_head(self, find: Callable[[], Any]) -> None:
+        """W16: a worker that started without the duration head picks it up once it is installed (the app downloaded
+        it after asking): ``find()`` is the verified head's state; built exactly as at load, on the same device and
+        dtype. Nothing changes while a head is loaded or none verifies."""
+        if self.duration_head is not None or self.pipeline is None:
+            return
+        state = find()
+        if getattr(state, "path", None) is None:
+            return
+        self.attach_duration_head(state, self._torch_device, self.pipeline.dtype)
+
     def predict_length(self, prompt: str, fps: int) -> LengthPrediction:
         """The duration head's raw prediction (seconds) for ``prompt``.
 

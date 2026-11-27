@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.models.formats import FormatError, read_safetensors_header
-from i_am_the_director_now.models.manifest import LTX_INGREDIENTS, system_download_note
+from i_am_the_director_now.models.manifest import LTX_INGREDIENTS  # noqa: F401 - the bundle the app downloads
 
 MODE_INGREDIENTS = "ingredients"
 METHOD = "LTX-2.5 IC-LoRA Ingredients (reference sheet)"
@@ -29,8 +29,8 @@ KIND = "reference-sheet"
 # Ingredients is a system download (manifest LTX_INGREDIENTS), not a file the Owner places.
 SHEET_LORA_LABEL = "Lightricks' LTX-2.5 IC-LoRA Ingredients"
 UNAVAILABLE_NO_SHEET_LORA = (
-    f"No reference-sheet IC-LoRA is installed. {system_download_note(SHEET_LORA_LABEL, LTX_INGREDIENTS)}; "
-    "then restart the app."
+    f"No reference-sheet IC-LoRA is installed: choosing Ingredients for identity hold asks to download "
+    f"{SHEET_LORA_LABEL}, and it is used without restarting the app."
 )
 
 

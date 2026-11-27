@@ -132,6 +132,7 @@ class CastLibrary:
         self._lock = threading.RLock()
         self._detector = detector
         self._detector_factory = detector_factory
+        self._detector_build = detector_factory  # W16: built again after the detector was downloaded
         self._detector_note: str | None = None if detector is not None or detector_factory is not None else \
             "no face detector in this runtime"  # fmt: skip
         self.captioner = captioner
@@ -175,6 +176,33 @@ class CastLibrary:
                 except Exception as exc:  # noqa: BLE001 - the Cast still works: boxes are drawn by hand
                     self._detector_note = str(exc)[:300]
             return self._detector
+
+    def rearm_detector(self) -> None:
+        """The detector was downloaded (W16): the next use builds it again (a first try failed for want of it)."""
+        with self._lock:
+            if self._detector is None and self._detector_build is not None:
+                self._detector_factory = self._detector_build
+
+    def detect_waiting(self) -> int:
+        """The photos no detector looked at and with no box yet get their faces found now (the only face proposed as
+        the box, as when a photo is added); returns how many were looked at."""
+        if self.detector() is None:
+            return 0
+        done = 0
+        for row in self.rows.photos():
+            found = _loads(row["faces_json"], {})
+            if found.get("detector") is not None or row["box_json"] is not None:
+                continue
+            faces, detector_id, note = self._detect(self.path_of(row))
+            with self._lock:
+                if self.rows.photo(row["photo_id"]) is None:
+                    continue  # deleted meanwhile
+                self.rows.update_photo(row["photo_id"], {"faces_json": _json(
+                    {"detector": detector_id, "faces": [f.to_json() for f in faces], "note": note})})  # fmt: skip
+                if len(faces) == 1:
+                    self._set_box(row["photo_id"], face=0, framing=geo.HEAD, origin="proposed")
+            done += 1
+        return done
 
     def detector_view(self) -> dict[str, Any]:
         det = self.detector()

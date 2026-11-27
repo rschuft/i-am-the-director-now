@@ -21,7 +21,7 @@ from i_am_the_director_now.server.bodies import (
     SplitBody,
     ToneHoldBody,
 )
-from i_am_the_director_now.server.routes_common import PROFILES, RouteContext, _json
+from i_am_the_director_now.server.routes_common import PROFILES, RouteContext, _json, gated
 from i_am_the_director_now.server.views import gpu_view, identity_hold_view, scene_hold_view, split_view, tone_hold_view
 from i_am_the_director_now.steering.prompt_loader import PromptRejected
 
@@ -88,31 +88,49 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     @app.put("/api/settings/identity-hold")
     def put_identity_hold(body: IdentityHoldBody) -> JSONResponse:
+        """Identity hold on or off, or its mechanism. W16: turning it on without the mechanism's LoRA asks to download
+        it (409 ``models_needed``); a yes turns it on after the download (the models are selected again: no restart),
+        a no leaves it off."""
         rt = runtime()
         setter = getattr(rt, "set_identity_hold", None)
         if setter is None:
             return _json({"detail": "identity hold is not available in this runtime"}, 409)
+        gates = [rt.identity_gate(body.enabled, body.mechanism)] if hasattr(rt, "identity_gate") else []
+        if body.download is False and gates and rt.needed_offer(gates) is not None:
+            return _json({"identity_hold": identity_hold_view(rt), "declined": True})
+
+        def turn() -> dict[str, Any]:
+            if gates and gates[0].names:
+                return rt.set_identity_hold_with_models(body.enabled, body.mechanism)
+            return setter(body.enabled) if body.mechanism is None else setter(body.enabled, body.mechanism)
+
         try:
-            view = setter(body.enabled) if body.mechanism is None else setter(body.enabled, body.mechanism)
-        except SubmissionRejected as exc:
-            return _json({"detail": str(exc), "identity_hold": identity_hold_view(rt)}, 409)
+            status, result = gated(lambda: rt.models_gate(gates, body.download, turn) if gates else turn(),
+                                   lambda view: (200, {"identity_hold": view}),
+                                   extra=lambda: {"identity_hold": identity_hold_view(rt)})  # fmt: skip
         except RuntimeError:
             raise HTTPException(503, "the scene runtime is not running") from None
-        return _json({"identity_hold": view})
+        return _json(result, status)
 
     @app.put("/api/scene/hold")
     def put_scene_hold(body: HoldBody) -> JSONResponse:
+        """The scene's Preserve styling switch. W16: turning it on without an image model that can preserve styling
+        asks to download one (409 ``models_needed``); a yes turns it on after the download, a no leaves it off."""
         rt = runtime()
         setter = getattr(rt, "set_scene_hold", None)
         if setter is None:
             return _json({"detail": "the end-frame hold is not available in this runtime"}, 409)
+        gates = [rt.hold_gate(body.enabled)] if hasattr(rt, "hold_gate") and body.enabled else []
+        if body.download is False and gates and rt.needed_offer(gates) is not None:
+            return _json({"hold": scene_hold_view(rt), "declined": True})
         try:
-            view = setter(body.enabled)
-        except SubmissionRejected as exc:
-            return _json({"detail": str(exc), "hold": scene_hold_view(rt)}, 409)
+            status, result = gated(lambda: rt.models_gate(gates, body.download, lambda: setter(body.enabled))
+                                   if gates else setter(body.enabled),
+                                   lambda view: (200, {"hold": view}),
+                                   extra=lambda: {"hold": scene_hold_view(rt)})  # fmt: skip
         except RuntimeError:
             raise HTTPException(503, "the scene runtime is not running") from None
-        return _json({"hold": view})
+        return _json(result, status)
 
     @app.put("/api/next-scene")
     def put_next_scene(body: NextSceneBody) -> JSONResponse:
@@ -122,13 +140,32 @@ def register(app: FastAPI, context: RouteContext) -> None:
             return _json({"gpu": None})
         with preferences_lock:
             size = (preferences["width"], preferences["height"])  # the size the next new scene renders at
+        # W16: the new scene's Preserve styling switch turned on without the image model asks first; a yes downloads it
+        # (the page turns the switch on when it is there), a no leaves it off.
+        hold = body.hold
+        gates = [rt.hold_gate(hold)] if hasattr(rt, "hold_gate") and hold else []
+        if gates and rt.needed_offer(gates) is not None:
+            if body.download is None:
+                status, result = gated(lambda: rt.models_gate(gates, None, lambda: None), lambda _: (200, {}),
+                                       extra=lambda: {"gpu": gpu_view(rt)})  # fmt: skip
+                return _json(result, status)
+            started = None
+            if body.download:
+                status, result = gated(lambda: rt.models_gate(gates, True, lambda: None), lambda _: (200, {}))
+                if "download" not in result:
+                    return _json({**result, "gpu": gpu_view(rt)}, status)
+                started = result["download"]
+            hold = False  # not until the model is there
+        else:
+            started = None
         try:
-            view = prepare(body.preparing, hold=body.hold, size=size)
+            view = prepare(body.preparing, hold=hold, size=size)
         except SubmissionRejected as exc:
             return _json({"detail": str(exc), "gpu": gpu_view(rt)}, 409)
         except RuntimeError:
             raise HTTPException(503, "the scene runtime is not running") from None
-        return _json({"gpu": view})
+        return _json({"gpu": view, **({"download": started, "waiting": True} if started else {})},
+                     202 if started else 200)
 
     @app.put("/api/settings/tone-hold")
     def put_tone_hold(body: ToneHoldBody) -> JSONResponse:

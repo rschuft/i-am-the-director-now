@@ -60,7 +60,9 @@ class DetectorUnavailable(RuntimeError):
     """The face-detector model is missing or does not match its pin; the message is user-facing."""
 
 
-FETCH_HINT = "run scripts\\bootstrap.ps1 -Models (or .venv\\Scripts\\python.exe -I -m i_am_the_director_now.models fetch)"
+# What a page-facing reason says (W16: the app downloads it, after asking, when an operation needs it; the doctor keeps
+# the fetch command as a fallback).
+FETCH_HINT = "the app asks to download it when something needs it"
 
 
 def model_path(directory: Path, model: DetectorModel = YUNET) -> Path:

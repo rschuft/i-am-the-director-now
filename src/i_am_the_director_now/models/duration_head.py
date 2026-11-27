@@ -74,7 +74,9 @@ def _sha256(path: Path) -> str:
 
 _verified: dict[tuple[str, int, int], str] = {}
 _lock = threading.Lock()
-FETCH_HINT = "run scripts\\bootstrap.ps1 -Models (or .venv\\Scripts\\python.exe -I -m i_am_the_director_now.models fetch)"
+# What a page-facing reason says (W16: the app downloads it, after asking, when an operation needs it; the doctor keeps
+# the fetch command as a fallback).
+FETCH_HINT = "the app asks to download it when something needs it"
 
 
 def find_head(settings: Any) -> HeadState:

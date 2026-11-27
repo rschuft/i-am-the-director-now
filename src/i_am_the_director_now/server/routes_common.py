@@ -41,6 +41,35 @@ def _json(body: Any, status: int = 200, headers: dict[str, str] | None = None) -
     return JSONResponse(body, status_code=status, headers={**NO_STORE, **(headers or {})})
 
 
+def gated(call: Callable[[], Any], done: Callable[[Any], tuple[int, dict[str, Any]]],
+          refused: Callable[[str], tuple[int, dict[str, Any]]] | None = None,
+          extra: Callable[[], dict[str, Any]] | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
+    """W16: run an operation through its model gate (``runtime_downloads.models_gate``): 409 with ``models_needed`` (the
+    question; nothing happened), 202 with ``download`` (the Owner said yes: the operation runs after the download),
+    ``done(result)`` when it ran now, ``refused(text)`` (default 409) for a rule it broke. ``extra``: more of the body."""
+    from i_am_the_director_now.domain.coordinator import SubmissionRejected
+    from i_am_the_director_now.domain.runtime_downloads import Downloading
+    from i_am_the_director_now.models.downloads import ModelsNeeded
+
+    more = extra or (lambda: {})
+    try:
+        result = call()
+    except ModelsNeeded as exc:
+        return 409, {"detail": str(exc), "models_needed": exc.offer, **more()}
+    except SubmissionRejected as exc:
+        return refused(str(exc)) if refused is not None else (409, {"detail": str(exc), **more()})
+    if isinstance(result, Downloading):
+        return 202, {"download": result.view, "waiting": True, **more()}
+    return done(result)
+
+
+def declined_ops(offer: dict[str, Any] | None) -> set[str]:
+    """The operations a question asked for (a combined question names several)."""
+    if offer is None:
+        return set()
+    return set(offer.get("operations") or [offer["operation"]])
+
+
 @dataclass(frozen=True)
 class RouteContext:
     """The state create_app shares with every route module, passed to each ``register`` function.

@@ -38,7 +38,9 @@ def register(app: FastAPI, context: RouteContext) -> None:
     def _references_body(rt: Any) -> dict[str, Any]:
         return references_view(rt.snapshot(), holder["library"], identity_hold_view(rt), identity_loras(rt))
 
-    def _reference_change(change: Callable[[], Any]) -> JSONResponse:
+    def _reference_change(change: Callable[[], Any], ask: bool = False) -> JSONResponse:
+        """One reference operation; ``ask`` (a picture added or replaced): W16's face-detection question when no
+        detector is installed (``models_needed``; the picture is in already)."""
         rt = runtime()
         try:
             change()
@@ -50,7 +52,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
             return _json({"detail": str(exc)}, 409)
         except RuntimeError:  # closed between the check and the call
             raise HTTPException(503, "the scene runtime is not running") from None
-        return _json(_references_body(rt))
+        offer = rt.detection_offer() if ask and hasattr(rt, "detection_offer") else None
+        return _json({**_references_body(rt), **({"models_needed": offer} if offer is not None else {})})
 
     def _with_incoming(image: bytes, use: Callable[[Path], Any]) -> Callable[[], Any]:
         def run() -> Any:
@@ -75,7 +78,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         runtime()
         image, label, role = await read_reference_form(request, with_meta=True)
         change = _with_incoming(image, lambda path: runtime().add_reference(path, label or "", role or "subject"))
-        return await run_in_threadpool(_reference_change, change)
+        return await run_in_threadpool(_reference_change, change, True)
 
     @app.put("/api/references/order")
     def reorder_references(body: ReferenceOrder) -> JSONResponse:
@@ -88,7 +91,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             raise HTTPException(404, "no such reference in the current scene")
         image, _, _ = await read_reference_form(request, with_meta=False)
         change = _with_incoming(image, lambda path: runtime().replace_reference(ref_id, path))
-        return await run_in_threadpool(_reference_change, change)
+        return await run_in_threadpool(_reference_change, change, True)
 
     @app.patch("/api/references/{ref_id}")
     def edit_reference(ref_id: str, body: ReferenceEdit) -> JSONResponse:

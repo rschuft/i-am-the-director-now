@@ -475,6 +475,7 @@ def test_the_duration_head_is_optional_a_warn_naming_the_fallback_length(tmp_pat
     head = doctor.check_models(ctx)[2]
     assert head.name == "models.duration-head" and head.status == WARN
     assert "10 s fallback length" in head.detail and "missing" in head.detail and head.fix.endswith("-Models")
+    assert "the app downloads it, after asking" in head.detail  # W16: the doctor's command is only the fallback
     paths["duration-head"][0].parent.mkdir(parents=True, exist_ok=True)
     paths["duration-head"][0].write_bytes(b"duration-head-0")  # the lock's bytes, but no bundles.json entry
     assert doctor.check_models(ctx)[2].status == OK

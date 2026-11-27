@@ -462,6 +462,9 @@ class Worker:
                 raise BadRequest(
                     f"request is for bundle {request.model_bundle_id}; this worker holds {self.engine.model_bundle_id}"
                 )
+            refresh = getattr(self.engine, "refresh_duration_head", None)
+            if refresh is not None:  # W16: a head downloaded after this worker started is picked up here
+                refresh(find_duration_head)
             predict = getattr(self.engine, "predict_length", None)
             if predict is None:
                 prediction = None

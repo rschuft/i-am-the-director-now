@@ -119,7 +119,9 @@ def _runner(tmp_path, *, script=paints, host=None, slot_kw=None, prefs=None, see
     runner = start_jobs.StartImageRunner(
         _settings(tmp_path), host, root=tmp_path / "media" / "start-images",
         actors=Sink(tmp_path / "cast") if actors else None, spawn=fakes.spawner(script, seen=seen),
-        scan=lambda s: detect.scan(slot), poll_s=0.01, store=Store(prefs),
+        scan=lambda s: detect.scan(slot), poll_s=0.01,
+        # Without BiRefNet in the rig the Owner chose the original photos (W16: never a silent fall-back to them).
+        store=Store(({} if cutout is not None else {"sheet_sources": "original"}) | dict(prefs or {})),
         cutout_model=cutout or (lambda s: fakes.NO_CUTOUT_MODEL))  # fmt: skip
     return runner, host
 
@@ -637,9 +639,19 @@ def test_generate_with_cast_actors_sends_each_actors_face_picture_and_names_them
     record = runner.view()["result"]
     _, stored = runner.take(record["job_id"], SIZE)
     assert [(a["actor_id"], a["name"], a["role"]) for a in stored["actors"]] == [(OTHER, "Bo", "face"), (ACTOR, "Ada", "face")]
-    assert stored["sources_setting"] == cutouts.CUTOUT and stored["sources_mode"] == cutouts.ORIGINAL  # no BiRefNet here
-    assert "no background-removal model" in stored["sources_reason"]
+    # No BiRefNet in this rig: the Owner chose the original photos (W16: never a silent fall-back to them).
+    assert stored["sources_setting"] == cutouts.ORIGINAL and stored["sources_mode"] == cutouts.ORIGINAL
+    assert stored["sources_reason"] is None
     assert record["actors"] == [OTHER, ACTOR]
+    # The cut-out setting without BiRefNet asks to download it first (models_needed); a job that starts anyway
+    # (the model went missing) fails plainly instead of using the original photos.
+    asking, _ = _runner(tmp_path / "asking", prefs={cutouts.PREFERENCE_KEY: cutouts.CUTOUT})
+    assert asking.models_needed(start_jobs.GENERATE, None, [ACTOR]) == ("birefnet",)
+    assert asking.models_needed(start_jobs.GENERATE, None, []) == ()
+    asking.start(start_jobs.GENERATE, size=SIZE, text="Two friends share a picnic.", actors=[ACTOR])
+    _wait(asking)
+    failed = asking.view()["last"]
+    assert failed["state"] == "failed" and "background-removal model (BiRefNet) is not installed" in failed["message"]
 
 
 def test_generate_cuts_the_actors_photos_out_when_the_sheet_setting_says_so(tmp_path) -> None:

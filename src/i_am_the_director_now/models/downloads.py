@@ -1,0 +1,755 @@
+"""The models an operation needs, downloaded when the Owner says yes: one service for the whole app (W11, W16).
+
+The Owner's words of 2026-11-27: "Yes, if we need it for an operation, it needs to be downloaded. It's fine to confirm,
+but if they say no, no training will happen." and, for every other operation that needs a model: "Yes, same rule."
+
+* **What can be downloaded** (:data:`APP_REQUIREMENTS`): every model an operation can need and the app can fetch, each
+  with its plain name, the operations that need it, and whether it is needed now (missing, or not matching its pin):
+  the LTX-2.5 dev transformer (training), BiRefNet (training, reference sheets, Generate with actors), the length model
+  (automatic segment lengths), FLUX.2 [klein] 4B (Preserve styling, reference sheets, Generate, Fit's outpaint), its
+  outpaint LoRA (Fit's outpaint), Licon MSR V2 and the Ingredients IC-LoRA (identity hold), the official LTX-2.5 files
+  (a scene on the official transformer) and the face detector (face boxes). Hub models are the pinned bundles of
+  ``models.lock.json``; the face detector is the pinned OpenCV Zoo file (``models/face_detector.py``).
+* **Asking** (:meth:`ModelDownloads.offer`). An operation that needs a missing model asks first: each model with the
+  bytes still to fetch, the free space of the drive that will hold it, and whether that space covers them plus
+  :data:`~.downloader.DISK_MARGIN_BYTES`; without it there is no Download, only the space needed and Settings ->
+  Storage. No is no: the operation does not happen (each operation says what that means, :data:`OPERATIONS`).
+* **Downloading** (:meth:`ModelDownloads.start`). One download at a time for the whole app, in its own windowless
+  process (``models/fetch_child.py``, kill-on-close job, never the GPU): the same fetch as ``models fetch`` (pins, size
+  and SHA-256 verified in the model's staging folder, then one rename into place; the Hub library's own credentials).
+  Progress (bytes, %, the model) is read from its events; Cancel kills it and deletes the staging folder. Rendering,
+  scenes and the director keep working.
+* **Then the operation.** When every model verifies, the operation that asked runs as it would have with the files
+  there (``on_ready``). A failure (network, a gated repository the account cannot open, a checksum mismatch, the disk
+  filling up) is said in plain words, nothing is left in a model's place, the operation does not run, and Retry
+  (:meth:`ModelDownloads.retry`) downloads again and then runs it.
+* **Restarts.** Nothing is persisted: a download the app stopping interrupted leaves only a staging folder, which the
+  next start deletes; nothing that waited for it runs after a restart.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from i_am_the_director_now.childproc import ManagedChild, child_environment, describe_exit_code
+from i_am_the_director_now.models import downloader
+from i_am_the_director_now.models.manifest import (
+    BIREFNET,
+    DURATION_HEAD,
+    FLUX2_KLEIN,
+    FLUX2_KLEIN_OUTPAINT,
+    LTX,
+    LTX_DEV_TRANSFORMER,
+    LTX_INGREDIENTS,
+    LTX_LICON,
+    BundleSpec,
+    ModelLock,
+    local_file,
+)
+
+_log = logging.getLogger("i_am_the_director_now.models.downloads")
+
+FOLDER = "model-downloads"  # under .local\cache: the request and the events of the current download
+LOG_NAME = "model-downloads.log"
+CHILD_MODULE = "i_am_the_director_now.models.fetch_child"
+
+# The operations that ask (W16). Each id is what a route names; the page shows the texts.
+TRAINING = "training"
+LENGTH = "length"  # a segment's length predicted by the length model (the duration head)
+HOLD = "hold"  # Preserve styling: the end-frame hold's image model
+SHEET = "sheet"  # making or remaking a reference sheet
+GENERATE = "generate"  # a starting image made from words
+FIT = "fit"  # Fit's outpaint
+IDENTITY = "identity"  # identity hold's reference adapter or reference-sheet LoRA
+SCENE_MODEL = "scene-model"  # a scene on the official LTX transformer (Ingredients)
+DETECTION = "detection"  # face boxes proposed for Cast photos and reference pictures
+
+
+@dataclass(frozen=True)
+class Operation:
+    """What an operation that needs models says: ``subject`` needs them (``plural``: "need"), what happens when
+    they are ready (``then``, one model / several), what No means (``no``), what a failed download did not do
+    (``nothing``), what a failed start after the download did not do (``not_started``), and where to try again."""
+
+    id: str
+    subject: str
+    then: tuple[str, str]
+    no: str
+    nothing: str
+    not_started: str
+    again: str = "then try again"
+    plural: bool = False
+
+
+OPERATIONS: dict[str, Operation] = {op.id: op for op in (
+    Operation(TRAINING, "Training", ("Training starts when it's ready.", "Training starts when they're ready."),
+              "No training starts.", " Nothing was installed and no training started.", "the training did not start",
+              "then press Train again"),
+    Operation(LENGTH, "Automatic segment lengths",
+              ("What is waiting renders when it's ready, with a predicted length.",
+               "What is waiting renders when they're ready, with a predicted length."),
+              "No: this scene renders every segment at 10 s, and its notes say so.",
+              " Nothing was installed and what was waiting did not start.", "what was waiting did not start",
+              plural=True),
+    Operation(HOLD, "Preserve styling", ("Preserve styling turns on when it's ready.",
+                                         "Preserve styling turns on when they're ready."),
+              "No: Preserve styling stays off and nothing is held.",
+              " Nothing was installed and Preserve styling stays off.", "Preserve styling did not turn on"),
+    Operation(SHEET, "A reference sheet", ("The sheet is made when it's ready.", "The sheet is made when they're ready."),
+              "No: no sheet is made.", " Nothing was installed and no sheet was made.", "the sheet was not made"),
+    Operation(GENERATE, "Generate", ("The picture is made when it's ready.", "The picture is made when they're ready."),
+              "No: no picture is made.", " Nothing was installed and no picture was made.", "the picture was not made"),
+    Operation(FIT, "Fit with outpaint", ("The picture is made when it's ready.",
+                                         "The picture is made when they're ready."),
+              "No: Fit does not run (Blurred sides needs no model).", " Nothing was installed and Fit did not run.",
+              "Fit did not run"),
+    Operation(IDENTITY, "Identity hold", ("Identity hold turns on when it's ready, without restarting the app.",
+                                          "Identity hold turns on when they're ready, without restarting the app."),
+              "No: identity hold stays off.", " Nothing was installed and identity hold stays off.",
+              "identity hold did not turn on"),
+    Operation(SCENE_MODEL, "This scene's model (Ingredients on the official LTX-2.5 transformer)",
+              ("The scene starts when it's ready.", "The scene starts when they're ready."),
+              "No: the scene does not start; choose another identity-hold mechanism or turn identity hold off in "
+              "Settings, then start it.", " Nothing was installed and the scene did not start.",
+              "the scene did not start"),
+    Operation(DETECTION, "Face detection", ("The waiting pictures get their face boxes when it's ready.",
+                                            "The waiting pictures get their face boxes when they're ready."),
+              "No: draw the boxes by hand.", " Nothing was installed; draw the boxes by hand.",
+              "the waiting pictures were not looked at"),
+)}  # fmt: skip
+
+
+@dataclass(frozen=True)
+class UrlFile:
+    """A model that is not on the Hub: one pinned file from a URL into its folder (the face detector)."""
+
+    name: str  # what the page and the events call it
+    url: str
+    path: str  # its file name in ``folder``
+    bytes: int
+    sha256: str
+    folder: Callable[[Any], Path]
+
+
+@dataclass(frozen=True)
+class Requirement:
+    """A model an operation may need: its bundle (or ``url`` file), its name on the page, whether it is needed now
+    (missing or not matching its pin), the operations that need it and, for a training, for which background
+    settings."""
+
+    spec: BundleSpec | None
+    label: str
+    needed: Callable[[Any], bool]
+    for_mode: Callable[[str], bool] = lambda mode: True
+    operations: tuple[str, ...] = (TRAINING,)
+    url: UrlFile | None = None
+
+    def __post_init__(self) -> None:
+        if (self.spec is None) == (self.url is None):
+            raise ValueError("a requirement is a Hub bundle or a URL file")
+
+    @property
+    def name(self) -> str:
+        return self.spec.name if self.spec is not None else self.url.name  # type: ignore[union-attr]
+
+    @property
+    def repo(self) -> str:
+        return self.spec.repo_id if self.spec is not None else self.url.url  # type: ignore[union-attr]
+
+    @property
+    def gated(self) -> bool:
+        return bool(self.spec is not None and self.spec.gated)
+
+    def folder(self, settings: Any) -> Path:
+        if self.spec is not None:
+            return Path(settings.models_downloaded_dir).joinpath(*self.spec.directory.split("/"))
+        return Path(self.url.folder(settings))  # type: ignore[union-attr]
+
+
+# -- the app's models -----------------------------------------------------------------------------
+
+
+def _locked(settings: Any, spec: BundleSpec) -> Any:
+    try:
+        return ModelLock.load(Path(settings.models_lock_file)).bundles.get(spec.name)
+    except (OSError, ValueError):
+        return None
+
+
+def bundle_missing(settings: Any, spec: BundleSpec) -> bool:
+    """Whether a file of ``spec`` is not at its place with its pinned size (the fetch verifies the hash)."""
+    locked = _locked(settings, spec)
+    if locked is None:
+        return True
+    root = Path(settings.models_downloaded_dir)
+    for item in locked.files:
+        path = local_file(root, spec, item.path)
+        try:
+            if path.stat().st_size != item.bytes:
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def _dev_transformer_needed(settings: Any) -> bool:
+    from i_am_the_director_now.models.training_assets import status
+
+    return status(settings)["state"] in ("missing", "wrong-size", "mismatch")
+
+
+def _birefnet_needed(settings: Any) -> bool:
+    from i_am_the_director_now.models import birefnet
+
+    return birefnet.pinned(settings) is not None and birefnet.find_model(settings).path is None
+
+
+def _head_needed(settings: Any) -> bool:
+    from i_am_the_director_now.models import duration_head
+
+    return duration_head.pinned(settings) is not None and duration_head.find_head(settings).path is None
+
+
+def _detector_needed(settings: Any) -> bool:
+    from i_am_the_director_now.models import face_detector
+
+    try:
+        face_detector.verified_model(Path(settings.face_detector_dir))
+    except face_detector.DetectorUnavailable:
+        return True
+    return False
+
+
+def _official_transformer_needed(settings: Any) -> bool:
+    """The official LTX-2.5 transformer is not at its place with its pinned size (a scene on it needs it)."""
+    locked = _locked(settings, LTX)
+    if locked is None:
+        return True
+    item = next((f for f in locked.files if f.path == LTX.files[0]), None)
+    if item is None:
+        return True
+    try:
+        return local_file(Path(settings.models_downloaded_dir), LTX, item.path).stat().st_size != item.bytes
+    except OSError:
+        return True
+
+
+def _face_detector_url() -> UrlFile:
+    from i_am_the_director_now.models import face_detector
+
+    model = face_detector.YUNET
+    return UrlFile(face_detector.BUNDLE, model.url, model.name, model.size, model.sha256,
+                   lambda settings: Path(settings.face_detector_dir))  # fmt: skip
+
+
+def app_requirements() -> tuple[Requirement, ...]:
+    """Every model an operation of the app can ask to download (see the module)."""
+    from i_am_the_director_now.training import backgrounds
+
+    return (
+        Requirement(LTX_DEV_TRANSFORMER, "LTX-2.5 dev transformer", _dev_transformer_needed, operations=(TRAINING,)),
+        Requirement(BIREFNET, "BiRefNet background removal", _birefnet_needed,
+                    lambda mode: mode in backgrounds.USES_MODEL, operations=(TRAINING, SHEET, GENERATE)),
+        Requirement(DURATION_HEAD, "LTX-2.5 length model", _head_needed, operations=(LENGTH,)),
+        Requirement(FLUX2_KLEIN, "FLUX.2 [klein] 4B image model", lambda s: bundle_missing(s, FLUX2_KLEIN),
+                    operations=(HOLD, SHEET, GENERATE, FIT)),
+        Requirement(FLUX2_KLEIN_OUTPAINT, "FLUX.2 [klein] outpaint LoRA", lambda s: bundle_missing(s, FLUX2_KLEIN_OUTPAINT),
+                    operations=(FIT,)),
+        Requirement(LTX_LICON, "Licon MSR V2 reference adapter", lambda s: bundle_missing(s, LTX_LICON),
+                    operations=(IDENTITY,)),
+        Requirement(LTX_INGREDIENTS, "LTX-2.5 Ingredients IC-LoRA", lambda s: bundle_missing(s, LTX_INGREDIENTS),
+                    operations=(IDENTITY,)),
+        Requirement(LTX, "Official LTX-2.5 model files", _official_transformer_needed, operations=(SCENE_MODEL,)),
+        Requirement(None, "Face detector (YuNet)", _detector_needed, operations=(DETECTION,), url=_face_detector_url()),
+    )  # fmt: skip
+
+
+# -- the words ------------------------------------------------------------------------------------
+
+
+def size_text(n: int | None) -> str:
+    """``1.8 TB`` / ``42.0 GB`` / ``444 MB`` (decimal units)."""
+    if n is None:
+        return "size unknown"
+    if n >= 1e12:
+        return f"{n / 1e12:.1f} TB"
+    return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{max(1, round(n / 1e6))} MB"
+
+
+def _existing(path: Path) -> Path:
+    while not path.exists() and path.parent != path:
+        path = path.parent
+    return path
+
+
+def _drive(path: Path) -> str:
+    drive = os.path.splitdrive(str(path))[0]
+    return drive or str(path.anchor) or "/"
+
+
+def operation(op: str) -> Operation:
+    try:
+        return OPERATIONS[op]
+    except KeyError:
+        raise ValueError(f"no operation {op!r}") from None
+
+
+def offer_text(models: Sequence[dict[str, Any]], op: str = TRAINING) -> str:
+    o = operation(op)
+    listed = ", ".join(f"{m['label']} ({size_text(m['bytes'])})" for m in models)
+    verb = "need" if o.plural else "needs"
+    if len(models) == 1:
+        return f"{o.subject} {verb} a model that isn't downloaded yet: {listed}. Download it now? {o.then[0]}"
+    return (f"{o.subject} {verb} {len(models)} models that aren't downloaded yet: {listed}. Download them now? "
+            f"{o.then[1]}")  # fmt: skip
+
+
+def space_text(drives: Sequence[dict[str, Any]], op: str = TRAINING) -> str:
+    short = [d for d in drives if not d["enough"]]
+    parts = [f"{d['needed_text']} free on {d['drive']} (the models plus a {size_text(downloader.DISK_MARGIN_BYTES)} "
+             f"margin), and {size_text(d['free_bytes'])} is free" for d in short]  # fmt: skip
+    return (f"Not enough free space for the download: it needs {'; '.join(parts)}. Free some space "
+            f"(Settings → Storage shows what can go), {operation(op).again}.")  # fmt: skip
+
+
+FAILURES = {
+    "access": "Hugging Face refused access to {label}: the account this PC is signed in with has not accepted its "
+              "license (or no account is signed in). Accept it at https://huggingface.co/{repo}, then download again.",
+    "network": "Downloading {label} stopped: the connection to {host} failed.",
+    "mismatch": "The downloaded {label} did not match its pinned checksum, so it was deleted.",
+    "space": "The disk filled up while downloading {label}; the partial file was deleted. Free some space "
+             "(Settings → Storage), then download again.",
+    "failed": "Downloading {label} failed.",
+}  # fmt: skip
+NOTHING_INSTALLED = OPERATIONS[TRAINING].nothing
+
+
+def failure_text(kind: str, label: str, repo: str, op: str = TRAINING, host: str = "Hugging Face") -> str:
+    return FAILURES.get(kind, FAILURES["failed"]).format(label=label, repo=repo, host=host) + operation(op).nothing
+
+
+class DownloadBusy(RuntimeError):
+    """A download runs already (one at a time); the message is user-facing."""
+
+
+class ModelsNeeded(Exception):
+    """An operation needs models that are not downloaded: ``offer`` is the question to ask; nothing was done."""
+
+    def __init__(self, offer: dict[str, Any]) -> None:
+        super().__init__(offer["text"] if offer["enough_space"] else f"{offer['text']} {offer['space_text']}")
+        self.offer = offer
+
+
+@dataclass
+class _Request:
+    """What a download was asked for: retried as it was (the same models, then the same operation)."""
+
+    op: str
+    names: tuple[str, ...] | None
+    mode: str | None
+    key: str | None
+    who: str | None
+    on_ready: Callable[[], None]
+
+
+@dataclass
+class _Live:
+    request: _Request
+    models: list[dict[str, Any]]
+    state: str = "downloading"  # downloading | verifying
+    index: int = 0  # the model being downloaded
+    file_done: int = 0
+    completed: int = 0  # bytes of the files already verified
+    started: float = field(default_factory=time.time)
+    failure: dict[str, Any] | None = None
+    child: Any = None
+    cancel: threading.Event = field(default_factory=threading.Event)
+
+
+class ModelDownloads:
+    """The app's model downloads (one at a time; see the module)."""
+
+    def __init__(self, settings: Any, requirements: Sequence[Requirement] | None = None, *,
+                 spawn: Callable[..., Any] = ManagedChild,
+                 child_args: Callable[[Path, Path], list[str]] | None = None,
+                 env: dict[str, str] | None = None,
+                 disk_free: Callable[[Path], int] = lambda p: shutil.disk_usage(p).free,
+                 poll_s: float = 0.2) -> None:  # fmt: skip
+        self.settings = settings
+        self.requirements = tuple(app_requirements() if requirements is None else requirements)
+        self._spawn = spawn
+        self._child_args = child_args or (lambda request, events: [sys.executable, "-I", "-m", CHILD_MODULE,
+                                                                   str(request), str(events)])  # fmt: skip
+        self._env = env
+        self._disk_free = disk_free
+        self.poll_s = poll_s
+        self._lock = threading.RLock()
+        self._settled = threading.Condition(self._lock)
+        self._ending = 0  # downloads whose operation runs now (after their models verified)
+        self._live: _Live | None = None
+        self._thread: threading.Thread | None = None
+        self._last: dict[str, Any] | None = None  # the last download's failure (or cancellation), for the page
+        self._retry: _Request | None = None  # what Retry downloads again
+        self._declined: set[str] = set()  # operations the Owner said No to for this launch (only where it lasts)
+        self._closed = False
+        self.recovered = self._recover()
+
+    # -- what is needed ----------------------------------------------------------------------------
+
+    def requirement(self, name: str) -> Requirement:
+        found = next((r for r in self.requirements if r.name == name), None)
+        if found is None:
+            raise KeyError(name)
+        return found
+
+    def _recover(self) -> list[str]:
+        """A download the app stopping interrupted left its staging folder: delete it (never installed)."""
+        cleared = []
+        for req in self.requirements:
+            if downloader.staging_dir(req.folder(self.settings)).exists():
+                downloader.clear_staging(req.folder(self.settings))
+                cleared.append(req.name)
+        return cleared
+
+    def missing(self, op: str, *, names: Iterable[str] | None = None, mode: str | None = None) -> list[Requirement]:
+        """The models operation ``op`` needs and does not have (verified): those named (``names``, default: every
+        model the operation can need), for a training's background setting ``mode``."""
+        wanted = None if names is None else set(names)
+        return [r for r in self.requirements
+                if (r.name in wanted if wanted is not None else op in r.operations)
+                and (mode is None or r.for_mode(mode)) and r.needed(self.settings)]  # fmt: skip
+
+    def _bytes(self, req: Requirement) -> int | None:
+        """The bytes a download of ``req`` fetches: its files that are not at their place with their size (all of
+        them when each is there but one does not verify)."""
+        if req.url is not None:
+            return req.url.bytes
+        locked = _locked(self.settings, req.spec)  # type: ignore[arg-type]
+        if locked is None:
+            return None
+        root = Path(self.settings.models_downloaded_dir)
+        absent = 0
+        for item in locked.files:
+            try:
+                if local_file(root, req.spec, item.path).stat().st_size == item.bytes:  # type: ignore[arg-type]
+                    continue
+            except OSError:
+                pass
+            absent += item.bytes
+        return absent or sum(f.bytes for f in locked.files)
+
+    def offer(self, op: str, *, names: Iterable[str] | None = None, mode: str | None = None) -> dict[str, Any] | None:
+        """The question operation ``op`` asks when models are missing (None: nothing to download)."""
+        o = operation(op)
+        missing = self.missing(op, names=names, mode=mode)
+        if not missing:
+            return None
+        models, drives = [], {}
+        for req in missing:
+            where = _existing(req.folder(self.settings))
+            drive = _drive(where)
+            if drive not in drives:
+                drives[drive] = {"drive": drive, "free_bytes": self._disk_free(where), "bytes": 0}
+            size = self._bytes(req)
+            drives[drive]["bytes"] += size or 0
+            models.append({"name": req.name, "label": req.label, "bytes": size, "size_text": size_text(size),
+                           "gated": req.gated, "drive": drive, "free_bytes": drives[drive]["free_bytes"]})  # fmt: skip
+        for d in drives.values():
+            d["needed_bytes"] = d["bytes"] + downloader.DISK_MARGIN_BYTES
+            d["needed_text"] = size_text(d["needed_bytes"])
+            d["enough"] = d["free_bytes"] >= d["needed_bytes"]
+        enough = all(d["enough"] for d in drives.values())
+        total = sum(m["bytes"] or 0 for m in models)
+        return {"operation": op, "subject": o.subject, "models": models, "bytes": total, "size_text": size_text(total),
+                "drives": list(drives.values()), "enough_space": enough, "text": offer_text(models, op), "no_text": o.no,
+                "space_text": None if enough else space_text(list(drives.values()), op)}  # fmt: skip
+
+    # -- an answer that lasts for this launch ------------------------------------------------------
+
+    def decline(self, op: str) -> None:
+        """The Owner said No to ``op`` (face detection): not asked again in this launch."""
+        operation(op)
+        with self._lock:
+            self._declined.add(op)
+
+    def declined(self, op: str) -> bool:
+        with self._lock:
+            return op in self._declined
+
+    # -- the download -----------------------------------------------------------------------------
+
+    @property
+    def running(self) -> bool:
+        with self._lock:
+            return self._live is not None
+
+    def wait_idle(self, timeout: float) -> bool:
+        """Wait until no download runs and the operation the last one was for has run (or failed); False on timeout."""
+        with self._settled:
+            return self._settled.wait_for(lambda: self._live is None and not self._ending, timeout)
+
+    def running_for(self, op: str) -> bool:
+        with self._lock:
+            return self._live is not None and self._live.request.op == op
+
+    def busy_text(self) -> str:
+        with self._lock:
+            live = self._live
+        if live is not None and live.request.op == TRAINING:
+            who = f"{live.request.who}'s training" if live.request.who else "a training"
+            return f"The models for {who} are downloading; one download runs at a time."
+        what = "" if live is None else f" for {operation(live.request.op).subject.lower()}"
+        return f"A model download{what} is running; one download runs at a time."
+
+    def start(self, op: str, on_ready: Callable[[], None], *, names: Iterable[str] | None = None,
+              mode: str | None = None, key: str | None = None, who: str | None = None) -> dict[str, Any]:  # fmt: skip
+        """Download what operation ``op`` needs (``names`` / ``mode`` as in :meth:`missing`), then call ``on_ready()``
+        (raises :class:`DownloadBusy`, or ``ValueError`` when nothing is missing or the space does not cover it).
+        ``key``: who asked (an actor id), ``who``: a name the page shows (never logged)."""
+        request = _Request(op, None if names is None else tuple(names), mode, key, who, on_ready)
+        return self._start(request)
+
+    def _start(self, request: _Request) -> dict[str, Any]:
+        with self._lock:
+            if self._closed:
+                raise DownloadBusy("the app is stopping")
+            if self._live is not None:
+                raise DownloadBusy(self.busy_text())
+            offer = self.offer(request.op, names=request.names, mode=request.mode)
+            if offer is None:
+                raise ValueError("nothing to download")
+            if not offer["enough_space"]:
+                raise ValueError(offer["space_text"])
+            missing = {r.name: r for r in self.missing(request.op, names=request.names, mode=request.mode)}
+            folder = Path(self.settings.cache_dir) / FOLDER
+            folder.mkdir(parents=True, exist_ok=True)
+            request_file, events = folder / "request.json", folder / "events.jsonl"
+            from i_am_the_director_now.models.fetch_child import spec_to_json
+
+            chosen = [missing[m["name"]] for m in offer["models"]]
+            request_file.write_text(json.dumps({
+                "bundles": [spec_to_json(r.spec) for r in chosen if r.spec is not None],
+                "urls": [{"name": r.url.name, "url": r.url.url, "path": r.url.path, "bytes": r.url.bytes,
+                          "sha256": r.url.sha256, "folder": str(r.folder(self.settings))}
+                         for r in chosen if r.url is not None],
+                "lock": str(self.settings.models_lock_file),
+                "downloaded_root": str(self.settings.models_downloaded_dir),
+                "manifest": str(self.settings.bundle_manifest_file),
+                "hub_cache": str(Path(self.settings.cache_dir) / "huggingface"),
+                "repo_root": str(self.settings.repo_root),
+            }, indent=1) + "\n", encoding="utf-8")  # fmt: skip
+            events.write_bytes(b"")
+            # The child fetches the Hub bundles first, then the URL files: the models in that order.
+            ordered = [r for r in chosen if r.spec is not None] + [r for r in chosen if r.url is not None]
+            by_name = {m["name"]: m for m in offer["models"]}
+            live = _Live(request, [dict(by_name[r.name], repo=r.repo) for r in ordered])
+            env = self._env if self._env is not None else child_environment(
+                drop_names=("PYTHONPATH", "PYTHONHOME"), extra={"CUDA_VISIBLE_DEVICES": "-1"})  # fmt: skip
+            Path(self.settings.logs_dir).mkdir(parents=True, exist_ok=True)
+            live.child = self._spawn(self._child_args(request_file, events), env=env, cwd=folder,
+                                     log_file=Path(self.settings.logs_dir) / LOG_NAME)  # fmt: skip
+            self._live = live
+            self._last = None
+            self._retry = None
+            self._thread = threading.Thread(target=self._run, args=(live, events), name="model-download", daemon=True)
+            self._thread.start()
+            _log.info("model download (%s) started: %s", request.op, ", ".join(m["name"] for m in live.models))
+            return self.view()  # type: ignore[return-value]
+
+    def retry(self) -> dict[str, Any]:
+        """Download again what the last failed download was for, then run its operation (raises
+        :class:`DownloadBusy`, ``LookupError`` without a failed download, ``ValueError`` as :meth:`start`)."""
+        with self._lock:
+            request = self._retry
+            if request is None:
+                raise LookupError("no download failed")
+        return self._start(request)
+
+    def cancel(self) -> dict[str, Any] | None:
+        """Stop the download (its process is killed, its staging folder deleted); nothing that waited for it runs.
+        Without one, forget the last failure or cancellation. Returns the view, or None when there was nothing."""
+        with self._lock:
+            live = self._live
+            if live is None:
+                if self._last is None:
+                    return None
+                self._last = None
+                self._retry = None
+                return {"state": "dismissed", "running": False}
+        live.cancel.set()
+        self._kill(live)
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(30.0)
+        return self.view()
+
+    def close(self) -> None:
+        """The app is stopping: kill a running download (nothing is installed half-way, nothing runs after it)."""
+        with self._lock:
+            self._closed = True
+            live = self._live
+        if live is not None:
+            live.cancel.set()
+            self._kill(live)
+        thread = self._thread
+        if thread is not None:
+            thread.join(30.0)
+
+    def _kill(self, live: _Live) -> None:
+        child = live.child
+        if child is not None:
+            try:
+                child.terminate_tree()
+            except Exception:  # noqa: BLE001 - the run loop notices the exit either way
+                pass
+
+    def _run(self, live: _Live, events: Path) -> None:
+        offset = 0
+        code: int | None = None
+        try:
+            while True:
+                try:
+                    code = live.child.wait(self.poll_s)
+                except subprocess.TimeoutExpired:
+                    code = None
+                offset = self._follow(live, events, offset)
+                if code is not None or live.cancel.is_set():
+                    break
+            if not live.cancel.is_set():
+                live.child.drain(5.0)
+                offset = self._follow(live, events, offset)
+        except Exception as exc:  # noqa: BLE001 - reported plainly below
+            _log.warning("model download: following it failed: %s: %s", type(exc).__name__, str(exc)[:300])
+            code = code if code is not None else -1
+        self._kill(live)  # an ended child's job and pipes are closed too
+        self._end(live, code)
+
+    def _offer_again(self, request: _Request) -> dict[str, Any] | None:
+        try:
+            return self.offer(request.op, names=request.names, mode=request.mode)
+        except Exception as exc:  # noqa: BLE001 - the page then asks through the operation
+            _log.warning("model download: the question could not be prepared again: %s", str(exc)[:300])
+            return None
+
+    def _end(self, live: _Live, code: int | None) -> None:
+        request = live.request
+        for model in live.models:  # whatever did not reach its place is deleted (never reused)
+            downloader.clear_staging(self.requirement(model["name"]).folder(self.settings))
+        ready = False
+        base = {"operation": request.op, "key": request.key}
+        if request.op == TRAINING:
+            base["actor_id"] = request.key
+        retry = None
+        if live.cancel.is_set():
+            last = None if self._closed else {**base, "state": "cancelled",
+                                              "message": "Download cancelled;" + operation(request.op).nothing[:-1]
+                                              .replace(" Nothing", " nothing", 1) + "."}  # fmt: skip
+            _log.info("model download (%s) cancelled", request.op)
+        elif live.failure is not None or code != 0:
+            failure = live.failure or {}
+            model = next((m for m in live.models if m["name"] == failure.get("bundle")), live.models[live.index]
+                         if live.index < len(live.models) else live.models[-1])  # fmt: skip
+            kind = failure.get("kind") or "failed"
+            host = "Hugging Face" if self.requirement(model["name"]).spec is not None else "its download site"
+            message = failure_text(kind, model["label"], model["repo"], request.op, host)
+            if not failure:
+                message = (f"Downloading {model['label']} stopped (exit {describe_exit_code(code)})."
+                           + operation(request.op).nothing)  # fmt: skip
+            _log.warning("model download (%s) failed (%s, %s): %s", request.op, model["name"], kind,
+                         str(failure.get("detail") or describe_exit_code(code))[:300])  # fmt: skip
+            last = {**base, "state": "failed", "kind": kind, "message": message,
+                    "offer": self._offer_again(request)}  # the same question again
+            retry = request
+        else:
+            last, ready = None, True
+            _log.info("model download (%s) verified: %s", request.op, ", ".join(m["name"] for m in live.models))
+        with self._lock:
+            self._last = last
+            self._retry = retry
+            self._live = None  # before the operation runs: it may start a download or a training itself
+            run = ready and not self._closed
+            self._ending += 1 if run else 0
+            self._settled.notify_all()
+        if not run:
+            return
+        try:
+            request.on_ready()
+        except Exception as exc:  # noqa: BLE001 - said on the page
+            _log.warning("model download (%s): the operation did not run: %s", request.op, str(exc)[:300])
+            with self._lock:
+                self._last = {**base, "state": "failed", "kind": "start",
+                              "message": f"The models are downloaded, but {operation(request.op).not_started}: {exc}"}
+        finally:
+            with self._lock:
+                self._ending -= 1
+                self._settled.notify_all()
+
+    def _follow(self, live: _Live, events: Path, offset: int) -> int:
+        try:
+            with open(events, "rb") as fh:
+                fh.seek(offset)
+                data = fh.read()
+        except OSError:
+            return offset
+        end = data.rfind(b"\n")
+        if end < 0:
+            return offset
+        for raw in data[: end + 1].splitlines():
+            try:
+                event = json.loads(raw)
+            except ValueError:
+                continue
+            self._on_event(live, event)
+        return offset + end + 1
+
+    def _on_event(self, live: _Live, event: dict[str, Any]) -> None:
+        kind = event.get("event")
+        index = next((i for i, m in enumerate(live.models) if m["name"] == event.get("bundle")), None)
+        with self._lock:
+            if kind == "downloading" and index is not None:
+                live.index, live.state, live.file_done = index, "downloading", 0
+            elif kind == "progress" and index == live.index:
+                live.file_done = max(live.file_done, int(event.get("done") or 0))
+            elif kind == "verifying" and index is not None:
+                live.state, live.file_done = "verifying", int(event.get("bytes") or 0)
+            elif kind == "verified" and index is not None:
+                live.completed += int(event.get("bytes") or 0)
+                live.file_done = 0
+            elif kind == "failed" and live.failure is None:
+                live.failure = {"bundle": event.get("bundle"), "kind": event.get("kind"), "detail": event.get("detail")}
+
+    # -- the view ---------------------------------------------------------------------------------
+
+    def view(self) -> dict[str, Any] | None:
+        """The running download (bytes, %, the model, the operation it is for) or the last one's failure; None when
+        there is neither."""
+        with self._lock:
+            live, last = self._live, self._last
+            if live is None:
+                return None if last is None else {**last, "running": False,
+                                                  "subject": operation(last["operation"]).subject}  # fmt: skip
+            request = live.request
+            total = sum(m["bytes"] or 0 for m in live.models)
+            done = min(total, live.completed + live.file_done) if total else 0
+            model = live.models[min(live.index, len(live.models) - 1)]
+            view = {"running": True, "state": live.state, "operation": request.op,
+                    "subject": operation(request.op).subject, "key": request.key, "model": model["label"],
+                    "index": live.index + 1, "count": len(live.models), "done_bytes": done, "total_bytes": total,
+                    "file_done": live.file_done, "file_bytes": model["bytes"],
+                    "percent": None if not total else round(100 * done / total, 1),
+                    "elapsed_s": round(time.time() - live.started, 1), "busy": self.busy_text(),
+                    "models": [{k: m[k] for k in ("name", "label", "bytes", "size_text")} for m in live.models]}  # fmt: skip
+            if request.op == TRAINING:
+                view["actor_id"] = request.key
+            return view

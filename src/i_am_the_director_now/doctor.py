@@ -428,8 +428,9 @@ def check_models(ctx: Context, states: Sequence[BundleState] | None = None) -> l
                                 f"fetch --bundle {state.name}"))  # fmt: skip
             continue
         if state.name == "duration-head" and not state.installed:  # optional, the 10 s fallback
-            checks.append(Check(name, WARN, f"LTX-2.5 duration head: {state.detail}; every segment renders the "
-                                            "10 s fallback length", f"run {BOOTSTRAP} -Models"))  # fmt: skip
+            checks.append(Check(name, WARN, f"LTX-2.5 duration head: {state.detail}; the app downloads it, after "
+                                            "asking, when a scene first needs a length (no: every segment renders "
+                                            "the 10 s fallback length)", f"or fetch it now: run {BOOTSTRAP} -Models"))  # fmt: skip
             continue
         if state.name == "birefnet" and not state.installed:  # optional: the Cast downloads it when a training needs it
             checks.append(Check(name, WARN, f"BiRefNet background removal: {state.detail}; the app downloads it, after "
@@ -455,10 +456,11 @@ def check_face_detector(ctx: Context) -> Check:
 
     path = model_path(ctx.settings.face_detector_dir)
     name = "models.face-detector"
-    fix = f"run {BOOTSTRAP} -Models"
+    fix = f"or fetch it now: run {BOOTSTRAP} -Models"
     if not path.is_file():
-        return Check(name, WARN, f"{YUNET.name} is not installed: the Cast screen proposes no face boxes "
-                                 "(draw them by hand)", fix)  # fmt: skip
+        return Check(name, WARN, f"{YUNET.name} is not installed: the app downloads it, after asking, when a Cast "
+                                 "photo or a reference picture is added (no: the Cast screen proposes no face boxes; "
+                                 "draw them by hand)", fix)  # fmt: skip
     size = path.stat().st_size
     if size != YUNET.size or (ctx.deep and sha256_file(path) != YUNET.sha256):
         return Check(name, WARN, f"{YUNET.name} does not match its pin (the app will not use it)", fix)
@@ -506,7 +508,9 @@ def check_image_models(ctx: Context) -> Check:
     chosen = found.choose(recipe.PREFERRED_FAMILIES, recipe.FAST_STEPS)
     refused = [r for r in found.rejected if r.state != detect.REPLACED]
     if chosen is None:
-        detail = "no usable image-edit model: the Cast screen cannot make reference sheets"
+        detail = ("no usable image-edit model: the Cast screen cannot make reference sheets until the app downloads "
+                  "FLUX.2 [klein] 4B, after asking, when a sheet, Generate, Fit's outpaint or Preserve styling first "
+                  "needs it")  # fmt: skip
         if refused:
             detail += "; " + "; ".join(f"{r.id}: {r.reason}" for r in refused[:3])
         return Check(name, WARN, detail, f"put a supported image-edit model (diffusers folder) in {where}\\<name>")

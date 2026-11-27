@@ -157,9 +157,15 @@ LABELS = {
 }
 PAUSED_NOTE = "Rendering is paused while the starting image is made; it resumes when the picture is done."
 INTERRUPTED = "Interrupted: the app stopped while the starting image was made."
-NO_IMAGE_MODEL = f"No image model is installed. {detect.IMAGE_MODEL_DOWNLOADS}."
-NO_T2I = (f"Making a picture from words needs {detect.KLEIN_LABEL} (Qwen-Image-Edit only edits pictures). "
-          f"{detect.KLEIN_DOWNLOAD}.")  # fmt: skip
+NO_IMAGE_MODEL = (f"No image model is installed: making the picture asks to download one ({detect.KLEIN_LABEL}); your "
+                  f"own image-edit model (a diffusers folder) goes in {detect.OWN_IMAGE_MODEL_PLACE}")  # fmt: skip
+NO_T2I = (f"Making a picture from words needs {detect.KLEIN_LABEL} (Qwen-Image-Edit only edits pictures): Generate "
+          "asks to download it.")  # fmt: skip
+NO_CUTOUT = ("The actors' photos are set to be cut out, but the background-removal model (BiRefNet) is not installed: "
+             "press Generate again to download it, or choose Original photos in the Cast.")  # fmt: skip
+KLEIN_MODEL = "flux2-klein-4b"  # W16: what Generate and Fit's outpaint download (models/downloads.py)
+OUTPAINT_MODEL = "flux2-klein-4b-outpaint"
+CUTOUT_MODEL = "birefnet"
 
 
 class StartRejected(ValueError):
@@ -372,6 +378,33 @@ class StartImageRunner:
     def _stored(self) -> dict[str, Any]:
         return self._store.load_preferences() if self._store is not None else self._preferences
 
+    def models_needed(self, mode: str, fit_mode: str | None = None, actors: Sequence[str] = ()) -> tuple[str, ...]:
+        """W16: the models ``mode`` needs that are not installed: Generate FLUX.2 [klein] (the one model that makes a
+        picture from words) and, with actors whose photos are set to be cut out, BiRefNet; Fit's outpaint klein and
+        its outpaint LoRA (the green-border path); Fit's blurred sides none."""
+        found = self._scan(self.settings)
+        picks = jobs.image_picks(self._stored())
+        names: list[str] = []
+        if mode == FIT:
+            if (BLURRED if fit_mode is None else fit_mode) != OUTPAINT:
+                return ()
+            if self.fit_green:
+                if green_choice(found, picks) is None:
+                    if not found.ranked_models((GREEN_FAMILY,)):
+                        names.append(KLEIN_MODEL)
+                    names.append(OUTPAINT_MODEL)  # counted only when its file is missing
+            elif choose_for(found, FIT, picks, False)[0] is None:
+                names.append(KLEIN_MODEL)
+            return tuple(names)
+        if mode != GENERATE:
+            return ()
+        if choose_for(found, GENERATE, picks)[0] is None:
+            names.append(KLEIN_MODEL)
+        mode_set = cutouts.normalized_mode(self._stored().get(cutouts.PREFERENCE_KEY))
+        if actors and mode_set == cutouts.CUTOUT and self._cutout_model(self.settings).path is None:
+            names.append(CUTOUT_MODEL)
+        return tuple(names)
+
     def choose(self, mode: str) -> tuple[detect.Chosen | None, list[str], str | None]:
         """(what ``mode`` uses, notes, why nothing) under the Owner's picks (see the module)."""
         return choose_for(self._scan(self.settings), mode, jobs.image_picks(self._stored()), self.fit_green)
@@ -389,8 +422,10 @@ class StartImageRunner:
             if chosen is not None:
                 m = chosen.model
                 model = {"id": m.id, "family": m.family, "label": detect.FAMILIES[m.family].label}
+            # W16: not installed, but making the picture asks to download its model first (the page lets it be pressed).
+            download = chosen is None and why != "the image models could not be read (the log has the details)"
             out[mode] = {"available": chosen is not None, "note": why, "model": model, "notes": notes,
-                         "green": chosen is not None and chosen.outpaint is not None}  # Fit's path
+                         "green": chosen is not None and chosen.outpaint is not None, "download": download}  # fmt: skip
         return out
 
     def modes_view(self, choices: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
@@ -801,11 +836,10 @@ class StartImageRunner:
             return plan | {"used": None}
         if mode == cutouts.CUTOUT:
             state = self._cutout_model(self.settings)
-            if state.path is None:
-                plan.update(used=cutouts.ORIGINAL, reason=state.reason)
-            else:
-                live.cut_model = state
-                plan["model"] = state.id
+            if state.path is None:  # W16: never the original photos instead (Generate asked for the model)
+                raise StartRejected(f"{NO_CUTOUT} ({state.reason})")
+            live.cut_model = state
+            plan["model"] = state.id
         return plan
 
     def _actor_picture(self, actor_id: str, dest: Path) -> tuple[sources.SourcePhoto, Path, dict[str, Any]]:

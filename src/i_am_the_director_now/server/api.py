@@ -187,6 +187,7 @@ from i_am_the_director_now.media.export import (
 from i_am_the_director_now.server import (
     routes_cast,
     routes_diagnostics,
+    routes_downloads,
     routes_media,
     routes_page,
     routes_queue,
@@ -410,6 +411,7 @@ def create_app(
     routes_timeline.register(app, context)
     routes_media.register(app, context)
     routes_diagnostics.register(app, context)
+    routes_downloads.register(app, context)
 
     if dist.is_dir():
         app.mount("/", StaticFiles(directory=dist), name="web")

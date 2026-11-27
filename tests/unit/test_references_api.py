@@ -132,7 +132,7 @@ def test_references_with_the_starting_image_are_stored_described_recorded_and_se
         (1, "subject", "Anna", "ok"), (2, "background", "Kitchen", "ok")]  # fmt: skip
     assert view["implicit"] is False and view["attached"] is False and view["editable"] is True
     # Post-S13 I5: the status line is identity hold's; this rig loads no reference adapter.
-    assert view["status"].startswith("Identity hold is unavailable: No reference adapter is installed.")
+    assert view["status"].startswith("Identity hold is unavailable: No reference adapter is installed:")
     assert view["identity_hold"]["available"] is False and view["identity_hold"]["active"] is False
     for slot in view["slots"]:  # stored as managed uploads without metadata, never cropped
         still = client.get(slot["url"])

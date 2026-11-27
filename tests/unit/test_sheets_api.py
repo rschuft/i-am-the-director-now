@@ -45,6 +45,7 @@ class SheetRig(TrainRig):
 
         runtime.sheets = jobs.SheetRunner(settings, library, runtime, spawn=spawn, scan=lambda s: detect.scan(self.slot),
                                           poll_s=0.01, store=runtime.store)  # fmt: skip
+        fakes.original_photos(runtime.sheets)  # no BiRefNet in this rig: the Owner's choice (W16)
         return runtime
 
 
@@ -119,8 +120,8 @@ def test_the_sheet_photos_setting_through_the_api(tmp_path) -> None:
     with _client(rig) as c:
         assert c.get("/").status_code == 200
         sources = c.get("/api/cast").json()["sheets"]["sources"]
-        assert sources["mode"] == "cutout" == sources["default"] and not sources["available"]  # C2f: the default
-        assert "use the original photos" in sources["note"]
+        assert sources["mode"] == "original" and sources["default"] == "cutout" and not sources["available"]  # the rig's
+        assert "asks to download it first" in sources["note"]  # W16: never "use the original photos" silently
         r = c.put("/api/cast/sheets/sources", json={"mode": "original"})
         assert r.status_code == 200, r.text
         assert r.json()["sheets"]["sources"]["mode"] == "original"
@@ -129,13 +130,12 @@ def test_the_sheet_photos_setting_through_the_api(tmp_path) -> None:
         assert r.status_code == 200 and rig.runtime.store.load_preferences()["sheet_sources"] == "cutout"
         assert c.put("/api/cast/sheets/sources", json={"mode": "grey"}).status_code == 422
         assert c.put("/api/cast/sheets/sources", json={"mode": "cutout", "x": 1}).status_code == 422
-        aid = _ready_actor(c, photos=1)["actor_id"]  # without the model the job uses the photos as they are
+        aid = _ready_actor(c, photos=1)["actor_id"]  # without the model (and no download service in this rig) ...
         assert c.post(f"/api/cast/actors/{aid}/sheet/views/face/redo").status_code == 202
         view = _wait_sheet(c)
-        assert "The original photos were used: " in view["sheets"]["last"][aid]["message"]
-        face = _actor(view, aid)["sheet"]["views"][0]
-        assert face["sources_mode"] == "original" and face["sources_reason"]
-        assert [d.args[-3] for d in rig.drivers] == ["render"]
+        last = view["sheets"]["last"][aid]  # ... the job fails plainly: never the original photos instead (W16)
+        assert last["state"] == "failed" and jobs.NO_CUTOUT in last["message"]
+        assert rig.drivers == []
 
 
 def test_redo_renders_one_view_again_and_makes_the_sheet_a_draft(tmp_path) -> None:

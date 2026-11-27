@@ -53,7 +53,7 @@ from typing import Any
 
 from i_am_the_director_now.models.formats import FormatError, read_safetensors_header
 from i_am_the_director_now.models import layout
-from i_am_the_director_now.models.manifest import FLUX2_KLEIN, QWEN_IMAGE_EDIT, fetch_command, system_download_note
+from i_am_the_director_now.models.manifest import FLUX2_KLEIN, QWEN_IMAGE_EDIT
 
 LTX_FAMILY = layout.LTX_FAMILY
 # Where the Owner puts a LoRA or image model by hand, as the messages name it (from the layout, never
@@ -63,11 +63,12 @@ IMAGE_LORA_PLACE = layout.place(layout.OVERRIDE, layout.IMAGE, "<model>", layout
 OWN_IMAGE_MODEL_PLACE = layout.place(layout.OVERRIDE, layout.IMAGE, "<name>")
 KLEIN_LABEL = layout.BASES[FLUX2_KLEIN.name].label
 QWEN_EDIT_LABEL = layout.BASES[QWEN_IMAGE_EDIT.name].label
-KLEIN_DOWNLOAD = system_download_note(KLEIN_LABEL, FLUX2_KLEIN)
+# W16: the app downloads a missing system model, after asking, when an operation needs it (no terminal command).
+KLEIN_DOWNLOAD = f"the app downloads {KLEIN_LABEL}, after asking, when something needs it"
 IMAGE_MODEL_DOWNLOADS = (
-    f"{KLEIN_LABEL} and {QWEN_EDIT_LABEL} are system downloads: fetch one with {fetch_command(FLUX2_KLEIN)} "
-    f"(or --bundle {QWEN_IMAGE_EDIT.name}; they go into {layout.place(layout.SYSTEM, layout.IMAGE, '<model>')}); "
-    f"your own image-edit model (a diffusers folder) goes in {OWN_IMAGE_MODEL_PLACE}"
+    f"the app downloads {KLEIN_LABEL}, after asking, when something needs an image model (it goes into "
+    f"{layout.place(layout.SYSTEM, layout.IMAGE, '<model>')}); your own image-edit model (a diffusers folder) goes in "
+    f"{OWN_IMAGE_MODEL_PLACE}"
 )
 
 IMAGE_SLOT = "image"

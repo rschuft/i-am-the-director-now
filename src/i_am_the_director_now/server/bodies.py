@@ -19,6 +19,7 @@ class SceneBody(BaseModel):
     instruction: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
     direct: bool = False  # the director switch is off: the instruction is the LTX prompt as typed
     hold: StrictBool | None = None  # the direction's hold toggle (None: the scene's "Hold" switch decides)
+    download: StrictBool | None = None  # W16: the Owner's answer to downloading the models it needs (None: ask)
 
 
 class RedoBody(BaseModel):
@@ -29,6 +30,7 @@ class RedoBody(BaseModel):
     instruction: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
     direct: bool = False
     hold: StrictBool | None = None  # the latest segment only (an earlier one keeps its own end)
+    download: StrictBool | None = None  # W16: the Owner's answer to downloading the models it needs (None: ask)
 
 
 class QueueRemoveBody(BaseModel):
@@ -77,6 +79,7 @@ class TakeBody(BaseModel):
 class HoldBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: StrictBool
+    download: StrictBool | None = None  # W16: the Owner's answer to downloading the models it needs (None: ask)
 
 
 class DeleteBody(BaseModel):
@@ -90,6 +93,7 @@ class NextSceneBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     preparing: StrictBool
     hold: StrictBool = False
+    download: StrictBool | None = None  # W16: the Owner's answer to downloading the models it needs (None: ask)
 
 
 class PromptBody(BaseModel):
@@ -108,6 +112,7 @@ class IdentityHoldBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: StrictBool
     mechanism: StrictStr | None = None  # "ingredients" | "msr" (None: keep the current choice)
+    download: StrictBool | None = None  # W16: the Owner's answer to downloading the models it needs (None: ask)
 
 
 class ToneHoldBody(BaseModel):
@@ -201,6 +206,7 @@ class SheetMakeBody(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     outfit: StrictStr | None = Field(default=None, max_length=400)
+    download: StrictBool | None = None  # W16: the Owner's answer to downloading the models it needs (None: ask)
 
 
 class SheetRedoBody(BaseModel):
@@ -210,6 +216,7 @@ class SheetRedoBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     face: StrictStr | None = Field(default=None, max_length=64)
     outfit: StrictStr | None = Field(default=None, max_length=64)
+    download: StrictBool | None = None  # W16: the Owner's answer to downloading the models it needs (None: ask)
 
 
 class BackgroundsBody(BaseModel):
@@ -217,6 +224,13 @@ class BackgroundsBody(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     mode: Literal["keep", "grey", "varied", "mask", "face"]  # mask; face: the face and the hair only
+
+
+class AnswerBody(BaseModel):
+    """W16: the Owner's answer to a question that has no request of its own (start a scene again, face detection)."""
+
+    model_config = ConfigDict(extra="forbid")
+    download: StrictBool | None = None  # W16: the Owner's answer to downloading the models it needs (None: ask)
 
 
 class TrainBody(BaseModel):

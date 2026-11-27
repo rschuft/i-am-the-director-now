@@ -160,6 +160,7 @@ def add_cast_variants(variants: dict[str, tuple[tuple[str, str], ...]],
 def official_problem(exc: BaseException) -> str:
     """The plain reason an official-transformer bundle could not be selected (no paths)."""
     first = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+    first = first.split(" Run: ")[0]  # W16: page-facing, no terminal command (a scene start asks to download it)
     first = re.sub(r"[A-Za-z]:\\\S*|/\S+", "<path>", first)[:200]
     return f"{scene_models.NOT_INSTALLED} ({first})"
 

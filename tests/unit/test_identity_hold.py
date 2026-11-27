@@ -141,7 +141,7 @@ def test_reference_prompt_names_each_slot() -> None:
 
 def test_status_lines() -> None:
     assert refs.identity_hold_status(True, False, UNAVAILABLE_NO_ADAPTER).startswith(
-        "Identity hold is unavailable: No reference adapter is installed.")
+        "Identity hold is unavailable: No reference adapter is installed:")
     assert refs.identity_hold_status(True, True, "x").startswith("Identity hold is on")
     assert refs.identity_hold_status(False, True, "x").startswith("Identity hold is off")
 

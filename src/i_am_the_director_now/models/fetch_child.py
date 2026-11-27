@@ -5,6 +5,8 @@
   failure fails the download): the same pins, size and SHA-256 verification in the staging folder, the same move into
   place, lock and verified-manifest update as ``models fetch``. The Hub library finds the account's credentials by its
   own defaults; nothing here reads, logs or passes them.
+* **URL files** (W16): a model that is not on the Hub (the face detector, from the OpenCV Zoo) is fetched the same way:
+  into its folder's staging folder, its size and SHA-256 verified there, then one rename into place.
 * **Events.** JSON lines appended to ``events.jsonl``: ``downloading`` (a file starts: bundle, path, bytes),
   ``progress`` (``done`` bytes of that file, read from its staging folder about twice a second), ``verifying``,
   ``verified``, ``failed`` (bundle, ``kind``: ``access`` / ``network`` / ``mismatch`` / ``space`` / ``failed``, and
@@ -15,10 +17,12 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import sys
 import threading
 import time
+import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -107,6 +111,45 @@ class _Progress:
         self._thread.join(5.0)
 
 
+URL_TIMEOUT_S = 120.0  # a ceiling on one stalled read, not an estimate
+
+
+def fetch_url(item: dict[str, Any], progress: Callable[[dict[str, Any]], None],
+              opener: Callable[..., Any] = urllib.request.urlopen) -> None:  # fmt: skip
+    """Fetch one URL file (``name``, ``url``, ``path``, ``bytes``, ``sha256``, ``folder``) into its folder's staging
+    folder, verify it there and move it into place (raises :class:`downloader.ModelAssetError`). Already there and
+    verified: nothing is fetched."""
+    folder = Path(item["folder"])
+    target = folder / item["path"]
+    locked = downloader.LockedFile(item["path"], int(item["bytes"]), str(item["sha256"]), downloader.VERIFIED)
+    if downloader.check_file(target, locked) is None:
+        progress({"event": "verified", "bundle": item["name"], "path": item["path"], "bytes": 0})
+        return
+    downloader.clear_staging(folder)
+    staging = downloader.staging_dir(folder)
+    staging.mkdir(parents=True, exist_ok=True)
+    staged = staging / item["path"]
+    progress({"event": "downloading", "bundle": item["name"], "path": item["path"], "bytes": int(item["bytes"]),
+              "staging": str(staging)})  # fmt: skip
+    try:
+        with opener(item["url"], timeout=URL_TIMEOUT_S) as response, open(staged, "wb") as out:
+            while block := response.read(1 << 16):
+                out.write(block)
+    except OSError as exc:
+        downloader.clear_staging(folder)
+        if getattr(exc, "errno", None) == errno.ENOSPC:
+            raise downloader.InsufficientDiskSpaceError(f"{item['name']}: the disk filled up") from None
+        raise downloader.ModelNetworkError(f"{item['url']}: {type(exc).__name__}: {exc}") from None
+    progress({"event": "verifying", "bundle": item["name"], "path": item["path"], "bytes": int(item["bytes"])})
+    problem = downloader.check_file(staged, locked)
+    if problem is not None:
+        downloader.clear_staging(folder)
+        raise downloader.DownloadMismatchError(f"{item['url']}: downloaded bytes do not match the pin ({problem})")
+    downloader.place_verified(staged, target)
+    downloader.clear_staging(folder)
+    progress({"event": "verified", "bundle": item["name"], "path": item["path"], "bytes": int(item["bytes"])})
+
+
 def main(argv: list[str] | None = None, *, hub: Any = None, every_s: float = PROGRESS_EVERY_S) -> int:
     """``hub``: the Hub client (default: ``huggingface_hub``'s; a test hands in its own)."""
     args = sys.argv[1:] if argv is None else argv
@@ -117,8 +160,9 @@ def main(argv: list[str] | None = None, *, hub: Any = None, every_s: float = PRO
     request = json.loads(Path(args[0]).read_text(encoding="utf-8"))
     events = Events(Path(args[1]))
     specs = [spec_from_json(s) for s in request["bundles"]]
+    urls = list(request.get("urls") or [])
     log: Callable[[str], None] = lambda line: print(line, flush=True)  # noqa: E731
-    if hub is None:
+    if hub is None and specs:
         downloader.configure_hub_environment(Path(request["hub_cache"]))
         from huggingface_hub.utils import disable_progress_bars
 
@@ -130,10 +174,22 @@ def main(argv: list[str] | None = None, *, hub: Any = None, every_s: float = PRO
         events.emit("failed", bundle=spec.name, kind=exc.kind, detail=str(exc)[:1000])
 
     started = time.perf_counter()
+    code = downloader.EXIT_OK
     try:
-        code = downloader.run_fetch(specs, lock_path=Path(request["lock"]), downloaded_root=Path(request["downloaded_root"]),
-                                    manifest_path=Path(request["manifest"]), hub=hub, log=log, error=log, required=True,
-                                    progress=progress, failed=failed)  # fmt: skip
+        if specs:
+            code = downloader.run_fetch(specs, lock_path=Path(request["lock"]),
+                                        downloaded_root=Path(request["downloaded_root"]),
+                                        manifest_path=Path(request["manifest"]), hub=hub, log=log, error=log,
+                                        required=True, progress=progress, failed=failed)  # fmt: skip
+        for item in urls if code == downloader.EXIT_OK else ():
+            try:
+                fetch_url(item, progress)
+                log(f"[models] {item['name']}: {item['path']} verified ({item['bytes']} bytes)")
+            except downloader.ModelAssetError as exc:
+                events.emit("failed", bundle=item["name"], kind=exc.kind, detail=str(exc)[:1000])
+                log(f"[models] {item['name']}: ERROR: {exc}")
+                code = exc.exit_code
+                break
     finally:
         progress.stop()
     events.emit("done", code=code, s=round(time.perf_counter() - started, 2), torch_loaded="torch" in sys.modules)

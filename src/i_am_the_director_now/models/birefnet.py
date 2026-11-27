@@ -30,7 +30,9 @@ MODEL_FILE = BIREFNET.files[0]
 INPUT_SIZE = (1024, 1024)  # the General model's training resolution (width, height)
 MEAN = (0.485, 0.456, 0.406)  # ImageNet normalization, as upstream's preprocessing
 STD = (0.229, 0.224, 0.225)
-FETCH_HINT = "run scripts\\bootstrap.ps1 -Models (or .venv\\Scripts\\python.exe -I -m i_am_the_director_now.models fetch)"
+# What a page-facing reason says (W16: the app downloads it, after asking, when an operation needs it; the doctor keeps
+# the fetch command as a fallback).
+FETCH_HINT = "the app asks to download it when something needs it"
 
 
 @dataclass(frozen=True)

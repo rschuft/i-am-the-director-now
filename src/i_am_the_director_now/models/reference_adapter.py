@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.models.formats import FormatError, read_safetensors_header
-from i_am_the_director_now.models.manifest import LTX_LICON, system_download_note
+from i_am_the_director_now.models.manifest import LTX_LICON  # noqa: F401 - the bundle the app downloads
 
 MODE_MSR = "msr"
 METHOD = "Licon MSR (Multiple Subject Reference) for LTX-2.5"
@@ -49,7 +49,8 @@ SLOT_TIME_OFFSETS = "pic1_based_negative_time"
 SLOT_EMBEDDING_TYPE = "fourier_mlp"
 # Licon MSR V2 is a system download (manifest LTX_LICON), not a file the Owner places.
 UNAVAILABLE_NO_ADAPTER = (
-    f"No reference adapter is installed. {system_download_note('Licon MSR V2', LTX_LICON)}; then restart the app."
+    "No reference adapter is installed: turning identity hold on asks to download Licon MSR V2, and it is used without "
+    "restarting the app."
 )
 
 

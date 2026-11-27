@@ -188,9 +188,9 @@ def test_the_runner_stores_into_the_library(site) -> None:
     cast, sheets, actor, _, tmp = site
     slot = fakes.image_slot(tmp / "models")
     settings = type("S", (), {"venv_dir": tmp, "logs_dir": tmp / "logs", "models_overrides_dir": slot.parent})()
-    runner = jobs.SheetRunner(settings, sheets, fakes.Host(), spawn=fakes.spawner(), poll_s=0.01,
-                              cutout_installed=fakes.no_cutout_model,
-                              cutout_model=fakes.no_cutout_state)  # fmt: skip
+    runner = fakes.original_photos(jobs.SheetRunner(settings, sheets, fakes.Host(), spawn=fakes.spawner(), poll_s=0.01,
+                                                    cutout_installed=fakes.no_cutout_model,
+                                                    cutout_model=fakes.no_cutout_state))  # fmt: skip
     runner.start(actor)
     deadline = time.monotonic() + 10
     while runner.running and time.monotonic() < deadline:

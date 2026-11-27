@@ -347,9 +347,15 @@ NO_CUTOUT_MODEL = SimpleNamespace(path=None, reason="no background-removal model
 
 
 def no_cutout_state(settings):
-    """The sheet runner's ``cutout_model`` for those rigs: BiRefNet is not installed (the default "cutout" then uses
-    the original photos and says so)."""
+    """The sheet runner's ``cutout_model`` for those rigs: BiRefNet is not installed (since W16 the default "cutout"
+    then asks to download it and a job never falls back to the original photos)."""
     return NO_CUTOUT_MODEL
+
+
+def original_photos(runner):
+    """A rig without BiRefNet whose Owner chose the original photos (W16: never a silent fall-back to them)."""
+    runner.set_sources_mode("original")
+    return runner
 
 
 class Host:

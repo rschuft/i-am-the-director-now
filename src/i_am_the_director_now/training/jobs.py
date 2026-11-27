@@ -54,6 +54,7 @@ from typing import Any, Protocol
 
 from i_am_the_director_now.childproc import ManagedChild, child_environment, crash_excerpt, describe_exit_code
 from i_am_the_director_now.media import cache_policy
+from i_am_the_director_now.models.downloads import TRAINING as TRAINING_OP
 from i_am_the_director_now.persistence.training import TERMINAL, TrainingRows
 from i_am_the_director_now.training import backgrounds, dataset, export, health, recipe
 
@@ -243,9 +244,9 @@ class TrainingRunner:
         self._closed = False
         self.recovered = self._recover()
         if downloads is None:  # the models a training needs, downloaded after the Owner says yes
-            from i_am_the_director_now.training.downloads import ModelDownloads
+            from i_am_the_director_now.models.downloads import ModelDownloads
 
-            downloads = ModelDownloads(settings)
+            downloads = ModelDownloads(settings)  # the app passes its shared service (models/downloads.py)
         self.downloads = downloads
 
     # -- lifecycle -------------------------------------------------------------------------------
@@ -669,11 +670,12 @@ class TrainingRunner:
             if busy:
                 raise TrainingRejected(busy)
             mode = self.background_mode()
-            offer = self.downloads.offer(mode)
+            offer = self.models_offer(mode)
             if offer is not None:
                 if not download or not offer["enough_space"]:
                     raise ModelsNeeded(offer)
-                return {"download": self.downloads.start(actor_id, actor["name"], mode, self._downloaded)}
+                return {"download": self.downloads.start(TRAINING_OP, lambda: self._downloaded(actor_id), mode=mode,
+                                                         key=actor_id, who=actor["name"])}  # fmt: skip
             job_id = f"train_{uuid.uuid4().hex[:16]}"
             self.rows.insert(job_id, actor_id, recipe.recipe_summary(self.steps))
             live = _Live(job_id, actor_id, actor["name"], actor["trigger"], total=self.steps)
@@ -682,6 +684,10 @@ class TrainingRunner:
             self._thread.start()
             _log.info("training job %s started", job_id)
             return self.job_view(live)
+
+    def models_offer(self, mode: str) -> dict[str, Any] | None:
+        """The question Train asks when a training with background setting ``mode`` needs models (None: none)."""
+        return self.downloads.offer(TRAINING_OP, mode=mode)
 
     def _downloaded(self, actor_id: str) -> None:
         """Every model the training needed verified: start it as Train would have (raises TrainingRejected)."""

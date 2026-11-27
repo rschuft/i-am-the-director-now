@@ -145,3 +145,102 @@ def make_downloads(settings, hub: FakeHub, *, quota: int = 0, free: int = 10**15
 
     env = child_environment(drop_names=("PYTHONPATH", "PYTHONHOME"), extra={"CUDA_VISIBLE_DEVICES": "-1"})
     return ModelDownloads(settings, REQUIREMENTS, child_args=args, env=env, disk_free=lambda p: free, poll_s=0.02)
+
+
+# --- W16: one fixture model per operation (the shared download service) --------------------------------------------
+#
+# Shaped like the app's requirements (``models/downloads.py`` ``app_requirements``): the same names (the gates ask for
+# them by name), the same operations, each a small file from the fake Hub; the face detector is a URL file served by
+# the same server. A model is "installed" when its file is at its place (the fetch verified it).
+
+
+def _app_spec(name: str, path: str, target: str | None = None, gated: bool = False) -> BundleSpec:
+    return BundleSpec(name, name, f"org/{name}", REV, (path,), gated=gated, optional=True, target=target, on_request=True)
+
+
+APP_SPECS = {
+    "duration-head": _app_spec("duration-head", "model_patches/head-fixture.safetensors"),
+    "birefnet": _app_spec("birefnet", "model.safetensors"),
+    "flux2-klein-4b": _app_spec("flux2-klein-4b", "transformer/klein-fixture.safetensors", "image/flux2-klein-4b"),
+    "flux2-klein-4b-outpaint": _app_spec("flux2-klein-4b-outpaint", "outpaint-fixture.safetensors",
+                                         "image/flux2-klein-4b/lora/outpaint"),
+    "licon-msr-v2": _app_spec("licon-msr-v2", "msr-fixture.safetensors", "video/ltx-2.5/lora/licon-msr-v2"),
+    "ic-lora-ingredients": _app_spec("ic-lora-ingredients", "ingredients-fixture.safetensors",
+                                     "video/ltx-2.5/lora/ic-lora-ingredients", gated=True),
+    "ltx": _app_spec("ltx", "transformer/official-fixture.safetensors", "video/ltx-2.5"),
+}  # fmt: skip
+APP_OPERATIONS = {"duration-head": ("length",), "birefnet": ("sheet", "generate"),  # training: W11's fixture-bg
+                  "flux2-klein-4b": ("hold", "sheet", "generate", "fit"), "flux2-klein-4b-outpaint": ("fit",),
+                  "licon-msr-v2": ("identity",), "ic-lora-ingredients": ("identity",), "ltx": ("scene-model",),
+                  "face-detector": ("detection",)}  # fmt: skip
+DETECTOR_FILE = "face-fixture.onnx"
+ZOO_PATH = f"zoo/{DETECTOR_FILE}"
+
+
+def app_bytes(name: str) -> bytes:
+    return f"{name}-fixture-".encode() * 90_000  # 1.5-2.5 MB: its progress shows in MB
+
+
+def app_path(settings, name: str) -> Path:
+    if name == "face-detector":
+        return Path(settings.models_downloaded_dir) / "face-detector" / DETECTOR_FILE
+    spec = APP_SPECS[name]
+    return Path(settings.models_downloaded_dir).joinpath(*spec.directory.split("/"), *spec.files[0].split("/"))
+
+
+def installed(settings, name: str) -> bool:
+    path = app_path(settings, name)
+    return path.is_file() and path.stat().st_size == len(app_bytes(name))
+
+
+def install(settings, name: str) -> None:
+    """A model already on disk (as a download would have left it)."""
+    path = app_path(settings, name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(app_bytes(name))
+
+
+def write_app_lock(settings) -> None:
+    """The fixture lock: W11's two training models and one model per W16 operation."""
+    write_lock(settings)
+    lock = ModelLock.load(Path(settings.models_lock_file))
+    for name, spec in APP_SPECS.items():
+        data = app_bytes(name)
+        f = LockedFile(spec.files[0], len(data), hashlib.sha256(data).hexdigest(), METADATA_ONLY)
+        lock.bundles[name] = LockedBundle(spec.label, spec.repo_id, REV, spec.gated, (f,))
+    lock.save(Path(settings.models_lock_file))
+
+
+def serve_app_models(hub: FakeHub) -> None:
+    for name, spec in APP_SPECS.items():
+        hub.files[f"{spec.repo_id}/resolve/{REV}/{spec.files[0]}"] = app_bytes(name)
+    hub.files[ZOO_PATH] = app_bytes("face-detector")
+
+
+def app_requirements(hub: FakeHub) -> tuple:
+    from i_am_the_director_now.models.downloads import Requirement, UrlFile
+
+    data = app_bytes("face-detector")
+    out = [Requirement(spec, f"Fixture {name}", lambda s, n=name: not installed(s, n), operations=APP_OPERATIONS[name])
+           for name, spec in APP_SPECS.items()]  # fmt: skip
+    out.append(Requirement(None, "Fixture face detector", lambda s: not installed(s, "face-detector"),
+                           operations=APP_OPERATIONS["face-detector"],
+                           url=UrlFile("face-detector", f"{hub.base}/{ZOO_PATH}", DETECTOR_FILE, len(data),
+                                       hashlib.sha256(data).hexdigest(),
+                                       lambda s: Path(s.models_downloaded_dir) / "face-detector")))  # fmt: skip
+    return (*REQUIREMENTS, *out)
+
+
+def make_app_downloads(settings, hub: FakeHub, *, quota: int = 0, free: int = 10**15):
+    """The app's shared download service over every fixture model, its child pointed at the fake Hub."""
+    from i_am_the_director_now.models.downloads import ModelDownloads as AppDownloads
+
+    serve_app_models(hub)
+    write_app_lock(settings)
+
+    def args(request: Path, events: Path) -> list[str]:
+        return [sys.executable, "-I", str(HERE / "fake_hub_child.py"), hub.base, str(quota), str(request), str(events)]
+
+    env = child_environment(drop_names=("PYTHONPATH", "PYTHONHOME"), extra={"CUDA_VISIBLE_DEVICES": "-1"})
+    return AppDownloads(settings, app_requirements(hub), child_args=args, env=env, disk_free=lambda p: free,
+                        poll_s=0.02)  # fmt: skip
