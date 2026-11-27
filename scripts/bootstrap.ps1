@@ -255,7 +255,7 @@ function Install-LlamaCpp($Pin) {
 
 function Resolve-FFmpeg([string]$Override) {
     # W17: an existing FFmpeg of the pinned version with the required encoders (-FFmpegDir, the recorded folder,
-    # .local	oolsfmpeg, the pinned default_dir, PATH), else the pinned archive downloaded, verified and its two
+    # .local\tools\ffmpeg, the pinned default_dir, PATH), else the pinned archive downloaded, verified and its two
     # binaries verified against their pins before they run (i_am_the_director_now/media/ffmpeg_setup.py).
     $ffmpegArgs = @('-I', '-m', 'i_am_the_director_now.media.ffmpeg_setup', '--repo', $Repo)
     if ($Override) { $ffmpegArgs += @('--dir', $Override) }
