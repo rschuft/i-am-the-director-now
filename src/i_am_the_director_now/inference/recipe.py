@@ -261,7 +261,7 @@ INGREDIENTS_OFFERED = True
 INGREDIENTS_EXPERIMENTAL = True
 INGREDIENTS_PREFERRED = False
 INGREDIENTS_WITHHELD = ("Identity hold through a reference sheet (IC-LoRA Ingredients) is not offered: it has not "
-                        "passed its measurement (I7).")
+                        "passed its measurement.")
 INGREDIENTS_CAVEAT = ("Experimental: measured only with single-view sheets (one photo per person), the renders "
                       "reproduced the sheet's panel layout instead of using it as a reference. Off by default; to be "
                       "re-measured with multi-view cast sheets.")

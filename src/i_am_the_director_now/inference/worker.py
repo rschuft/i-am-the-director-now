@@ -230,7 +230,8 @@ def find_duration_head():
     try:
         return find_head(load_settings())
     except Exception as exc:  # noqa: BLE001 - the head is optional: the app renders the fallback length
-        return HeadState(None, f"the duration head could not be checked: {type(exc).__name__}: {exc}"[:300])
+        log.warning("duration head check failed: %s: %s", type(exc).__name__, exc)
+        return HeadState(None, "the duration head could not be checked (the GPU worker log has the details)")
 
 
 _EOF = object()
@@ -498,7 +499,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--generation", type=int, required=True)
     parser.add_argument("--bundle-id", required=True)
     parser.add_argument("--allow-root", action="append", required=True, help="managed media root (repeatable)")
-    parser.add_argument("--warm-up", action="store_true", help="warm the engine right after ready (post-S13 W1)")
+    parser.add_argument("--warm-up", action="store_true", help="warm the engine right after ready")
     return parser.parse_args(argv)
 
 

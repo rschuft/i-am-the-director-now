@@ -150,7 +150,7 @@ def test_frame_upload_falls_back_to_the_centre_and_says_why(tmp_path) -> None:
         raise RuntimeError("model")
 
     failed, _ = anchors.frame_upload(source, W, H, detector=SimpleNamespace(detect=broken))
-    assert failed.reason == "center" and failed.note == "face detection failed: RuntimeError"
+    assert failed.reason == "center" and failed.note == "face detection failed: the picture is centred"  # W4: no class name
     face = SimpleNamespace(x=200.0, y=60.0, w=150.0, h=190.0)
     found, faces = anchors.frame_upload(source, W, H, detector=SimpleNamespace(detect=lambda image: [face]))
     assert found.reason == "faces" and faces == [face] and found.offset < found.limit // 2

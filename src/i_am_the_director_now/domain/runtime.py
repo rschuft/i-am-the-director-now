@@ -1368,7 +1368,7 @@ class SceneRuntime:
         result = record.result
         info = self.media.inspect_published(result.bundle_id) if result.bundle_id else None
         if info is None or not result.next_anchor_id or info.anchor_sha256 != result.next_anchor_sha256:
-            raise SubmissionRejected(f"the media of revision {record.revision} is missing or does not verify")
+            raise SubmissionRejected(f"the video of direction #{record.revision} is missing or does not verify")
         match = re.fullmatch(r"anchor_(\d+)", result.next_anchor_id)
         source = "upload" if record.kind is RevisionKind.LITERAL_ANCHOR else "render_last_frame"
         return AnchorInfo(result.next_anchor_id, info.anchor_sha256, os.path.realpath(info.anchor_path),
@@ -1736,7 +1736,8 @@ class SceneRuntime:
             try:
                 stills = self.stills.view()
             except Exception as exc:  # noqa: BLE001 - display only
-                stills = {"available": False, "note": f"the image slot could not be read: {type(exc).__name__}"}
+                _log.warning("end-frame hold view: %s: %s", type(exc).__name__, exc)
+                stills = {"available": False, "note": "the image-edit model could not be read (the log has the details)"}
         available = bool(stills and stills.get("available"))
         return {
             "label": end_hold.LABEL, "tooltip": end_hold.TOOLTIP, "experimental": end_hold.EXPERIMENTAL, "enabled": enabled,
@@ -1887,7 +1888,8 @@ class SceneRuntime:
                 **({"end_state_guides": list(guides)} if guides else {})})  # fmt: skip
         except Exception as exc:  # noqa: BLE001
             self._hold_stills.discard_work(job.job_id)
-            return release(end_hold.STILL_FAILED, f"the still could not be stored: {type(exc).__name__}: {exc}"[:500],
+            _log.warning("end still not stored: %s: %s", type(exc).__name__, exc)
+            return release(end_hold.STILL_FAILED, "the still could not be stored (the log has the details)",
                            timings=timings, **said)  # fmt: skip
         still.update(path=str(path), sha256=sha, width=width, height=height)
         return str(path), end_hold.record(held=True, **base, still=still, timings=timings, **said)
@@ -3117,8 +3119,9 @@ class SceneRuntime:
         try:
             result = predict(LengthRequest(job.job_id, job.gpu_bundle_id, prompt, fps), timeout_s=self.render_timeout_s)
         except Exception as exc:  # noqa: BLE001 - the fallback length; the render goes on
+            _log.warning("length prediction failed: %s: %s", type(exc).__name__, exc)
             return chosen(fallback, "fallback", predicted_s=None,
-                          reason=f"the prediction failed: {type(exc).__name__}: {exc}"[:500])  # fmt: skip
+                          reason="the prediction failed (the log has the details)")  # fmt: skip
         if result.seconds is None:
             return chosen(fallback, "fallback", predicted_s=None, reason=result.failure, head=result.head,
                           ms=round(result.ms, 1))  # fmt: skip
@@ -3355,7 +3358,8 @@ class SceneRuntime:
         try:
             sheet = self._sheets.sheet(sources, job.profile.width, job.profile.height)
         except (OSError, ValueError) as exc:
-            reason = f"the reference sheet could not be built: {type(exc).__name__}"
+            _log.warning("reference sheet not built: %s: %s", type(exc).__name__, exc)
+            reason = "the reference sheet could not be built (the log has the details)"
             return None, refs.recipe_record(mode="none", identity_hold=True, available=True, reason=reason)
         composed = sheets.two_part_prompt(sources, job.prompt, refs.MAX_PROMPT_CHARS)
         if composed is None:
@@ -3407,6 +3411,7 @@ class SceneRuntime:
 
 
 _startup_log = logging.getLogger("i_am_the_director_now.startup")
+_log = logging.getLogger("i_am_the_director_now.runtime")  # W4: what a plain note leaves out
 
 
 def warm_gpu_worker(client: Any, *, log: logging.Logger = _startup_log) -> threading.Thread:

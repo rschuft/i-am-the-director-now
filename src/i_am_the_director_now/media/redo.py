@@ -11,6 +11,7 @@ published action with ffprobe (no decode) before a body redo is accepted.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from pathlib import Path
@@ -45,7 +46,8 @@ def _tail_keyframe_problem(tools: FFmpegTools, action: Path, report_dir: Path, s
         )  # fmt: skip
         packets = json.loads(report.read_text(encoding="utf-8")).get("packets") or []
     except (FFmpegError, OSError, ValueError) as exc:
-        return f"the segment's video could not be read: {type(exc).__name__}"
+        logging.getLogger(__name__).warning("redo tail probe: %s: %s", type(exc).__name__, exc)
+        return "the segment's video could not be read"
     finally:
         report.unlink(missing_ok=True)
     try:

@@ -256,7 +256,7 @@ def test_progress_bar_director_switch_settings_and_size(edge, clips, tmp_path) -
         assert sent["prompt"] == TYPED  # what the worker process received
         page.reload()
         expect(page.get_by_test_id("director-switch")).to_have_attribute("aria-checked", "false")
-        page.locator("[data-testid=history] summary").click()
+        page.locator("[data-testid=history] summary").first.click()  # W4: an opening also has its "Model ids"
         item = page.locator(f".history-item[data-revision='{record.revision}']")
         expect(item.get_by_test_id("history-direct")).to_have_text("direct")
         expect(item).to_contain_text("Director off: sent to LTX exactly as typed.")

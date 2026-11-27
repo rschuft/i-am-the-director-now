@@ -226,7 +226,7 @@ def test_the_reference_panel_in_each_state(edge, clips, tmp_path) -> None:
             page.get_by_test_id("ref-item").nth(0).get_by_test_id("ref-remove").click()
             expect(page.get_by_test_id("ref-item")).to_have_count(count - 1)
         expect(_panel(page).locator("summary")).to_contain_text("None: the starting image is reference 1")
-        page.locator(".history summary").click()
+        page.locator(".history summary").first.click()  # W4: an opening also has its "Model ids"
         expect(page.get_by_test_id("history-references").first).to_contain_text("References changed")
         _shot(page, "i4-07-none-implicit-and-history")
         page.close()

@@ -77,7 +77,7 @@ const cases: [string, ModelGroup, boolean][] = [
       title: "Language (the director, on the CPU)",
       applies_to: "the next launch",
       components: [component("model.gguf")],
-      bundle: { planned: "director@a", loaded: "director@b", scene: null, pending: true, note: "The director runs director@b; director@a is used from the next launch." },
+      bundle: { planned: "director@a", loaded: "director@b", scene: null, pending: true, note: "The director runs other model files than these; these are used from the next launch." },
     },
     false,
   ],

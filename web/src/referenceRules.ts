@@ -41,7 +41,7 @@ export function choosableMechanisms<M extends { available: boolean }>(mechanisms
 
 /** The measured limitation shown under the switch while the adapter is available (I5 measurement). */
 export const IDENTITY_HOLD_CAVEAT =
-  "Experimental: in the I5 tests it kept the opening face closer for a few segments but did not stop faces drifting and darkening. Off by default.";
+  "Experimental: in its measurement it kept the opening face closer for a few segments but did not stop faces drifting and darkening. Off by default.";
 
 export interface LabelledRole {
   label: string;

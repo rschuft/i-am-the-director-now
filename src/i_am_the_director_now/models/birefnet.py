@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import threading
 from dataclasses import dataclass
@@ -96,7 +97,8 @@ def find_model(settings: Any) -> ModelState:
         try:
             known = _sha256(path)
         except OSError as exc:
-            return ModelState(None, f"the background-removal model could not be read: {type(exc).__name__}")
+            logging.getLogger(__name__).warning("background-removal model: %s: %s", type(exc).__name__, exc)
+            return ModelState(None, "the background-removal model could not be read")
         with _lock:
             _verified[key] = known
     if known != sha:

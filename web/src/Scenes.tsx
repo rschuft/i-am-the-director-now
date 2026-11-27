@@ -24,7 +24,7 @@ import { canRetry, interruptedNote, plainError } from "./crashRules";
 import { DeleteButton } from "./Delete";
 import { entryDeleteAction } from "./deleteRules";
 import { directionHoldDefault, HOLD_LABEL, HOLD_TOOLTIP, holdNote, holdPill } from "./holdRules";
-import { historyModelLine } from "./sceneModelRules";
+import { historyModelIds, historyModelLine } from "./sceneModelRules";
 import { lengthText, partLabel } from "./partRules";
 import { activeSlotOf, bodyNote, redoBlocked, redoKind, switchNote, takeLabel, takeOf } from "./takeRules";
 import {
@@ -640,6 +640,12 @@ function HistoryItem({
         <p className="field-note" data-testid="history-model">
           {historyModelLine(r)}
         </p>
+      )}
+      {historyModelIds(r) && (
+        <details className="history-error-details" data-testid="history-model-details">
+          <summary>Model ids</summary>
+          <pre>{historyModelIds(r)}</pre>
+        </details>
       )}
       {r.size && r.kind !== "continuation" && (
         <p className="field-note" data-testid="history-size">

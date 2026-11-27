@@ -14,6 +14,7 @@ D5 conditioning). The decision is recorded per revision (``SessionRecord.conditi
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -58,9 +59,10 @@ def choose_reference(path: str | None, sha256: str | None, anchor_id: str | None
     try:
         actual = _sha256(real)
     except OSError as exc:
-        return no_reference(f"the reference frame {anchor_id} is missing: {type(exc).__name__}"[:300])
+        logging.getLogger(__name__).warning("reference frame %s: %s: %s", anchor_id, type(exc).__name__, exc)
+        return no_reference("the scene's reference frame is missing")
     if actual != sha256:
-        return no_reference(f"the reference frame {anchor_id} does not verify (its image changed)")
+        return no_reference("the scene's reference frame does not verify (its image changed)")
     record = {
         "mode": MODE_GUIDE, "anchor_id": anchor_id, "revision": revision, "sha256": sha256,
         "bundle_id": real.parent.name, "frame_idx": recipe.REFERENCE_GUIDE_FRAME_IDX,

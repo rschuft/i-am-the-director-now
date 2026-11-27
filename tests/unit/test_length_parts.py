@@ -223,7 +223,7 @@ def scene(tmp_path):
     (0.4, 48, "duration-head", None),
     (17.0, 240, "duration-head", None),
     ("no duration head is installed", 240, "fallback", "no duration head is installed"),
-    (RuntimeError("worker gone"), 240, "fallback", "the prediction failed: RuntimeError: worker gone"),
+    (RuntimeError("worker gone"), 240, "fallback", "the prediction failed (the log has the details)"),  # W4
 ])  # fmt: skip
 def test_each_segment_renders_its_predicted_length_or_the_10_s_fallback_with_the_reason(scene, answer, frames, source,
                                                                                         reason) -> None:  # fmt: skip

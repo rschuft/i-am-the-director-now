@@ -33,6 +33,7 @@ never crops it: its long side is scaled down to at most :data:`MAX_REFERENCE_SID
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import os
 import time
@@ -276,7 +277,8 @@ def frame_upload(source: Path, width: int, height: int, *, detector: Any = None,
     try:
         faces = list(detector.detect(image))
     except Exception as exc:  # noqa: BLE001 - the centred cut still works
-        note = f"face detection failed: {type(exc).__name__}"
+        logging.getLogger(__name__).warning("face detection failed: %s: %s", type(exc).__name__, exc)
+        note = "face detection failed: the picture is centred"
         return framings.centre_framing(image.width, image.height, width, height, note=note), []
     found = framings.face_framing(image.width, image.height, width, height, [(f.x, f.y, f.w, f.h) for f in faces])
     if not faces:

@@ -231,7 +231,7 @@ def test_seeded_opening_never_commits_the_upload_as_a0() -> None:
     assert snap.epoch_status is EpochStatus.FAILED and snap.head_anchor is None and snap.head_bundle_id is None
     assert any(isinstance(e, DiscardStaging) for e in step.effects)
     assert not any(isinstance(e, PublishBundle) for e in sim.effects)
-    assert "must not commit the uploaded image as A0" in snap.record(1).error
+    assert "must not keep the uploaded image as the frame the scene continues from" in snap.record(1).error
     # The queued continuation fails with the opening; further instructions need a new upload.
     assert snap.record(r_next).status is Phase.FAILED
     with pytest.raises(SubmissionRejected):

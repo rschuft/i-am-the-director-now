@@ -197,10 +197,10 @@ def adoption_problems(record: SessionRecord, info: PublishedInfo | None, session
     upload = session.upload.sha256
     if record.kind is RevisionKind.LITERAL_ANCHOR:
         if info.kind not in _ANCHOR_KINDS or info.anchor_sha256 != upload or record.boundary_anchor_sha256 != upload:
-            problems.append("a literal A0 must be the normalized upload")
+            problems.append("an opening that is the image itself must continue from the uploaded image")
     elif record.kind is RevisionKind.SEEDED_OPENING:
         if info.kind not in _ACTION_KINDS or info.conditioning_sha256 != upload or info.anchor_sha256 == upload:
-            problems.append("a seeded opening must start from the upload and commit its last frame as A0")
+            problems.append("a seeded opening must start from the uploaded image and continue from its own last frame")
         if session.status is not EpochStatus.INITIALIZING:
             problems.append("the epoch's opening is already decided")
     else:

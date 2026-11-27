@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import threading
 from dataclasses import dataclass
@@ -96,7 +97,8 @@ def find_head(settings: Any) -> HeadState:
         try:
             known = _sha256(path)
         except OSError as exc:
-            return HeadState(None, f"the duration head could not be read: {type(exc).__name__}")
+            logging.getLogger(__name__).warning("duration head: %s: %s", type(exc).__name__, exc)
+            return HeadState(None, "the duration head could not be read")
         with _lock:
             _verified[key] = known
     if known != sha:

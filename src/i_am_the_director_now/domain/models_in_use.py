@@ -243,7 +243,7 @@ def set_pick(ctx: ModelsContext, key: str, choice: str | None) -> dict[str, str]
 
             if any(key in {detect.use_key(x, u) for u in detect.USES} | {detect.switch_key(x)}
                    for x in detect.installed(ctx.settings).loras if x.role == detect.OUTPAINT):  # fmt: skip
-                raise PickRejected("an outpaint LoRA has no switch: Fit's outpaint applies it itself (post-S13 F3)")
+                raise PickRejected("an outpaint LoRA has no switch: Fit's outpaint applies it itself")
             prefix = picks_module.LORA_USE_PREFIX if key.startswith(picks_module.LORA_USE_PREFIX) else \
                 picks_module.LORA_ON_PREFIX  # fmt: skip
             raise PickRejected(f"there is no LoRA {key[len(prefix):]!r} to switch")
@@ -350,7 +350,7 @@ def video_group(ctx: ModelsContext, *, planned: Any, loaded_id: str | None, scen
             notes.append(f"{report.reason}: the shipped default is used")
         if slot == "transformer" and is_ingredients(planned):
             notes = [n for n in notes if "disabled" not in n]
-            notes.append("a scene that uses Ingredients renders on the official LTX transformer (post-S13 I8)")
+            notes.append("a scene that uses Ingredients renders on the official LTX transformer")
         if getattr(f, "assets_from", None) is not None:  # post-S13 Q1b
             notes.append(ASSETS_NOTE)
         was = loaded_files.get(slot)
@@ -456,11 +456,11 @@ def _bundle_line(planned: str, loaded: str | None, scene: str | None, cast_bundl
         # LoRA given to no actor).
         plural = "s" if len(cast) > 1 else ""
         note = (f"The GPU worker has these files loaded, with the LoRA{plural} {', '.join(cast)} fused for the current "
-                f"segment ({loaded}): an actor's LoRA only while that actor is in the scene, a LoRA given to no actor "
-                "in every render.")  # fmt: skip
+                "segment: an actor's LoRA only while that actor is in the scene, a LoRA given to no actor in every "
+                "render.")  # fmt: skip
     else:
-        note = (f"The GPU worker has {loaded} loaded; {planned} is planned: the switch is pending until the next "
-                "scene starts (a scene never switches models midway).")  # fmt: skip
+        note = ("The GPU worker has other model files loaded than these: the switch is pending until the next scene "
+                "starts (a scene never switches models midway).")  # fmt: skip
     return {"planned": planned, "loaded": loaded, "scene": scene,
             "pending": loaded is not None and loaded != planned and base != planned_base, "note": note,
             "cast_loras": list(cast)}  # fmt: skip
@@ -624,7 +624,7 @@ def director_group(ctx: ModelsContext, *, running: Any, planned: Any, fallback: 
     return {"id": "director", "title": "Language (the director, on the CPU)", "applies_to": NEXT_LAUNCH,
             "components": components,
             "bundle": {"planned": planned.bundle_id, "loaded": running.bundle_id, "scene": None, "pending": pending,
-                       "note": (f"The director runs {running.bundle_id}; {planned.bundle_id} is used from the next "
+                       "note": ("The director runs other model files than these; these are used from the next "
                                 "launch.") if pending else "The director has these files loaded."}}  # fmt: skip
 
 

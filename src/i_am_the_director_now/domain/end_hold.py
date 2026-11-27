@@ -161,7 +161,7 @@ def reference_for(
     if anchor is None:
         return None
     return HoldReference(anchor[0], anchor[1], SOURCE_ANCHOR, previous_revision,
-                         f"re-based to the anchor of revision {previous_revision}, which rendered unheld")  # fmt: skip
+                         f"re-based to the last frame of direction #{previous_revision}, which rendered unheld")  # fmt: skip
 
 
 def record(*, requested_hold: bool, scene_switch: bool, toggle: bool | None, held: bool, reason: str | None = None,

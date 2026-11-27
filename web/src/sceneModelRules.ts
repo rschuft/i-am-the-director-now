@@ -22,14 +22,27 @@ function modelName(model: SceneModelView): string {
   return model.ingredients ? "official LTX transformer (Ingredients)" : "default model";
 }
 
-/** The history's model line for one revision: on a scene's opening the scene's bundle, elsewhere only a differing one. */
-export function historyModelLine(r: Pick<RevisionView, "kind" | "gpu_bundle_id" | "scene_model">): string | null {
+type ModelLineInput = Pick<RevisionView, "kind" | "gpu_bundle_id" | "scene_model">;
+
+export const OTHER_FILES_TEXT = "Rendered with other model files than the scene's opening";
+
+/** The history's model line for one revision, in plain words (W4: the bundle ids only in {@link historyModelIds}):
+ * on a scene's opening the scene's model, elsewhere only that a segment's own files differ. */
+export function historyModelLine(r: ModelLineInput): string | null {
   const model = r.scene_model ?? null;
   const opening = r.kind === "seeded_opening" || r.kind === "literal_anchor";
   if (opening && model) {
     const why = !model.ingredients && model.reason ? ` · Ingredients released: ${model.reason}` : "";
-    return `Model ${model.bundle_id} · ${modelName(model)}${why}`;
+    return `Video model: ${modelName(model)}${why}`;
   }
-  if (r.gpu_bundle_id && model && r.gpu_bundle_id !== model.bundle_id) return `Rendered on ${r.gpu_bundle_id}`;
+  if (r.gpu_bundle_id && model && r.gpu_bundle_id !== model.bundle_id) return OTHER_FILES_TEXT;
   return null;
+}
+
+/** The model ids behind {@link historyModelLine}, for its Details disclosure (null: no line). */
+export function historyModelIds(r: ModelLineInput): string | null {
+  const model = r.scene_model ?? null;
+  if (!model || !historyModelLine(r)) return null;
+  const own = r.gpu_bundle_id && r.gpu_bundle_id !== model.bundle_id ? `\nThis segment: ${r.gpu_bundle_id}` : "";
+  return `Scene: ${model.bundle_id}${own}`;
 }

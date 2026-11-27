@@ -415,7 +415,8 @@ class StartImageRunner:
             try:
                 chosen, notes, why = self.choose(mode)
             except Exception as exc:  # noqa: BLE001 - display only
-                chosen, notes, why = None, [], f"the image models could not be read: {type(exc).__name__}"
+                _log.warning("image models not read: %s: %s", type(exc).__name__, exc)
+                chosen, notes, why = None, [], "the image models could not be read (the log has the details)"
             model = None
             if chosen is not None:
                 m = chosen.model

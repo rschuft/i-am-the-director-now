@@ -425,7 +425,8 @@ class CastLibrary:
             with Image.open(path) as opened:
                 faces = det.detect(opened.convert("RGB"))
         except Exception as exc:  # noqa: BLE001 - a failed detection leaves the box to the user
-            return [], getattr(det, "model_id", None), f"face detection failed: {type(exc).__name__}"
+            _log.warning("face detection failed: %s: %s", type(exc).__name__, exc)
+            return [], getattr(det, "model_id", None), "face detection failed on this photo: draw the box by hand"
         return faces, getattr(det, "model_id", None), None
 
     @staticmethod

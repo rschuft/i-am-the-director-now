@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { SceneModelView } from "./api";
-import { historyModelLine, sceneModelNotice } from "./sceneModelRules";
+import { OTHER_FILES_TEXT, historyModelIds, historyModelLine, sceneModelNotice } from "./sceneModelRules";
 
 const official: SceneModelView = {
   bundle_id: "ltx25-distilled@5ee7c0ffee00",
@@ -29,17 +29,20 @@ describe("scene model (post-S13 I8)", () => {
     expect(sceneModelNotice(null)).toBeNull();
   });
 
-  it("names the scene's bundle on its opening, and a segment's own bundle only where it differs", () => {
-    expect(historyModelLine({ kind: "seeded_opening", gpu_bundle_id: official.bundle_id, scene_model: official })).toBe(
-      "Model ltx25-distilled@5ee7c0ffee00 · official LTX transformer (Ingredients)",
-    );
+  it("names the scene's model on its opening, and a segment's own files only where they differ, in plain words", () => {
+    const opening = { kind: "seeded_opening", gpu_bundle_id: official.bundle_id, scene_model: official } as const;
+    expect(historyModelLine(opening)).toBe("Video model: official LTX transformer (Ingredients)");
     expect(historyModelLine({ kind: "literal_anchor", gpu_bundle_id: released.bundle_id, scene_model: released })).toBe(
-      "Model ltx25-distilled@0123456789ab · default model · Ingredients released: the official LTX transformer is not installed or does not verify",
+      "Video model: default model · Ingredients released: the official LTX transformer is not installed or does not verify",
     );
     expect(historyModelLine({ kind: "continuation", gpu_bundle_id: official.bundle_id, scene_model: official })).toBeNull();
-    expect(historyModelLine({ kind: "continuation", gpu_bundle_id: "ltx25-distilled@feedfacecafe", scene_model: plain })).toBe(
-      "Rendered on ltx25-distilled@feedfacecafe",
-    );
+    const own = { kind: "continuation", gpu_bundle_id: "ltx25-distilled@feedfacecafe", scene_model: plain } as const;
+    expect(historyModelLine(own)).toBe(OTHER_FILES_TEXT);
     expect(historyModelLine({ kind: "seeded_opening", gpu_bundle_id: "x@1", scene_model: null })).toBeNull(); // earlier build
+    // W4: the ids only in the Details disclosure.
+    expect(historyModelLine(opening)).not.toContain("@");
+    expect(historyModelIds(opening)).toBe("Scene: ltx25-distilled@5ee7c0ffee00");
+    expect(historyModelIds(own)).toBe("Scene: ltx25-distilled@0123456789ab\nThis segment: ltx25-distilled@feedfacecafe");
+    expect(historyModelIds({ kind: "continuation", gpu_bundle_id: official.bundle_id, scene_model: official })).toBeNull();
   });
 });

@@ -138,9 +138,12 @@ def test_an_ingredients_scene_switches_the_model_with_a_notice_and_records_it(ed
         expect(page.get_by_test_id("status")).to_contain_text("Ready")
         player._shot(page, "i8-02-official-scene")
 
-        page.get_by_test_id("history").locator("summary").click()
+        page.get_by_test_id("history").locator("summary").first.click()
         line = page.get_by_test_id("history-model").first
-        expect(line).to_have_text(f"Model {OFFICIAL} · official LTX transformer (Ingredients)")
+        expect(line).to_have_text("Video model: official LTX transformer (Ingredients)")  # W4: the id under Model ids
+        ids = page.get_by_test_id("history-model-details").first
+        ids.locator("summary").click()
+        expect(ids).to_contain_text(f"Scene: {OFFICIAL}")
         player._shot(page, "i8-03-history-model")
 
         # The official transformer stops verifying: the next scene starts on the default model and says why.

@@ -238,6 +238,15 @@ export function ModelGroupView({ group, saving, onPick }: { group: ModelGroup; s
           )}
         </p>
       )}
+      {group.bundle && (
+        <details className="models-more models-bundle-ids" data-testid={`models-bundle-${group.id}-ids`}>
+          <summary>Model ids</summary>
+          <p className="field-note">
+            Planned: {group.bundle.planned}
+            {group.bundle.loaded && group.bundle.loaded !== group.bundle.planned ? ` · loaded now: ${group.bundle.loaded}` : ""}
+          </p>
+        </details>
+      )}
       {attention.length > 0 && (
         <ul className="models-notes models-attention-notes" data-testid={`models-group-${group.id}-attention`}>
           {attention.map((n, i) => (

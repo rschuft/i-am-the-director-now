@@ -1892,7 +1892,7 @@ class Coordinator:
             self._reject(active, rec, "package", "the packaged anchor has no valid sha256")
             return
         if active.job.kind is RevisionKind.SEEDED_OPENING and ev.anchor_sha256 == active.job.conditioning_sha256:
-            self._reject(active, rec, "package", "a seeded opening must not commit the uploaded image as A0")
+            self._reject(active, rec, "package", "a seeded opening must not keep the uploaded image as the frame the scene continues from")
             return
         anchor = AnchorInfo(anchor_id_for(rec.revision), ev.anchor_sha256, ev.anchor_path, rec.revision,
                             "render_last_frame")  # fmt: skip

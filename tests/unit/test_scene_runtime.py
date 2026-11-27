@@ -886,7 +886,7 @@ def test_a_reference_that_no_longer_verifies_falls_back_to_the_d5_conditioning(r
     record = runtime.wait_for_revision(runtime.submit_instruction("pour the wine"), TIMEOUT)
     assert record.status is Phase.PUBLISHED  # the scene goes on with the D5 conditioning
     assert record.conditioning["reference"] == {
-        "mode": "none", "reason": f"the reference frame {r0.result.next_anchor_id} does not verify (its image changed)"}
+        "mode": "none", "reason": "the scene's reference frame does not verify (its image changed)"}  # W4: no ids
     last = _continuations(renderer)[-1]
     assert last.reference is None and len(last.conditioning) == 1 and last.prefix is not None
     a0.unlink()

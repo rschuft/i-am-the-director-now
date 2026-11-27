@@ -1199,7 +1199,7 @@ class LtxAdapter:
             log.info("duration head %s loaded on %s", self.duration_head_id, device)
         except Exception as exc:  # noqa: BLE001 - a broken head only disables the prediction
             self.duration_head = None
-            self.duration_head_note = f"the duration head could not be loaded: {type(exc).__name__}: {exc}"[:500]
+            self.duration_head_note = "the duration head could not be loaded (the GPU worker log has the details)"
             log.exception("duration head not usable")
 
     def predict_length(self, prompt: str, fps: int) -> LengthPrediction:

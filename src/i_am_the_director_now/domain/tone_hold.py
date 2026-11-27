@@ -48,7 +48,7 @@ NOTE_ON = (
 )
 NOTE_OFF = "Off: segments are shown as rendered; their brightness and colour can drift from segment to segment."
 CAVEAT = (
-    "Experimental, off by default: in the T1 test it kept the whole picture's brightness and colour at the opening "
+    "Experimental, off by default: in its measurement it kept the whole picture's brightness and colour at the opening "
     "look, but faces still darkened from segment to segment, on one scene much more than without it, because it "
     "cannot tell a scene that really changed (a bright window coming into view) from drift."
 )

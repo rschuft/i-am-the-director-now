@@ -6,7 +6,7 @@ export const TONE_HOLD_ON =
 export const TONE_HOLD_OFF = "Off: segments are shown as rendered; their brightness and colour can drift from segment to segment.";
 /** The measured limitation (T1 acceptance failed), shown under the switch. */
 export const TONE_HOLD_CAVEAT =
-  "Experimental, off by default: in the T1 test it kept the whole picture's brightness and colour at the opening look, but faces still darkened from segment to segment, on one scene much more than without it, because it cannot tell a scene that really changed (a bright window coming into view) from drift.";
+  "Experimental, off by default: in its measurement it kept the whole picture's brightness and colour at the opening look, but faces still darkened from segment to segment, on one scene much more than without it, because it cannot tell a scene that really changed (a bright window coming into view) from drift.";
 export const TONE_DIRECT_HINT =
   "Hold opening look is on: with the director off, a lighting change you type is held back toward the scene's look. Turn the director on for it, or switch the hold off in Settings → Identity and look.";
 
