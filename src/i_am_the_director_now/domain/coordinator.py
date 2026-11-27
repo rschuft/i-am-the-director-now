@@ -8,17 +8,31 @@ the runtime driver executes effects and reports their outcomes as new events.
 What it owns:
 
 * **Scene epochs.** Every starting image opens a new epoch and supersedes everything of the
-  previous one: the queued opening, the pending instruction, an in-flight director call and
-  the active GPU job (it cannot be interrupted; its result is discarded when it arrives).
+  previous one: the queued opening, the waiting directions (post-S13 W2: the queue is cleared and the count
+  reported), an in-flight director call and the active GPU job (it cannot be interrupted; its result is discarded
+  when it arrives).
 * **Seed mode.** Image only -> literal anchor: the normalized upload is committed as A0 at
   once, published as an anchor-only bundle (no video). Image + seed prompt -> seeded opening: the
   director resolves the seed prompt against the upload, the opening renders from it (frame-0
   replace), and A0 is the canonical last frame of that render - never the upload.
 * **Revisions.** Monotonic across epochs; each submission gets one, with its session record.
-* **Concurrency.** One GPU render transaction at a time (render -> package -> publish) and at
-  most one pending instruction: the newest replaces the pending one (also while the
-  director resolves it) but never touches the active transaction, so current playback is
-  never interrupted. One director call at a time.
+* **Concurrency.** One GPU render transaction at a time (render -> package -> publish) and one director call at a
+  time; the active transaction is never touched, so current playback is never interrupted.
+* **Direction queue** (post-S13 W2, the Owner's decision "Several entered directions should queue", which replaces
+  the earlier rule of one supersedable pending instruction). Directions wait first in, first out: each becomes its
+  own segment, in the order typed, and none is dropped silently. The first waiting one is ``_pending`` (the one the
+  director works on, or that waits for the GPU); the rest wait in ``_queue``. At most
+  :data:`MAX_WAITING_DIRECTIONS` directions wait (a split direction's parts count once); a further one is refused
+  and the page keeps its words. A waiting direction is directed only when it is first in line and no continuation
+  renders, so it is resolved against the scene description, context and cast exactly as the directions before it
+  left them, and its anchor, scene reference frame and motion prefix come from the previous segment's actual render.
+  Its reference set (the cast) is the one the scene had when it was typed. The user can remove a waiting direction
+  (:class:`QueuedDirectionRemoved`, phase ``removed``); Stop, playing from a segment and switching scenes
+  (:class:`QueueCleared`), a new scene and deleting the scene clear the queue (superseded, ``queue.cleared`` names
+  the count). A direction that fails first in line while others wait HOLDS the queue (``_held``): it stays first,
+  the queue does not advance past it until the user removes it (a later slice adds Retry). A latest redo runs before
+  the waiting directions (they continue from its take). The queue (order, held direction, each waiting direction's
+  reference set) is persisted per scene, so a restart restores it.
 * **Commit rules.** No continuation renders before A0 is published (it is queued; in literal
   mode it may already be directed against the committed A0). A director
   proposal is discarded before GPU dispatch when it was computed on an obsolete epoch,
@@ -36,7 +50,7 @@ What it owns:
   resolved prompt, as typed: it is Directed at once (``direction_mode`` ``direct``), never sent to
   the director, never checked for director obsolescence, and it writes no appearance description
   (the requested action is the user's text; there is no director-observed change). Everything else
-  (one GPU transaction at a time, the newest pending replaces the older, the motion prefix and the
+  (one GPU transaction at a time, the queue - post-S13 W2 -, the motion prefix and the
   scene reference conditioning, the commit rules) is unchanged.
 * **Scene size** (post-S13 D-ui). Each epoch has one render profile, chosen when its starting image
   is submitted (``SeedSubmitted.size``); every segment of the epoch renders at it.
@@ -67,8 +81,9 @@ What it owns:
 * **Takes of a segment** (post-S13 R1). A segment's slot is the revision that first published it; a redo
   (:class:`RedoSubmitted`, resolved by the runtime from the stored scene) is a new revision of that slot, queued like a
   direction and published only as a validated bundle while the take it replaces is still the slot's active take. The
-  scene's latest segment is redone freely (its new anchor becomes the head; a waiting direction is superseded, a running
-  render refuses it); an earlier one keeps its start and its last frames (``RedoMode.BODY``: its package must end on the
+  scene's latest segment is redone freely (its new anchor becomes the head; post-S13 W2: it runs before the waiting
+  directions, which then continue from the new take; a running render refuses it, and so does a redo that already
+  waits); an earlier one keeps its start and its last frames (``RedoMode.BODY``: its package must end on the
   segment's anchor, byte for byte; the head stays). :class:`TakeSelected` switches a slot's active take back (the latest
   segment freely, an earlier one only between takes with the same anchor). A failed or superseded redo changes nothing.
 * **Parts of a direction** (post-S13 D6). With splitting on (``InstructionSubmitted.split``), a direction is first
@@ -76,17 +91,21 @@ What it owns:
   the anchor, so it runs while an earlier render is still in progress). Each beat is one PART: its own revision (its
   own segment slot, directed, rendered, published, redone and held like any direction; its ``instruction`` is the
   beat, the requested action of that part, and ``part`` records the direction's own words). The first part keeps the
-  direction's revision; the others take new revisions in order and wait behind it (``queued_revisions``): one part is
-  pending at a time, and the next one is directed against the previous part's published result. A new direction (or a
-  latest redo, or a new starting image) supersedes every part that has not started rendering; a part that fails
-  supersedes the parts after it. A direction the split leaves whole (one beat, or a failed split) is exactly the
-  direction it always was. At most ``CoordinatorConfig.max_parts`` parts (extra beats join the last part).
+  direction's revision; the others take new revisions in order and wait right behind it in the queue (before every
+  later direction; ``queued_revisions``): one part is pending at a time, and the next one is directed against the
+  previous part's published result. Post-S13 W2: a new direction waits behind them (a new starting image or a
+  cleared queue supersedes them; removing a part removes the parts after it); a part that fails supersedes the parts
+  after it. Each part renders with its direction's reference set. A direction the split leaves whole (one beat, or a
+  failed split) is exactly the direction it always was. At most ``CoordinatorConfig.max_parts`` parts (extra beats
+  join the last part).
 * **Segment length** (post-S13 D6). A render's outcome reports its own published length, which must be one of
   ``CoordinatorConfig.segment_lengths`` (and, for a body redo, the old take's length); the revision's record carries it
   (``render_profile.frames``). The scene profile keeps the scene's size and rate.
 * **Deleting history** (post-S13 X1). :class:`HistoryDeleted` carries a planned :class:`Deletion`: its records leave
   the coordinator's history. When it touches the live scene it is refused while anything of the scene is queued or
-  rendering (an opening, a direction, a part, a redo, a director call). Deleting the live scene ends it: no scene,
+  rendering (an opening, a direction, a part, a redo, a director call); post-S13 W2: deleting the whole live scene
+  only waits for what is being made (the opening, a render) and clears the waiting directions. Deleting the live scene
+  ends it: no scene,
   epoch 0 and the start state, exactly as before the first upload (the next upload opens the next epoch). Deleting the
   live scene's latest segments makes the segment before them the head again exactly as its publish left it (its anchor,
   the director context committed after it, the scene reference frame it had), committed with a new context revision.
@@ -136,6 +155,11 @@ from i_am_the_director_now.domain.types import (
     Phase,
     Proposal,
     PublishBundle,
+    QueueCleared,
+    QueuedDirection,
+    QueuedDirectionRemoved,
+    QueueResumed,
+    QueueState,
     RedoMode,
     RedoSpec,
     RedoSubmitted,
@@ -166,6 +190,23 @@ from i_am_the_director_now.steering.scene_context import APPEARANCE_REQUESTED, S
 MAX_TEXT_CHARS = 2000  # the director's own input bound (and, below the LTX prompt bound, a direct prompt's)
 MAX_PROPOSAL_REDIRECTS = 3  # obsolete proposals re-resolved per revision before giving up
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+
+# Post-S13 W2: the direction queue. At most this many directions wait (a split direction's parts count once); the
+# one being rendered is not waiting.
+MAX_WAITING_DIRECTIONS = 8
+QUEUE_FULL = (f"The queue is full: {MAX_WAITING_DIRECTIONS} directions are waiting. Your text is kept: send it when the "
+              "next one starts rendering, or remove a waiting one.")  # fmt: skip
+REMOVED_BY_USER = "removed by you"
+# Why the queue was cleared (QueueCleared reasons first: the ones a page asks for), as the page says it.
+CLEAR_REASONS = {
+    "stop": "Stop",
+    "play_from": "playing from a segment",
+    "switch_scene": "switching scenes",
+    "new_scene": "a new scene",
+    "delete": "deleting the scene",
+    "opening_failed": "the scene opening failed",
+}
+USER_CLEAR_REASONS = ("stop", "play_from", "switch_scene")
 
 
 def _reference_basis(anchor: AnchorInfo, context: SceneContext | None, *, opening: bool | None = None) -> str:
@@ -286,7 +327,11 @@ class _Revision:
     redo: dict[str, Any] | None = None  # post-S13 R1: how the redo was made (RedoSpec.record())
     redo_spec: RedoSpec | None = None  # post-S13 R1: what a live redo re-renders (not persisted)
     part: dict[str, Any] | None = None  # post-S13 D6: the direction part it is (SessionRecord.part)
-    split_wanted: bool = False  # post-S13 D6: the direction is split into parts before it is directed (not persisted)
+    split_wanted: bool = False  # post-S13 D6: the direction is split into parts before it is directed
+    # Post-S13 W2: the scene's reference set when the direction was submitted (what it renders with; persisted with the
+    # queue while it waits), and what the queue did with it (SessionRecord.queue).
+    ref_set: tuple[ReferenceImage, ...] = ()
+    queue: dict[str, Any] | None = None
 
     def record(self) -> SessionRecord:
         return SessionRecord(
@@ -320,6 +365,7 @@ class _Revision:
             redo=self.redo,
             part=self.part,
             appearance_people=self.appearance_people,
+            queue=None if self.queue is None else dict(self.queue),
         )
 
     @classmethod
@@ -335,7 +381,7 @@ class _Revision:
             appearance=r.appearance, appearance_origin=r.appearance_origin, conditioning=r.conditioning,
             direct=r.direction_mode is DirectionMode.DIRECT, prompts=dict(r.prompts or {}), references=r.references,
             recipe=r.recipe, hold_requested=r.hold_requested, slot=r.slot, redo=r.redo, part=r.part,
-            appearance_people=r.appearance_people,
+            appearance_people=r.appearance_people, queue=r.queue,
         )  # fmt: skip
 
 
@@ -382,8 +428,11 @@ class Coordinator:
         self._references_step: tuple[int, tuple[ReferenceImage, ...]] | None = None
         self._context = SceneContext(epoch=self._epoch)
         self._opening: int | None = None  # the epoch's seed revision until it is published
-        self._pending: int | None = None  # at most one instruction not yet on the GPU
-        self._queue: list[int] = []  # post-S13 D6: the pending direction's later parts, in order
+        self._pending: int | None = None  # the first waiting revision (directed next, or waiting for the GPU)
+        self._queue: list[int] = []  # post-S13 D6 / W2: every waiting revision behind it, first in first out
+        self._held: int | None = None  # post-S13 W2: the failed direction the queue waits behind
+        self._queue_cleared: dict[str, Any] | None = None  # post-S13 W2: the last clear of this launch
+        self._queue_saved: QueueState | None = None  # post-S13 W2: the queue as last persisted
         self._director: _DirectorCall | None = None
         self._active: _Active | None = None
         self._revisions: dict[int, _Revision] = {}
@@ -424,10 +473,33 @@ class Coordinator:
             raise ValueError("a ready restored epoch needs its committed head anchor and bundle")
         if r.context.epoch != r.epoch or r.context.context_revision >= self._next_context_revision:
             raise ValueError("the restored context does not belong to the restored epoch and counters")
+        waiting = {w.record.revision for w in r.waiting}
+        if waiting and r.status is not EpochStatus.READY:
+            raise ValueError("only a ready restored epoch has waiting directions")
         for record in r.records:
+            if record.revision in waiting:
+                continue
             if record.status not in TERMINAL_PHASES or record.revision >= self._next_revision:
                 raise ValueError(f"restored revision {record.revision} is not terminal or not below the counters")
             self._revisions[record.revision] = _Revision.restored(record)
+        line = []
+        for w in r.waiting:  # post-S13 W2: the queue, in order; each waits again (directed anew, as typed)
+            record = w.record
+            ready = Phase.DIRECTED if record.direction_mode is DirectionMode.DIRECT else Phase.QUEUED
+            if (record.status is not ready or record.epoch != r.epoch or record.kind is not RevisionKind.CONTINUATION
+                    or record.redo is not None or record.revision >= self._next_revision):  # fmt: skip
+                raise ValueError(f"restored waiting revision {record.revision} cannot wait again")
+            rec = _Revision.restored(record)
+            rec.ref_set, rec.ref_images = w.entry.references, refs.usable(w.entry.references)
+            rec.split_wanted = w.entry.split and not rec.direct and self.config.max_parts > 1 and rec.part is None
+            self._revisions[record.revision] = rec
+            line.append(record.revision)
+        held = r.held_revision if line else None
+        if held is not None and (self._rev(held) is None or self._revisions[held].phase is not Phase.FAILED):
+            held = None  # not a failed direction of the restored history: nothing holds the queue
+        self._held = held
+        self._pending = line[0] if line and held is None else None
+        self._queue = line[1:] if self._pending is not None else line
         self._epoch, self._mode, self._status, self._preview = r.epoch, r.mode, r.status, r.preview
         self._head_anchor, self._head_bundle, self._head_revision = r.head_anchor, r.head_bundle_id, r.head_revision
         self._context, self._last_error = r.context, r.last_error
@@ -448,6 +520,7 @@ class Coordinator:
             _reference_basis(r.reference_anchor, r.context) if r.reference_anchor is not None
             else "the scene's reference frame could not be restored (its media is missing or does not verify)"
         )  # fmt: skip
+        self._queue_saved = self._queue_state()  # recovery persisted the restored queue
 
     # -- public ------------------------------------------------------------------------
 
@@ -468,6 +541,9 @@ class Coordinator:
             RedoSubmitted: self._on_redo,
             TakeSelected: self._on_take,
             HistoryDeleted: self._on_deleted,
+            QueuedDirectionRemoved: self._on_queue_removed,
+            QueueCleared: self._on_queue_cleared,
+            QueueResumed: self._on_queue_resumed,
             ReferencesChanged: self._on_references,
             GpuBundleRequested: self._on_bundle_requested,
             GpuWorkerObserved: self._on_worker_observed,
@@ -494,6 +570,7 @@ class Coordinator:
             tuple(self._effects), tuple(self._events), records, revision, self._commit, self._epoch_start,
             status_after if status_after != status_before else None, self._references_step,
             tuple(self._take_changes), self._take_published, self._context_step, self._deletion,
+            self._queue_changes(),
         )  # fmt: skip
         self._prune()
         return step
@@ -529,6 +606,8 @@ class Coordinator:
             takes=tuple(sorted((s, r) for s, r in self._takes.items() if s != r)),
             head_slot=self._head_slot,
             queued_revisions=tuple(self._queue),
+            held_revision=self._held,
+            queue_cleared=None if self._queue_cleared is None else dict(self._queue_cleared),
         )
 
     # -- bookkeeping -------------------------------------------------------------------
@@ -570,7 +649,7 @@ class Coordinator:
         )  # fmt: skip
 
     def _prune(self) -> None:
-        live = {self._opening, self._pending, self._head_revision, *self._queue}
+        live = {self._opening, self._pending, self._head_revision, self._held, *self._queue}
         if self._director is not None:
             live.add(self._director.revision)
         if self._active is not None:
@@ -587,17 +666,31 @@ class Coordinator:
             self._pending = None
         if rec.part is not None and rec.part.get("count", 1) > 1:
             # Post-S13 D6: the direction's later parts would continue an action that did not happen.
-            self._supersede_parts(f"part {rec.part.get('index')} of this direction failed",
-                                  direction=rec.part.get("direction"))  # fmt: skip
+            self._drop_later_parts(rec, Phase.SUPERSEDED, f"part {rec.part.get('index')} of this direction failed")
         if rec.revision == self._opening:
-            # The opening could not be committed: there is no A0 to continue from.
+            # The opening could not be committed: there is no A0 to continue from, so no waiting direction can render.
             self._opening = None
             self._status = EpochStatus.FAILED
-            pending = self._rev(self._pending)
-            if pending is not None and pending.phase not in TERMINAL_PHASES:
-                pending.error = "the scene opening failed; upload a starting image again"
-                self._set_phase(pending, Phase.FAILED, stage="opening", error=pending.error)
-            self._pending = None
+            failed = []
+            for revision in self._line():
+                waiting = self._revisions[revision]
+                waiting.error = "the scene opening failed; upload a starting image again"
+                waiting.queue = {"cleared": "opening_failed"}
+                self._set_phase(waiting, Phase.FAILED, stage="opening", error=waiting.error)
+                failed.append(revision)
+            self._pending, self._queue, self._held = None, [], None
+            if failed:
+                self._queue_cleared_now("opening_failed", failed)
+            return
+        if rec.kind is RevisionKind.CONTINUATION and rec.redo is None and rec.epoch == self._epoch and self._directions():
+            # Post-S13 W2: a direction that failed first in line holds the queue: it stays first, and nothing behind it
+            # is directed or rendered until the user removes it (a later slice adds Retry).
+            self._demote_pending()
+            self._held = rec.revision
+            rec.queue = {"held": True}
+            self._changed[rec.revision] = None
+            self._emit("queue.changed", rec.revision, change="held", waiting=self._waiting_count())
+        self._promote_next()
 
     # -- submissions -------------------------------------------------------------------
 
@@ -677,34 +770,156 @@ class Coordinator:
             rec.references = {**rec.references, "triggers": hint}
         self._set_phase(rec, Phase.DIRECTED, direction_mode=str(DirectionMode.DIRECT))
 
-    def _supersede_parts(self, reason: str, *, direction: int | None = None) -> None:
-        """Supersede the pending revision and the queued parts behind it (post-S13 D6); with ``direction``, only
-        that direction's parts that have not started rendering."""
-        for revision in [self._pending, *self._queue]:
-            rec = self._rev(revision)
-            if rec is None or rec.phase in TERMINAL_PHASES:
-                continue
-            if direction is not None and (rec.part or {}).get("direction") != direction:
-                continue
-            self._set_phase(rec, Phase.SUPERSEDED, reason=reason)
-        self._queue = [r for r in self._queue if (rec := self._rev(r)) is not None and rec.phase not in TERMINAL_PHASES]
-        pending = self._rev(self._pending)
-        if pending is not None and pending.phase in TERMINAL_PHASES:
-            self._pending = None
-        if self._pending is None and self._queue:
+    # -- the direction queue (post-S13 W2) ------------------------------------------------------------
+
+    def _line(self) -> list[int]:
+        """Every waiting revision in order: the pending one, then the queue (never the one rendering)."""
+        return [r for r in (self._pending, *self._queue)
+                if r is not None and (rec := self._rev(r)) is not None and rec.phase not in TERMINAL_PHASES]  # fmt: skip
+
+    def _directions(self) -> list[int]:
+        """The waiting revisions that are directions or their parts (a waiting redo is not part of the queue)."""
+        return [r for r in self._line() if self._revisions[r].redo is None]
+
+    @staticmethod
+    def _direction_of(rec: _Revision) -> int:
+        return int((rec.part or {}).get("direction", rec.revision))
+
+    def _waiting_count(self) -> int:
+        """How many directions wait (a split direction's parts count once)."""
+        return len({self._direction_of(self._revisions[r]) for r in self._directions()})
+
+    def _promote_next(self) -> None:
+        """Nothing is pending: the first queued revision becomes pending, unless a failed direction holds the queue."""
+        if self._pending is None and self._held is None and self._queue:
             self._pending = self._queue.pop(0)
 
-    def _promote_next_part(self) -> None:
-        """The pending revision went to the GPU: the direction's next part, if any, becomes pending (post-S13 D6)."""
-        self._pending = self._queue.pop(0) if self._queue else None
+    def _drop_from_line(self, revisions: set[int]) -> None:
+        if self._pending in revisions:
+            self._pending = None
+        self._queue = [r for r in self._queue if r not in revisions]
+
+    def _stop_director_for(self, revisions: set[int]) -> None:
+        """An in-flight director call for one of ``revisions`` is stale: its result is discarded when it arrives."""
+        if self._director is not None and self._director.revision in revisions:
+            self._director.stale = True
+
+    def _demote_pending(self) -> None:
+        """The pending direction goes back to the front of the queue (a latest redo runs first, or a failed direction
+        holds the queue). A director call computed for it is dropped (it is directed again when its turn comes); a
+        split in flight finishes (it reads the words only)."""
+        revision, self._pending = self._pending, None
+        rec = self._rev(revision)
+        if revision is None or rec is None or rec.phase in TERMINAL_PHASES:
+            return
+        if rec.phase is Phase.DIRECTING and not rec.split_wanted:
+            self._stop_director_for({revision})
+            self._set_phase(rec, Phase.QUEUED, waiting_for="earlier work", reason="its turn moved back")
+        elif rec.phase is Phase.DIRECTED and not rec.direct:
+            rec.proposal = None
+            self._set_phase(rec, Phase.QUEUED, waiting_for="earlier work", reason="its turn moved back")
+        self._queue.insert(0, revision)
+
+    def _drop_later_parts(self, rec: _Revision, phase: Phase, reason: str, queue: dict[str, Any] | None = None) -> list[int]:
+        """The waiting parts after ``rec`` of its direction leave the queue with ``phase`` (post-S13 D6)."""
+        direction, index = self._direction_of(rec), int((rec.part or {}).get("index", 1))
+        later = [r for r in self._line() if (p := self._revisions[r].part) is not None
+                 and p.get("direction") == direction and int(p.get("index", 1)) > index]  # fmt: skip
+        for revision in later:
+            part = self._revisions[revision]
+            if queue is not None:
+                part.queue = dict(queue)
+            self._set_phase(part, phase, reason=reason)
+        self._stop_director_for(set(later))
+        self._drop_from_line(set(later))
+        return later
+
+    def _queue_cleared_now(self, reason: str, revisions: list[int]) -> None:
+        count = len({self._direction_of(self._revisions[r]) if r in self._revisions else r for r in revisions})
+        self._queue_cleared = {"count": count, "reason": reason, "label": CLEAR_REASONS.get(reason, reason),
+                               "revisions": list(revisions), "seq": self._seq + 1}  # fmt: skip
+        self._emit("queue.changed", None, change="cleared", reason=reason, count=count, revisions=list(revisions))
+
+    def _clear_line(self, reason: str) -> int:
+        """Every waiting revision leaves the queue (superseded, with why) and a failed direction no longer holds it;
+        returns how many directions (and redos) were waiting."""
+        line = self._line()
+        label = CLEAR_REASONS.get(reason, reason)
+        for revision in line:
+            rec = self._revisions[revision]
+            rec.queue = {"cleared": reason}
+            self._set_phase(rec, Phase.SUPERSEDED, reason=f"cleared from the queue ({label})")
+        self._stop_director_for(set(line))
+        held, self._held = self._held, None
+        self._pending, self._queue = None, []
+        if line or held is not None:
+            self._queue_cleared_now(reason, line)
+        return self._queue_cleared["count"] if line and self._queue_cleared else 0
+
+    def _queue_state(self) -> QueueState:
+        epoch = self._epoch if self._status is not EpochStatus.NONE else 0
+        waiting = tuple(QueuedDirection(r, self._revisions[r].ref_set, self._revisions[r].split_wanted)
+                        for r in self._directions())  # fmt: skip
+        return QueueState(epoch, waiting, self._held if waiting else None)
+
+    def _queue_changes(self) -> tuple[QueueState, ...]:
+        """The queue states this step persists: the live scene's, and an earlier scene's emptied queue."""
+        state, saved = self._queue_state(), self._queue_saved
+        if state == saved:
+            return ()
+        self._queue_saved = state
+        changes = []
+        if saved is not None and saved.epoch and saved.epoch != state.epoch and (saved.waiting or saved.held):
+            changes.append(QueueState(saved.epoch))
+        if state.epoch:
+            changes.append(state)
+        return tuple(changes)
+
+    def _on_queue_removed(self, ev: QueuedDirectionRemoved) -> None:
+        if self._status is EpochStatus.NONE:
+            raise SubmissionRejected("no scene yet: nothing is waiting")
+        revision = ev.revision
+        if revision is not None and revision == self._held:
+            # The failed direction that holds the queue: the queue goes on without it (its record stays failed).
+            rec = self._revisions[revision]
+            rec.queue = {**(rec.queue or {}), "removed": "you"}
+            self._changed[revision] = None
+            self._held = None
+            self._emit("queue.changed", revision, change="released", waiting=self._waiting_count())
+            self._promote_next()
+            return
+        if revision not in self._line():
+            active = self._active
+            if active is not None and not active.stale and active.job.revision == revision:
+                raise SubmissionRejected("that direction is being made: a render in progress is never interrupted")
+            raise SubmissionRejected("that direction is not waiting any more (it is being made, or it already finished)")
+        rec = self._revisions[revision]
+        rec.queue = {"removed": "you"}
+        self._set_phase(rec, Phase.REMOVED, reason=REMOVED_BY_USER)
+        self._stop_director_for({revision})
+        self._drop_from_line({revision})
+        removed = [revision]
+        if rec.part is not None and rec.part.get("count", 1) > 1:  # its later parts would continue it
+            removed += self._drop_later_parts(rec, Phase.REMOVED, REMOVED_BY_USER, {"removed": "you"})
+        if self._held is not None and not self._directions():
+            self._held = None  # nothing waits behind the failed direction any more
+        self._promote_next()
+        self._emit("queue.changed", revision, change="removed", revisions=removed, waiting=self._waiting_count())
+
+    def _on_queue_cleared(self, ev: QueueCleared) -> None:
+        if ev.reason not in USER_CLEAR_REASONS:
+            raise SubmissionRejected(f"unknown reason to clear the queue {ev.reason!r}")
+        self._clear_line(ev.reason)
+
+    def _on_queue_resumed(self, ev: QueueResumed) -> None:
+        """Nothing changes: the step's scheduling starts a restored queue."""
 
     def _supersede_epoch(self, reason: str) -> None:
-        for revision in (self._opening, self._pending, *self._queue):
-            rec = self._rev(revision)
-            if rec is not None and rec.phase not in TERMINAL_PHASES:
-                self._set_phase(rec, Phase.SUPERSEDED, reason=reason)
-        self._opening = self._pending = None
-        self._queue = []
+        self._clear_line("new_scene")
+        rec = self._rev(self._opening)
+        if rec is not None and rec.phase not in TERMINAL_PHASES:
+            self._set_phase(rec, Phase.SUPERSEDED, reason=reason)
+        self._opening = None
         if self._director is not None:
             self._director.stale = True
         if self._active is not None and not self._active.stale:
@@ -723,11 +938,11 @@ class Coordinator:
             raise SubmissionRejected("the instruction is empty")
         if len(text) > MAX_TEXT_CHARS:
             raise SubmissionRejected(f"the instruction is longer than {MAX_TEXT_CHARS} characters")
+        if self._waiting_count() >= MAX_WAITING_DIRECTIONS:
+            raise SubmissionRejected(QUEUE_FULL)
         revision = self._take_revision()
-        # Newest replaces the pending (unrendered) one and, post-S13 D6, every queued part of an earlier direction;
-        # the active render is untouched.
-        self._supersede_parts(f"replaced by revision {revision}")
-        self._pending, self._queue = None, []
+        # Post-S13 W2: the direction joins the end of the queue (first in, first out); nothing waiting is replaced
+        # and the active render is untouched.
         rec = _Revision(
             revision, self._epoch, RevisionKind.CONTINUATION, text, Phase.RECEIVED, self._profile, ev.at
         )
@@ -736,16 +951,25 @@ class Coordinator:
         self._revisions[revision] = rec
         self._take_references(rec)
         self._set_phase(rec, Phase.RECEIVED)
-        self._pending = revision
-        if self._status is EpochStatus.INITIALIZING:
-            waiting = "scene opening"
+        ahead = len(self._line())
+        if self._pending is None and self._held is None and not self._queue:
+            self._pending = revision
         else:
-            waiting = "director" if self._active is None else "active render"
-        if ev.direct and waiting == "director":
-            waiting = "GPU"
-        if rec.split_wanted:
-            waiting = "director (parts)"
-        self._set_phase(rec, Phase.QUEUED, waiting_for=waiting)
+            self._queue.append(revision)
+        if self._held is not None:
+            waiting = "a failed direction (remove it to go on)"
+        elif self._pending != revision:
+            waiting = "earlier direction"
+        else:
+            if self._status is EpochStatus.INITIALIZING:
+                waiting = "scene opening"
+            else:
+                waiting = "director" if self._active is None else "active render"
+            if ev.direct and waiting == "director":
+                waiting = "GPU"
+            if rec.split_wanted:
+                waiting = "director (parts)"
+        self._set_phase(rec, Phase.QUEUED, waiting_for=waiting, place=ahead + 1)
         if ev.direct:
             self._resolve_direct(rec)
         return revision
@@ -756,10 +980,8 @@ class Coordinator:
         return self._takes.get(slot, slot)
 
     def _busy(self) -> bool:
-        """A GPU transaction runs or a direction waits (directing, directed, queued)."""
-        pending = self._rev(self._pending)
-        return (self._active is not None and not self._active.stale) or (
-            pending is not None and pending.phase not in TERMINAL_PHASES)  # fmt: skip
+        """A GPU transaction runs or a direction waits (directing, directed, queued; post-S13 W2: anywhere in line)."""
+        return (self._active is not None and not self._active.stale) or bool(self._line())
 
     def _check_scene_ready(self, what: str) -> None:
         if self._status is EpochStatus.NONE:
@@ -772,10 +994,11 @@ class Coordinator:
     def _on_redo(self, ev: RedoSubmitted) -> int:
         """A new take of an existing segment (post-S13 R1), queued like a direction.
 
-        The scene's latest segment is redone freely: a direction that waits for the GPU is superseded (the newest
-        replaces the pending one), but a render in progress is never interrupted, so a latest redo is refused while
-        one runs (when it publishes, the segment is no longer the latest). An earlier segment is redone with both
-        ends pinned; it waits for nothing and replaces nothing, so it is refused while anything is queued or rendering.
+        The scene's latest segment is redone freely. Post-S13 W2: it runs before the waiting directions (they continue
+        from its take, each directed against the scene as the redo leaves it; nothing waiting is replaced). A render in
+        progress is never interrupted, so a latest redo is refused while one runs (when it publishes, the segment is no
+        longer the latest), and while another redo waits. An earlier segment is redone with both ends pinned; it waits
+        for nothing and replaces nothing, so it is refused while anything is queued or rendering.
         """
         spec = ev.spec
         self._check_scene_ready("redo a segment")
@@ -789,6 +1012,8 @@ class Coordinator:
                 raise SubmissionRejected("that segment is no longer the scene's latest one; reload and try again")
             if self._active is not None and not self._active.stale:
                 raise SubmissionRejected("a segment is being made: redo the latest segment after it is published")
+            if any(self._revisions[r].redo is not None for r in self._line()):
+                raise SubmissionRejected("a redo already waits: remove it from the queue first, or wait for it")
         else:
             if spec.slot == self._head_slot:
                 raise SubmissionRejected("the scene's latest segment is redone freely, not with its ends pinned")
@@ -800,8 +1025,6 @@ class Coordinator:
                 raise SubmissionRejected("a direction is queued or being made: redo an earlier segment after it is "
                                          "published")  # fmt: skip
         revision = self._take_revision()
-        self._supersede_parts(f"replaced by redo revision {revision}")
-        self._pending, self._queue = None, []
         kind = RevisionKind.SEEDED_OPENING if spec.base is None else RevisionKind.CONTINUATION
         rec = _Revision(revision, self._epoch, kind, text, Phase.RECEIVED, self._profile, ev.at)
         rec.slot, rec.redo, rec.redo_spec = spec.slot, spec.record(), spec
@@ -810,8 +1033,10 @@ class Coordinator:
         self._revisions[revision] = rec
         self._take_references(rec)
         self._set_phase(rec, Phase.RECEIVED, redo=str(spec.mode), slot=spec.slot, replaces=spec.replaces)
+        ahead = len(self._directions())
+        self._demote_pending()  # post-S13 W2: the waiting directions continue from the new take
         self._pending = revision
-        self._set_phase(rec, Phase.QUEUED, waiting_for="GPU" if ev.direct else "director")
+        self._set_phase(rec, Phase.QUEUED, waiting_for="GPU" if ev.direct else "director", before=ahead)
         if ev.direct:
             self._resolve_direct(rec)
         return revision
@@ -886,18 +1111,31 @@ class Coordinator:
         return (self._busy() or (opening is not None and opening.phase not in TERMINAL_PHASES) or bool(self._queue)
                 or (self._director is not None and not self._director.stale))  # fmt: skip
 
+    def _scene_making(self) -> bool:
+        """Post-S13 W2: something of the live scene is being made (its opening, a render, a director call for anything
+        but a waiting direction); waiting directions alone are cleared by deleting the scene."""
+        opening = self._rev(self._opening)
+        director = self._director
+        return ((self._active is not None and not self._active.stale)
+                or (opening is not None and opening.phase not in TERMINAL_PHASES)
+                or (director is not None and not director.stale and director.revision not in self._line()))  # fmt: skip
+
     def _on_deleted(self, ev: HistoryDeleted) -> None:
         d = ev.deletion
         live_epoch = self._epoch if self._status is not EpochStatus.NONE else None
         touches_live = live_epoch is not None and (live_epoch in d.epochs or d.epoch == live_epoch)
         ends_live = live_epoch is not None and live_epoch in d.epochs
         gone = set(d.revisions)
+        waiting = set(self._line()) if ends_live else set()  # post-S13 W2: cleared with the scene
         if touches_live:
             whole = d.kind in ("scene", "segment", "all")
-            if whole and self._scene_busy():
+            if ends_live and self._scene_making():
+                raise SubmissionRejected("something of this scene is being made: delete it after it is published or "
+                                         "has failed (the waiting directions are cleared with the scene)")  # fmt: skip
+            if whole and not ends_live and self._scene_busy():
                 raise SubmissionRejected("something of this scene is queued or being made: delete it after it is "
                                          "published or has failed")  # fmt: skip
-            live = {self._opening, self._pending, *self._queue}
+            live = {self._opening, self._pending, *self._queue} - waiting
             if self._head_slot not in d.slots:  # the head goes only with its whole segment (the head falls back)
                 live.add(self._head_revision)
             if self._active is not None and not self._active.stale:
@@ -906,13 +1144,15 @@ class Coordinator:
                 live.add(self._director.revision)
             if not ends_live and gone & live:
                 raise SubmissionRejected("that is still part of the live scene's work: it cannot be deleted now")
-            for revision in gone:
+            for revision in gone - waiting:
                 rec = self._revisions.get(revision)
                 if rec is not None and rec.epoch == live_epoch and rec.phase not in TERMINAL_PHASES:
                     raise SubmissionRejected("that is still queued or being made: it cannot be deleted now")
             if not ends_live and self._head_slot in d.slots and (ev.head is None or ev.head_record is None
                                                                  or ev.base_context is None):  # fmt: skip
                 raise SubmissionRejected("the segment before the deleted ones is not known: nothing was deleted")
+        if ends_live:
+            self._clear_line("delete")  # the page says how many waiting directions went with the scene
         for revision in gone:
             self._revisions.pop(revision, None)
         if self._last_error is not None and any(self._last_error.startswith(f"revision {r} ") for r in gone):
@@ -952,7 +1192,7 @@ class Coordinator:
         self._reference, self._reference_note = None, "no scene yet"
         self._references, self._references_last, self._bindings_last, self._views_last = (), None, None, None
         self._context = SceneContext(epoch=0)
-        self._opening = self._pending = None
+        self._opening = self._pending = self._held = None
         self._queue = []
         self._takes, self._head_slot = {}, None
         self._profile = self.config.profile
@@ -982,6 +1222,7 @@ class Coordinator:
     def _take_references(self, rec: _Revision) -> None:
         """The revision uses the scene's reference set as it is now (a later change applies from the next)."""
         assert self._preview is not None
+        rec.ref_set = self._references  # post-S13 W2: kept while it waits, whatever changes after it
         rec.ref_images = refs.usable(self._references)
         rec.references = refs.record_for(self._references, self._preview.path, self._preview.sha256,
                                          self._references_last, previous_bindings=self._bindings_last,
@@ -1170,24 +1411,40 @@ class Coordinator:
         if count > 1:
             rec.part["text"] = text
             rec.instruction = clean[0]
+            parts = []
             for index, beat in enumerate(clean[1:], 2):
                 part = _Revision(self._take_revision(), rec.epoch, RevisionKind.CONTINUATION, beat, Phase.RECEIVED,
                                  rec.profile, rec.received_at)  # fmt: skip
                 part.hold_requested = rec.hold_requested  # the direction's hold toggle covers all its parts
                 part.part = {"direction": rec.revision, "index": index, "count": count, "text": text}
                 self._revisions[part.revision] = part
-                self._take_references(part)
+                self._inherit_references(part, rec)
                 self._set_phase(part, Phase.RECEIVED, part=index, parts=count, direction=rec.revision)
                 self._set_phase(part, Phase.QUEUED, waiting_for="earlier part")
-                self._queue.append(part.revision)
+                parts.append(part.revision)
                 revisions.append(part.revision)
+            # Post-S13 W2: right behind the direction, before every direction typed after it.
+            at = self._queue.index(rec.revision) + 1 if rec.revision in self._queue else 0
+            self._queue[at:at] = parts
         self._emit("direction.split", rec.revision, parts=count, revisions=revisions,
                    failure=record.get("failure"))  # fmt: skip
         active = self._active
         waiting = "active render" if active is not None and not active.stale else "director"
         if self._status is EpochStatus.INITIALIZING:
             waiting = "scene opening"
+        if rec.revision != self._pending:
+            waiting = "earlier work"
         self._set_phase(rec, Phase.QUEUED, waiting_for=waiting, part=1, parts=count)
+
+    def _inherit_references(self, part: _Revision, rec: _Revision) -> None:
+        """Post-S13 W2: a part renders with its direction's reference set (a later change applies to later
+        directions only); recorded as unchanged from the direction's."""
+        assert self._preview is not None
+        before = rec.references or {}
+        part.ref_set, part.ref_images = rec.ref_set, rec.ref_images
+        part.references = refs.record_for(rec.ref_set, self._preview.path, self._preview.sha256,
+                                          before.get("set_sha256"), previous_bindings=before.get("lora_bindings_sha256"),
+                                          loras=self._loras, previous_views=before.get("views_sha256"))  # fmt: skip
 
     def _drop_proposal(self, rec: _Revision, reason: str) -> None:
         rec.proposal = None
@@ -1378,7 +1635,8 @@ class Coordinator:
             assert head is not None and rec.resolved_prompt is not None
             job = self._job(rec, "continuation", rec.resolved_prompt, head.path, head.sha256, head.anchor_id,
                             self._reference, self._reference_note)  # fmt: skip
-            self._promote_next_part()
+            self._pending = None
+            self._promote_next()
             return self._start_render(rec, job)
         assert rec.proposal is not None and self._head_anchor is not None
         verdict = self._obsolete_continuation(rec.proposal)
@@ -1394,7 +1652,8 @@ class Coordinator:
         assert rec.resolved_prompt is not None
         job = self._job(rec, "continuation", rec.resolved_prompt, head.path, head.sha256, head.anchor_id, reference,
                         note)  # fmt: skip
-        self._promote_next_part()
+        self._pending = None
+        self._promote_next()
         return self._start_render(rec, job)
 
     def _dispatch_redo(self, rec: _Revision, spec: RedoSpec) -> bool:
@@ -1423,6 +1682,7 @@ class Coordinator:
             job = self._job(rec, "continuation", rec.resolved_prompt, spec.base.path, spec.base.sha256,
                             spec.base.anchor_id, reference, note)  # fmt: skip
         self._pending = None
+        self._promote_next()  # post-S13 W2: the waiting directions continue from the new take
         return self._start_render(rec, job)
 
     def _start_render(self, rec: _Revision, job: JobSpec) -> bool:

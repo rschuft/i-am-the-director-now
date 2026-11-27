@@ -43,7 +43,8 @@ class Phase(StrEnum):
     """Revision lifecycle: Received -> Queued -> (Directing -> Directed) -> Rendering ->
     Packaged -> Validated -> Published. Directing/Directed are the CPU director step before
     GPU dispatch (a direct prompt, post-S13 D-ui, is Directed at once: no director call);
-    Retired (media lifecycle) belongs to S12. Superseded and Failed are terminal."""
+    Retired (media lifecycle) belongs to S12. Superseded, Removed and Failed are terminal. Post-S13 W2: Removed is a
+    waiting direction the user took out of the queue before it rendered (History: "removed by you")."""
 
     RECEIVED = "received"
     QUEUED = "queued"
@@ -54,10 +55,11 @@ class Phase(StrEnum):
     VALIDATED = "validated"
     PUBLISHED = "published"
     SUPERSEDED = "superseded"
+    REMOVED = "removed"
     FAILED = "failed"
 
 
-TERMINAL_PHASES = frozenset({Phase.PUBLISHED, Phase.SUPERSEDED, Phase.FAILED})
+TERMINAL_PHASES = frozenset({Phase.PUBLISHED, Phase.SUPERSEDED, Phase.REMOVED, Phase.FAILED})
 
 
 class EpochStatus(StrEnum):
@@ -415,6 +417,33 @@ class ReferencesChanged:
 
 
 @dataclass(frozen=True)
+class QueuedDirectionRemoved:
+    """The user removed a waiting direction from the queue (post-S13 W2): it never renders (History: "removed by
+    you"); a part removes the direction's later parts with it. Removing the failed direction that holds the queue
+    lets the queue go on (its record stays failed)."""
+
+    revision: int
+    at: float | None = None
+
+
+@dataclass(frozen=True)
+class QueueCleared:
+    """Every waiting direction leaves the queue (post-S13 W2): ``reason`` is ``stop`` (the Stop button), ``play_from``
+    (the user plays the scene from a segment) or ``switch_scene`` (an earlier scene is opened). The segment being made
+    is never interrupted. A new scene and deleting the scene clear the queue inside their own steps."""
+
+    reason: str
+    at: float | None = None
+
+
+@dataclass(frozen=True)
+class QueueResumed:
+    """The runtime's lanes are up (post-S13 W2): a queue restored at startup starts moving (nothing else changes)."""
+
+    at: float | None = None
+
+
+@dataclass(frozen=True)
 class RenderProgress:
     """The GPU worker reported progress of the effect's render (``render``: "action")."""
 
@@ -595,6 +624,9 @@ InputEvent = (
     | RedoSubmitted
     | TakeSelected
     | HistoryDeleted
+    | QueuedDirectionRemoved
+    | QueueCleared
+    | QueueResumed
     | ReferencesChanged
     | DirectorPromptObserved
     | RenderProgress
@@ -788,6 +820,11 @@ class SessionRecord:
     # Post-S13 W1: how many people ``appearance`` describes, as the description request typed it (None: unknown, or an
     # earlier build's revision).
     appearance_people: int | None = None
+    # Post-S13 W2: what the direction queue did with it: {"removed": "you"} (the user removed it while it waited),
+    # {"cleared": <reason>} (the queue was cleared: stop | play_from | switch_scene | new_scene | delete |
+    # opening_failed), {"held": true} (it failed or was interrupted first in line and the waiting directions waited
+    # behind it); None: none of these (every earlier build's revision).
+    queue: dict[str, Any] | None = None
 
     @property
     def slot_id(self) -> int:
@@ -840,7 +877,13 @@ class SceneSnapshot:
     # Post-S13 R1: the scene's active take per slot where it is not the slot's first take, and the head's slot.
     takes: tuple[tuple[int, int], ...] = ()
     head_slot: int | None = None
-    queued_revisions: tuple[int, ...] = ()  # post-S13 D6: the direction's later parts behind ``pending_revision``
+    # Post-S13 D6 / W2: every waiting revision behind ``pending_revision``, in queue order (a split direction's later
+    # parts and the later directions; first in, first out).
+    queued_revisions: tuple[int, ...] = ()
+    # Post-S13 W2: the failed (or interrupted) direction that holds the queue (it does not advance past it), or None;
+    # and the last time this launch cleared the queue: {"count", "reason", "revisions", "seq"} or None.
+    held_revision: int | None = None
+    queue_cleared: dict[str, Any] | None = None
 
     def record(self, revision: int) -> SessionRecord | None:
         return next((r for r in self.records if r.revision == revision), None)
@@ -870,6 +913,8 @@ class SceneSnapshot:
             "takes": {str(slot): revision for slot, revision in self.takes},
             "head_slot": self.head_slot,
             "queued_revisions": list(self.queued_revisions),
+            "held_revision": self.held_revision,
+            "queue_cleared": None if self.queue_cleared is None else dict(self.queue_cleared),
         }
 
 
@@ -889,12 +934,44 @@ class EpochStart:
 
 
 @dataclass(frozen=True)
+class QueuedDirection:
+    """One waiting direction as the queue persists it (post-S13 W2, ``sessions.queue_json``): its revision, the
+    scene's reference set as it was when the direction was submitted (the set it renders with, whatever changed
+    after it), and whether it is still to be split into parts."""
+
+    revision: int
+    references: tuple[ReferenceImage, ...] = ()
+    split: bool = False
+
+
+@dataclass(frozen=True)
+class QueueState:
+    """The scene's direction queue (post-S13 W2): the waiting directions in order (first in, first out; the one the
+    director works on first; never the one rendering) and the failed direction holding them, if any."""
+
+    epoch: int
+    waiting: tuple[QueuedDirection, ...] = ()
+    held: int | None = None
+
+
+@dataclass(frozen=True)
+class WaitingDirection:
+    """A waiting direction a restart restores (post-S13 W2): its record (queued again; a direct prompt stays
+    directed) and its queue entry."""
+
+    record: SessionRecord
+    entry: QueuedDirection
+
+
+@dataclass(frozen=True)
 class RestoredScene:
     """The persisted scene a restarted coordinator resumes (S10 recovery).
 
     Only fully committed state: the latest epoch, its committed head (anchor + bundle) and
     the context rebuilt from SQLite. Every restored record is terminal - recovery has marked
-    interrupted work non-publishable before the coordinator sees it.
+    interrupted work non-publishable before the coordinator sees it - except, post-S13 W2, the waiting directions
+    (``waiting``, in queue order): they never reached the GPU, so they wait again (directed anew against the restored
+    head); ``held_revision`` is the failed or interrupted direction that holds them.
     """
 
     epoch: int
@@ -917,6 +994,8 @@ class RestoredScene:
     # Post-S13 R1: the epoch's active take per slot where it is not the slot's first take, and the head's slot.
     takes: tuple[tuple[int, int], ...] = ()
     head_slot: int | None = None
+    waiting: tuple[WaitingDirection, ...] = ()
+    held_revision: int | None = None
 
 
 @dataclass(frozen=True)
@@ -938,3 +1017,5 @@ class Step:
     context: SceneContext | None = None
     # Post-S13 X1: what a user delete removes (applied in the same transaction, before ``commit``).
     deletion: Deletion | None = None
+    # Post-S13 W2: each scene whose direction queue changed, as it is now (an earlier scene's emptied queue too).
+    queue: tuple[QueueState, ...] = ()

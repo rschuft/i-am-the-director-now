@@ -1,0 +1,81 @@
+import { describe, expect, it } from "vitest";
+import type { QueueEntry, QueueView } from "./api";
+import {
+  clearedText,
+  countText,
+  entryPart,
+  entryState,
+  entryText,
+  freshCleared,
+  fullText,
+  heldText,
+  queueHasWork,
+  submittedNote,
+} from "./queueRules";
+
+function entry(place: number, patch: Partial<QueueEntry> = {}): QueueEntry {
+  return { revision: 10 + place, place, instruction: `direction ${place}`, status: "queued", direct: false, part: null, redo: null, ...patch };
+}
+
+function view(patch: Partial<QueueView> = {}): QueueView {
+  return { max: 8, count: 0, full: false, waiting: [], held: null, cleared: null, ...patch };
+}
+
+describe("the direction queue (post-S13 W2)", () => {
+  it("words each waiting direction with its place and state", () => {
+    expect(entryState(entry(1))).toBe("next");
+    expect(entryState(entry(1, { status: "directing" }))).toBe("directing");
+    expect(entryState(entry(2))).toBe("waiting");
+    expect(entryState(entry(2, { status: "directed", direct: true }))).toBe("waiting");
+    expect(entryText(entry(1))).toBe("“direction 1”");
+    expect(entryText(entry(1, { redo: { mode: "latest", slot: 4, position: 3 } }))).toBe("Redo of segment 3: “direction 1”");
+    expect(entryPart(entry(2, { part: { direction: 11, index: 2, count: 3 } }))).toBe("part 2 of 3");
+    expect(entryPart(entry(2))).toBeNull();
+    expect(countText(view({ count: 3 }))).toBe("3 of 8 waiting");
+  });
+
+  it("is shown while something waits or a failed direction holds it", () => {
+    expect(queueHasWork(null)).toBe(false);
+    expect(queueHasWork(view())).toBe(false);
+    expect(queueHasWork(view({ waiting: [entry(1)], count: 1 }))).toBe(true);
+    expect(queueHasWork(view({ held: { revision: 9, instruction: "x", error: "boom", interrupted: false } }))).toBe(true);
+  });
+
+  it("explains a full queue and keeps the words", () => {
+    expect(fullText(view({ count: 7 }))).toBeNull();
+    expect(fullText(view({ count: 8, full: true }))).toMatch(/^The queue is full: 8 directions are waiting\. A new one is kept/);
+  });
+
+  it("says what the held direction does to the queue", () => {
+    const held = { revision: 9, instruction: "pour the wine", error: "render failed", interrupted: false };
+    expect(heldText(view({ held, waiting: [entry(1), entry(2)], count: 2 }))).toBe(
+      "“pour the wine” failed: 2 directions wait behind it. Remove it to go on.",
+    );
+    expect(heldText(view({ held: { ...held, interrupted: true }, waiting: [entry(1)], count: 1 }))).toBe(
+      "“pour the wine” was interrupted when the app stopped: 1 direction waits behind it. Remove it to go on.",
+    );
+    expect(heldText(view())).toBeNull();
+  });
+
+  it("says how many waiting directions a clear took, once", () => {
+    const cleared = { count: 3, reason: "stop", label: "Stop", revisions: [4, 5, 6], seq: 40 };
+    expect(clearedText(cleared)).toBe("Cleared 3 waiting directions (Stop).");
+    expect(clearedText({ ...cleared, count: 1, reason: "play_from" })).toBe("Cleared 1 waiting direction (you played from a segment).");
+    expect(clearedText({ ...cleared, reason: "switch_scene" })).toBe("Cleared 3 waiting directions (you opened another scene).");
+    expect(clearedText({ ...cleared, reason: "new_scene" })).toBe("Cleared 3 waiting directions (a new scene started).");
+    expect(clearedText({ ...cleared, reason: "opening_failed", count: 2 })).toBe("The opening failed: 2 waiting directions could not be made.");
+    expect(clearedText({ ...cleared, count: 0 })).toBeNull();
+    expect(freshCleared(view({ cleared }), 39)).toEqual(cleared);
+    expect(freshCleared(view({ cleared }), 40)).toBeNull(); // shown or dismissed already
+    expect(freshCleared(view({ cleared }), null)).toBeNull(); // before the page's first snapshot
+  });
+
+  it("acknowledges a direction with its place in line", () => {
+    expect(submittedNote(1, false, false)).toBe("Directing: it joins the scene as soon as it is ready.");
+    expect(submittedNote(1, true, false)).toBe("Queued: it starts as soon as the opening is ready.");
+    expect(submittedNote(2, false, false)).toBe("Queued #2: it is made after the direction before it.");
+    expect(submittedNote(4, false, false)).toBe("Queued #4: it is made after the 3 directions before it.");
+    expect(submittedNote(2, false, true)).toBe("Queued #2: it waits behind the failed direction until that is removed.");
+    expect(submittedNote(null, false, false)).toBe("Directing: it joins the scene as soon as it is ready.");
+  });
+});

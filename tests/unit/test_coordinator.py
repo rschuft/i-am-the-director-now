@@ -279,7 +279,8 @@ def test_literal_continuation_is_directed_while_a0_stages_but_renders_only_after
     assert render.job.conditioning_path == head.path  # the published A0, same bytes the director saw
 
 
-def test_newest_instruction_replaces_pending_and_never_interrupts_the_active_render() -> None:
+def test_later_instructions_queue_behind_the_active_render_and_never_interrupt_it() -> None:
+    # Post-S13 W2 (the Owner's decision): several entered directions queue, first in, first out; none is replaced.
     sim = Sim()
     literal_ready(sim)
     ra = sim.instruct("set the table").revision
@@ -292,32 +293,36 @@ def test_newest_instruction_replaces_pending_and_never_interrupts_the_active_ren
     # (the anchor will move when A publishes).
     assert len(sim.effects) == effects_before
     snap = sim.c.snapshot()
-    assert snap.record(rb).status is Phase.SUPERSEDED and snap.pending_revision == rc
+    assert snap.record(rb).status is Phase.QUEUED and snap.record(rc).status is Phase.QUEUED
+    assert (snap.pending_revision, snap.queued_revisions) == (rb, (rc,))
     assert snap.active.revision == ra and snap.active.stage == "render"
     step = sim.complete_action(render_a)
     head_a = sim.c.snapshot().head_anchor
     assert sim.c.snapshot().record(ra).status is Phase.PUBLISHED
     (cont,) = [e for e in step.effects if isinstance(e, StartContinuationDirection)]
-    assert cont.revision == rc and cont.anchor == head_a  # directed against A's committed anchor
-    assert not any(getattr(e, "revision", None) == rb for e in sim.effects if not isinstance(e, DiscardStaging))
+    assert cont.revision == rb and cont.anchor == head_a  # B first, directed against A's committed anchor
+    step = sim.direct(cont)
+    (render_b,) = [e for e in step.effects if isinstance(e, RenderAction)]
+    assert render_b.job.revision == rb and sim.c.snapshot().pending_revision == rc
+    step = sim.complete_action(render_b)
+    (cont_c,) = [e for e in step.effects if isinstance(e, StartContinuationDirection)]
+    assert cont_c.revision == rc and cont_c.anchor == sim.c.snapshot().head_anchor  # C continues B's render
 
 
-def test_instruction_superseded_while_being_directed_is_dropped_before_dispatch() -> None:
+def test_a_later_instruction_waits_while_the_first_one_is_directed() -> None:
     sim = Sim()
     literal_ready(sim)
     rb = sim.instruct("set the table").revision
     direct_b = sim.last(StartContinuationDirection)
     rc = sim.instruct("pour the wine").revision
-    assert sim.c.snapshot().director_busy  # C waits for the one director slot
+    assert sim.c.snapshot().director_busy  # C waits for the one director slot (and for B's render)
     step = sim.direct(direct_b)
-    assert not any(isinstance(e, RenderAction) for e in step.effects)
-    discarded = [e for e in step.events if e.kind == "revision.proposal_discarded"]
-    assert [e.revision for e in discarded] == [rb]
-    (direct_c,) = step.effects
-    assert isinstance(direct_c, StartContinuationDirection) and direct_c.revision == rc
-    step = sim.direct(direct_c)
-    (render,) = step.effects
-    assert render.job.revision == rc and render.job.prompt.startswith("Resolved: pour the wine")
+    (render,) = [e for e in step.effects if isinstance(e, RenderAction)]
+    assert render.job.revision == rb and render.job.prompt.startswith("Resolved: set the table")
+    assert not any(isinstance(e, StartContinuationDirection) for e in step.effects)  # C waits for B's anchor
+    step = sim.complete_action(render)
+    (direct_c,) = [e for e in step.effects if isinstance(e, StartContinuationDirection)]
+    assert direct_c.revision == rc and direct_c.instruction == "pour the wine"
 
 
 def test_proposal_on_an_obsolete_prompt_is_discarded_and_re_resolved() -> None:

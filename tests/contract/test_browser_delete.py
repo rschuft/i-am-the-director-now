@@ -98,7 +98,8 @@ def test_delete_dialogs_for_a_segment_a_scene_and_every_scene(edge, clips, tmp_p
         timeline._open(page, "scenes")
         page.get_by_test_id("scene-delete-2").click()
         _dialog(page)
-        expect(page.get_by_test_id("delete-blocked")).to_contain_text("queued or being made")
+        # Post-S13 W2: a whole scene waits only for what is being made (waiting directions are cleared with it).
+        expect(page.get_by_test_id("delete-blocked")).to_contain_text("Something of this scene is being made")
         expect(page.get_by_test_id("delete-confirm")).to_be_disabled()
         _shot(page, "scene-blocked")
         page.keyboard.press("Escape")

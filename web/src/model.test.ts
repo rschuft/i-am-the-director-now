@@ -143,6 +143,23 @@ describe("model reducer", () => {
     expect(statusFor({ ...initialModel, connection: "stopped" }).tone).toBe("error");
   });
 
+  it("says when a failed direction holds the queue (post-S13 W2)", () => {
+    const held = snapshot({
+      seq: 9,
+      epoch: 1,
+      epoch_status: "ready",
+      revisions: [revision(1, "literal_anchor", "published", null), { ...revision(2, "continuation", "failed", "x"), error: "boom" },
+        revision(3, "continuation", "queued", "y")],
+      queued_revisions: [3],
+      queue: { max: 8, count: 1, full: false, waiting: [], held: { revision: 2, instruction: "x", error: "boom", interrupted: false }, cleared: null },
+    });
+    expect(statusFor(apply(initialModel, { type: "snapshot", snapshot: held }))).toMatchObject({
+      label: "Queue waiting",
+      tone: "error",
+      detail: "Direction #2 failed: remove it from the queue to go on.",
+    });
+  });
+
   it("a failure shows the first line of its error, not a worker log tail", () => {
     const crash = "WorkerCrashed: GPU worker failed during e7-r18 (worker exited, exit 1)\n2026 INFO mem ready: ws=0.81\n2026 INFO text encoder";
     const ready = snapshot({ seq: 9, epoch: 1, epoch_status: "ready", revisions: [revision(1, "literal_anchor", "published", null)] });

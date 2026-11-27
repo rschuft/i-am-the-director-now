@@ -150,7 +150,7 @@ def test_the_coordinator_snapshots_the_set_per_revision_and_a_change_applies_to_
     event = changed.events[-1]
     assert event.kind == "scene.references" and event.data["change"] == "reorder"
     assert "Anna" not in json.dumps(event.to_json())  # labels stay out of the event log
-    second = c.handle(InstructionSubmitted("he stands up")).revision  # replaces the pending one
+    second = c.handle(InstructionSubmitted("he stands up")).revision  # post-S13 W2: queues behind the first
     records = {r.revision: r for r in c.snapshot().records}
     assert records[first].references["change"] is None  # submitted before the change
     assert records[second].references["change"] == "user_supplied"

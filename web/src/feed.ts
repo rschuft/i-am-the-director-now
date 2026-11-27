@@ -32,6 +32,9 @@ export const EVENT_KINDS = [
   // Post-S13 X1: scenes, segments or history entries were deleted (the player drops deleted segments; a deleted
   // current scene returns the page to its start state).
   "history.deleted",
+  // Post-S13 W2: the direction queue changed (a direction removed, the queue cleared, held behind a failed direction
+  // or released): the page re-reads the state so the queue strip and the cleared notice follow at once.
+  "queue.changed",
 ] as const;
 
 const RETRY_MS = 2000;

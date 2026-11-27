@@ -74,6 +74,10 @@ export function deleteNotes(p: DeletePreview): string[] {
   const notes: string[] = [];
   if (p.ends_scene) notes.push("This is the current scene: it ends, and the app returns to “Add a starting image”.");
   else if (p.live && p.kind === "segment") notes.push("The scene continues from the segment before, as if these were never made.");
+  // Post-S13 W2: deleting the scene clears its queue.
+  if (p.ends_scene && (p.clears_waiting ?? 0) > 0) {
+    notes.push(`${plural(p.clears_waiting ?? 0, "waiting direction")} ${(p.clears_waiting ?? 0) === 1 ? "leaves" : "leave"} the queue with it.`);
+  }
   if (p.kind === "all") {
     notes.push("The cast, actors, trained LoRAs, reference sheets, settings and models are kept.");
   }

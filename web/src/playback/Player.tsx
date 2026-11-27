@@ -29,9 +29,12 @@ export interface PlayerProps {
   previewNote: string | null;
   empty: ReactNode;
   tools?: ReactNode;
+  // Post-S13 W2: the viewer plays the scene from a segment (Replay: from the first); the page clears the waiting
+  // directions of the current scene first.
+  onPlayFrom?: (bundleId: string | null) => void;
 }
 
-export function Player({ state, send, onMode, previewLabel, previewNote, empty, tools }: PlayerProps) {
+export function Player({ state, send, onMode, previewLabel, previewNote, empty, tools, onPlayFrom }: PlayerProps) {
   const element = useRef<HTMLVideoElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const stream = useRef<SceneStream | null>(null);
@@ -230,6 +233,7 @@ export function Player({ state, send, onMode, previewLabel, previewNote, empty, 
             disabled={state.segments.length === 0}
             onClick={(event) => {
               event.currentTarget.blur(); // the space bar keeps pausing, not replaying again
+              onPlayFrom?.(null);
               send({ type: "seek", bundleId: null });
             }}
             title="Play the scene again from its first segment"
@@ -257,6 +261,7 @@ export function Player({ state, send, onMode, previewLabel, previewNote, empty, 
                   title={`Play from segment ${i + 1}`}
                   onClick={(event) => {
                     event.currentTarget.blur(); // the space bar keeps pausing, not playing from here again
+                    onPlayFrom?.(segment.bundleId);
                     send({ type: "seek", bundleId: segment.bundleId });
                   }}
                 >

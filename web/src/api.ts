@@ -51,6 +51,8 @@ export interface RevisionView {
   gpu_bundle_id?: string | null; // post-S13 I8: the GPU bundle it rendered with (name@hash)
   scene_model?: SceneModelView | null; // post-S13 I8: its scene's bundle choice (null: an earlier build's scene)
   part?: PartRecord | null; // post-S13 D6: the direction part it is (null: the direction was not split)
+  // Post-S13 W2: what the queue did with it: removed by you, cleared (and why), or it held the queue.
+  queue?: { removed?: string; cleared?: string; held?: boolean } | null;
   length?: LengthView | null; // post-S13 D6: its segment length (null: no render yet, or a 12 s pre-D6 segment)
   frames?: number | null; // post-S13 D6: its published frames
 }
@@ -262,7 +264,8 @@ export interface StateSnapshot {
   references?: ReferencesView;
   tone_hold?: ToneHold | null; // post-S13 T1: hold opening look (the direction hint reads it)
   split?: SplitSetting | null; // post-S13 D6: whether directions are split into parts
-  queued_revisions?: number[]; // post-S13 D6: the direction's later parts behind the pending one
+  queued_revisions?: number[]; // post-S13 D6 / W2: every waiting revision behind the pending one
+  queue?: QueueView; // post-S13 W2: the waiting directions in order, the held one, the last clear
   hold?: SceneHold | null; // post-S13 H1: the end-frame hold's scene switch
   renders_paused?: string | null; // post-S13 L1b: new segments wait while an actor's LoRA trains
   scene_model?: SceneModelView | null; // post-S13 I8: this scene's GPU bundle (official for Ingredients)
@@ -445,6 +448,57 @@ export interface SceneAccepted {
   epoch: number | null;
   status: string | null;
   instruction: string;
+  queue_place?: number | null; // post-S13 W2: its place in the queue (1: next); null: it already left the queue
+  queue?: QueueView;
+}
+
+// --- the direction queue (post-S13 W2) ---------------------------------------------------------------------------
+
+/** One waiting direction (or a waiting redo, which runs before the directions). */
+export interface QueueEntry {
+  revision: number;
+  place: number; // 1-based place in line
+  instruction: string | null; // the user's words (a part: its beat)
+  status: string; // received | queued | directing | directed
+  direct: boolean;
+  part: { direction: number; index: number; count: number; text?: string | null } | null;
+  redo: { mode: "latest" | "body"; slot: number; position: number } | null;
+}
+
+/** The last time this launch cleared the queue. */
+export interface QueueCleared {
+  count: number;
+  reason: string; // stop | play_from | switch_scene | new_scene | delete | opening_failed
+  label: string;
+  revisions: number[];
+  seq: number;
+}
+
+export interface QueueView {
+  max: number; // at most this many directions wait
+  count: number; // directions waiting (a split direction's parts count once)
+  full: boolean;
+  waiting: QueueEntry[];
+  held: { revision: number; instruction: string | null; error: string | null; interrupted: boolean } | null;
+  cleared: QueueCleared | null;
+}
+
+export type QueueClearReason = "stop" | "play_from" | "switch_scene";
+
+export function removeQueued(revision: number): Promise<{ removed: number[]; queue: QueueView }> {
+  return call("/api/scene/queue/remove", {
+    method: "POST",
+    body: JSON.stringify({ revision }),
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+export function clearQueue(reason: QueueClearReason): Promise<{ cleared: number; reason: string; queue: QueueView }> {
+  return call("/api/scene/queue/clear", {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+    headers: { "Content-Type": "application/json" },
+  });
 }
 
 export function postScene(instruction: string, direct = false, hold: boolean | null = null): Promise<SceneAccepted> {
@@ -1378,6 +1432,7 @@ export interface DeletePreview extends DeleteCounts {
   live: boolean; // it touches the current scene
   ends_scene: boolean; // the current scene goes: the app returns to "Add a starting image"
   blocked: string | null; // why it cannot be deleted right now
+  clears_waiting?: number; // post-S13 W2: waiting directions that leave the queue with the scene
   in_use: { files: number; bytes: number }; // kept until playback, an export or a running job lets go
   exports: { files: number; bytes: number };
 }

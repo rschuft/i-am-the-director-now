@@ -112,18 +112,25 @@ def test_a_split_direction_shows_its_parts_as_they_queue_render_and_play(edge, c
         expect(strip.get_by_test_id("part").nth(2)).to_have_attribute("data-state", "playing", timeout=UI_MS)
         _shot(page, "parts-playing")
 
-        # A new direction replaces the parts that have not started; the one rendering finishes.
+        # Post-S13 W2: a new direction waits behind the parts (first in, first out); nothing is replaced.
         app.renderer.gates["continuation"] = gate = threading.Event()
         player._direct(page, TEXT)
         expect(strip.get_by_test_id("part").nth(0)).to_have_attribute("data-state", "rendering", timeout=UI_MS)
         player._direct(page, "he laughs")
-        expect(strip.get_by_test_id("part").nth(1)).to_have_attribute("data-state", "superseded", timeout=UI_MS)
-        expect(strip.get_by_test_id("part").nth(2)).to_have_attribute("data-state", "superseded")
+        queue = page.get_by_test_id("queue")
+        expect(queue.get_by_test_id("queue-item")).to_have_count(3, timeout=UI_MS)  # parts 2 and 3, then the new one
+        expect(queue.locator(".queue-text").last).to_have_text("“he laughs”")
+        expect(strip.get_by_test_id("part").nth(1)).to_have_attribute("data-state", "waiting")
+        expect(strip.get_by_test_id("part").nth(2)).to_have_attribute("data-state", "waiting")
         expect(strip.get_by_test_id("part").nth(0)).to_have_attribute("data-state", "rendering")
-        _shot(page, "parts-replaced")
+        _shot(page, "parts-queued")
         gate.set()
         laugh = app.record(lambda r: r.instruction == "he laughs")
         app.published(laugh.revision)
+        second = sorted(r.revision for r in app.runtime.snapshot().records if r.part and r.part["count"] > 1
+                        and r.part["direction"] != parts[0].part["direction"])  # fmt: skip
+        order = [e.revision for e in app.runtime.events_after(0) if e.kind == "bundle.published"]
+        assert [r for r in order if r in (*second, laugh.revision)] == [*second, laugh.revision]  # parts first
 
         # The history names each part and its length; Settings switches splitting off.
         page.get_by_test_id("history").locator("summary").first.click()

@@ -21,7 +21,7 @@ from i_am_the_director_now.media.hold_stills import HoldStills
 from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
 from i_am_the_director_now.persistence.store import USER_DELETED_NOTE, MediaRoots, SqliteSceneStore
 
-from .schema_undo import UNDO_V20, UNDO_V19, UNDO_V18, UNDO_V17
+from .schema_undo import UNDO_V21, UNDO_V20, UNDO_V19, UNDO_V18, UNDO_V17
 from .test_api import BASE, SEED as API_SEED, Rig, _seed
 from .test_redo_runtime import TAIL_DIRECTION, TailMedia
 from .test_scene_runtime import GPU, PNG_MAGIC, SEED, TIMEOUT, Site
@@ -150,7 +150,7 @@ def test_the_live_scene_and_its_segments_cannot_be_deleted_while_something_of_it
     assert rt.delete_preview("scene", epoch=live[0].epoch)["blocked"]
     for kind, target in (("scene", {"epoch": live[0].epoch}), ("segment", {"epoch": live[0].epoch, "slot": live[1].revision}),
                          ("all", {})):  # fmt: skip
-        with pytest.raises(SubmissionRejected, match="queued or being made"):
+        with pytest.raises(SubmissionRejected, match="being made"):  # post-S13 W2: a whole scene waits only for that
             rt.delete(kind, **target)
     with pytest.raises(SubmissionRejected, match="still queued or being made"):
         rt.delete("entry", revision=rendering)
@@ -404,16 +404,16 @@ def test_migration_17_adds_the_deletions_journal(tmp_path) -> None:
     db = tmp_path / "data" / "state.sqlite3"
     roots = MediaRoots(tmp_path / "u", tmp_path / "s", tmp_path / "p")
     store = SqliteSceneStore.open(db, roots)
-    assert store.schema_version() == SCHEMA_VERSION == 20
+    assert store.schema_version() == SCHEMA_VERSION == 21
     store.close()
     conn = sqlite3.connect(db)
-    for statement in (*UNDO_V20, *UNDO_V19, *UNDO_V18, *UNDO_V17):
+    for statement in (*UNDO_V21, *UNDO_V20, *UNDO_V19, *UNDO_V18, *UNDO_V17):
         conn.execute(statement)
     conn.commit()
     conn.close()
     store = SqliteSceneStore.open(db, roots)
     try:
-        assert store.migration.from_version == 16 and store.migration.applied == (17, 18, 19, 20)
+        assert store.migration.from_version == 16 and store.migration.applied == (17, 18, 19, 20, 21)
         assert store.deletions() == [] and store.live_epoch() is None and store.load_state().max_epoch == 0
     finally:
         store.close()

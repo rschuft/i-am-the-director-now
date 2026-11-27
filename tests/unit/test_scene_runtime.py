@@ -247,7 +247,8 @@ def test_seeded_then_literal_then_continuation_with_ordered_events(rig) -> None:
     assert snap.to_json()["head_anchor"]["anchor_id"] == rec2.result.next_anchor_id
 
 
-def test_newest_instruction_supersedes_pending_without_interrupting_the_active_render(rig) -> None:
+def test_later_instructions_queue_in_order_without_interrupting_the_active_render(rig) -> None:
+    # Post-S13 W2 (the Owner's decision): several entered directions queue; each becomes its own segment, in order.
     runtime, _, renderer, media, images = rig
     runtime.wait_for_revision(runtime.submit_seed(images / "table.png"), TIMEOUT)
     renderer.gates["continuation"] = gate = threading.Event()
@@ -255,14 +256,18 @@ def test_newest_instruction_supersedes_pending_without_interrupting_the_active_r
     runtime.wait_until(_status(ra, Phase.RENDERING), TIMEOUT)
     rb = runtime.submit_instruction("pour the wine")
     rc = runtime.submit_instruction("light the candles")
-    assert runtime.snapshot().record(rb).status is Phase.SUPERSEDED
+    snap = runtime.snapshot()
+    assert snap.record(rb).status is Phase.QUEUED and (snap.pending_revision, snap.queued_revisions) == (rb, (rc,))
     gate.set()
     assert runtime.wait_for_revision(rc, TIMEOUT).status is Phase.PUBLISHED
     snap = runtime.snapshot()
-    assert snap.record(ra).status is Phase.PUBLISHED
+    assert snap.record(ra).status is Phase.PUBLISHED and snap.record(rb).status is Phase.PUBLISHED
     prompts = [r.prompt for r in renderer.requests if r.mode == "continuation"]
-    assert ["set the table" in prompts[0], "light the candles" in prompts[1], len(prompts)] == [True, True, 2]
-    assert snap.record(rc).boundary_anchor_sha256 == snap.record(ra).result.next_anchor_sha256
+    assert len(prompts) == 3 and [w in p for w, p in zip(("set the table", "pour the wine", "light the candles"),
+                                                           prompts, strict=True)] == [True] * 3  # fmt: skip
+    assert snap.record(rb).boundary_anchor_sha256 == snap.record(ra).result.next_anchor_sha256
+    assert snap.record(rc).boundary_anchor_sha256 == snap.record(rb).result.next_anchor_sha256
+    assert renderer.overlaps == 0
 
 
 def test_new_upload_discards_the_stale_in_flight_render(rig) -> None:
@@ -600,7 +605,7 @@ def test_interrupted_work_is_marked_and_requests_stay_planned(tmp_path) -> None:
         a0 = _published(rt, rt.submit_seed(site.image))
         r2 = rt.submit_instruction("set the table")
         job = rt.wait_until(_status(r2, Phase.RENDERING), TIMEOUT).active.job_id
-        r3 = rt.submit_instruction("pour the wine")  # planned behind the active render
+        r3 = rt.submit_instruction("pour the wine")  # waiting behind the active render
     finally:
         _stop_mid_job(rt, gate)
     assert rt.store.closed and not (site.media.published_root / job).exists()  # nothing published after close
@@ -610,12 +615,20 @@ def test_interrupted_work_is_marked_and_requests_stay_planned(tmp_path) -> None:
         snap = rt.snapshot()
         assert snap.head_bundle_id == a0.result.bundle_id and snap.epoch_status is EpochStatus.READY
         assert snap.active is None and snap.pending_revision is None  # nothing is replayed
-        assert rt.recovery.interrupted == (r2, r3)
-        for revision, words in ((r2, "set the table"), (r3, "pour the wine")):
-            record = snap.record(revision)
-            assert record.status is Phase.FAILED and record.error == INTERRUPTED_ERROR
-            assert record.instruction == words  # kept verbatim, as requested ...
+        # Post-S13 W2: the interrupted render failed as before and holds the queue (a failed render keeps the queue);
+        # the direction waiting behind it was never on the GPU: it waits again, as typed.
+        assert rt.recovery.interrupted == (r2,) and rt.recovery.waiting == (r3,) and rt.recovery.held == r2
+        assert (snap.held_revision, snap.queued_revisions) == (r2, (r3,))
+        record = snap.record(r2)
+        assert record.status is Phase.FAILED and record.error == INTERRUPTED_ERROR and record.queue == {"held": True}
+        assert record.instruction == "set the table"  # kept verbatim, as requested ...
+        assert snap.record(r3).status is Phase.QUEUED and snap.record(r3).instruction == "pour the wine"
         assert snap.context.recent_beats == () and snap.context.observed == ()  # ... never asserted
+        rt.resume_queue()
+        assert rt.snapshot().record(r3).status is Phase.QUEUED  # held: nothing moves until the user removes r2
+        assert rt.remove_queued(r2) == [] and rt.snapshot().held_revision is None  # the queue goes on without it
+        rec3 = _published(rt, r3)
+        assert rec3.boundary_anchor_sha256 == a0.result.next_anchor_sha256
         assert [(o.kind, o.name) for o in rt.recovery.orphans] == [("staging", job)]
         assert not (site.media.staging_root / job).exists()  # reclaimed at startup (S12)
         assert rt.store.assets("orphan") == []
@@ -625,7 +638,7 @@ def test_interrupted_work_is_marked_and_requests_stay_planned(tmp_path) -> None:
         r4 = rt.submit_instruction("set the table")
         rec4 = _published(rt, r4)
         assert r4 == r3 + 1 and rec4.job_id == f"e0001-r{r4:06d}-action"
-        assert rec4.boundary_anchor_sha256 == a0.result.next_anchor_sha256
+        assert rec4.boundary_anchor_sha256 == rec3.result.next_anchor_sha256
     finally:
         rt.close()
     assert rt.faults == []

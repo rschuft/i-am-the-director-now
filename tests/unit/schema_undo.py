@@ -1,5 +1,13 @@
 """SQL that turns a current database back into an older build's (tests of the numbered migrations)."""
 
+# Migration 21 (post-S13 W2: the direction queue) undone; run it before undoing older ones.
+UNDO_V21 = (
+    "ALTER TABLE sessions DROP COLUMN queue_json",
+    "ALTER TABLE scenes DROP COLUMN queue_json",
+    "DELETE FROM schema_version WHERE version >= 21",
+    "PRAGMA user_version = 20",
+)
+
 # Migration 20 (post-S13 W1: the appearance anchor's typed count of people) undone; run it before undoing older ones.
 UNDO_V20 = (
     "ALTER TABLE contexts DROP COLUMN appearance_people",

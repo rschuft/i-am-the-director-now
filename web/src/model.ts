@@ -251,6 +251,12 @@ export function statusFor(model: Model): Status {
   }
   if (s.epoch_status === "initializing") return status(openingLabel(s), "busy", waiting);
   const r = s.rendering;
+  // Post-S13 W2: a failed direction holds the queue; nothing behind it is made until it is removed.
+  const held = s.queue?.held ?? null;
+  if (held && r.active === null && r.pending_revision === null) {
+    const what = held.interrupted ? "was interrupted" : "failed";
+    return status("Queue waiting", "error", `Direction #${held.revision} ${what}: remove it from the queue to go on.`);
+  }
   if (r.active !== null || r.pending_revision !== null || r.director_busy || queued > 0) {
     return status("Rendering next segment", "busy", queued > 1 ? waiting : null);
   }

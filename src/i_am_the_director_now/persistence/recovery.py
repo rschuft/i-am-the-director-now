@@ -13,7 +13,13 @@ Runs once, before the scene runtime starts its lanes (so it is the only writer):
 2. **Interrupted work.** Every other revision not in a terminal phase was received, directed
    or rendering when the app stopped: it is marked failed with an "interrupted" error -
    non-publishable, its request kept verbatim as requested (it never becomes a beat or a
-   fact). An interrupted opening fails its epoch (a new upload starts again).
+   fact). An interrupted opening fails its epoch (a new upload starts again). Post-S13 W2: the
+   directions waiting in a ready scene's persisted queue (never on the GPU) are not interrupted:
+   they wait again in their order, directed anew against the restored head (a direct prompt stays
+   as typed). A direction whose render the stop interrupted is failed as before and, when
+   directions wait behind it, holds the queue (a failed render keeps the queue: it does not
+   advance past it until the user removes it). A queue kept by an earlier build does not exist
+   (``queue_json`` NULL): everything unfinished is interrupted exactly as before.
 3. **Orphans.** Published bundles no scene record refers to, and every staging directory
    (no job runs at startup), are recorded as ``orphan`` assets and reported. Nothing is
    deleted here: the runtime's startup reclaimer (S12, :mod:`..media.gc`) removes them next,
@@ -44,14 +50,18 @@ from typing import Any, Protocol
 from i_am_the_director_now.domain.coordinator import anchor_id_for, parse_job_id, published_result
 from i_am_the_director_now.domain.types import (
     AnchorInfo,
+    DirectionMode,
     EpochStatus,
     Phase,
+    QueuedDirection,
+    QueueState,
     ReferenceImage,
     RestoredScene,
     RenderProfile,
     RevisionKind,
     SessionRecord,
     Step,
+    WaitingDirection,
 )
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.media.bundle import KIND_ACTION, KIND_ANCHOR, LEGACY_KINDS
@@ -105,6 +115,9 @@ class RecoveryReport:
     elapsed_ms: float
     # Post-S13 I4: the restored scene's reference images (ids and hashes only; labels are never reported).
     references: dict[str, Any] | None = None
+    # Post-S13 W2: the directions waiting again (queue order) and the failed or interrupted one they wait behind.
+    waiting: tuple[int, ...] = ()
+    held: int | None = None
 
     def to_json(self) -> dict[str, Any]:
         kinds = {kind: sum(1 for o in self.orphans if o.kind == kind) for kind in ("bundle", "staging")}
@@ -121,6 +134,8 @@ class RecoveryReport:
             "store": dict(self.store),
             "elapsed_ms": self.elapsed_ms,
             "references": self.references,
+            "waiting_revisions": list(self.waiting),
+            "held_revision": self.held,
         }
 
 
@@ -221,6 +236,43 @@ def _adopt(store: SqliteSceneStore, record: SessionRecord, info: PublishedInfo, 
     return next_context_revision
 
 
+# --- the direction queue (post-S13 W2) --------------------------------------------------------------
+
+# A waiting direction never reached the GPU: received, queued, being directed or directed.
+_WAITING_PHASES = frozenset({Phase.RECEIVED, Phase.QUEUED, Phase.DIRECTING, Phase.DIRECTED})
+_RENDER_PHASES = frozenset({Phase.RENDERING, Phase.PACKAGED, Phase.VALIDATED})
+
+
+def _held_revision(store: SqliteSceneStore, session: SessionRow | None, queue: QueueState | None,
+                   interrupted: list[SessionRecord]) -> int | None:  # fmt: skip
+    """The direction the restored queue waits behind: the failed one that already held it, else a direction whose
+    render the stop interrupted (a failed render keeps the queue: the queue does not advance past it)."""
+    if session is None or queue is None:
+        return None
+    if queue.held is not None:
+        record = store.load_record(queue.held)
+        if record is not None and record.status is Phase.FAILED and record.epoch == session.epoch:
+            return queue.held
+    rendering = [r.revision for r in interrupted if r.epoch == session.epoch and r.kind is RevisionKind.CONTINUATION
+                 and r.redo is None and r.status in _RENDER_PHASES]  # fmt: skip
+    return rendering[-1] if rendering else None
+
+
+def _waiting_again(record: SessionRecord) -> SessionRecord:
+    """A waiting direction as it waits again: a direct prompt stays directed (it is its own prompt); every other one
+    is queued, and what a director computed for it before the stop is dropped (it is directed anew against the
+    restored head when its turn comes)."""
+    if record.direction_mode is DirectionMode.DIRECT:
+        return dataclasses.replace(record, status=Phase.DIRECTED, error=None)
+    timings = {k: v for k, v in record.timings_ms.items() if k == "split_ms"}
+    prompts = {k: v for k, v in (record.prompts or {}).items() if k == "direction_split"} or None
+    return dataclasses.replace(
+        record, status=Phase.QUEUED, error=None, resolved_prompt=None, direction_mode=None, director_failure=None,
+        cpu_director_id=None, director_prompt_sha256=None, context_revision=None, appearance=None,
+        appearance_origin=None, appearance_people=None, timings_ms=timings, prompts=prompts,
+    )  # fmt: skip
+
+
 # --- recovery --------------------------------------------------------------------------------
 
 
@@ -298,10 +350,26 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
             assert refreshed is not None
             session = refreshed
 
-    # 2. everything else that was in flight is interrupted (non-publishable).
+    # 2. everything else that was in flight is interrupted (non-publishable) - except, post-S13 W2, the directions that
+    #    were waiting in the scene's queue: they never reached the GPU, so they wait again (step 4).
+    queue = store.live_queue(session.epoch) if session is not None else None
+    keep: list[tuple[SessionRecord, QueuedDirection]] = []
+    if session is not None and queue is not None and session.status is EpochStatus.READY:
+        by_revision = {r.revision: r for r in unfinished}
+        for entry in queue.waiting:
+            record = by_revision.get(entry.revision)
+            if (record is not None and record.epoch == session.epoch and record.kind is RevisionKind.CONTINUATION
+                    and record.redo is None and record.status in _WAITING_PHASES):  # fmt: skip
+                # Its images re-verified like the scene's (one missing or altered is left out of its render).
+                keep.append((record, dataclasses.replace(entry, references=verified_references(entry.references))))
+    kept = {record.revision for record, _ in keep}
+    unfinished = [r for r in unfinished if r.revision not in kept]
+    held = _held_revision(store, session, queue, unfinished) if keep else None
     interrupted = tuple(r.revision for r in unfinished)
     if unfinished:
-        marked = tuple(dataclasses.replace(r, status=Phase.FAILED, error=INTERRUPTED_ERROR) for r in unfinished)
+        marked = tuple(dataclasses.replace(r, status=Phase.FAILED, error=INTERRUPTED_ERROR,
+                                           queue={"held": True} if r.revision == held else r.queue)
+                       for r in unfinished)  # fmt: skip
         status = None
         if session is not None and session.status is EpochStatus.INITIALIZING:
             status = (session.epoch, EpochStatus.FAILED)  # its opening never committed
@@ -347,6 +415,18 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
         else:
             last_error = "the scene opening was interrupted before it was committed; upload a starting image again"
         ready = status is EpochStatus.READY
+        waiting: tuple[WaitingDirection, ...] = ()
+        if keep and ready:  # post-S13 W2: the queue waits again, in order, directed anew against the restored head
+            waiting = tuple(WaitingDirection(_waiting_again(record), entry) for record, entry in keep)
+            state = QueueState(session.epoch, tuple(entry for _, entry in keep), held)
+            store.save_step(Step((), (), tuple(w.record for w in waiting), queue=(state,)))
+        elif keep:  # the scene cannot go on: they are interrupted like the rest
+            store.save_step(Step((), (), tuple(dataclasses.replace(r, status=Phase.FAILED, error=INTERRUPTED_ERROR)
+                                               for r, _ in keep), queue=(QueueState(session.epoch),)))  # fmt: skip
+            interrupted = tuple(sorted((*interrupted, *kept)))
+            held = None
+        elif queue is not None and (queue.waiting or queue.held is not None):
+            store.save_step(Step((), (), (), queue=(QueueState(session.epoch),)))  # nothing of it could wait again
         context = store.scene_context(session.epoch) if ready else SceneContext(epoch=session.epoch)
         references = verified_references(store.references(session.epoch))
         takes = store.active_takes(session.epoch)
@@ -367,6 +447,8 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
             references=references,
             takes=tuple(sorted(takes.items())),
             head_slot=None if head_record is None else head_record.slot_id,
+            waiting=waiting,
+            held_revision=held if waiting else None,
         )
 
     # 5. ids continue after the database and never below the media tree.
@@ -396,5 +478,7 @@ def recover(store: SqliteSceneStore, media: RecoverableMedia) -> Recovery:
             "unavailable": [{"ref_id": r.ref_id, "sha256": r.sha256, "status": r.status}
                             for r in restored.references if r.status != "ok"],
         },  # fmt: skip
+        waiting=() if restored is None else tuple(w.record.revision for w in restored.waiting),
+        held=None if restored is None else restored.held_revision,
     )
     return Recovery(restored, first_epoch, first_revision, first_context, report)

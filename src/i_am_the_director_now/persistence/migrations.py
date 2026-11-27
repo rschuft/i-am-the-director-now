@@ -584,6 +584,21 @@ _V20 = (
     " CHECK (appearance_people IS NULL OR appearance_people >= 0)",
 )
 
+# --- migration 21: the direction queue (post-S13 W2, the Owner's decision "Several entered directions should queue") ---
+#
+# ``sessions.queue_json``: the scene's direction queue as the coordinator keeps it: the waiting directions in order
+# (first in, first out), each with the reference set it renders with and whether it is still to be split, and the
+# failed direction holding them ({"waiting": [{"revision", "split", "references"}], "held": revision | null}). A restart
+# restores it. NULL: a scene of an earlier build, which kept at most one pending instruction; it is treated exactly as
+# before (an unfinished revision is interrupted at a restart). ``scenes.queue_json``: what the queue did with a
+# revision ({"removed": "you"} | {"cleared": reason} | {"held": true}); NULL: none of these (every earlier build's row).
+# Additive only: existing rows keep every value and get NULL.
+
+_V21 = (
+    "ALTER TABLE sessions ADD COLUMN queue_json TEXT",
+    "ALTER TABLE scenes ADD COLUMN queue_json TEXT",
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
     Migration(2, "model bundle selection per launch", _V2),
@@ -605,6 +620,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(18, "where each scene's starting image was cut: the window and why (faces, centre or dragged)", _V18),
     Migration(19, "an actor's portrait made by their LoRA: which photo is one, and how it was rendered", _V19),
     Migration(20, "how many people the scene's appearance anchor describes (the typed count)", _V20),
+    Migration(21, "the direction queue: each scene's waiting directions in order, and what the queue did with each", _V21),
 )
 SCHEMA_VERSION = MIGRATIONS[-1].version
 

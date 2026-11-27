@@ -1399,3 +1399,45 @@ def test_a_scene_of_an_earlier_build_resumes_whole_and_continues_from_its_action
         assert len(after["segments"]) == 3 and after["segments"][-1]["frames"] == 288
         assert after["current"]["kind"] == "action"
     assert rig.runtime.faults == []
+
+
+# --- the direction queue (post-S13 W2) ---------------------------------------------------------------------------
+
+
+def test_the_queue_is_served_in_order_removed_cleared_and_full(client, rig) -> None:
+    rig.wait_published(_seed(client).json()["revision"])
+    rig.renderer.gates["continuation"] = gate = threading.Event()
+    first = client.post("/api/scene", json={"instruction": "rendering now", "direct": True}).json()
+    rig.runtime.wait_until(lambda s: s.active is not None and s.active.revision == first["revision"], TIMEOUT)
+    accepted = [client.post("/api/scene", json={"instruction": f"later {n}", "direct": True}).json() for n in range(8)]
+    assert [a["queue_place"] for a in accepted] == list(range(1, 9))
+    queue = client.get("/api/state").json()["queue"]
+    assert (queue["max"], queue["count"], queue["full"], queue["held"]) == (8, 8, True, None)
+    assert [(w["revision"], w["place"], w["instruction"], w["direct"]) for w in queue["waiting"]] == [
+        (a["revision"], n + 1, f"later {n}", True) for n, a in enumerate(accepted)]  # fmt: skip
+    full = client.post("/api/scene", json={"instruction": "one too many"})
+    assert full.status_code == 409 and full.json()["detail"].startswith("The queue is full: 8 directions are waiting")
+
+    removed = client.post("/api/scene/queue/remove", json={"revision": accepted[2]["revision"]})
+    assert removed.status_code == 200 and removed.json()["removed"] == [accepted[2]["revision"]]
+    assert removed.json()["queue"]["count"] == 7
+    history = client.get("/api/state").json()["revisions"]
+    entry = next(r for r in history if r["revision"] == accepted[2]["revision"])
+    assert (entry["status"], entry["queue"]) == ("removed", {"removed": "you"})
+    again = client.post("/api/scene/queue/remove", json={"revision": accepted[2]["revision"]})
+    assert again.status_code == 409 and "not waiting" in again.json()["detail"]
+    rendering = client.post("/api/scene/queue/remove", json={"revision": first["revision"]})
+    assert rendering.status_code == 409 and "never interrupted" in rendering.json()["detail"]
+
+    assert client.post("/api/scene/queue/clear", json={"reason": "later"}).status_code == 422
+    cleared = client.post("/api/scene/queue/clear", json={"reason": "stop"}).json()
+    assert cleared["cleared"] == 7 and cleared["queue"]["waiting"] == []
+    assert cleared["queue"]["cleared"]["count"] == 7 and cleared["queue"]["cleared"]["reason"] == "stop"
+    gate.set()
+    rig.wait_published(first["revision"])  # the segment being made still finished
+    state = client.get("/api/state").json()
+    assert state["queue"]["waiting"] == [] and state["queue"]["cleared"]["revisions"] == [
+        a["revision"] for n, a in enumerate(accepted) if n != 2]  # fmt: skip
+    statuses = {r["revision"]: (r["status"], r["queue"]) for r in state["revisions"]}
+    assert statuses[accepted[0]["revision"]] == ("superseded", {"cleared": "stop"})
+    assert any(e.kind == "queue.changed" for e in rig.runtime.events_after(0))

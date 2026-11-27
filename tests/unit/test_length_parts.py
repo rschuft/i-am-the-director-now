@@ -480,21 +480,40 @@ def test_a_split_direction_becomes_its_parts_directed_rendered_and_published_in_
     assert sim.c.snapshot().queued_revisions == () and sim.c.snapshot().head_revision == parts[-1]
 
 
-def test_a_new_direction_supersedes_every_part_that_has_not_started_but_never_the_rendering_one() -> None:
+def test_a_new_direction_waits_behind_every_part_of_the_earlier_one() -> None:
+    # Post-S13 W2: nothing waiting is replaced; the parts render first, in order, then the newer direction.
     sim = PartSim()
     literal_ready(sim)
     first = sim.say(TEXT).revision
     sim.split(BEATS)
     sim.direct(sim.last(StartContinuationDirection))
     rendering = sim.last(RenderAction)
-    newer = sim.say("he laughs").revision
+    newer = sim.say("he laughs", split=False).revision
     assert sim.record(first).status is Phase.RENDERING
-    for revision in (first + 1, first + 2):
-        assert sim.record(revision).status is Phase.SUPERSEDED
     snap = sim.c.snapshot()
-    assert snap.pending_revision == newer and snap.queued_revisions == ()
-    sim.finish(rendering)  # the started part still publishes
-    assert sim.record(first).status is Phase.PUBLISHED
+    assert snap.pending_revision == first + 1 and snap.queued_revisions == (first + 2, newer)
+    sim.finish(rendering)  # the started part publishes
+    order = [first]
+    for _ in range(3):
+        direction = sim.last(StartContinuationDirection)
+        order.append(direction.revision)
+        sim.direct(direction)
+        sim.finish(sim.last(RenderAction))
+    assert order == [first, first + 1, first + 2, newer]
+    assert all(sim.record(r).status is Phase.PUBLISHED for r in order)
+
+
+def test_a_direction_typed_before_the_split_waits_behind_its_parts() -> None:
+    # The split arrives after a later direction was typed: the parts go right behind their direction.
+    sim = PartSim()
+    literal_ready(sim)
+    first = sim.say(TEXT).revision
+    newer = sim.say("he laughs", split=False).revision
+    sim.split(BEATS)
+    snap = sim.c.snapshot()
+    parts = (first + 2, first + 3)  # the parts take the revisions after the later direction's
+    assert snap.pending_revision == first and snap.queued_revisions == (*parts, newer)
+    assert sim.c.snapshot().record(parts[0]).part["direction"] == first
 
 
 def test_a_failed_part_supersedes_the_parts_after_it() -> None:

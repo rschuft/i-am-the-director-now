@@ -153,31 +153,37 @@ def test_a_failed_redo_changes_nothing(stage) -> None:
         before.head_bundle_id, before.head_anchor, (), before.context)  # fmt: skip
 
 
-def test_latest_redo_supersedes_a_queued_direction_but_never_a_running_render() -> None:
+def test_latest_redo_runs_before_a_waiting_direction_which_continues_from_the_new_take() -> None:
+    # Post-S13 W2: a waiting direction is never replaced by a redo; the redo renders first (it changes the segment the
+    # direction continues from), and the direction is directed anew against the redo's take.
     sim, revs = published_scene(2)
     queued = sim.instruct("then sit down").revision  # directing: not on the GPU yet
+    stale = sim.last(StartContinuationDirection)  # its director call, computed on the old take
     r = redo(sim, spec(sim, revs, 1, RedoMode.LATEST), direct=True).revision
     snap = sim.c.snapshot()
-    assert snap.record(queued).status is Phase.SUPERSEDED and snap.active.revision == r
+    assert snap.record(queued).status is Phase.QUEUED and snap.active.revision == r
+    assert snap.pending_revision == queued  # first in line again, behind the redo's render
     # While the redo renders, another latest redo is refused (the active render is never interrupted).
     with pytest.raises(SubmissionRejected, match="being made"):
         redo(sim, spec(sim, revs, 1, RedoMode.LATEST))
-    stale = sim.last(StartContinuationDirection)  # the superseded direction's director call, still out
     sim.complete_action(sim.last(RenderAction))
-    # A direction sent after the redo continues from the new take (once the stale director call came back).
-    nxt = sim.instruct("now sit down")
-    sim.direct(stale)
+    step = sim.direct(stale)  # the old take's proposal comes back: discarded, the direction is directed again
+    assert [e.revision for e in step.events if e.kind == "revision.proposal_discarded"] == [queued]
     direct = sim.last(StartContinuationDirection)
-    assert direct.revision == nxt.revision
+    assert direct.revision == queued and direct is not stale
     assert direct.anchor.sha256 == sim.c.snapshot().head_anchor.sha256 == sim.c.snapshot().record(r).result.next_anchor_sha256
-    assert nxt.revision > r
+    sim.complete_action([e for e in sim.direct(direct).effects if isinstance(e, RenderAction)][0])
+    assert sim.c.snapshot().record(queued).status is Phase.PUBLISHED
 
 
-def test_a_new_direction_supersedes_a_queued_redo() -> None:
+def test_a_new_direction_waits_behind_a_waiting_redo_and_a_second_redo_is_refused() -> None:
     sim, revs = published_scene(2)
     r = redo(sim, spec(sim, revs, 1, RedoMode.LATEST)).revision  # directing
-    sim.instruct("something else")
-    assert sim.c.snapshot().record(r).status is Phase.SUPERSEDED
+    later = sim.instruct("something else").revision
+    snap = sim.c.snapshot()
+    assert snap.record(r).status is Phase.DIRECTING and (snap.pending_revision, snap.queued_revisions) == (r, (later,))
+    with pytest.raises(SubmissionRejected, match="already waits"):
+        redo(sim, spec(sim, revs, 1, RedoMode.LATEST))
     assert sim.c.snapshot().takes == ()
 
 

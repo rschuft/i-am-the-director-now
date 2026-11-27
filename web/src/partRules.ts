@@ -7,7 +7,7 @@
 
 import type { LengthView, RevisionView, SplitSetting, StateSnapshot } from "./api";
 
-export type PartState = "waiting" | "directing" | "rendering" | "published" | "playing" | "superseded" | "failed";
+export type PartState = "waiting" | "directing" | "rendering" | "published" | "playing" | "superseded" | "removed" | "failed";
 
 export interface PartItem {
   revision: number;
@@ -35,6 +35,7 @@ const OPEN: Record<string, PartState> = {
   validated: "rendering",
   published: "published",
   superseded: "superseded",
+  removed: "removed", // post-S13 W2: the user removed it from the queue
   failed: "failed",
 };
 
@@ -85,7 +86,7 @@ export function partsOf(snapshot: StateSnapshot | null, playingRevision: number 
 
 /** Whether the strip still has something to show (a part waits, renders or plays). */
 export function partsActive(view: PartsView | null): boolean {
-  return !!view && view.parts.some((p) => p.state !== "superseded" && p.state !== "failed");
+  return !!view && view.parts.some((p) => p.state !== "superseded" && p.state !== "removed" && p.state !== "failed");
 }
 
 /** The Settings note under the split switch. */
@@ -96,6 +97,6 @@ export function splitNote(split: SplitSetting | null | undefined): string {
   return split.enabled
     ? `On: the director splits a direction into up to ${split.max_parts} parts (one per action, e.g. “stands, walks to the ` +
         `window, then waves”); each part is its own segment of ${range}, queued and played in order. A new direction ` +
-        `replaces the parts that have not started.`
+        `waits behind the parts.`
     : `Off: every direction is one segment of ${range}. Its length still follows the action.`;
 }

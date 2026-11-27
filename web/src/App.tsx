@@ -9,18 +9,35 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from "react";
 import {
   ApiError,
+  clearQueue,
   fetchScene,
   postScene,
   postSeed,
   prepareImage,
   putNextScene,
   putSceneHold,
+  removeQueued,
   type DeleteReport,
   type DeleteTarget,
   type DraftReference,
+  type QueueClearReason,
+  type QueueView,
   type SceneDetail,
   type StateSnapshot,
 } from "./api";
+import {
+  clearedText,
+  countText,
+  ENTRY_STATE_TEXT,
+  entryPart,
+  entryState,
+  entryText,
+  freshCleared,
+  fullText,
+  heldText,
+  queueHasWork,
+  submittedNote,
+} from "./queueRules";
 import { DeleteContext, DeleteDialog } from "./Delete";
 import { touchedScenes } from "./deleteRules";
 import { directionHoldDefault, HOLD_LABEL, HOLD_TOOLTIP, holdUnavailableHint } from "./holdRules";
@@ -222,14 +239,36 @@ export function App() {
     live.send({ type: "seek", bundleId: live.state.current }); // a fresh timeline from where it was
   }, [live]);
 
+  // Post-S13 W2: playing the current scene from a segment, and switching to another scene, clear the waiting
+  // directions (the segment being made still finishes); the queue strip then says how many were cleared.
+  const [queueError, setQueueError] = useState<string | null>(null);
+  const clearWaiting = useCallback(
+    async (reason: QueueClearReason) => {
+      if (!queueHasWork(snapshot?.queue)) return;
+      setQueueError(null);
+      try {
+        await clearQueue(reason);
+      } catch (err) {
+        setQueueError(message(err));
+      } finally {
+        dispatch({ type: "resync" });
+      }
+    },
+    [snapshot, dispatch],
+  );
+
   // Watch an earlier scene (view-only), optionally from one of its segments.
   const openScene = useCallback(
     async (epoch: number, from: string | null = null) => {
       if (snapshot && epoch === snapshot.epoch) {
         backToCurrent();
-        if (from) live.send({ type: "seek", bundleId: from });
+        if (from) {
+          void clearWaiting("play_from");
+          live.send({ type: "seek", bundleId: from });
+        }
         return;
       }
+      void clearWaiting("switch_scene");
       try {
         const detail = await fetchScene(epoch);
         const segments = detail.segments
@@ -244,15 +283,17 @@ export function App() {
         setViewError(message(err));
       }
     },
-    [snapshot, archive, live, backToCurrent],
+    [snapshot, archive, live, backToCurrent, clearWaiting],
   );
 
   const playFrom = useCallback(
     (epoch: number, bundleId: string) => {
-      if (epoch === shownEpoch) playback.send({ type: "seek", bundleId });
-      else void openScene(epoch, bundleId);
+      if (epoch === shownEpoch) {
+        if (!viewing) void clearWaiting("play_from");
+        playback.send({ type: "seek", bundleId });
+      } else void openScene(epoch, bundleId);
     },
-    [shownEpoch, playback, openScene],
+    [shownEpoch, playback, openScene, viewing, clearWaiting],
   );
 
   // Post-S13 X1: after a delete the lists re-read; an earlier scene on screen closes (deleted) or reloads (changed).
@@ -318,6 +359,7 @@ export function App() {
           previewLabel={viewing ? `Scene ${viewing.scene.epoch}` : "Starting image"}
           previewNote={viewing ? "An earlier scene, view only." : previewNote}
           tools={<ExportControl epoch={shownEpoch} segments={playback.state.segments.length} />}
+          onPlayFrom={viewing ? undefined : () => void clearWaiting("play_from")}
           empty={
             <div className="empty">
               <p>Add a starting image to open the scene.</p>
@@ -340,6 +382,14 @@ export function App() {
           }
           onHoldChanged={() => dispatch({ type: "resync" })}
         />
+        {!viewing && (
+          <QueueStrip
+            view={snapshot?.queue ?? null}
+            error={queueError}
+            onStop={() => void clearWaiting("stop")}
+            onChanged={() => dispatch({ type: "resync" })}
+          />
+        )}
         {hasScene && !viewing && (
           <PartsStrip view={partsOf(snapshot, currentSegment(live.state)?.revision ?? null)} />
         )}
@@ -494,6 +544,7 @@ const PART_STATE_TEXT: Record<string, string> = {
   published: "ready",
   playing: "playing",
   superseded: "replaced",
+  removed: "removed", // post-S13 W2
   failed: "failed",
 };
 
@@ -531,6 +582,133 @@ function PartsStrip({ view }: { view: PartsView | null }) {
           </li>
         ))}
       </ol>
+    </section>
+  );
+}
+
+// --- the direction queue (post-S13 W2) ------------------------------------------------------------------
+
+/** The waiting directions in order (their words, their place in line, Remove), the failed direction the queue waits
+ * behind, Stop, and how many waiting directions the last clear took. */
+function QueueStrip({
+  view,
+  error,
+  onStop,
+  onChanged,
+}: {
+  view: QueueView | null;
+  error: string | null;
+  onStop: () => void;
+  onChanged: () => void;
+}) {
+  // A clear is announced once: the page's first snapshot is the baseline (clears before it are not news).
+  const [seen, setSeen] = useState<number | null>(null);
+  useEffect(() => {
+    if (seen === null && view) setSeen(view.cleared?.seq ?? 0);
+  }, [view, seen]);
+  const [busy, setBusy] = useState<number | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const cleared = freshCleared(view, seen);
+  const remove = async (revision: number) => {
+    setBusy(revision);
+    setFailure(null);
+    try {
+      await removeQueued(revision);
+    } catch (err) {
+      setFailure(message(err));
+    } finally {
+      setBusy(null);
+      onChanged();
+    }
+  };
+  const notice = cleared ? clearedText(cleared) : null;
+  if (!queueHasWork(view) && !notice && !error && !failure) return null;
+  return (
+    <section className="queue" data-testid="queue" aria-label="Waiting directions">
+      {view && queueHasWork(view) && (
+        <div className="queue-head">
+          <span className="queue-title">Queue</span>
+          <span className="queue-count muted" data-testid="queue-count">
+            {countText(view)}
+          </span>
+          <button
+            type="button"
+            className="secondary small"
+            data-testid="queue-stop"
+            title="Stop: clear every waiting direction (the segment being made still finishes)"
+            onClick={onStop}
+          >
+            Stop
+          </button>
+        </div>
+      )}
+      {view?.held && (
+        <p className="queue-held field-error" data-testid="queue-held" data-revision={view.held.revision}>
+          <span>{heldText(view)}</span>
+          <button
+            type="button"
+            className="link"
+            data-testid="queue-held-remove"
+            disabled={busy !== null}
+            onClick={() => void remove(view.held!.revision)}
+          >
+            Remove
+          </button>
+        </p>
+      )}
+      {view && view.waiting.length > 0 && (
+        <ol className="queue-list">
+          {view.waiting.map((e) => (
+            <li
+              key={e.revision}
+              className={`queue-item queue-${entryState(e)}`}
+              data-testid="queue-item"
+              data-revision={e.revision}
+              data-place={e.place}
+              data-state={entryState(e)}
+            >
+              <span className="queue-place" aria-label={`Place ${e.place} in line`}>
+                {e.place}
+              </span>
+              <span className="queue-text" title={e.part?.text ? `“${e.part.text}”` : undefined}>
+                {entryText(e)}
+              </span>
+              {entryPart(e) && <span className="pill pill-muted">{entryPart(e)}</span>}
+              {e.direct && (
+                <span className="pill pill-direct" title="Sent to LTX exactly as typed">
+                  direct
+                </span>
+              )}
+              <span className="queue-state muted" data-testid="queue-state">
+                {ENTRY_STATE_TEXT[entryState(e)]}
+              </span>
+              <button
+                type="button"
+                className="link"
+                data-testid="queue-remove"
+                aria-label={`Remove waiting direction ${e.place}`}
+                disabled={busy !== null}
+                onClick={() => void remove(e.revision)}
+              >
+                Remove
+              </button>
+            </li>
+          ))}
+        </ol>
+      )}
+      {notice && cleared && (
+        <p className="field-note queue-cleared" role="status" data-testid="queue-cleared" data-count={cleared.count}>
+          {notice}{" "}
+          <button type="button" className="link" data-testid="queue-cleared-ok" onClick={() => setSeen(cleared.seq)}>
+            OK
+          </button>
+        </p>
+      )}
+      {(failure || error) && (
+        <p className="field-error" data-testid="queue-error">
+          {failure ?? error}
+        </p>
+      )}
     </section>
   );
 }
@@ -602,14 +780,13 @@ function DirectionBar({
       setHoldOn(sceneHoldOn); // the next direction starts from the scene's switch again
       onSubmitted(accepted.revision, accepted.epoch, accepted.status, accepted.instruction, direct);
       setNote({
-        text: initializing
-          ? "Queued: it starts as soon as the opening is ready."
-          : "Directing: it joins the scene as soon as it is ready.",
+        // Post-S13 W2: its place in the queue (first in, first out).
+        text: submittedNote(accepted.queue_place, initializing, (accepted.queue?.held ?? null) !== null),
         error: false,
         revision: accepted.revision,
       });
     } catch (err) {
-      setNote({ text: message(err), error: true, revision: null });
+      setNote({ text: message(err), error: true, revision: null }); // the words stay in the box (a full queue too)
     } finally {
       setSending(false);
     }
@@ -701,6 +878,11 @@ function DirectionBar({
       {note && showNote && (
         <p className={note.error ? "field-error" : "field-note"} data-testid="direction-note">
           {note.text}
+        </p>
+      )}
+      {enabled && fullText(model.snapshot?.queue) && !(note?.error && showNote) && (
+        <p className="field-note direction-hint" data-testid="queue-full">
+          {fullText(model.snapshot?.queue)}
         </p>
       )}
       {hint && (

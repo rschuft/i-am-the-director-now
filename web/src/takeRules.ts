@@ -24,9 +24,13 @@ export function redoBlocked(snapshot: StateSnapshot | null, slot: SlotView): str
   if (!snapshot || snapshot.epoch_status !== "ready") return "The scene is not ready yet.";
   if (snapshot.renders_paused) return snapshot.renders_paused;
   const r = snapshot.rendering;
-  // A waiting direction is superseded by a latest redo; a render in progress is never interrupted.
+  // Post-S13 W2: a latest redo runs before the waiting directions (they continue from the new take); a render in
+  // progress is never interrupted, and one redo waits at a time.
   if (slot.latest && r.active !== null) return "A segment is being made: redo the latest segment after it is published.";
-  if (!slot.latest && (r.active !== null || r.director_busy || r.pending_revision !== null)) {
+  const waiting = snapshot.queue?.waiting ?? [];
+  if (slot.latest && waiting.some((e) => e.redo !== null)) return "A redo already waits: remove it from the queue first.";
+  const queued = (snapshot.queued_revisions?.length ?? 0) > 0 || (snapshot.queue?.held ?? null) !== null;
+  if (!slot.latest && (r.active !== null || r.director_busy || r.pending_revision !== null || queued)) {
     return "A direction is queued or being made: redo an earlier segment after it is published.";
   }
   return null;

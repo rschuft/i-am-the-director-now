@@ -23,7 +23,10 @@ foreign keys on), migrated on open (:mod:`.migrations`). What it holds is small 
 * ``actors`` / ``actor_photos`` / ``crop_captions`` / ``lora_detections`` (post-S13 L1a) - the cast
   (``persistence/cast.py``, its own writer) and the LoRA slot's header detections;
 * ``deletions`` (post-S13 X1) - each delete the user confirmed, with id floors and whether it ended the live scene
-  (:meth:`SqliteSceneStore.plan_scenes` and the other plans; applied by :meth:`SqliteSceneStore.save_step`).
+  (:meth:`SqliteSceneStore.plan_scenes` and the other plans; applied by :meth:`SqliteSceneStore.save_step`);
+* ``sessions.queue_json`` / ``scenes.queue_json`` (post-S13 W2) - each scene's direction queue (the waiting
+  directions in order with their reference sets, and the failed one holding them) and what the queue did with a
+  revision (removed by the user, cleared and why, held the queue).
 
 Paths are stored relative to the managed media roots (``uploads/...``, ``published/...``);
 no image or video bytes, and no model context or KV cache, are ever stored.
@@ -68,6 +71,8 @@ from i_am_the_director_now.domain.types import (
     EpochStart,
     EpochStatus,
     Phase,
+    QueuedDirection,
+    QueueState,
     ReferenceImage,
     ReferenceView,
     RenderProfile,
@@ -217,7 +222,7 @@ _RECORD_COLUMNS = (
     "boundary_anchor_id", "boundary_anchor_sha256", "job_id", "bundle_id", "action_id", "idle_id", "anchor_id",
     "anchor_sha256", "idle_source", "error", "timings_json", "appearance", "appearance_origin", "conditioning_json",
     "prompts_json", "references_json", "recipe_json", "hold_requested", "slot", "redo_json", "part_json",
-    "appearance_people",
+    "appearance_people", "queue_json",
 )  # fmt: skip
 # Post-S13 R1: a revision's segment slot, and whether it is its slot's active take (no ``takes`` row: the slot's
 # own revision is). SQL fragments over ``scenes s LEFT JOIN takes t ON t.slot = <SLOT>``.
@@ -237,7 +242,7 @@ def _record_values(r: SessionRecord) -> tuple[Any, ...]:
         None if not r.prompts else _json(r.prompts), None if r.references is None else _json(r.references),
         None if r.recipe is None else _json(r.recipe), None if r.hold_requested is None else int(r.hold_requested),
         r.slot, None if r.redo is None else _json(r.redo), None if r.part is None else _json(r.part),
-        r.appearance_people,
+        r.appearance_people, None if r.queue is None else _json(r.queue),
     )  # fmt: skip
 
 
@@ -274,6 +279,7 @@ def _record_from_row(row: sqlite3.Row) -> SessionRecord:
         slot=row["slot"],
         redo=None if row["redo_json"] is None else json.loads(row["redo_json"]),
         part=None if row["part_json"] is None else json.loads(row["part_json"]),
+        queue=_loads(row["queue_json"]),
     )
 
 
@@ -365,7 +371,7 @@ class SqliteSceneStore:
     def save_step(self, step: Step) -> None:
         """Persist what one coordinator step changed, atomically (one transaction)."""
         if not (step.records or step.commit or step.epoch_start or step.epoch_status or step.references or step.takes
-                or step.take_published or step.context or step.deletion):  # fmt: skip
+                or step.take_published or step.context or step.deletion or step.queue):  # fmt: skip
             return
         now = self._now()
         with self._transaction() as db:
@@ -393,6 +399,54 @@ class SqliteSceneStore:
                 db.execute("UPDATE sessions SET status = ?, updated_at = ? WHERE epoch = ?", (str(status), now, epoch))
             if step.references is not None:
                 self._replace_references(db, *step.references, now)
+            for queue in step.queue:  # post-S13 W2: after the epoch row exists (a deleted one is no longer updated)
+                db.execute("UPDATE sessions SET queue_json = ?, updated_at = ? WHERE epoch = ?",
+                           (_json(self._queue_json(queue)), now, queue.epoch))  # fmt: skip
+
+    # -- the direction queue (post-S13 W2) -----------------------------------------------------------------------
+
+    def _queue_json(self, queue: QueueState) -> dict[str, Any]:
+        """``sessions.queue_json``: the waiting directions in order, each with the reference set it renders with."""
+
+        def image(ref: ReferenceImage) -> dict[str, Any]:
+            item: dict[str, Any] = {"ref_id": ref.ref_id, "role": ref.role, "label": ref.label,
+                                    "ref": self.roots.ref(ref.path), "sha256": ref.sha256, "width": ref.width,
+                                    "height": ref.height}  # fmt: skip
+            if ref.lora_id is not None:
+                item["lora_id"] = ref.lora_id
+            if ref.actor_id is not None:
+                item["actor_id"] = ref.actor_id
+            if ref.views:
+                item["views"] = [{"kind": v.kind, "ref": self.roots.ref(v.path), "sha256": v.sha256} for v in ref.views]
+            return item
+
+        return {"waiting": [{"revision": w.revision, "split": w.split, "references": [image(r) for r in w.references]}
+                            for w in queue.waiting],
+                "held": queue.held}  # fmt: skip
+
+    def live_queue(self, epoch: int) -> QueueState | None:
+        """The scene's persisted direction queue; None when none was kept (a scene of an earlier build, which kept at
+        most one pending instruction and never restored it) or it is unreadable."""
+        rows = self._query("SELECT queue_json FROM sessions WHERE epoch = ?", (epoch,))
+        data = _loads(rows[0]["queue_json"]) if rows else None
+        if not isinstance(data, dict):
+            return None
+        try:
+            waiting = []
+            for entry in data.get("waiting") or ():
+                images = []
+                for item in entry.get("references") or ():
+                    views = tuple(ReferenceView(v["kind"], str(self.roots.path(v["ref"])), v["sha256"])
+                                  for v in item.get("views") or ())  # fmt: skip
+                    images.append(ReferenceImage(item["ref_id"], item["role"], item["label"],
+                                                 str(self.roots.path(item["ref"])), item["sha256"], int(item["width"]),
+                                                 int(item["height"]), lora_id=item.get("lora_id"),
+                                                 actor_id=item.get("actor_id"), views=views))  # fmt: skip
+                waiting.append(QueuedDirection(int(entry["revision"]), tuple(images), bool(entry.get("split"))))
+            held = data.get("held")
+            return QueueState(epoch, tuple(waiting), None if held is None else int(held))
+        except (KeyError, TypeError, ValueError):
+            return None
 
     def _insert_epoch(self, db: sqlite3.Connection, start: EpochStart, now: str) -> None:
         provenance = None if start.seed_prompt is None else SEED_PROMPT_PROVENANCE

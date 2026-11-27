@@ -257,8 +257,30 @@ const STATUS_TEXT: Record<string, string> = {
   validated: "finishing",
   published: "published",
   superseded: "superseded",
+  removed: "removed by you", // post-S13 W2: taken out of the queue before it rendered
   failed: "failed",
 };
+
+// Post-S13 W2: why the queue let a waiting direction go (it never rendered).
+const CLEARED_TEXT: Record<string, string> = {
+  stop: "Stop",
+  play_from: "you played from a segment",
+  switch_scene: "you opened another scene",
+  new_scene: "a new scene started",
+  delete: "the scene was deleted",
+  opening_failed: "the opening failed",
+};
+
+/** The history's note on what the queue did with a direction (null: nothing). */
+export function queueNote(r: RevisionView): string | null {
+  const q = r.queue;
+  if (!q) return null;
+  if (q.cleared) return `Cleared from the queue (${CLEARED_TEXT[q.cleared] ?? q.cleared}) before it was made.`;
+  if (q.held && q.removed) return "It held the queue until you removed it; the directions after it then went on.";
+  if (q.held) return "It held the queue: the directions after it wait until it is removed.";
+  if (q.removed) return "Removed from the queue by you before it was made.";
+  return null;
+}
 
 function kindText(r: RevisionView): string {
   if (r.kind === "literal_anchor") return "Starting image";
@@ -275,6 +297,7 @@ function pillText(r: RevisionView, snapshot: StateSnapshot | null): string {
   const waiting =
     snapshot !== null && snapshot.epoch_status === "initializing" && r.epoch === snapshot.epoch && r.kind === "continuation";
   if (waiting && DIRECTING.has(r.status)) return "queued";
+  if (r.status === "superseded" && r.queue?.cleared) return "cleared"; // post-S13 W2
   return STATUS_TEXT[r.status] ?? r.status;
 }
 
@@ -339,6 +362,8 @@ function RedoForm({
       {slot.latest ? (
         <p className="field-note" data-testid="redo-note">
           A new take of the latest segment, from the same start. It replaces what plays from there.
+          {(snapshot?.queue?.count ?? 0) > 0 &&
+            ` It is made before the ${snapshot?.queue?.count === 1 ? "waiting direction" : `${snapshot?.queue?.count} waiting directions`}, which then continue from the new take.`}
         </p>
       ) : (
         <p className="field-note" data-testid="redo-note">
@@ -617,6 +642,11 @@ function HistoryItem({
       ))}
       {r.direction_mode === "literal_fallback" && (
         <p className="field-note">The director was unavailable; your words were rendered literally.</p>
+      )}
+      {queueNote(r) && (
+        <p className="field-note" data-testid="history-queue">
+          {queueNote(r)}
+        </p>
       )}
       {r.error && (
         <p className="field-error" title={r.error}>

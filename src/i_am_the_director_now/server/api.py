@@ -38,7 +38,13 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          unbinding anywhere. A change applies from the next revision.
 ``POST /api/scene``      JSON ``{"instruction": "...", "direct": false}``: a continuation (kept
                          verbatim; ``direct``: sent to LTX as typed, no director); 202 with its
-                         revision. Queued, not started, before A0 is ready.
+                         revision. Queued, not started, before A0 is ready. Post-S13 W2: directions queue first in,
+                         first out (``queue_place``: its place in line); 409 when 8 already wait (the page keeps the
+                         words). ``POST /api/scene/queue/remove`` JSON ``{"revision"}`` takes a waiting direction out
+                         ("removed by you"; the failed direction holding the queue: the queue goes on);
+                         ``POST /api/scene/queue/clear`` JSON ``{"reason": "stop" | "play_from" | "switch_scene"}``
+                         clears it (the count). ``GET /api/state`` ``queue``: the waiting directions in order, the
+                         held one and the last clear.
 ``POST /api/scene/redo``  (post-S13 R1) JSON ``{"slot", "instruction", "direct", "hold"}``: a new take of a
                          segment of the current scene (the latest: free; an earlier one: both ends pinned);
                          ``PUT /api/scene/takes/{slot}`` JSON ``{"revision"}`` switches its active take.
@@ -176,7 +182,7 @@ import i_am_the_director_now.domain.end_hold as end_hold
 import i_am_the_director_now.domain.references as refs
 import i_am_the_director_now.domain.scene_model as scene_models
 import i_am_the_director_now.domain.takes as takes
-from i_am_the_director_now.domain.coordinator import MAX_TEXT_CHARS, SubmissionRejected
+from i_am_the_director_now.domain.coordinator import MAX_TEXT_CHARS, MAX_WAITING_DIRECTIONS, SubmissionRejected
 from i_am_the_director_now.domain.runtime import UPLOAD_ID_RE, ReferenceUpload
 from i_am_the_director_now.domain.types import (
     TERMINAL_PHASES,
@@ -754,6 +760,21 @@ class RedoBody(BaseModel):
     hold: StrictBool | None = None  # the latest segment only (an earlier one keeps its own end)
 
 
+class QueueRemoveBody(BaseModel):
+    """Post-S13 W2: the waiting direction to take out of the queue."""
+
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=1)
+
+
+class QueueClearBody(BaseModel):
+    """Post-S13 W2: why every waiting direction leaves the queue (the Stop button, playing from a segment, switching
+    to an earlier scene)."""
+
+    model_config = ConfigDict(extra="forbid")
+    reason: Literal["stop", "play_from", "switch_scene"]
+
+
 class TakeBody(BaseModel):
     """Post-S13 R1: the take to make active."""
 
@@ -919,6 +940,34 @@ class PlaybackBody(BaseModel):
 # --- views -------------------------------------------------------------------------------
 
 
+def queue_view(snap: SceneSnapshot) -> dict[str, Any]:
+    """Post-S13 W2: the direction queue as the page shows it near the direction bar: each waiting direction in order
+    (its words, its place in line, how far it is), the failed direction holding the queue, and the last clear."""
+    waiting: list[dict[str, Any]] = []
+    for revision in (snap.pending_revision, *snap.queued_revisions):
+        record = None if revision is None else snap.record(revision)
+        if record is None or record.status in TERMINAL_PHASES:
+            continue
+        part = record.part if record.part and record.part.get("count", 1) > 1 else None
+        waiting.append({
+            "revision": record.revision,
+            "place": len(waiting) + 1,
+            "instruction": record.instruction,  # the user's words (a part: its beat)
+            "status": str(record.status),
+            "direct": record.direction_mode == "direct",
+            "part": None if part is None else {k: part.get(k) for k in ("direction", "index", "count", "text")},
+            "redo": None if record.redo is None else {k: record.redo.get(k) for k in ("mode", "slot", "position")},
+        })  # fmt: skip
+    held = None
+    record = None if snap.held_revision is None else snap.record(snap.held_revision)
+    if record is not None:
+        held = {"revision": record.revision, "instruction": record.instruction, "error": record.error,
+                "interrupted": (record.error or "").startswith("interrupted")}  # fmt: skip
+    count = len({(w["part"] or {}).get("direction") or w["revision"] for w in waiting if w["redo"] is None})
+    return {"max": MAX_WAITING_DIRECTIONS, "count": count, "full": count >= MAX_WAITING_DIRECTIONS,
+            "waiting": waiting, "held": held, "cleared": snap.queue_cleared}  # fmt: skip
+
+
 def _revision_view(record: SessionRecord, library: MediaLibrary, *, light: bool = False,
                    scene_model: dict[str, Any] | None = None) -> dict[str, Any]:  # fmt: skip
     """A session record for the page. ``light`` (post-S13 D7, history lists): no verified media view, only the
@@ -959,6 +1008,8 @@ def _revision_view(record: SessionRecord, library: MediaLibrary, *, light: bool 
         "scene_model": scene_model,
         # Post-S13 D6: the direction part it is (None: not split) and its segment length (None: none yet / pre-D6).
         "part": record.part,
+        # Post-S13 W2: what the queue did with it (removed by you, cleared and why, held the queue); None: nothing.
+        "queue": record.queue,
         "length": length_view(record),
         "frames": record.render_profile.frames if record.recipe and "length" in record.recipe else None,
     }
@@ -1632,7 +1683,10 @@ def create_app(
             revision = rt.submit_instruction(text, direct=direct, **extra)
         except SubmissionRejected as exc:
             return 409, {"detail": str(exc)}
-        record = rt.snapshot().record(revision)
+        snap = rt.snapshot()
+        record = snap.record(revision)
+        view = queue_view(snap)
+        place = next((w["place"] for w in view["waiting"] if w["revision"] == revision), None)
         return 202, {
             "revision": revision,
             "epoch": None if record is None else record.epoch,
@@ -1640,7 +1694,30 @@ def create_app(
             "instruction": text,
             "direct": direct,
             "hold": hold,
+            # Post-S13 W2: its place in the queue (1: next; None: it already left the queue) and what waits before it.
+            "queue_place": place,
+            "queue": view,
         }
+
+    # -- the direction queue (post-S13 W2) -------------------------------------------------------------
+
+    @app.post("/api/scene/queue/remove")
+    def queue_remove(body: QueueRemoveBody) -> JSONResponse:
+        rt = runtime()
+        try:
+            removed = rt.remove_queued(body.revision)
+        except SubmissionRejected as exc:
+            return _json({"detail": str(exc)}, 409)
+        return _json({"removed": removed, "queue": queue_view(rt.snapshot())})
+
+    @app.post("/api/scene/queue/clear")
+    def queue_clear(body: QueueClearBody) -> JSONResponse:
+        rt = runtime()
+        try:
+            cleared = rt.clear_queue(body.reason)
+        except SubmissionRejected as exc:
+            return _json({"detail": str(exc)}, 409)
+        return _json({"cleared": cleared, "reason": body.reason, "queue": queue_view(rt.snapshot())})
 
     @app.post("/api/scene")
     def scene(body: SceneBody, request: Request) -> JSONResponse:
@@ -1727,7 +1804,8 @@ def create_app(
                 "references": references_view(snap, lib, identity_hold_view(rt), identity_loras(rt)),
                 "tone_hold": tone_hold_view(rt),  # post-S13 T1: the direction hint (director off) reads it
                 "split": split_view(rt),  # post-S13 D6: whether directions are split into parts
-                "queued_revisions": list(snap.queued_revisions),  # post-S13 D6: the direction's later parts
+                "queued_revisions": list(snap.queued_revisions),  # post-S13 D6 / W2: every waiting revision behind
+                "queue": queue_view(snap),  # post-S13 W2: the waiting directions near the direction bar
                 "hold": scene_hold_view(rt),  # post-S13 H1: the scene's "Hold" switch and the image model
                 "gpu": gpu_view(rt),  # post-S13 W1: warming up, switching early, loading the image model early
                 # Post-S13 L1b: why new segments are refused now (an actor's LoRA trains), or None.

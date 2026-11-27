@@ -162,6 +162,9 @@ from i_am_the_director_now.domain.types import (
     EpochStatus,
     HistoryDeleted,
     Phase,
+    QueueCleared,
+    QueuedDirectionRemoved,
+    QueueResumed,
     RedoMode,
     RedoSpec,
     RedoSubmitted,
@@ -1153,6 +1156,35 @@ class SceneRuntime:
         assert step.revision is not None
         return step.revision
 
+    # -- the direction queue (post-S13 W2) ---------------------------------------------------------------------
+
+    def remove_queued(self, revision: int) -> list[int]:
+        """Take a waiting direction out of the queue (and a part's later parts); return the revisions removed (empty:
+        it was the failed direction holding the queue, which now goes on). Raises SubmissionRejected."""
+        self._check_open()
+        step = self._deliver(QueuedDirectionRemoved(int(revision), self._clock()))
+        for event in step.events:
+            if event.kind == "queue.changed" and event.data.get("change") in ("removed", "released"):
+                return list(event.data.get("revisions") or [])
+        return []
+
+    def clear_queue(self, reason: str) -> int:
+        """Every waiting direction leaves the queue (Stop, play from a segment, switching scenes); returns how many
+        directions were waiting. The segment being made is not interrupted."""
+        self._check_open()
+        step = self._deliver(QueueCleared(reason, self._clock()))
+        for event in step.events:
+            if event.kind == "queue.changed" and event.data.get("change") == "cleared":
+                return int(event.data.get("count") or 0)
+        return 0
+
+    def resume_queue(self) -> None:
+        """Start a queue restored at startup (the launch calls it once everything the renders need is wired)."""
+        with self._lock:
+            snap = self._coordinator.snapshot()
+        if not self._closed and (snap.pending_revision is not None or snap.queued_revisions):
+            self._deliver(QueueResumed(self._clock()))
+
     # -- parts of a direction (post-S13 D6) -------------------------------------------------------------------
 
     def split_view(self) -> dict[str, Any]:
@@ -1908,15 +1940,20 @@ class SceneRuntime:
             snap = self._coordinator.snapshot()
             live = snap.epoch if snap.epoch_status is not EpochStatus.NONE else None
             touches_live = live is not None and (live in plan.epochs or plan.epoch == live)
+            ends_live = live is not None and live in plan.epochs
             blocked = None
-            if touches_live and plan.kind in (DELETE_SCENE, DELETE_SEGMENT, DELETE_ALL) and self._scene_busy(snap):
+            waiting = self._waiting(snap)
+            if ends_live and self._scene_making(snap, waiting):  # post-S13 W2: the waiting directions go with it
+                blocked = "Something of this scene is being made: delete it after it is published or has failed."
+            elif touches_live and plan.kind in (DELETE_SCENE, DELETE_SEGMENT, DELETE_ALL) and self._scene_busy(snap):
                 blocked = ("Something of this scene is queued or being made: delete it after it is published or has "
                            "failed.")  # fmt: skip
+            clears = len({(r.part or {}).get("direction", r.revision) for r in snap.records if r.revision in waiting})
             held = self._in_use(plan.assets)
         sizes = self._asset_sizes(plan)
         return {**plan.counts(), "files": len(sizes), "bytes": sum(sizes.values()), "epochs": list(plan.epochs),
                 "target": plan.target, "live": touches_live,
-                "ends_scene": live is not None and live in plan.epochs, "blocked": blocked,
+                "ends_scene": ends_live, "blocked": blocked, "clears_waiting": clears if ends_live else 0,
                 "in_use": {"files": len(held), "bytes": sum(sizes.get(a, 0) for a in held)}}  # fmt: skip
 
     def delete(self, kind: str, *, epoch: int | None = None, slot: int | None = None,
@@ -1960,6 +1997,19 @@ class SceneRuntime:
         """Anything of the live scene is queued or rendering (the coordinator decides; this explains it first)."""
         open_records = any(r.epoch == snap.epoch and r.status not in TERMINAL_PHASES for r in snap.records)
         return snap.active is not None or snap.pending_revision is not None or snap.director_busy or open_records
+
+    @staticmethod
+    def _waiting(snap: SceneSnapshot) -> set[int]:
+        """Post-S13 W2: the waiting revisions (the queue), never the one rendering."""
+        return {r for r in (snap.pending_revision, *snap.queued_revisions) if r is not None}
+
+    @staticmethod
+    def _scene_making(snap: SceneSnapshot, waiting: set[int]) -> bool:
+        """Post-S13 W2: something of the live scene is being made (its opening, a render); waiting directions alone
+        are cleared when the whole scene is deleted (the coordinator decides; this explains it first)."""
+        making = [r for r in snap.records
+                  if r.epoch == snap.epoch and r.status not in TERMINAL_PHASES and r.revision not in waiting]
+        return (snap.active is not None and not snap.active.stale) or bool(making)
 
     def _delete_event(self, kind: str, *, epoch: int | None, slot: int | None, revision: int | None) -> HistoryDeleted:
         """The planned delete (inside the lock): the rows and media it removes and, for a segment, the head it falls
@@ -2489,6 +2539,8 @@ class SceneRuntime:
         snap = self.snapshot()
         if snap.active is not None or snap.pending_revision is not None or snap.director_busy:
             return "a segment is being made; start this when it is published"
+        if snap.queued_revisions:  # post-S13 W2: directions wait (behind a failed one): they would render meanwhile
+            return "directions are waiting in the queue; start this when they are made, or clear the queue"
         return None
 
     def pause_renders(self, reason: str) -> None:
@@ -3608,4 +3660,5 @@ def start_scene_runtime(
         raise
     if warm_up:
         warm_gpu_worker(client)
+    runtime.resume_queue()  # post-S13 W2: a queue restored with the scene goes on (everything its renders use is set)
     return runtime

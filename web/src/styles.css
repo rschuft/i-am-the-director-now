@@ -2334,9 +2334,90 @@ a.primary.small {
 }
 
 .part-superseded,
+.part-removed,
 .part-failed {
   opacity: 0.55;
   text-decoration: line-through;
+}
+
+/* The direction queue (post-S13 W2): the waiting directions in order, just under the direction bar. */
+.queue {
+  margin: 6px 0 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  padding: 6px 10px;
+  font-size: 13px;
+  min-width: 0;
+}
+
+.queue-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.queue-title {
+  font-weight: 600;
+}
+
+.queue-head button {
+  margin-left: auto;
+}
+
+.queue-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.queue-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.queue-place {
+  flex: none;
+  min-width: 1.6em;
+  text-align: center;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+
+.queue-next .queue-place,
+.queue-directing .queue-place,
+.queue-ready .queue-place {
+  border-color: var(--busy);
+}
+
+.queue-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queue-state,
+.queue-item button {
+  flex: none;
+}
+
+.queue-held {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 6px 0 0;
+}
+
+.queue-cleared {
+  margin: 6px 0 0;
 }
 
 /* Post-S13 X1: deleting scenes, segments and history (one confirmation dialog for every delete). */
