@@ -140,7 +140,7 @@ def test_a_split_direction_shows_its_parts_as_they_queue_render_and_play(edge, c
         page.get_by_test_id("settings-tab-general").click()  # 2026-11-24: Settings -> General
         switch = page.get_by_test_id("split-switch")
         expect(switch).to_have_attribute("aria-checked", "true")
-        expect(page.get_by_test_id("split-note")).to_contain_text("up to 4 parts")
+        expect(page.get_by_test_id("split-note")).to_contain_text("up to 4 segments")
         switch.click()
         expect(switch).to_have_attribute("aria-checked", "false")
         expect(page.get_by_test_id("split-note")).to_contain_text("Off: every direction is one segment")

@@ -446,7 +446,7 @@ def test_identity_hold_mechanism_choice(edge, clips, tmp_path) -> None:
 
         switch.click()
         expect(switch).to_have_attribute("aria-checked", "true")
-        expect(page.get_by_test_id("identity-hold-note")).to_contain_text("composed into a reference sheet")
+        expect(page.get_by_test_id("identity-hold-note")).to_contain_text("a reference sheet of the scene's reference images")
         _switch_settled(page, "identity-hold-switch", on=True)
         _shot(page, "i7-03-ingredients-on")
         view = app.runtime.identity_hold_view()
