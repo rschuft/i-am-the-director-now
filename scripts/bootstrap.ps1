@@ -384,7 +384,11 @@ if ($Models) {
     Write-Step 'Fetching and verifying model bundles (director, LTX-2.5)'
     & $Py -I -m i_am_the_director_now.models fetch
     $code = $LASTEXITCODE
-    if ($code -ne 0) {
+    if ($code -eq 3) {
+        # W16c: a gated model (LTX-2.5) was refused. Not a failure of the setup: the app asks for the Hugging Face
+        # sign-in and the license itself, and downloads the video model when a scene starts.
+        Write-Step 'The gated LTX-2.5 video model was not downloaded (no Hugging Face access yet): the app asks for it when you start a scene.'
+    } elseif ($code -ne 0) {
         Write-Step "Model bundles incomplete (exit $code); follow the message above and rerun with -Models."
         exit $code
     }

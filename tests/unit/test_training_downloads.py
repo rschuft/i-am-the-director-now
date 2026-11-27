@@ -278,8 +278,8 @@ def test_failures_are_said_plainly_with_nothing_half_installed(tmp_path, hub, fa
         expected = {
             "network": "Downloading Dev transformer stopped: the connection to Hugging Face failed.",
             "access": "Hugging Face refused access to Dev transformer: the account this PC is signed in with has not "
-                      "accepted its license (or no account is signed in). Accept it at https://huggingface.co/org/dev, "
-                      "then download again.",
+                      "accepted its license (or no account is signed in). Open its license page, accept it, then "
+                      "download again.",  # W16c: the address is the page's button, never text
             "space": "The disk filled up while downloading Dev transformer; the partial file was deleted. Free some "
                      "space (Settings → Storage), then download again.",
         }[failure]  # fmt: skip

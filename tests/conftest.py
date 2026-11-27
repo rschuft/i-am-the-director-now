@@ -65,3 +65,22 @@ def pytest_terminal_summary(terminalreporter, exitstatus: int, config: pytest.Co
     if left_out:
         terminalreporter.write_line(f"serial tests left out of this parallel run: {left_out}; run them alone with: "
                                     "python -I -m pytest -q -m serial")  # fmt: skip
+
+
+@pytest.fixture(autouse=True)
+def _no_real_hugging_face_sign_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    """W16c: no test reads, writes or checks this PC's real Hugging Face sign-in: the Hub library's login, logout,
+    token lookup and account calls refuse in every test; a test hands the app its own fake
+    (``tests/unit/download_fakes.FakeHubLibrary`` behind ``models.hub_account.HubAccount``)."""
+    try:
+        import huggingface_hub
+    except ImportError:  # pragma: no cover - the app's pinned library is installed
+        return
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise AssertionError("a test reached the real Hugging Face sign-in")
+
+    for name in ("login", "logout", "get_token"):
+        monkeypatch.setattr(huggingface_hub, name, refuse)
+    monkeypatch.setattr(huggingface_hub.HfApi, "whoami", refuse)
+    monkeypatch.setattr(huggingface_hub.HfApi, "auth_check", refuse)

@@ -8,11 +8,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+import json
+
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.models.downloads import DownloadBusy
+from i_am_the_director_now.models.downloads import DownloadBusy, ModelsNeeded
 from i_am_the_director_now.server.bodies import AnswerBody
 from i_am_the_director_now.server.routes_common import RouteContext, _json
 
@@ -49,11 +51,56 @@ def register(app: FastAPI, context: RouteContext) -> None:
         downloads = service()
         try:
             view = downloads.retry()
+        except ModelsNeeded as exc:  # W16c: sign in or accept a license first (nothing staged)
+            return _json({"detail": str(exc), "models_needed": exc.offer, "download": downloads.view()}, 409)
         except LookupError:
             return _json({"detail": "no download failed", "download": downloads.view()}, 409)
         except (DownloadBusy, ValueError) as exc:
             return _json({"detail": str(exc), "download": downloads.view()}, 409)
         return _json({"download": view}, 202)
+
+    # -- the Hugging Face sign-in (W16c) ----------------------------------------------------------
+
+    def account() -> Any:
+        hub = getattr(runtime(), "hub_account", None)
+        if hub is None:
+            raise HTTPException(409, "the Hugging Face sign-in is not available in this runtime")
+        return hub
+
+    @app.get("/api/settings/hub")
+    def hub_status() -> JSONResponse:
+        """Signed in to Hugging Face (and the account name) or not; never the token."""
+        hub = getattr(runtime(), "hub_account", None)
+        if hub is None:
+            return _json({"available": False, "signed_in": False, "name": None})
+        return _json({"available": True, **hub.status()})
+
+    @app.post("/api/settings/hub/sign-in")
+    async def hub_sign_in(request: Request) -> JSONResponse:
+        """JSON ``{"token": "..."}``: validated with Hugging Face, then stored by the Hub library's own login. The body
+        is read here (never validated by the framework, whose errors echo input) and the token is never logged,
+        returned or put in an error."""
+        from starlette.concurrency import run_in_threadpool
+
+        from i_am_the_director_now.models.hub_account import SignInRejected
+
+        hub = account()
+        try:
+            body = json.loads(await request.body() or b"{}")
+        except ValueError:
+            return _json({"detail": "The sign-in needs a JSON body with the token.", "signed_in": False}, 422)
+        token = body.get("token") if isinstance(body, dict) else None
+        try:
+            view = await run_in_threadpool(hub.sign_in, token)
+        except SignInRejected as exc:
+            return _json({"detail": str(exc), "signed_in": False}, 422)
+        finally:
+            token = body = None  # noqa: F841 - dropped at once
+        return _json({"available": True, **view})
+
+    @app.post("/api/settings/hub/sign-out")
+    def hub_sign_out() -> JSONResponse:
+        return _json({"available": True, **account().sign_out()})
 
     @app.post("/api/downloads/length")
     def answer_length(body: AnswerBody) -> JSONResponse:
@@ -67,6 +114,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
             return _json({"detail": "model downloads are not available in this runtime"}, 409)
         try:
             view = answer(body.download)
+        except ModelsNeeded as exc:  # W16c: sign in or accept a license first (nothing staged)
+            return _json({"detail": str(exc), "models_needed": exc.offer, "download": rt.download_view()}, 409)
         except SubmissionRejected as exc:
             return _json({"detail": str(exc), "download": rt.download_view()}, 409)
         return _json({"download": view, "declined": not body.download}, 202 if view is not None else 200)

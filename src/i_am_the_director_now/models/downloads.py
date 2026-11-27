@@ -74,6 +74,7 @@ FIT = "fit"  # Fit's outpaint
 IDENTITY = "identity"  # identity hold's reference adapter or reference-sheet LoRA
 SCENE_MODEL = "scene-model"  # a scene on the official LTX transformer (Ingredients)
 DETECTION = "detection"  # face boxes proposed for Cast photos and reference pictures
+VIDEO = "video"  # W16c: a scene needs the LTX-2.5 video model, not downloaded at setup (gated: sign-in and license)
 
 
 @dataclass(frozen=True)
@@ -123,6 +124,9 @@ OPERATIONS: dict[str, Operation] = {op.id: op for op in (
               "No: the scene does not start; choose another identity-hold mechanism or turn identity hold off in "
               "Settings, then start it.", " Nothing was installed and the scene did not start.",
               "the scene did not start"),
+    Operation(VIDEO, "A scene", ("The scene starts when it's ready.", "The scene starts when they're ready."),
+              "No: no scene starts until the video model is downloaded.",
+              " Nothing was installed and the scene did not start.", "the scene did not start", plural=False),
     Operation(DETECTION, "Face detection",
               ("The waiting pictures get their face boxes (and the starting image's crop its place by face) when it's "
                "ready.", "The waiting pictures get their face boxes when they're ready."),
@@ -233,20 +237,6 @@ def _detector_needed(settings: Any) -> bool:
     return False
 
 
-def _official_transformer_needed(settings: Any) -> bool:
-    """The official LTX-2.5 transformer is not at its place with its pinned size (a scene on it needs it)."""
-    locked = _locked(settings, LTX)
-    if locked is None:
-        return True
-    item = next((f for f in locked.files if f.path == LTX.files[0]), None)
-    if item is None:
-        return True
-    try:
-        return local_file(Path(settings.models_downloaded_dir), LTX, item.path).stat().st_size != item.bytes
-    except OSError:
-        return True
-
-
 def _face_detector_url() -> UrlFile:
     from i_am_the_director_now.models import face_detector
 
@@ -272,7 +262,7 @@ def app_requirements() -> tuple[Requirement, ...]:
                     operations=(IDENTITY,)),
         Requirement(LTX_INGREDIENTS, "LTX-2.5 Ingredients IC-LoRA", lambda s: bundle_missing(s, LTX_INGREDIENTS),
                     operations=(IDENTITY,)),
-        Requirement(LTX, "Official LTX-2.5 model files", _official_transformer_needed, operations=(SCENE_MODEL,)),
+        Requirement(LTX, "LTX-2.5 video model", lambda s: bundle_missing(s, LTX), operations=(SCENE_MODEL, VIDEO)),
         Requirement(None, "Face detector (YuNet)", _detector_needed, operations=(DETECTION,), url=_face_detector_url()),
     )  # fmt: skip
 
@@ -327,7 +317,7 @@ def space_text(drives: Sequence[dict[str, Any]], op: str = TRAINING) -> str:
 
 FAILURES = {
     "access": "Hugging Face refused access to {label}: the account this PC is signed in with has not accepted its "
-              "license (or no account is signed in). Accept it at https://huggingface.co/{repo}, then download again.",
+              "license (or no account is signed in). Open its license page, accept it, then download again.",
     "network": "Downloading {label} stopped: the connection to {host} failed.",
     "mismatch": "The downloaded {label} did not match its pinned checksum, so it was deleted.",
     "space": "The disk filled up while downloading {label}; the partial file was deleted. Free some space "
@@ -351,6 +341,36 @@ class ModelsNeeded(Exception):
     def __init__(self, offer: dict[str, Any]) -> None:
         super().__init__(offer["text"] if offer["enough_space"] else f"{offer['text']} {offer['space_text']}")
         self.offer = offer
+
+
+class AccessNeeded(ModelsNeeded):
+    """W16c: the Owner said yes, but Hugging Face would refuse a gated model (this PC is not signed in, a license is not
+    accepted, or the check could not be made): ``offer`` is the same question with ``access`` (what to do; Check again
+    asks once more). Nothing was staged or downloaded."""
+
+    def __init__(self, offer: dict[str, Any]) -> None:
+        super().__init__(offer)
+        self.args = (offer["access"]["text"],)
+
+
+def access_text(result: dict[str, Any]) -> str:
+    """What the question says when the access check did not pass (plain words; the license pages are buttons)."""
+    state = result.get("state")
+    if state == "not_signed_in":
+        return ("This PC is not signed in to Hugging Face, or its sign-in is no longer valid. Sign in below with an "
+                "access token of your Hugging Face account, then Check again.")  # fmt: skip
+    if state == "license":
+        repos = ", ".join(r["repo"] for r in result.get("repos") or () if r.get("accepted") is False)
+        who = f" with the account {result['name']}" if result.get("name") else ""
+        return (f"The license for {repos} is not accepted yet{who}. Open its license page, accept it, then Check "
+                "again.")  # fmt: skip
+    return "Hugging Face could not be reached to check the access. Check again when the connection works."
+
+
+def licenses(reqs: Iterable[Requirement]) -> list[dict[str, str]]:
+    """The license page of each gated repository among ``reqs`` (once each)."""
+    repos = dict.fromkeys(r.spec.repo_id for r in reqs if r.spec is not None and r.spec.gated)
+    return [{"repo": repo, "url": f"https://huggingface.co/{repo}"} for repo in repos]
 
 
 @dataclass
@@ -387,8 +407,12 @@ class ModelDownloads:
                  child_args: Callable[[Path, Path], list[str]] | None = None,
                  env: dict[str, str] | None = None,
                  disk_free: Callable[[Path], int] = lambda p: shutil.disk_usage(p).free,
-                 poll_s: float = 0.2) -> None:  # fmt: skip
+                 poll_s: float = 0.2,
+                 access: Callable[[list[str]], dict[str, Any]] | None = None) -> None:  # fmt: skip
         self.settings = settings
+        # W16c: the Hugging Face access check before a gated download stages anything (models.hub_account
+        # HubAccount.check_access; None: no check, as in rigs without gated models).
+        self._access = access
         self.requirements = tuple(app_requirements() if requirements is None else requirements)
         self._spawn = spawn
         self._child_args = child_args or (lambda request, events: [sys.executable, "-I", "-m", CHILD_MODULE,
@@ -466,7 +490,9 @@ class ModelDownloads:
             size = self._bytes(req)
             drives[drive]["bytes"] += size or 0
             models.append({"name": req.name, "label": req.label, "bytes": size, "size_text": size_text(size),
-                           "gated": req.gated, "drive": drive, "free_bytes": drives[drive]["free_bytes"]})  # fmt: skip
+                           "gated": req.gated, "drive": drive, "free_bytes": drives[drive]["free_bytes"],
+                           "repo": req.repo if req.gated else None,
+                           "license_url": f"https://huggingface.co/{req.repo}" if req.gated else None})  # fmt: skip
         for d in drives.values():
             d["needed_bytes"] = d["bytes"] + downloader.DISK_MARGIN_BYTES
             d["needed_text"] = size_text(d["needed_bytes"])
@@ -475,7 +501,7 @@ class ModelDownloads:
         total = sum(m["bytes"] or 0 for m in models)
         return {"operation": op, "subject": o.subject, "models": models, "bytes": total, "size_text": size_text(total),
                 "drives": list(drives.values()), "enough_space": enough, "text": offer_text(models, op), "no_text": o.no,
-                "space_text": None if enough else space_text(list(drives.values()), op)}  # fmt: skip
+                "space_text": None if enough else space_text(list(drives.values()), op), "licenses": licenses(missing)}  # fmt: skip
 
     # -- an answer that lasts for this launch ------------------------------------------------------
 
@@ -534,6 +560,7 @@ class ModelDownloads:
             if not offer["enough_space"]:
                 raise ValueError(offer["space_text"])
             missing = {r.name: r for r in self.missing(request.op, names=request.names, mode=request.mode)}
+            self._check_access(offer, list(missing.values()))  # before anything is staged (W16c)
             folder = Path(self.settings.cache_dir) / FOLDER
             folder.mkdir(parents=True, exist_ok=True)
             request_file, events = folder / "request.json", folder / "events.jsonl"
@@ -568,6 +595,16 @@ class ModelDownloads:
             self._thread.start()
             _log.info("model download (%s) started: %s", request.op, ", ".join(m["name"] for m in live.models))
             return self.view()  # type: ignore[return-value]
+
+    def _check_access(self, offer: dict[str, Any], reqs: list[Requirement]) -> None:
+        """W16c: the gated repositories this download needs must be readable with the stored sign-in (raises
+        :class:`AccessNeeded`: not signed in, a license not accepted, or no answer)."""
+        repos = [item["repo"] for item in licenses(reqs)]
+        if self._access is None or not repos:
+            return
+        result = self._access(repos)
+        if result.get("state") != "ok":
+            raise AccessNeeded({**offer, "access": {**result, "text": access_text(result)}})
 
     def retry(self) -> dict[str, Any]:
         """Download again what the last failed download was for, then run its operation (raises
@@ -671,7 +708,8 @@ class ModelDownloads:
             _log.warning("model download (%s) failed (%s, %s): %s", request.op, model["name"], kind,
                          str(failure.get("detail") or describe_exit_code(code))[:300])  # fmt: skip
             last = {**base, "state": "failed", "kind": kind, "message": message,
-                    "offer": self._offer_again(request)}  # the same question again
+                    "offer": self._offer_again(request),  # the same question again
+                    "licenses": licenses(self.requirement(m["name"]) for m in live.models) if kind == "access" else []}  # fmt: skip
             retry = request
         else:
             last, ready = None, True

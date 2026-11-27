@@ -106,6 +106,13 @@ class DownloadsMixin:
 
     def models_gate(self, gates: Sequence[Gate], download: bool | None, act: Callable[[], T], *,
                     key: str | None = None, who: str | None = None) -> T | Downloading:  # fmt: skip
+        if any(g.op == dl.VIDEO and g.names for g in gates):  # W16c: the downloaded video model is selected first
+            video_first = act
+
+            def act() -> T:  # type: ignore[no-redef]
+                self.adopt_video_model()
+                return video_first()
+
         if any(g.op == dl.LENGTH and g.names for g in gates):  # the length answered: a held restored queue goes on
             first = act
 
@@ -295,6 +302,29 @@ class DownloadsMixin:
         the official bundle."""
         if self.scene_model_gate().names and getattr(self, "_reselect", None) is not None:
             self.reload_models()
+
+    # -- the video model ----------------------------------------------------------------------------
+
+    def video_model_gate(self) -> Gate:
+        """W16c: the LTX-2.5 video model a scene needs, when this launch started without it (not downloaded at setup:
+        it is gated, so the download asks for the sign-in and the license)."""
+        return Gate(dl.VIDEO, (OFFICIAL_MODEL,) if getattr(self, "video_model_missing", False) else ())
+
+    def adopt_video_model(self) -> None:
+        """After the video model was downloaded: the models are selected again (the reload path: the new bundle and its
+        variants adopted, the GPU worker started on them); no restart. Raises ``SubmissionRejected`` when it still
+        cannot be selected."""
+        if not getattr(self, "video_model_missing", False):
+            return
+        if getattr(self, "_reselect", None) is None:
+            raise SubmissionRejected("the video model cannot be selected in this runtime")
+        try:
+            self.reload_models()
+        except Exception as exc:  # noqa: BLE001 - said plainly; the next start asks again
+            first = str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__
+            raise SubmissionRejected(f"The video model is downloaded but could not be selected: {first}") from None
+        with self._lock:
+            self.video_model_missing = False
 
     # -- face detection -----------------------------------------------------------------------------
 

@@ -51,7 +51,7 @@ def test_missing_bundle_is_a_status_not_a_crash(tmp_path) -> None:
     status = client.status()
     assert status.state == "bundle_missing" and status.message == BUNDLE_MISSING_MESSAGE
     assert not status.ready and status.pid is None and status.generation == 0
-    with pytest.raises(WorkerUnavailable, match="bootstrap -Models"):
+    with pytest.raises(WorkerUnavailable, match="starting a scene asks to download it"):  # W16c: no command
         client.start()
     assert spawned == []
     assert client.status().state == "bundle_missing"

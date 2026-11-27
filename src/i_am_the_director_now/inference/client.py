@@ -46,7 +46,7 @@ from i_am_the_director_now.inference.protocol import (
     WarmUp,
 )
 
-BUNDLE_MISSING_MESSAGE = "LTX bundle not installed — run bootstrap -Models after Hugging Face access"
+BUNDLE_MISSING_MESSAGE = "The LTX-2.5 video model is not downloaded or does not verify: starting a scene asks to download it"
 WORKER_MODULE = "i_am_the_director_now.inference.worker"
 _QUEUE_LIMIT = 256
 _DRAIN_S = 10.0  # bound on reading a dead worker's remaining stderr

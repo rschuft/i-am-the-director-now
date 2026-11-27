@@ -55,6 +55,7 @@ from typing import Any, Protocol
 from i_am_the_director_now.childproc import ManagedChild, child_environment, crash_excerpt, describe_exit_code
 from i_am_the_director_now.media import cache_policy
 from i_am_the_director_now.models.downloads import TRAINING as TRAINING_OP
+from i_am_the_director_now.models.downloads import AccessNeeded
 from i_am_the_director_now.persistence.training import TERMINAL, TrainingRows
 from i_am_the_director_now.training import backgrounds, dataset, export, health, recipe
 
@@ -674,8 +675,12 @@ class TrainingRunner:
             if offer is not None:
                 if not download or not offer["enough_space"]:
                     raise ModelsNeeded(offer)
-                return {"download": self.downloads.start(TRAINING_OP, lambda: self._downloaded(actor_id), mode=mode,
-                                                         key=actor_id, who=actor["name"])}  # fmt: skip
+                try:
+                    view = self.downloads.start(TRAINING_OP, lambda: self._downloaded(actor_id), mode=mode,
+                                                key=actor_id, who=actor["name"])  # fmt: skip
+                except AccessNeeded as exc:  # W16c: sign in or accept the license first; nothing staged
+                    raise ModelsNeeded(exc.offer) from None
+                return {"download": view}
             job_id = f"train_{uuid.uuid4().hex[:16]}"
             self.rows.insert(job_id, actor_id, recipe.recipe_summary(self.steps))
             live = _Live(job_id, actor_id, actor["name"], actor["trigger"], total=self.steps)

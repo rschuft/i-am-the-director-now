@@ -27,6 +27,8 @@ from i_am_the_director_now.cast.library import CastLibrary
 from i_am_the_director_now.domain.runtime import SceneRuntime
 from i_am_the_director_now.domain.runtime_bundles import GpuSelection, HoldOptions
 from i_am_the_director_now.domain.runtime_downloads import LENGTH_DECLINED
+from i_am_the_director_now.domain.runtime_startup import NO_VIDEO_BUNDLE
+from i_am_the_director_now.models.hub_account import HubAccount
 from i_am_the_director_now.imagegen import detect, start_jobs
 from i_am_the_director_now.imagegen import jobs as sheet_jobs
 from i_am_the_director_now.imagegen.sheets import SheetLibrary
@@ -42,7 +44,7 @@ from i_am_the_director_now.steering.prompts import PromptCatalog
 
 from . import imagegen_fakes as fakes
 from .byte_scenario import ADAPTER, HOLD_MSR, HOLD_SHEET, SHEET
-from .download_fakes import APP_SPECS, FakeHub, app_path, install, installed
+from .download_fakes import APP_SPECS, FakeHub, FakeHubLibrary, app_path, install, installed
 from .test_api import GPU, REPO, TIMEOUT, FakeRenderer, _jpeg, _seed
 from .test_cast import CastRig, FakeDetector, _png_bytes
 from .test_end_hold import FakeStills
@@ -103,7 +105,7 @@ class W16Rig(CastRig):
     transformer is not; the models are selected again (``reselect``, the app's reload path) from what is on disk."""
 
     def __init__(self, root: Path, hub: FakeHub, *, ingredients: bool = False, preinstall=(),  # noqa: ANN001
-                 detector: bool = True) -> None:  # fmt: skip
+                 detector: bool = True, video: bool = True, library: FakeHubLibrary | None = None) -> None:  # fmt: skip
         super().__init__(root, loras=())
         self.settings = Settings(repo_root=root, port=self.settings.port, state_root=root / "state")
         shutil.copytree(REPO / "config" / "guidance", root / "config" / "guidance", dirs_exist_ok=True)
@@ -119,6 +121,11 @@ class W16Rig(CastRig):
                       for k in ("none", "klein", "green")}  # fmt: skip
         fakes.outpaint_lora(self.slots["green"] / "flux2-klein-4b" / "lora")
         self.image_jobs: list = []
+        # W16c: the launch has the video model unless ``video`` is False; the Hugging Face sign-in is a fake library
+        # (signed in, every fixture license accepted, unless a test hands in its own).
+        self.video = video
+        self.library = library or FakeHubLibrary(
+            signed_in=True, accepted={spec.repo_id for spec in APP_SPECS.values()} | {"org/dev"})
 
     # -- what is on disk -------------------------------------------------------------------------------------------
 
@@ -149,6 +156,10 @@ class W16Rig(CastRig):
                            None if official or sheet is None else scene_models.NOT_INSTALLED)  # fmt: skip
 
     def reselect(self, picks=None) -> GpuSelection:  # noqa: ANN001
+        from i_am_the_director_now.models.resolver import BundleUnavailableError
+
+        if not self.video and not installed(self.settings, "ltx"):
+            raise BundleUnavailableError("Model bundle 'ltx' is not installed and verified.")
         self.reselected += 1
         return GpuSelection(GPU, (), self.hold_options(), None)
 
@@ -162,12 +173,15 @@ class W16Rig(CastRig):
         cast = CastLibrary(cast_root, store, detector_factory=self.make_detector, captioner=self.captioner)
         cast.sheets = SheetLibrary(cast_root, store)
         prompts = PromptCatalog.open(settings.config_dir, REPO / "config" / "director.system.default.md")
-        self.runtime = SceneRuntime(director=self.director, renderer=self.renderer, media=self.media, gpu_bundle_id=GPU,
+        self.runtime = SceneRuntime(director=self.director, renderer=self.renderer, media=self.media,
+                                    gpu_bundle_id=GPU if self.video else NO_VIDEO_BUNDLE,
                                     store=store, prompts=prompts, cast=cast, reselect=self.reselect, stills=self.stills,
                                     **self.hold_options().runtime_kwargs())  # fmt: skip
         from .download_fakes import make_app_downloads
 
-        self.runtime.downloads = make_app_downloads(settings, self.hub)
+        self.runtime.hub_account = HubAccount(self.library)
+        self.runtime.downloads = make_app_downloads(settings, self.hub, access=self.runtime.hub_account.check_access)
+        self.runtime.video_model_missing = not self.video
         self.runtime.start_images = start_jobs.StartImageRunner(
             settings, self.runtime, root=Path(self.media.uploads_root).parent / start_jobs.ROOT_DIR, actors=cast.sheets,
             spawn=fakes.spawner(fakes.paints_start, seen=self.image_jobs), scan=self.scan, poll_s=0.01, store=store,
@@ -222,12 +236,13 @@ def _answer(c, download: str):  # noqa: ANN001, ANN202
     return c.post("/api/seed", files=files, data={"seed_prompt": "she smiles", "download": download})
 
 
-def _placed_seed(c, image: bytes | None = None):  # noqa: ANN001, ANN202
+def _placed_seed(c, image: bytes | None = None, download: str | None = None):  # noqa: ANN001, ANN202
     """A new scene whose crop the Owner placed (the proposal's window sent back as the frame): no face detection."""
     image = image if image is not None else _jpeg()
     box = c.post("/api/seed/frame", files={"image": ("photo.jpg", image, "image/jpeg")}).json()["box"]
     files = {"image": ("photo.jpg", image, "image/jpeg")}
-    return c.post("/api/seed", files=files, data={"seed_prompt": "she smiles", "frame": json.dumps(box)})
+    data = {"seed_prompt": "she smiles", "frame": json.dumps(box), **({} if download is None else {"download": download})}
+    return c.post("/api/seed", files=files, data=data)
 
 
 def _no_command(text: str | None) -> None:
@@ -639,7 +654,8 @@ def test_every_operation_says_what_no_means_and_names_no_terminal_command(tmp_pa
     assert names == {"ltx-dev-transformer": {dl.TRAINING}, "birefnet": {dl.TRAINING, dl.SHEET, dl.GENERATE},
                      "duration-head": {dl.LENGTH}, "flux2-klein-4b": {dl.HOLD, dl.SHEET, dl.GENERATE, dl.FIT},
                      "flux2-klein-4b-outpaint": {dl.FIT}, "licon-msr-v2": {dl.IDENTITY},
-                     "ic-lora-ingredients": {dl.IDENTITY}, "ltx": {dl.SCENE_MODEL}, "face-detector": {dl.DETECTION}}  # fmt: skip
+                     "ic-lora-ingredients": {dl.IDENTITY}, "ltx": {dl.SCENE_MODEL, dl.VIDEO},
+                     "face-detector": {dl.DETECTION}}  # fmt: skip
     from i_am_the_director_now.models.face_detector import YUNET
 
     detector = next(r for r in dl.app_requirements() if r.url is not None)
@@ -909,3 +925,182 @@ def test_the_page_reads_and_answers_the_held_queues_question_through_the_api(mak
         r = c.post("/api/downloads/length", json={"download": False})
         assert r.status_code == 200 and r.json() == {"download": None, "declined": True}
         assert c.get("/api/state").json()["length_question"] is None
+
+
+# --- W16c: the Hugging Face sign-in and licenses in the app; a launch without the video model -----------------------
+#
+# The Hub library is the fake of download_fakes.FakeHubLibrary behind the app's HubAccount: no test reads, writes or
+# checks this PC's real sign-in (tests/conftest.py makes the library's own login, logout, token lookup and account calls
+# refuse in every test).
+
+SECRET = "good-token-0001"  # the fixture library's valid token: it must never come back in any answer, log or error
+
+
+def test_the_access_check_tells_not_signed_in_from_a_license_not_accepted() -> None:
+    library = FakeHubLibrary(signed_in=False)
+    account = HubAccount(library)
+    repos = ["org/ltx", "org/ic-lora-ingredients"]
+    out = account.check_access(repos)
+    assert out["state"] == "not_signed_in" and out["name"] is None
+    assert [r["url"] for r in out["repos"]] == ["https://huggingface.co/org/ltx", "https://huggingface.co/org/ic-lora-ingredients"]
+    library.token, library.valid = "expired", {SECRET}
+    assert account.check_access(repos)["state"] == "not_signed_in"  # a token Hugging Face refuses
+    library.token, library.valid = SECRET, {SECRET}
+    out = account.check_access(repos)
+    assert out["state"] == "license" and out["name"] == "fixture-user"
+    assert [r["accepted"] for r in out["repos"]] == [False, False]
+    library.accepted = {"org/ltx"}
+    out = account.check_access(repos)
+    assert out["state"] == "license" and [r["accepted"] for r in out["repos"]] == [True, False]
+    assert dl.access_text(out) == ("The license for org/ic-lora-ingredients is not accepted yet with the account "
+                                   "fixture-user. Open its license page, accept it, then Check again.")  # fmt: skip
+    library.accepted.add("org/ic-lora-ingredients")
+    assert account.check_access(repos)["state"] == "ok"
+    library.unreachable = True
+    assert account.check_access(repos)["state"] == "network"
+    assert account.check_access([])["state"] == "ok"  # nothing gated: nothing asked
+
+
+def test_sign_in_validates_stores_with_the_library_and_sign_out_removes(tmp_path, caplog) -> None:
+    library = FakeHubLibrary(signed_in=False)
+    account = HubAccount(library)
+    assert account.status() == {"signed_in": False, "name": None, "tokens_url": "https://huggingface.co/settings/tokens",
+                                "error": None}  # fmt: skip
+    from i_am_the_director_now.models.hub_account import SignInRejected
+
+    for bad in ("", "   ", "two words", "x" * 500, None, 7):
+        with pytest.raises(SignInRejected, match="not a Hugging Face access token"):
+            account.sign_in(bad)
+    with pytest.raises(SignInRejected) as refused:
+        account.sign_in("wrong-token-9")
+    assert str(refused.value) == "Hugging Face did not accept that token: check it and try again."
+    assert "login" not in library.calls  # a refused token is never stored
+    view = account.sign_in(f"  {SECRET} ")
+    assert view["signed_in"] is True and view["name"] == "fixture-user" and library.token == SECRET
+    assert library.calls.count("login") == 1
+    assert account.sign_out()["signed_in"] is False and library.token is None
+    assert SECRET not in caplog.text and "wrong-token-9" not in caplog.text
+
+
+def test_the_real_library_adapter_stores_with_login_without_a_git_credential_helper(monkeypatch) -> None:
+    """HubLibrary calls the Hub library's own login (no git credential helper, replacing a stored token) and logout;
+    patched here, so nothing touches the real sign-in."""
+    import huggingface_hub
+
+    from i_am_the_director_now.models.hub_account import HubLibrary
+
+    seen: list = []
+    monkeypatch.setattr(huggingface_hub, "login", lambda **kw: seen.append(("login", kw)))
+    monkeypatch.setattr(huggingface_hub, "logout", lambda *a, **kw: seen.append(("logout", kw)))
+    HubLibrary().login(SECRET)
+    HubLibrary().logout()
+    assert seen == [("login", {"token": SECRET, "add_to_git_credential": False, "skip_if_logged_in": False}),
+                    ("logout", {})]  # fmt: skip
+
+
+def test_nothing_is_staged_before_the_access_check_passes_and_check_again_carries_on(make_rig) -> None:
+    library = FakeHubLibrary(signed_in=False)
+    rig = make_rig(video=False, library=library, preinstall=("duration-head",))
+    with _client(rig) as c:
+        assert c.get("/").status_code == 200
+        offer = _offer(_placed_seed(c))
+        assert offer["operation"] == dl.VIDEO and [m["name"] for m in offer["models"]] == ["ltx"]
+        assert offer["licenses"] == [{"repo": "org/ltx", "url": "https://huggingface.co/org/ltx"}]
+        assert offer["models"][0]["gated"] is True and offer["models"][0]["license_url"] == "https://huggingface.co/org/ltx"
+        r = _placed_seed(c, download="true")  # yes: the access check first
+        assert r.status_code == 409, r.text
+        access = r.json()["models_needed"]["access"]
+        assert access["state"] == "not_signed_in" and "Sign in below" in access["text"]
+        folder = Path(rig.settings.cache_dir) / "model-downloads"
+        assert not folder.exists() and rig.hub.requests == []  # nothing staged, nothing asked of the Hub
+        assert not downloader.staging_dir(app_path(rig.settings, "ltx").parent).exists()
+        r = c.post("/api/settings/hub/sign-in", content=json.dumps({"token": SECRET}),
+                   headers={"Content-Type": "application/json"})  # fmt: skip
+        assert r.status_code == 200 and r.json()["signed_in"] is True and SECRET not in r.text
+        r = _placed_seed(c, download="true")  # Check again: signed in now, the license is not accepted
+        assert r.status_code == 409 and r.json()["models_needed"]["access"]["state"] == "license"
+        assert r.json()["models_needed"]["access"]["repos"][0]["url"] == "https://huggingface.co/org/ltx"
+        assert not folder.exists() and rig.hub.requests == []
+        library.accepted.add("org/ltx")  # accepted on its license page
+        r = _placed_seed(c, download="true")  # Check again: it passes and the download goes on
+        assert r.status_code == 202 and r.json()["download"]["operation"] == dl.VIDEO, r.text
+        assert rig.wait_download() is None
+        opening = rig.opening()
+    assert opening.status == "published"
+
+
+def test_a_launch_without_the_video_model_downloads_it_at_the_first_scene_and_renders_without_a_restart(make_rig) -> None:
+    rig = make_rig(video=False, preinstall=("duration-head",))
+    with _client(rig) as c:
+        assert c.get("/").status_code == 200
+        runtime = rig.runtime
+        assert runtime.video_model_missing and runtime.snapshot().gpu_bundle_id == NO_VIDEO_BUNDLE
+        offer = _offer(_placed_seed(c))
+        assert offer["text"].startswith("A scene needs a model that isn't downloaded yet: Fixture ltx (")
+        r = _placed_seed(c, download="false")
+        assert r.status_code == 409 and r.json()["detail"] == dl.OPERATIONS[dl.VIDEO].no
+        assert runtime.snapshot().epoch == 0
+        r = _placed_seed(c, download="true")
+        assert r.status_code == 202, r.text
+        assert rig.wait_download() is None
+        opening = rig.opening()
+        assert rig.runtime is runtime and rig.reselected == 1  # the reload path: no restart
+        assert not runtime.video_model_missing
+        r = c.post("/api/scene", json={"instruction": "she waves"})  # nothing asked any more
+        assert r.status_code == 202, r.text
+    assert opening.status == "published" and rig.renderer.requests[0].model_bundle_id == GPU
+
+
+def test_the_launch_selection_starts_without_a_video_model_that_is_not_downloaded(tmp_path) -> None:
+    from i_am_the_director_now.domain.runtime_startup import launch_video_selection, no_video_probe
+    from i_am_the_director_now.inference.client import WorkerUnavailable
+
+    settings = Settings(repo_root=tmp_path / "clone", port=8799, state_root=tmp_path / "state")
+    assert launch_video_selection(settings, frozenset(), {}) is None  # not downloaded: the app starts and asks
+    with pytest.raises(WorkerUnavailable, match="asks to download it when a scene starts"):
+        no_video_probe()
+
+
+def test_the_sign_in_routes_never_return_or_log_the_token(make_rig, caplog) -> None:
+    library = FakeHubLibrary(signed_in=False)
+    rig = make_rig(library=library)
+    with _client(rig) as c:
+        assert c.get("/").status_code == 200
+        assert c.get("/api/settings/hub").json() == {"available": True, "signed_in": False, "name": None,
+                                                     "tokens_url": "https://huggingface.co/settings/tokens",
+                                                     "error": None}  # fmt: skip
+        texts = []
+        for body in ({"token": "wrong-token-9"}, {"token": ["x"]}, {"token": SECRET + " x"}, {"nope": 1}):
+            r = c.post("/api/settings/hub/sign-in", content=json.dumps(body), headers={"Content-Type": "application/json"})
+            assert r.status_code == 422, r.text
+            texts.append(r.text)
+        r = c.post("/api/settings/hub/sign-in", content=b"{not json", headers={"Content-Type": "application/json"})
+        assert r.status_code == 422
+        texts.append(r.text)
+        r = c.post("/api/settings/hub/sign-in", content=json.dumps({"token": SECRET}),
+                   headers={"Content-Type": "application/json"})  # fmt: skip
+        assert r.status_code == 200 and r.json() == {"available": True, "signed_in": True, "name": "fixture-user",
+                                                     "tokens_url": "https://huggingface.co/settings/tokens",
+                                                     "error": None}  # fmt: skip
+        texts += [r.text, c.get("/api/settings/hub").text, c.get("/api/state").text]
+        r = c.post("/api/settings/hub/sign-out", content=b"{}", headers={"Content-Type": "application/json"})
+        assert r.status_code == 200 and r.json()["signed_in"] is False
+        texts.append(r.text)
+    for text in texts:
+        assert SECRET not in text and "wrong-token-9" not in text
+    assert SECRET not in caplog.text and "wrong-token-9" not in caplog.text
+    log_files = list(Path(rig.settings.logs_dir).rglob("*")) if Path(rig.settings.logs_dir).exists() else []
+    for f in log_files:
+        if f.is_file():
+            assert SECRET.encode() not in f.read_bytes()
+
+
+def test_no_page_facing_text_names_the_terminal_sign_in() -> None:
+    """The page never says "hf auth login": the app signs in itself."""
+    hits = [str(p) for p in (REPO / "web" / "src").rglob("*.ts*")
+            if ".test." not in p.name and "auth login" in p.read_text(encoding="utf-8")]  # the page's own sources
+    assert hits == []
+    for op in dl.OPERATIONS.values():
+        assert "auth login" not in op.no + op.nothing
+    for kind in dl.FAILURES:
+        assert "auth login" not in dl.failure_text(kind, "X", "org/x") and "https://" not in dl.failure_text(kind, "X", "org/x")

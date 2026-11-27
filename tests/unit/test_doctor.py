@@ -130,7 +130,9 @@ def test_models_ok_by_size_and_deep_rehash_finds_a_changed_file(tmp_path) -> Non
     assert deep[1].status == FAIL and "SHA-256 differs" in deep[1].detail and "-Models" in deep[1].fix
 
 
-def test_missing_ltx_bundle_fails_with_license_and_login_fix_when_not_logged_in(tmp_path) -> None:
+def test_a_missing_ltx_bundle_is_a_warning_the_app_asks_for_not_a_failure(tmp_path) -> None:
+    """W16c (the Owner: "We don't need it in the setup instructions ... if the app just supports the condition"): the
+    gated video model not downloaded yet does not block the start; the app asks for it (sign-in and license in the app)."""
     root = _clone(tmp_path)
     _install_models(root, installed=("director",))
     runner = Runner({"hf.exe": CommandResult(1, "")})
@@ -141,9 +143,9 @@ def test_missing_ltx_bundle_fails_with_license_and_login_fix_when_not_logged_in(
                                                             .bundles["ltx"].files)  # fmt: skip
     (director, ltx_check, _head, _birefnet, *_image) = doctor.check_models(ctx, states)
     assert director.status == OK
-    assert ltx_check.status == FAIL and "not installed" in ltx_check.detail
-    assert "huggingface.co/Lightricks/LTX-2.5" in ltx_check.fix and "hf.exe auth login" in ltx_check.fix
-    assert "bootstrap.ps1 -Models" in ltx_check.fix
+    assert ltx_check.status == WARN and "not installed" in ltx_check.detail
+    assert "not downloaded yet: the app asks to download it when a scene starts" in ltx_check.detail
+    assert "auth login" not in ltx_check.line() and "bootstrap.ps1 -Models" in ltx_check.fix  # only the fallback
     hf = doctor.check_huggingface(ctx, ltx_installed=False)
     assert hf.status == WARN and "not logged in" in hf.detail
 
@@ -186,8 +188,9 @@ def test_preflight_prints_only_failures(tmp_path, capsys) -> None:
     checks = doctor.run_preflight(_ctx(root, Runner({"hf.exe": CommandResult(0, "")}), port=_free_port()),
                                   lambda c: lines.append(c.line()))  # fmt: skip
     # Post-S13 D6 / C2c: the duration head and BiRefNet are optional (WARN); L6: the image models on request (OK).
-    assert [c.status for c in checks] == [FAIL, FAIL, WARN, WARN, *(OK for _ in (*IMAGE_SPECS, *VIDEO_LORA_SPECS)), OK]
-    assert len(lines) == 2 and all(line.startswith("FAIL  models.") and "-Models" in line for line in lines)
+    # W16c: the gated video model not downloaded yet is a WARN (the app asks at the first scene): start.ps1 starts.
+    assert [c.status for c in checks] == [FAIL, WARN, WARN, WARN, *(OK for _ in (*IMAGE_SPECS, *VIDEO_LORA_SPECS)), OK]
+    assert len(lines) == 1 and lines[0].startswith("FAIL  models.director") and "-Models" in lines[0]
 
 
 # --- environment ------------------------------------------------------------------------------

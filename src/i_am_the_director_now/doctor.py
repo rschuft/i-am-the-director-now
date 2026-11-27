@@ -438,6 +438,12 @@ def check_models(ctx: Context, states: Sequence[BundleState] | None = None) -> l
                                             "but Keep, Face and hair only too)",
                                 f"or fetch it now: run {BOOTSTRAP} -Models"))  # fmt: skip
             continue
+        absent = state.missing_bytes and "SHA-256" not in state.detail and "not the pinned" not in state.detail
+        if state.name == "ltx" and not state.installed and absent:  # W16c: not downloaded is no failure; the app asks
+            checks.append(Check(name, WARN, f"LTX-2.5 video model: {state.detail}; not downloaded yet: the app asks "
+                                            "to download it when a scene starts (with the Hugging Face sign-in and its "
+                                            "license, in the app)", f"or fetch it now: run {BOOTSTRAP} -Models"))  # fmt: skip
+            continue
         if state.installed:
             checks.append(Check(name, OK, state.detail))
             continue

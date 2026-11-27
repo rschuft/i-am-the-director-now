@@ -53,14 +53,15 @@ def register(app: FastAPI, context: RouteContext) -> None:
             # both need the face detector (W16b; one answer per launch with the Cast's photos).
             faces = bool(references) or (start_image is None and frame is None)
             try:
-                gates = [rt.length_gate(new_scene=True), rt.hold_gate(hold), rt.scene_model_gate(),
-                         rt.detection_gate(faces)]  # fmt: skip
+                gates = [rt.video_model_gate(), rt.length_gate(new_scene=True), rt.hold_gate(hold),
+                         rt.scene_model_gate(), rt.detection_gate(faces)]  # fmt: skip
             except SubmissionRejected as exc:
                 return 409, {"detail": str(exc)}
         if download is False and gates:
             ops = declined_ops(rt.needed_offer(gates))
-            if dl.SCENE_MODEL in ops:
-                return 409, {"detail": dl.OPERATIONS[dl.SCENE_MODEL].no}
+            for op in (dl.VIDEO, dl.SCENE_MODEL):  # without these models the scene does not start
+                if op in ops:
+                    return 409, {"detail": dl.OPERATIONS[op].no}
             if dl.LENGTH in ops:
                 rt.decline_length(None)
             if dl.HOLD in ops:

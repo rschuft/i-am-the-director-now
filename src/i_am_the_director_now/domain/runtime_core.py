@@ -135,6 +135,10 @@ class SceneRuntime(
         self.downloads: Any = None
         self._length_next: int | None = None
         self._length_held = False  # a restored queue waits for the length question (W16b)
+        # W16c: this launch started without the LTX-2.5 video model (a scene start asks to download it) and the app's
+        # Hugging Face sign-in (models.hub_account.HubAccount; None in rigs).
+        self.video_model_missing = False
+        self.hub_account: Any = None
         self._reselect = reselect
         # The plain GPU bundle now adopted (the launch's, or a later selection's: a pick applied at a scene
         # start, a LoRA trained) and what Settings > Models in use reads (domain.models_in_use.ModelsContext, set by

@@ -167,11 +167,11 @@ APP_SPECS = {
     "licon-msr-v2": _app_spec("licon-msr-v2", "msr-fixture.safetensors", "video/ltx-2.5/lora/licon-msr-v2"),
     "ic-lora-ingredients": _app_spec("ic-lora-ingredients", "ingredients-fixture.safetensors",
                                      "video/ltx-2.5/lora/ic-lora-ingredients", gated=True),
-    "ltx": _app_spec("ltx", "transformer/official-fixture.safetensors", "video/ltx-2.5"),
+    "ltx": _app_spec("ltx", "transformer/official-fixture.safetensors", "video/ltx-2.5", gated=True),
 }  # fmt: skip
 APP_OPERATIONS = {"duration-head": ("length",), "birefnet": ("sheet", "generate"),  # training: W11's fixture-bg
                   "flux2-klein-4b": ("hold", "sheet", "generate", "fit"), "flux2-klein-4b-outpaint": ("fit",),
-                  "licon-msr-v2": ("identity",), "ic-lora-ingredients": ("identity",), "ltx": ("scene-model",),
+                  "licon-msr-v2": ("identity",), "ic-lora-ingredients": ("identity",), "ltx": ("scene-model", "video"),
                   "face-detector": ("detection",)}  # fmt: skip
 DETECTOR_FILE = "face-fixture.onnx"
 ZOO_PATH = f"zoo/{DETECTOR_FILE}"
@@ -231,7 +231,56 @@ def app_requirements(hub: FakeHub) -> tuple:
     return (*REQUIREMENTS, *out)
 
 
-def make_app_downloads(settings, hub: FakeHub, *, quota: int = 0, free: int = 10**15):
+class FakeHubLibrary:
+    """W16c: the Hub library's sign-in calls (models.hub_account.HubLibrary), in memory: the real sign-in is never read
+    or touched. ``valid``: the tokens Hugging Face accepts; ``accepted``: the repositories whose license the account
+    accepted; ``calls``: what was asked (tokens are never kept elsewhere)."""
+
+    NAME = "fixture-user"
+
+    def __init__(self, *, signed_in: bool = False, accepted=(), valid=("good-token-0001",)) -> None:  # noqa: ANN001
+        self.token = "stored-token" if signed_in else None
+        self.accepted = set(accepted)
+        self.valid = set(valid) | ({"stored-token"} if signed_in else set())
+        self.calls: list[str] = []
+        self.unreachable = False
+
+    @staticmethod
+    def _response(status: int):  # noqa: ANN205
+        import httpx
+
+        return httpx.Response(status, request=httpx.Request("GET", "https://huggingface.co/api/fixture"))
+
+    def whoami(self, token=None):  # noqa: ANN001, ANN201
+        from huggingface_hub.errors import HfHubHTTPError, LocalTokenNotFoundError
+
+        self.calls.append("whoami")
+        if self.unreachable:
+            raise ConnectionError("no route")
+        used = token if token is not None else self.token
+        if used is None:
+            raise LocalTokenNotFoundError("no token is stored")
+        if used not in self.valid:
+            raise HfHubHTTPError("Invalid credentials in Authorization header", response=self._response(401))
+        return {"name": self.NAME, "type": "user"}
+
+    def auth_check(self, repo_id: str) -> None:
+        from huggingface_hub.errors import GatedRepoError
+
+        self.calls.append(f"auth_check:{repo_id}")
+        if repo_id not in self.accepted:
+            raise GatedRepoError(f"Access to {repo_id} is restricted", response=self._response(403))
+
+    def login(self, token: str) -> None:
+        self.calls.append("login")
+        self.token = token
+
+    def logout(self) -> None:
+        self.calls.append("logout")
+        self.token = None
+
+
+def make_app_downloads(settings, hub: FakeHub, *, quota: int = 0, free: int = 10**15, access=None):  # noqa: ANN001
     """The app's shared download service over every fixture model, its child pointed at the fake Hub."""
     from i_am_the_director_now.models.downloads import ModelDownloads as AppDownloads
 
@@ -243,4 +292,4 @@ def make_app_downloads(settings, hub: FakeHub, *, quota: int = 0, free: int = 10
 
     env = child_environment(drop_names=("PYTHONPATH", "PYTHONHOME"), extra={"CUDA_VISIBLE_DEVICES": "-1"})
     return AppDownloads(settings, app_requirements(hub), child_args=args, env=env, disk_free=lambda p: free,
-                        poll_s=0.02)  # fmt: skip
+                        poll_s=0.02, access=access)  # fmt: skip

@@ -84,6 +84,43 @@ def record_lora_detections(store: SqliteSceneStore, gpu: Any) -> None:
                                          if hasattr(lora, "detection_row"))  # fmt: skip
 
 
+# W16c: a launch without the LTX-2.5 video model (not downloaded at setup: it is gated). The coordinator holds this
+# placeholder id until a scene start downloads the model and the models are selected again (``adopt_video_model``).
+NO_VIDEO_BUNDLE = "ltx25-distilled@000000000000"
+VIDEO_NOT_DOWNLOADED = "the LTX-2.5 video model is not downloaded yet: the app asks to download it when a scene starts"
+
+
+def launch_video_selection(settings: Any, disabled: frozenset[str], picks: dict[str, str]) -> Any:
+    """The launch's video model selection, or None when the video model is not downloaded (and verified) yet: the app
+    then starts without it and asks at the first scene. Any other selection problem stops the launch, as before."""
+    from i_am_the_director_now.inference.client import BUNDLE_MISSING_MESSAGE, WorkerUnavailable
+    from i_am_the_director_now.models.resolver import BundleUnavailableError, select_bundle
+
+    try:
+        return select_bundle(settings, "ltx", disabled=disabled, picks=picks)
+    except BundleUnavailableError as exc:
+        _startup_log.info("starting without the video model: %s", str(exc).splitlines()[0][:200])
+        return None
+    except (ValueError, OSError) as exc:
+        raise WorkerUnavailable(BUNDLE_MISSING_MESSAGE) from exc
+
+
+def no_hold_options() -> Any:
+    """Identity hold's options for a launch without the video model (none: they come with the model)."""
+    from i_am_the_director_now.domain.runtime_bundles import HoldOptions
+    from i_am_the_director_now.models.reference_adapter import UNAVAILABLE_NO_ADAPTER
+    from i_am_the_director_now.models.reference_sheet import UNAVAILABLE_NO_SHEET_LORA
+
+    return HoldOptions(None, UNAVAILABLE_NO_ADAPTER, None, UNAVAILABLE_NO_SHEET_LORA, None, None)
+
+
+def no_video_probe() -> str:
+    """The GPU worker's bundle before the video model is downloaded: none (a scene start asks first)."""
+    from i_am_the_director_now.inference.client import WorkerUnavailable
+
+    raise WorkerUnavailable(VIDEO_NOT_DOWNLOADED)
+
+
 def start_scene_runtime(
     settings: Any,
     *,
@@ -100,16 +137,10 @@ def start_scene_runtime(
     (``.local\\data\\state.sqlite3``) unless ``store`` is given; the runtime restores its last
     committed scene from it.
     """
-    from i_am_the_director_now.inference.client import (
-        BUNDLE_MISSING_MESSAGE,
-        GpuWorkerClient,
-        WorkerUnavailable,
-        default_worker_config,
-        pinned_bundle_probe,
-    )
+    from i_am_the_director_now.inference.client import GpuWorkerClient, default_worker_config, pinned_bundle_probe
     from i_am_the_director_now.media.ffmpeg import FFmpegTools
     from i_am_the_director_now.models.overrides import DISABLE_ENV, disabled_setting, disabled_slots
-    from i_am_the_director_now.models.resolver import BundleUnavailableError, launch_report, select_bundle
+    from i_am_the_director_now.models.resolver import launch_report, select_bundle
     from i_am_the_director_now.steering.director import start_director_service
     from i_am_the_director_now.steering.prompts import PromptCatalog
 
@@ -147,16 +178,14 @@ def start_scene_runtime(
     try:
         launch_picks = stored_picks()
         video_picks = video_selection_picks(launch_picks, actor_loras())
-        try:
-            gpu = select_bundle(settings, "ltx", disabled=disabled, picks=video_picks)
-        except (BundleUnavailableError, ValueError, OSError) as exc:
-            raise WorkerUnavailable(BUNDLE_MISSING_MESSAGE) from exc
-        hold = identity_hold_options(settings, gpu, disabled, video_picks)
+        gpu = launch_video_selection(settings, disabled, video_picks)
+        hold = identity_hold_options(settings, gpu, disabled, video_picks) if gpu is not None else no_hold_options()
     except BaseException:
         if opened:
             store.close()
         raise
-    identity_loras = identity_loras_of(gpu)
+    identity_loras = identity_loras_of(gpu) if gpu is not None else ()
+    gpu_bundle_id = gpu.bundle_id if gpu is not None else NO_VIDEO_BUNDLE
     try:
         # The editable prompts; opening them adopts an edit file that only repeats
         # its default (the pre-D-ui first-use copy of the director prompt) as unedited.
@@ -165,7 +194,8 @@ def start_scene_runtime(
         worker_env = tuple((k, v) for k, v in worker_config.extra_env if k not in (DISABLE_ENV, model_picks.PICKS_ENV))
         worker_config = dataclasses.replace(worker_config, extra_env=(
             *worker_env, (DISABLE_ENV, disabled_setting(disabled)), (model_picks.PICKS_ENV, model_picks.to_env(video_picks))))
-        client = GpuWorkerClient(worker_config, bundle_probe=pinned_bundle_probe(gpu.bundle_id), variants=hold.variants)
+        probe = pinned_bundle_probe(gpu.bundle_id) if gpu is not None else no_video_probe
+        client = GpuWorkerClient(worker_config, bundle_probe=probe, variants=hold.variants)
         service = start_director_service(settings, disabled=disabled, catalog=prompts,
                                          picks=picks_subset(launch_picks, "director"))  # fmt: skip
     except BaseException:
@@ -185,13 +215,13 @@ def start_scene_runtime(
         return GpuSelection(again.bundle_id, identity_loras_of(again), options, report, picks, dict(options.bundles))
 
     models = ModelsContext(settings, disabled, stored_picks, save_picks, service.selection, service.fallback_reason,
-                           dict(hold.bundles), gpu.bundle_id, dict(video_picks), reselect,
+                           dict(hold.bundles), gpu_bundle_id, dict(video_picks), reselect,
                            actor_loras=actor_loras)  # fmt: skip
     cast = None
     try:
         cast = start_cast(settings, store, captioner=director)
         runtime = SceneRuntime(
-            director=director, renderer=client, media=media, gpu_bundle_id=gpu.bundle_id,
+            director=director, renderer=client, media=media, gpu_bundle_id=gpu_bundle_id,
             store=store, owned=(service.close, client.stop), prompts=prompts, identity_loras=identity_loras,
             cast=cast, reselect=reselect, official_check=official_checker(settings, disabled, lambda: models.adopted_picks),
             **hold.runtime_kwargs(),
@@ -200,8 +230,13 @@ def start_scene_runtime(
         media.model_notes = runtime.render_model_notes  # recorded with each render
         from i_am_the_director_now.models.downloads import ModelDownloads
 
-        # W16: one model download service for every operation that needs a model (training included).
-        runtime.downloads = ModelDownloads(settings)
+        from i_am_the_director_now.models.hub_account import HubAccount
+
+        # W16: one model download service for every operation that needs a model (training included); W16c: the app's
+        # Hugging Face sign-in, and the access check before a gated download stages anything.
+        runtime.hub_account = HubAccount()
+        runtime.downloads = ModelDownloads(settings, access=runtime.hub_account.check_access)
+        runtime.video_model_missing = gpu is None
         from i_am_the_director_now.training.jobs import TrainingRunner
 
         runtime.training = TrainingRunner(settings, store, cast, runtime, downloads=runtime.downloads)
@@ -232,13 +267,17 @@ def start_scene_runtime(
         store.close()
         raise
     try:
-        report = launch_report(service.selection, gpu, settings, director_fallback=service.fallback_reason)
-        runtime.record_model_launch(service.director.bundle_id, gpu.bundle_id, report)
-        record_lora_detections(store, gpu)
+        if gpu is not None:
+            report = launch_report(service.selection, gpu, settings, director_fallback=service.fallback_reason)
+            record_lora_detections(store, gpu)
+        else:
+            report = {"director": {**service.selection.to_json(), "fallback_reason": service.fallback_reason},
+                      "gpu": None, "video_model": VIDEO_NOT_DOWNLOADED, "unassigned": []}  # fmt: skip
+        runtime.record_model_launch(service.director.bundle_id, gpu_bundle_id, report)
     except BaseException:
         runtime.close()
         raise
-    if warm_up:
+    if warm_up and gpu is not None:  # without the video model there is nothing to warm up until it is downloaded
         warm_gpu_worker(client)
     # A restored queue and re-runs go on (everything its renders use is set), unless the scene never answered the
     # length question while the length model is missing: then it waits for the answer (W16b).

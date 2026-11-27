@@ -55,9 +55,11 @@ def register(app: FastAPI, context: RouteContext) -> None:
         leaves no gate. Returns (the gates, the hold toggle)."""
         if not hasattr(rt, "length_gate"):
             return [], hold
-        gates = [rt.length_gate(new_scene=False), rt.hold_gate(hold)]
+        gates = [rt.video_model_gate(), rt.length_gate(new_scene=False), rt.hold_gate(hold)]
         if download is False:
             ops = declined_ops(rt.needed_offer(gates))
+            if dl.VIDEO in ops:
+                raise SubmissionRejected(dl.OPERATIONS[dl.VIDEO].no)
             if dl.LENGTH in ops:
                 rt.decline_length(rt.snapshot().epoch)
             if dl.HOLD in ops:
@@ -105,11 +107,13 @@ def register(app: FastAPI, context: RouteContext) -> None:
         model and the official transformer as a start does (``download``: the Owner's answer)."""
         rt = runtime()
         download = None if body is None else body.download
-        gates = [rt.length_gate(new_scene=True), rt.scene_model_gate()] if hasattr(rt, "length_gate") else []
+        gates = [rt.video_model_gate(), rt.length_gate(new_scene=True), rt.scene_model_gate()] \
+            if hasattr(rt, "length_gate") else []  # fmt: skip
         if download is False and gates:
             ops = declined_ops(rt.needed_offer(gates))
-            if dl.SCENE_MODEL in ops:
-                return _json({"detail": dl.OPERATIONS[dl.SCENE_MODEL].no}, 409)
+            for op in (dl.VIDEO, dl.SCENE_MODEL):
+                if op in ops:
+                    return _json({"detail": dl.OPERATIONS[op].no}, 409)
             if dl.LENGTH in ops:
                 rt.decline_length(None)
             gates = []
