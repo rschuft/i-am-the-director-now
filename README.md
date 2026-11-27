@@ -68,7 +68,7 @@ Run everything from the clone root in PowerShell 7.
 | `qwen-image-edit-2511` (+ `-multiple-angles`, `-lightning`) | Image-edit model for reference sheets (its LoRAs keep clothes consistent, and make it fast) | 58 GB (+ 2 GB) |
 | `licon-msr-v2` | Identity hold through the reference adapter | 2.2 GB |
 | `ic-lora-ingredients` | Identity hold through a reference sheet (experimental; gated) | 1.3 GB |
-| `ltx-dev-transformer` | The LTX-2.5 dev transformer, needed to train actor LoRAs (gated) | 42 GB |
+| `ltx-dev-transformer` | The LTX-2.5 dev transformer actor LoRAs are trained from (gated). You need not fetch it: the Cast downloads it the first time you train, after asking | 42 GB |
 
 ## Start and stop
 
@@ -139,10 +139,14 @@ use: yourself, people who agreed, or fictional characters.
 
 - **Add an actor** and **add photos**. The face detector proposes each crop; click the right face when
   there are several, or draw a box. The director drafts a caption for each crop; edit any of them.
-- **Train LoRA** (needs `ltx-dev-transformer`, at least 8 captioned photos; 15 or more with varied
-  angles hold the identity better): trains an identity LoRA of the actor on this PC in about
-  19 minutes. Rendering pauses meanwhile. When done, the actor's scenes use it, and the Cast shows what
-  it learned.
+- **Train LoRA** (at least 8 captioned photos; 15 or more with varied angles hold the identity
+  better): trains an identity LoRA of the actor on this PC in about 19 minutes. Rendering pauses
+  meanwhile. When done, the actor's scenes use it, and the Cast shows what it learned.
+- **The first training downloads its models, after asking.** When the dev transformer (42 GB) or, with
+  the photos' backgrounds removed, BiRefNet is not downloaded yet, Train lists them with their sizes and
+  the free space, and asks. *Download* fetches and verifies them (progress and Cancel where the training
+  status appears; scenes keep rendering), then the training starts. *Cancel* downloads and trains
+  nothing. Without enough free space there is no *Download*: free some (*Settings* → *Storage*) first.
 - **Make reference sheet** (needs an image model): five views of the actor for identity hold through
   Ingredients.
 - An actor's LoRA is used only in the segments that actor is in. You can also drop your own LoRAs into
@@ -216,7 +220,7 @@ pwsh -NoProfile -File scripts\doctor.ps1          # -Deep also re-hashes the mod
 | `FAIL  venv-sync` or `FAIL  pip-check` | `.venv` was changed by hand: `scripts\bootstrap.ps1` restores it |
 | `FAIL  web` | `scripts\bootstrap.ps1` |
 | `FAIL  ffmpeg` | Install FFmpeg 8.0.1, then `scripts\bootstrap.ps1 -FFmpegDir <folder>` |
-| `WARN  models.training` | Only LoRA training needs it: fetch `ltx-dev-transformer` (above) |
+| `WARN  models.training` | Only LoRA training needs it: the Cast downloads it the first time you train, after asking |
 | *The video worker stopped unexpectedly* | It restarts by itself and your direction runs again. If it repeats, run the doctor and check free RAM; details are in `.local\logs\gpu-worker.log` |
 | `FAIL  database: schema version N is newer` | You went back to an older version: update again, or restore the `.bak` |
 | Bootstrap fails with `Filename too long` | Enable Windows long paths, or clone into a shorter folder such as `C:\src` |

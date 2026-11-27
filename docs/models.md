@@ -16,7 +16,7 @@ contained in its own folder under its kind (`video`, `language`, `image`):
             transformer\  text_encoder\  video_vae\  audio_vae\  spatial_upscaler\
             lora\<lora name>\          its LoRAs (Ingredients, MSR)
             training\                  the pinned dev transformer the Cast trains actor LoRAs from (training only,
-                                       never rendered with)
+                                       never rendered with; downloaded when a training first needs it)
         language\gemma-4-E2B\          the director's language model and its vision projector (original names)
         image\<model>\                 an image-edit model (Qwen-Image-Edit-2511, FLUX.2 [klein] 4B)
             lora\<lora name>\          that model's LoRAs (camera angles, Lightning, ...)
@@ -31,6 +31,14 @@ contained in its own folder under its kind (`video`, `language`, `image`):
         image\<model>\                 your image-edit model, or your parts of the system's model of that name
             lora\<lora name>\          your LoRAs for that model
 ```
+
+**Downloads a training asks for.** A model an operation needs is downloaded for it, after asking. When an actor
+LoRA training needs the dev transformer, or BiRefNet (every photo-background setting but *Keep*), and it is missing or
+does not match its pin, Train asks once, listing each model, its size and the free space on its drive; *Download* runs
+the same fetch as `models fetch` (the pinned size and SHA-256 are checked before a file is moved into its place, the
+lock and `bundles.json` are updated, the Hugging Face sign-in this PC already has is used), then the training starts;
+*Cancel* downloads and trains nothing. One download runs at a time; a stopped or failed download leaves nothing in a
+model's place, and the app never starts the training on its own after a restart.
 
 **More than one video model.** A second folder `video\<other>\` (in either tree) is a complete model, or names its
 base in `video-model.toml` (`base = "ltx-2.5"`) and takes every part it lacks, and the base's LoRAs, from it. *Settings*
