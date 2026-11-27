@@ -60,6 +60,20 @@ def test_the_rule_takes_out_each_phrase_that_names_clothing(text: str, kept: str
     assert not clothing.mentions_clothing(clothing.without_clothing(text))
 
 
+@pytest.mark.parametrize(("text", "kept"), [
+    # W15: the real Face only description; LTX drew glasses from "no glasses" in both renders.
+    ("The girl has dark hair in two pigtails and a face with no glasses.", "The girl has dark hair in two pigtails."),
+    ("A woman with red hair, without glasses.", "A woman with red hair."),
+    ("She has red hair and does not wear glasses.", "She has red hair."),
+    ("She doesn't wear glasses. She has green eyes.", "She has green eyes."),
+    ("No glasses. A man with a beard.", "A man with a beard."),
+    ("The man has no glasses.", ""),
+    ("A man with round glasses.", "A man with round glasses."),
+])  # fmt: skip
+def test_glasses_said_to_be_absent_are_not_mentioned(text: str, kept: str) -> None:
+    assert clothing.without_clothing(text) == kept
+
+
 def test_every_listed_word_is_clothing_and_glasses_are_not() -> None:
     for word in sorted(clothing.CLOTHING_WORDS):
         sentence = f"A woman with red hair, wearing a {word}."

@@ -172,10 +172,33 @@ def _sentence_without_clothing(sentence: str) -> str:
     return text[:1].upper() + text[1:] + (end or ".")
 
 
-def without_clothing(text: str) -> str:
-    """``text`` with every phrase that names clothing taken out (see the module); a sentence left without the person is
-    dropped. The result names no clothing word (:func:`mentions_clothing` is False); it may be empty."""
+# Glasses said to be absent ("a face with no glasses", "does not wear glasses"): a video model reads the word, not the
+# "no", and draws glasses (W15: both Face only renders wore them). Such a mention says nothing worth keeping.
+_NO_GLASSES = r"(?:glasses|spectacles|eyeglasses|eyewear)\b"
+_NEGATED_GLASSES_RE = re.compile(
+    r"(?:,?\s+and\s+(?:a|her|his|their)\s+face)?,?\s+(?:with\s+no|without(?:\s+any)?|and\s+no)\s+" + _NO_GLASSES
+    + r"|,?\s+and\s+(?:does|do)(?:\s+not|n't)\s+wear\s+(?:any\s+)?" + _NO_GLASSES,
+    re.IGNORECASE,
+)  # fmt: skip
+_NEGATED_GLASSES_SENTENCE_RE = re.compile(
+    r"^(?:no\s+" + _NO_GLASSES + r"|.*\b(?:does|do|is|are)(?:\s+not|n't)\s+wear(?:ing)?\s+(?:any\s+)?" + _NO_GLASSES
+    + r"|.*\bhas\s+no\s+" + _NO_GLASSES + r")",
+    re.IGNORECASE,
+)  # fmt: skip
+
+
+def without_negated_glasses(text: str) -> str:
+    """``text`` without any mention of glasses being absent (the phrase, or a sentence that only says so)."""
     sentences = [s for s in _SENTENCE_RE.split(" ".join(text.split())) if s.strip()]
+    kept = [_NEGATED_GLASSES_RE.sub("", s) for s in sentences]
+    return " ".join(s for s in kept if not _NEGATED_GLASSES_SENTENCE_RE.match(s))
+
+
+def without_clothing(text: str) -> str:
+    """``text`` with every phrase that names clothing taken out (see the module), and any mention of glasses being
+    absent (:func:`without_negated_glasses`); a sentence left without the person is dropped. The result names no
+    clothing word (:func:`mentions_clothing` is False); it may be empty."""
+    sentences = [s for s in _SENTENCE_RE.split(without_negated_glasses(text)) if s.strip()]
     out = [kept for s in sentences if (kept := _sentence_without_clothing(s))]
     result = " ".join(out)
     assert not mentions_clothing(result), result  # every kept piece was checked
