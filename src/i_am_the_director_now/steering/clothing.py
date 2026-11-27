@@ -78,6 +78,33 @@ _BARE_SUBJECT_RE = re.compile(r"^(?:and\s+)?(?:he|she|they|it|who|which|that)(?:
 
 _DANGLING_RE = re.compile(r"(?:^|\s)(?:a|an|the|wearing|wears|wore|in|with|and|over|under|his|her|their)$",
                           re.IGNORECASE)  # fmt: skip
+# A subject whose verb phrase was the garment: "The person is" of "The person is wearing a green shirt".
+_AUX_END_RE = re.compile(r"^(?P<head>.*?\S)\s+(?:is|are|was|were)(?:\s+also)?$", re.IGNORECASE)
+
+
+def _rejoined_verbs(entries: list[tuple[str, str, bool]]) -> list[tuple[str, str, bool]]:
+    """A subject left without its verb by a dropped garment phrase, joined to the piece that goes on after it: "The
+    person is" + "wearing a green shirt" (dropped) + "and has a serious expression" -> "The person has a serious
+    expression"; a continuation in "-ing" keeps the verb ("She is" ... "and smiling" -> "She is smiling"). Without such
+    a continuation the entries are unchanged (the subject is then dropped as saying nothing)."""
+    out: list[tuple[str, str, bool]] = []
+    i = 0
+    while i < len(entries):
+        punct, piece, keep = entries[i]
+        found = _AUX_END_RE.match(piece) if keep else None
+        j = i + 1
+        while j < len(entries) and not entries[j][2]:
+            j += 1
+        if found and i + 1 < j < len(entries) and not entries[j][0]:
+            first, _, rest = entries[j][1].partition(" ")
+            if first.lower() == "and" and rest:
+                head = piece if rest.split(" ", 1)[0].lower().endswith("ing") else found.group("head")
+                out.append((punct, f"{head} {rest}", True))
+                i = j + 1
+                continue
+        out.append((punct, piece, keep))
+        i += 1
+    return out
 
 
 def _names_clothing(piece: str) -> bool:
@@ -122,11 +149,14 @@ def _sentence_without_clothing(sentence: str) -> str:
             return ""
         dropping = False
         entries.append((punct, piece, True))
+    entries = _rejoined_verbs(entries)
     # A piece the dropped one completed says nothing: a subject without its verb ("She" of "She wears a yellow
-    # raincoat"), or words that end on an article or a joining word ("wearing a").
+    # raincoat", "The person is" of "The person is wearing a green shirt"), or words that end on an article or a
+    # joining word ("wearing a").
     kept = [(punct, piece) for i, (punct, piece, keep) in enumerate(entries)
             if keep and not ((i + 1 == len(entries) or not entries[i + 1][2])
-                             and (_BARE_SUBJECT_RE.match(piece) or _DANGLING_RE.search(piece)))]  # fmt: skip
+                             and (_BARE_SUBJECT_RE.match(piece) or _DANGLING_RE.search(piece)
+                                  or _AUX_END_RE.match(piece)))]  # fmt: skip
     if not kept:
         return ""
     text = kept[0][1]

@@ -47,6 +47,13 @@ RAINCOAT = ("People: 1\nA young woman with a slim build, fair freckled skin and 
     ("An older man with grey hair and a white beard, wearing glasses and a tweed jacket.",
      "An older man with grey hair and a white beard, wearing glasses."),
     ("A woman about 30 with a slim build and freckles.", "A woman about 30 with a slim build and freckles."),
+    # W15: a subject whose verb phrase was the garment joins what goes on after it (never "The person is and has").
+    ("The person is wearing an olive green t-shirt and has a smiling expression while looking at the camera.",
+     "The person has a smiling expression while looking at the camera."),
+    ("She is wearing a red raincoat and has green eyes.", "She has green eyes."),
+    ("She is wearing a red raincoat and smiling at the camera.", "She is smiling at the camera."),
+    ("The person is wearing a green shirt.", ""),
+    ("A man with a beard who is wearing a grey suit and has short hair.", "A man with a beard who has short hair."),
 ])  # fmt: skip
 def test_the_rule_takes_out_each_phrase_that_names_clothing(text: str, kept: str) -> None:
     assert clothing.without_clothing(text) == kept
