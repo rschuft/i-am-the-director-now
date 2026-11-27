@@ -1,0 +1,113 @@
+// Settings > Models in use: the models, their parts and LoRAs, and the picks.
+
+import { call } from "./apiCore";
+
+// --- Settings > Models in use ---------------------------------------------------------------------
+
+/** One choice of a picker: a candidate's name, its label and where it is. */
+export interface ModelOption {
+  name: string;
+  label: string;
+  path: string;
+}
+
+/** A slot with more than one candidate: the Owner's pick (null: the first found) and the one in effect. */
+export interface ModelPicker {
+  key: string;
+  options: ModelOption[];
+  selected: string | null;
+  in_effect: string | null;
+  default: string | null;
+  applies_to: string;
+}
+
+/** A LoRA switched on or off (default: what the app picks by role is on, a LoRA of no known role off). */
+export interface LoraSwitch {
+  key: string;
+  on: boolean;
+  default_on: boolean;
+  set: boolean;
+  applies_to: string;
+}
+
+/** An image LoRA's switch for one use (reference sheets, Generate, Fit, hold stills). */
+export interface LoraUse {
+  use: string; // sheets | generate | fit | stills
+  label: string;
+  key: string; // lora-use:<model>:<name>:<use>
+  on: boolean;
+  default_on: boolean;
+  default_why: string;
+  set: boolean; // switched for this use by hand
+  carried: boolean; // the earlier single switch stands for this use
+  available: boolean; // false: the LoRA's model cannot serve this use (reason)
+  reason: string | null;
+  in_use: boolean; // the use's next job takes it
+  note: string | null; // on but not taken: why
+  applies_to: string;
+}
+
+export interface ModelComponent {
+  id: string;
+  label: string;
+  path: string | null;
+  source: string; // override | system | default | lora | trained | none
+  state: string; // in use | available | fallback | on | off | refused | replaced | disabled | not installed | none
+  loaded: boolean | null; // the running process has this file (null: unknown / no process)
+  loaded_path: string | null; // what is loaded instead, when it differs
+  notes: string[];
+  move_to: string | null;
+  picker: ModelPicker | null;
+  role: string | null;
+  strength: number | null;
+  switch: LoraSwitch | null;
+  uses?: LoraUse[]; // an image LoRA's switch per use (sheets, generate, fit, stills)
+  parts?: ModelPart[]; // a model's parts (image, video, language), each from the override or the system folder
+  part_of?: string | null; // the id of the model row this file is a part of (shown under it, listed once)
+  used_by?: string[]; // what uses this model ("the director", "scenes", "reference sheets", ...)
+}
+
+export interface ModelPart {
+  name: string; // model_index.json, transformer, text_encoder, vae, ...
+  path: string;
+  source: string; // override | system
+}
+
+export interface ModelBundleLine {
+  planned: string;
+  loaded: string | null;
+  scene: string | null;
+  pending: boolean; // information (its note), not something that needs the Owner's attention
+  note: string;
+  cast_loras?: string[]; // the actor LoRAs the running worker has fused for the current segment's cast
+}
+
+export interface ModelGroup {
+  id: string;
+  title: string;
+  applies_to: string | null;
+  components: ModelComponent[];
+  bundle: ModelBundleLine | null;
+  attention?: string[]; // group-wide lines that need the Owner's attention (the video picks not selected)
+}
+
+export interface ModelsView {
+  groups: ModelGroup[];
+  moves: { from: string; to: string }[];
+  picks: Record<string, string>;
+  order: string;
+  unassigned: { slot: string; reason: string | null }[];
+  disabled: string[];
+}
+
+export function fetchModels(): Promise<{ models: ModelsView | null }> {
+  return call<{ models: ModelsView | null }>("/api/settings/models");
+}
+
+export function putModelPick(key: string, choice: string | null): Promise<{ models: ModelsView | null }> {
+  return call<{ models: ModelsView | null }>("/api/settings/model-pick", {
+    method: "PUT",
+    body: JSON.stringify({ key, choice }),
+    headers: { "Content-Type": "application/json" },
+  });
+}

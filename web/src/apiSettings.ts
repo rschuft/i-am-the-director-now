@@ -1,0 +1,200 @@
+// Preferences and settings: sizes, holds, splitting, the next scene, the editable prompts and storage.
+
+import { call, JSON_HEADERS } from "./apiCore";
+import type { Profile, SceneHold, Size, SplitSetting } from "./apiState";
+
+// --- Settings > Storage (W7) -----------------------------------------------------------------------------------
+
+export interface StorageCategory {
+  id: string;
+  label: string;
+  purpose: string; // what it is for, in plain words
+  bytes: number;
+  files: number;
+  count: number;
+  unit: string; // what count counts (scenes, actors, trainings, versions, ...)
+  action: string | null; // the cleanup that removes from it (null: none is offered)
+  note: string | null;
+}
+
+export interface StoragePlan {
+  action: string;
+  title: string;
+  items: { label: string; bytes: number }[];
+  bytes: number;
+  kept: { label: string; reason: string }[];
+  blocked: string | null;
+}
+
+export interface StorageReport extends StoragePlan {
+  removed: number;
+  freed: number;
+  failed: string[];
+}
+
+export function fetchStorage(): Promise<{ categories: StorageCategory[]; measured_ms: number }> {
+  return call("/api/settings/storage");
+}
+
+export function fetchStoragePlan(action: string): Promise<StoragePlan> {
+  return call(`/api/settings/storage/clean/${encodeURIComponent(action)}`);
+}
+
+export function runStorageClean(action: string): Promise<StorageReport> {
+  return call("/api/settings/storage/clean", { method: "POST", body: JSON.stringify({ action }), headers: JSON_HEADERS });
+}
+
+export function patchPreferences(profile: Profile): Promise<unknown> {
+  return call("/api/preferences", {
+    method: "PATCH",
+    body: JSON.stringify({ width: profile.width, height: profile.height, fps: profile.fps }),
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+// --- settings ----------------------------------------------------------------
+
+export interface PromptSetting {
+  id: string;
+  label: string;
+  description: string;
+  text: string;
+  sha256: string;
+  default_text: string;
+  default_sha256: string;
+  edited: boolean;
+  editable: boolean;
+  max_chars: number;
+  error: string | null;
+}
+
+/** One identity-hold mechanism: the reference sheet (IC-LoRA Ingredients) or the MSR adapter. */
+export interface HoldMechanism {
+  id: "ingredients" | "msr";
+  label: string;
+  available: boolean;
+  experimental?: boolean;
+  note?: string;
+}
+
+/** Identity hold: the references condition renders through the chosen mechanism. */
+export interface IdentityHold {
+  enabled: boolean; // the preference
+  available: boolean; // a usable reference adapter is loaded
+  active: boolean; // enabled and available
+  default?: boolean;
+  adapter?: { id: string; sha256: string; method: string } | null;
+  note?: string; // which adapter is loaded, or the plain reason there is none
+  status: string;
+  applies_to?: string;
+  bundles?: { off: string; on: string; current: string } | null;
+  reload_s?: number;
+  reload_note?: string; // switching reloads the video model before the next segment
+  mechanism?: "ingredients" | "msr" | null; // the mechanism in use (null: none loaded)
+  mechanisms?: HoldMechanism[];
+  caveat?: string | null; // the mechanism's measured limitation; null: the I5 caveat
+  reference_sheet?: { id: string; sha256: string; method: string } | null;
+  official_note?: string | null; // why Ingredients scenes start on the default model (null: they do not)
+}
+
+/** Hold opening look: each segment's overall brightness and colour held to the scene's look. */
+export interface ToneHold {
+  enabled: boolean; // the preference
+  default?: boolean;
+  applies_to?: string;
+  note?: string; // what the switch does in its current state
+  caveat?: string; // the measured limitation (T1)
+  direct_note?: string | null; // the direction hint with the director off (only while on)
+}
+
+export interface SettingsView {
+  prompts: PromptSetting[];
+  size: { next: Size; scene: Size | null; choices: Profile[]; applies_to: string };
+  prompts_apply_to: string;
+  identity_hold?: IdentityHold;
+  tone_hold?: ToneHold | null;
+  split?: SplitSetting | null;
+}
+
+/** The current scene's "Hold" switch. */
+/** The GPU lane's early work: the indicator the status bar shows, the worker's warm-up, the last action. */
+export interface GpuView {
+  indicator: "warming_up" | "switching" | "loading_image_model" | "restarting" | null;
+  label: string | null;
+  warm_up: { state: string; ms: number | null; parts: Record<string, number> | null; detail: string | null } | null;
+  serving: string | null;
+  outstanding: { bundle: string | null; klein: boolean };
+  last: Record<string, unknown> | null;
+  recovery?: GpuRecovery | null; // after a GPU worker crash
+}
+
+/** After a GPU worker crash: restarting the worker, loading the video model, ready (the re-run renders)
+ * or failed (it could not be restarted); the crashed revision and its automatic re-run; times in epoch seconds. */
+export interface GpuRecovery {
+  phase: "restarting" | "loading" | "ready" | "failed";
+  at: number;
+  ready_at: number | null;
+  revision: number | null;
+  rerun: number | null;
+}
+
+/** The starting-image panel opened or closed, with its Hold choice (the GPU prepares the next scene). */
+export function putNextScene(preparing: boolean, hold: boolean): Promise<{ gpu: GpuView | null }> {
+  return call<{ gpu: GpuView | null }>("/api/next-scene", {
+    method: "PUT",
+    body: JSON.stringify({ preparing, hold }),
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+export function putSceneHold(enabled: boolean): Promise<{ hold: SceneHold }> {
+  return call<{ hold: SceneHold }>("/api/scene/hold", {
+    method: "PUT",
+    body: JSON.stringify({ enabled }),
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+export function putSplitDirections(enabled: boolean): Promise<{ split: SplitSetting }> {
+  return call<{ split: SplitSetting }>("/api/settings/split-directions", {
+    method: "PUT",
+    body: JSON.stringify({ enabled }),
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+export function putToneHold(enabled: boolean): Promise<{ tone_hold: ToneHold }> {
+  return call<{ tone_hold: ToneHold }>("/api/settings/tone-hold", {
+    method: "PUT",
+    body: JSON.stringify({ enabled }),
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+export function putIdentityHold(enabled: boolean, mechanism?: string): Promise<{ identity_hold: IdentityHold }> {
+  return call<{ identity_hold: IdentityHold }>("/api/settings/identity-hold", {
+    method: "PUT",
+    body: JSON.stringify(mechanism ? { enabled, mechanism } : { enabled }),
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+export function fetchSettings(): Promise<SettingsView> {
+  return call<SettingsView>("/api/settings");
+}
+
+export function putPrompt(id: string, text: string): Promise<PromptSetting> {
+  return call<PromptSetting>(`/api/settings/prompts/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    body: JSON.stringify({ text }),
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+export function restorePrompt(id: string): Promise<PromptSetting> {
+  return call<PromptSetting>(`/api/settings/prompts/${encodeURIComponent(id)}/restore`, {
+    method: "POST",
+    body: "{}",
+    headers: { "Content-Type": "application/json" },
+  });
+}

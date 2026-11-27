@@ -1,0 +1,208 @@
+// Starting a scene and directing it: the seed, starting images, directions, the queue, redos and takes.
+
+import type { FrameBox, FrameProposal } from "./framingRules";
+import type { FitMode, StartView } from "./startRules";
+import { call, idempotencyKey, JSON_HEADERS } from "./apiCore";
+import type { PreviewView, SlotView } from "./apiState";
+
+export interface SeedAccepted {
+  revision: number;
+  epoch: number;
+  mode: string | null;
+  status: string | null;
+  preview: PreviewView | null;
+}
+
+export interface DraftReference {
+  file: File;
+  label: string;
+  role: "subject" | "background";
+}
+
+export function postSeed(
+  image: File | null,
+  seedPrompt: string,
+  direct = false,
+  references: DraftReference[] = [],
+  cast: string[] = [],
+  hold = false,
+  frame: FrameBox | null = null,
+  startImage: string | null = null, // a Fit or Generate result instead of the image
+): Promise<SeedAccepted> {
+  const form = new FormData();
+  if (startImage) form.append("start_image", startImage);
+  else if (image) form.append("image", image, image.name || "image");
+  if (seedPrompt.trim()) form.append("seed_prompt", seedPrompt);
+  if (direct) form.append("direct", "true");
+  if (references.length > 0) {
+    for (const ref of references) form.append("reference", ref.file, ref.file.name || "reference");
+    form.append("references", JSON.stringify(references.map((r) => ({ label: r.label, role: r.role }))));
+  }
+  if (cast.length > 0) form.append("cast", JSON.stringify(cast)); // actors after the references
+  if (hold) form.append("hold", "true"); // the new scene's "Hold" switch
+  if (frame) form.append("frame", JSON.stringify(frame)); // the crop window the Owner moved
+  return call<SeedAccepted>("/api/seed", {
+    method: "POST",
+    body: form,
+    headers: { "Idempotency-Key": idempotencyKey() },
+  });
+}
+
+// --- Fit and Generate starts ---------------------------------------------------------
+
+export function fetchStartImage(): Promise<StartView> {
+  return call<StartView>("/api/seed/start-image");
+}
+
+/** Make a Fit (``image``, ``fitMode``) or Generate (``text`` and ``cast``) starting image; ``attempt``: 0, one more
+ * per *again*. Fit's ``fitMode`` (blurred sides or outpaint; a request without one gets blurred). */
+export function postStartImage(
+  mode: "fit" | "generate",
+  attempt: number,
+  input: { image?: File | null; text?: string; cast?: string[]; fitMode?: FitMode },
+): Promise<StartView> {
+  const form = new FormData();
+  form.append("mode", mode);
+  form.append("attempt", String(attempt));
+  if (mode === "fit" && input.image) form.append("image", input.image, input.image.name || "image");
+  if (mode === "fit" && input.fitMode) form.append("fit_mode", input.fitMode);
+  if (mode === "generate") {
+    form.append("text", input.text ?? "");
+    if (input.cast && input.cast.length > 0) form.append("cast", JSON.stringify(input.cast));
+  }
+  return call<StartView>("/api/seed/start-image", { method: "POST", body: form });
+}
+
+/** Keep the Owner's Fit mode (a preference) for the next Fit. */
+export function putFitMode(mode: FitMode): Promise<StartView> {
+  return call<StartView>("/api/seed/start-image/fit-mode", { method: "PUT", body: JSON.stringify({ mode }), headers: JSON_HEADERS });
+}
+
+export function cancelStartImage(): Promise<StartView> {
+  return call<StartView>("/api/seed/start-image/cancel", { method: "POST" });
+}
+
+/** Where the server would cut ``image`` for the next scene (around its faces, else centred). */
+export function proposeFrame(image: File): Promise<FrameProposal> {
+  const form = new FormData();
+  form.append("image", image, image.name || "image");
+  return call<FrameProposal>("/api/seed/frame", { method: "POST", body: form });
+}
+
+export interface SceneAccepted {
+  revision: number;
+  epoch: number | null;
+  status: string | null;
+  instruction: string;
+  queue_place?: number | null; // its place in the queue (1: next); null: it already left the queue
+  queue?: QueueView;
+}
+
+// --- the direction queue ---------------------------------------------------------------------------
+
+/** One waiting direction (or a waiting redo, which runs before the directions). */
+export interface QueueEntry {
+  revision: number;
+  place: number; // 1-based place in line
+  instruction: string | null; // the user's words (a part: its beat)
+  status: string; // received | queued | directing | directed
+  direct: boolean;
+  part: { direction: number; index: number; count: number; text?: string | null } | null;
+  redo: { mode: "latest" | "body"; slot: number; position: number } | null;
+}
+
+/** The last time this launch cleared the queue. */
+export interface QueueCleared {
+  count: number;
+  reason: string; // stop | new_scene | delete | opening_failed
+  label: string;
+  revisions: number[];
+  seq: number;
+}
+
+export interface QueueView {
+  max: number; // at most this many directions wait
+  count: number; // directions waiting (a split direction's parts count once)
+  full: boolean;
+  waiting: QueueEntry[];
+  held: { revision: number; instruction: string | null; error: string | null; interrupted: boolean } | null;
+  cleared: QueueCleared | null;
+}
+
+export type QueueClearReason = "stop"; // playback never clears the queue
+
+export function removeQueued(revision: number): Promise<{ removed: number[]; queue: QueueView }> {
+  return call("/api/scene/queue/remove", {
+    method: "POST",
+    body: JSON.stringify({ revision }),
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+/** W7: the starting-image preview the Owner did not use (the panel was closed): removed now. */
+export function discardStartImage(jobId: string): Promise<StartView> {
+  return call<StartView>("/api/seed/start-image/discard", { method: "POST", body: JSON.stringify({ job_id: jobId }), headers: JSON_HEADERS });
+}
+
+/** W6: a scene whose opening failed starts again as a new scene (the same image, words and settings). */
+export function postStartAgain(): Promise<SeedAccepted & { direct: boolean | null; instruction: string | null }> {
+  return call("/api/scene/start-again", { method: "POST", body: "{}", headers: { "Content-Type": "application/json" } });
+}
+
+/** Make a failed direction again (a new revision, first in line). */
+export function retryDirection(revision: number): Promise<{ revision: number; retry_of: number; queue: QueueView }> {
+  return call("/api/scene/retry", {
+    method: "POST",
+    body: JSON.stringify({ revision }),
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+export function clearQueue(reason: QueueClearReason): Promise<{ cleared: number; reason: string; queue: QueueView }> {
+  return call("/api/scene/queue/clear", {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+export function postScene(instruction: string, direct = false, hold: boolean | null = null): Promise<SceneAccepted> {
+  return call<SceneAccepted>("/api/scene", {
+    method: "POST",
+    body: JSON.stringify(hold === null ? { instruction, direct } : { instruction, direct, hold }),
+    headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey() },
+  });
+}
+
+// --- redo a segment ---------------------------------------------------------------
+
+export interface RedoAccepted {
+  revision: number;
+  epoch: number | null;
+  status: string | null;
+  slot: number;
+  mode: "latest" | "body" | null;
+  instruction: string;
+}
+
+export function postRedo(
+  slot: number,
+  instruction: string,
+  direct = false,
+  hold: boolean | null = null,
+): Promise<RedoAccepted> {
+  const body = hold === null ? { slot, instruction, direct } : { slot, instruction, direct, hold };
+  return call<RedoAccepted>("/api/scene/redo", {
+    method: "POST",
+    body: JSON.stringify(body),
+    headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey() },
+  });
+}
+
+export function putTake(slot: number, revision: number): Promise<{ slot: number; active: number; takes: SlotView[] }> {
+  return call(`/api/scene/takes/${slot}`, {
+    method: "PUT",
+    body: JSON.stringify({ revision }),
+    headers: { "Content-Type": "application/json" },
+  });
+}
