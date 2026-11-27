@@ -491,7 +491,8 @@ def test_birefnet_is_optional_a_warn_naming_the_download_when_training(tmp_path)
     paths = _install_models(root, installed=("director", "ltx", "duration-head"))
     check = doctor.check_models(_ctx(root))[3]
     assert check.name == "models.birefnet" and check.status == WARN and check.fix.endswith("-Models")
-    assert "downloads it when a training first removes backgrounds, after asking" in check.detail
+    assert ("downloads it, after asking, when a training first needs it (every Photo backgrounds setting but Keep, "
+            "Face and hair only too)") in check.detail  # post-S13 W14: also for Face and hair only
     assert "missing" in check.detail
     paths["birefnet"][0].parent.mkdir(parents=True, exist_ok=True)
     paths["birefnet"][0].write_bytes(b"birefnet-0")  # the lock's bytes (no bundles.json entry needed)

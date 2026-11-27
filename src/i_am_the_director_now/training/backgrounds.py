@@ -11,6 +11,10 @@ encodes it:
 * ``mask``: the crops and captions as they are, but the trainer's loss counts only the person's tokens
   (:func:`token_mask`, :func:`loss_mask_record`; the training driver's :func:`~.driver.use_loss_masks`). The Owner
   (2026-11-24): "The masking is what I was after, not literally repainting the background."
+* ``face`` ("Face and hair only"): the crops as they are, but the loss counts only the person's tokens inside the
+  photo's head region, so the outfit and the body are not learned (:func:`face_mask_record`; see "The face and the
+  hair" below). The Owner (2026-11-27): "... specify that we want the face only and remove everything other than face
+  and hair."
 
 **Where it runs.** Inside the training job (``training/jobs.py``), after the GPU hand-off (the LTX worker stopped,
 klein released) and before the trainer's encoding: one windowless child process, the training driver's ``backgrounds``
@@ -48,10 +52,25 @@ each sample's loss by its masked fraction, so a few cells would carry that photo
 the crop with the cells outside the loss dimmed and tinted (a guarded crop: the crop as it is). The pixels and the
 captions are not changed.
 
+**The face and the hair (``face``).** Predeclared in ``dev/train_w14/PREDECLARED.md`` before the code. A photo's
+face box (:func:`face_box`) is the detected face its chosen crop box holds (``cast/geometry.face_in``), else its only
+detected face; a photo without one has no face box (a box the user drew is a crop box, not a face box). The head
+region (:func:`head_region`) widens it by :data:`FACE_ABOVE` face heights above (the crown and the hair),
+:data:`FACE_SIDE` face widths either side of its centre (the hair at the sides) and :data:`FACE_BELOW` face heights
+below (just under the chin, never the collar or the shoulders), mapped into the crop and clipped to it; a 32x32 cell is
+inside when its centre is (:func:`head_cells`). The loss counts the cells that are both inside and the person's by
+``mask``'s rule. **Photos left out** (never trained unmasked: that would teach the outfit), each with its reason
+(:data:`LEFT_OUT_REASONS`): no face box; a head region under :data:`FACE_MIN_FRACTION` of the crop's cells (known
+before the training, :func:`head_plan`); fewer trained cells than that after BiRefNet. Below the training's minimum
+photo count the training is refused (:func:`too_few_text`). The director describes each photo's person cut out and
+cropped to the head region (:data:`CAPTION_NOTE_FACE`), and every caption passes the clothing rule
+(``steering/clothing.py``, :func:`face_caption`), a caption the user wrote included. Without masks (no model, a failed
+step) a ``face`` job fails rather than train unmasked.
+
 **Optional.** Without a verified model, a job keeps the backgrounds (``mask``: trains unmasked) and records why; a
-failed background step does the same. Its files - ``prepared\\<photo id>.png`` and ``prepared.json`` (what was asked,
-what was used and why, the model, the time; ``mask``: also :data:`LOSS_MASKS_FILE`) - live in the job's folder with
-the copied crops and are removed with it.
+failed background step does the same (``face``: the job fails instead, see above). Its files -
+``prepared\\<photo id>.png`` and ``prepared.json`` (what was asked, what was used and why, the model, the time;
+``mask``: also :data:`LOSS_MASKS_FILE`) - live in the job's folder with the copied crops and are removed with it.
 """
 
 from __future__ import annotations
@@ -66,13 +85,17 @@ KEEP = "keep"
 GREY = "grey"
 VARIED = "varied"
 MASK = "mask"  # the loss counts only the person's tokens
-MODES = (KEEP, GREY, VARIED, MASK)
+FACE = "face"  # the loss counts only the person's tokens inside the head region (the face and the hair)
+MODES = (KEEP, GREY, VARIED, MASK, FACE)
 REPLACING = (GREY, VARIED)  # the modes that change the pixels (and the captions)
+MASKING = (MASK, FACE)  # the modes whose step makes loss masks (the pixels are the crops as they are)
+USES_MODEL = REPLACING + MASKING  # the modes that need BiRefNet (the training's downloads ask for it)
 LABELS = {
     KEEP: "Keep the photos' backgrounds",
     GREY: "Plain grey studio background",
     VARIED: "Varied plain backgrounds",
     MASK: "Mask (learn the person only)",
+    FACE: "Face and hair only",
 }
 # The default (2026-11-24): mask, on the Owner's instruction ("Expect masking to be the default
 # unless it doesn't work"), decided by the supervisor after the C2d rule (dev/train_c2d/RESULTS.md, "Supervisor
@@ -124,6 +147,26 @@ LOSS_MASKS_SCHEMA = "iatdn-training-loss-masks.v1"
 MASK_DIM = 0.35  # the prepared image: cells outside the loss at this brightness ...
 MASK_TINT = (170, 60, 200)  # ... blended with this colour
 MASK_TINT_SHARE = 0.35
+
+# The head region of "face" (predeclared in dev/train_w14/PREDECLARED.md before the code; see the module).
+FACE_ABOVE = 0.7  # face heights above the face box's top (the crown and the hair)
+FACE_SIDE = 1.0  # face widths either side of the face box's centre (the hair at the sides)
+FACE_BELOW = 0.1  # face heights below the face box's bottom (just under the chin)
+FACE_MIN_FRACTION = 0.03  # fewer head (or trained) cells than this share of the crop's cells: the photo is left out
+NO_FACE, TOO_SMALL, NOT_FOUND = "no_face", "too_small", "not_found"
+LEFT_OUT_REASONS = {
+    NO_FACE: "no face found",
+    TOO_SMALL: "the face is too small",
+    NOT_FOUND: "too little of the face and hair found",
+}
+LEFT_OUT_NOTE = "{n} photo{s} left out: the face is too small or not found"
+CAPTION_NOTE_FACE = (  # the describer's note for a face crop's person, cut out and cropped to the head
+    "This image shows only the photo's person from the chin up, cut out and put on a plain neutral background: the "
+    "model learns the face and the hair and nothing else. Describe only that person's face, hair, apparent age and "
+    "glasses, and the expression. Leave out everything they wear, even though the task asks for clothing: no clothes, "
+    "hats, jewellery or other accessories. Leave out the body and the pose below the chin, and the background, the "
+    "place and the setting entirely; do not mention the plain background either."
+)
 
 
 def normalized_mode(value: Any) -> str:
@@ -249,8 +292,27 @@ def caption_note(mode: str, index: int) -> str:
     masks the background)."""
     if mode == MASK:
         return CAPTION_NOTE_PERSON
+    if mode == FACE:
+        return CAPTION_NOTE_FACE
     name, _rgb = background_for(mode, index)
     return CAPTION_NOTE_PLAIN.format(background=name)
+
+
+def face_caption(text: str) -> str:
+    """A ``face`` caption from a description or a drafted caption: the place removed (:func:`strip_setting`), then
+    every phrase that names clothing (``steering/clothing.without_clothing``); empty when nothing of the person is
+    left."""
+    from i_am_the_director_now.steering.clothing import without_clothing
+
+    return without_clothing(strip_setting(text))
+
+
+def user_face_caption(text: str) -> str:
+    """A caption the user wrote, in ``face``: kept as written, but with the clothing taken out (the clothing rule
+    only; the user's words about the place stay, as in ``mask``); empty when it said nothing else of the person."""
+    from i_am_the_director_now.steering.clothing import without_clothing
+
+    return without_clothing(" ".join(text.split()))
 
 
 def described_caption(description: str, mode: str, index: int) -> str:
@@ -259,6 +321,8 @@ def described_caption(description: str, mode: str, index: int) -> str:
     named). Empty when nothing about the person is left."""
     if mode == MASK:
         return strip_setting(description)
+    if mode == FACE:
+        return face_caption(description)
     return training_caption(description, mode, index) if strip_setting(description) else ""
 
 
@@ -351,6 +415,138 @@ def masked_outputs(image: Any, alpha: Any) -> tuple[dict[str, Any], Any, Any]:
     return record, out, composite(rgb, alpha, PERSON_BACKGROUND[1])
 
 
+# --- the face and the hair (``face``) -------------------------------------------------------------------------------
+
+
+def face_box(faces: list[Any], box: Any) -> Any:
+    """A photo's face box (``cast/geometry`` ``Face`` / ``Box``): the face its chosen box holds, else its only face,
+    else None."""
+    from i_am_the_director_now.cast import geometry as geo
+
+    held = geo.face_in(box, list(faces)) if box is not None else None
+    if held is not None:
+        return held
+    return faces[0] if len(faces) == 1 else None
+
+
+def head_region(face: Any, box: Any, crop_w: int, crop_h: int) -> tuple[float, float, float, float]:
+    """The head region of ``face`` (photo pixels) in the crop of ``box`` resized to ``crop_w`` x ``crop_h``:
+    ``(left, top, right, bottom)`` in crop pixels, clipped to the crop (empty when right <= left or bottom <= top)."""
+    cx = face.x + face.w / 2
+    left, right = cx - FACE_SIDE * face.w, cx + FACE_SIDE * face.w
+    top, bottom = face.y - FACE_ABOVE * face.h, face.y + face.h + FACE_BELOW * face.h
+    sx, sy = crop_w / max(box.w, 1), crop_h / max(box.h, 1)
+
+    def clip(value: float, high: int) -> float:
+        return min(max(value, 0.0), float(high))
+
+    return (clip((left - box.x) * sx, crop_w), clip((top - box.y) * sy, crop_h),
+            clip((right - box.x) * sx, crop_w), clip((bottom - box.y) * sy, crop_h))  # fmt: skip
+
+
+def head_cells(region: Any, crop_w: int, crop_h: int, block: int = MASK_BLOCK_PX) -> Any:
+    """The cells (``crop_h / block`` x ``crop_w / block`` bool) whose centre lies inside ``region`` (``left <= x <
+    right``, ``top <= y < bottom``); none for an empty region."""
+    import numpy as np
+
+    if crop_h % block or crop_w % block:
+        raise ValueError(f"a {crop_w}x{crop_h} crop is not a whole number of {block}-pixel tokens")
+    left, top, right, bottom = region
+    xs = (np.arange(crop_w // block) + 0.5) * block
+    ys = (np.arange(crop_h // block) + 0.5) * block
+    return ((ys >= top) & (ys < bottom))[:, None] & ((xs >= left) & (xs < right))[None, :]
+
+
+def enough_cells(count: int, tokens: int) -> bool:
+    """Whether ``count`` of a crop's ``tokens`` cells reach :data:`FACE_MIN_FRACTION` (11 of 336)."""
+    return tokens > 0 and count / tokens >= FACE_MIN_FRACTION
+
+
+def head_plan(photo: dict[str, Any]) -> dict[str, Any]:
+    """What ``face`` does with one Cast photo row, before the training (geometry only): ``head`` (the region in crop
+    pixels, or None), ``head_tokens`` and ``reason`` (None: it trains; :data:`NO_FACE` / :data:`TOO_SMALL`)."""
+    from i_am_the_director_now.cast import geometry as geo
+
+    def loads(raw: Any, default: Any) -> Any:
+        try:
+            return json.loads(raw) if raw else default
+        except ValueError:
+            return default
+
+    out: dict[str, Any] = {"photo_id": photo.get("photo_id"), "head": None, "head_tokens": 0, "reason": NO_FACE}
+    faces = [geo.Face.from_json(f) for f in (loads(photo.get("faces_json"), {}) or {}).get("faces", [])]
+    raw_box = loads(photo.get("box_json"), None)
+    box = geo.Box.from_json(raw_box) if raw_box else None
+    face = face_box(faces, box)
+    crop_w, crop_h = int(photo.get("crop_width") or 0), int(photo.get("crop_height") or 0)
+    if face is None or box is None or not crop_w or not crop_h:
+        return out
+    region = head_region(face, box, crop_w, crop_h)
+    cells = int(head_cells(region, crop_w, crop_h).sum())
+    tokens = (crop_w // MASK_BLOCK_PX) * (crop_h // MASK_BLOCK_PX)
+    out.update(head=[round(v, 2) for v in region], head_tokens=cells,
+               reason=None if enough_cells(cells, tokens) else TOO_SMALL)  # fmt: skip
+    return out
+
+
+def left_out_note(count: int) -> str | None:
+    """The Cast's line about the photos ``face`` leaves out; None when none is."""
+    return LEFT_OUT_NOTE.format(n=count, s="" if count == 1 else "s") if count else None
+
+
+def too_few_text(kept: int, needed: int) -> str:
+    """The refusal when too few photos have a face large enough for ``face``."""
+    return (f"Face and hair only needs {needed} photos with a face large enough to learn from; {kept} have one. "
+            "Add closer photos of the face (head and shoulders), or choose another Photo backgrounds "
+            "setting.")  # fmt: skip
+
+
+def face_mask_record(alpha: Any, head: Any, **rule: Any) -> dict[str, Any]:
+    """One ``face`` crop's loss mask: the person's cells (``mask``'s rule) that are also inside ``head`` (the
+    region in crop pixels): ``rows`` (what the trainer uses), ``person_rows``, ``head_rows``, the counts, the trained
+    fraction, and ``left_out`` with its ``reason`` when the trained cells are under the minimum (never guarded)."""
+    import numpy as np
+
+    person, _cells = token_mask(alpha, **rule)
+    h, w = np.shape(alpha)[:2]
+    inside = head_cells(head, w, h, rule.get("block", MASK_BLOCK_PX))
+    trained = person & inside
+    tokens, count = int(trained.size), int(trained.sum())
+    left_out = not enough_cells(count, tokens)
+    return {"rows": grid_rows(trained), "person_rows": grid_rows(person), "head_rows": grid_rows(inside),
+            "tokens": tokens, "person_tokens": int(person.sum()), "head_tokens": int(inside.sum()),
+            "loss_tokens": count, "fraction": round(count / tokens, 4), "guarded": False, "left_out": left_out,
+            "reason": NOT_FOUND if left_out else None}  # fmt: skip
+
+
+def face_outputs(image: Any, alpha: Any, head: Any) -> tuple[dict[str, Any], Any, Any]:
+    """One ``face`` crop's outputs: (the loss-mask record, the overlay: the cells outside the loss dimmed, the person
+    cut out onto :data:`PERSON_BACKGROUND` and cropped to the head region's pixels: what the director describes)."""
+    import numpy as np
+
+    rgb = np.asarray(image, dtype=np.uint8)
+    a = np.asarray(alpha, dtype=np.float32)
+    record = face_mask_record(a, head)
+    person = composite(rgb, a, PERSON_BACKGROUND[1])
+    h, w = rgb.shape[:2]
+    left, top, right, bottom = head
+    x0, y0 = min(max(int(left), 0), w - 1), min(max(int(top), 0), h - 1)
+    x1, y1 = max(min(int(np.ceil(right)), w), x0 + 1), max(min(int(np.ceil(bottom)), h), y0 + 1)
+    return record, mask_overlay(rgb, record["rows"]), np.ascontiguousarray(person[y0:y1, x0:x1])
+
+
+def face_rule() -> dict[str, Any]:
+    """The ``face`` loss mask's rule as recorded with every masks file, job and LoRA."""
+    return {"block_px": MASK_BLOCK_PX, "dilate_px": MASK_DILATE_PX, "token_coverage": MASK_TOKEN_COVERAGE,
+            "head": {"above": FACE_ABOVE, "side": FACE_SIDE, "below": FACE_BELOW, "cells": "centre"},
+            "min_fraction": FACE_MIN_FRACTION}  # fmt: skip
+
+
+def rule_for(mode: str) -> dict[str, Any]:
+    """The loss mask's rule of a masking mode."""
+    return face_rule() if mode == FACE else mask_rule()
+
+
 def parse_rows(rows: Any, height: int, width: int) -> list[list[bool]]:
     """The masks file's rows for a ``width`` x ``height`` latent grid (raises ValueError when they do not fit)."""
     if not isinstance(rows, list) or len(rows) != height:
@@ -386,23 +582,26 @@ def mask_overlay(image: Any, rows: list[str], block: int = MASK_BLOCK_PX) -> Any
 def request_for(job_dir: Path, items: list[dict[str, Any]], mode: str, model: Path, model_sha256: str) -> dict[str, Any]:
     """The background step's request (``backgrounds.json``): ``items`` are ``{photo_id, src, media}`` (absolute paths
     of the job's copied crops; ``media``: the crop's path in ``dataset.json``), in the training set's order. ``mask``:
-    no background colour; the step also writes the loss masks (``masks_file``)."""
+    no background colour; the step also writes the loss masks (``masks_file``). ``face``: as ``mask``, and each item
+    also has its ``head`` (the head region in crop pixels, :func:`head_plan`)."""
     rows = []
     for index, item in enumerate(items):
         row = {"photo_id": item["photo_id"], "src": str(item["src"]),
                "dest": str(Path(job_dir) / PREPARED_DIR / f"{item['photo_id']}.png")}  # fmt: skip
-        if mode == MASK:
+        if mode in MASKING:
             row["media"] = item["media"]
-            row["person"] = str(person_file(row["dest"]))  # the person for the describer
+            row["person"] = str(person_file(row["dest"]))  # the person (face: cropped to the head) for the describer
+            if mode == FACE:
+                row["head"] = [float(v) for v in item["head"]]
         else:
             name, rgb = background_for(mode, index)
             row.update(background=name, color=list(rgb))
         rows.append(row)
     request = {"schema": PREPARED_SCHEMA, "mode": mode, "model": str(model), "model_sha256": model_sha256,
                "need_vram_gib": NEED_VRAM_GIB, "items": rows}  # fmt: skip
-    if mode == MASK:
+    if mode in MASKING:
         request["masks_file"] = str(Path(job_dir) / LOSS_MASKS_FILE)
-        request["rule"] = mask_rule()
+        request["rule"] = rule_for(mode)
     return request
 
 
@@ -422,9 +621,9 @@ def _save_png(array: Any, dest: Path) -> None:
 
 
 def run_request(request_path: Path, events: Any) -> None:
-    """The driver's ``backgrounds`` command: every item's prepared image (see the module); ``mask``:
-    every item's loss mask and its overlay (and its person cut out, for the describer). Runs in its own
-    process."""
+    """The driver's ``backgrounds`` command: every item's prepared image (see the module); ``mask`` / ``face``:
+    every item's loss mask and its overlay (and its person cut out, for the describer; :func:`mask_item`). Runs in its
+    own process."""
     import numpy as np
     import torch
     from PIL import Image
@@ -432,7 +631,8 @@ def run_request(request_path: Path, events: Any) -> None:
     from i_am_the_director_now.models import birefnet
 
     request = json.loads(Path(request_path).read_text(encoding="utf-8"))
-    masking = request.get("mode") == MASK
+    mode = request.get("mode")
+    masking = mode in MASKING
     if not torch.cuda.is_available():
         raise RuntimeError("no CUDA device for the background step")
     free, total = torch.cuda.mem_get_info()
@@ -460,12 +660,10 @@ def run_request(request_path: Path, events: Any) -> None:
         alpha = np.asarray(Image.fromarray(probability.astype(np.float32), mode="F").resize(image.size, Image.BILINEAR))
         extra: dict[str, Any] = {}
         if masking:
-            record, out, person = masked_outputs(np.asarray(image), alpha)
+            entry, out, person, extra = mask_item(mode, item, np.asarray(image), alpha)
             if item.get("person"):
                 _save_png(person, Path(item["person"]))
-            masks.append({"photo_id": item["photo_id"], "media": item["media"], "width": image.size[0],
-                          "height": image.size[1], **record})  # fmt: skip
-            extra = {"person_fraction": record["fraction"], "guarded": record["guarded"]}
+            masks.append(entry)
         else:
             out = composite(np.asarray(image), alpha, tuple(item["color"]))
         _save_png(out, Path(item["dest"]))
@@ -476,13 +674,28 @@ def run_request(request_path: Path, events: Any) -> None:
     del model
     torch.cuda.empty_cache()
     if masking:
-        write_masks(Path(request["masks_file"]), masks)
+        write_masks(Path(request["masks_file"]), masks, request.get("rule"))
     events.emit("done", s=round(time.perf_counter() - started, 2), items=len(request["items"]))
 
 
-def write_masks(path: Path, items: list[dict[str, Any]]) -> None:
-    """The loss masks file (atomic): the rule and every training image's grid."""
-    data = {"schema": LOSS_MASKS_SCHEMA, "rule": mask_rule(), "items": items}
+def mask_item(mode: str, item: dict[str, Any], image: Any,
+              alpha: Any) -> tuple[dict[str, Any], Any, Any, dict[str, Any]]:  # fmt: skip
+    """One request item's masks-file entry, overlay, the person image for the describer and the matte event's extra
+    fields, by ``mode`` (``mask``: :func:`masked_outputs`; ``face``: :func:`face_outputs` on the item's ``head``)."""
+    if mode == FACE:
+        record, out, person = face_outputs(image, alpha, item["head"])
+        extra = {"trained_fraction": record["fraction"], "left_out": record["left_out"]}
+    else:
+        record, out, person = masked_outputs(image, alpha)
+        extra = {"person_fraction": record["fraction"], "guarded": record["guarded"]}
+    height, width = alpha.shape[:2]
+    entry = {"photo_id": item["photo_id"], "media": item["media"], "width": int(width), "height": int(height), **record}
+    return entry, out, person, extra
+
+
+def write_masks(path: Path, items: list[dict[str, Any]], rule: dict[str, Any] | None = None) -> None:
+    """The loss masks file (atomic): the rule (default ``mask``'s) and every training image's grid."""
+    data = {"schema": LOSS_MASKS_SCHEMA, "rule": rule or mask_rule(), "items": items}
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
     tmp.replace(path)

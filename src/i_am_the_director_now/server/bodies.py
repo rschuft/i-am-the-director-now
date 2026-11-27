@@ -216,7 +216,7 @@ class BackgroundsBody(BaseModel):
     """The training photos' background setting."""
 
     model_config = ConfigDict(extra="forbid")
-    mode: Literal["keep", "grey", "varied", "mask"]  # mask
+    mode: Literal["keep", "grey", "varied", "mask", "face"]  # mask; face: the face and the hair only
 
 
 class TrainBody(BaseModel):

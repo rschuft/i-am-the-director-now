@@ -120,7 +120,7 @@ def test_the_overlay_dims_and_tints_only_the_cells_outside_the_loss() -> None:
 
 
 def test_the_mode_its_label_and_what_it_leaves_unchanged() -> None:
-    assert backgrounds.MODES == ("keep", "grey", "varied", "mask")
+    assert backgrounds.MODES == ("keep", "grey", "varied", "mask", "face")  # post-S13 W14 added face
     assert backgrounds.DEFAULT_MODE == "mask"  # post-S13 C2d-default (the supervisor's decision on the Owner's words)
     assert backgrounds.LABELS["mask"] == "Mask (learn the person only)"
     assert not backgrounds.replaces("mask") and not backgrounds.replaces("keep") and backgrounds.replaces("grey")

@@ -121,8 +121,9 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          each actor's ``training_result`` (the loss, the samples, the with/without pair of its
                          bound trained LoRA); ``GET /training/results/{lora}/{file}`` serves those samples.
                          ``PUT /api/cast/training/backgrounds`` ``{"mode": "keep" | "grey" |
-                         "varied" | "mask"}`` sets what trainings do with the photos' backgrounds
-                         (``training.backgrounds``; ``mask``: the loss counts the person only);
+                         "varied" | "mask" | "face"}`` sets what trainings do with the photos' backgrounds
+                         (``training.backgrounds``; ``mask``: the loss counts the person only; ``face``: only the
+                         person's face and hair, ``training.face_plans`` lists each actor's photos it leaves out);
                          ``GET /training/jobs/{job}/prepared/{file}`` serves a job's prepared images (the photos
                          as they were trained).
                          ``POST /api/cast/actors/{id}/sheet`` makes the actor's reference sheet

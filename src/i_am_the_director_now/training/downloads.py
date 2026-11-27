@@ -4,9 +4,10 @@ The Owner's words of 2026-11-27: "Yes, if we need it for an operation, it needs 
 but if they say no, no training will happen."
 
 * **What a training needs** (:data:`REQUIREMENTS`): the LTX-2.5 dev transformer, always (``models.training_assets``);
-  BiRefNet when the background setting uses it (every setting but "keep": it finds the person for the mask and for the
-  replaced backgrounds, ``models.birefnet``). A model is needed when it is missing or does not match its pin
-  (``status`` of the dev transformer: missing, wrong size, a recorded hash mismatch; BiRefNet: ``find_model``).
+  BiRefNet when the background setting uses it (``backgrounds.USES_MODEL``, every setting but "keep": it finds the
+  person for the mask, for "Face and hair only" and for the replaced backgrounds, ``models.birefnet``). A model is
+  needed when it is missing or does not match its pin (``status`` of the dev transformer: missing, wrong size, a
+  recorded hash mismatch; BiRefNet: ``find_model``).
 * **Asking** (:meth:`ModelDownloads.offer`). Train asks first (``TrainingRunner.start`` raises ``ModelsNeeded`` with the
   offer): each model with its size, the free space on the drive that will hold it, and whether that space covers the
   sizes plus :data:`~..models.downloader.DISK_MARGIN_BYTES`; without it there is no Download, only the space needed and
@@ -75,7 +76,8 @@ def _birefnet_needed(settings: Any) -> bool:
 
 REQUIREMENTS = (
     Requirement(LTX_DEV_TRANSFORMER, "LTX-2.5 dev transformer", _dev_transformer_needed),
-    Requirement(BIREFNET, "BiRefNet background removal", _birefnet_needed, lambda mode: mode != backgrounds.KEEP),
+    Requirement(BIREFNET, "BiRefNet background removal", _birefnet_needed,
+                lambda mode: mode in backgrounds.USES_MODEL),
 )
 
 

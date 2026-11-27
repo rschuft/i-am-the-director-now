@@ -124,14 +124,16 @@ def fake_backgrounds(child: FakeChild, tiny: tuple[int, ...] = (), after=None) -
     item's plain colour (a stand-in cut-out at the crop's size), the step's events. Post-S13 C2d, ``mask``: the same
     ellipse as the person's probability through the real loss-mask rule (``tiny``: those items' person is a small
     dot, below the coverage guard), the overlays and the masks file (post-S13 C2e: and the person cut out for the
-    describer, the real ``masked_outputs``); ``after(child)`` runs before the exit."""
+    describer, the real ``masked_outputs``); post-S13 W14, ``face``: the same through the real ``mask_item`` with each
+    item's head region; ``after(child)`` runs before the exit."""
     import numpy as np
     from PIL import Image, ImageDraw
 
     from i_am_the_director_now.training import backgrounds
 
     items = child.config["items"]
-    masking = child.config.get("mode") == backgrounds.MASK
+    mode = child.config.get("mode")
+    masking = mode in backgrounds.MASKING
     child.emit("backgrounds_check", vram_free_gib=30.5, vram_total_gib=31.8, need_vram_gib=6.0)
     child.emit("backgrounds_loaded", s=0.5, items=len(items))
     masks = []
@@ -144,18 +146,19 @@ def fake_backgrounds(child: FakeChild, tiny: tuple[int, ...] = (), after=None) -
         ImageDraw.Draw(mask).ellipse(box, fill=255)
         Path(item["dest"]).parent.mkdir(parents=True, exist_ok=True)
         if masking:
-            record, out, person = backgrounds.masked_outputs(np.asarray(image), np.asarray(mask, np.float32) / 255.0)
+            entry, out, person, _extra = backgrounds.mask_item(mode, item, np.asarray(image),
+                                                               np.asarray(mask, np.float32) / 255.0)  # fmt: skip
             Image.fromarray(out).save(item["dest"], format="PNG")
             if item.get("person"):
                 Image.fromarray(person).save(item["person"], format="PNG")
-            masks.append({"photo_id": item["photo_id"], "media": item["media"], "width": w, "height": h, **record})
+            masks.append(entry)
         else:
             cut = Image.new("RGB", image.size, tuple(item["color"]))
             cut.paste(image, (0, 0), mask)
             cut.save(item["dest"], format="PNG")
         child.emit("matte", index=index + 1, total=len(items), photo_id=item["photo_id"], s=0.2, foreground=0.4)
     if masking:
-        backgrounds.write_masks(Path(child.config["masks_file"]), masks)
+        backgrounds.write_masks(Path(child.config["masks_file"]), masks, child.config.get("rule"))
     if after is not None:
         after(child)
     child.emit("done", s=1.0, items=len(items))

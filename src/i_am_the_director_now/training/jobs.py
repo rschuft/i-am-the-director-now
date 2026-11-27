@@ -12,7 +12,9 @@ load; host RAM and VRAM measured before and after the stop and checked against w
 ``training/handoff.py``) -> ``preprocessing`` (first, when the background setting replaces them, the
 photos' backgrounds in their own GPU process, ``training/backgrounds.py``, kept with a recorded reason when that is
 not possible; or, for ``mask``, the same process makes each crop's loss mask, which the ``train`` step
-gets; then, when the backgrounds were replaced or masked, the CPU director describes what is trained
+gets (for ``face``, "Face and hair only", the mask of the head: the photos without a face large enough are left out
+before, and those whose head the step cannot find after it; with too few left, or without masks, the job fails);
+then, when the backgrounds were replaced or masked, the CPU director describes what is trained
 (:meth:`TrainingRunner._describe_trained`); then latents and caption embeddings) -> ``loading`` (the quantized
 transformer, block by block) -> ``training`` (step / total, loss, ETA; the health hint of
 ``training/health.py`` from the run's loss history, which the progress line shows instead of the loss; a
@@ -155,6 +157,7 @@ class _Live:
     matted: int = 0
     matte_total: int = 0
     masking: bool = False  # the step makes loss masks
+    face: bool = False  # ... of the face and the hair
     describing: bool = False  # the director describes what is trained
     described: int = 0
     prepared: dict[str, Any] | None = None
@@ -321,9 +324,10 @@ class TrainingRunner:
         return {"mode": mode, "default": backgrounds.DEFAULT_MODE, "available": available,
                 "note": note, "modes": [{"id": m, "label": backgrounds.LABELS[m]} for m in backgrounds.MODES]}  # fmt: skip
 
-    def _background_plan(self) -> dict[str, Any]:
-        """What this job does with the backgrounds: the setting, and the model when it replaces them."""
-        mode = self.background_mode()
+    def _background_plan(self, mode: str | None = None) -> dict[str, Any]:
+        """What this job does with the backgrounds: the setting (``mode``: as read at the job's start), and the model
+        when it replaces or masks them."""
+        mode = self.background_mode() if mode is None else mode
         plan: dict[str, Any] = {"mode": mode, "used": mode, "reason": None, "model": None, "model_id": None}
         if mode == backgrounds.KEEP:
             return plan
@@ -334,28 +338,61 @@ class TrainingRunner:
             plan.update(model=state, model_id=state.id)
         return plan
 
+    def face_plan(self, actor_id: str, photos: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        """What Face and hair only would do with an actor's photos now (geometry only, ``backgrounds.head_plan``):
+        the usable photos, how many train, the ones left out with their reasons, the Cast's line about them and, when
+        too few are left, the refusal."""
+        rows = [p for p in (self.cast.rows.photos(actor_id) if photos is None else photos) if dataset.usable(p)]
+        plans = [backgrounds.head_plan(p) for p in rows]
+        left = [{"photo_id": p["photo_id"], "reason": p["reason"], "text": backgrounds.LEFT_OUT_REASONS[p["reason"]]}
+                for p in plans if p["reason"]]  # fmt: skip
+        kept = len(rows) - len(left)
+        can = kept >= recipe.MIN_PHOTOS
+        return {"photos": len(rows), "kept": kept, "left_out": left, "note": backgrounds.left_out_note(len(left)),
+                "can_train": can,
+                "refusal": None if can else backgrounds.too_few_text(kept, recipe.MIN_PHOTOS)}  # fmt: skip
+
+    def _face_plans(self) -> dict[str, dict[str, Any]] | None:
+        """Every actor's :meth:`face_plan` while the setting is Face and hair only (None otherwise)."""
+        if self.background_mode() != backgrounds.FACE:
+            return None
+        by_actor: dict[str, list[dict[str, Any]]] = {}
+        for photo in self.cast.rows.photos():
+            by_actor.setdefault(photo["actor_id"], []).append(photo)
+        return {actor_id: self.face_plan(actor_id, photos) for actor_id, photos in by_actor.items()}
+
     def _prepare_backgrounds(self, live: _Live, python: Path, paths: recipe.Paths, stills: list[dataset.Still],
                              plan: dict[str, Any], summary: dict[str, Any]) -> dict[str, Any]:  # fmt: skip
         """Run the backgrounds step when the plan replaces them; write ``prepared.json`` (and, when it worked, the
-        trainer's ``dataset.json`` over the prepared images with the caption rule); returns the set's summary."""
+        trainer's ``dataset.json`` over the prepared images with the caption rule); returns the set's summary.
+        ``face``: the photos the step leaves out are dropped from the set and the masks; without masks, or with too
+        few photos left, the job fails (after the record is written)."""
         job_dir = paths.job_dir
         record = {"schema": backgrounds.PREPARED_SCHEMA, "mode": plan["mode"], "used": plan["used"],
                   "reason": plan["reason"], "model": plan["model_id"], "s": None, "images": []}  # fmt: skip
         masks_file = job_dir / backgrounds.LOSS_MASKS_FILE
+        face = plan["mode"] == backgrounds.FACE
+        if face:  # the photos left out before the step (no face box, a face too small)
+            record["left_out"] = list(plan.get("left_out") or ())
+        heads = plan.get("heads") or {}
+        request: dict[str, Any] | None = None
         if plan["used"] != backgrounds.KEEP:
             items = [{"photo_id": s.photo_id, "src": job_dir / dataset.STILLS_DIR / f"{s.photo_id}.png",
-                      "media": f"{dataset.STILLS_DIR}/{s.photo_id}.png"} for s in stills]  # fmt: skip
+                      "media": f"{dataset.STILLS_DIR}/{s.photo_id}.png",
+                      **({"head": heads[s.photo_id]} if face else {})} for s in stills]  # fmt: skip
             request = backgrounds.request_for(job_dir, items, plan["used"], plan["model"].path, plan["model"].sha256)
             request_file = job_dir / backgrounds.REQUEST_FILE
             request_file.write_text(json.dumps(request, indent=1) + "\n", encoding="utf-8")
             started = time.time()
             live.preparing_backgrounds, live.matted, live.matte_total = True, 0, len(items)
-            live.masking = plan["used"] == backgrounds.MASK
+            live.masking = plan["used"] in backgrounds.MASKING
+            live.face = plan["used"] == backgrounds.FACE
             self._persist(live, force=True)
             try:
                 self._phase(live, python, "backgrounds", paths, config=request_file)
-                if plan["used"] == backgrounds.MASK:  # the loss masks and their overlays
-                    record["images"], record["loss_masks"] = self._check_masks(request, stills, masks_file)
+                if plan["used"] in backgrounds.MASKING:  # the loss masks and their overlays
+                    record["images"], record["loss_masks"] = self._check_masks(request, stills, masks_file,
+                                                                               plan["used"])  # fmt: skip
                 else:
                     record["images"] = self._check_prepared(request, stills)
             except _Cancelled:
@@ -371,7 +408,11 @@ class TrainingRunner:
             finally:
                 live.preparing_backgrounds = False
                 record["s"] = round(time.time() - started, 1)
-        captions = self._describe_trained(live, stills, record, request if plan["used"] != backgrounds.KEEP else None)
+        refusal = None
+        if face:  # never trained unmasked; the photos the step left out are dropped
+            stills, request, refusal = self._face_kept(record, stills, request, masks_file)
+        captions = None if refusal else self._describe_trained(
+            live, stills, record, request if plan["used"] != backgrounds.KEEP else None)  # fmt: skip
         if captions is not None:
             record["captions"] = captions["record"]
         if backgrounds.replaces(record["used"]):
@@ -383,22 +424,55 @@ class TrainingRunner:
                                           encoding="utf-8")  # fmt: skip
             summary = {**summary, "set_sha256": dataset.set_digest(
                 [(img["sha256"], caption) for img, (_path, caption) in zip(record["images"], rows, strict=True)])}  # fmt: skip
-        elif record["used"] == backgrounds.MASK and captions is not None:  # the crops, new captions
+        elif record["used"] in backgrounds.MASKING and captions is not None:  # the crops, new captions
             rows = [(f"{dataset.STILLS_DIR}/{s.photo_id}.png", text) for s, text in zip(stills, captions["texts"],
                                                                                          strict=True)]  # fmt: skip
             paths.dataset_file.write_text(json.dumps(recipe.dataset_rows(rows), indent=1, ensure_ascii=False) + "\n",
                                           encoding="utf-8")  # fmt: skip
             summary = {**summary, "set_sha256": dataset.set_digest(
                 [(s.sha256, text) for s, text in zip(stills, captions["texts"], strict=True)])}  # fmt: skip
+            if face:  # the set the trainer gets: the photos left after the step
+                landscape = sum(1 for s in stills if s.width > s.height)
+                summary.update(photos=len(stills), landscape=landscape, portrait=len(stills) - landscape)
         (job_dir / backgrounds.PREPARED_FILE).write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
         summary = {**summary, "backgrounds": {k: record[k] for k in ("mode", "used", "reason", "model", "s")}}
         if "captions" in record:  # what the captions describe, and why
             summary["backgrounds"]["captions"] = {k: v for k, v in record["captions"].items() if k != "images"}
         if record.get("loss_masks"):
             summary["backgrounds"]["loss_masks"] = record["loss_masks"]
+        if face:  # each photo left out, and why
+            summary["backgrounds"]["left_out"] = record["left_out"]
         live.prepared = self.prepared_view(live.job_id)
         self.rows.update(live.job_id, {"dataset_json": summary})
+        if refusal:
+            raise TrainingFailed(refusal)
         return summary
+
+    def _face_kept(self, record: dict[str, Any], stills: list[dataset.Still], request: dict[str, Any] | None,
+                   masks_file: Path) -> tuple[list[dataset.Still], dict[str, Any] | None, str | None]:  # fmt: skip
+        """``face`` after the step: ``(the photos that train, their request, the refusal or None)``. Without masks
+        (no model, a failed step) nothing trains; a photo whose trained cells are under the minimum is left out
+        (recorded) and dropped from the masks file; fewer than the training's minimum left: refused."""
+        if record["used"] != backgrounds.FACE or request is None:
+            return stills, request, FACE_NO_MASKS.format(reason=record["reason"] or "no masks were made")
+        data = backgrounds.read_masks(masks_file)
+        keep = [i for i, entry in enumerate(data["items"]) if not entry.get("left_out")]
+        for entry in data["items"]:
+            if entry.get("left_out"):
+                reason = entry.get("reason") or backgrounds.NOT_FOUND
+                record["left_out"].append({"photo_id": entry["photo_id"], "reason": reason,
+                                           "head_tokens": entry.get("head_tokens"),
+                                           "loss_tokens": entry.get("loss_tokens")})  # fmt: skip
+        stills = [stills[i] for i in keep]
+        request = {**request, "items": [request["items"][i] for i in keep]}
+        record["images"] = [record["images"][i] for i in keep]
+        if len(stills) < recipe.MIN_PHOTOS:
+            record["loss_masks"] = None
+            return stills, request, backgrounds.too_few_text(len(stills), recipe.MIN_PHOTOS)
+        if len(keep) != len(data["items"]):  # the trainer gets the masks of the photos it trains on only
+            backgrounds.write_masks(masks_file, [data["items"][i] for i in keep], data["rule"])
+        record["loss_masks"] = _masks_summary(record["images"], masks_file, data["rule"])
+        return stills, request, None
 
     def _describe_trained(self, live: _Live, stills: list[dataset.Still], record: dict[str, Any],
                           request: dict[str, Any] | None) -> dict[str, Any] | None:  # fmt: skip
@@ -413,9 +487,8 @@ class TrainingRunner:
         used = record["used"]
         if record["mode"] == backgrounds.KEEP:
             return None
-        todays = [backgrounds.training_caption(s.caption, used, i) if backgrounds.replaces(used) else s.caption
-                  for i, s in enumerate(stills)]  # fmt: skip
-        source = "person" if used == backgrounds.MASK else "prepared"
+        todays = [_todays_caption(s, used, i) for i, s in enumerate(stills)]
+        source = {backgrounds.MASK: "person", backgrounds.FACE: "head"}.get(used, "prepared")
         if used == backgrounds.KEEP:
             return {"texts": todays, "record": {
                 "source": "crop", "described": 0, "kept": len(stills),
@@ -428,6 +501,7 @@ class TrainingRunner:
         assert request is not None
         texts: list[str] = []
         images: list[dict[str, Any]] = []
+        cut = 0  # face: the user's captions the clothing rule changed
         previous: str | None = None
         started = time.time()
         live.describing, live.described = True, 0
@@ -438,8 +512,13 @@ class TrainingRunner:
                     raise _Cancelled()
                 why = None
                 text = ""
-                image = Path(item["person"] if used == backgrounds.MASK else item["dest"])
-                if still.origin == "edited":
+                image = Path(item["person"] if used in backgrounds.MASKING else item["dest"])
+                users = still.origin == "edited"
+                if users and used == backgrounds.FACE:  # kept, with the clothing taken out
+                    kept = backgrounds.user_face_caption(still.caption)
+                    cut += kept != " ".join(still.caption.split())
+                    users = bool(kept)  # nothing but clothing: the director describes the photo instead
+                if users:
                     why = "the user's caption"
                 elif not image.is_file():
                     why = "the background step left no image to describe"
@@ -462,9 +541,11 @@ class TrainingRunner:
             live.describing = False
         described = sum(1 for i in images if i["described"])
         _log.info("training job %s: %d of %d captions describe what is trained", live.job_id, described, len(stills))
-        return {"texts": texts, "record": {"source": source, "described": described, "kept": len(stills) - described,
-                                           "reason": None, "s": round(time.time() - started, 1),
-                                           "images": images}}  # fmt: skip
+        out = {"source": source, "described": described, "kept": len(stills) - described, "reason": None,
+               "s": round(time.time() - started, 1), "images": images}  # fmt: skip
+        if used == backgrounds.FACE:
+            out["clothing_cut"] = cut
+        return {"texts": texts, "record": out}
 
     def _check_prepared(self, request: dict[str, Any], stills: list[dataset.Still]) -> list[dict[str, Any]]:
         """Every prepared image exists and is a PNG at its crop's size; their records (file, SHA-256, background)."""
@@ -485,8 +566,8 @@ class TrainingRunner:
                         "background": item["background"]})  # fmt: skip
         return out
 
-    def _check_masks(self, request: dict[str, Any], stills: list[dataset.Still],
-                     masks_file: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:  # fmt: skip
+    def _check_masks(self, request: dict[str, Any], stills: list[dataset.Still], masks_file: Path,
+                     mode: str = backgrounds.MASK) -> tuple[list[dict[str, Any]], dict[str, Any]]:  # fmt: skip
         """The loss masks file names every training image once, in order, with a grid of the crop's
         latent cells (``backgrounds.MASK_BLOCK_PX``), and every overlay is a PNG at the crop's size; returns the
         images' records (with each mask's numbers) and the masks' summary."""
@@ -497,15 +578,17 @@ class TrainingRunner:
         except (OSError, ValueError) as exc:
             raise TrainingFailed(f"the background step left no usable loss masks ({exc})") from None
         block = backgrounds.MASK_BLOCK_PX
-        if data["rule"] != backgrounds.mask_rule() or len(data["items"]) != len(stills):
+        if data["rule"] != backgrounds.rule_for(mode) or len(data["items"]) != len(stills):
             raise TrainingFailed("the loss masks do not match this training set")
         images = []
         for item, entry, still in zip(request["items"], data["items"], stills, strict=True):
             if entry.get("photo_id") != still.photo_id or entry.get("media") != item["media"] or \
                     (entry.get("width"), entry.get("height")) != (still.width, still.height):  # fmt: skip
                 raise TrainingFailed("the loss masks do not match this training set")
+            left_out = mode == backgrounds.FACE and bool(entry.get("left_out"))  # face: never trained, not parsed
             try:
-                backgrounds.parse_rows(entry.get("rows"), still.height // block, still.width // block)
+                if not left_out:
+                    backgrounds.parse_rows(entry.get("rows"), still.height // block, still.width // block)
             except ValueError as exc:
                 raise TrainingFailed(f"a loss mask is not usable: {exc}") from None
             dest = Path(item["dest"])
@@ -517,15 +600,13 @@ class TrainingRunner:
             if kind != "PNG" or size != (still.width, still.height):
                 raise TrainingFailed(f"the background step made a {size[0]}x{size[1]} {kind} overlay, not the crop's "
                                      f"{still.width}x{still.height} PNG")  # fmt: skip
-            mask = {k: entry.get(k) for k in ("fraction", "person_tokens", "loss_tokens", "tokens", "guarded")}
+            keys = ("fraction", "person_tokens", "loss_tokens", "tokens", "guarded")
+            if mode == backgrounds.FACE:
+                keys += ("head_tokens", "left_out")
+            mask = {k: entry.get(k) for k in keys}
             images.append({"photo_id": still.photo_id, "file": dest.name, "sha256": dataset._sha256(dest),
                            "background": None, "mask": mask})  # fmt: skip
-        fractions = [i["mask"]["fraction"] for i in images]
-        summary = {"file": backgrounds.LOSS_MASKS_FILE, "sha256": dataset._sha256(masks_file), "rule": data["rule"],
-                   "guarded": [i["photo_id"] for i in images if i["mask"]["guarded"]],
-                   "person_fraction_mean": round(sum(fractions) / len(fractions), 4),
-                   "person_fraction_min": min(fractions)}  # fmt: skip
-        return images, summary
+        return images, _masks_summary(images, masks_file, data["rule"])
 
     def prepared_view(self, job_id: str | None) -> dict[str, Any] | None:
         """A job's background record with the prepared images' URLs (the cut-outs as they are trained), or None."""
@@ -533,8 +614,13 @@ class TrainingRunner:
         if record is None:
             return None
         url = f"/training/jobs/{job_id}/prepared/"
+        left_out = record.get("left_out")  # face: each photo left out, and why
+        if left_out is not None:
+            left_out = [{**i, "text": backgrounds.LEFT_OUT_REASONS.get(i.get("reason"), i.get("reason"))}
+                        for i in left_out]  # fmt: skip
         return {"job_id": job_id, "mode": record.get("mode"), "used": record.get("used"), "reason": record.get("reason"),
                 "model": record.get("model"), "s": record.get("s"), "loss_masks": record.get("loss_masks"),
+                "left_out": left_out, "left_out_note": backgrounds.left_out_note(len(left_out or ())),
                 "images": [{"photo_id": i["photo_id"], "url": url + i["file"], "background": i.get("background"),
                             "mask": i.get("mask")} for i in record.get("images") or ()]}  # fmt: skip
 
@@ -575,6 +661,10 @@ class TrainingRunner:
             ready = dataset.readiness(self.cast.rows.photos(actor_id))
             if not ready["can_train"]:
                 raise TrainingRejected(ready["note"])
+            if self.background_mode() == backgrounds.FACE:  # too few faces large enough: refused before anything
+                face = self.face_plan(actor_id)
+                if not face["can_train"]:
+                    raise TrainingRejected(face["refusal"])
             busy = self.host.training_busy_reason()
             if busy:
                 raise TrainingRejected(busy)
@@ -635,7 +725,8 @@ class TrainingRunner:
         if live.state == "training" and live.sampling is not None:
             label = SAMPLING_LABEL
         if live.preparing_backgrounds:  # inside "preprocessing", before the encoding
-            label, step, total = MASKS_LABEL if live.masking else BACKGROUNDS_LABEL, live.matted, live.matte_total
+            label = FACE_MASKS_LABEL if live.face else MASKS_LABEL if live.masking else BACKGROUNDS_LABEL
+            step, total = live.matted, live.matte_total
         elif live.describing:  # after the backgrounds, before the encoding
             label, step, total = DESCRIBING_LABEL, live.described, live.matte_total
         return {"job_id": live.job_id, "actor_id": live.actor_id, "state": live.state, "label": label,
@@ -657,7 +748,8 @@ class TrainingRunner:
         if latest is not None:
             last[latest["actor_id"]] = latest
         return {"running": current, "last": last, "recipe": recipe.recipe_summary(self.steps),
-                "backgrounds": self.backgrounds_view(), "download": self.downloads.view(),
+                "backgrounds": self.backgrounds_view(), "face_plans": self._face_plans(),
+                "download": self.downloads.view(),
                 "min_photos": recipe.MIN_PHOTOS, "good_photos": recipe.GOOD_PHOTOS,
                 "paused_note": None if current is None else PAUSED_NOTE.format(name=current_name(live),
                                                                               minutes=minutes(self.steps))}  # fmt: skip
@@ -699,12 +791,23 @@ class TrainingRunner:
             self._check(live)
             photos = self.cast.rows.photos(live.actor_id)
             stills = dataset.stills_of(photos, Path(self.cast.root) / live.actor_id)
+            mode = self.background_mode()
+            heads: dict[str, list[float]] = {}
+            left_out: list[dict[str, Any]] = []
+            if mode == backgrounds.FACE:  # the photos without a face box, or with a face too small, are left out
+                stills, heads, left_out = face_stills(stills, photos)
+                if len(stills) < recipe.MIN_PHOTOS:
+                    raise TrainingFailed(backgrounds.too_few_text(len(stills), recipe.MIN_PHOTOS))
             try:
                 summary = dataset.write_dataset(stills, job_dir)
             except dataset.DatasetRejected as exc:
                 raise TrainingFailed(str(exc)) from None
             self.rows.update(live.job_id, {"dataset_json": summary})
-            plan = self._background_plan()  # kept, or replaced after the hand-off
+            plan = self._background_plan(mode)  # kept, or replaced after the hand-off
+            if mode == backgrounds.FACE:  # never trained unmasked: no model, no training (before the pause)
+                if plan["used"] != backgrounds.FACE:
+                    raise TrainingFailed(FACE_NO_MASKS.format(reason=plan["reason"]))
+                plan.update(heads=heads, left_out=left_out)
             paths = recipe.Paths(job_dir, Path(transformer), Path(encoder), Path(vae))
             config = recipe.trainer_config(paths, live.trigger, steps=self.steps, checkpoint_every=self.checkpoint_every)
             paths.config_file.write_text(json.dumps(config, indent=1) + "\n", encoding="utf-8")
@@ -719,7 +822,7 @@ class TrainingRunner:
             self._check(live)
             self._phase(live, python, "preprocess", paths)
             self._set(live, "loading", step=None)
-            masked = summary["backgrounds"]["used"] == backgrounds.MASK  # the loss counts the person only
+            masked = summary["backgrounds"]["used"] in backgrounds.MASKING  # the loss counts the person (or head) only
             done = self._phase(live, python, "train", paths,
                                extra=(str(job_dir / backgrounds.LOSS_MASKS_FILE),) if masked else ())  # fmt: skip
             self._check(live)
@@ -1017,6 +1120,10 @@ class TrainingRunner:
 SAMPLING_LABEL = "Rendering a result sample"
 BACKGROUNDS_LABEL = "Removing the photos' backgrounds"
 MASKS_LABEL = "Finding the person in each photo"  # the loss masks
+FACE_MASKS_LABEL = "Finding the face and hair in each photo"  # the loss masks of Face and hair only
+FACE_NO_MASKS = ("Face and hair only trains only on the face and hair, and they could not be found ({reason}). Nothing "
+                 "was trained, so the outfit was not learned either. Train again, or choose another Photo backgrounds "
+                 "setting.")  # fmt: skip
 DESCRIBING_LABEL = "Describing what is trained"  # the captions of the prepared images
 JOB_ID = re.compile(r"^train_[0-9a-f]{16}$")
 RESULT_LOSS_POINTS = 300  # loss points the Cast's curve gets
@@ -1029,6 +1136,41 @@ def samples_added_s(live: _Live) -> float | None:
         return None
     per_step = {s["step"]: s["s"] for s in live.samples}
     return round((live.validation_setup_s or 0.0) + sum(per_step.values()), 1)
+
+
+def face_stills(stills: list[dataset.Still], photos: list[dict[str, Any]]
+                ) -> tuple[list[dataset.Still], dict[str, list[float]], list[dict[str, Any]]]:  # fmt: skip
+    """``face`` before the step (``backgrounds.head_plan``): (the stills that train, each one's head region in crop
+    pixels, the photos left out with their reasons)."""
+    plans = {p["photo_id"]: backgrounds.head_plan(p) for p in photos}
+    kept, heads, left = [], {}, []
+    for still in stills:
+        plan = plans.get(still.photo_id) or {"reason": backgrounds.NO_FACE, "head_tokens": 0, "head": None}
+        if plan["reason"]:
+            left.append({"photo_id": still.photo_id, "reason": plan["reason"], "head_tokens": plan["head_tokens"]})
+        else:
+            kept.append(still)
+            heads[still.photo_id] = plan["head"]
+    return kept, heads, left
+
+
+def _todays_caption(still: dataset.Still, used: str, index: int) -> str:
+    """The caption a photo keeps when it is not described (see :meth:`TrainingRunner._describe_trained`)."""
+    if backgrounds.replaces(used):
+        return backgrounds.training_caption(still.caption, used, index)
+    if used == backgrounds.FACE:  # the user's: the clothing rule; a draft: as a description
+        own = backgrounds.user_face_caption(still.caption) if still.origin == "edited" else ""
+        return own or backgrounds.face_caption(still.caption)
+    return still.caption
+
+
+def _masks_summary(images: list[dict[str, Any]], masks_file: Path, rule: dict[str, Any]) -> dict[str, Any]:
+    """The loss masks' summary of a job: the file and its SHA-256, the rule, the guarded crops, the masked fractions."""
+    fractions = [i["mask"]["fraction"] for i in images]
+    return {"file": backgrounds.LOSS_MASKS_FILE, "sha256": dataset._sha256(masks_file), "rule": rule,
+            "guarded": [i["photo_id"] for i in images if i["mask"]["guarded"]],
+            "person_fraction_mean": round(sum(fractions) / len(fractions), 4),
+            "person_fraction_min": min(fractions)}  # fmt: skip
 
 
 def minutes(steps: int) -> int:

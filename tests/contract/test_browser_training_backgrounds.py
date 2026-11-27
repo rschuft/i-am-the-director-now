@@ -89,7 +89,7 @@ def test_prepared_training_images_before_and_after_training(edge, clips, tmp_pat
         labels = [o.inner_text() for o in mode.locator("option").all()]
         assert [lab.removesuffix(" (default)") for lab in labels] == [
             "Keep the photos' backgrounds", "Plain grey studio background", "Varied plain backgrounds",
-            "Mask (learn the person only)"]  # fmt: skip
+            "Mask (learn the person only)", "Face and hair only"]  # fmt: skip
         assert sum(lab.endswith(" (default)") for lab in labels) == 1
         mode.select_option("grey")
         expect(mode).to_have_value("grey")

@@ -432,8 +432,9 @@ def check_models(ctx: Context, states: Sequence[BundleState] | None = None) -> l
                                             "10 s fallback length", f"run {BOOTSTRAP} -Models"))  # fmt: skip
             continue
         if state.name == "birefnet" and not state.installed:  # optional: the Cast downloads it when a training needs it
-            checks.append(Check(name, WARN, f"BiRefNet background removal: {state.detail}; the app downloads it when a "
-                                            "training first removes backgrounds, after asking",
+            checks.append(Check(name, WARN, f"BiRefNet background removal: {state.detail}; the app downloads it, after "
+                                            "asking, when a training first needs it (every Photo backgrounds setting "
+                                            "but Keep, Face and hair only too)",
                                 f"or fetch it now: run {BOOTSTRAP} -Models"))  # fmt: skip
             continue
         if state.installed:
