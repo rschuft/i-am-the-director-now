@@ -524,6 +524,8 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
             if (lora.id, lora.sha256) in fused_now:
                 notes.append(CAST_LORA_FUSED_NOW)
         state = "in use"
+        if lora.kind == "identity" and not name and person:
+            state = "not used"  # W6: an actor's trained LoRA given to no actor is fused into no render
         if lora.kind in HOLD_MECHANISM_OF_KIND:
             state, notes = _hold_state(lora.kind, is_fused, identity_hold)
         elif lora.kind != "identity":

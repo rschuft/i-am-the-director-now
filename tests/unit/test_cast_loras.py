@@ -359,6 +359,8 @@ def test_settings_says_an_actor_lora_is_used_by_the_segments_its_actor_is_in(mod
     later = miu.video_group(ctx, planned=again, loaded_id=None, scene_id=again.bundle_id, bound={"wren": "Wren"})
     kit = next(c for c in later["components"] if c["id"] == "lora:kit")
     assert kit["used_by"] == [] and kit["notes"][0] == miu.CAST_LORA_UNBOUND_PERSON
+    assert kit["state"] == "not used"  # W6: never "in use" (green) beside "not used: given to no actor"
+    assert wren["state"] == anna["state"] == "in use"
     assert miu.CAST_LORA_FUSED_NOW not in anna["notes"]  # the same bytes as Wren's file: told apart by its id
     assert group["bundle"]["pending"] is False and group["bundle"]["cast_loras"] == ["wren"]
 
