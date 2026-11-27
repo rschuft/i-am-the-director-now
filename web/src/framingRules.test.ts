@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { boxPercent, centredBox, frameNote, keyStep, movedBox, toImagePixels } from "./framingRules";
+import { boxPercent, centredBox, frameNote, keyStep, movedBox, NO_DETECTOR_NOTE, toImagePixels } from "./framingRules";
 
 // The starting image's crop window, slid along its free axis only and kept inside the image.
 describe("the crop window of the starting image", () => {
@@ -40,6 +40,10 @@ describe("the crop window of the starting image", () => {
     );
     expect(frameNote({ reason: "faces", axis: "x", faces: [face, face, face], kept: 2 }, false)).toMatch(
       /around the largest faces; drag it sideways/,
+    );
+    // W16b: without the face detector it says plainly that the window was not placed by face (the Owner places it).
+    expect(frameNote({ reason: "center", axis: "y", faces: [], note: NO_DETECTOR_NOTE }, false)).toBe(
+      "The scene starts from the bright area, centred: not placed by face (no face detector); drag it up or down to place it.",
     );
     expect(frameNote({ reason: "center", axis: "y", faces: [], note: "no face was found" }, false)).toMatch(
       /centred \(no face found\)/,

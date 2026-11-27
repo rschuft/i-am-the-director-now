@@ -4,7 +4,9 @@
 // is handed to the panel, which sends it with Start scene; the server cuts exactly there.
 
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { proposeFrame } from "./api";
+import { answerDetection, proposeFrame } from "./api";
+import { modelsOfferFrom } from "./downloadRules";
+import { DOWNLOAD_DONE_EVENT, useModelsAsk } from "./ModelsGate";
 import { boxPercent, frameNote, keyStep, movedBox, toImagePixels, type FrameBox, type FrameProposal } from "./framingRules";
 
 interface Props {
@@ -27,6 +29,17 @@ export function SeedFrame({ file, onFrame }: Props) {
   const [error, setError] = useState<string | null>(null);
   const stage = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
+  const askModels = useModelsAsk();
+  const [again, setAgain] = useState(0); // proposed again once the face detector is there (W16b)
+  const movedRef = useRef(false);
+  movedRef.current = moved;
+  useEffect(() => {
+    const done = (event: Event) => {
+      if ((event as CustomEvent<{ operation?: string }>).detail?.operation === "detection" && !movedRef.current) setAgain((n) => n + 1);
+    };
+    window.addEventListener(DOWNLOAD_DONE_EVENT, done);
+    return () => window.removeEventListener(DOWNLOAD_DONE_EVENT, done);
+  }, []);
 
   useEffect(() => {
     const made = URL.createObjectURL(file);
@@ -46,6 +59,9 @@ export function SeedFrame({ file, onFrame }: Props) {
         if (!live) return;
         setProposal(p);
         setBox(p.box);
+        // Centred because the face detector is missing: the face-detection question (once per launch). Yes: proposed
+        // again around the faces after the download; no: the Owner places it (it is never placed by face).
+        if (modelsOfferFrom(p)?.operation === "detection") void askModels(p, (download) => answerDetection(download));
       })
       .catch((err) => {
         if (live) setError(err instanceof Error ? err.message : String(err));
@@ -53,7 +69,7 @@ export function SeedFrame({ file, onFrame }: Props) {
     return () => {
       live = false;
     };
-  }, [file, onFrame]);
+  }, [file, onFrame, again, askModels]);
 
   const move = (next: FrameBox) => {
     setBox(next);

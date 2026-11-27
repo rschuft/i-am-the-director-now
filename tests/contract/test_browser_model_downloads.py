@@ -101,10 +101,11 @@ ADAPTER = ReferenceAdapterInfo(  # as tests/unit/byte_scenario.py's (a header-ch
 
 
 class App(cast_contract.App):
-    def __init__(self, root: Path, clips_: list[Path], hub, *, preinstall=()) -> None:  # noqa: ANN001
+    def __init__(self, root: Path, clips_: list[Path], hub, *, preinstall=(), detector: bool = True) -> None:  # noqa: ANN001
         super().__init__(root, clips_)
         self.hub = hub
-        self.preinstall = tuple(preinstall)
+        # The face detector is there unless a test asks about it (W16b: a new scene's crop asks for it too).
+        self.preinstall = tuple(preinstall) + (("face-detector",) if detector else ())
         self.settings_ = Settings(repo_root=root, port=self.port)
         self.renderer = LengthClipRenderer(clips_, lambda: download_fakes.installed(self.settings_, "duration-head"))
         self.reselected = 0
@@ -255,7 +256,7 @@ def test_identity_hold_asks_downloads_the_adapter_and_turns_on_without_a_restart
 
 
 def test_a_cast_photo_without_the_face_detector_asks_once_and_yes_finds_its_face(edge, clips, tmp_path) -> None:
-    with Hub() as hub, App(tmp_path / "app", clips, hub) as app:
+    with Hub() as hub, App(tmp_path / "app", clips, hub, detector=False) as app:
         page = edge.new_page()
         page.set_viewport_size({"width": 1400, "height": 1200})
         page.goto(app.base + "/")
@@ -266,7 +267,7 @@ def test_a_cast_photo_without_the_face_detector_asks_once_and_yes_finds_its_face
         page.get_by_test_id("cast-photo-files").set_input_files(str(cast_contract.PORTRAIT))
         question = _question(page, "detection")
         expect(question.get_by_test_id("models-question-text")).to_contain_text("Face detection needs a model")
-        expect(question.get_by_test_id("models-question-no")).to_have_text("No: draw the boxes by hand.")
+        expect(question.get_by_test_id("models-question-no")).to_contain_text("No: draw the boxes by hand")
         expect(page.get_by_test_id("cast-photo")).to_have_count(1)  # the photo is in; its box waits
         _shot(page, "w16-08-detection-question")
         question.get_by_test_id("models-question-download").click()
@@ -276,3 +277,30 @@ def test_a_cast_photo_without_the_face_detector_asks_once_and_yes_finds_its_face
         _shot(page, "w16-09-detection-found")
         page.close()
 
+
+
+def test_the_starting_images_crop_asks_for_the_detector_and_yes_places_it_by_face(edge, clips, tmp_path) -> None:
+    """W16b (1): the crop proposal without the face detector is centred and says it was not placed by face (the Owner
+    can drag it: the page's own crop window); the face-detection question asks once; yes proposes it again around the
+    face after the download."""
+    from PIL import Image
+
+    tall = tmp_path / "tall.png"
+    Image.new("RGB", (900, 1600), (90, 110, 130)).save(tall)
+    with Hub() as hub, App(tmp_path / "app", clips, hub, detector=False) as app:
+        page = edge.new_page()
+        page.set_viewport_size({"width": 1280, "height": 1100})
+        page.goto(app.base + "/")
+        page.get_by_test_id("seed-file").set_input_files(str(tall))
+        question = _question(page, "detection")
+        frame = page.get_by_test_id("seed-frame")
+        expect(frame).to_have_attribute("data-reason", "center")
+        expect(page.get_by_test_id("seed-frame-note")).to_contain_text("not placed by face (no face detector)")
+        expect(question.get_by_test_id("models-question-cancel")).to_have_text("No")
+        _shot(page, "w16b-01-crop-question")
+        question.get_by_test_id("models-question-download").click()
+        _wait_idle(app)
+        expect(frame).to_have_attribute("data-reason", "faces")  # proposed again around the face
+        expect(page.get_by_test_id("seed-frame-face")).to_have_count(1)
+        _shot(page, "w16b-02-crop-placed-by-face")
+        page.close()

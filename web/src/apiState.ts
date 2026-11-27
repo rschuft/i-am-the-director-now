@@ -4,6 +4,7 @@ import { type PreparedUpload, prepareUpload, uploadLimits, type UploadLimits, ty
 import { call } from "./apiCore";
 import type { QueueView } from "./apiScene";
 import type { GpuView, IdentityHold, ToneHold } from "./apiSettings";
+import type { ModelsOfferLike } from "./downloadRules";
 
 export interface MediaView {
   bundle_id: string;
@@ -300,6 +301,8 @@ export interface StateSnapshot {
   queue?: QueueView; // the waiting directions in order, the held one, the last clear
   hold?: SceneHold | null; // the end-frame hold's scene switch
   renders_paused?: string | null; // new segments wait while an actor's LoRA trains
+  // A queue restored after a restart, held because its scene never answered the length question: the question.
+  length_question?: ModelsOfferLike | null;
   scene_model?: SceneModelView | null; // this scene's GPU bundle (official for Ingredients)
   gpu?: GpuView | null; // what the GPU lane does ahead (warming up, switching or loading early)
   segments: SegmentView[]; // every playable segment of the scene, oldest first

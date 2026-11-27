@@ -59,6 +59,9 @@ export function centredBox(imageW: number, imageH: number, width: number, height
   return { box: { x: (imageW - w) / 2, y: (imageH - h) / 2, w, h }, axis };
 }
 
+/** The server's note for a centred proposal without a face detector (media/anchors.py NO_DETECTOR_NOTE). */
+export const NO_DETECTOR_NOTE = "no face detector is installed";
+
 /** The line under the preview: why the window lies where it does. */
 export function frameNote(proposal: Pick<FrameProposal, "reason" | "axis" | "faces" | "kept" | "note"> | null, moved: boolean): string {
   if (!proposal) return "The scene starts from the bright area.";
@@ -69,6 +72,9 @@ export function frameNote(proposal: Pick<FrameProposal, "reason" | "axis" | "fac
     const all = proposal.kept === proposal.faces.length;
     const faces = proposal.faces.length === 1 ? "the face" : all ? "the faces" : "the largest faces";
     return `The scene starts from the bright area, placed around ${faces}; ${drag} to change it.`;
+  }
+  if (proposal.note === NO_DETECTOR_NOTE) {
+    return `The scene starts from the bright area, centred: not placed by face (no face detector); ${drag} to place it.`;
   }
   const why = proposal.note === "no face was found" ? " (no face found)" : "";
   return `The scene starts from the bright area, centred${why}; ${drag} to change it.`;

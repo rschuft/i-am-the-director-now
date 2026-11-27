@@ -87,7 +87,8 @@ import { canStart, MODE_HELP, type StartMode, type StartResultView } from "./sta
 import type { FrameBox } from "./framingRules";
 import { UploadNotes, uploadNote, uploadProblem } from "./UploadNote";
 import { isWaiting, WAITING_DIRECTION, WAITING_HOLD, WAITING_SCENE } from "./downloadRules";
-import { DOWNLOAD_DONE_EVENT, useModelsGate } from "./ModelsGate";
+import { DOWNLOAD_DONE_EVENT, useModelsAsk, useModelsGate } from "./ModelsGate";
+import { answerLengthQuestion } from "./apiDownloads";
 import { PICKER_ACCEPT } from "./uploadSizing";
 
 const MAX_TEXT = 2000;
@@ -195,6 +196,19 @@ export function App() {
     window.addEventListener(DOWNLOAD_DONE_EVENT, done);
     return () => window.removeEventListener(DOWNLOAD_DONE_EVENT, done);
   }, [dispatch]);
+  // A queue restored after a restart waits for the length question (its scene never answered): asked once.
+  const askModels = useModelsAsk();
+  const lengthQuestion = model.snapshot?.length_question ?? null;
+  const askedLength = useRef<number | null>(null);
+  useEffect(() => {
+    const epoch = model.snapshot?.epoch ?? null;
+    if (!lengthQuestion || epoch === null || askedLength.current === epoch) return;
+    askedLength.current = epoch;
+    void askModels({ models_needed: lengthQuestion }, async (download) => {
+      await answerLengthQuestion(download);
+      dispatch({ type: "resync" });
+    });
+  }, [lengthQuestion, model.snapshot?.epoch, askModels, dispatch]);
   const [viewing, setViewing] = useState<SceneDetail | null>(null);
   const [viewError, setViewError] = useState<string | null>(null);
   const playback = viewing ? archive : live;
