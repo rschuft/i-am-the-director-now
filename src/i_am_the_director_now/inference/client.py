@@ -159,7 +159,7 @@ def worker_environment(cfg: WorkerConfig) -> dict[str, str]:
     # No tokens or test switches inherited; the fake pipeline needs an explicit harness opt-in.
     return child_environment(
         drop_prefixes=("HF_", "HUGGING_FACE_", "IATDN_GPU_WORKER_", "IATDN_REFERENCE_ADAPTER"),
-        drop_names=("IATDN_MODEL_PICKS",),  # only the app's own video picks reach the worker
+        drop_names=("IATDN_MODEL_PICKS",),  # post-S13 U5: only the app's own video picks reach the worker
         extra=dict(cfg.extra_env),
     )
 
