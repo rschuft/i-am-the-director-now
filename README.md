@@ -143,7 +143,13 @@ already made is kept; after a restart the scene plays again and the next directi
 
 **On the bar**
 
-- **Director on/off**: on, the director writes the prompt; off, your words go to LTX exactly as typed.
+- **The direction box** takes several lines: Enter sends, Shift+Enter starts a new line.
+- **Camera…** adds a camera sentence ("The camera slowly pushes in.") on its own line at the end of the
+  box, to edit or keep. Adding an actor to *Cast in this scene* adds "<Name> walks into the scene.", and
+  removing one "<Name> leaves the scene."; undo the change before sending and its line goes again, as
+  long as you have not edited it. Nothing is sent until you send the direction.
+- **Director on/off**: on, the director writes the prompt from your words; off, your words go to LTX as
+  typed, their lines joined into one paragraph (a period added where a line has none).
 - **This direction: preserve styling** and **Whole scene: preserve styling** (experimental, off): end
   each segment on a picture matched to the scene's look, so light, faces and clothes drift less. The
   scene switch is every direction's default; the direction switch overrides it once. It needs

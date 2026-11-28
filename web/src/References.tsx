@@ -9,6 +9,9 @@
 // The Owner's requests of 2026-11-27: a reference picture with several people asks which one it is for (the Cast's own
 // picker: click a face or draw a box), and each subject, an actor too, has a "Face only" switch (only the face and
 // hair are described and held, never the picture's clothes).
+// The Owner (2026-11-27): "unchecking a cast resource might be enough to remove the user, likewise the inverse": an
+// actor the Owner adds to "Cast in this scene" also adds "<Name> walks into the scene." to the direction box, and one
+// he removes "<Name> leaves the scene." (directionLines.ts); nothing is sent, the line goes with his next direction.
 
 import { useEffect, useRef, useState } from "react";
 import {
@@ -73,9 +76,10 @@ function errorText(err: unknown): string {
 interface PanelProps {
   view: ReferencesView;
   onChanged: () => void; // re-read the scene state (the panel shows what the server holds)
+  onCast?: (actorId: string, name: string, joined: boolean) => void; // an actor the Owner added or removed
 }
 
-export function ReferencePanel({ view, onChanged }: PanelProps) {
+export function ReferencePanel({ view, onChanged, onCast }: PanelProps) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const slots = view.slots;
@@ -83,8 +87,9 @@ export function ReferencePanel({ view, onChanged }: PanelProps) {
   const bound = slots.some((slot) => slot.lora);
 
   const askModels = useModelsAsk();
-  const run = async (change: () => Promise<unknown>) => {
-    if (busy) return;
+  // True when the change was made (the server took it).
+  const run = async (change: () => Promise<unknown>): Promise<boolean> => {
+    if (busy) return false;
     setBusy(true);
     setError(null);
     try {
@@ -92,8 +97,10 @@ export function ReferencePanel({ view, onChanged }: PanelProps) {
       onChanged();
       // A picture added without the face detector asks once whether to download it (no: the box is drawn by hand).
       if (modelsOfferFrom(next)?.operation === "detection") await askModels(next, (download) => answerDetection(download));
+      return true;
     } catch (err) {
       setError(errorText(err));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -139,11 +146,20 @@ export function ReferencePanel({ view, onChanged }: PanelProps) {
                   editable={view.editable}
                   onMove={(delta) => move(index, delta)}
                   onRun={run}
+                  onRemoved={() => slot.actor_id && onCast?.(slot.actor_id, slot.label, false)}
                 />
               ))}
             </ol>
           )}
-          {view.editable && <AddActor slots={slots} busy={busy} onAdd={(actorId) => run(() => addActorReference(actorId))} />}
+          {view.editable && (
+            <AddActor
+              slots={slots}
+              busy={busy}
+              onAdd={async (actorId, name) => {
+                if ((await run(() => addActorReference(actorId))) && name) onCast?.(actorId, name, true);
+              }}
+            />
+          )}
         </section>
         <section className="ref-part" data-testid="ref-photos-part" aria-label="Reference images">
           <h4 className="ref-part-title">Reference images</h4>
@@ -186,7 +202,7 @@ interface MoveRemoveProps {
   last: boolean;
   busy: boolean;
   onMove: (delta: -1 | 1) => void;
-  onRun: (change: () => Promise<unknown>) => Promise<void>;
+  onRun: (change: () => Promise<unknown>) => Promise<boolean>; // true: the change was made
 }
 
 function MoveButtons({ first, last, busy, onMove }: Omit<MoveRemoveProps, "slot" | "onRun">) {
@@ -202,7 +218,7 @@ function MoveButtons({ first, last, busy, onMove }: Omit<MoveRemoveProps, "slot"
   );
 }
 
-function RemoveButton({ slot, busy, onRun }: Pick<MoveRemoveProps, "slot" | "busy" | "onRun">) {
+function RemoveButton({ slot, busy, onRun, onRemoved }: Pick<MoveRemoveProps, "slot" | "busy" | "onRun"> & { onRemoved?: () => void }) {
   return (
     <button
       type="button"
@@ -211,7 +227,9 @@ function RemoveButton({ slot, busy, onRun }: Pick<MoveRemoveProps, "slot" | "bus
       title="Remove"
       aria-label="Remove reference"
       disabled={busy}
-      onClick={() => void onRun(() => removeReference(slot.ref_id))}
+      onClick={async () => {
+        if (await onRun(() => removeReference(slot.ref_id))) onRemoved?.();
+      }}
     >
       ×
     </button>
@@ -219,7 +237,17 @@ function RemoveButton({ slot, busy, onRun }: Pick<MoveRemoveProps, "slot" | "bus
 }
 
 // A cast actor in the scene (R1): its name, crop, angles and LoRA come from the Cast, so they are shown, not edited.
-function ActorItem({ slot, chip, first, last, busy, editable, onMove, onRun }: MoveRemoveProps & { chip: string | null; editable: boolean }) {
+function ActorItem({
+  slot,
+  chip,
+  first,
+  last,
+  busy,
+  editable,
+  onMove,
+  onRun,
+  onRemoved,
+}: MoveRemoveProps & { chip: string | null; editable: boolean; onRemoved: () => void }) {
   const warning = statusText(slot.status);
   return (
     <li className={`ref-item ref-actor-item status-${slot.status}`} data-testid="ref-actor-item" data-slot={slot.slot} data-role={slot.role}>
@@ -251,7 +279,7 @@ function ActorItem({ slot, chip, first, last, busy, editable, onMove, onRun }: M
       {editable && (
         <span className="ref-actions">
           <MoveButtons first={first} last={last} busy={busy} onMove={onMove} />
-          <RemoveButton slot={slot} busy={busy} onRun={onRun} />
+          <RemoveButton slot={slot} busy={busy} onRun={onRun} onRemoved={onRemoved} />
         </span>
       )}
     </li>
@@ -483,7 +511,7 @@ function PhotoLora({ slot, lora, busy, onRun }: { slot: ReferenceSlotView; lora:
 interface AddActorProps {
   slots: { label: string; role: ReferenceRole; actor_id?: string | null }[];
   busy: boolean;
-  onAdd: (actorId: string) => Promise<void>;
+  onAdd: (actorId: string, name: string) => Promise<void>;
 }
 
 function AddActor({ slots, busy, onAdd }: AddActorProps) {
@@ -554,7 +582,7 @@ function AddActor({ slots, busy, onAdd }: AddActorProps) {
         data-testid="ref-actor-submit"
         disabled={busy || !choice}
         onClick={async () => {
-          await onAdd(choice);
+          await onAdd(choice, addable.find((a) => a.actor_id === choice)?.name ?? "");
           setChoice("");
         }}
       >
@@ -625,7 +653,7 @@ export function DraftActors({ chosen, drafts, onChange }: { chosen: string[]; dr
 interface AddProps {
   slots: { label: string; role: ReferenceRole }[];
   busy: boolean;
-  onAdd: (file: File, label: string, role: ReferenceRole) => Promise<void>;
+  onAdd: (file: File, label: string, role: ReferenceRole) => Promise<unknown>;
 }
 
 function AddReference({ slots, busy, onAdd }: AddProps) {

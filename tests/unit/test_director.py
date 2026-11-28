@@ -195,6 +195,19 @@ def test_opening_failure_returns_literal_seed(prompts, png) -> None:
     assert result.appearance is None and result.appearance_failure == "timeout"
 
 
+def test_several_lines_reach_the_director_verbatim_and_its_fallback_as_one_paragraph(prompts, png) -> None:
+    """W20: the user's lines go to the director as typed; its literal fallback sends them to LTX as one paragraph."""
+    words = "set the table\nThe camera slowly pushes in."
+    transport = FakeTransport(LlamaRequestTimeout("t"))
+    result = Director(transport, prompts, BUNDLE).resolve_direction(AnchorRef("a", png, 1), words, ANCHORED,
+                                                                    prompts.current().sha256)  # fmt: skip
+    ((payload, _),) = transport.calls
+    texts = [part.get("text", "") for m in payload["messages"] if isinstance(m["content"], list) for part in m["content"]]
+    assert any(words in t for t in texts)  # the lines as typed
+    assert result.original_text == words and not result.enhanced
+    assert result.prompt == "set the table. The camera slowly pushes in."
+
+
 def test_a_failed_opening_description_leaves_the_description_to_the_direction_reply(prompts, png) -> None:
     transport = FakeTransport("", reply())
     result = Director(transport, prompts, BUNDLE).resolve_opening(png, "she smiles", prompts.current().sha256)

@@ -59,6 +59,7 @@
 
 .history-instruction {
   margin: 6px 0 0;
+  white-space: pre-line; /* a direction of several lines shows them as sent */
 }
 
 .history-prompt {

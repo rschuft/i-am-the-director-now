@@ -42,6 +42,7 @@ from i_am_the_director_now.domain.types import (
     UploadRef,
 )
 from i_am_the_director_now.steering.scene_context import SceneContext
+from i_am_the_director_now.steering.typed_words import as_sent
 
 
 class DirectionsMixin:
@@ -114,10 +115,11 @@ class DirectionsMixin:
         return revision
 
     def _resolve_direct(self, rec: _Revision) -> None:
-        """A direct prompt resolves to itself at once: no director call, no appearance description."""
+        """A direct prompt resolves to itself at once: no director call, no appearance description (its lines as one
+        paragraph, ``as_sent``; the record keeps them as typed)."""
         assert rec.instruction is not None
         rec.direct = True
-        rec.resolved_prompt = rec.instruction
+        rec.resolved_prompt = as_sent(rec.instruction, director=False)
         rec.direction_mode = DirectionMode.DIRECT
         if bindings.has_bindings(rec.references):  # typed text is never changed
             assert rec.references is not None

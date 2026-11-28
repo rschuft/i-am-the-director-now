@@ -6,7 +6,18 @@
 // playback state; the live scene keeps receiving its segments meanwhile), the history shows this scene or
 // every scene, and the player bar exports the scene on screen.
 
-import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type FormEvent,
+  type KeyboardEvent,
+  type RefObject,
+  type SetStateAction,
+} from "react";
 import {
   ApiError,
   clearQueue,
@@ -90,6 +101,7 @@ import { isWaiting, WAITING_DIRECTION, WAITING_HOLD, WAITING_SCENE } from "./dow
 import { DOWNLOAD_DONE_EVENT, useModelsAsk, useModelsGate } from "./ModelsGate";
 import { answerLengthQuestion } from "./apiDownloads";
 import { PICKER_ACCEPT } from "./uploadSizing";
+import { addLine, CAMERA_MOVES, castChange, castLine, EMPTY_DRAFT, sent, type DirectionDraft } from "./directionLines";
 
 const MAX_TEXT = 2000;
 
@@ -251,6 +263,14 @@ export function App() {
   const [deletions, setDeletions] = useState(0); // bumped after each delete: the lists re-read
   const [directorOn, setDirectorOn] = useDirectorSwitch();
   const snapshot = model.snapshot;
+  // The direction box (its text, and the lines the cast changes added since the last send). The References panel adds
+  // a line when the Owner puts an actor into the scene or takes one out; a new scene starts without those.
+  const [draft, setDraft] = useState<DirectionDraft>(EMPTY_DRAFT);
+  useEffect(() => setDraft((d) => ({ ...d, inserted: {} })), [snapshot?.epoch]);
+  const castChanged = useCallback(
+    (actorId: string, name: string, joined: boolean) => setDraft((d) => castChange(d, actorId, castLine(name, joined))),
+    [],
+  );
   const status = statusFor(model);
   const hasScene = snapshot !== null && (snapshot.epoch_status === "initializing" || snapshot.epoch_status === "ready");
   const showSeed = !viewing && (seedOpen || (snapshot !== null && !hasScene));
@@ -441,6 +461,8 @@ export function App() {
             onToggleSeed={() => (showSeed && hasScene ? setSeedOpen(false) : revealSeed())} // without a scene it stays open
             directorOn={directorOn}
             onDirector={setDirectorOn}
+            draft={draft}
+            onDraft={setDraft}
             onSubmitted={(revision, epoch, recordStatus, instruction, direct) =>
               dispatch({ type: "submitted", revision, epoch, kind: "continuation", status: recordStatus, instruction, direct })
             }
@@ -464,7 +486,7 @@ export function App() {
           <PartsStrip view={partsOf(snapshot, currentSegment(live.state)?.revision ?? null)} />
         )}
         {hasScene && !viewing && snapshot?.references && (
-          <ReferencePanel view={snapshot.references} onChanged={() => dispatch({ type: "resync" })} />
+          <ReferencePanel view={snapshot.references} onChanged={() => dispatch({ type: "resync" })} onCast={castChanged} />
         )}
         {showSeed && (
           <SeedPanel
@@ -825,6 +847,8 @@ interface DirectionBarProps {
   onToggleSeed: () => void;
   directorOn: boolean;
   onDirector: (on: boolean) => void;
+  draft: DirectionDraft; // the box's text (held by the page: the References panel adds lines too)
+  onDraft: Dispatch<SetStateAction<DirectionDraft>>;
   onSubmitted: (revision: number, epoch: number | null, status: string | null, instruction: string, direct: boolean) => void;
   onHoldChanged: () => void;
 }
@@ -837,10 +861,35 @@ function DirectionBar({
   onToggleSeed,
   directorOn,
   onDirector,
+  draft,
+  onDraft,
   onSubmitted,
   onHoldChanged,
 }: DirectionBarProps) {
-  const [text, setText] = useState("");
+  const text = draft.text;
+  const setText = (value: string) => onDraft((d) => ({ ...d, text: value }));
+  const box = useRef<HTMLTextAreaElement>(null);
+  // The box grows with its lines up to its CSS max-height, then scrolls. Empty, it is one row (a long placeholder
+  // never makes it grow).
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    el.style.height = "";
+    if (text === "") return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
+  }, [text]);
+  // After a quick line (a camera move, a cast change) the box has the focus and the caret at the end, to edit it.
+  const seenAdded = useRef(draft.added); // a line added before this bar showed does not take the focus
+  useEffect(() => {
+    const el = box.current;
+    if (!el || draft.added === seenAdded.current) return;
+    seenAdded.current = draft.added;
+    if (el.disabled) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+    el.scrollTop = el.scrollHeight;
+  }, [draft.added]);
   // The scene's "Hold" switch (persisted with the scene) and this direction's toggle (its default).
   const sceneHold = model.snapshot?.hold ?? null;
   const sceneHoldOn = directionHoldDefault(sceneHold);
@@ -888,11 +937,11 @@ function DirectionBar({
       });
       if (accepted === null) return;
       if (isWaiting(accepted)) {
-        setText("");
+        onDraft(sent);
         setNote({ text: WAITING_DIRECTION, error: false, revision: null });
         return;
       }
-      setText("");
+      onDraft(sent); // the lines the cast changes added went with it
       setHoldOn(sceneHoldOn); // the next direction starts from the scene's switch again
       onSubmitted(accepted.revision, accepted.epoch, accepted.status, accepted.instruction, direct);
       setNote({
@@ -920,6 +969,7 @@ function DirectionBar({
     <form className="direction" onSubmit={submit}>
       <div className="direction-row">
         <textarea
+          ref={box}
           className="direction-input"
           data-testid="direction"
           rows={1}
@@ -939,6 +989,25 @@ function DirectionBar({
           onKeyDown={onKeyDown}
           aria-label="Direction"
         />
+        <select
+          className="camera-move"
+          data-testid="camera-move"
+          value=""
+          disabled={!enabled}
+          aria-label="Camera move"
+          title="Adds a camera sentence on its own line at the end of the box (edit it as you like)"
+          onChange={(e) => {
+            const move = CAMERA_MOVES.find((m) => m.id === e.target.value);
+            if (move) onDraft((d) => addLine(d, move.line));
+          }}
+        >
+          <option value="">Camera…</option>
+          {CAMERA_MOVES.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.label}
+            </option>
+          ))}
+        </select>
         <button
           type="button"
           className={`secondary ${seedOpen ? "active" : ""}`}

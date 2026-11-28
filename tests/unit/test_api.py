@@ -619,6 +619,24 @@ def test_seeded_opening_with_the_director_off(client, rig) -> None:
     assert bad.status_code == 422 and "direct" in bad.json()["detail"]
 
 
+def test_a_direction_of_several_lines_is_kept_and_sent_on_by_the_director_switch(client, rig) -> None:
+    """W20: the record keeps the lines as sent; director off, LTX gets them as one paragraph; on, the director gets
+    them verbatim."""
+    seed = _seed(client).json()
+    rig.wait_published(seed["revision"])
+    words = "she looks up\nThe camera slowly pushes in."
+    off = client.post("/api/scene", json={"instruction": words, "direct": True})
+    assert off.status_code == 202, off.text
+    rig.wait_published(off.json()["revision"])
+    assert rig.renderer.requests[-1].prompt == "she looks up. The camera slowly pushes in."
+    on = client.post("/api/scene", json={"instruction": words}).json()
+    rig.wait_published(on["revision"])
+    assert rig.director.calls[-1] == ("continuation", words)
+    records = {r["revision"]: r for r in client.get("/api/state").json()["revisions"]}
+    assert records[off.json()["revision"]]["instruction"] == words == records[on["revision"]]["instruction"]
+    assert records[off.json()["revision"]]["resolved_prompt"] == "she looks up. The camera slowly pushes in."
+
+
 def test_render_progress_reaches_the_state_and_the_event_log(client, rig) -> None:
     seed = _seed(client).json()
     rig.wait_published(seed["revision"])

@@ -99,6 +99,7 @@ from i_am_the_director_now.steering.scene_context import (
     reference_key,
     reference_set_sha256,
 )
+from i_am_the_director_now.steering.typed_words import as_sent
 
 MODE_OPENING = "seeded_opening"
 MODE_CONTINUATION = "continuation"
@@ -318,7 +319,7 @@ def _user_text(text: str, what: str) -> str:
         raise DirectorInputError(f"{what} is empty")
     if len(text) > MAX_USER_TEXT_CHARS:
         raise DirectorInputError(f"{what} is longer than {MAX_USER_TEXT_CHARS} characters")
-    return text
+    return as_sent(text, director=True)  # the user's words verbatim, line breaks kept
 
 
 _TAG_RE = re.compile(r"<(/?[^<>\s]{1,40})>")
@@ -1298,8 +1299,8 @@ class Director:
                 parsed = face_only_backstop(parsed, picture_garments(cast.pictures, f"{previous or ''} {original}"))
             except GuardRejected as exc:
                 parsed, failure = None, f"guard: {exc.reason}"
-        if parsed is None:
-            prompt, changes = original, ()
+        if parsed is None:  # the literal fallback: the user's words go to LTX as with the director off
+            prompt, changes = as_sent(original, director=False), ()
             appearance, origin, people = described.stored or described.text, described.origin, described.people
         elif mode == MODE_CONTINUATION and not parsed.changes and previous:
             # The director says this shot changes nothing: the scene keeps its description exactly (no rewording
