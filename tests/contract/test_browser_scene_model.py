@@ -139,8 +139,9 @@ def test_an_ingredients_scene_switches_the_model_with_a_notice_and_records_it(ed
         player._shot(page, "i8-02-official-scene")
 
         page.get_by_test_id("history").locator("summary").first.click()
-        line = page.get_by_test_id("history-model").first
-        expect(line).to_have_text("Video model: official LTX transformer (Ingredients)")  # W4: the id under Model ids
+        # W26: this rig selects no models, so its scenes' records list no overrides (as an earlier build's): no model
+        # line (the line's words: web/src/sceneModelRules.test.ts); the ids stay under Model ids (W4).
+        expect(page.get_by_test_id("history-model")).to_have_count(0)
         ids = page.get_by_test_id("history-model-details").first
         ids.locator("summary").click()
         expect(ids).to_contain_text(f"Scene: {OFFICIAL}")

@@ -107,8 +107,9 @@ def test_a_scene_without_overrides_records_none(models, tmp_path) -> None:  # no
     assert _shown_model(shown)["overrides_text"] == "" and _shown_model(shown)["overrides"] == []
 
 
-def test_a_scene_of_an_earlier_build_says_its_record_does_not_list_them_and_stays_as_stored(models, tmp_path) -> None:  # noqa: ANN001
-    """An earlier build's record (no override list) is read as it is stored (never rewritten) and claims nothing."""
+def test_a_scene_of_an_earlier_build_names_no_model_and_stays_as_stored(models, tmp_path) -> None:  # noqa: ANN001
+    """An earlier build's record (no override list) is read as it is stored (never rewritten) and claims nothing: its
+    notice names no model files (W26, the Owner clears his history: no special wording for old scenes)."""
     _text_encoder(models)
     rig = StrengthRig(tmp_path / "rig", models)
     rt = rig.start()
@@ -125,9 +126,9 @@ def test_a_scene_of_an_earlier_build_says_its_record_does_not_list_them_and_stay
         rt.close()
     model = _shown_model(shown)
     assert model["overrides"] is None and model["overrides_text"] is None and model["video_model"] is None
-    assert model["note"] == (f"{scene_models.RELEASED_PREFIX}: {scene_models.NOT_INSTALLED}. It renders on "
-                             f"{scene_models.UNRECORDED_ON}.")  # fmt: skip
-    assert "default" not in model["note"]
+    assert model["note"] == f"{scene_models.RELEASED_PREFIX}: {scene_models.NOT_INSTALLED}."
+    assert "default" not in model["note"] and "overrides" not in model["note"] and "renders on" not in model["note"]
+    assert model["bundle_id"] == rig.launch.bundle_id  # the id stays for the history's Details
 
 
 def test_an_ingredients_bundle_keeps_every_override_but_the_transformer(models) -> None:  # noqa: ANN001

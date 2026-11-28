@@ -109,14 +109,16 @@ def released(bundle_id: str, reason: str) -> SceneModel:
 
 def note(model: SceneModel | None) -> str | None:
     """The plain sentence the page shows for a scene's model (None: nothing to say, the scene's usual bundle as
-    always). W25: never "the default model" for a bundle that carried the user's own files."""
+    always). W25: never "the default model" for a bundle that carried the user's own files. W26: a record without the
+    override list (an earlier build's) names no model files at all: the released reason alone."""
     if model is None:
         return None
     if model.ingredients:
         kept = overrides_text(model)
         return f"{OFFICIAL_NOTE} It keeps your overrides: {kept}." if kept else OFFICIAL_NOTE
     if model.reason:
-        return f"{RELEASED_PREFIX}: {model.reason}. It renders on {renders_on(model)}."
+        on = renders_on(model)
+        return f"{RELEASED_PREFIX}: {model.reason}." + (f" It renders on {on}." if on else "")
     return None
 
 
@@ -143,15 +145,12 @@ def overrides_text(model: SceneModel | None) -> str | None:
     return ", ".join(f"{in_sentence(part_label(kind))} {name}" for kind, name in model.overrides)
 
 
-# What a released scene renders on when its record does not list the bundle's files (an earlier build's).
-UNRECORDED_ON = "the video model of the scenes without Ingredients"
-
-
-def renders_on(model: SceneModel) -> str:
-    """The files a scene without Ingredients renders on, in plain words (for its released note)."""
+def renders_on(model: SceneModel) -> str | None:
+    """The files a scene without Ingredients renders on, in plain words (for its released note); None when its record
+    does not list them (an earlier build's: nothing is said, never "no overrides")."""
     text = overrides_text(model)
     if text is None:
-        return UNRECORDED_ON
+        return None
     name = model.video_model or "LTX"
     return f"{name} with your overrides: {text}" if text else f"the default model ({name}, no overrides)"
 

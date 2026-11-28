@@ -144,8 +144,7 @@ def test_the_scene_model_record_round_trips_and_says_what_the_page_shows() -> No
         assert scene_models.SceneModel.from_json(json.loads(json.dumps(model.to_json()))) == model
     assert scene_models.note(official) == scene_models.OFFICIAL_NOTE
     assert scene_models.note(released) == ("Ingredients is off for this scene: the official LTX transformer is not "
-                                           "installed or does not verify. It renders on the video model of the scenes "
-                                           "without Ingredients.")  # fmt: skip
+                                           "installed or does not verify.")  # W26: unrecorded files: none named
     assert scene_models.note(default) is None and scene_models.view(None) is None
     assert scene_models.SceneModel.from_json(None) is None and scene_models.SceneModel.from_json({"x": 1}) is None
     with pytest.raises(ValueError):
