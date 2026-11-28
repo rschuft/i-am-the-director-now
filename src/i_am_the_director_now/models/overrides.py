@@ -772,10 +772,12 @@ def select_lora_slot(
         reports += [SlotReport(f"trained/{e.name}", SELECTED if e.status == "selected" else REJECTED, e.files, e.reason,
                                e.manifest, format=e.format, kind=e.kind, plain=e.plain, source=TRAINED_SLOT,
                                where=trained_where.get(id(c))) for c, e in entries]  # fmt: skip
-    # W12: a strength set in the app (``lora-strength:ltx-2.5:<id>``; an actor's is written there by the app) wins
-    # over the file's; the GPU worker selects with the same picks, so it fuses exactly that value.
+    # W12: a strength set in the app (``lora-strength:ltx-2.5:<id>``; an actor's under ``<id>@actor``) wins over the
+    # file's; the GPU worker selects with the same picks, so it fuses exactly that value.
+    # W23b: an actor's strength (``...@actor``) applies to an actor LoRA only; a plain video LoRA's comes from Settings.
     chosen = picks_module.strengths(picks or {}, layout.LTX_BASE)
-    loras = tuple(with_strength(lora, chosen.get(lora.id)) for lora in loras)
+    loras = tuple(with_strength(lora, chosen.get(lora.id) if plain_lora(lora) else chosen.get(
+        f"{lora.id}{picks_module.ACTOR_MARK}", chosen.get(lora.id))) for lora in loras)  # fmt: skip
     return loras, tuple(reports)
 
 

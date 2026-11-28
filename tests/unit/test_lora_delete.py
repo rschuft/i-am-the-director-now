@@ -213,3 +213,58 @@ def test_the_models_are_selected_again_without_a_deleted_lora_still_in_use(tmp_p
         assert export.finish_deletes(trained, tmp_path / "training") == (["wren-0001"], [])
     finally:
         rt.close()
+
+
+# --- W23b: Delete beside Restore under "LoRAs without an actor" ---------------------------------------------------
+
+
+def test_a_lora_without_an_actor_can_be_deleted_for_good(tmp_path) -> None:
+    rig = RefRig(tmp_path)
+    with _client(rig) as c:
+        assert c.get("/").status_code == 200
+        _trained_actor(c)
+    _clear_cast(rig, tmp_path)  # an actor deleted before W23, or a cleared cast: its LoRA is left without an actor
+    rig2 = RefRig(tmp_path)
+    trained, results = rig2.settings.trained_lora_dir, rig2.settings.training_dir / export.RESULTS
+    with _client(rig2) as c:
+        assert c.get("/").status_code == 200
+        assert [o["lora_id"] for o in c.get("/api/cast").json()["orphan_loras"]] == ["wren-0001"]
+        assert c.request("DELETE", "/api/cast/loras/nope", json={}).status_code == 404
+        r = c.request("DELETE", "/api/cast/loras/wren-0001", json={})
+        assert r.status_code == 200, r.text
+        assert r.json()["orphan_loras"] == [] and not (trained / "wren-0001").exists()
+        assert not (results / "wren-0001").exists() and export.pending_deletes(trained) == []
+        assert c.post("/api/cast/loras/wren-0001/restore", json={}).status_code == 404
+    rig3 = _restart(tmp_path)
+    with _client(rig3) as c:
+        assert c.get("/").status_code == 200
+        assert c.get("/api/cast").json()["orphan_loras"] == []
+
+
+def test_a_lora_an_actor_has_cannot_be_deleted_from_the_list(tmp_path) -> None:
+    rig = RefRig(tmp_path)
+    with _client(rig) as c:
+        assert c.get("/").status_code == 200
+        _trained_actor(c)  # Wren has wren-0001: it is no LoRA without an actor
+        assert c.request("DELETE", "/api/cast/loras/wren-0001", json={}).status_code == 404
+        assert (rig.settings.trained_lora_dir / "wren-0001" / "wren-0001.safetensors").is_file()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows refuses to rename a folder whose file is open")
+def test_a_lora_without_an_actor_in_use_is_hidden_at_once_and_deleted_when_let_go(tmp_path) -> None:
+    rig = RefRig(tmp_path)
+    with _client(rig) as c:
+        assert c.get("/").status_code == 200
+        _trained_actor(c)
+    _clear_cast(rig, tmp_path)
+    rig2 = RefRig(tmp_path)
+    trained = rig2.settings.trained_lora_dir
+    with _client(rig2) as c:
+        assert c.get("/").status_code == 200
+        with open(trained / "wren-0001" / "wren-0001.safetensors", "rb"):
+            r = c.request("DELETE", "/api/cast/loras/wren-0001", json={})
+            assert r.status_code == 200 and r.json()["orphan_loras"] == []
+            assert export.pending_deletes(trained) == ["wren-0001"] and (trained / "wren-0001").exists()
+            assert c.post("/api/cast/loras/wren-0001/restore", json={}).status_code == 404
+        rig2.runtime._finish_lora_deletes()
+        assert not (trained / "wren-0001").exists() and export.pending_deletes(trained) == []

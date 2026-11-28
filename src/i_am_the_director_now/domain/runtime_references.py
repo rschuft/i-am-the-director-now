@@ -216,12 +216,20 @@ class ReferencesMixin:
         self._change_references("add", lambda current: refs.added(current, new, position), new)
         return new
 
+    def plain_lora_ids(self) -> frozenset[str]:
+        """W23b: the plain video LoRAs the selection loaded (no declared role: fused into every render, no actor's)."""
+        from i_am_the_director_now.models.lora import plain_lora
+
+        ctx = getattr(self, "models_context", None)
+        bundle = None if ctx is None else ctx.bundles.get(ctx.plain)
+        return frozenset(lora.id for lora in getattr(bundle, "loras", ()) if plain_lora(lora))
+
     def cast_view(self) -> dict[str, Any] | None:
         """The Cast screen's view, with the identity LoRAs an actor can be bound to; None: no cast."""
         if self.cast is None:
             return None
         loaded = [lora.id for lora in self.identity_loras]
-        view = self.cast.view(loaded)
+        view = self.cast.view(loaded, plain=self.plain_lora_ids())
         view["loras"] = [{"id": lora.id, "trigger": refs.usable_trigger(lora.trigger)[0], "strength": lora.strength}
                          for lora in self.identity_loras]  # fmt: skip
         # The actor LoRA training (the running job, each actor's last job) and the render pause.
@@ -250,8 +258,8 @@ class ReferencesMixin:
         from i_am_the_director_now.domain import models_in_use as miu
 
         ctx = getattr(self, "models_context", None)
-        if ctx is None or not lora_id:
-            return None
+        if ctx is None or not lora_id or lora_id in self.plain_lora_ids():
+            return None  # W23b: a plain video LoRA's strength is set in Settings, never by the actor given it
         bundle = ctx.bundles.get(ctx.plain)
         lora = next((x for x in getattr(bundle, "cast_loras", ()) if x.id == lora_id), None)
         return miu.video_strength_control(ctx.picks(), lora_id, {lora_id: actor_id}, getattr(lora, "file_strength", None))

@@ -86,6 +86,7 @@ export interface CastActor {
   trigger_origin: "generated" | "edited" | "lora"; // W4: "lora" = the trigger its bound LoRA was trained with
   lora_id: string | null;
   lora_loaded: boolean | null;
+  lora_plain?: boolean; // W23b: its LoRA is now a plain video LoRA (every render, strength in Settings); never applied
   lora_training: boolean;
   lora_status: string; // "none" | "training later" | "bound <id>"
   photos: CastPhoto[];
@@ -456,6 +457,11 @@ export function setLoraReference(actorId: string, photoId: string): Promise<Cast
 }
 
 /** "Restore actor" for a trained LoRA no actor is bound to. */
+/** Delete a LoRA without an actor (W23b): removed at once, or hidden and removed when a render lets go of it. */
+export function deleteOrphanLora(loraId: string): Promise<CastView> {
+  return call<CastView>(`/api/cast/loras/${encodeURIComponent(loraId)}`, { method: "DELETE", body: "{}", headers: JSON_HEADERS });
+}
+
 export function restoreLoraActor(loraId: string): Promise<CastView> {
   return call<CastView>(`/api/cast/loras/${encodeURIComponent(loraId)}/restore`, { method: "POST", body: "{}", headers: JSON_HEADERS });
 }

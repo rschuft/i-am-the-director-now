@@ -212,7 +212,9 @@ export function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScen
           >
             <option value="none">No LoRA</option>
             {actor.lora_id && !loras.some((l) => l.id === actor.lora_id) && (
-              <option value={`bound:${actor.lora_id}`}>Bound: {actor.lora_id} · not loaded</option>
+              <option value={`bound:${actor.lora_id}`}>
+                Bound: {actor.lora_id} · {actor.lora_plain ? "now a video LoRA" : "not loaded"}
+              </option>
             )}
             {loras.map((l) => {
               const owner = others.find((o) => o.lora_id === l.id);
@@ -283,7 +285,7 @@ export function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScen
             {sceneUseText(actor.name, actor.ready, hasScene, { id: actor.lora_id, reference: actor.lora_reference != null })}
           </p>
         )}
-        <p data-testid="actor-use-lora">{loraUseText(actor.name, actor.lora_id, actor.lora_loaded, actor.can_join)}</p>
+        <p data-testid="actor-use-lora">{loraUseText(actor.name, actor.lora_id, actor.lora_loaded, actor.can_join, actor.lora_plain ?? false)}</p>
         {sheetUseText(Boolean(actor.sheet?.accepted), hold) && (
           <SheetUse text={sheetUseText(Boolean(actor.sheet?.accepted), hold) ?? ""} />
         )}

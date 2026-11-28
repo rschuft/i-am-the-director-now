@@ -687,7 +687,9 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
                          move_to=move_to, picker=picker,
                          role=PLAIN_ROLE if plain else ROLE_NAMES.get(lora.kind, lora.kind),
                          strength=float(lora.strength), switch=switch, used_by=used_by)  # fmt: skip
-        row["strength_control"] = video_strength_control(picks, lora.id, actors, getattr(lora, "file_strength", None))
+        # W23b: a plain video LoRA's strength is its own (Settings), whichever actor was given it before.
+        row["strength_control"] = video_strength_control(picks, lora.id, {} if plain else actors,
+                                                         getattr(lora, "file_strength", None))  # fmt: skip
         listed.append(row)
     for s in planned.slots:
         if s.status == "selected" or not (s.slot == "lora" or s.slot.startswith(("lora/", "trained/"))):
@@ -704,7 +706,8 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
                              s.kind or "", s.kind), switch=switch)  # fmt: skip
         if s.status == "off":  # W12: its strength can be set before it is switched on
             file = (s.manifest or {}).get("strength")
-            row["strength_control"] = video_strength_control(picks, name.removesuffix(".safetensors"), actors,
+            row["strength_control"] = video_strength_control(picks, name.removesuffix(".safetensors"),
+                                                             {} if getattr(s, "plain", False) else actors,
                                                              None if file is None else float(file))  # fmt: skip
         listed.append(row)
     return listed

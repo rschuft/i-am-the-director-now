@@ -128,3 +128,69 @@ def test_a_manifest_that_declares_identity_keeps_an_actor_lora(site, manifest: s
     (folder / "manifest.toml").write_text(manifest, encoding="utf-8")
     gpu = select_bundle(site.settings, "ltx")
     assert [lo.id for lo in gpu.cast_loras] == ["anna"] and gpu.loras == ()
+
+
+# --- W23b: an actor given a LoRA before it became a plain video LoRA ----------------------------------------------
+
+
+def _models_site(tmp_path, monkeypatch):  # noqa: ANN001, ANN202
+    import i_am_the_director_now.models.lora as lora_module
+    from i_am_the_director_now.models import picks as model_picks
+
+    from .test_lora_slot import CONNECTOR_CONFIG, TRANSFORMER
+
+    monkeypatch.setitem(tmo.STRUCTURES, "transformer", TRANSFORMER)
+    monkeypatch.delenv(lora_module.LORA_DIR_ENV, raising=False)
+    monkeypatch.delenv(ov.DISABLE_ENV, raising=False)
+    monkeypatch.delenv(model_picks.PICKS_ENV, raising=False)
+    write = tmo.write_safetensors
+    with monkeypatch.context() as m:
+        m.setattr(tmo, "write_safetensors", lambda path, tensors, fill=0, metadata=None: write(
+            path, tensors, fill, metadata or CONNECTOR_CONFIG))  # fmt: skip
+        return tmo.Site(tmp_path / "clone")
+
+
+def test_an_earlier_actor_binding_gives_a_plain_lora_neither_a_strength_nor_a_segment(tmp_path, monkeypatch) -> None:
+    """The decision: the binding is kept as stored and ignored; a plain LoRA's strength comes from Settings only."""
+    from i_am_the_director_now.domain.runtime_bundles import video_selection_picks
+    from i_am_the_director_now.models import picks as model_picks
+
+    models = _models_site(tmp_path, monkeypatch)
+    _plain(models, "sunbeam")
+    add_lora(models, "anna")  # an actor LoRA by its manifest
+    stored = {model_picks.actor_strength_key("actor_ash"): "1.4", model_picks.actor_strength_key("actor_anna"): "0.7"}
+    pairs = [("actor_ash", "sunbeam"), ("actor_anna", "anna")]
+    gpu = select_bundle(models.settings, "ltx", picks=video_selection_picks(stored, pairs))
+    sunbeam = next(lo for lo in gpu.loras if lo.id == "sunbeam")
+    anna = next(lo for lo in gpu.cast_loras if lo.id == "anna")
+    assert (sunbeam.strength, sunbeam.strength_from) == (1.0, "default")  # the actor's 1.4 never applies
+    assert (anna.strength, anna.strength_from) == (0.7, "app")  # an actor LoRA keeps its actor's strength
+    own = {**stored, model_picks.strength_key("ltx-2.5", "sunbeam"): "0.6"}  # set in Settings
+    gpu = select_bundle(models.settings, "ltx", picks=video_selection_picks(own, pairs))
+    assert next(lo for lo in gpu.loras if lo.id == "sunbeam").strength == 0.6
+    assert "sunbeam" not in [lo.id for lo in identity_loras_of(gpu)]  # no actor's segment brings it: every render does
+    rig = StrengthRig(tmp_path / "app", models, actors={"actor_ash": ("Ash", "sunbeam")})
+    with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as c:
+        assert c.get("/").status_code == 200
+        row = _row(c.get("/api/settings/models").json()["models"], "lora:sunbeam")
+    assert row["strength_control"]["key"] == model_picks.strength_key("ltx-2.5", "sunbeam")  # its own, not Ash's
+    assert rig.runtime.plain_lora_ids() == {"sunbeam"}
+    assert rig.runtime._actor_strength_control("actor_ash", "sunbeam") is None
+
+
+def test_the_cast_says_an_actors_old_lora_is_a_video_lora_now(tmp_path) -> None:
+    from i_am_the_director_now.cast.library import PLAIN_LORA_STATUS
+
+    from .test_lora_delete import _client
+    from .test_lora_references import RefRig
+
+    rig = RefRig(tmp_path)
+    with _client(rig) as c:
+        assert c.get("/").status_code == 200
+        aid = next(a for a in c.post("/api/cast/actors", json={"name": "Ash"}).json()["actors"])["actor_id"]
+        rig.runtime.cast.rows.update_actor(aid, {"lora_id": "sunbeam"})  # bound by an earlier build
+        rig.runtime.plain_lora_ids = lambda: frozenset({"sunbeam"})
+        actor = next(a for a in c.get("/api/cast").json()["actors"] if a["actor_id"] == aid)
+    assert actor["lora_id"] == "sunbeam" and actor["lora_plain"] is True  # the binding is kept as stored
+    assert actor["lora_status"] == f"sunbeam: {PLAIN_LORA_STATUS}" and "not loaded" not in actor["lora_status"]
+    assert PLAIN_LORA_STATUS == "now a video LoRA used in every render; set its strength in Settings"

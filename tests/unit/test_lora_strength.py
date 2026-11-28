@@ -179,12 +179,14 @@ def test_an_actors_strength_is_written_as_the_strength_of_the_lora_that_actor_ha
     stored = {model_picks.actor_strength_key("actor_anna"): "1.4", model_picks.strength_key(LTX, "anna-v1"): "0.3",
               model_picks.strength_key(LTX, "look"): "0.6", model_picks.lora_switch_key(LTX, "look"): "on"}
     video = video_selection_picks(stored, [("actor_anna", "anna-v1")])
-    assert video[model_picks.strength_key(LTX, "anna-v1")] == "1.4"  # the actor's wins over the LoRA's own
+    # W23b: under its own name, so the selection gives it to an actor LoRA only (over the LoRA's own value).
+    assert video[model_picks.actor_lora_strength_key(LTX, "anna-v1")] == "1.4"
+    assert video[model_picks.strength_key(LTX, "anna-v1")] == "0.3"
     assert video[model_picks.strength_key(LTX, "look")] == "0.6"
     assert model_picks.actor_strength_key("actor_anna") not in video  # the worker gets LoRA strengths only
     retrained = video_selection_picks(stored, [("actor_anna", "anna-v2")])
-    assert retrained[model_picks.strength_key(LTX, "anna-v2")] == "1.4"
-    assert retrained[model_picks.strength_key(LTX, "anna-v1")] == "0.3"  # the old LoRA keeps only its own value
+    assert retrained[model_picks.actor_lora_strength_key(LTX, "anna-v2")] == "1.4"
+    assert model_picks.actor_lora_strength_key(LTX, "anna-v1") not in retrained  # the old LoRA keeps its own value
 
 
 # --- precedence and Reset ---------------------------------------------------------------------------------------------

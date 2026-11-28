@@ -42,6 +42,7 @@ import {
   upscaled,
   viewControl,
   deleteActorText,
+  deleteLoraText,
 } from "./castRules";
 
 describe("where and how an actor is used next", () => {
@@ -218,6 +219,14 @@ describe("deleting an actor (W23)", () => {
     expect(text).toContain("any LoRA the app trained for them are deleted from this PC");
     expect(text).toContain("cannot be undone");
     expect(text).not.toMatch(/restore/i);
+  });
+  it("asks the same way for a LoRA without an actor (W23b)", () => {
+    expect(deleteLoraText("wren-0001")).toBe("Delete LoRA wren-0001? Its files are deleted from this PC. This cannot be undone.");
+  });
+  it("says an actor's old LoRA is a video LoRA now, not that it is not loaded (W23b)", () => {
+    const text = loraUseText("Ash", "sunbeam", false, true, true);
+    expect(text).toBe("LoRA sunbeam: now a video LoRA used in every render; set its strength in Settings → Models.");
+    expect(text).not.toMatch(/not loaded/);
   });
 });
 

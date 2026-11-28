@@ -323,6 +323,20 @@ class TrainingRunner:
                 shutil.rmtree(Path(self.settings.training_jobs_dir) / job["job_id"], ignore_errors=True)
         return gone
 
+    def delete_orphan_lora(self, lora_id: str) -> tuple[list[str], list[str]]:
+        """W23b: delete a trained LoRA no actor has (the Cast's "LoRAs without an actor"; raises KeyError for another
+        id), with the retired versions of the actor it was trained for when that actor is gone too. Returns
+        ``(removed, pending)`` folder names (``export.delete_loras``)."""
+        entry = next((e for e in self.cast.orphan_loras() if e["lora_id"] == lora_id), None)
+        if entry is None:
+            raise KeyError(lora_id)
+        loras_dir = Path(self.settings.trained_lora_dir)
+        folders = [loras_dir / entry["lora_id"]]
+        owner = entry.get("actor_id")
+        if owner and entry.get("owner") is None:  # its actor is gone: its older versions go with it
+            folders += export.actor_loras(loras_dir / export.RETIRED, owner)
+        return export.delete_loras(loras_dir, Path(self.settings.training_dir), folders)
+
     def finish_deletes(self) -> tuple[list[str], list[str]]:
         """Delete the trained LoRAs whose files were in use when their deletion was asked for, as far as they are let go
         now (the runtime's minute timer; every start does it too). Returns ``(removed, pending)``."""

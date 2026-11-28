@@ -170,17 +170,29 @@ def strengths(picks: Mapping[str, str], base: str) -> dict[str, float]:
     return out
 
 
+# W23b: an actor's strength is handed to the selection under its own name, ``lora-strength:<base>:<lora id>@actor``
+# (a LoRA id never holds "@"), so the selection applies it to an actor LoRA only: a LoRA of no declared role that an
+# actor was given before it became a plain video LoRA takes its strength from Settings alone.
+ACTOR_MARK = "@actor"
+
+
+def actor_lora_strength_key(base: str, lora_id: str) -> str:
+    """The key the selection reads the strength of an actor's LoRA under (:func:`with_actor_strengths`)."""
+    return strength_key(base, f"{lora_id}{ACTOR_MARK}")
+
+
 def with_actor_strengths(video: Mapping[str, str], stored: Mapping[str, str], actor_loras: Iterable[tuple[str, str]],
                          base: str) -> dict[str, str]:  # fmt: skip
     """The video picks a selection uses: ``video`` with each actor's strength (``actor-strength:<actor>`` among the
-    ``stored`` picks) written as the strength of the LoRA that actor has now (``actor_loras``: ``(actor id, LoRA
-    id)`` pairs). An actor's strength wins over one set for the LoRA itself; the GPU worker gets the result."""
+    ``stored`` picks) as the strength of the LoRA that actor has now (``actor_loras``: ``(actor id, LoRA id)`` pairs),
+    under :func:`actor_lora_strength_key`. For an actor LoRA it wins over one set for the LoRA itself; a plain video
+    LoRA never takes it (``overrides.select_lora_slot``). The GPU worker gets the result."""
     out = dict(video)
     stored = normalized(stored)
     for actor_id, lora_id in sorted(actor_loras):
         value = strength_value(stored.get(actor_strength_key(actor_id)))
         if value is not None and lora_id:
-            out[strength_key(base, lora_id)] = strength_text(value)
+            out[actor_lora_strength_key(base, lora_id)] = strength_text(value)
     return out
 
 

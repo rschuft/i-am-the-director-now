@@ -343,6 +343,19 @@ def register(app: FastAPI, context: RouteContext) -> None:
         """"Restore actor" for a trained LoRA no actor is bound to."""
         return _cast_change(lambda: cast_library().restore_lora_actor(lora_id, loaded_loras()))
 
+    @app.delete("/api/cast/loras/{lora_id}")
+    def delete_orphan_lora(lora_id: str) -> JSONResponse:
+        """W23b: delete a trained LoRA without an actor (one listed under "LoRAs without an actor"): removed at once, or
+        hidden and removed when a render lets go of its file; never offered for Restore afterwards."""
+        runner = training_runner()
+        deleted: list[str] = []
+
+        def change() -> None:
+            removed, pending = runner.delete_orphan_lora(lora_id)
+            deleted.extend((*removed, *pending))
+
+        return _cast_change(change, reselect=lambda: bool(deleted))
+
     @app.get("/lora-references/{lora_id}/{file_name}")
     def lora_reference_file(lora_id: str, file_name: str, request: Request) -> Response:
         """A LoRA's reference image (the photo or its crop).

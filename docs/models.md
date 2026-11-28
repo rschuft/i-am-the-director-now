@@ -148,7 +148,9 @@ switch it on. Unsupported formats (LoKr, LoHa, DoRA, ...) stay refused. A video 
 fused when the GPU worker loads, so a switch applies at the next scene start. A video LoRA of no declared role
 (neither Ingredients nor MSR, no `kind` in a `manifest.toml`, not trained in the app: a style LoRA, say) is a **plain
 video LoRA**: fused into every render while its switch is on, like the model's other LoRAs, and never an actor's (the
-*Cast* does not offer it). An actor (`identity`) LoRA is one the app trained or one whose `manifest.toml` says
+*Cast* does not offer it; its strength is set in Settings only). An actor given such a LoRA by an earlier version keeps
+that binding as stored, but it applies neither the actor's strength nor the actor's segments to it: the *Cast* says
+"now a video LoRA used in every render; set its strength in Settings". An actor (`identity`) LoRA is one the app trained or one whose `manifest.toml` says
 `kind = "identity"`: given to an actor in the *Cast* it is fused only into the segments that actor is in; given to no
 actor, into every render. A trained LoRA (in a `trained\` folder, or whose header or `actor.json` names its actor) is
 never fused into every render: only its actor's segments use it.

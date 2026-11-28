@@ -33,7 +33,7 @@ import re
 import shutil
 import threading
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -70,6 +70,9 @@ PHOTO_ID_RE = re.compile(r"^photo_[0-9a-f]{16}$")
 FILE_RE = re.compile(r"^photo_[0-9a-f]{16}(?:\.crop-(?:[0-9a-f]{8}|[0-9a-f]{16}))?\.png$")
 PRIMARY_ORDER = (geo.FACE, geo.THREE_QUARTER, geo.PROFILE, geo.FULL)  # the image a scene's subject slot shows
 STATUS_QUEUED, STATUS_DRAFTING = "queued", "drafting"
+# W23b (the Owner's decision): an actor given a LoRA that is now a plain video LoRA (no declared role) keeps the
+# binding as stored, but it applies neither a strength nor a segment to that LoRA; the Cast says so in plain words.
+PLAIN_LORA_STATUS = "now a video LoRA used in every render; set its strength in Settings"
 NO_DIRECTOR = ("captions are drafted by the director, whose model is not downloaded yet: the app asks to download it "
                "when a caption is drafted")  # W17: the launch started without the director's model
 PORTRAIT_NO_CAPTION = ("a photo made by the actor's LoRA is not used for training, so it has no caption (captions "
@@ -754,9 +757,12 @@ class CastLibrary:
         row = self._actor_row(actor_id)
         return self._actor_json(row, self.rows.photos(actor_id), loaded)
 
-    def _actor_json(self, row: dict[str, Any], photos: list[dict[str, Any]], loaded: Sequence[str]) -> dict[str, Any]:
+    def _actor_json(self, row: dict[str, Any], photos: list[dict[str, Any]], loaded: Sequence[str],
+                    plain: Collection[str] = ()) -> dict[str, Any]:  # fmt: skip
         items = [self._photo_json(p, row["trigger"]) for p in photos]
-        if row["lora_id"]:
+        if row["lora_id"] and row["lora_id"] in plain:  # W23b: kept as stored, never applied: a plain video LoRA now
+            lora_status = f"{row['lora_id']}: {PLAIN_LORA_STATUS}"
+        elif row["lora_id"]:
             lora_status = f"bound {row['lora_id']}" + ("" if row["lora_id"] in loaded else " (not loaded now)")
         else:  # the "training later" flag did nothing, so it is no state
             lora_status = "none"
@@ -767,6 +773,7 @@ class CastLibrary:
             "actor_id": row["actor_id"], "name": row["name"], "trigger": row["trigger"],
             "trigger_origin": self._trigger_origin(row), "lora_id": row["lora_id"],
             "lora_loaded": row["lora_id"] in loaded if row["lora_id"] else None,
+            "lora_plain": bool(row["lora_id"]) and row["lora_id"] in plain,
             "lora_training": bool(row["lora_training"]), "lora_status": lora_status, "photos": items,
             "ready": ready, "views": kinds,
             "training_set": training_set.readiness(photos),  # photos ready to train / needed
@@ -790,7 +797,7 @@ class CastLibrary:
             own = None
         return "lora" if own and own == row["trigger"] else row["trigger_origin"]
 
-    def view(self, loaded: Sequence[str] = ()) -> dict[str, Any]:
+    def view(self, loaded: Sequence[str] = (), *, plain: Collection[str] = ()) -> dict[str, Any]:
         """The Cast screen: every actor with its photos, the detector, caption progress and the limits."""
         # Caption progress first: a draft that lands while the rows are read still counts as pending, so the screen
         # polls once more (read after the rows, it could report nothing pending over a row read before the draft).
@@ -798,7 +805,7 @@ class CastLibrary:
         photos: dict[str, list[dict[str, Any]]] = {}
         for p in self.rows.photos():
             photos.setdefault(p["actor_id"], []).append(p)
-        actors = [self._actor_json(a, photos.get(a["actor_id"], []), loaded) for a in self.rows.actors()]
+        actors = [self._actor_json(a, photos.get(a["actor_id"], []), loaded, plain) for a in self.rows.actors()]
         return {
             "actors": actors, "note": RIGHTS_NOTE, "detector": self.detector_view(), "captions": captions,
             "view_kinds": [{"kind": k, "label": geo.VIEW_LABELS[k]} for k in geo.VIEW_KINDS],

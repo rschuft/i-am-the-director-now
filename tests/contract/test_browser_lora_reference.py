@@ -81,6 +81,13 @@ def test_a_loras_reference_image_lets_its_actor_join_scenes(edge, clips, tmp_pat
             "To use Wren: close the Cast, choose the starting image, pick Wren under Cast below it, then Start scene.")
         expect(page.get_by_test_id("actor-lora-reference-text")).to_contain_text("Wren joins scenes with this image.")
 
+        # W23b: Delete beside Restore asks first, in plain words; Keep goes back (the deletion: test_lora_delete).
+        page.get_by_test_id("orphan-lora-ask-delete").click()
+        expect(page.get_by_test_id("orphan-lora-delete-question")).to_have_text(
+            "Delete LoRA ash-77c1? Its files are deleted from this PC. This cannot be undone.")
+        expect(page.get_by_test_id("orphan-lora-restore")).to_have_count(0)
+        page.get_by_role("button", name="Keep").click()
+        expect(page.get_by_test_id("orphan-lora-delete-question")).to_have_count(0)
         # A LoRA on disk without an actor: Restore actor.
         page.get_by_test_id("orphan-lora-restore").click()
         expect(page.get_by_test_id("orphan-lora")).to_have_count(0)

@@ -182,8 +182,10 @@ export function sceneUseText(name: string, ready: number, hasScene: boolean, lor
 
 /** What a scene with the actor uses of their LoRA. ``loaded``: loaded in this launch.
  * ``canJoin`` false (no image a scene can use yet): the line does not promise a scene. */
-export function loraUseText(name: string, loraId: string | null, loaded: boolean | null, canJoin = true): string {
+export function loraUseText(name: string, loraId: string | null, loaded: boolean | null, canJoin = true, plain = false): string {
   if (!loraId) return `LoRA: none, so scenes with ${name} use the photos only (Train LoRA below makes one).`;
+  // W23b: a LoRA of no declared role is a plain video LoRA now; the actor's binding no longer applies to it.
+  if (plain) return `LoRA ${loraId}: now a video LoRA used in every render; set its strength in Settings → Models.`;
   if (loaded && !canJoin) return `LoRA ${loraId}: loaded.`; // W6: what is missing is said once, below
   // The LoRA shapes only the segments the actor is in.
   if (loaded) return `LoRA ${loraId}: loaded, so the segments ${name} is in use it, and only those (the app adds the trigger word).`;
@@ -383,6 +385,11 @@ export function deleteActorText(name: string): string {
     `Delete ${name}? Their photos and any LoRA the app trained for them are deleted from this PC. ` +
     "This cannot be undone."
   );
+}
+
+/** Delete's question for a LoRA without an actor (W23b): the same plain words as Delete actor. */
+export function deleteLoraText(loraId: string): string {
+  return `Delete LoRA ${loraId}? Its files are deleted from this PC. This cannot be undone.`;
 }
 
 /** A LoRA without an actor: what restoring it gives, or whose it is. */
