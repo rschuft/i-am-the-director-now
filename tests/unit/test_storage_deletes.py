@@ -176,15 +176,19 @@ def test_delete_all_actors_goes_through_delete_actor_and_a_lora_in_use_is_hidden
             plan = c.get(f"/api/settings/storage/clean/{DELETE_ACTORS}").json()
             labels = [i["label"] for i in plan["items"]]
             assert labels == [f"Ash: 9 photos, LoRA {loras[ash]}", f"Wren: 9 photos, LoRA {loras[wren]}",
-                              "LoRA actor_00000000000000ee-1, without an actor"]  # fmt: skip
+                              "LoRA actor_00000000000000ee-1, without an actor",
+                              "The actors' records in the database (their space is given back)"]  # fmt: skip
             assert plan["bytes"] > 0 and plan["blocked"] is None and plan["confirm"] == "Delete all actors"
-            assert any("installed yourself" in k["label"] for k in plan["kept"])
+            assert plan["kept"] == []  # W28: the models folder is not storage; no kept note names it
             assert len(_cast(c)["actors"]) == 2 and follows == []  # the plan removed nothing
 
             r = c.post("/api/settings/storage/clean", json={"action": DELETE_ACTORS})
             assert r.status_code == 200, r.text
             report = r.json()
-            assert (report["removed"], report["failed"]) == (3, []) and 0 < report["freed"] < plan["bytes"]
+            files = sum(i["bytes"] for i in plan["items"][:3])
+            assert (report["removed"], report["failed"]) == (4, [])
+            shrank = report["database"]["before"] - report["database"]["after"]  # W28: the file shrank
+            assert shrank > 0 and 0 < report["freed"] - shrank < files  # Wren's LoRA, in use, is not freed yet
             assert report["notes"] == [f"LoRA {loras[wren]} is in use by a render: it is hidden now and deleted as "
                                        "soon as the render lets go of it (never offered for Restore)."]  # fmt: skip
             assert follows == [True]  # the models are selected again, as after the Cast's Delete actor
@@ -282,8 +286,10 @@ def test_delete_history_waits_for_rendering_queued_directions_and_an_export_then
     first = [rig.wait_published(_seed(client, prompt=API_SEED).json()["revision"])]
     first.append(rig.wait_published(_direct(client, "set the table")))
     live = rig.wait_published(_seed(client).json()["revision"])
-    # Not history: an uploaded picture no scene used, the Cast, settings and prompt edits.
+    # W28: an uploaded picture no scene has is history too (Delete history removes it); a file being received is
+    # not an upload yet. Not history: the Cast (Delete all actors removes it), settings and prompt edits.
     spare = put(rig.media.uploads_root / "upload_feedfacefeedface.png", b"\x89PNG spare")
+    incoming = put(rig.media.uploads_root / "incoming_0123.bin", b"being received")
     rt.save_preferences({"width": 768, "height": 448, "fps": 24})
     now = "2026-11-28T00:00:00.000+00:00"
     with rt.store._transaction() as db:  # noqa: SLF001 - a cast row as the Cast writes it
@@ -324,15 +330,22 @@ def test_delete_history_waits_for_rendering_queued_directions_and_an_export_then
 
     plan = client.get(f"/api/settings/storage/clean/{DELETE_HISTORY}").json()
     assert plan["blocked"] is None and plan["confirm"] == "Delete history"
-    (item,) = plan["items"]
-    assert item["label"].startswith("2 scenes with their directions, renders and history (")
+    item, loose, records = plan["items"]
+    assert item["label"].startswith("2 scenes with their uploaded pictures, directions, renders and history (")
     assert "1 exported video" in item["label"] and item["label"].endswith("; the scene on screen ends")
-    assert item["bytes"] > 0 and len(rt.scene_list()) == 2  # the plan removed nothing
+    assert loose == {"label": "1 uploaded picture no scene has", "bytes": len(b"\x89PNG spare")}
+    assert records["label"] == "The history's records in the database (their space is given back)"
+    assert item["bytes"] > 0 and records["bytes"] > 0 and len(rt.scene_list()) == 2  # the plan removed nothing
+    # W28: what stays is named only when another clean-up removes it; never the settings.
+    assert plan["kept"] == [{"label": "The Cast: the actors, their photos and LoRAs",
+                             "reason": "Delete all actors removes them"}]  # fmt: skip
 
     r = client.post("/api/settings/storage/clean", json={"action": DELETE_HISTORY})
     assert r.status_code == 200, r.text
     report = r.json()
-    assert (report["removed"], report["failed"]) == (1, []) and report["freed"] == plan["bytes"]
+    shrank = report["database"]["before"] - report["database"]["after"]
+    assert (report["removed"], report["failed"]) == (3, []) and shrank > 0
+    assert report["freed"] == item["bytes"] + loose["bytes"] + shrank
     assert "The scene on screen ended: the page starts fresh." in report["notes"]
     assert report["history"]["kind"] == "all" and report["history"]["ended_scene"] is True
     # A fresh start: no scene, no history; the rows went through the app's own delete of every scene.
@@ -346,9 +359,15 @@ def test_delete_history_waits_for_rendering_queued_directions_and_an_export_then
     published = rig.media.published_root
     assert not any((published / rec.result.bundle_id).exists() for rec in (*first, live))
     assert job.state == "deleted" and not job.path.exists()  # its export went with it
-    # Kept: the spare upload, the Cast, the settings and the prompt files.
-    assert spare.read_bytes() == b"\x89PNG spare" and count("actors") == 1
+    # Every uploaded picture went (the scenes' and the spare one); the file being received, the Cast, the settings and
+    # the prompt files stay.
+    assert not spare.exists() and incoming.read_bytes() == b"being received"
+    assert sorted(f.name for f in rig.media.uploads_root.iterdir()) == ["incoming_0123.bin"]
+    assert count("actors") == 1
     assert rt.load_preferences()["width"] == 768 and _files(rig.settings.config_dir) == config
     assert client.get(f"/api/settings/storage/clean/{DELETE_HISTORY}").json()["items"] == []  # nothing more
+    view = {c["id"]: c for c in client.get("/api/settings/storage").json()["categories"]}
+    assert view["history-records"]["count"] == 0 and view["history-records"]["bytes"] < 4096
+    assert view["uploads"]["count"] == 1 and view["scenes"]["count"] == 0  # the file being received
     # The start state works: a new scene opens.
     rig.wait_published(_seed(client).json()["revision"])

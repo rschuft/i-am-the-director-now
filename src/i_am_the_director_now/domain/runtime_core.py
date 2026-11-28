@@ -252,6 +252,11 @@ class SceneRuntime(
         self._gc_due: str | None = None
         self.gc_last: dict[str, Any] | None = None
         self._deleted_pending: set[str] = set()  # deleted media still kept by a lease or a running job
+        # W28: submissions writing managed uploads now (a loose upload of theirs is never removed), and a database
+        # compaction asked for while something rendered (the timer runs it once nothing does).
+        self._upload_writers = 0
+        self._writers_lock = threading.Lock()
+        self._compact_pending = False
         self._scene_over_ceiling = False  # the last run's verdict, so the log line is written once
         now = iso_utc(wall_clock())
         pruned = self.store.prune_leases(now)

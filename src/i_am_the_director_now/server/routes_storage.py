@@ -75,6 +75,9 @@ def storage_context(rt: Any, exports: Any) -> Any:
         return {**report, "freed": {"files": freed["files"] + files, "bytes": freed["bytes"] + size}}
 
     orphans = tuple(cast.orphan_loras()) if cast is not None and training is not None else ()
+    # W28: the uploads no scene has, the database's usage and its compaction (each a delete's own plan item).
+    loose = getattr(rt, "loose_uploads", None)
+    usage = getattr(rt.store, "usage", None)
     return storage.Context(
         jobs=jobs, actors={a["actor_id"]: a["name"] for a in actors},
         bound=frozenset(a["lora_id"] for a in actors if a["lora_id"]),
@@ -85,7 +88,9 @@ def storage_context(rt: Any, exports: Any) -> Any:
         delete_actor=delete_one if cast is not None else None,
         delete_orphan=delete_orphan if training is not None else None, actors_deleted=actors_deleted,
         history=history, history_busy=history_busy,
-        delete_history=delete_history if hasattr(rt, "delete_history") else None)  # fmt: skip
+        delete_history=delete_history if hasattr(rt, "delete_history") else None,
+        loose_uploads=None if loose is None else loose(), delete_uploads=getattr(rt, "delete_loose_uploads", None),
+        database=None if usage is None else usage(), compact_database=getattr(rt, "compact_database", None))  # fmt: skip
 
 
 def register(app: FastAPI, context: RouteContext) -> None:
@@ -110,7 +115,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         rt = runtime()
         places, ctx = storage_parts(rt)
         started = time.perf_counter()
-        categories = storage.measure(places, scenes=len(rt.store.scene_list()), bound=ctx.bound)
+        categories = storage.measure(places, scenes=len(rt.store.scene_list()), bound=ctx.bound, database=ctx.database)
         return _json({"categories": categories, "tabs": storage.tabs(categories),
                       "measured_ms": round((time.perf_counter() - started) * 1000, 1)})  # fmt: skip
 

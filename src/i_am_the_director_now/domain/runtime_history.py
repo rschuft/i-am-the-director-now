@@ -33,6 +33,7 @@ from i_am_the_director_now.steering.scene_context import SceneContext
 
 
 WAIT_RENDERING = "Wait until rendering finishes: a scene is being made or has directions waiting. Nothing was removed."
+_UPLOAD_FILE = re.compile(r"^(upload_[0-9a-f]{16})\.png$")  # a managed upload (media.gc's pattern)
 
 
 class HistoryMixin:
@@ -101,6 +102,76 @@ class HistoryMixin:
         the scene on screen included, through :meth:`delete` (``all``), refused (``SubmissionRejected``, nothing
         removed) while :meth:`history_busy`. Media a player still holds goes when it lets go (never while held)."""
         return self.delete(DELETE_ALL, idle_only=True)
+
+    # -- W28: uploads no scene has, and the database's space ---------------------------------------------
+
+    def _loose(self) -> list[tuple[Path, int]]:
+        """Managed uploads (``upload_<id>.png``) no scene records (no asset row, or a row whose removal completed)
+        and nothing holds (a player, the scene, a job); inside the lock."""
+        root = Path(self.media.uploads_root)
+        rows = {row["id"]: row["state"] for row in self.store.assets() if row["kind"] == "upload"}
+        held = set(self._holds()[0])
+        found: list[tuple[Path, int]] = []
+        try:
+            entries = sorted(os.scandir(root), key=lambda e: e.name)
+        except OSError:
+            return []
+        for entry in entries:
+            match = _UPLOAD_FILE.match(entry.name)
+            if match is None or entry.is_symlink() or entry.is_junction() or not entry.is_file(follow_symlinks=False):
+                continue
+            asset = f"upload:{match.group(1)}"
+            if rows.get(asset, "deleted") != "deleted" or asset in held:
+                continue
+            try:
+                found.append((Path(entry.path), entry.stat(follow_symlinks=False).st_size))
+            except OSError:
+                continue
+        return found
+
+    def loose_uploads(self) -> dict[str, int]:
+        """What Delete history removes besides the scenes: the uploaded pictures no scene has (a scene start that did
+        not go ahead, a picture left by an earlier build), with their bytes."""
+        with self._lock:
+            found = self._loose()
+        return {"files": len(found), "bytes": sum(size for _, size in found)}
+
+    def delete_loose_uploads(self) -> dict[str, int]:
+        """Remove the uploads :meth:`loose_uploads` lists, through the reclaimer's checked removal (a direct child of
+        the uploads folder, never a link); refused (``SubmissionRejected``) while :meth:`history_busy`. While a
+        submission writes uploads (``runtime_support.writes_uploads``) none is removed: ``kept`` says how many."""
+        with self._lock:
+            self._check_open()
+            if (why := self.history_busy()) is not None:
+                raise SubmissionRejected(why)
+            with self._writers_lock:  # no submission starts writing while this runs
+                found = self._loose()
+                if self._upload_writers:
+                    return {"files": 0, "bytes": 0, "kept": len(found)}
+                files = size = kept = 0
+                for path, n in found:
+                    self.reclaimer.hidden = self.reclaimer.hidden | {path.stem}
+                    outcome, _, _ = self.reclaimer.remove(path, "uploads", label=f"uploads-{path.name}"[:120])
+                    if outcome == "deferred":
+                        kept += 1
+                    else:
+                        files, size = files + 1, size + n
+        return {"files": files, "bytes": size, "kept": kept}
+
+    def compact_database(self) -> dict[str, Any] | None:
+        """Give the space deleted records left in the database back to the disk (``store.compact``), only while
+        nothing renders, waits or is directed and no job reads scene media (:meth:`history_busy`; inside the lock, so
+        none starts meanwhile). Asked while something does: ``deferred``, and the timer compacts once nothing does.
+        Returns the file's bytes before and after (None: closed)."""
+        with self._lock:
+            if self._closed:
+                return None
+            if self.history_busy() is not None:
+                self._compact_pending = True
+                return {"deferred": True, "before": self.store.file_bytes(), "after": self.store.file_bytes()}
+            done = self.store.compact()
+            self._compact_pending = False
+            return {"deferred": False, **done}
 
     def delete(self, kind: str, *, epoch: int | None = None, slot: int | None = None,
                revision: int | None = None, idle_only: bool = False) -> dict[str, Any]:  # fmt: skip

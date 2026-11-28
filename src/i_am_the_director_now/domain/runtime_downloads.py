@@ -45,7 +45,7 @@ from typing import Any, TypeVar
 
 import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
-from i_am_the_director_now.domain.runtime_support import _log
+from i_am_the_director_now.domain.runtime_support import _log, writes_uploads
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.models import downloads as dl
 from i_am_the_director_now.models.downloads import ModelsNeeded
@@ -483,6 +483,7 @@ class DownloadsMixin:
         _log.info("face detection after the detector download: %d photo(s), %d reference picture(s)", photos, pictures)
         return {"photos": photos, "references": pictures}
 
+    @writes_uploads
     def detect_waiting_references(self) -> int:
         """The current scene's reference pictures whose faces no detector looked at (and that the Owner did not pick or
         draw a box in): found now."""

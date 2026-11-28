@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import logging
 import queue
@@ -47,6 +48,24 @@ GC_INTERVAL_S = 60.0
 # A normalized upload is ``<uploads_root>/<upload id>.png``; the id is also its media id (S07).
 UPLOAD_ID_RE = re.compile(r"^upload_[0-9a-f]{16}$")
 _STOP = object()
+
+
+def writes_uploads(method: Callable[..., Any]) -> Callable[..., Any]:
+    """A runtime method that writes managed uploads before the scene takes them (normalized pictures, cut crops):
+    while it runs, Settings > Storage's Delete history removes no upload without a scene (W28: one of these may be
+    its file, written but not yet recorded). The count changes under ``_writers_lock``, which the removal holds."""
+
+    @functools.wraps(method)
+    def counted(self: Any, *args: Any, **kwargs: Any) -> Any:
+        with self._writers_lock:
+            self._upload_writers += 1
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            with self._writers_lock:
+                self._upload_writers -= 1
+
+    return counted
 
 
 MAX_JOB_ERROR_CHARS = 4000

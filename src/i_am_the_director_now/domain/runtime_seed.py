@@ -13,6 +13,7 @@ import i_am_the_director_now.domain.end_hold as end_hold
 import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.domain.runtime_ports import ReferenceUpload
+from i_am_the_director_now.domain.runtime_support import writes_uploads
 from i_am_the_director_now.domain.types import (
     DirectionMode,
     EpochStatus,
@@ -30,6 +31,7 @@ class SeedMixin:
 
     # -- submissions -----------------------------------------------------------------
 
+    @writes_uploads
     def submit_seed(
         self,
         image: Path,

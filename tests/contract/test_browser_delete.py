@@ -131,7 +131,7 @@ def test_delete_dialogs_for_a_segment_a_scene_and_every_scene(edge, clips, tmp_p
         settings.get_by_test_id("storage-clean-delete-history").click()
         dialog = page.get_by_test_id("clean-dialog")
         expect(dialog).to_have_attribute("data-state", "ready", timeout=UI_MS)
-        expect(dialog).to_contain_text("Kept: Uploaded pictures no scene used, the Cast, settings, prompt edits and models")
+        expect(page.get_by_test_id("clean-kept")).to_have_count(0)  # W28: no Cast here; the settings are not named
         expect(dialog).to_contain_text("the scene on screen ends")
         expect(page.get_by_test_id("clean-confirm")).to_have_text("Delete history")
         _shot(page, "delete-all-dialog")

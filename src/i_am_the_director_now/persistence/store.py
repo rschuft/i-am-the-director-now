@@ -36,6 +36,12 @@ critical section (:meth:`save_step` per coordinator step, in one transaction), a
 recovery runs before its lanes start. One connection serves all callers under a lock, so a
 read from an API thread never sees a half-written step.
 
+Space (post-S13 W28): deleted rows leave free pages and the write-ahead log keeps its size, so a delete alone never
+shrinks the file. :meth:`SqliteSceneStore.usage` says about how much of the file the scenes' history and the cast's
+records take and how much deleted rows left; :meth:`SqliteSceneStore.compact` gives that space back (checkpoint,
+``VACUUM``, checkpoint), on the one connection under its lock, so no read or write of this process runs meanwhile.
+The runtime decides when (never while anything renders: ``SceneRuntime.compact_database``).
+
 :meth:`SqliteSceneStore.scene_context` is THE bounded context builder: it rebuilds the director's
 :class:`SceneContext` for an epoch from rows - the latest context revision's summary, its
 constraints and observed facts, and the last four committed direction/outcome pairs - reading
@@ -104,6 +110,11 @@ _LIVE_ASSET_STATES = ("active", "published", "orphan")
 _SHEET_KEY_RE = re.compile(r"^[0-9a-f]{32}$")
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 _CHUNK = 500  # SQL variables per statement
+# W28: the tables that hold the scenes' history (Delete history empties them) and the cast's records (Delete all
+# actors empties them); every other table is the app's own records (settings, launches, the media journal and the
+# delete records that keep media ids unique, LoRA detections, training records, caption drafts).
+HISTORY_TABLES = ("sessions", "scenes", "contexts", "facts", "takes", "scene_references", "reference_descriptions")
+CAST_TABLES = ("actors", "actor_photos", "actor_sheet_views", "actor_sheets")
 
 
 def _utc_now() -> datetime:
@@ -353,6 +364,81 @@ class SqliteSceneStore:
             "journal_mode": self.journal_mode,
             "migration": self.migration.to_json(),
         }
+
+    # -- space (W28) -----------------------------------------------------------------------
+
+    def file_bytes(self) -> int:
+        """The database's bytes on disk: the file and its write-ahead log (in memory: its pages)."""
+        if self.db_path is None:
+            with self._lock:
+                return int(self._conn.execute("PRAGMA page_count").fetchone()[0]) * self._page_size()
+        total = 0
+        for path in (self.db_path, self.db_path.with_name(self.db_path.name + "-wal")):
+            try:
+                total += path.stat().st_size
+            except OSError:
+                continue
+        return total
+
+    def _page_size(self) -> int:
+        return int(self._conn.execute("PRAGMA page_size").fetchone()[0])
+
+    def usage(self) -> dict[str, int]:
+        """About how much of the file each kind of record takes: the pages in use shared out by each table's stored
+        bytes (``history_bytes``: :data:`HISTORY_TABLES`, ``cast_bytes``: :data:`CAST_TABLES`; the rest is the app's
+        own records: settings, launches, the media journal), ``free_bytes`` (what deleted rows left and the write-ahead
+        log: :meth:`compact` returns it), and the counts of history entries and actors."""
+        with self._lock:
+            page = self._page_size()
+            pages = int(self._conn.execute("PRAGMA page_count").fetchone()[0])
+            free_pages = int(self._conn.execute("PRAGMA freelist_count").fetchone()[0])
+            stored: dict[str, int] = {}
+            tables = self._conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'"
+                                        " AND name NOT LIKE 'sqlite_%'").fetchall()  # fmt: skip
+            for (table,) in tables:
+                columns = [row[1] for row in self._conn.execute(f'PRAGMA table_info("{table}")').fetchall()]
+                if not columns:
+                    continue
+                parts = " + ".join(f'COALESCE(LENGTH(CAST("{c}" AS BLOB)), 0)' for c in columns)
+                stored[table] = int(self._conn.execute(f'SELECT COALESCE(SUM({parts}), 0) FROM "{table}"').fetchone()[0])
+            entries = int(self._conn.execute("SELECT COUNT(*) FROM scenes").fetchone()[0])
+            actors = int(self._conn.execute("SELECT COUNT(*) FROM actors").fetchone()[0])
+        used = (pages - free_pages) * page
+        total = sum(stored.values())
+
+        def share(tables: Sequence[str]) -> int:
+            return round(used * sum(stored.get(t, 0) for t in tables) / total) if total else 0
+
+        return {"file_bytes": self.file_bytes(), "history_bytes": share(HISTORY_TABLES),
+                "cast_bytes": share(CAST_TABLES), "free_bytes": max(0, self.file_bytes() - used),
+                "history_entries": entries, "actors": actors}  # fmt: skip
+
+    def compact(self) -> dict[str, Any]:
+        """Give the space deleted rows left back to the disk: the write-ahead log is checkpointed, the file rebuilt
+        (``VACUUM``, its working copy in memory, never in a temp folder) and the log emptied, on this one connection
+        under its lock (no read or write of this process runs meanwhile; a reader in another process, such as the
+        doctor, only delays the log's emptying: ``complete`` False, the next checkpoint finishes it). The caller makes
+        sure nothing renders. Returns the bytes before and after."""
+        with self._lock:
+            self._check_writable()
+            before = self.file_bytes()
+            if self.db_path is not None:
+                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            self._conn.execute("PRAGMA temp_store = MEMORY")
+            try:
+                self._conn.execute("VACUUM")
+            finally:
+                self._conn.execute("PRAGMA temp_store = DEFAULT")
+            busy = 0
+            if self.db_path is not None:
+                busy = int(self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0])
+            return {"before": before, "after": self.file_bytes(), "complete": not busy}
+
+    def _check_writable(self) -> None:
+        if self._closed:
+            raise sqlite3.ProgrammingError("the database is closed")
+        if self._conn.in_transaction:  # never: every transaction ends inside the lock
+            raise sqlite3.OperationalError("a transaction is open")
 
     # -- writes (the runtime's single-writer critical section) ---------------------------
 

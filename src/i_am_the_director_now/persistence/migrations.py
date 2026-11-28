@@ -19,6 +19,7 @@ Statements are plain DDL; nothing here stores media bytes.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -662,6 +663,11 @@ def _recorded_version(conn: sqlite3.Connection) -> int | None:
         return None
     row = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()
     return None if row[0] is None else int(row[0])
+
+
+# The name of a backup :func:`backup_database` writes (``<name>.v<level>-<UTC stamp>.bak``); Settings > Storage
+# shows them (post-S13 W28).
+BACKUP_RE = re.compile(r"^.+\.v\d+-\d{8}T\d{12}Z\.bak$")
 
 
 def backup_database(conn: sqlite3.Connection, db_path: Path, version: int, now: datetime) -> Path:

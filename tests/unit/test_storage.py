@@ -65,7 +65,9 @@ def site(tmp_path: Path):  # noqa: ANN201
     put(p.sheets / "k2.png", 90)
     put(p.logs / "app.log", 15)
     put(p.data / "state.sqlite3", 25)
-    jobs = {JOB_A: {"job_id": JOB_A, "actor_id": "actor_a", "state": "done", "lora_id": "wren-0002",
+    put(p.data / "state.sqlite3.v22-20261127T101500123456Z.bak", 40)  # a backup taken before a migration
+    put(p.data / "notes.bak", 7)  # not a backup the app wrote
+    jobs ={JOB_A: {"job_id": JOB_A, "actor_id": "actor_a", "state": "done", "lora_id": "wren-0002",
                     "finished_at": "2026-11-27T10:00:00"},
             JOB_B: {"job_id": JOB_B, "actor_id": "actor_b", "state": "failed", "lora_id": None},
             JOB_C: {"job_id": JOB_C, "actor_id": "actor_b", "state": "training", "lora_id": None},
@@ -83,12 +85,18 @@ def by_id(categories: list[dict]) -> dict[str, dict]:
 def test_every_category_is_measured_with_its_size_and_count(site) -> None:
     p, _, _ = site
     got = by_id(storage.measure(p, scenes=1))
-    assert list(got) == ["scenes", "exports", "database", "cast", "trained-loras", "orphan-loras", "retired-loras",
-                         "training-results", "lora-references", "logs", "training-leftovers", "previews",
-                         "caches"]  # fmt: skip
+    assert list(got) == ["scenes", "uploads", "exports", "history-records", "database-backups", "cast",
+                         "actor-records", "trained-loras", "orphan-loras", "retired-loras", "training-results",
+                         "lora-references", "logs", "training-leftovers", "previews", "caches"]  # fmt: skip
     # W26: each category sits on its sub-tab, in tab order.
-    assert [c["tab"] for c in got.values()] == ["history"] * 3 + ["actors"] * 6 + ["logs"] + ["caches"] * 3
-    assert (got["scenes"]["bytes"], got["scenes"]["count"], got["scenes"]["unit"]) == (1500, 1, "scenes")
+    assert [c["tab"] for c in got.values()] == ["history"] * 5 + ["actors"] * 7 + ["logs"] + ["caches"] * 3
+    assert (got["scenes"]["bytes"], got["scenes"]["count"], got["scenes"]["unit"]) == (1000, 1, "scenes")
+    # W28: the uploaded pictures are a category of their own; the database file is not one (settings are not
+    # storage): its history and actor records count from its usage, here none was given.
+    assert (got["uploads"]["bytes"], got["uploads"]["count"], got["uploads"]["unit"]) == (500, 1, "pictures")
+    assert got["uploads"]["action"] == storage.DELETE_HISTORY
+    assert got["history-records"]["bytes"] == got["actor-records"]["bytes"] == 0
+    assert (got["database-backups"]["bytes"], got["database-backups"]["count"]) == (40, 1)
     assert (got["exports"]["bytes"], got["exports"]["count"]) == (300, 1)
     assert (got["cast"]["bytes"], got["cast"]["count"], got["cast"]["unit"]) == (250, 2, "actors")
     assert (got["training-leftovers"]["bytes"], got["training-leftovers"]["count"]) == (4 * 410 + 60 + 5, 5)
@@ -101,8 +109,11 @@ def test_every_category_is_measured_with_its_size_and_count(site) -> None:
     assert (got["lora-references"]["bytes"], got["lora-references"]["count"]) == (70, 1)
     assert (got["previews"]["bytes"], got["previews"]["count"], got["previews"]["action"]) == (80, 1, PREVIEWS_CACHES)
     assert (got["caches"]["bytes"], got["caches"]["count"]) == (180, 2)
-    assert (got["logs"]["bytes"], got["database"]["bytes"]) == (15, 25)
+    assert got["logs"]["bytes"] == 15
     assert all(c["purpose"] for c in got.values())
+    # No category, label, purpose or note names the settings, the prompt edits or the models folder (W28).
+    words = " ".join(f"{c['label']} {c['purpose']} {c['note'] or ''}" for c in got.values()).lower()
+    assert not any(w in words for w in ("setting", "prompt edit", "override", "models folder", "model file"))
     # A missing folder is zero, not an error.
     empty = Places(*(p.media.parent / "nothing" / n for n in ("m", "c", "t", "tr", "l", "d")))
     assert all(c["bytes"] == 0 and c["count"] == 0 for c in storage.measure(empty, scenes=0))
@@ -176,7 +187,8 @@ def test_no_cleanup_touches_a_scene_the_cast_the_logs_or_the_database(site) -> N
     for action in (TRAINING_LEFTOVERS, RETIRED_LORAS, PREVIEWS_CACHES):  # the W7 cleanups (W26's delete on purpose)
         storage.run(action, p, ctx)
     after = {c["id"]: c["bytes"] for c in storage.measure(p, scenes=1)}
-    for kept in ("scenes", "exports", "cast", "trained-loras", "lora-references", "logs", "database"):
+    for kept in ("scenes", "uploads", "exports", "cast", "trained-loras", "lora-references", "logs",
+                 "database-backups"):  # fmt: skip
         assert after[kept] == before[kept], kept
     assert (p.media / "published" / "e0001-r000001-opening" / "anchor.png").is_file()
     with pytest.raises(KeyError):

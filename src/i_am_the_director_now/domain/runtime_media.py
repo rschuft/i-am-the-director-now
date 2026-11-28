@@ -163,6 +163,16 @@ class MediaMixin:
                 if self._deleted_pending:
                     self._deleted_pending = self._still_retiring(self._deleted_pending)
             self._finish_lora_deletes()
+            if self._compact_pending:  # W28: a delete asked for it while something rendered
+                self._compact_later()
+
+    def _compact_later(self) -> None:
+        """The database compaction a delete asked for while something rendered, once nothing does (W28). A failure is
+        reported, never fatal (retried at the next tick)."""
+        try:
+            self.compact_database()
+        except Exception as exc:  # noqa: BLE001 - the scene goes on; the file only keeps its size
+            self.faults.append(f"compacting the database: {type(exc).__name__}: {exc}"[:1000])
 
     def _finish_lora_deletes(self) -> None:
         """W23: the trained LoRAs deleted while their files were in use go as soon as the files are let go (a render

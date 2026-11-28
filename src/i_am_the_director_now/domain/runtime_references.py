@@ -12,6 +12,7 @@ from typing import Any
 import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.cast import geometry as geo
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
+from i_am_the_director_now.domain.runtime_support import writes_uploads
 from i_am_the_director_now.domain.types import (
     ReferenceCrop,
     ReferenceImage,
@@ -194,6 +195,7 @@ class ReferencesMixin:
             self._drop_files([*(self._files_of(new) if new is not None else ()), *files])
             raise
 
+    @writes_uploads
     def add_reference(self, source: Path, label: str, role: str, *, position: int | None = None) -> ReferenceImage:
         """Add a reference image to the current scene (from its next revision on)."""
         self._check_open()
@@ -236,6 +238,7 @@ class ReferencesMixin:
         lora = material.lora_id if material.lora_id in loaded else None
         return dataclasses.replace(image, actor_id=material.actor_id, views=material.views, lora_id=lora)
 
+    @writes_uploads
     def add_actor_reference(self, actor_id: str, *, position: int | None = None) -> ReferenceImage:
         """Fill a subject slot of the current scene from a cast actor (from its next revision on)."""
         self._check_open()
@@ -295,6 +298,7 @@ class ReferencesMixin:
         lora = next((x for x in getattr(bundle, "cast_loras", ()) if x.id == lora_id), None)
         return miu.video_strength_control(ctx.picks(), lora_id, {lora_id: actor_id}, getattr(lora, "file_strength", None))
 
+    @writes_uploads
     def replace_reference(self, ref_id: str, source: Path) -> ReferenceImage:
         """Replace a reference's image (it keeps its slot, label and role)."""
         self._check_open()
@@ -310,6 +314,7 @@ class ReferencesMixin:
         updated = self._change_references("replace", lambda now: refs.replaced(now, ref_id, new), new)
         return next(r for r in updated if r.ref_id == new.ref_id)
 
+    @writes_uploads
     def pick_reference_person(self, ref_id: str, *, face: int | None = None,
                               box: dict[str, Any] | None = None) -> ReferenceImage:  # fmt: skip
         """Choose the person a subject's picture is for: a face found in it (``face``) or a box drawn on it (``box``,

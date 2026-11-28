@@ -257,11 +257,17 @@ Nothing here is committed; `.venv\` and `.local\` are Git-ignored.
 - **Scenes** are kept under a 2 GiB ceiling. The current scene, everything the player holds and the
   render in progress are always kept; older scenes' videos go first, oldest first, and their history
   stays. Cleanup never touches models, the Cast, training, settings or logs.
-- **Settings → Storage** measures every kind of file the app writes and offers three cleanups:
-  *training leftovers*, *retired LoRA versions*, and *previews and caches*. Each lists what goes and the
-  space it frees before you confirm. An actor's current LoRA and anything in use are never removed.
-- **Delete** in Scenes or History removes those scenes or segments and frees their space at once;
-  *Delete all scenes* keeps the Cast, LoRAs, settings and models.
+- **Settings → Storage** measures your work and what it leaves behind, one sub-tab per kind: *Actors &
+  LoRAs*, *Scenes & history*, *Logs*, *Caches & leftovers*. Settings, prompt edits and models are
+  configuration, not storage: Storage never lists them. Each clean-up lists what goes and the space it
+  frees before you confirm: *Delete all actors*, *Remove retired LoRA versions*, *Delete history*,
+  *Delete logs*, *Clear previews and caches*, *Remove finished trainings' leftovers*. An actor's current
+  LoRA (outside *Delete all actors*) and anything in use are never removed.
+- **Delete history** removes every scene with its directions, renders, exports and every uploaded
+  picture, and gives the database's space back (the file shrinks). It waits while anything renders or
+  is queued. What stays: your settings, and what another clean-up removes (the Cast, previews), plus the
+  database backups an update made.
+- **Delete** in Scenes or History removes those scenes or segments and frees their space at once.
 
 ## Update
 
