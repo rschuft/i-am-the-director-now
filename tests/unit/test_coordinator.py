@@ -588,7 +588,7 @@ def test_events_are_strictly_ordered_and_runs_are_deterministic() -> None:
     assert seqs == list(range(1, len(seqs) + 1))
 
 
-def test_the_appearance_anchor_is_committed_once_and_changes_only_as_requested() -> None:
+def test_the_scene_description_is_committed_with_each_direction_and_requested_only_when_it_changes() -> None:
     sim = Sim()
     literal_ready(sim)
     assert sim.c.snapshot().context.appearance == ""
@@ -608,13 +608,17 @@ def test_the_appearance_anchor_is_committed_once_and_changes_only_as_requested()
     assert (ctx.appearance, ctx.appearance_origin, ctx.appearance_revision) == (anchor, "observed", r1)
     record = sim.c.snapshot().record(r1)
     assert (record.appearance, record.appearance_origin) == (anchor, "observed")
-    assert record.resolved_prompt.startswith(anchor)  # what LTX renders starts with it verbatim
-    step("she nods", anchor, "kept")
+    # W22: the record keeps the user's words, the director's description and the prompt apart.
+    assert (record.instruction, record.resolved_prompt) == ("she smiles", f"{anchor} Resolved: she smiles.")
+    step("she nods", anchor, "kept")  # the director failed: the scene keeps its description
     assert sim.c.snapshot().context.appearance_revision == r1  # kept, not rewritten
-    r3 = step("she puts on a red coat", coat, "requested")
+    r3 = step("she looks up", anchor.replace("sits", "is seated"), "observed")  # an observed one is committed too
     ctx = sim.c.snapshot().context
-    assert (ctx.appearance, ctx.appearance_origin, ctx.appearance_revision) == (coat, "requested", r3)
-    assert "changed as requested by the user's direction at revision" in ctx.render()
+    assert (ctx.appearance_origin, ctx.appearance_revision) == ("observed", r3) and "is seated" in ctx.appearance
+    r4 = step("she puts on a red coat", coat, "requested")
+    ctx = sim.c.snapshot().context
+    assert (ctx.appearance, ctx.appearance_origin, ctx.appearance_revision) == (coat, "requested", r4)
+    assert "changed as the user's direction at revision" in ctx.render()
     assert ctx.observed == ()  # a requested change is never an observed fact
 
 

@@ -30,6 +30,7 @@ import { StoragePanel } from "./Storage";
 import { SETTINGS_TABS, nextTab, rememberTab, rememberedTab, type SettingsTab } from "./settingsTabs";
 import { ModelsInUseSection } from "./ModelsInUse";
 import { splitNote } from "./partRules";
+import { outdatedNote, promptState, restoreTitle } from "./promptRules";
 import { IDENTITY_HOLD_CAVEAT, choosableMechanisms, identityHoldNote } from "./referenceRules";
 import { NEXT_SCENE_NOTE } from "./sceneModelRules";
 import { toneHoldCaveat, toneHoldNote } from "./toneRules";
@@ -491,6 +492,7 @@ function PromptEditor({ prompt, onSaved }: { prompt: PromptSetting; onSaved: (p:
   useEffect(() => setText(prompt.text), [prompt.text]);
 
   const dirty = text !== prompt.text;
+  const outdated = outdatedNote(prompt);
   const tooLong = text.length > prompt.max_chars;
   const empty = text.trim() === "";
 
@@ -515,13 +517,29 @@ function PromptEditor({ prompt, onSaved }: { prompt: PromptSetting; onSaved: (p:
       <div className="prompt-head">
         <strong>{prompt.label}</strong>
         <span className={`pill ${prompt.edited ? "pill-edited" : ""}`} data-testid={`prompt-${prompt.id}-state`}>
-          {prompt.edited ? "edited" : "original"}
+          {promptState(prompt)}
         </span>
         <span className="muted prompt-sha" title={`SHA-256 ${prompt.sha256}`}>
           {prompt.sha256.slice(0, 12)}
         </span>
       </div>
       <p className="field-note">{prompt.description}</p>
+      {outdated && (
+        <div className="prompt-outdated" data-testid={`prompt-${prompt.id}-outdated`}>
+          <p className="field-note">{outdated}</p>
+          <details>
+            <summary>Show your saved edit</summary>
+            <textarea
+              className="prompt-text"
+              data-testid={`prompt-${prompt.id}-outdated-text`}
+              value={prompt.outdated_text ?? ""}
+              rows={6}
+              readOnly
+              aria-label={`${prompt.label}: your saved edit`}
+            />
+          </details>
+        </div>
+      )}
       <textarea
         className="prompt-text"
         data-testid={`prompt-${prompt.id}-text`}
@@ -543,6 +561,7 @@ function PromptEditor({ prompt, onSaved }: { prompt: PromptSetting; onSaved: (p:
           type="button"
           className="secondary small"
           data-testid={`prompt-${prompt.id}-restore`}
+          title={restoreTitle(prompt)}
           disabled={busy || (!prompt.edited && !dirty)}
           onClick={() =>
             dirty && !prompt.edited ? setText(prompt.text) : void run(() => restorePrompt(prompt.id), "Restored the original.")

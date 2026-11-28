@@ -5,22 +5,16 @@ Every built-in text the application sends to a model, and whether it is editable
 =====================  ==================================================================  ==========
 Prompt                 Sent to / where                                                     Editable
 =====================  ==================================================================  ==========
-director system        CPU director, system turn of every request                          yes
-                       (``config/director.system.default.md``)
-appearance request     CPU director, the scene's appearance description request            yes
-                       (:data:`~.director.APPEARANCE_TASK`)
-opening / continuation CPU director, the mode switch after the system prompt; the scene    no
-task text              description shown once as something the video model already has,
-                       and the closing "never write the scene description again" sentence
-                       (:func:`~.director.opening_task_text`, ``continuation_task_text``)
-direction notes        CPU director: new person / changed look / changed light / camera    no
-                       move notes asking for one typed line, and the nobody note
-                       (:func:`~.director.direction_notes`)
-constant sentences     LTX: the static-camera pair and the closing shot the application    no
-                       appends after the director's action
-                       (:func:`~.director.with_constants`)
+director system        CPU director, system turn of every request: the guidance and the    yes
+                       reply form (``config/director.system.default.md``)
+appearance request     CPU director, the description request of the opening's upload and   yes
+                       of each Cast picture (:data:`~.director.APPEARANCE_TASK`)
+opening / continuation CPU director, the mode switch after the system prompt with the      no
+task text              context: the scene description, the recent directions, the Cast
+                       and Face only (:func:`~.director.opening_task_text`,
+                       ``continuation_task_text``, ``cast_block``)
 reference user turns   CPU director: describe one reference image by its role (I4)         no
-                       (:data:`~.director.DESCRIBE_TEXT`), and the labels note
+                       (:data:`~.director.DESCRIBE_TEXT`)
 user-turn labels       CPU director: "Seed prompt (the user's exact words)", "Direction"   no
 scene context labels   CPU director: requested / observed provenance labels                no
 direction split        CPU director: split a direction into its beats (no
@@ -28,14 +22,16 @@ direction split        CPU director: split a direction into its beats (no
 =====================  ==================================================================  ==========
 
 The non-editable texts are contracts with code, not style: the task texts switch the system
-prompt's modes by name and present the description the application prepends verbatim; the
-direction notes promise output the application parses (one typed line, ``New person:`` /
-``Changed look:`` / ``Changed light:``, split off and applied to the description); the appearance
-request's reply form (``People: N``, one sentence per person, ``Place:``) is parsed too, and an
-edited request that drops it is handled as free prose; the constant sentences are the
-application's own (static camera unless a move is asked for or written, the closing shot of the
-typed people); the labels keep the requested/observed separation (architecture). The literal
-fallback has no wording of its own: it renders the user's words as typed.
+prompt's modes by name and hand the director its context (the scene description as the scene's
+state, never text the application pastes into a prompt); the labels keep the requested/observed
+separation (architecture). The director system prompt defines the reply the application parses
+(W22: ``Changes:``, the scene description ``People: N`` / one sentence per person / ``Place:``, and
+``Prompt:``; :func:`~.director.parse_direction_reply`), so an edit must keep those labels
+(:data:`~.director.REPLY_FORM_LABELS`): a stored edit without them was written for the earlier form,
+and the shipped default is used instead while the edit stays saved and the Settings window says so
+(:attr:`~.prompt_loader.PromptLoader.outdated`). The appearance request's reply form (``People: N``,
+one sentence per person, ``Place:``) is parsed too, and an edited request that drops it is handled as
+free prose. The literal fallback has no wording of its own: it renders the user's words as typed.
 
 Each editable prompt is a :class:`~.prompt_loader.PromptLoader`: the shipped default in the
 repository and an optional edit file under ``.local/config/``; without the file it follows the
@@ -49,7 +45,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from i_am_the_director_now.steering.director import APPEARANCE_TASK
+from i_am_the_director_now.steering.director import APPEARANCE_TASK, REPLY_FORM_LABELS
 from i_am_the_director_now.steering.prompt_loader import MAX_PROMPT_CHARS, PromptLoader, PromptRevision
 
 DIRECTOR_SYSTEM = "director_system"
@@ -64,15 +60,18 @@ class PromptSpec:
     description: str
     file_name: str  # the edit file under .local/config/
     max_chars: int
+    required: tuple[str, ...] = ()  # the reply form's labels an edit must name (PromptLoader.required)
 
 
 SPECS: tuple[PromptSpec, ...] = (
     PromptSpec(
         DIRECTOR_SYSTEM,
         "Director system prompt",
-        "The CPU director's policy: how it turns your words and the current frame into an LTX prompt.",
+        "The CPU director's policy and reply form: how it turns your words, the current frame and the scene into "
+        "the updated scene description and the LTX prompt. Keep the reply form's labels.",
         "director.system.md",
         MAX_PROMPT_CHARS,
+        REPLY_FORM_LABELS,
     ),
     PromptSpec(
         APPEARANCE_REQUEST,
@@ -106,7 +105,7 @@ class PromptCatalog:
         }
         return cls({
             s.id: PromptLoader(defaults[s.id], None if config_dir is None else Path(config_dir) / s.file_name,
-                               max_chars=s.max_chars)
+                               max_chars=s.max_chars, required=s.required)
             for s in SPECS
         })  # fmt: skip
 
@@ -135,8 +134,10 @@ class PromptCatalog:
         return self.loader(prompt_id).current()
 
     def view(self, prompt_id: str) -> dict[str, Any]:
-        """What the Settings window shows for one prompt (no paths)."""
+        """What the Settings window shows for one prompt (no paths). ``outdated``: the saved edit was written for an
+        earlier reply form, so ``text`` is the default in effect and ``outdated_text`` the edit, kept as saved."""
         spec, loader = self.spec(prompt_id), self.loader(prompt_id)
+        outdated_text = loader.outdated_text()
         current = loader.current()
         return {
             "id": spec.id,
@@ -150,6 +151,9 @@ class PromptCatalog:
             "editable": loader.active_path is not None,
             "max_chars": spec.max_chars,
             "error": loader.last_error,
+            "outdated": outdated_text is not None,
+            "outdated_text": outdated_text,
+            "required": list(spec.required),
         }
 
     def views(self) -> list[dict[str, Any]]:

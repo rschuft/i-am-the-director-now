@@ -11,8 +11,11 @@ import pytest
 
 from i_am_the_director_now.steering import clothing
 from i_am_the_director_now.steering.director import (
+    DESCRIBE_SCENE_TEXT,
     DESCRIBE_TEXT,
+    FACE_ONLY_NOTE,
     FACE_ONLY_ROLE,
+    AnchorRef,
     Director,
     DirectorReference,
     MemoryDescriptionCache,
@@ -20,6 +23,8 @@ from i_am_the_director_now.steering.director import (
     references_sha256,
 )
 from i_am_the_director_now.steering.prompt_loader import PromptLoader
+from i_am_the_director_now.steering.scene_context import SceneContext
+from tests.unit.director_replies import reply
 
 from .test_references import Script, _png
 
@@ -115,25 +120,83 @@ def test_face_only_asks_its_own_request_and_the_code_rule_removes_what_the_reply
     on = (DirectorReference(1, "subject", "Wren", picture, sha, face_only=True),)
     cache = MemoryDescriptionCache()
 
+    def cast() -> str:
+        return transport.calls[-1]["messages"][1]["content"][1]["text"]
+
     dressed = director.resolve_opening(frame, "she looks up", prompt_sha, references=off, descriptions=cache)
-    assert transport.describe_calls() == [f"Task: {DESCRIBE_TEXT['subject']}"]
-    assert "yellow raincoat" in dressed.appearance and clothing.mentions_clothing(dressed.appearance)
+    assert transport.describe_calls() == [f"Task: {DESCRIBE_SCENE_TEXT}", f"Task: {DESCRIBE_TEXT['subject']}"]
+    assert "yellow raincoat" in cast() and "Face only" not in cast()
 
     transport.calls.clear()
     face = director.resolve_opening(frame, "she looks up", prompt_sha, references=on, descriptions=cache)
     # Its own request (the reply above was cached for the other one) ...
-    assert transport.describe_calls() == [f"Task: {DESCRIBE_TEXT[FACE_ONLY_ROLE]}"]
+    assert transport.describe_calls() == [f"Task: {DESCRIBE_SCENE_TEXT}", f"Task: {DESCRIBE_TEXT[FACE_ONLY_ROLE]}"]
     assert "leave out everything they wear" in DESCRIBE_TEXT[FACE_ONLY_ROLE]
-    # ... and, although the scripted reply names the raincoat, the code rule leaves only the person.
-    assert face.appearance == ("Wren: A young woman with a slim build, fair freckled skin and shoulder-length curly red "
-                               "hair, wearing round glasses.")  # fmt: skip
-    assert not clothing.mentions_clothing(face.appearance) and "yellow" not in face.appearance
-    assert face.prompt.startswith(face.appearance) and not clothing.mentions_clothing(face.appearance)
-    # The two are different sets (a switch composes the description again) and are cached apart.
+    # ... and, although the scripted reply names the raincoat, the Cast the director gets is the person only, and
+    # the director is told she is Face only.
+    assert ("Wren: A young woman with a slim build, fair freckled skin and shoulder-length curly red hair, wearing "
+            "round glasses.") in cast()  # fmt: skip
+    assert "raincoat" not in cast() and "yellow" not in cast() and FACE_ONLY_NOTE.format(names="Wren") in cast()
+    # The two are different sets and are cached apart.
     assert face.appearance_references == references_sha256(on) != dressed.appearance_references
     transport.calls.clear()
-    again = director.resolve_opening(frame, "she nods", prompt_sha, references=on, descriptions=cache)
-    assert transport.describe_calls() == [] and again.appearance == face.appearance
+    director.resolve_opening(frame, "she nods", prompt_sha, references=on, descriptions=cache)
+    assert transport.describe_calls() == [f"Task: {DESCRIBE_SCENE_TEXT}"]
+
+
+WREN_ON = "Wren: A young woman with freckles and curly red hair, wearing round glasses and a {coat}."
+WREN_PROMPT = ("Wren, a young woman with freckles and curly red hair, wearing round glasses and a {coat}, stands in a "
+               "hallway. She looks up at the ceiling, then lowers her gaze and smiles. Her face has no glasses on in "
+               "the dim light, and she does not wear glasses. The camera holds still. Soft hallway hum.")
+
+
+def test_the_backstop_takes_a_garment_only_her_picture_shows_out_of_the_description_and_the_prompt(wren) -> None:
+    """W22: the director-led reply keeps the Owner's two Face only rules: no garment from her Cast picture, no "no
+    glasses" mention, in the scene description and in the prompt."""
+    director, transport, picture, sha, frame = wren
+    on = (DirectorReference(1, "subject", "Wren", picture, sha, face_only=True),)
+    prompt_sha = director._prompts.current().sha256
+    transport.reply = reply(WREN_PROMPT.format(coat="bright yellow raincoat"),
+                            persons=(WREN_ON.format(coat="bright yellow raincoat"),), place="A narrow hallway.")
+    result = director.resolve_opening(frame, "she looks up and smiles", prompt_sha, references=on)
+    assert result.enhanced, result.failure_reason
+    # The raincoat is in her picture (its raw description) only: neither the hallway frame nor the words name it.
+    assert "raincoat" not in result.appearance and "raincoat" not in result.prompt
+    assert "round glasses" in result.appearance and "curly red hair" in result.prompt
+    assert "no glasses" not in result.prompt and "does not wear glasses" not in result.prompt  # the glasses rule
+    assert "She looks up at the ceiling" in result.prompt and result.prompt.endswith("Soft hallway hum.")
+
+
+def test_the_backstop_keeps_a_garment_the_scene_or_the_users_words_give_her(wren) -> None:
+    director, transport, picture, sha, frame = wren
+    on = (DirectorReference(1, "subject", "Wren", picture, sha, face_only=True),)
+    prompt_sha = director._prompts.current().sha256
+    transport.reply = reply(WREN_PROMPT.format(coat="red raincoat"), persons=(WREN_ON.format(coat="red raincoat"),),
+                            place="A narrow hallway.", changes="look")  # fmt: skip
+    ctx = SceneContext(epoch=1, context_revision=2, anchor_revision=1, appearance="People: 1\nWren: A woman.\n"
+                       "Place: A hallway.", appearance_origin="observed", appearance_revision=1)  # fmt: skip
+    asked = director.resolve_direction(AnchorRef("a1", frame, 1), "she changes into a red raincoat", ctx, prompt_sha,
+                                       references=on)  # fmt: skip
+    assert "red raincoat" in asked.appearance and "red raincoat" in asked.prompt  # the user's words give it to her
+    assert asked.appearance_origin == "requested" and asked.changes == ("look",)
+    # Without Face only nothing is taken out (the director's text is sent as written).
+    off = (DirectorReference(1, "subject", "Wren", picture, sha),)
+    transport.reply = reply(WREN_PROMPT.format(coat="bright yellow raincoat"),
+                            persons=(WREN_ON.format(coat="bright yellow raincoat"),), place="A narrow hallway.")
+    plain = director.resolve_opening(frame, "she looks up and smiles", prompt_sha, references=off)
+    assert plain.prompt == WREN_PROMPT.format(coat="bright yellow raincoat")
+
+
+@pytest.mark.parametrize(("text", "garments", "kept"), [
+    ("She wears a bright yellow raincoat and smiles.", {"raincoat"}, ""),
+    ("A woman with red hair, wearing a yellow raincoat over a grey hoodie.", {"raincoat"},
+     "A woman with red hair."),  # the phrase the raincoat continues goes with it
+    ("A woman with red hair, in a red coat. The camera holds still.", {"raincoat"},
+     "A woman with red hair, in a red coat. The camera holds still."),
+    ("A woman with red hair and a yellow raincoat. Soft rain falls.", {"raincoat"}, "A woman with red hair. Soft rain falls."),
+])
+def test_without_garments_takes_out_only_the_named_garments(text, garments, kept) -> None:
+    assert clothing.without_garments(text, garments) == kept
 
 
 def test_a_face_only_description_with_nothing_left_names_the_person_only() -> None:

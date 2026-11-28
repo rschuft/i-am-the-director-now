@@ -30,6 +30,7 @@ from i_am_the_director_now.steering.director import Director, DirectorResult, Di
 from i_am_the_director_now.steering.llama_server import ChatReply
 from i_am_the_director_now.steering.prompt_loader import PromptLoader
 from i_am_the_director_now.steering.scene_context import SceneBeat
+from tests.unit.director_replies import description, reply
 
 GPU = "ltx25-distilled@0123456789ab"
 LEGACY = recipe.SEGMENT_FRAMES  # post-S13 D6: these scenes pin the pre-D6 length (tests/unit/test_length_parts.py covers D6)
@@ -474,7 +475,9 @@ def test_a_driver_defect_on_a_lane_is_surfaced_and_the_lane_survives(rig) -> Non
 # --- restart recovery (S10) ------------------------------------------------------------------
 
 SITS = "she sits down and looks out the window"
-GOOD_REPLY = "In the same steady shot, the person moves calmly and naturally, with soft room sounds, then settles."
+GOOD_PROMPT = "In the same steady shot, the person moves calmly and naturally, with soft room sounds, then settles."
+# W22: the reply form (what changes, the scene description, the prompt).
+GOOD_REPLY = reply(GOOD_PROMPT, persons=("A person in a grey sweater.",), place="A dim cafe with a round table.")
 A1 = "e0001-r000002-action"
 
 
@@ -806,7 +809,8 @@ def test_an_adopted_bundle_commits_the_appearance_anchor_its_direction_wrote(tmp
         r2 = rt.submit_instruction("set the table")
         rt.wait_until(lambda _: bool(rt.faults), TIMEOUT)
         written = rt.store.load_record(r2)
-        assert written.appearance_origin == "observed" and written.resolved_prompt.startswith(written.appearance)
+        assert written.appearance_origin == "observed" and written.resolved_prompt == GOOD_PROMPT
+        assert written.appearance == description(("A person in a grey sweater.",), "A dim cafe with a round table.")
         rt.faults.clear()
     finally:
         rt.close()
@@ -817,8 +821,9 @@ def test_an_adopted_bundle_commits_the_appearance_anchor_its_direction_wrote(tmp
         assert (ctx.appearance, ctx.appearance_origin, ctx.appearance_revision) == (written.appearance, "observed", r2)
         calls = len(site.director.payloads)
         rec3 = _published(rt, rt.submit_instruction(SITS))
-        assert len(site.director.payloads) == calls + 1  # the anchor exists: no second description
-        assert rec3.appearance_origin == "kept" and rec3.resolved_prompt.startswith(written.appearance)
+        assert len(site.director.payloads) == calls + 1  # the scene has its description: no description request
+        assert written.appearance in site.director.payloads[-1]["messages"][0]["content"]  # given as context
+        assert rec3.appearance_origin == "kept" and rec3.resolved_prompt == GOOD_PROMPT  # its reply changes nothing
     finally:
         rt.close()
 
@@ -829,18 +834,20 @@ COAT = "she puts on a red coat"
 OLD_LOOK = "One woman sits at a round table in a dim cafe. She wears a grey sweater."
 NEW_LOOK = "One woman sits at a round table in a dim cafe. She wears a red coat."
 COAT_ACTION = "She slips her arms into the coat and buttons it slowly, with soft fabric sounds, then settles."
+COAT_PROMPT = f"{NEW_LOOK} {COAT_ACTION} The camera holds still."
 
 
 class ChangingDirector(ComposingDirector):
-    """The real Director; the model describes OLD_LOOK and answers COAT with an appearance update."""
+    """The real Director; the model describes OLD_LOOK and answers COAT with a changed look (its Changes line)."""
 
     def chat(self, payload, timeout_s):
         self.payloads.append(payload)
         text = payload["messages"][1]["content"][1]["text"]
-        if "fixed appearance description" in text:
+        if "appearance description mode" in text:
             return ChatReply(OLD_LOOK, "stop", {}, None)
         if COAT in text:
-            return ChatReply(f"Updated appearance: {NEW_LOOK}\n\n{COAT_ACTION}", "stop", {}, None)
+            return ChatReply(reply(COAT_PROMPT, persons=("A woman wears a red coat.",), place="A dim cafe.",
+                                   changes="look"), "stop", {}, None)  # fmt: skip
         return ChatReply(GOOD_REPLY, "stop", {}, None)
 
 
@@ -912,7 +919,7 @@ def test_a_requested_appearance_change_renders_unguided_then_becomes_the_referen
         r3 = _published(rt, rt.submit_instruction(COAT))
         r4 = _published(rt, rt.submit_instruction(SITS))
         assert (r2.appearance_origin, r3.appearance_origin, r4.appearance_origin) == ("observed", "requested", "kept")
-        assert r3.resolved_prompt.startswith(NEW_LOOK)
+        assert r3.resolved_prompt == COAT_PROMPT and "red coat" in r3.appearance
         c2, c3, c4 = _continuations(site.renderer)
         a0 = site.media.published_root / r1.result.bundle_id / "anchor.png"
         coat = site.media.published_root / r3.result.bundle_id / "anchor.png"

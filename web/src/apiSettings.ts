@@ -66,6 +66,12 @@ export interface PromptSetting {
   editable: boolean;
   max_chars: number;
   error: string | null;
+  /** W22: the saved edit was written for an earlier reply form: the default is in effect, the edit is kept. */
+  outdated: boolean;
+  /** The kept text of an outdated edit (null: none). */
+  outdated_text: string | null;
+  /** The reply form's labels an edit must keep (empty: any valid text). */
+  required: string[];
 }
 
 /** One identity-hold mechanism: the reference sheet (IC-LoRA Ingredients) or the MSR adapter. */

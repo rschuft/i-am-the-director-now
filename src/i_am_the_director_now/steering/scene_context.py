@@ -5,20 +5,14 @@ summary, user-stated constraints, visually observed facts with their confidence,
 last few accepted direction/outcome pairs. *Requested* and *observed* stay distinct
 fields and render under separate labels; nothing here promotes a request to a fact.
 
-The scene's APPEARANCE ANCHOR is one fixed description of the visible people (face, build,
-hair, age impression as seen, clothing) and the setting, written once by the director from the
-opening image and included verbatim in every LTX prompt of the scene, so the director never
-re-describes (and gradually rewrites) what it sees in a drifting frame. It changes only when a
-direction explicitly changes appearance, clothing or setting; that update is recorded as
-``requested`` (by that revision), the first description as ``observed`` (a visual description,
-probabilistic like every observation).
-
-Scene references: when the user supplied reference images, the anchor is composed of
-one short description per reference, labelled with the user's label ("Anna: ...; Ben: ...", the
-background reference as the setting), and :attr:`SceneContext.appearance_references` holds the
-fingerprint of the reference set it was composed from (:func:`reference_set_sha256`); a later change
-of the set makes the next direction compose it again. Empty: the anchor was written the original way
-(from the scene's opening image, the implicit reference 1).
+The SCENE DESCRIPTION (:attr:`SceneContext.appearance`) is the scene's state: who is in it, how each person looks,
+the place and the light, in the director's reply form (``People: N``, one sentence per person, ``Place:``). Since W22
+the director writes it with every direction (keeping what the direction does not change) and the next direction gets
+it as context; the application never pastes it into an LTX prompt. A description a direction changed is recorded as
+``requested`` (by that revision); the first one, written from the opening image, as ``observed`` (a visual description,
+probabilistic like every observation); a direction that changes nothing keeps it as it is.
+:attr:`SceneContext.appearance_references` holds the fingerprint of the Cast (the reference set,
+:func:`reference_set_sha256`) the director was given when it wrote it ("": none).
 
 This type enforces the memory budget so a caller cannot exceed the director's context
 window. It is persisted as rows, not as model context (S10, :mod:`...persistence.store`):
@@ -39,10 +33,11 @@ COMMITTED = "committed"  # the outcome of a request whose render was accepted (n
 MAX_SUMMARY_CHARS = 2800  # ~700 tokens
 MAX_ITEMS = 8
 MAX_ITEM_CHARS = 240
-MAX_APPEARANCE_CHARS = 900  # ~200 tokens: a few sentences (one description)
-# A scene's anchor composed of labelled reference descriptions may be longer; an anchor
-# written the original way is one description and never exceeds MAX_APPEARANCE_CHARS.
+MAX_APPEARANCE_CHARS = 900  # ~200 tokens: a few sentences (one image's description)
+# The Cast's composed descriptions (director.compose_reference_appearance) share this bound.
 MAX_SCENE_APPEARANCE_CHARS = 1200
+# A scene description the director writes with a direction (the reply form, several people) stays within this bound.
+MAX_DESCRIPTION_CHARS = 1600
 APPEARANCE_OBSERVED = "observed"  # described by the director from the scene's opening image
 APPEARANCE_REQUESTED = "requested"  # changed because a direction explicitly asked for it
 
@@ -64,6 +59,12 @@ def reference_key(sha256: str, face_only: bool) -> str:
 
 def _clip(text: str, limit: int) -> str:
     text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _clip_lines(text: str, limit: int) -> str:
+    """:func:`_clip` that keeps the line breaks (a scene description's reply form: People, the people, Place)."""
+    text = "\n".join(" ".join(line.split()) for line in text.splitlines() if line.strip())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
@@ -90,20 +91,19 @@ class SceneContext:
     user_constraints: tuple[str, ...] = ()
     observed: tuple[ObservedFact, ...] = ()
     recent_beats: tuple[SceneBeat, ...] = field(default_factory=tuple)
-    appearance: str = ""  # the scene's appearance anchor ("" = none yet)
+    appearance: str = ""  # the scene description ("" = none yet)
     appearance_origin: str = ""  # APPEARANCE_OBSERVED | APPEARANCE_REQUESTED ("" with no anchor)
     appearance_revision: int = 0  # the revision whose direction wrote it
-    # The reference set the anchor was composed from (reference_set_sha256). "": written
-    # the original way, from the scene's opening image (no references supplied).
+    # The Cast (reference set, reference_set_sha256) the description was written with. "": none.
     appearance_references: str = ""
-    # How many people the anchor describes, as the description request typed it (None: unknown, as
-    # every anchor before W1, a free-prose description and a whole rewrite are).
+    # How many people the description counts, as its reply typed it (None: unknown, as every description before W1
+    # and a free-prose one are).
     appearance_people: int | None = None
 
     def __post_init__(self) -> None:
         # Enforce the memory budget at construction; keep the most recent items.
         object.__setattr__(self, "summary", _clip(self.summary, MAX_SUMMARY_CHARS) if self.summary else "")
-        appearance = _clip(self.appearance, MAX_SCENE_APPEARANCE_CHARS) if self.appearance else ""
+        appearance = _clip_lines(self.appearance, MAX_DESCRIPTION_CHARS) if self.appearance else ""
         object.__setattr__(self, "appearance", appearance)
         if self.appearance and self.appearance_origin not in (APPEARANCE_OBSERVED, APPEARANCE_REQUESTED):
             raise ValueError(f"appearance origin must be observed or requested, not {self.appearance_origin!r}")
@@ -155,11 +155,11 @@ class SceneContext:
         """The next context revision after an accepted render of ``requested`` at ``revision``.
 
         The request is recorded as requested with outcome ``committed``; it is never promoted
-        to an observed fact (``observed`` stays unset until a visual check fills it). A new or
-        updated appearance anchor (``appearance`` with its origin) is committed with it;
-        otherwise the scene's anchor is kept unchanged. ``appearance_references``: the reference set
-        a new anchor was composed from ("" or None: none); ``appearance_people``: its typed count of people
-        (None: unknown).
+        to an observed fact (``observed`` stays unset until a visual check fills it). A scene description the
+        director wrote with it (``appearance`` with its origin, observed or requested) is committed with it;
+        otherwise (``kept``: nothing changed, or the director failed) the scene's description is kept unchanged.
+        ``appearance_references``: the Cast it was written with ("" or None: none); ``appearance_people``: its typed
+        count of people (None: unknown).
         """
         changed = bool(appearance) and appearance_origin in (APPEARANCE_OBSERVED, APPEARANCE_REQUESTED)
         return SceneContext(
@@ -188,14 +188,12 @@ class SceneContext:
         return dataclasses.replace(self, context_revision=context_revision, recent_beats=beats)
 
     def appearance_label(self) -> str:
-        """Where the anchor came from, for the director (requested and observed stay apart)."""
+        """Where the description came from, for the director (requested and observed stay apart)."""
         if not self.appearance:
             return "none"
         if self.appearance_origin == APPEARANCE_REQUESTED:
-            return f"changed as requested by the user's direction at revision {self.appearance_revision}"
-        if self.appearance_references:
-            return f"described by the director from the user's reference images (revision {self.appearance_revision})"
-        return f"observed by the director in the scene's opening image (revision {self.appearance_revision})"
+            return f"changed as the user's direction at revision {self.appearance_revision} asked"
+        return f"as the director saw the scene at revision {self.appearance_revision}"
 
     def render(self) -> str:
         """Plain text for the director; labels keep requested and observed apart.
@@ -206,7 +204,9 @@ class SceneContext:
         if self.summary:
             lines.append(f"Summary: {self.summary}")
         if self.appearance:
-            lines.append(f"Fixed appearance description ({self.appearance_label()}): {self.appearance}")
+            label = self.appearance_label()
+            lines.append(f"Scene description (the scene as it is now, before this direction; {label}):")
+            lines.append(self.appearance)
         if self.user_constraints:
             lines.append("User-stated constraints (requested by the user, not visually verified):")
             lines += [f"- {c}" for c in self.user_constraints]

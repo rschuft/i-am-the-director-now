@@ -708,9 +708,13 @@ def test_settings_reject_invalid_prompts_and_unknown_ids(client, rig) -> None:
     # Saving the shipped text is no edit (no file); a director prompt edit is long but within its limit.
     shipped = client.get("/api/settings").json()["prompts"][1]["default_text"]
     assert not client.put("/api/settings/prompts/appearance_request", json={"text": shipped}).json()["edited"]
-    long = "# Director\n" + "Keep every sentence short and visual. " * 300
+    # W22: a director prompt edit keeps the reply form's labels; without them it is refused (nothing is written).
+    formless = client.put("/api/settings/prompts/director_system", json={"text": "# Director\nBe brief."})
+    assert formless.status_code == 422 and "reply form" in formless.json()["detail"]
+    assert not (rig.settings.config_dir / "director.system.md").exists()
+    long = "# Director\nChanges: People: Place: Prompt:\n" + "Keep every sentence short and visual. " * 300
     view = client.put("/api/settings/prompts/director_system", json={"text": long}).json()
-    assert view["edited"] and len(view["text"]) <= view["max_chars"] == 12_000
+    assert view["edited"] and len(view["text"]) <= view["max_chars"] == 12_000 and not view["outdated"]
     restored = client.post("/api/settings/prompts/director_system/restore", content=b"{}").json()
     assert not restored["edited"] and restored["text"] == restored["default_text"]
 

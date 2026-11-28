@@ -32,8 +32,8 @@ from i_am_the_director_now.inference.protocol import (
 from i_am_the_director_now.media import tone
 from i_am_the_director_now.media.bundle import stage_file_record, write_part_manifest
 from i_am_the_director_now.domain.runtime import StagedAnchor
-from i_am_the_director_now.steering.director import changes_lighting, continuation_task_text, direction_notes
 from i_am_the_director_now.steering.scene_context import SceneContext
+from tests.unit.director_replies import reply
 
 from .test_api import BASE, SEED, BundleMedia, FakeDirector, Rig, _jpeg, _seed
 
@@ -255,46 +255,34 @@ def test_complete_carries_the_report_only_when_given() -> None:
 
 # --- the director's lighting request --------------------------------------------------------------------------
 
-LIGHTING = ("the lights dim to a warm evening glow", "sunset", "turn on a red lamp", "she switches off the light",
-            "the room goes dark", "night falls over the city", "the lamp flickers", "a warm orange glow fills the room",
-            "he turns the lights on", "the sun sets behind her")  # fmt: skip
-NOT_LIGHTING = ("she smiles softly and nods", "she looks at the lamp", "he puts on a dark red scarf",
-                "the camera slowly pulls back to a wider shot", "she turns her head away to look out of the window",
-                "she looks calmly into the camera", "her face lights up with a smile", "set the table")  # fmt: skip
-
-
-@pytest.mark.parametrize("text", LIGHTING)
-def test_a_lighting_direction_is_a_requested_change(text: str) -> None:
-    assert changes_lighting(text)
-    note = direction_notes(text)
-    assert '"Changed light:"' in note and "light" in note
-    assert note in continuation_task_text(SceneContext(appearance="One woman.", appearance_origin="observed"), None, text)
-
-
-@pytest.mark.parametrize("text", NOT_LIGHTING)
-def test_other_directions_are_not(text: str) -> None:
-    assert not changes_lighting(text)
-    assert "changes the light" not in direction_notes(text)
-
-
 def test_resolve_direction_marks_the_request(tmp_path: Path) -> None:
     from i_am_the_director_now.steering.director import AnchorRef, Director
     from i_am_the_director_now.steering.llama_server import ChatReply, solid_png
     from i_am_the_director_now.steering.prompt_loader import PromptLoader
 
     class Transport:
+        """W22: the director's own Changes line says whether the light changes (no word list reads the user's words)."""
+
+        changes = "light"
+
         def chat(self, payload, timeout_s):  # noqa: ANN001, ANN202
-            return ChatReply("The woman looks up as the light around her softens and warms slowly.", "stop", {}, 1)
+            return ChatReply(reply(changes=self.changes), "stop", {}, 1)
 
     (tmp_path / "d.md").write_text("# Director", encoding="utf-8")
     prompts = PromptLoader(tmp_path / "d.md", tmp_path / "a.md")
     png = tmp_path / "a.png"
     png.write_bytes(solid_png(8, 8, (10, 20, 30)))
-    director = Director(Transport(), prompts, "director@0314792d7f1f")
+    transport = Transport()
+    director = Director(transport, prompts, "director@0314792d7f1f")
     ctx = SceneContext(appearance="One woman sits at a table.", appearance_origin="observed", appearance_revision=1)
     sha = prompts.current().sha256
-    assert director.resolve_direction(AnchorRef("a", png, 1), "the lights dim", ctx, sha).lighting_requested
-    assert not director.resolve_direction(AnchorRef("a", png, 1), "she nods", ctx, sha).lighting_requested
+    dimmed = director.resolve_direction(AnchorRef("a", png, 1), "it gets late", ctx, sha)
+    assert dimmed.lighting_requested and dimmed.changes == ("light",) and dimmed.appearance_origin == "requested"
+    transport.changes = "look, light"
+    assert director.resolve_direction(AnchorRef("a", png, 1), "she nods", ctx, sha).lighting_requested
+    transport.changes = "look"
+    assert not director.resolve_direction(AnchorRef("a", png, 1), "the lights dim", ctx, sha).lighting_requested
+    transport.changes = "light"
     assert not director.resolve_opening(png, "sunset light", sha).lighting_requested  # an opening never re-anchors
 
 
@@ -326,12 +314,16 @@ class LitMedia(BundleMedia):
         return StagedAnchor(anchor, ref["sha256"])
 
 
+# The directions this rig's director answers with "Changes: light" (W22: the director's reply says so, no word list).
+RELIT = frozenset(("the lights dim to a warm evening glow", "sunset"))
+
+
 class LightingDirector(FakeDirector):
-    """The fake director, marking lighting requests as the real one does (``changes_lighting``)."""
+    """The fake director, marking a light change as the real one does when its reply's Changes line names one."""
 
     def resolve_direction(self, anchor, instruction, context, prompt_sha):  # noqa: ANN001, ANN201
         result = super().resolve_direction(anchor, instruction, context, prompt_sha)
-        return dataclasses.replace(result, lighting_requested=changes_lighting(instruction))
+        return dataclasses.replace(result, lighting_requested=instruction in RELIT)
 
 
 class ToneRig(Rig):

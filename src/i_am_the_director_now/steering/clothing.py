@@ -16,6 +16,7 @@ it. A sentence left without a person in it is dropped whole. Glasses are not clo
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Iterable
 
 # Garments, footwear, headwear, accessories worn on the body, and the words that say what someone wears.
 CLOTHING_WORDS = frozenset("""
@@ -128,9 +129,10 @@ def _pieces(sentence: str) -> list[tuple[str, str]]:
     return [(s, p.strip()) for s, p in out if p.strip()]
 
 
-def _sentence_without_clothing(sentence: str) -> str:
+def _sentence_without_clothing(sentence: str, names: Callable[[str], bool] = _names_clothing) -> str:
     """One sentence with its clothing pieces dropped (see the module); "" when nothing about the person is left, or
-    when the sentence is about a garment (its first piece names one and the rest continues that piece)."""
+    when the sentence is about a garment (its first piece names one and the rest continues that piece). ``names``:
+    which pieces are clothing (default: any that names clothing)."""
     body = sentence.strip()
     end = body[-1] if body and body[-1] in ".!?" else ""
     body = body[:-1].rstrip() if end else body
@@ -138,7 +140,7 @@ def _sentence_without_clothing(sentence: str) -> str:
     dropping = False  # the piece before named clothing: a piece continuing its phrase goes with it
     for i, (punct, piece) in enumerate(_pieces(body)):
         word = piece.split(" ", 1)[0].lower()
-        if _names_clothing(piece):
+        if names(piece):
             dropping = True
             entries.append((punct, piece, False))
             continue
@@ -205,3 +207,22 @@ def without_clothing(text: str) -> str:
     result = " ".join(out)
     assert not mentions_clothing(result), result  # every kept piece was checked
     return result
+
+
+def without_garments(text: str, garments: Iterable[str]) -> str:
+    """``text`` with the phrases that name one of ``garments`` (clothing words, any case) taken out, the same way
+    :func:`without_clothing` takes out all clothing (W22: a garment only a Face only person's picture shows, in the
+    director's description and prompt). A sentence that names none of them is kept as it is; one left without the
+    person is dropped."""
+    wanted = {g.casefold() for g in garments}
+
+    def names(piece: str) -> bool:
+        return any(w.casefold() in wanted for w in clothing_words(piece))
+
+    out = []
+    for sentence in (s for s in _SENTENCE_RE.split(" ".join(text.split())) if s.strip()):
+        if not names(sentence):
+            out.append(sentence)
+        elif kept := _sentence_without_clothing(sentence, names):
+            out.append(kept)
+    return " ".join(out)

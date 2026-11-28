@@ -1,9 +1,9 @@
 """Live CPU director contract for scene reference images (post-S13 I4): the real pinned llama-server.
 
 Each reference image gets one short description through the appearance request (one image per call,
-once per reference), cached by its SHA-256 in the scene database, and the scene's fixed appearance
-description is formed from them with the user's labels ("Anna: ...; Ben: ...", the background as the
-setting). Runs on scratch roots (tests/windows_gpu/scratch_roots.py): the prompts are the shipped
+once per reference), cached by its SHA-256 in the scene database, and the Cast every direction request gets
+is formed from them with the user's labels ("Anna: ...; Ben: ...", the background as the setting; W22: the
+director writes the scene description itself, with the Cast as context). Runs on scratch roots (tests/windows_gpu/scratch_roots.py): the prompts are the shipped
 defaults and nothing of the Owner's configuration, data, media or logs is read or written.
 
 Opt-in, like test_director_live.py:
@@ -33,7 +33,7 @@ from i_am_the_director_now.steering.director import (
     references_sha256,
     start_director_service,
 )
-from i_am_the_director_now.steering.scene_context import MAX_SCENE_APPEARANCE_CHARS, SceneContext
+from i_am_the_director_now.steering.scene_context import MAX_DESCRIPTION_CHARS, SceneContext
 
 pytestmark = [pytest.mark.director_live, pytest.mark.skipif(sys.platform != "win32", reason="Windows build")]
 
@@ -133,10 +133,11 @@ def test_reference_descriptions_are_produced_cached_and_labelled(service, scratc
                  for r in references}  # fmt: skip
         assert all(texts.values()), texts  # cached (in SQLite) by SHA-256, role, request and director
 
-        # The scene's fixed description, labelled per subject, the background as the setting.
+        # The Cast, labelled per subject, the background as the setting, reaches the direction request.
+        cast = recorder.payloads[-1]["messages"][1]["content"][1]["text"]
+        assert "Anna: " in cast and "; Ben: " in cast and "Setting (Room): " in cast
         appearance = result.appearance
-        assert appearance.startswith("Anna: ") and "; Ben: " in appearance and "Setting (Room): " in appearance
-        assert len(appearance) <= MAX_SCENE_APPEARANCE_CHARS and result.prompt.startswith(appearance)
+        assert appearance.startswith("People: ") and len(appearance) <= MAX_DESCRIPTION_CHARS
         assert any(w in texts["Ben"].lower() for w in ("man", "beard", "glasses", "male")), texts["Ben"]
         assert any(w in texts["Anna"].lower() for w in ("woman", "hood", "coat", "jacket", "parka", "female")), texts["Anna"]
 
@@ -147,12 +148,12 @@ def test_reference_descriptions_are_produced_cached_and_labelled(service, scratc
                            appearance_references=result.appearance_references)  # fmt: skip
         kept = director.resolve_direction(AnchorRef("anchor_000001", opening, 1), "she laughs", ctx, sha,
                                           references=references, descriptions=cache)  # fmt: skip
-        assert kept.appearance == appearance and kept.appearance_origin == "kept"
+        assert kept.enhanced or kept.appearance == appearance
         restarted = Director(recorder, service.prompts, service.director.bundle_id,
                              appearance=service.director._appearance)  # fmt: skip
-        again = restarted.resolve_opening(opening, "they wave", sha, references=references, descriptions=StoreCache(store))
-        assert again.appearance == appearance
-        assert recorder.descriptions()[before:] == []  # no description request after the first composition
+        restarted.resolve_opening(opening, "they wave", sha, references=references, descriptions=StoreCache(store))
+        # No Cast description request after the first (the opening's upload is described again, as every opening).
+        assert [p for p in recorder.descriptions()[before:] if "Task: Write the People line" not in str(p)] == []
         evidence = {"director": service.director.bundle_id, "attempts": attempts, "descriptions": texts,
                     "appearance": appearance, "opening_prompt": result.prompt, "enhanced": result.enhanced,
                     "kept_prompt": kept.prompt, "describe_calls": len(calls)}  # fmt: skip

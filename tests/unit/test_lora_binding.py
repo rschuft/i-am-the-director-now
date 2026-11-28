@@ -63,36 +63,35 @@ def _slots(*pairs) -> list[dict]:
 def test_the_trigger_follows_every_whole_word_occurrence_of_the_label() -> None:
     appearance = "Anna: a woman with dark hair; Ben: a bald man with a white beard."
     prompt = f"{appearance} Anna waves to Ben, and Ben laughs. Annabel and BEN are not names here."
-    out, report = insert_triggers(prompt, appearance, _slots(("Anna", "ohwx woman"), ("Ben", "sks man")))
+    out, report = insert_triggers(prompt, _slots(("Anna", "ohwx woman"), ("Ben", "sks man")))
     assert out == ("Anna (ohwx woman): a woman with dark hair; Ben (sks man): a bald man with a white beard. "
                    "Anna (ohwx woman) waves to Ben (sks man), and Ben (sks man) laughs. Annabel and BEN are not "
                    "names here.")  # fmt: skip
-    assert [(i["description"], i["action"], i["already"], i["prefix"]) for i in report["inserted"]] == [
-        (1, 1, 0, False), (1, 2, 0, False)]  # fmt: skip
+    assert [(i["mentions"], i["already"], i["prefix"]) for i in report["inserted"]] == [
+        (2, 0, False), (3, 0, False)]  # fmt: skip
     assert report["mode"] == "director" and report["prompt_sha256"] != report["director_prompt_sha256"]
 
 
 def test_a_longer_label_wins_and_inserted_text_is_never_matched_again() -> None:
     prompt = "Anna Lee: tall; Anna: short. Anna Lee hugs Anna."
-    out, _ = insert_triggers(prompt, "Anna Lee: tall; Anna: short.", _slots(("Anna", "Anna x"), ("Anna Lee", "ohwx")))
+    out, _ = insert_triggers(prompt, _slots(("Anna", "Anna x"), ("Anna Lee", "ohwx")))
     assert out == "Anna Lee (ohwx): tall; Anna (Anna x): short. Anna Lee (ohwx) hugs Anna (Anna x)."
 
 
 def test_a_trigger_already_there_is_not_doubled_and_a_subject_named_nowhere_gets_a_prefix() -> None:
     prompt = "A woman and a man at a table. Anna (ohwx woman) smiles."
-    out, report = insert_triggers(prompt, "A woman and a man at a table.",
-                                  _slots(("Anna", "ohwx woman"), ("Ben", "sks man")))  # fmt: skip
+    out, report = insert_triggers(prompt, _slots(("Anna", "ohwx woman"), ("Ben", "sks man")))
     assert out == "Ben (sks man). A woman and a man at a table. Anna (ohwx woman) smiles."
-    assert [(i["description"], i["action"], i["already"], i["prefix"]) for i in report["inserted"]] == [
-        (0, 0, 1, False), (0, 0, 0, True)]  # fmt: skip
+    assert [(i["mentions"], i["already"], i["prefix"]) for i in report["inserted"]] == [
+        (0, 1, False), (0, 0, True)]  # fmt: skip
 
 
 def test_no_trigger_or_too_long_a_result_leaves_the_prompt_unchanged() -> None:
     prompt = "Anna: a woman. Anna smiles."
-    out, report = insert_triggers(prompt, "Anna: a woman.", _slots(("Anna", None)))
+    out, report = insert_triggers(prompt, _slots(("Anna", None)))
     assert out == prompt and report["inserted"] == [] and report["prompt_sha256"] == report["director_prompt_sha256"]
     long = "Anna " * 790
-    out, report = insert_triggers(long, None, _slots(("Anna", "ohwx woman")))
+    out, report = insert_triggers(long, _slots(("Anna", "ohwx woman")))
     assert out == long and "exceed" in report["not_inserted"]
 
 
@@ -292,7 +291,7 @@ def test_a_legacy_binding_applies_rebinds_and_unbinds_across_segments(client, ri
     assert json.loads(encode(rig.renderer.requests[-1]))["prompt"] == prompt  # the bytes the worker reads
     assert one.resolved_prompt == prompt and one.references["change"] == "user_supplied"
     assert one.references["triggers"]["inserted"] == [{"ref_id": ids["Anna"], "lora": "anna-v1",
-                                                       "trigger": "ohwx woman", "description": 1, "action": 1,
+                                                       "trigger": "ohwx woman", "mentions": 2,
                                                        "already": 0, "prefix": False}]  # fmt: skip
     assert one.references["triggers"]["director_prompt_sha256"] != one.references["triggers"]["prompt_sha256"]
     # The director never sees a trigger (its scene description is the plain one).

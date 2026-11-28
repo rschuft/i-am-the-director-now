@@ -117,11 +117,12 @@ class HoldsMixin:
             return release(end_hold.NOT_HELD)
         if direction is None:
             return release(end_hold.DIRECT_PROMPT)
-        if not direction.enhanced or not (direction.action or "").strip():
+        if not direction.enhanced or not (direction.prompt or "").strip():
             return release(end_hold.DIRECTOR_FALLBACK, direction.failure_reason)
         if getattr(direction, "appearance_people", None) == 0:
             # The end state is a person's final pose and the edit keeps "the same person"; in a scene
-            # whose description counts nobody (after this direction: a requested newcomer counts) it would invent one.
+            # whose description counts nobody (after this direction: a newcomer it brings in counts) it would invent
+            # one.
             return release(end_hold.NO_PERSON)
         if identity_active:
             return release(end_hold.IDENTITY_HOLD)
@@ -139,7 +140,8 @@ class HoldsMixin:
         ref_json = reference.to_json()
         if report is not None:
             report(END_STATE_PHASE)
-        written = writer(Path(reference.path), direction.action, family=getattr(model, "family", None))
+        # The director's prompt holds the action (W22: there is no separate action text any more).
+        written = writer(Path(reference.path), direction.prompt, family=getattr(model, "family", None))
         timings = {"end_state_ms": written.ms}
         said = {"end_state": written.text, "end_state_request_sha256": written.request_sha256, "reference": ref_json}
         guides = tuple(getattr(written, "guides", ()) or ())
@@ -147,7 +149,8 @@ class HoldsMixin:
             said["end_state_guides"] = list(guides)
         if written.text is None:
             return release(end_hold.NO_END_STATE, written.failure, timings=timings, **said)
-        garment = end_hold.garment_conflict(written.text, f"{direction.original_text} {direction.action}")
+        # Garments the user's words name may change; the prompt describes every garment worn, so it allows none.
+        garment = end_hold.garment_conflict(written.text, direction.original_text)
         if garment is not None:
             return release(end_hold.NO_END_STATE, f"the end state names '{garment}', which the direction does not change",
                            timings=timings, **said)  # fmt: skip

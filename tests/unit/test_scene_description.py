@@ -13,7 +13,7 @@ from i_am_the_director_now.persistence.store import SqliteSceneStore
 from i_am_the_director_now.steering.director import (
     APPEARANCE_TASK,
     DESCRIBE_SCENE_TEXT,
-    NOBODY_NOTE,
+    REPLY_FORM_LABELS,
     AnchorRef,
     Director,
     DirectorReference,
@@ -21,15 +21,13 @@ from i_am_the_director_now.steering.director import (
     MemoryDescriptionCache,
     SceneDescription,
     compose_reference_appearance,
-    continuation_task_text,
-    direction_notes,
     guard_description,
-    nobody_scene,
-    opening_task_text,
     parse_scene_description,
 )
 from i_am_the_director_now.steering.llama_server import solid_png
 from i_am_the_director_now.steering.scene_context import SceneContext
+
+from tests.unit.director_replies import PROMPT, reply
 
 from .test_director import BUNDLE, FakeTransport, prompts  # noqa: F401  (the prompts fixture)
 from .test_persistence import _epoch, _record, roots  # noqa: F401  (the roots fixture)
@@ -90,79 +88,56 @@ def test_the_guard_checks_the_parsed_text() -> None:
     assert (text, people) == (ROOM, 0) and stored == f"People: 0\nPlace: {ROOM}"
     with pytest.raises(GuardRejected, match="empty"):
         guard_description("People: 0")  # the place is required
-    with pytest.raises(GuardRejected, match="not_a_description"):
-        guard_description(f"People: 0\nPlace: {ROOM} A lingering shot holds on the room.")
 
 
-def test_the_request_holds_the_rules_and_the_system_prompt_none(tmp_path) -> None:
+def test_the_request_holds_the_rules_and_the_system_prompt_the_reply_form(tmp_path) -> None:
     system = (Path(__file__).resolve().parents[2] / "config" / "director.system.default.md").read_text("utf-8")
     assert "## Appearance description mode" not in system and "Silently count" not in system
     assert "People:" in APPEARANCE_TASK and "Place:" in APPEARANCE_TASK and "digit" in APPEARANCE_TASK
     assert DESCRIBE_SCENE_TEXT == "Write the People line, the people's sentences and the Place line."
-    assert system.index("When nobody is visible in the image") < system.index("Write about exactly the people")
+    # W22: the system prompt holds the direction reply's form (the same People / Place parts, then the prompt).
+    assert system.index("## Reply form") < system.index("## The scene description") < system.index("## The prompt")
+    for label in REPLY_FORM_LABELS:
+        assert f"\n{label}" in system
 
 
 # --- the count through the director --------------------------------------------------------------------------------
 
 
-def test_the_opening_records_the_count_and_the_ltx_text(prompts, png) -> None:
-    transport = FakeTransport(f"People: 1\n{MAN}\nPlace: {ROOM}", "He waves slowly at the window with his right hand.")
+def test_the_opening_records_the_replys_count_and_its_description(prompts, png) -> None:
+    transport = FakeTransport(f"People: 1\n{MAN}\nPlace: {ROOM}", reply(PROMPT, persons=(MAN,), place=ROOM))
     result = Director(transport, prompts, BUNDLE).resolve_opening(png, "he waves", prompts.current().sha256)
-    assert (result.appearance, result.appearance_people, result.appearance_origin) == (f"{MAN} {ROOM}", 1, "observed")
-    assert result.prompt.startswith(f"{MAN} {ROOM} He waves")
+    assert (result.appearance, result.appearance_people, result.appearance_origin) == (
+        f"People: 1\n{MAN}\nPlace: {ROOM}", 1, "observed")  # fmt: skip
+    assert result.prompt == PROMPT
     described = transport.calls[0][0]["messages"]
     assert described[1]["content"][1]["text"] == f"{APPEARANCE_TASK}\n\nTask: {DESCRIBE_SCENE_TEXT}"
+    assert f"People: 1\n{MAN}\nPlace: {ROOM}" in transport.calls[1][0]["messages"][1]["content"][1]["text"]
 
 
-def test_a_free_prose_description_keeps_the_count_unknown(prompts, png) -> None:
-    transport = FakeTransport(f"{MAN} {ROOM}", "He waves slowly at the window with his right hand.")
+def test_a_free_prose_observation_keeps_the_count_unknown_when_the_direction_fails(prompts, png) -> None:
+    transport = FakeTransport(f"{MAN} {ROOM}", "He waves.", "He waves.")
     result = Director(transport, prompts, BUNDLE).resolve_opening(png, "he waves", prompts.current().sha256)
-    assert (result.appearance, result.appearance_people) == (f"{MAN} {ROOM}", None)
-    assert NOBODY_NOTE not in transport.calls[1][0]["messages"][1]["content"][1]["text"]
+    assert (result.appearance, result.appearance_people, result.enhanced) == (f"{MAN} {ROOM}", None, False)
+    assert f"{MAN} {ROOM}" in transport.calls[1][0]["messages"][1]["content"][1]["text"]  # given as context
 
 
-def test_a_continuation_keeps_the_contexts_count(prompts, png) -> None:
+def test_a_continuation_counts_by_its_reply_and_a_failure_keeps_the_contexts_count(prompts, png) -> None:
     context = SceneContext(appearance=ROOM, appearance_origin="observed", appearance_revision=1, appearance_people=0)
-    result = Director(FakeTransport(MOVE), prompts, BUNDLE).resolve_direction(
-        AnchorRef("a", png, 1), "dust drifts in the light", context, prompts.current().sha256)  # fmt: skip
-    assert (result.appearance_origin, result.appearance_people, result.enhanced) == ("kept", 0, True)
-
-
-# --- people-free scenes -------------------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("people", "words", "note"),
-    [
-        (0, "The light from the window slowly brightens.", True),
-        (0, "The camera slowly pushes in toward the window.", True),
-        (0, "A woman walks in and sits down.", False),  # the words bring a person in
-        (0, "she opens the window", False),  # the words name a person
-        (0, "Somebody knocks on the door.", False),
-        (1, "The light from the window slowly brightens.", False),
-        (None, "The light from the window slowly brightens.", False),  # unknown: as before W1
-    ],
-)
-def test_the_nobody_note_is_chosen_by_the_count_and_the_users_words(people, words, note) -> None:
-    assert nobody_scene(people, words) is note
-    assert (NOBODY_NOTE in opening_task_text(ROOM, seed_prompt=words, people=people)) is note
-    context = SceneContext(appearance=ROOM, appearance_origin="observed", appearance_people=people)
-    assert (NOBODY_NOTE in continuation_task_text(context, None, words)) is note
-    assert (NOBODY_NOTE in direction_notes(words, people)) is note
-
-
-def test_an_invented_person_in_a_people_free_scene_falls_back_to_the_users_words(prompts, png) -> None:
     sha = prompts.current().sha256
-    invented = "A woman walks to the window and opens the curtains, and the light brightens."
-    transport = FakeTransport(f"People: 0\nPlace: {ROOM}", invented)
-    result = Director(transport, prompts, BUNDLE).resolve_opening(png, "The light slowly brightens.", sha)
-    assert not result.enhanced and result.failure_reason == "guard: person_in_empty_scene"
-    assert result.action == "The light slowly brightens." and result.appearance == ROOM
-    assert result.appearance_people == 0
-    # The same reply is fine when the user's words bring the person in.
-    transport = FakeTransport(f"People: 0\nPlace: {ROOM}", invented)
-    asked = Director(transport, prompts, BUNDLE).resolve_opening(png, "A woman walks to the window.", sha)
-    assert asked.enhanced and asked.failure_reason is None
+    nobody = reply(MOVE, persons=(), place=ROOM)
+    result = Director(FakeTransport(nobody), prompts, BUNDLE).resolve_direction(
+        AnchorRef("a", png, 1), "dust drifts in the light", context, sha)  # fmt: skip
+    assert (result.appearance_origin, result.appearance_people, result.enhanced) == ("kept", 0, True)
+    walks_in = reply(f"{MAN} He walks in from the left and stops by the table.", persons=(MAN,), place=ROOM,
+                     changes="people")  # fmt: skip
+    joined = Director(FakeTransport(walks_in), prompts, BUNDLE).resolve_direction(
+        AnchorRef("a", png, 1), "a man walks in", context, sha)  # fmt: skip
+    assert (joined.appearance_origin, joined.appearance_people, joined.changes) == ("requested", 1, ("people",))
+    assert joined.appearance == f"People: 1\n{MAN}\nPlace: {ROOM}"
+    failed = Director(FakeTransport("x", "y"), prompts, BUNDLE).resolve_direction(
+        AnchorRef("a", png, 1), "dust drifts in the light", context, sha)  # fmt: skip
+    assert (failed.appearance, failed.appearance_origin, failed.appearance_people) == (ROOM, "kept", 0)
 
 
 # --- references: parts by role -----------------------------------------------------------------------------------
@@ -179,7 +154,7 @@ def test_reference_descriptions_are_taken_by_their_parts() -> None:
     assert prose == f"Anna: {WOMAN[:-1]}."
 
 
-def test_reference_scenes_count_their_subjects_and_the_cache_keeps_the_form(prompts, tmp_path) -> None:
+def test_reference_scenes_count_by_the_reply_and_the_cache_keeps_the_form(prompts, tmp_path) -> None:
     images = []
     for i in range(3):
         path = tmp_path / f"ref{i}.png"
@@ -191,11 +166,13 @@ def test_reference_scenes_count_their_subjects_and_the_cache_keeps_the_form(prom
             for i, (role, label, p) in enumerate((("subject", "Anna", images[0]), ("subject", "Ben", images[1]),
                                                   ("background", "Kitchen", images[2])))]  # fmt: skip
     cache = MemoryDescriptionCache()
-    transport = FakeTransport(f"People: 1\n{WOMAN}\nPlace: A studio.", f"People: 1\n{MAN}\nPlace: A studio.",
-                              f"People: 0\nPlace: {ROOM}", "Anna waves at Ben, and Ben nods back at her slowly.")
+    transport = FakeTransport(f"People: 2\n{WOMAN}\n{MAN}\nPlace: {ROOM}", f"People: 1\n{WOMAN}\nPlace: A studio.",
+                              f"People: 1\n{MAN}\nPlace: A studio.", f"People: 0\nPlace: {ROOM}",
+                              reply(PROMPT, persons=(f"Anna: {WOMAN}", f"Ben: {MAN}"), place=ROOM))  # fmt: skip
     result = Director(transport, prompts, BUNDLE).resolve_opening(images[0], "they greet", prompts.current().sha256,
                                                                   references=refs, descriptions=cache)  # fmt: skip
-    assert result.appearance_people == 2 and "Setting (Kitchen)" in result.appearance
+    assert result.appearance_people == 2 and f"Anna: {WOMAN}" in result.appearance
+    assert "Setting (Kitchen)" in transport.calls[-1][0]["messages"][1]["content"][1]["text"]  # the Cast
     kept = list(cache._items.values())
     assert kept[0] == f"People: 1\n{WOMAN}\nPlace: A studio." and kept[2] == f"People: 0\nPlace: {ROOM}"
 

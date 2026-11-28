@@ -265,7 +265,7 @@ class Proposal:
     prompt_sha256: str  # director system-prompt revision
     director_id: str  # CPU director bundle id
     director_ms: float = 0.0
-    appearance: str | None = None  # the scene's appearance anchor this prompt starts with (None: none)
+    appearance: str | None = None  # the scene description after this direction (None: none)
     appearance_origin: str | None = None  # "observed" (new) | "requested" (changed) | "kept" | None
     appearance_prompt_sha256: str | None = None  # the appearance request revision sent (None: none sent)
     # The reference set fingerprint the appearance was composed from (None/"": none) and
@@ -751,10 +751,7 @@ class StartContinuationDirection:
     instruction: str
     context: SceneContext
     prompt_sha256: str
-    references: tuple[ReferenceImage, ...] = ()  # the revision's user-supplied references
-    # The starting image (the implicit reference 1) to describe again, when the user removed
-    # every reference after the scene's appearance had been composed from them; None otherwise.
-    starting_image: str | None = None
+    references: tuple[ReferenceImage, ...] = ()  # the revision's user-supplied references (its Cast)
     lane: ClassVar[Lane] = Lane.DIRECTOR
 
 
@@ -875,7 +872,7 @@ class SessionRecord:
     result: RevisionResult
     error: str | None
     timings_ms: dict[str, float]
-    appearance: str | None = None  # the appearance anchor in resolved_prompt (verbatim), if any
+    appearance: str | None = None  # the scene description after this revision (W22: context, not in the prompt)
     appearance_origin: str | None = None  # "observed" | "requested" (written by this revision) | "kept"
     conditioning: dict[str, Any] | None = None  # how its action render was conditioned (RenderOutcome)
     # SHA-256 of every built-in prompt this revision used, by prompt id

@@ -200,6 +200,6 @@ def test_a_persons_trigger_is_inserted_once_per_mention() -> None:
     assert [s.get("lora", {}).get("id") for s in record["slots"]] == ["anna-v1", None, "anna-v1", None]
     slots = bound_slots(record)
     assert [(s["ref_id"], s["label"]) for s in slots] == [(_ref(1).ref_id, "Anna")]
-    prompt, report = insert_triggers("Anna: a woman. Anna waves.", "Anna: a woman.", slots)
+    prompt, report = insert_triggers("Anna: a woman. Anna waves.", slots)
     assert prompt == "Anna (ohwx woman): a woman. Anna (ohwx woman) waves."
-    assert [(i["description"], i["action"], i["prefix"]) for i in report["inserted"]] == [(1, 1, False)]
+    assert [(i["mentions"], i["prefix"]) for i in report["inserted"]] == [(2, False)]

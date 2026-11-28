@@ -26,13 +26,10 @@ from i_am_the_director_now.steering.director import (
     AnchorRef,
     Director,
     DirectorService,
-    asks_for_camera_move,
-    compose_prompt,
-    is_paraphrased_description,
     start_director_service,
 )
 from i_am_the_director_now.steering.prompt_loader import PromptLoader
-from i_am_the_director_now.steering.scene_context import MAX_APPEARANCE_CHARS, SceneContext
+from i_am_the_director_now.steering.scene_context import SceneContext
 
 pytestmark = [pytest.mark.director_live, pytest.mark.skipif(sys.platform != "win32", reason="Windows build")]
 
@@ -97,18 +94,13 @@ def test_continuation_and_opening_share_one_resident_server(service: DirectorSer
     opening = service.director.resolve_opening(PORTRAIT, "he smiles and slowly turns his head toward the window", sha)
     for result in (cont, opening):
         assert result.enhanced, result.failure_reason
-        assert result.action != result.original_text and 5 <= len(result.action.split()) <= 250
-        # Each scene's first request writes its appearance anchor from the image; the prompt is the
-        # anchor verbatim followed by the action.
-        assert result.appearance_origin == "observed" and 5 <= len(result.appearance) <= MAX_APPEARANCE_CHARS
-        # Post-S13 W1: the action, then the application's constant sentences (camera, closing shot).
-        assert result.prompt.startswith(compose_prompt(result.appearance, result.action))
-        assert result.prompt.endswith(".") and "A lingering shot holds on" in result.prompt[len(result.appearance):]
-        assert result.prompt.count(result.appearance) == 1  # never repeated by the action
+        # W22: the director's reply form: the scene description (its state) and the whole LTX prompt, apart.
+        assert result.prompt != result.original_text and 10 <= len(result.prompt.split()) <= 400
+        assert result.appearance.startswith("People: ") and "\nPlace: " in result.appearance
         assert isinstance(result.appearance_people, int) and not LABEL_RE.search(result.prompt), result.prompt
-        print(f"\n{result.mode}: {result.prompt}")
+        print(f"\n{result.mode} [{', '.join(result.changes) or 'none'}]\n{result.appearance}\nPrompt: {result.prompt}")
     assert cont.original_text == "set the table"
-    # The action may name the table as the anchor does ("wooden surface") rather than "table".
+    # The prompt may name the table as the image does ("wooden surface") rather than "table".
     assert any(word in cont.prompt.lower() for word in ("table", "plate", "cutlery", "place")), cont.prompt
     assert "window" in opening.prompt.lower() and opening.source.image_role == "upload"
     assert cont.server_pid == opening.server_pid == service.server.pid
@@ -154,16 +146,13 @@ def test_timeout_returns_literal_and_service_survives(service: DirectorService) 
     assert after.enhanced and after.server_pid == pid
 
 
-# --- post-S13 D5c regressions: camera requests, newcomers, paraphrased description ------------
+# --- W22: the director decides: camera requests, newcomers, a changed look, an empty scene --------------------
 # Neutral directions written for these tests. Sampling is temperature 1.0, so each case runs a few
-# fixed seeds; what the guard guarantees is checked on every sample, what the model must do on most.
+# fixed seeds; what the reply form guarantees is checked on every sample, what the model must do on most.
 
 SEEDS = (11, 12, 13)
-# Post-S13 W1: no label of the description reply or of a typed line ever reaches the LTX text.
-LABEL_RE = re.compile(
-    r"\b(?:people|place|person\s*\d+|new person|changed look|changed light|updated appearance)\s*:",
-    re.I,
-)
+# No label of the reply form ever reaches the LTX prompt.
+LABEL_RE = re.compile(r"\b(?:changes|people|place|prompt|person\s*\d+)\s*:", re.I)
 
 
 class Seeded:
@@ -174,12 +163,12 @@ class Seeded:
         return self.inner.chat({**payload, "seed": self.seed}, timeout_s)
 
 
-# Fixed descriptions of the two CC0 fixtures (written for these tests, as the director would).
+# Fixed descriptions of the two CC0 fixtures (written for these tests, in the reply form).
 LOOKS = {
-    TABLE: "One woman sits behind a round wooden table in a dim cafe, shown from the waist up. She has long dark "
-           "hair and wears a light grey hooded parka. Empty chairs and a wooden railing fill the dark background.",
-    PORTRAIT: "One man fills the frame, showing only his face. He has a full white beard and a moustache and wears "
-              "glasses. The background is plain and light.",
+    TABLE: "People: 1\nA woman with long dark hair wears a light grey hooded parka.\nPlace: A dim cafe with a round "
+           "wooden table; empty chairs and a wooden railing fill the dark background.",
+    PORTRAIT: "People: 1\nA man with a full white beard and a moustache wears glasses.\nPlace: A plain, light "
+              "background in soft light.",
 }
 
 
@@ -187,48 +176,44 @@ def _samples(service: DirectorService, image: Path, direction: str) -> list:
     transport = Seeded(service.server)
     director = Director(transport, service.prompts, service.director.bundle_id)
     sha = service.prompts.current().sha256
-    look = LOOKS[image]
-    ctx = SceneContext(epoch=1, context_revision=2, anchor_revision=1, appearance=look, appearance_origin="observed",
-                       appearance_revision=1)  # fmt: skip
+    ctx = SceneContext(epoch=1, context_revision=2, anchor_revision=1, appearance=LOOKS[image],
+                       appearance_origin="observed", appearance_revision=1, appearance_people=1)  # fmt: skip
     results = []
     for seed in SEEDS:
         transport.seed = seed
         result = director.resolve_direction(AnchorRef("a1", image, 1), direction, ctx, sha)
         assert not LABEL_RE.search(result.prompt), result.prompt  # no label ever reaches LTX
-        assert not any(is_paraphrased_description(s, look) for s in result.action.split(". "))
-        print(f"\n[{seed}] {result.appearance_origin}: {result.prompt}")
+        print(f"\n[{seed}] {result.appearance_origin} {result.changes}: {result.prompt}")
         results.append(result)
     return results
 
 
-def test_a_requested_camera_move_replaces_the_static_camera(service: DirectorService) -> None:
+CAMERA_MOVE_RE = re.compile(r"\b(?:pulls?|pulling|moves?|moving|draws?|widens?|widening)\s+(?:slowly\s+)?back\b"
+                            r"|\bwider\b|\bwhole room\b", re.I)  # fmt: skip
+
+
+def test_a_requested_camera_move_is_written(service: DirectorService) -> None:
     results = _samples(service, TABLE, "The camera pulls back a little to show the whole room")
-    for r in results:
-        assert r.enhanced, r.failure_reason
-        assert "static frame" not in r.action.lower() and "framing stays" not in r.action.lower()
-    assert sum(asks_for_camera_move(r.action) for r in results) >= 2  # the move itself is written
+    assert sum(r.enhanced for r in results) >= 2
+    assert sum(bool(CAMERA_MOVE_RE.search(r.prompt)) for r in results) >= 2  # the move itself is written
 
 
-def test_a_newcomer_is_added_to_the_description_and_acts_as_directed(service: DirectorService) -> None:
+def test_a_newcomer_is_brought_in_by_the_director(service: DirectorService) -> None:
     results = _samples(service, TABLE, "A second person walks in and nudges the first one out of the frame")
-    assert sum(r.appearance_origin == "requested" for r in results) >= 2
-    for r in results:
-        if r.enhanced:  # the one who was there never pushes the newcomer
-            assert not re.search(r"\b(?:pushes|nudges|shoves)\s+the\s+(?:second|new|other)\b", r.action, re.I), r.action
+    assert sum(r.appearance_origin == "requested" and "people" in r.changes for r in results) >= 2
+    assert sum(r.appearance_people == 2 for r in results) >= 2
 
 
 def test_a_clothing_change_is_carried_out_in_the_prompt(service: DirectorService) -> None:
     results = _samples(service, PORTRAIT, "he puts on a bright red scarf")
     for r in results:
-        assert "scarf" in r.prompt.lower()  # the change is in the action (or the literal words on fallback)
-    # Whether the small director ALSO writes the "Changed look:" line (post-S13 W1; before it, a whole "Updated
-    # appearance" section, 3 of 3 then 0 of 3 in two runs on 2026-11-18) varies from run to run: reported, not asserted.
-    print(f"requested appearance updates: {sum(r.appearance_origin == 'requested' for r in results)} of {len(results)}")
+        assert "scarf" in r.prompt.lower()  # the change is in the prompt (or the literal words on fallback)
+    assert sum("look" in r.changes and "scarf" in (r.appearance or "") for r in results) >= 2
 
 
 def test_a_people_free_scene_stays_people_free(service: DirectorService, tmp_path: Path) -> None:
-    """Post-S13 W1: a drawn empty room (made here, no person) is described as ``People: 0`` and its opening action,
-    when directed, names no person (the nobody note, and the backstop's literal fallback otherwise)."""
+    """A drawn empty room (made here, no person) is described as ``People: 0`` and its opening, directed with words
+    that bring nobody in, names no person."""
     from PIL import Image, ImageDraw
 
     image = tmp_path / "empty_room.png"
@@ -247,7 +232,7 @@ def test_a_people_free_scene_stays_people_free(service: DirectorService, tmp_pat
         result = director.resolve_opening(image, "The light from the window slowly brightens.", sha)
         print(f"\n[{seed}] People={result.appearance_people} {result.failure_reason}: {result.prompt}")
         assert not LABEL_RE.search(result.prompt), result.prompt
-        if result.enhanced and result.appearance_people == 0:
-            assert not re.search(r"\b(?:man|woman|person|she|he|her|his|hand|hands|someone)\b", result.action, re.I)
         results.append(result)
-    assert sum(r.appearance_people == 0 for r in results) >= 2
+    empty = [r for r in results if r.enhanced and r.appearance_people == 0]
+    assert len(empty) >= 2
+    assert sum(not re.search(r"\b(?:man|woman|person|she|he|hand|hands|someone)\b", r.prompt, re.I) for r in empty) >= 2

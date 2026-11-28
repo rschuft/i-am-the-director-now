@@ -72,8 +72,7 @@ class JobsMixin:
         if isinstance(effect, StartOpeningDirection):
             entry = ("director", (effect.image_path, *(r.path for r in effect.references)))
         elif isinstance(effect, StartContinuationDirection):
-            starting = () if effect.starting_image is None else (effect.starting_image,)
-            entry = ("director", (effect.anchor.path, *(r.path for r in effect.references), *starting))
+            entry = ("director", (effect.anchor.path, *(r.path for r in effect.references)))
         elif isinstance(effect, RenderAction):
             reference = () if effect.job.reference is None else (effect.job.reference.path,)
             images = tuple(r.path for r in effect.job.references)
@@ -100,8 +99,8 @@ class JobsMixin:
             return
         at_start = self._clock()
         try:
-            # The reference keywords only when the revision has references (or must describe its
-            # starting image again), so a scene without references calls the director exactly as before.
+            # The reference keywords only when the revision has references (its Cast), so a scene without
+            # references calls the director exactly as before.
             extra: dict[str, Any] = {}
             if effect.references:
                 extra = {"references": director_references(effect.references), "descriptions": self._descriptions}
@@ -110,8 +109,6 @@ class JobsMixin:
                 result = self.director.resolve_opening(image, effect.seed_prompt, effect.prompt_sha256, **extra)
             else:
                 assert isinstance(effect, StartContinuationDirection)
-                if effect.starting_image is not None:
-                    extra = {"starting_image": Path(effect.starting_image), "descriptions": self._descriptions}
                 anchor = AnchorRef(effect.anchor.anchor_id, Path(effect.anchor.path), effect.anchor.revision)
                 result = self.director.resolve_direction(
                     anchor, effect.instruction, effect.context, effect.prompt_sha256, **extra

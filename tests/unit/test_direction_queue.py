@@ -315,7 +315,9 @@ def test_typed_appearance_changes_apply_in_queue_order(tmp_path) -> None:
         gate.set()
         rec2, rec3, rec4 = (_published(rt, r) for r in (r2, r3, r4))
         assert (rec2.appearance_origin, rec3.appearance_origin, rec4.appearance_origin) == ("observed", "requested", "kept")
-        assert rec3.resolved_prompt.startswith(NEW_LOOK) and rec4.resolved_prompt.startswith(NEW_LOOK)
+        assert rec3.resolved_prompt.startswith(NEW_LOOK) and "red coat" in rec3.appearance
+        # The next direction is directed with the changed description as its context.
+        assert rec3.appearance in site.director.payloads[-1]["messages"][0]["content"]
         assert rec4.context_revision == rec3.context_revision + 1  # directed after the change was committed
         c2, c3, c4 = _continuations(site.renderer)
         coat = site.media.published_root / rec3.result.bundle_id / "anchor.png"

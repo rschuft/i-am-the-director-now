@@ -32,9 +32,9 @@ from i_am_the_director_now.inference.protocol import (
 )
 from i_am_the_director_now.media import anchors
 from i_am_the_director_now.steering.director import (
+    CAST_HEADER,
     DESCRIBE_SCENE_TEXT,
     DESCRIBE_TEXT,
-    LABELS_NOTE,
     AnchorRef,
     Director,
     DirectorReference,
@@ -45,11 +45,18 @@ from i_am_the_director_now.steering.director import (
 from i_am_the_director_now.steering.llama_server import ChatReply
 from i_am_the_director_now.steering.prompt_loader import PromptLoader
 from i_am_the_director_now.steering.scene_context import MAX_SCENE_APPEARANCE_CHARS, SceneContext
+from tests.unit.director_replies import description, reply
 
 SHA = hashlib.sha256(b"prompt").hexdigest()
 GPU = "ltx25-distilled@0123456789ab"
 DIRECTOR = "director@0314792d7f1f"
-ACTION = "In the same steady shot, the two of them look at each other and smile warmly, then breathe calmly."
+ACTION_PROMPT = ("Anna, a woman with long dark hair in a red coat, and Ben, a man with a grey beard and glasses in a "
+                 "white shirt, stand in a bright kitchen. They look at each other and smile warmly, then breathe "
+                 "calmly. The camera holds still. Soft kitchen sounds hum.")
+ACTION_PERSONS = ("Anna: A woman with long dark hair wears a red coat.",
+                  "Ben: A man with a grey beard and glasses wears a white shirt.")
+ACTION_PLACE = "A bright kitchen with white tiles and morning light."
+ACTION = reply(ACTION_PROMPT, persons=ACTION_PERSONS, place=ACTION_PLACE)
 
 
 def _ref(n: int, role: str = "subject", label: str | None = None, status: str = "ok") -> ReferenceImage:
@@ -170,11 +177,12 @@ def test_without_references_the_effects_carry_none() -> None:
 
 
 class Script:
-    """A transport answering description requests by the image they carry, and actions with ACTION."""
+    """A transport answering description requests by the image they carry, and directions with ``reply``."""
 
     def __init__(self, descriptions: dict[str, str]) -> None:
         self.descriptions = descriptions  # image bytes SHA-256 -> description
         self.calls: list[dict] = []
+        self.reply = ACTION  # what a direction request is answered with
 
     def chat(self, payload: dict, timeout_s: float) -> ChatReply:
         self.calls.append(payload)
@@ -185,7 +193,7 @@ class Script:
 
             data = base64.b64decode(user[0]["image_url"]["url"].split(",", 1)[1])
             return ChatReply(self.descriptions[hashlib.sha256(data).hexdigest()], "stop", {}, 1)
-        return ChatReply(ACTION, "stop", {}, 1)
+        return ChatReply(self.reply, "stop", {}, 1)
 
     def describe_calls(self) -> list[str]:
         said = [p["messages"][1]["content"][1]["text"].rsplit("\n\n", 1)[-1] for p in self.calls]
@@ -219,71 +227,78 @@ def scene(tmp_path):
     return director, transport, references, images
 
 
-def test_each_reference_is_described_once_and_the_scene_description_is_labelled(scene) -> None:
+CAST = ("Anna: One woman with long dark hair, wearing a red coat; Ben: One man with a grey beard and glasses, "
+        "wearing a white shirt. Setting (Kitchen): A bright kitchen with white tiles and morning light.")
+
+
+def test_each_reference_is_described_once_and_the_cast_reaches_the_director_labelled(scene) -> None:
     director, transport, references, images = scene
     cache = MemoryDescriptionCache()
     sha = director._prompts.current().sha256
     result = director.resolve_opening(images["frame"][0], "they greet each other", sha, references=references,
                                       descriptions=cache)  # fmt: skip
     assert result.enhanced, result.failure_reason
-    assert result.appearance == (
-        "Anna: One woman with long dark hair, wearing a red coat; Ben: One man with a grey beard and glasses, "
-        "wearing a white shirt. Setting (Kitchen): A bright kitchen with white tiles and morning light."
-    )
+    # W22: the Cast is context of the direction request; the scene description is the director's reply.
+    task = transport.calls[-1]["messages"][1]["content"][1]["text"]
+    assert f"{CAST_HEADER}\n{CAST}" in task and "Face only" not in task
+    assert result.appearance == description(ACTION_PERSONS, ACTION_PLACE) and result.prompt == ACTION_PROMPT
     assert result.appearance_origin == "observed" and result.appearance_references == references_sha256(references)
-    assert result.prompt.startswith(result.appearance)
-    # One request per reference, one image each, by role; the scene's own image is not described.
+    # The upload is described (the observed scene), then one request per reference, one image each, by role.
     asked = transport.describe_calls()
-    assert asked == [f"Task: {DESCRIBE_TEXT['subject']}"] * 2 + [f"Task: {DESCRIBE_TEXT['background']}"]
-    for payload in transport.calls[:3]:
+    assert asked == [f"Task: {DESCRIBE_SCENE_TEXT}"] + [f"Task: {DESCRIBE_TEXT['subject']}"] * 2 + [
+        f"Task: {DESCRIBE_TEXT['background']}"]
+    for payload in transport.calls[:4]:
         assert sum(1 for part in payload["messages"][1]["content"] if part["type"] == "image_url") == 1
-    assert LABELS_NOTE in transport.calls[-1]["messages"][1]["content"][1]["text"]  # the opening task (image-first)
-    assert set(result.reference_descriptions) == {r.sha256 for r in references}
+    assert set(result.reference_descriptions) == {images["frame"][1], *(r.sha256 for r in references)}
 
-    # Cached by SHA-256: the next scene with the same images asks for no description at all.
+    # Cached by SHA-256: the next scene with the same references asks only for its upload's description.
     transport.calls.clear()
-    again = director.resolve_opening(images["frame"][0], "they wave", sha, references=references, descriptions=cache)
-    assert transport.describe_calls() == [] and again.appearance == result.appearance
+    director.resolve_opening(images["frame"][0], "they wave", sha, references=references, descriptions=cache)
+    assert transport.describe_calls() == [f"Task: {DESCRIBE_SCENE_TEXT}"]
 
-    # A direction with the same set keeps the scene's description (also a requested change of it).
+    # A direction gets the Cast again, from the cache (no model call), beside the scene's description.
     ctx = SceneContext(epoch=1, context_revision=2, anchor_revision=1, appearance=result.appearance,
                        appearance_origin="observed", appearance_revision=1,
                        appearance_references=result.appearance_references)  # fmt: skip
     anchor = AnchorRef("anchor_000001", images["frame"][0], 1)
     transport.calls.clear()
     kept = director.resolve_direction(anchor, "she laughs", ctx, sha, references=references, descriptions=cache)
-    assert kept.appearance == result.appearance and kept.appearance_origin == "kept" and transport.describe_calls() == []
-    assert kept.reference_descriptions == result.reference_descriptions  # from the cache, no model call
+    assert transport.describe_calls() == [] and CAST in transport.calls[-1]["messages"][0]["content"]
+    assert result.appearance in transport.calls[-1]["messages"][0]["content"]
+    assert set(kept.reference_descriptions) == {r.sha256 for r in references}
 
-    # A changed set (Ben replaced by a new image) is composed again: only the new image is described.
+    # A changed set (Ben replaced by a new image): only the new image is described, and the Cast says so.
     carl = DirectorReference(2, "subject", "Ben", images["frame"][0], images["frame"][1])
     changed = director.resolve_direction(anchor, "he waves", ctx, sha, references=(references[0], carl, references[2]),
                                          descriptions=cache)  # fmt: skip
     assert transport.describe_calls() == [f"Task: {DESCRIBE_TEXT['subject']}"]
-    assert "Ben: A woman and a man stand" in changed.appearance and changed.appearance_origin == "observed"
+    assert "Ben: A woman and a man stand" in transport.calls[-1]["messages"][0]["content"]
+    assert changed.appearance_references == references_sha256((references[0], carl, references[2]))
 
 
-def test_without_references_the_director_calls_are_unchanged(scene) -> None:
+def test_without_references_the_director_gets_no_cast(scene) -> None:
     director, transport, _, images = scene
     sha = director._prompts.current().sha256
     result = director.resolve_opening(images["frame"][0], "they greet each other", sha)
     assert transport.describe_calls() == [f"Task: {DESCRIBE_SCENE_TEXT}"]
-    assert LABELS_NOTE not in transport.calls[-1]["messages"][1]["content"][1]["text"]
-    assert result.appearance == "A woman and a man stand in a bright kitchen." and not result.appearance_references
-    assert result.reference_descriptions == {images["frame"][1]: hashlib.sha256(result.appearance.encode()).hexdigest()}
+    assert CAST_HEADER not in transport.calls[-1]["messages"][1]["content"][1]["text"]
+    assert result.appearance_references is None
+    observed = "A woman and a man stand in a bright kitchen."
+    assert result.reference_descriptions == {images["frame"][1]: hashlib.sha256(observed.encode()).hexdigest()}
 
 
-def test_removing_every_reference_describes_the_starting_image_again(scene) -> None:
+def test_removing_every_reference_keeps_the_scene_description_and_drops_the_cast(scene) -> None:
     director, transport, references, images = scene
     sha = director._prompts.current().sha256
-    composed = compose_reference_appearance([(r.role, r.label, "x y z.") for r in references])
-    ctx = SceneContext(epoch=1, context_revision=2, anchor_revision=1, appearance=composed,
+    ctx = SceneContext(epoch=1, context_revision=2, anchor_revision=1, appearance=description(),
                        appearance_origin="observed", appearance_revision=1,
                        appearance_references=references_sha256(references))  # fmt: skip
     anchor = AnchorRef("anchor_000001", images["frame"][0], 1)
-    result = director.resolve_direction(anchor, "they sit", ctx, sha, starting_image=images["frame"][0])
-    assert transport.describe_calls() == [f"Task: {DESCRIBE_SCENE_TEXT}"]
-    assert result.appearance == "A woman and a man stand in a bright kitchen." and result.appearance_references == ""
+    result = director.resolve_direction(anchor, "they sit", ctx, sha)
+    assert transport.describe_calls() == []  # nothing is described again: the description is the scene's state
+    system = transport.calls[-1]["messages"][0]["content"]
+    assert description() in system and CAST_HEADER not in system
+    assert result.appearance_references is None and result.enhanced
 
 
 def test_a_failed_reference_description_is_left_out_and_retried_later(scene) -> None:
@@ -291,9 +306,10 @@ def test_a_failed_reference_description_is_left_out_and_retried_later(scene) -> 
     sha = director._prompts.current().sha256
     transport.descriptions[references[1].sha256] = "{json}"  # the guard rejects it
     result = director.resolve_opening(images["frame"][0], "they greet", sha, references=references)
-    assert "Ben" not in result.appearance and result.appearance.startswith("Anna: ")
+    task = transport.calls[-1]["messages"][1]["content"][1]["text"]
+    assert "Ben:" not in task and "Anna: " in task
     assert "reference 2" in result.appearance_failure
-    assert result.appearance_references.startswith("partial:")  # not the set: the next direction composes again
+    assert result.appearance_references.startswith("partial:")  # not the set: the next direction describes again
 
 
 def test_a_subject_description_leaves_out_the_reference_photos_surroundings() -> None:

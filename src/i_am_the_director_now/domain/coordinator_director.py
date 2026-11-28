@@ -82,7 +82,7 @@ class DirectorLaneMixin:
             # The bound subjects' triggers where the prompt names them (the LTX prompt; the
             # director's own prompt keeps its SHA-256 in the record).
             assert rec.references is not None
-            prompt, report = bindings.insert_triggers(p.prompt, p.appearance, bindings.bound_slots(rec.references))
+            prompt, report = bindings.insert_triggers(p.prompt, bindings.bound_slots(rec.references))
             rec.resolved_prompt = prompt
             rec.references = {**rec.references, "triggers": report}
         rec.timings["director_ms"] = p.director_ms
@@ -236,14 +236,9 @@ class DirectorLaneMixin:
         eid = self._effect_id()
         self._director = _DirectorCall(eid, rec.revision, self._epoch)
         self._set_phase(rec, Phase.DIRECTING, anchor_id=self._head_anchor.anchor_id)
-        # Every reference removed after the appearance was composed from references: describe the starting
-        # image (the implicit reference 1) again, as the scene's opening did.
-        starting = None
-        if not rec.ref_images and self._context.appearance_references and self._preview is not None:
-            starting = self._preview.path
         self._effects.append(
             StartContinuationDirection(eid, self._epoch, rec.revision, self._head_anchor, rec.instruction,
-                                       self._context, self._prompt_sha, _described(rec), starting)  # fmt: skip
+                                       self._context, self._prompt_sha, _described(rec))  # fmt: skip
         )
         return True
 
@@ -259,13 +254,9 @@ class DirectorLaneMixin:
                                                        rec.instruction, self._prompt_sha, _described(rec)))  # fmt: skip
             return True
         self._set_phase(rec, Phase.DIRECTING, anchor_id=spec.base.anchor_id)
-        context = spec.base_context
-        starting = None
-        if not rec.ref_images and context.appearance_references:
-            starting = self._preview.path
         self._effects.append(
-            StartContinuationDirection(eid, self._epoch, rec.revision, spec.base, rec.instruction, context,
-                                       self._prompt_sha, _described(rec), starting)  # fmt: skip
+            StartContinuationDirection(eid, self._epoch, rec.revision, spec.base, rec.instruction, spec.base_context,
+                                       self._prompt_sha, _described(rec))  # fmt: skip
         )
         return True
 

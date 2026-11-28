@@ -60,7 +60,8 @@ def _sha(path: Path) -> str:
 
 
 class HoldDirector(FakeDirector):
-    """The fake director, with the action text the real one returns, and end states."""
+    """The fake director, with a prompt the end state reads (the real one writes the whole LTX prompt), and end
+    states."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -73,8 +74,8 @@ class HoldDirector(FakeDirector):
     def _result(self, mode, text, image, anchor, epoch, ctx_rev, sha):  # noqa: ANN001, ANN202
         result = super()._result(mode, text, image, anchor, epoch, ctx_rev, sha)
         if self.fallback:
-            return dataclasses.replace(result, enhanced=False, failure_reason="timeout", action=text)
-        return dataclasses.replace(result, action=f"She {text}.")
+            return dataclasses.replace(result, enhanced=False, failure_reason="timeout", prompt=text)
+        return dataclasses.replace(result, prompt=f"She {text}.")
 
     def end_state(self, image: Path, action: str, family: str | None = None) -> EndStateResult:
         self.end_states.append((Path(image), action))
@@ -497,6 +498,10 @@ class Capture:
         return ChatReply(self.content, "stop", {}, 1)
 
 
+# An edit of the director system prompt keeps its reply form's labels (W22), so it is served.
+OWNER_POLICY = "An owner's own director policy. Reply with Changes:, People:, Place: and Prompt: lines."
+
+
 def test_the_end_state_prompt_is_its_own_default_and_the_owner_override_path_is_unaffected(tmp_path) -> None:
     settings = Settings(repo_root=REPO, port=8765)
     default = Path(settings.default_end_state_prompt)
@@ -508,7 +513,7 @@ def test_the_end_state_prompt_is_its_own_default_and_the_owner_override_path_is_
     config = tmp_path / "config"
     config.mkdir()
     override = config / "director.system.md"
-    override.write_text("An owner's own director policy.\n", encoding="utf-8")
+    override.write_text(OWNER_POLICY + "\n", encoding="utf-8")
     before = {p.name: p.read_bytes() for p in config.iterdir()}
     catalog = PromptCatalog.open(config, REPO / "config" / "director.system.default.md")
     loader = PromptLoader(default, None)
@@ -524,7 +529,7 @@ def test_the_end_state_prompt_is_its_own_default_and_the_owner_override_path_is_
     assert system.startswith(text) and "owner's own" not in system  # the director policy is not involved
     user = transport.payloads[0]["messages"][1]["content"]
     assert user[0]["type"] == "image_url" and user[1]["text"] == "Action: she smiles"
-    assert catalog.current("director_system").text == "An owner's own director policy."  # the override still works
+    assert catalog.current("director_system").text == OWNER_POLICY  # the override still works
     assert {p.name: p.read_bytes() for p in config.iterdir()} == before  # nothing written, nothing removed
     assert loader.active_path is None
     # A reply the guard refuses is no end state; a director without the request writes none.

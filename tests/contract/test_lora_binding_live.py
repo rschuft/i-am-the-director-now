@@ -119,15 +119,12 @@ def test_the_bound_trigger_reaches_the_final_prompt(tmp_path, monkeypatch) -> No
                 "appearance": record.appearance, "inserted": inserted,
                 "director_prompt_sha256": triggers["director_prompt_sha256"], "prompt_sha256": triggers["prompt_sha256"],
             })  # fmt: skip
-            # The guarantee: verbatim in the prompt the worker gets, in Anna's labelled description when the
-            # scene description carries her label, else before the prompt; never next to Ben.
+            # The guarantee: verbatim in the prompt the worker gets, after every "Anna" the director's prompt
+            # writes, else before the prompt; never next to Ben.
             assert TRIGGER in prompt and record.resolved_prompt == prompt
             assert f"Ben ({TRIGGER})" not in prompt
-            if record.appearance and "Anna: " in record.appearance:
-                assert f"Anna ({TRIGGER}): " in prompt and inserted["description"] >= 1
-            else:
-                assert inserted["prefix"] or inserted["action"] >= 1
-            assert prompt.count(f"({TRIGGER})") == inserted["description"] + inserted["action"] + inserted["already"] + (
+            assert inserted["prefix"] or inserted["mentions"] >= 1
+            assert prompt.count(f"({TRIGGER})") == inserted["mentions"] + inserted["already"] + (
                 1 if inserted["prefix"] else 0)
             assert record.references["slots"][0]["lora"] == {"id": "anna-v1", "trigger": TRIGGER, "sha256": None,
                                                              "status": "bound"}  # fmt: skip

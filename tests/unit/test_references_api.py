@@ -250,8 +250,8 @@ def test_add_label_replace_remove_and_reorder_apply_from_the_next_revision(clien
     last = _direct(rig, client, "the end")
     assert last.references["source"] == "implicit" and last.references["change"] == "user_supplied"
     assert rig.renderer.requests[-1].references is None
-    # The director describes the starting image again (the scene's description came from references).
-    assert rig.director.kwargs[-1][1].get("starting_image") is not None
+    # W22: the director gets no Cast any more; the scene keeps its description (nothing is described again).
+    assert "references" not in rig.director.kwargs[-1][1] and "starting_image" not in rig.director.kwargs[-1][1]
 
 
 def test_the_limits_and_the_upload_guard(client, rig, monkeypatch) -> None:

@@ -340,7 +340,7 @@ class GpuLaneMixin:
             self._reference_note = _reference_basis(anchor, None, opening=job.kind is not RevisionKind.CONTINUATION)
         if job.kind is not RevisionKind.LITERAL_ANCHOR:
             # An accepted render advances the scene context with the committed anchor. The
-            # request is recorded as requested, never as an observed fact. An appearance anchor
+            # request is recorded as requested, never as an observed fact. A scene description
             # this revision wrote (observed at the opening, or changed as requested) is committed.
             assert rec.instruction is not None
             self._context = self._context.with_committed_beat(

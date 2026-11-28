@@ -10,14 +10,13 @@ a loaded LoRA given to no actor into every render (see the end of this module); 
 bound to a loaded identity LoRA with a usable trigger (:func:`~.references.usable_trigger`), the prompt
 sent to the GPU worker contains that trigger verbatim:
 
-1. after **every** occurrence of the subject's label in the director's prompt, as `` (trigger)``: the
-   labelled scene description ``Anna: ...`` becomes ``Anna (ohwx woman): ...`` and an action that names
-   her, ``Anna smiles``, becomes ``Anna (ohwx woman) smiles``. An occurrence is the label exactly as the
-   user wrote it (case-sensitive) as a whole word (no letter, digit or underscore on either side), not
+1. after **every** occurrence of the subject's label in the director's prompt, as `` (trigger)``: a
+   prompt that names her, ``Anna smiles``, becomes ``Anna (ohwx woman) smiles``. An occurrence is the label
+   exactly as the user wrote it (case-sensitive) as a whole word (no letter, digit or underscore on either side), not
    already followed by `` (trigger)`` (such an occurrence is kept as it is); longer labels are matched
    first and inserted text is never matched again;
-2. if the prompt names the subject nowhere (for example a requested appearance update rewrote the
-   description without the labels), ``Label (trigger).`` is put before the prompt, in slot order.
+2. if the prompt names the subject nowhere (the director called her "the woman" throughout),
+   ``Label (trigger).`` is put before the prompt, in slot order.
 
 Nothing else of the prompt changes. The identity-hold slot convention (``Image 1: Anna.``,
 ``references.reference_prompt``) is added after this, unchanged. A result longer than
@@ -69,33 +68,30 @@ def has_bindings(record: dict[str, Any] | None) -> bool:
     return any(slot.get("lora") for slot in (record or {}).get("slots", ()))
 
 
-def insert_triggers(prompt: str, appearance: str | None, slots: Sequence[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
+def insert_triggers(prompt: str, slots: Sequence[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
     """The director's ``prompt`` with each bound subject's trigger inserted (see the module), and the record.
 
-    ``appearance``: the scene description the prompt starts with (it tells description from action in
-    the record's counts); ``slots``: :func:`bound_slots`.
+    ``slots``: :func:`bound_slots`. A form requirement of the LoRA, never a decision about what the prompt says.
     """
     items = [s for s in slots if s.get("trigger")]
     report: dict[str, Any] = {"mode": MODE_DIRECTOR, "director_prompt_sha256": _sha(prompt), "inserted": []}
     if not items:
         report["prompt_sha256"] = report["director_prompt_sha256"]
         return prompt, report
-    head = (appearance or "").strip()
-    split = len(head) if head and prompt.startswith(head) else 0
     order = sorted(range(len(items)), key=lambda i: -len(items[i]["label"]))
     # Per label: the whole word, then (optionally) the trigger already there, which is kept as it is.
     pattern = re.compile("|".join(
         rf"(?P<g{i}>(?<!\w){re.escape(items[i]['label'])}(?!\w))(?P<t{i}>\s*\({re.escape(items[i]['trigger'])}\))?"
         for i in order
     ))  # fmt: skip
-    counts = [[0, 0, 0] for _ in items]  # description, action, already there
+    counts = [[0, 0] for _ in items]  # inserted, already there
 
     def insert(match: re.Match[str]) -> str:
         index = next(i for i in order if match.group(f"g{i}") is not None)
         if match.group(f"t{index}") is not None:
-            counts[index][2] += 1
+            counts[index][1] += 1
             return match.group(0)
-        counts[index][0 if match.start() < split else 1] += 1
+        counts[index][0] += 1
         return f"{match.group(0)} ({items[index]['trigger']})"
 
     out = pattern.sub(insert, prompt)
@@ -108,8 +104,8 @@ def insert_triggers(prompt: str, appearance: str | None, slots: Sequence[dict[st
         return prompt, report
     report["prompt_sha256"] = _sha(out)
     report["inserted"] = [
-        {"ref_id": item["ref_id"], "lora": item["lora"], "trigger": item["trigger"], "description": counts[i][0],
-         "action": counts[i][1], "already": counts[i][2], "prefix": i in missing}
+        {"ref_id": item["ref_id"], "lora": item["lora"], "trigger": item["trigger"], "mentions": counts[i][0],
+         "already": counts[i][1], "prefix": i in missing}
         for i, item in enumerate(items)
     ]  # fmt: skip
     return out, report

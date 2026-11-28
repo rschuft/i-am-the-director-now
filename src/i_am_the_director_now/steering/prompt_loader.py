@@ -15,6 +15,12 @@ issued with and the loader serves that exact text).
   and never written by :meth:`PromptLoader.save`;
 * invalid edit (unreadable, empty, oversized, control characters, chat-template special
   tokens or role tags) -> reject it and keep serving the last-known-good revision;
+* an OUTDATED edit: a prompt whose reply the application parses names the labels of its reply form
+  (``required``, W22: the director system prompt's ``Changes:`` / ``People:`` / ``Place:`` / ``Prompt:``); an
+  edit without them was written for an earlier form and cannot produce the reply, so the shipped default is
+  served instead. The edit file is kept exactly as it is (never removed or rewritten by the loader):
+  :attr:`PromptLoader.outdated` says so and :meth:`PromptLoader.outdated_text` returns it, until the user saves
+  a new edit or restores the default. A new edit without the labels is refused;
 * the revision is the SHA-256 of the normalized prompt text actually sent to the model
   (UTF-8, LF line endings, surrounding whitespace stripped).
 """
@@ -116,9 +122,12 @@ class PromptLoader:
         *,
         max_chars: int = MAX_PROMPT_CHARS,
         adopt: bool = True,
+        required: tuple[str, ...] = (),
     ) -> None:
         self._active_path = active_path
         self.max_chars = max_chars
+        self.required = required  # the reply form's labels an edit must name (empty: any valid text)
+        self.outdated = False  # the edit file lacks them: the default is served and the file is kept
         self._lock = threading.Lock()
         self._revisions: OrderedDict[str, PromptRevision] = OrderedDict()
         self._last_good: PromptRevision | None = None
@@ -133,7 +142,7 @@ class PromptLoader:
         else:
             source = Path("<built-in>")
             default_text = normalize_prompt(default)
-        reason = validate_prompt(default_text, max_chars)
+        reason = validate_prompt(default_text, max_chars) or self._missing(default_text)
         if reason:
             raise PromptError(f"{source} is invalid: {reason}")
         self._default = PromptRevision(default_text, prompt_sha256(default_text), source, True)
@@ -175,10 +184,17 @@ class PromptLoader:
                 return False
             return True
 
+    def _missing(self, text: str) -> str | None:
+        """Why ``text`` cannot produce the reply (the labels of the reply form it does not name), or ``None``."""
+        folded = text.casefold()
+        missing = [label for label in self.required if label.casefold() not in folded]
+        return f"it does not name the reply form's {', '.join(missing)}" if missing else None
+
     def current(self) -> PromptRevision:
         """The prompt in effect: the edit if present and valid, last-known-good if it is invalid,
-        else the shipped default."""
+        the shipped default if it is outdated (:attr:`outdated`) or absent."""
         with self._lock:
+            self.outdated = False
             if self._active_path is None or not self._active_path.is_file():
                 revision = self._default
                 self.last_error = None
@@ -201,7 +217,21 @@ class PromptLoader:
         reason = validate_prompt(text, self.max_chars)
         if reason:
             raise PromptRejected("the prompt is empty" if reason == "empty" else f"the prompt is invalid: {reason}")
+        missing = self._missing(text)
+        if missing:
+            raise PromptRejected(f"the prompt must keep its reply form: {missing} (the application reads the reply "
+                                 "by these labels)")  # fmt: skip
         return text
+
+    def outdated_text(self) -> str | None:
+        """The kept text of an outdated edit (``None``: the edit is not outdated, or there is none)."""
+        self.current()
+        if not self.outdated or self._active_path is None:
+            return None
+        try:
+            return normalize_prompt(self._active_path.read_bytes().decode("utf-8"))
+        except (OSError, UnicodeDecodeError):
+            return None
 
     def save(self, raw: str) -> PromptRevision:
         """Store an edit (atomically); the default's own text removes the edit instead."""
@@ -241,6 +271,9 @@ class PromptLoader:
         if reason:
             self.last_error = f"rejected edit of {self._active_path.name}: {reason}"
             return None
+        if self._missing(text):
+            self.outdated, self.last_error, self._last_good = True, None, None
+            return self._default
         sha = prompt_sha256(text)
         return PromptRevision(text, sha, self._active_path, sha == self._default.sha256)
 

@@ -153,3 +153,20 @@ button.secondary.small {
     opacity: 0.35;
   }
 }
+
+/* W22: a saved edit written for the earlier reply form: kept, shown on request, not used. */
+.prompt-outdated {
+  margin: 6px 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+}
+
+.prompt-outdated .field-note {
+  margin: 0 0 6px;
+}
+
+.prompt-outdated summary {
+  cursor: pointer;
+  font-size: 13px;
+}
