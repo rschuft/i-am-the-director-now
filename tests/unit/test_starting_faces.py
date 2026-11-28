@@ -10,6 +10,7 @@ reference sheet (Ingredients), each through its existing path.
 
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
 
@@ -36,8 +37,6 @@ from .test_references_api import _delete, _direct, _seed_refs
 
 FACES = scenario.FACES  # largest first: the right face (index 0), then the left one (index 1)
 LEFT, RIGHT = FACES[1], FACES[0]
-# start_faces_scenario.run on the build before W27 (c2f8960): identity hold off changes nothing, byte for byte.
-GOLDEN = "7435ab9bf9ff7c370a5193818dac97d8fe4be2d0f857350ab265ad86e9d6bc7a"
 
 
 class FailingRenderer(FakeRenderer):
@@ -222,11 +221,20 @@ def test_the_users_own_references_or_identity_hold_off_take_nothing_from_the_sta
         assert opening.references["source"] == refs.SOURCE_IMPLICIT
 
 
-def test_with_identity_hold_off_every_request_is_byte_for_byte_the_build_befores(tmp_path: Path) -> None:
-    """The hold-off script (``start_faces_scenario.py``: a cast finding two faces, the adapter loaded) gives exactly the
-    worker requests, director references and reference records of the build before W27 (``GOLDEN``)."""
-    lines = scenario.run(tmp_path / "off")
-    assert len(lines) == 10 and scenario.digest(lines) == GOLDEN
+def test_identity_hold_off_is_byte_for_byte_as_without_the_starting_faces(tmp_path: Path, monkeypatch) -> None:
+    """The script of ``start_faces_scenario.py`` (a cast finding two faces, the adapter loaded), run in this test with
+    the starting-faces step as shipped and with it made a no-op: with identity hold off, every worker request, director
+    call's references and revision's reference record is byte for byte the same. With identity hold on the step does
+    make the references (so the comparison cannot pass for want of them), and the no-op does take them out."""
+    shipped_on = scenario.run(tmp_path / "on", hold=True)
+    shipped_off = scenario.run(tmp_path / "off", hold=False)
+    monkeypatch.setattr(SceneRuntime, "_starting_faces", lambda self, *args, **kwargs: [])  # the step taken out
+    without_off = scenario.run(tmp_path / "off-without", hold=False)
+    without_on = scenario.run(tmp_path / "on-without", hold=True)
+    assert len(shipped_off) == 10 and shipped_off == without_off
+    records = [json.loads(line) for line in shipped_on if line.startswith('{"adapter"')]
+    assert [[s.get("from_start") for s in r["slots"]] for r in records] == [[True, True]] * 4
+    assert not any('"from_start"' in line for line in without_on) and shipped_on != without_on
 
 
 # --- the user's references from then on ------------------------------------------------------------------------------
