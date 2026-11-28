@@ -181,7 +181,8 @@ plays it), sound and full screen.
     Remove one or change its box like any reference; once removed, it does not come back in that scene.
     With no face found, no face detector or identity hold off, the whole starting image is used, as before.
 - **Scenes**: every scene you made. Earlier scenes can be watched and exported, not continued.
-- **History**: each direction as typed, the prompt it rendered with, and what happened. From here you
+- **History**: each direction as typed, the prompt it rendered with, what happened, and the video model
+  and your own model files (overrides, video LoRAs) the scene rendered on. From here you
   can **Redo** a segment (a new take; the latest freely, an earlier one keeping its start and end,
   experimental), switch takes, play from any segment, and **Delete** segments or entries. Every delete
   asks first and says what it frees.
@@ -230,10 +231,13 @@ use: yourself, people who agreed, or fictional characters.
   its switch and a **strength** control: a video LoRA's change applies from the next segment (the video model
   reloads, so that segment starts later), an image LoRA's from the next image job. A `strength` in a LoRA's
   `manifest.toml` is only the fallback when none is set here.
-- **Prompts**: edit the director's prompts; *Restore original* brings back the shipped text. An edit of the
-  director system prompt keeps its reply form's labels (`Changes:`, `People:`, `Place:`, `Prompt:`). A saved
-  edit written for the earlier form is kept but not used: the card says so and shows it on request.
-- **Storage**: what takes disk space, cleanups, and *Delete all scenes*.
+- **Prompts**: edit the director's prompts; *Restore original* brings back the shipped text. The director
+  works in two requests per direction (the prompt, then the scene description when something changed), so
+  an edit of the director system prompt keeps its reply form's labels (`Changes:`, `Prompt:`, `People:`,
+  `Place:`) and its `## Scene description task` section. A saved edit written for an earlier form is kept
+  but not used: the card says so and shows it on request.
+- **Storage**: what your work takes on disk, one sub-tab per kind, and its clean-ups (see
+  [Storage and cleanup](#storage-and-cleanup)). Settings are configuration and are never listed there.
 
 ## Where files live
 
@@ -317,6 +321,12 @@ pwsh -NoProfile -File scripts\doctor.ps1          # -Deep also re-hashes the mod
 - Each new prompt re-reads the text encoder (about 23 GiB) from disk: 12-15 s of each render.
 - The small director can misdescribe what it sees or miss part of a direction; its scene description carries
   on until a direction changes it.
+- Asking someone to leave does not always take them out: in the two GPU checks of "one of them leaves" the
+  prompt named who leaves, and everyone stayed in frame. The director's description and prompt agreed on who
+  left in 6 of 9 measured steps.
+- The director's second request (the scene description) adds about 2-10 s to a direction that changes the
+  scene (median 4.2 s measured).
+- *Camera… → Handheld* was not confirmed: its shake is not visible on the contact sheets of its GPU check.
 
 Measurements: [docs/build-provenance.md](docs/build-provenance.md).
 

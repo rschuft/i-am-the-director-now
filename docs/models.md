@@ -499,15 +499,17 @@ edits apply to whichever director model runs. The *Director* switch decides per 
 whether any director runs at all; with it off, no director prompt is used.
 
 Every scene keeps a description of its people, their look, the place and the light: the
-director observes it first in the scene's opening image, gets it as context with every
-direction, and returns it updated with the whole video prompt it writes (the reply form in
-the policy's "Reply form" section: `Changes:`, `Prompt:`, then the scene as it stands at the end of that prompt:
-`People:`, the people, `Place:`; a saved edit in the earlier order, with `Prompt:` last, is read too).
-The app sends that prompt to the video model as written and keeps the description for the
-next direction; it changes only what your direction changes. An edit of the policy must keep
-those four labels, and a new edit without them is refused. A copy edited before this form
-(it lacks them) cannot produce the reply: the app uses the new default, keeps your file as it
-is, and Settings > Prompts says so and shows your text; *Restore original* removes it.
+director observes it first in the scene's opening image and gets it as context with every
+direction. Each direction is two requests. The first writes the whole video prompt (the reply
+form in the policy's "Reply form" section: `Changes:` and `Prompt:`); the second, sent only when
+`Changes:` names something or the scene has no description yet, gets that prompt and writes the
+scene as it stands at its end (the policy's `## Scene description task`: `People:`, one sentence
+per person, `Place:`). When nothing changes, the description is kept exactly and no second request
+is sent. The app sends the prompt to the video model as written and keeps the description for the
+next direction. An edit of the policy must keep those labels and the `## Scene description task`
+section, and a new edit without them is refused. A copy edited for an earlier form (one request)
+lacks the section and cannot produce the replies: the app uses the new default, keeps your file as
+it is, and Settings > Prompts says so and shows your text; *Restore original* removes it.
 
 **The image model's words and the guides.** The words an image model gets are files too:
 `config\guidance\tasks\start-fit.md` and `start-generate.md` (Fit and Generate), `sheet-views.md` and
