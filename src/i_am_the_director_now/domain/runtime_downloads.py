@@ -342,7 +342,7 @@ class DownloadsMixin:
 
     def adopt_video_model(self) -> None:
         """After the video model was downloaded: the models are selected again (the reload path: the new bundle and its
-        variants adopted, the GPU worker started on them); no restart. Raises ``SubmissionRejected`` when it still
+        variants adopted; the scene's first render starts the worker on them); no restart. Raises ``SubmissionRejected`` when it still
         cannot be selected."""
         if not getattr(self, "video_model_missing", False):
             return

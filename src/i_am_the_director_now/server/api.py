@@ -46,7 +46,7 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          Stop is the only reason, playback never clears the queue). ``POST /api/scene/retry``
                          JSON ``{"revision"}`` makes a failed direction again (a new revision, first in line: the one
                          holding the queue, or any failed one while nothing waits); ``GET /api/state`` ``gpu.recovery``
-                         follows a GPU worker crash (restarting, loading, the re-run). W6: ``POST
+                         follows a GPU worker crash (restarting, ready, the re-run). W6: ``POST
                          /api/scene/start-again`` ``{}``: a scene whose opening failed starts again as a new scene
                          (same starting image, seed prompt and settings). ``GET /api/state`` ``queue``: the waiting directions in order, the
                          held one and the last clear.

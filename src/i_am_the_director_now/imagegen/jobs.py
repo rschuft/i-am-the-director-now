@@ -12,9 +12,9 @@ the sheet setting ``cutout``: the chosen photos cut out onto the studio grey and
 them, ``imagegen/cutouts.py``; without the model or when the step fails the original photos stay, and the result
 says so) -> ``loading`` (the image model) ->
 ``rendering`` (view k of n, step s of t; each finished view is stored at once through the sheet store) ->
-``restarting`` (the GPU worker started again) -> ``done``. ``cancelled`` (the user, or the app stopping) and
-``failed`` (with a plain message) end a job from any state; rendering is resumed and the worker restarted either way,
-and the views stored before the end are kept.
+``done``. ``cancelled`` (the user, or the app stopping) and ``failed`` (with a plain message) end a job from any
+state; rendering is resumed either way (the GPU worker is not started again: the next video job starts it, W18), and
+the views stored before the end are kept.
 
 A job renders either every view ("Make reference sheet") or one view ("Redo"). A view's seed follows its attempt
 number (``recipe.seed_for``): a redo, or making the sheet again, gives each view a new seed. A redo may name the photos
@@ -55,8 +55,7 @@ from i_am_the_director_now.imagegen import cutouts, detect, poses, recipe, sheet
 
 _log = logging.getLogger("i_am_the_director_now.imagegen")
 
-STATES = ("queued", "preparing", "pausing", "cutting", "loading", "rendering", "restarting", "done", "failed",
-          "cancelled")  # fmt: skip
+STATES = ("queued", "preparing", "pausing", "cutting", "loading", "rendering", "done", "failed", "cancelled")
 TERMINAL = ("done", "failed", "cancelled")
 ACTIVE = tuple(s for s in STATES if s not in TERMINAL)
 LABELS = {
@@ -66,7 +65,6 @@ LABELS = {
     "cutting": "Cutting out the photos",
     "loading": "Loading the image model",
     "rendering": "Rendering the views",
-    "restarting": "Restarting rendering",
     "done": "Done",
     "failed": "Failed",
     "cancelled": "Cancelled",
@@ -113,7 +111,6 @@ class SheetHost(Protocol):
     def training_busy_reason(self) -> str | None: ...  # None: rendering can be paused now
     def pause_renders(self, reason: str) -> None: ...
     def stop_renderer(self) -> None: ...
-    def restart_renderer(self) -> str | None: ...  # None, or why the worker did not start (the next render retries)
     def resume_renders(self) -> None: ...
 
 
@@ -537,15 +534,7 @@ class SheetRunner:
                 outcome = ("failed", f"The reference sheet failed while {LABELS[live.state].lower()}: {text}"[:1500])
         finally:
             if paused:
-                error = None
-                try:
-                    if not self._closed:
-                        self._set(live, "restarting")
-                        error = self.host.restart_renderer()
-                finally:
-                    self.host.resume_renders()
-                if error and outcome[0] == "done":
-                    outcome = (outcome[0], outcome[1] + f" Rendering did not restart ({error}); the next segment tries again.")
+                self.host.resume_renders()  # the next video job starts the worker (W18: none ahead of need)
             shutil.rmtree(job_dir, ignore_errors=True)
             live.message = outcome[1]
             self._set(live, outcome[0])

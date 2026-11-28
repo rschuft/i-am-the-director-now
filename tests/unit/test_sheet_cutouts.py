@@ -91,7 +91,7 @@ def test_original_sends_the_photos_as_they_are_and_records_it(cast_site) -> None
     _wait(runner)
     last = runner.view()["last"][actor]
     assert last["state"] == "done" and "original photos were used" not in last["message"]
-    assert [p.args[-3] for p in seen] == ["render"] and host.calls == ["pause", "stop", "restart", "resume"]
+    assert [p.args[-3] for p in seen] == ["render"] and host.calls == ["pause", "stop", "resume"]
     assert seen[0].job["sources_setting"] == "original"
     record = sheets.rows.view(actor, "front")["record"]
     assert (record["sources_setting"], record["sources_mode"], record["sources_reason"]) == ("original", "original", None)
@@ -116,7 +116,7 @@ def test_cutout_cuts_each_chosen_photo_once_and_sends_the_same_pictures_on_grey(
     _wait(runner)
     last = runner.view()["last"][actor]
     assert last["state"] == "done" and "original photos were used" not in last["message"], last["message"]
-    assert [p.args[-3] for p in seen] == ["cutout", "render"] and host.calls == ["pause", "stop", "restart", "resume"]
+    assert [p.args[-3] for p in seen] == ["cutout", "render"] and host.calls == ["pause", "stop", "resume"]
     request = seen[0].job
     assert request["mode"] == "cutout" and request["model"] == str(MODEL.path) and request["model_sha256"] == MODEL.sha256
     assert [i["photo_id"] for i in request["items"]] == [big, body]  # the chosen photos, each once
@@ -219,7 +219,7 @@ def test_cancelling_during_the_cut_out_step_ends_the_job_and_resumes_rendering(c
     runner.cancel()
     _wait(runner)
     assert runner.view()["last"][actor]["state"] == "cancelled" and seen[0].killed
-    assert [p.args[-3] for p in seen] == ["cutout"] and host.calls == ["pause", "stop", "restart", "resume"]
+    assert [p.args[-3] for p in seen] == ["cutout"] and host.calls == ["pause", "stop", "resume"]
 
 
 def test_cut_photo_keeps_the_photo_size_and_the_box_place(tmp_path) -> None:

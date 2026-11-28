@@ -191,7 +191,7 @@ class JobsMixin:
     def _loading_model(self, effect_id: int, job: Any) -> bool:
         """Report :data:`LOADING_MODEL_PHASE` once per job when its render will load the video model: no worker serves
         ``job``'s bundle yet (the first render of a run, or a switch inside the GPU client), or the worker serving it
-        has not rendered yet (started after a hand-off, a crash or a switch: it loads nothing until a render needs it).
+        has not rendered yet (started after a crash or by an early switch: it loads nothing until a render needs it).
         Nothing loaded the model ahead of need, so the page says so. Returns whether it was reported."""
         serving = getattr(self.renderer, "serving", None)
         if serving is None or self._loading_job == job.job_id:
@@ -275,6 +275,10 @@ class JobsMixin:
             recipe_rec[end_hold.RECORD_KEY] = hold_rec
             if end_still is not None:
                 common["end_still_path"] = end_still
+            # The hand-over to the video work: klein (resident for the hold) stays only if the render fits beside it.
+            room = self._make_room(job.gpu_bundle_id, job.profile.width, job.profile.height, "this render")
+            if room is not None:
+                recipe_rec["gpu_room"] = room
             # The segment's length, predicted for the exact prompt this request renders.
             frames, length_rec = self._segment_length(effect.effect_id, job, common.get("prompt", job.prompt))
             recipe_rec["length"] = length_rec

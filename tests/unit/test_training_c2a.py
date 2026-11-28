@@ -5,7 +5,8 @@
   failed step reports the traceback's exception line, not the library noise printed after it.
 * The hand-off: host RAM and VRAM measured before and after the stop and checked against the trainer's needs (the
   job's and the driver's checks); early GPU work in flight ends before the stop; while a training runs no worker
-  start, bundle switch or klein load happens; the outstanding early work runs after rendering resumes.
+  start, bundle switch or klein load happens, and since W18 none after it either: no worker is started again, so
+  the outstanding early work waits for the worker the next render starts.
 * The result: the samples, the loss and the with/without pair saved with the LoRA, served to the Cast, and removed
   with the LoRA.
 
@@ -27,7 +28,6 @@ from i_am_the_director_now.training import driver, environment, export, handoff,
 
 from .test_training import JobRig, TrainRig, _clone, _client, _ready_actor, _wait_job
 from .test_scene_runtime import GPU, SEED, TIMEOUT
-from .test_scene_model import HOLD_SHEET
 from .test_early_gpu_work import EarlySite
 from .training_fakes import FakeChild, train_ok
 
@@ -250,13 +250,13 @@ def test_nothing_loads_on_the_gpu_while_a_training_holds_it(early_site: EarlySit
     rt.prepare_next_scene(True, hold=True, size=(768, 448))
     assert early_site.log[mark:] == []  # no switch, no klein, no worker start
     assert rt._prepare_blockers() == ("paused", "paused")
-    # The training ends: the worker restarts, rendering resumes, the outstanding work runs after.
+    # The training ends: the models are selected again and rendering resumes. W18: no worker starts, so the outstanding
+    # early work has no worker to switch and klein waits for the worker the next render starts.
     rt.reload_models()
     rt.resume_renders()
     rt.wait_prepared(TIMEOUT)
-    after = early_site.log[mark:]
-    assert after[0] == ("start", True)
-    assert ("switch", HOLD_SHEET) in after and after.index(("start", True)) < after.index(("switch", HOLD_SHEET))
+    assert early_site.log[mark:] == [] and early_site.renderer.running is None
+    assert rt._prepare_blockers()[1] == "no ready worker"
 
 
 def test_early_work_in_flight_ends_before_the_worker_is_stopped(early_site: EarlySite) -> None:

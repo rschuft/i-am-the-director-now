@@ -11,6 +11,7 @@ from typing import Any
 
 import i_am_the_director_now.domain.end_hold as end_hold
 import i_am_the_director_now.domain.references as refs
+import i_am_the_director_now.domain.runtime_support as support
 import i_am_the_director_now.domain.scene_model as scene_models
 import i_am_the_director_now.domain.tone_hold as tones
 from i_am_the_director_now.domain.coordinator import Coordinator, CoordinatorConfig
@@ -274,6 +275,9 @@ class SceneRuntime(
         # video model loads (W18: a worker that has not rendered yet loads the model in its first render).
         self._rendered_generation: int | None = None
         self._loading_job: str | None = None
+        # The device's free VRAM (GiB) at the GPU lane's hand-over to video work (None: unreadable; klein is then
+        # released): ``runtime_support.device_free_gib``, looked up at each call.
+        self.device_free_gib: Callable[[], float | None] = lambda: support.device_free_gib()
         self.prepared: list[dict[str, Any]] = []  # the early actions of this launch and their outcome (diagnostics)
         self._next_scene_hold = False  # the seed panel's Hold choice while it is open (klein for the next scene)
         self._director_lane = _Lane("director", self._run_director, self._fault, self._effect_done)

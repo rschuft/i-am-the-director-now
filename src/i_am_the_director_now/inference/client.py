@@ -11,7 +11,7 @@ render never restarts the worker on its own success path.
 When the LTX bundle is not installed and verified, the client does not start anything and
 reports ``bundle_missing`` with an actionable message instead of failing the app.
 
-The client starts a worker only when a job needs one (or the runtime asks after a GPU hand-off or a crash); the
+The client starts a worker only when a job needs one (or the runtime asks after a crash); the
 worker loads no model ahead of a request (post-S13 W18: W1's warm-up is gone), so the first render of a worker
 generation fills its models and reports that as its ``loading`` phase.
 """

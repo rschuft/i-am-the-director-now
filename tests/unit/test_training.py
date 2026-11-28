@@ -357,7 +357,6 @@ class FakeHost:
         self.busy: str | None = None
         self.loaded: list[str] = []
         self.paused: str | None = None
-        self.worker_error: str | None = None
 
     def training_busy_reason(self):
         return self.busy
@@ -371,7 +370,7 @@ class FakeHost:
 
     def reload_models(self):
         self.calls.append("reload")
-        return {"loaded": list(self.loaded), "worker_error": self.worker_error}
+        return {"loaded": list(self.loaded)}
 
     def resume_renders(self):
         self.calls.append("resume")
@@ -468,13 +467,13 @@ def test_a_job_trains_exports_detects_binds_and_restarts_rendering(job_rig) -> N
     assert rig.settings.trained_lora_dir == rig.settings.state_root / "models" / "overrides" / "video" / "ltx-2.5" / "trained"
 
 
-def test_a_lora_not_loaded_or_a_worker_that_does_not_restart_is_said_plainly(job_rig) -> None:
+def test_a_lora_not_loaded_is_said_plainly_and_the_job_starts_no_worker(job_rig) -> None:
     rig = job_rig
     aid = rig.actor()
-    rig.host.worker_error = "GPU worker exited during startup"
     rig.runner.start(aid)
     message = rig.wait()["message"]
-    assert "not loaded now: at most two identity LoRAs" in message and "Rendering did not restart" in message
+    assert "not loaded now: at most two identity LoRAs" in message and "restart" not in message.lower()
+    assert rig.host.calls[-2:] == ["reload", "resume"]  # the models selected again, rendering resumed; nothing more
 
 
 def test_training_is_refused_with_too_few_photos_while_busy_or_while_another_trains(job_rig) -> None:
@@ -533,7 +532,7 @@ def test_cancel_kills_the_trainer_and_restarts_rendering_without_a_lora(job_rig)
     job = rig.wait()
     assert job["state"] == "cancelled" and job["message"] == "Cancelled." and job["lora_id"] is None
     assert rig.children[-1].killed
-    assert rig.host.calls == ["pause", "stop", "reload", "resume"]  # the worker restarts on the same models
+    assert rig.host.calls == ["pause", "stop", "reload", "resume"]  # the models selected again (no worker start)
     assert not rig.settings.trained_lora_dir.exists() or not any(rig.settings.trained_lora_dir.iterdir())
     assert rig.cast.actor_view(aid)["lora_id"] is None
     assert not (rig.settings.training_jobs_dir / job["job_id"] / "precomputed").exists()
@@ -622,6 +621,8 @@ class TrainRig(CastRig):
         self.script = train_ok
         self.renderer.stopped = 0
         self.renderer.stop = lambda: setattr(self.renderer, "stopped", self.renderer.stopped + 1)
+        self.renderer.starts = []  # W18: nothing may start the worker ahead of a video job
+        self.renderer.start = lambda **kw: self.renderer.starts.append(kw)
 
     def reselect(self) -> GpuSelection:
         found = []
@@ -764,13 +765,14 @@ def test_runtime_pause_refuses_submissions_and_reload_adopts_new_identity_loras(
         with pytest.raises(SubmissionRejected, match="paused for a test"):
             rt.submit_instruction("hello")
         rt.resume_renders()
-        assert rt.reload_models() == {"loaded": [], "worker_error": None}
+        assert rt.reload_models() == {"loaded": []}
         weights = write_safetensors(tmp_path / "w.safetensors", lora_tensors())
         export.install(rig.settings.trained_lora_dir, "actor_00000000000000aa", "actor_00000000000000aa-1", weights,
                        _metadata())  # fmt: skip
         assert rt.reload_models()["loaded"] == ["actor_00000000000000aa-1"]
         assert [lo.id for lo in rt.identity_loras] == ["actor_00000000000000aa-1"]
         assert rt.snapshot().gpu_bundle_id == "ltx25-distilled@7ea1fed00b1b"
+        assert rig.renderer.starts == []  # W18: the new selection applies when the next video job starts the worker
 
 
 # --- the two L1a defects ---------------------------------------------------------------------------------------------

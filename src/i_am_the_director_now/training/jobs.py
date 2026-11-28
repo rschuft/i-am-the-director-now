@@ -22,11 +22,10 @@ transformer, block by block) -> ``training`` (step / total, loss, ETA; the healt
 result sample at step 0 and every ``recipe.VALIDATION_EVERY`` steps) -> ``exporting`` (the last checkpoint with its
 metadata into ``training\\loras\\<actor id>-<n>``, atomically; then the LoRA detection must find an identity LoRA
 with the actor's trigger; the loss curve and the samples into ``training\\results\\<lora id>``) ->
-``restarting`` (the models re-selected with the new LoRA, the GPU worker started again on them, the LoRA bound to
-the actor; before it, one of the photos it trained on saved as the LoRA's reference image,
-``cast/lora_references.py``) -> ``done``. No worker start, bundle switch or klein load happens between ``pausing`` and
-``restarting``: renders and the runtime's early GPU work are paused. The restarted worker loads no model ahead of need
-(post-S13 W18): the next render loads the video model.
+``restarting`` (the models re-selected with the new LoRA, the LoRA bound to the actor; before it, one of the photos
+it trained on saved as the LoRA's reference image, ``cast/lora_references.py``) -> ``done``. No worker start, bundle
+switch or klein load happens while the job runs: renders and the runtime's early GPU work are paused, and since W18 the
+worker is not started again at the end either (the next video job starts it on the new selection).
 ``cancelled`` (the user, or the app stopping) and ``failed`` (with a plain message) end a job from any state;
 rendering is resumed and the worker restarted either way. A job found unfinished at startup was interrupted by the app stopping and is marked failed.
 
@@ -73,7 +72,7 @@ LABELS = {
     "loading": "Loading the model",
     "training": "Training",
     "exporting": "Saving the LoRA",
-    "restarting": "Restarting rendering",
+    "restarting": "Updating the models",
     "done": "Done",
     "failed": "Failed",
     "cancelled": "Cancelled",
@@ -129,7 +128,7 @@ class TrainingHost(Protocol):
     def training_busy_reason(self) -> str | None: ...  # None: rendering can be paused now
     def pause_renders(self, reason: str) -> None: ...
     def stop_renderer(self) -> dict[str, Any] | None: ...  # what it released
-    def reload_models(self) -> dict[str, Any]: ...  # re-select the models, restart the worker: {loaded, worker_error}
+    def reload_models(self) -> dict[str, Any]: ...  # re-select the models (no worker start): {loaded}
     def resume_renders(self) -> None: ...
 
 
@@ -855,8 +854,6 @@ class TrainingRunner:
             else:
                 message = (f"Bound: {lora_id}, but not loaded now: at most two identity LoRAs load at once "
                            "(see Settings → Models).")  # fmt: skip
-            if reload.get("worker_error"):
-                message += f" Rendering did not restart ({reload['worker_error']}); the next segment tries again."
             outcome = ("done", message)
         except _Cancelled:
             outcome = ("cancelled", live.message or "Cancelled.")
@@ -872,12 +869,12 @@ class TrainingRunner:
                 if paused and not self._closed:
                     if not reloaded:
                         self._set(live, "restarting")
-                        self.host.reload_models()  # the worker restarts on the same models
+                        self.host.reload_models()  # the models selected again (no worker start)
                     self.host.resume_renders()
                 elif paused:
                     self.host.resume_renders()
-            except Exception as exc:  # noqa: BLE001 - reported; the next render starts the worker lazily
-                _log.warning("training job %s: restarting rendering failed: %s", live.job_id, str(exc)[:300])
+            except Exception as exc:  # noqa: BLE001 - reported; the next render selects and starts as it can
+                _log.warning("training job %s: selecting the models again failed: %s", live.job_id, str(exc)[:300])
                 try:
                     self.host.resume_renders()
                 except Exception:  # noqa: BLE001

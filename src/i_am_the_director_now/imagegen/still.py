@@ -18,9 +18,12 @@ need (:data:`KLEIN_HOST_LOAD_GIB`, klein's measured load transient beside the re
 margin), checked here; and the child checks the real device (``torch.cuda.mem_get_info``)
 for klein's measured load peak (:data:`KLEIN_LOAD_PEAK_GIB`) plus :data:`HEADROOM_GIB` free, refusing to load
 otherwise, and caps its own allocator to the free memory minus that headroom. After a still the child reports the
-device's free memory with klein loaded and idle; klein **stays resident** (``resident``) only while the scene's hold
-switch is on and that free memory, minus an LTX render's measured need at the scene's size (:func:`ltx_render_gib`),
-still leaves the headroom; otherwise the child exits after each still (``unload``). It is released when the scene
+device's free memory with klein loaded and idle; klein **stays resident** (``resident``) while the scene's hold
+switch is on, otherwise the child exits after each still (``unload``). Whether it may stay beside the video work is
+decided where the GPU lane hands over to it (post-S13 W18, the Owner: "just wait if it doesn't have room and run
+sequentially"; ``runtime_gpu._make_room``): right before a render or a worker's start, the device's free VRAM is
+measured and klein is released first unless the render's need at the scene's size (:func:`ltx_render_gib`), the
+worker's own when none runs yet (:data:`LTX_WORKER_GIB`) and the headroom fit. It is also released when the scene
 ends, the hold switch goes off, rendering is paused for a reference sheet or a training, and when the app stops.
 Every still's choice and figures are returned for the render's recipe record.
 
@@ -91,12 +94,17 @@ KLEIN_LOAD_PEAK_GIB = 20.7
 # the 0.7 GiB margin over the measured fall (KLEIN_HOST_LOAD_GIB) still holds with LoRAs. The device peak with the LoRA
 # stayed under KLEIN_LOAD_PEAK_GIB (18.98 GiB reserved).
 LORA_HOST_FACTOR = 2.0
-# An LTX render's need beside klein: the COLD first render of a worker (its first after a start, a sheet or a training)
-# peaks higher than a warm one. H1 smoke at 768x448 with klein resident and idle (16.68 GiB on the device): the cold
-# first render peaked at 27.98 GiB (+11.3), warm renders at 25.93 GiB (+9.25; AM M2's warm figure 9.4).
+# An LTX render's need beside klein (the GPU lane's room check, runtime_gpu._make_room): the COLD first render of a
+# worker (its first after a start) peaks higher than a warm one, so the cold figure is used for every render. H1 smoke at
+# 768x448 with klein resident and idle (16.68 GiB on the device): the cold first render peaked at 27.98 GiB (+11.3), warm renders at 25.93 GiB (+9.25; AM M2's warm figure 9.4).
 LTX_RENDER_GIB_768 = 11.3
 LTX_RENDER_GIB_LARGE = 15.3  # sizes above 768x448, not measured beside klein: R1's 1536x896 reserved 12.4 + ~0.9
-#                               context + the cold margin measured at 768x448 (1.9): klein unloads after each still
+#                               context + the cold margin measured at 768x448 (1.9)
+# The LTX worker's own device memory, counted when no worker runs yet (its CUDA context and idle allocations; the
+# render figures above were measured beside an idle worker): AM M2 measured the idle worker at ~1.8 GiB beside klein;
+# W18's smoke saw 0.45 GiB right after a cold start and ~2.6 GiB idle after its first render (the desktop excluded).
+# 2.6 = the larger.
+LTX_WORKER_GIB = 2.6
 RESIDENT, UNLOAD = "resident", "unload"
 RESULT_MARK = "RESULT "
 LOG_NAME = "imagegen.log"
@@ -442,14 +450,10 @@ class KleinStills:
             self._stop("the still job failed")
             raise StillFailed(str(result.get("error") or "the image model reported no image")[:500])
         idle_free = (result.get("idle") or {}).get("free_gib")
-        need_render = ltx_render_gib(width, height)
-        fits = idle_free is not None and float(idle_free) - need_render >= HEADROOM_GIB
-        figures["ltx_render_gib"] = need_render
-        figures["resident_headroom_gib"] = None if idle_free is None else round(float(idle_free) - need_render, 2)
-        residency = RESIDENT if keep_resident and fits else UNLOAD
+        figures["idle_free_gib"] = idle_free  # what the device had left with klein idle (the lane decides on room)
+        residency = RESIDENT if keep_resident else UNLOAD
         if residency == UNLOAD:
-            self._stop("unload after each still" if not keep_resident or fits else
-                       "klein and an LTX render do not both fit: unloaded after the still")  # fmt: skip
+            self._stop("unload after each still")
         outcome = StillOutcome(None, residency, result.get("seconds"), float(result.get("load_s") or 0.0),
                                round(time.perf_counter() - started, 2),
                                {k: model.to_json().get(k) for k in ("id", "family", "revision", "layout")},

@@ -15,3 +15,12 @@ INHERITED = ("IATDN_DISABLE_OVERRIDES", "IATDN_MODEL_PICKS")
 def _no_inherited_model_switches(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in INHERITED:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _a_roomy_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
+    """W18: the runtime measures the GPU's free VRAM at its hand-over to video work (nvidia-smi); tests never read the
+    machine's GPU: a roomy device unless a test sets ``runtime.device_free_gib`` itself."""
+    from i_am_the_director_now.domain import runtime_support
+
+    monkeypatch.setattr(runtime_support, "device_free_gib", lambda: 30.0)

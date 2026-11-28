@@ -577,7 +577,8 @@ class FakeChild:
                 child.jobs.append(job)
                 result = child.results.get_nowait()
                 if result.get("ok") and job["views"]:  # a preload (post-S13 W1) has no view
-                    Image.new("RGB", (8, 8)).save(job["views"][0]["output"])
+                    view = job["views"][0]  # the edit at its planned size (a still the runtime can store)
+                    Image.new("RGB", (view["width"], view["height"]), (40, 80, 120)).save(view["output"])
                 child.lines.put(("RESULT " + json.dumps(result)).encode())
 
             def flush(self) -> None:
@@ -637,9 +638,11 @@ def _ok(idle_free: float, load_s: float = 19.0) -> dict:
             "idle": {"allocated_gib": 14.9, "reserved_gib": 15.2, "free_gib": idle_free}}  # fmt: skip
 
 
-def test_klein_stays_resident_only_when_an_ltx_render_still_fits_beside_it(tmp_path) -> None:
+def test_klein_stays_resident_while_the_switch_is_on_and_the_lane_decides_the_room(tmp_path) -> None:
+    """W18: klein no longer predicts an LTX render's room after a still (the GPU lane checks the device right before
+    the video work, ``test_a_held_opening_...`` below): it stays resident while the scene's switch is on."""
     rig = KleinRig(tmp_path)
-    rig.results.put(_ok(13.3))  # ~13.3 GiB free with klein idle -> 2.0 GiB headroom beside a cold 768x448 render (11.3 GiB)
+    rig.results.put(_ok(13.3))
     first = rig.maker.make(rig.job(1), keep_resident=True)
     assert first.residency == stills.RESIDENT and first.output.is_file() and len(rig.children) == 1
     job = rig.children[0].jobs[0]
@@ -654,13 +657,17 @@ def test_klein_stays_resident_only_when_an_ltx_render_still_fits_beside_it(tmp_p
     assert second.figures["host_need_gib"] == stills.HOST_FLOOR_GIB and second.figures["was_resident"] is True
     rig.maker.release("holds were switched off")
     assert not rig.children[0].alive and rig.maker.released == "holds were switched off"
-    # Too little room beside a render: unloaded after the still. A scene whose switch is off: unloaded too.
+    # Little room left with klein idle: still resident (the lane releases it before a render that does not fit);
+    # a scene whose switch is off: unloaded after each still.
     rig.results.put(_ok(10.0))
-    assert rig.maker.make(rig.job(3), keep_resident=True).residency == stills.UNLOAD and not rig.children[1].alive
+    low = rig.maker.make(rig.job(3), keep_resident=True)
+    assert low.residency == stills.RESIDENT and low.figures["idle_free_gib"] == 10.0
+    assert "ltx_render_gib" not in low.figures and "resident_headroom_gib" not in low.figures
+    rig.maker.release("the test")
     rig.results.put(_ok(13.3))
-    assert rig.maker.make(rig.job(4), keep_resident=False).residency == stills.UNLOAD and not rig.children[2].alive
-    rig.results.put(_ok(13.3))  # a larger scene needs more room for its render
-    assert rig.maker.make(rig.job(5, 1536, 896), keep_resident=True).residency == stills.UNLOAD
+    assert rig.maker.make(rig.job(4), keep_resident=False).residency == stills.UNLOAD and not rig.children[-1].alive
+    rig.results.put(_ok(13.3))
+    assert rig.maker.make(rig.job(5, 1536, 896), keep_resident=True).residency == stills.RESIDENT
     assert stills.edit_size(1536, 896) == (1344, 784) and stills.edit_size(1024, 576) == (1376, 768)
 
 
@@ -775,3 +782,122 @@ def test_the_end_still_keeps_the_pictures_own_style() -> None:
     """Post-S13 W1e: the product accepts artwork as a starting image; the edit asks for image 1's style."""
     prompt = stills.edit_prompt("she sits down")
     assert "photorealistic" not in prompt.lower() and prompt.endswith("the same style as image 1.")
+
+
+# --- W18: room on demand at the GPU lane's hand-over ------------------------------------------------------------------
+
+
+class DeviceRenderer(FakeRenderer):
+    """The fake renderer plus the GPU client's ``serving`` port; no worker runs until a render starts one (W18: nothing
+    at launch). ``log`` orders the stills, klein's release, the worker's start and the render."""
+
+    def __init__(self, log: list) -> None:
+        super().__init__()
+        self.running: str | None = None
+        self.log = log
+
+    def serving(self) -> str | None:
+        return self.running
+
+    def render(self, request, *, timeout_s: float, on_progress=None):  # noqa: ANN001, ANN201
+        if self.running != request.model_bundle_id:  # the real client's lazy start
+            self.log.append(("render-worker-start", request.model_bundle_id))
+            self.running = request.model_bundle_id
+        self.log.append(("render", request.model_bundle_id))
+        return super().render(request, timeout_s=timeout_s, on_progress=on_progress)
+
+
+class Device:
+    """The GPU as nvidia-smi counts it (GiB): the desktop, klein while it is resident, the LTX worker while it runs."""
+
+    TOTAL, DESKTOP, WORKER = 31.84, 1.7, stills.LTX_WORKER_GIB
+
+    def __init__(self, renderer: DeviceRenderer, klein_gib: float, log: list) -> None:
+        self.renderer, self.klein_gib, self.log = renderer, klein_gib, log
+        self.maker: stills.KleinStills | None = None
+
+    def get_nowait(self) -> dict:  # the fake driver child's result for one still
+        self.log.append(("still", self.renderer.running))
+        return _ok(round(self.TOTAL - self.DESKTOP - self.klein_gib, 2))
+
+    def free_gib(self) -> float:
+        klein = self.maker is not None and self.maker.resident()
+        used = self.DESKTOP + (self.klein_gib if klein else 0.0) + (self.WORKER if self.renderer.running else 0.0)
+        return round(self.TOTAL - used, 2)
+
+
+def _until_render(log: list) -> list[str]:
+    """The kinds of the log up to the render (the runtime's close releases klein after it)."""
+    kinds = [entry[0] for entry in log]
+    return kinds[: kinds.index("render") + 1]
+
+
+def _held_opening(tmp_path: Path, size: tuple[int, int], klein_gib: float):  # noqa: ANN202
+    log: list = []
+    (tmp_path / "klein").mkdir()
+    klein = KleinRig(tmp_path / "klein")
+    renderer = DeviceRenderer(log)
+    device = Device(renderer, klein_gib, log)
+    device.maker = klein.maker
+    klein.results = device  # the fake child takes its results from the device
+    release = klein.maker.release
+    klein.maker.release = lambda reason: (klein.maker.resident() and log.append(("klein-released", reason)),
+                                          release(reason))[1]  # fmt: skip
+    rig = HoldRig(tmp_path / "rig")
+    rig.renderer = renderer
+    rig.stills = klein.maker
+    rt = rig.start()
+    rt.device_free_gib = device.free_gib
+    try:
+        opening = rig.published(rt.submit_seed(rig.image, SEED, size=size, hold=True))
+        resident = klein.maker.resident()
+    finally:
+        rt.close()
+    return log, opening.recipe, resident
+
+
+def test_a_held_opening_without_a_worker_releases_klein_when_the_render_has_no_room(tmp_path) -> None:
+    """No worker at launch (W18): the held opening makes its end still first (klein loads, resident for the switch);
+    at the hand-over the device has no room for the worker and its render beside klein, so klein is released, then
+    the render starts the worker: strictly one after the other."""
+    log, recipe_rec, resident = _held_opening(tmp_path, (768, 448), klein_gib=16.0)
+    assert _until_render(log) == ["still", "klein-released", "render-worker-start", "render"]
+    assert log[0] == ("still", None)  # no worker while klein made the still
+    room = recipe_rec["gpu_room"]
+    need = stills.LTX_RENDER_GIB_768 + stills.LTX_WORKER_GIB + stills.HEADROOM_GIB
+    assert room["klein"] == "released" and room["need_gib"] == round(need, 2) and room["free_gib"] == 14.14
+    assert room["worker_running"] is False and recipe_rec[end_hold.RECORD_KEY]["held"] is True and not resident
+
+
+def test_klein_stays_when_the_render_fits_beside_it(tmp_path) -> None:
+    log, recipe_rec, resident = _held_opening(tmp_path, (768, 448), klein_gib=12.0)
+    assert _until_render(log) == ["still", "render-worker-start", "render"]
+    assert recipe_rec["gpu_room"]["klein"] == "kept" and recipe_rec["gpu_room"]["free_gib"] == 18.14 and resident
+
+
+def test_above_768x448_klein_is_released_before_the_render(tmp_path) -> None:
+    """The same klein that stays at 768x448 is released at 1024x576: that render needs 15.3 GiB beside it."""
+    log, recipe_rec, resident = _held_opening(tmp_path, (1024, 576), klein_gib=12.0)
+    assert _until_render(log) == ["still", "klein-released", "render-worker-start", "render"]
+    room = recipe_rec["gpu_room"]
+    assert room["klein"] == "released" and room["need_gib"] == round(
+        stills.LTX_RENDER_GIB_LARGE + stills.LTX_WORKER_GIB + stills.HEADROOM_GIB, 2) and not resident
+
+
+def test_without_a_measurement_klein_is_released(tmp_path) -> None:
+    log: list = []
+    renderer = DeviceRenderer(log)
+    rig = HoldRig(tmp_path)
+    rig.renderer = renderer
+    stills_ = FakeStills()
+    stills_.resident = True
+    stills_.release = lambda reason: (stills_.resident and log.append(("klein-released", reason)),
+                                      setattr(stills_, "resident", False))  # fmt: skip
+    rig.stills = stills_
+    rt = rig.start()
+    rt.device_free_gib = lambda: None  # nvidia-smi unreadable
+    try:
+        rig.published(rt.submit_seed(rig.image, SEED))
+    finally:
+        rt.close()
+    assert _until_render(log) == ["klein-released", "render-worker-start", "render"]

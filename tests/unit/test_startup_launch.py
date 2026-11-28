@@ -147,8 +147,8 @@ def test_the_first_video_job_starts_the_worker_and_its_progress_says_the_model_l
 
 
 def test_a_worker_started_before_any_render_still_says_the_model_loads(tmp_path) -> None:
-    """The worker restarted after a Fit, Generate, sheet or training (``restart_renderer``) runs but has loaded nothing:
-    the first render on it still says the video model loads; the next one does not."""
+    """A worker started before any render (the eager restart after a crash) runs but has loaded nothing: the first
+    render on it still says the video model loads; the next one does not."""
     client = GpuWorkerClient(
         WorkerConfig(allow_roots=(tmp_path / "media",), cwd=tmp_path, ready_timeout_s=60.0,
                      log_file=tmp_path / "gpu-worker.log", extra_env=((FAKE_ENV, "1"),)),
@@ -157,7 +157,8 @@ def test_a_worker_started_before_any_render_still_says_the_model_loads(tmp_path)
     image.write_bytes(b"pixels of table")
     rt = SceneRuntime(director=FakeDirector(), renderer=client, media=FakeMedia(tmp_path / "media"), gpu_bundle_id=GPU)
     try:
-        assert rt.restart_renderer() is None and client.serving() == GPU  # as after a Generate
+        client.start()  # as the eager restart after a crash starts it
+        assert client.serving() == GPU
         opening = rt.wait_for_revision(rt.submit_seed(image, SEED), TIMEOUT)
         second = rt.wait_for_revision(rt.submit_instruction("he waves"), TIMEOUT)
         assert client.generation == 1 and client.status().jobs_completed == 2
@@ -169,6 +170,33 @@ def test_a_worker_started_before_any_render_still_says_the_model_loads(tmp_path)
 
     assert phases(opening.revision)[0] == LOADING_MODEL_PHASE and phases(opening.revision).count(LOADING_MODEL_PHASE) == 1
     assert LOADING_MODEL_PHASE not in phases(second.revision)
+
+
+def test_after_an_image_job_or_a_training_no_worker_is_started_until_a_video_job_needs_it(tmp_path) -> None:
+    """The GPU hand-off of a Fit, Generate, sheet or training (pause, stop, resume; the jobs' own call order is held by
+    their tests) leaves no worker running and starts none: the next direction starts it, and says the model loads."""
+    client = GpuWorkerClient(
+        WorkerConfig(allow_roots=(tmp_path / "media",), cwd=tmp_path, ready_timeout_s=60.0,
+                     log_file=tmp_path / "gpu-worker.log", extra_env=((FAKE_ENV, "1"),)),
+        bundle_probe=pinned_bundle_probe(GPU))  # fmt: skip
+    image = tmp_path / "table.png"
+    image.write_bytes(b"pixels of table")
+    rt = SceneRuntime(director=FakeDirector(), renderer=client, media=FakeMedia(tmp_path / "media"), gpu_bundle_id=GPU)
+    try:
+        rt.wait_for_revision(rt.submit_seed(image, SEED), TIMEOUT)
+        assert client.generation == 1 and client.serving() == GPU
+        assert not hasattr(rt, "restart_renderer")  # W18: the hand-off has no restart any more
+        rt.pause_renders("a starting image is being made")
+        released = rt.stop_renderer()
+        rt.resume_renders()  # the job ended: rendering resumes, nothing starts
+        assert released["worker_state"] == "stopped" and client.serving() is None
+        assert client.status().state == "stopped" and client.generation == 1
+        waved = rt.wait_for_revision(rt.submit_instruction("he waves"), TIMEOUT)
+        assert client.generation == 2  # the direction's own job started it
+    finally:
+        rt.close()
+    phases = [e.data.get("phase") for e in rt.events_after(0) if e.kind == "job.progress" and e.revision == waved.revision]
+    assert phases[0] == LOADING_MODEL_PHASE and phases.count(LOADING_MODEL_PHASE) == 1
 
 
 def test_a_render_without_a_length_prediction_says_the_model_loads_before_it_starts_the_worker(tmp_path) -> None:

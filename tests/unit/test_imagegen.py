@@ -216,7 +216,7 @@ def test_make_renders_every_view_with_the_installed_family_and_stores_each_with_
     last = runner.view()["last"][ACTOR]
     assert last["state"] == "done" and last["done"] == list(recipe.VIEWS)
     assert last["message"].startswith("5 view(s) made with qwen-image-edit-2511")
-    assert host.calls == ["pause", "stop", "restart", "resume"]
+    assert host.calls == ["pause", "stop", "resume"]
     assert [k for _, k, _ in sink.saved] == list(recipe.VIEWS)
     record = sink.saved[1][2]
     assert record["model"] == {"id": "qwen-image-edit-2511", "family": "qwen-image-edit", "layout": "diffusers",
@@ -310,7 +310,7 @@ def test_a_failed_render_keeps_the_views_made_and_reports_the_reason(tmp_path) -
     last = runner.view()["last"][ACTOR]
     assert last["state"] == "failed" and "CUDA out of memory" in last["message"] and "imagegen.log" in last["message"]
     assert [k for _, k, _ in sink.saved] == ["face"]
-    assert host.calls == ["pause", "stop", "restart", "resume"]
+    assert host.calls == ["pause", "stop", "resume"]
 
 
 def test_cancel_kills_the_render_and_resumes_rendering(tmp_path) -> None:

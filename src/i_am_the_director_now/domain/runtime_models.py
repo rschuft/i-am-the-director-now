@@ -259,11 +259,11 @@ class ModelsMixin:
         return self.models
 
     def reload_models(self) -> dict[str, Any]:
-        """Re-select the GPU models (a trained LoRA joined the trained-LoRA folder) and start the worker on them.
+        """Re-select the GPU models (a trained LoRA joined the trained-LoRA folder, a model was downloaded).
 
         The coordinator gets the new bundle id and identity LoRAs (``GpuBundleRequested``: applied while nothing
-        renders), the GPU client the bundle and identity-hold variants. A failed worker start is logged and reported
-        (``worker_error``): the next render starts it again. Returns ``{"loaded": identity LoRA ids, "worker_error"}``.
+        renders), the GPU client the bundle and identity-hold variants. No worker is started (W18: the next video job
+        starts it on the new selection). Returns ``{"loaded": identity LoRA ids}``.
         """
         self._check_open()
         if self._reselect is not None:
@@ -275,15 +275,7 @@ class ModelsMixin:
             select = getattr(self.renderer, "select", None)
             if select is not None and (self.hold_bundles is not None or self.cast_bundles):
                 select(self._render_target(target))  # with the current scene's cast LoRAs
-        start = getattr(self.renderer, "start", None)
-        error = None
-        if start is not None:
-            try:
-                start(switch=True)
-            except Exception as exc:  # noqa: BLE001 - the next render starts the worker lazily
-                error = (str(exc).splitlines()[0][:300] if str(exc) else type(exc).__name__)
-                _startup_log.warning("GPU worker restart after training failed (the next render retries): %s", error)
-        return {"loaded": [lora.id for lora in self.identity_loras], "worker_error": error}
+        return {"loaded": [lora.id for lora in self.identity_loras]}
 
     def _adopt_selection(self, selection: GpuSelection, why: str, *, keep: bool = False,
                          previous: dict[str, Any] | None = None) -> None:  # fmt: skip

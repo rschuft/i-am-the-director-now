@@ -26,3 +26,12 @@ def _numbered_loras(monkeypatch: pytest.MonkeyPatch) -> None:
 
     count = iter(range(1, 10_000))
     monkeypatch.setattr(export, "_suffix", lambda: f"{next(count):04d}")
+
+
+@pytest.fixture(autouse=True)
+def _a_roomy_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
+    """W18: the runtime measures the GPU's free VRAM at its hand-over to video work (nvidia-smi); tests never read the
+    machine's GPU: a roomy device unless a test sets ``runtime.device_free_gib`` itself."""
+    from i_am_the_director_now.domain import runtime_support
+
+    monkeypatch.setattr(runtime_support, "device_free_gib", lambda: 30.0)

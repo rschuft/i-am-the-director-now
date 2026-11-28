@@ -73,6 +73,8 @@ class GpuMixin:
         if start is None or self._closed:
             return
         self._set_activity(GPU_RESTARTING)
+        snap = self._coordinator.snapshot()
+        self._make_room(None, snap.profile.width, snap.profile.height, "the worker's restart")
         try:
             start()
         except Exception as exc:  # noqa: BLE001 - the re-run's render starts (or reports) it again
@@ -106,6 +108,32 @@ class GpuMixin:
         self._release_stills("the video model is switching")  # klein out before the worker restarts (H1)
         switch(job.gpu_bundle_id)
         return {"from": running, "to": job.gpu_bundle_id, "ms": self._elapsed(started)}
+
+    def _make_room(self, bundle_id: str | None, width: int, height: int, what: str) -> dict[str, Any] | None:
+        """The GPU lane's hand-over to video work (a render, a worker's start), the Owner's rule (2026-11-27): "just wait
+        if it doesn't have room and run sequentially". When klein is resident, the device's free VRAM is measured now
+        and compared with what the video work needs: an LTX render at this size (``still.ltx_render_gib``), the
+        worker's own memory when no worker serves ``bundle_id`` yet (``still.LTX_WORKER_GIB``; ``bundle_id`` None: only
+        a worker's start), plus the headroom. Without that room (or when it cannot be measured) klein is released
+        first; the video work then runs, strictly after it, on this lane. Returns the check's record (None: klein was
+        not resident, nothing to decide)."""
+        from i_am_the_director_now.imagegen import still as stills
+
+        resident = getattr(self.stills, "resident", False)
+        if not (resident() if callable(resident) else resident):
+            return None
+        serving = getattr(self.renderer, "serving", lambda: None)()
+        render = 0.0 if bundle_id is None else stills.ltx_render_gib(width, height)
+        worker = stills.LTX_WORKER_GIB if bundle_id is None or serving != bundle_id else 0.0
+        need = round(render + worker + stills.HEADROOM_GIB, 2)
+        free = self.device_free_gib()
+        released = free is None or free < need
+        if released:
+            self._release_stills(f"no room for the video model beside it ({what})")
+        row = {"what": what, "free_gib": free, "need_gib": need, "worker_running": worker == 0.0,
+               "klein": "released" if released else "kept"}  # fmt: skip
+        _startup_log.info("GPU hand-over to %s: %s GiB free, %s GiB needed: klein %s", what, free, need, row["klein"])
+        return row
 
     # -- early GPU work ------------------------------------------------------------------------------
 
@@ -397,8 +425,8 @@ class GpuMixin:
     def stop_renderer(self, timeout_s: float = GPU_HANDOFF_WAIT_S) -> dict[str, Any]:
         """Hand the GPU over (the Owner's rule): with renders paused, let early GPU work in flight (an
         I8 switch, a klein preload) end - none starts while paused - then release klein and stop the GPU worker (its
-        VRAM and host RAM go to the trainer or the sheet); the next start loads it again. Returns what
-        was released."""
+        VRAM and host RAM go to the trainer or the sheet); nothing starts it again until the next video job needs it
+        (W18). Returns what was released."""
         with self._changed:
             idle = self._changed.wait_for(lambda: self._closed or (not self._prepare_queued and self._gpu_activity is None),
                                           timeout_s)  # fmt: skip
@@ -413,17 +441,3 @@ class GpuMixin:
         state = status().state if status is not None else None
         return {"early_work_idle": idle, "klein_released": klein, "worker_bundle": serving, "worker_state": state}
 
-    def restart_renderer(self) -> str | None:
-        """Start the GPU worker again on the same models (after a reference sheet); None, or why it did
-        not start (logged; the next render starts it lazily)."""
-        self._check_open()
-        start = getattr(self.renderer, "start", None)
-        if start is None:
-            return None
-        try:
-            start(switch=True)
-        except Exception as exc:  # noqa: BLE001 - the next render starts the worker lazily
-            error = str(exc).splitlines()[0][:300] if str(exc) else type(exc).__name__
-            _startup_log.warning("GPU worker restart after a reference sheet failed (the next render retries): %s", error)
-            return error
-        return None

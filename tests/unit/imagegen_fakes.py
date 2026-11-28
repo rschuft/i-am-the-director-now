@@ -361,10 +361,9 @@ def original_photos(runner):
 class Host:
     """The runtime as the sheet job sees it; records the calls."""
 
-    def __init__(self, busy: str | None = None, restart_error: str | None = None) -> None:
+    def __init__(self, busy: str | None = None) -> None:
         self.calls: list[str] = []
         self.busy = busy
-        self.restart_error = restart_error
 
     def training_busy_reason(self):
         return self.busy
@@ -374,10 +373,6 @@ class Host:
 
     def stop_renderer(self):
         self.calls.append("stop")
-
-    def restart_renderer(self):
-        self.calls.append("restart")
-        return self.restart_error
 
     def resume_renders(self):
         self.calls.append("resume")

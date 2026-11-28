@@ -34,8 +34,8 @@ SPLIT_PREFERENCE_KEY = "split_directions"
 # names what runs between a render's start and the worker's first phase.
 PROMPT_PHASE = "encoding_prompt"  # the length prediction: the worker encodes the prompt, then the duration head
 # The render will load the video model (post-S13 W18: nothing loads it ahead of need): no worker serves its bundle yet
-# (the first render of a run, a switch), or the worker serving it has not rendered yet (started after a Fit, a Generate,
-# a sheet, a training or a crash).
+# (the first render of a run, a switch), or the worker serving it has not rendered yet (the eager restart after a
+# crash, an early I8 switch: it loads nothing until a render needs it).
 LOADING_MODEL_PHASE = "loading_model"
 END_STATE_PHASE = "end_state"  # the end-frame hold: the director writes the end state (CPU)
 END_STILL_PHASE = "end_still"  # ... and the image model makes the end still
@@ -214,6 +214,15 @@ GPU_LABELS = {
     GPU_LOADING_IMAGE: "Loading the image model to preserve styling…",
     GPU_RESTARTING: "Restarting the video worker…",
 }
+
+
+def device_free_gib() -> float | None:
+    """The GPU's free VRAM now (GiB) as the NVIDIA driver counts it (nvidia-smi, as the training's hand-off measures
+    it), or None when it cannot be read. The GPU lane's room check (``runtime_gpu._make_room``) uses it."""
+    from i_am_the_director_now.training.handoff import gpu_memory_gib
+
+    vram = gpu_memory_gib()
+    return None if vram is None else round(vram[1] - vram[0], 2)
 
 
 _startup_log = logging.getLogger("i_am_the_director_now.startup")

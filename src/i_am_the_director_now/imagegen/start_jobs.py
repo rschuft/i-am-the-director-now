@@ -34,7 +34,8 @@ result becomes the scene's normalized upload, its first frame, and its record is
 sheet or a training (the runtime's ``training_busy_reason`` covers all three); new renders are refused and the LTX
 worker stopped (the GPU hand-off, ``SceneRuntime.stop_renderer``: early work drained, klein released) while the image
 driver's windowless child runs (``imagegen/driver.py render``, the sheet's command, torch capped to leave
-``jobs.HEADROOM_GIB`` free), then the worker is started again and rendering resumed, whatever the outcome. Cancel kills
+``jobs.HEADROOM_GIB`` free), then rendering resumed, whatever the outcome; the worker is not started again (the next
+video job starts it, W18). Cancel kills
 the child. The end-frame hold's resident klein (``imagegen/still.py``) was not used: it is klein-only and lives beside
 an idle LTX worker during a held scene, while Fit may use Qwen-Image-Edit, which does not fit beside it.
 
@@ -138,8 +139,8 @@ RESULT_FILE = "image.png"
 SOURCE_FILE = "source.png"
 JOB_ID_RE = re.compile(r"^start_[0-9a-f]{16}$")
 
-STATES = ("queued", "preparing", "pausing", "cutting", "loading", "rendering", "composing", "restarting", "done",
-          "failed", "cancelled")  # fmt: skip
+STATES = ("queued", "preparing", "pausing", "cutting", "loading", "rendering", "composing", "done", "failed",
+          "cancelled")  # fmt: skip
 TERMINAL = ("done", "failed", "cancelled")
 ACTIVE = tuple(s for s in STATES if s not in TERMINAL)
 LABELS = {
@@ -150,7 +151,6 @@ LABELS = {
     "loading": "Loading the image model",
     "rendering": "Making the picture",
     "composing": "Putting the photo back in",
-    "restarting": "Restarting rendering",
     "done": "Done",
     "failed": "Failed",
     "cancelled": "Cancelled",
@@ -704,15 +704,7 @@ class StartImageRunner:
                 outcome = ("failed", f"The starting image failed while {LABELS[live.state].lower()}: {text}"[:1500])
         finally:
             if paused:
-                error = None
-                try:
-                    if not self._closed:
-                        self._set(live, "restarting")
-                        error = self.host.restart_renderer()
-                finally:
-                    self.host.resume_renders()
-                if error and outcome[0] == "done":
-                    outcome = (outcome[0], outcome[1] + f" Rendering did not restart ({error}); the next segment tries again.")
+                self.host.resume_renders()  # the next video job starts the worker (W18: none ahead of need)
             if outcome[0] != "done":
                 shutil.rmtree(live.folder, ignore_errors=True)
             else:

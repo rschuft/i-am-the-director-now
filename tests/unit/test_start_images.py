@@ -405,7 +405,7 @@ def test_fit_runs_the_image_model_on_the_canvas_and_puts_the_original_pixels_bac
     _wait(runner)
     view = runner.view()
     assert view["last"]["state"] == "done" and view["last"]["message"].startswith("Made with flux2-klein-4b")
-    assert host.calls == ["pause", "stop", "restart", "resume"]  # the sheet's GPU hand-off, both ways
+    assert host.calls == ["pause", "stop", "resume"]  # the sheet's GPU hand-off, both ways
     job = seen[0].job
     assert seen[0].args[-3] == "render" and job["family"] == "flux2-klein" and job["loras"] == []
     (plan,) = job["views"]
@@ -604,7 +604,7 @@ def test_generate_from_words_alone_sends_no_picture_and_the_text_is_the_prompt(t
     with Image.open(path) as made:
         assert made.size == SIZE and made.getpixel((10, 10)) == (60, 120, 160)
     assert record["mode"] == "generate" and record["text"] == plan["prompt"] and "box" not in record
-    assert record["model_output_size"] == list(edit_size(*SIZE)) and host.calls == ["pause", "stop", "restart", "resume"]
+    assert record["model_output_size"] == list(edit_size(*SIZE)) and host.calls == ["pause", "stop", "resume"]
 
 
 def test_generate_takes_the_owners_klein_lora_at_full_strength_and_a_switch_turns_it_off(tmp_path) -> None:
@@ -727,7 +727,7 @@ def test_one_job_at_a_time_cancel_kills_it_and_resumes_rendering_and_a_result_mu
     assert runner.cancel()["job_id"] == job["job_id"]
     _wait(runner)
     assert seen[0].killed and runner.view()["last"]["state"] == "cancelled"
-    assert host.calls == ["pause", "stop", "restart", "resume"] and runner.view()["result"] is None
+    assert host.calls == ["pause", "stop", "resume"] and runner.view()["result"] is None
     assert runner.cancel() is None
 
     gate.set()
