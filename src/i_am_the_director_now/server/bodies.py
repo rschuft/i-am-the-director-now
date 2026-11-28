@@ -264,6 +264,7 @@ class PhotoEdit(BaseModel):
 class ActorReferenceBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     actor: StrictStr = Field(pattern=r"^actor_[0-9a-f]{16}$")
+    face_only: StrictBool = False  # the actor's Face & hair switch, set when adding
 
 
 class PlaybackBody(BaseModel):

@@ -63,7 +63,7 @@ def test_the_face_of_the_starting_image_is_a_reference_card_said_to_come_from_it
         expect(item.get_by_test_id("ref-from-start")).to_have_text("From the starting image")
         expect(item.get_by_test_id("ref-label")).to_have_value("Person 1")
         expect(item.get_by_test_id("ref-face-only")).to_have_attribute("aria-checked", "true")
-        expect(item.get_by_test_id("ref-person-line")).to_have_text("Face only: the face and hair are used")
+        expect(item.get_by_test_id("ref-person-line")).to_have_text("Face & hair: the face and hair are used")
         expect(item.get_by_test_id("ref-picker")).to_have_count(1)  # its box can be changed like any pick
         thumb = item.locator(".ref-thumb img")
         expect(thumb).to_have_count(1)

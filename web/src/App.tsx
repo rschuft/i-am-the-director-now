@@ -1185,6 +1185,7 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector,
   const [prompt, setPrompt] = useState("");
   const [drafts, setDrafts] = useState<DraftReference[]>([]);
   const [cast, setCast] = useState<string[]>([]);
+  const [castFaceOnly, setCastFaceOnly] = useState<string[]>([]); // the chosen actors with Face & hair on
   const [hold, setHold] = useState(false); // the new scene's "Hold" switch (off by default)
   const gate = useModelsGate();
   const [holdWaiting, setHoldWaiting] = useState(false); // its image model downloads; on when it is there
@@ -1272,8 +1273,8 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector,
       const accepted = await gate(
         (download) =>
           mode === "fill" || !made
-            ? postSeed(file, prompt, direct, drafts, cast, hold, frame, null, download)
-            : postSeed(null, prompt, direct, drafts, cast, hold, null, made.job_id, download),
+            ? postSeed(file, prompt, direct, drafts, cast, hold, frame, null, download, castFaceOnly)
+            : postSeed(null, prompt, direct, drafts, cast, hold, null, made.job_id, download, castFaceOnly),
         { declineSends: true }, // no: 10 s segments, not held, or (the official transformer) not started
       );
       if (accepted === null) return;
@@ -1286,6 +1287,7 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector,
       setPrompt("");
       setDrafts([]);
       setCast([]);
+      setCastFaceOnly([]);
       if (fileInput.current) fileInput.current.value = "";
       if (isWaiting(accepted)) {
         setNote(WAITING_SCENE); // the server starts the scene when the models are there (the bar shows the download)
@@ -1360,7 +1362,7 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector,
         {!directorOn && " Director off: sent to LTX exactly as typed."}
       </p>
       <DraftReferences drafts={drafts} onChange={setDrafts} />
-      <DraftActors chosen={cast} drafts={drafts} onChange={setCast} />
+      <DraftActors chosen={cast} drafts={drafts} onChange={setCast} faceOnly={castFaceOnly} onFaceOnly={setCastFaceOnly} />
       <div className="seed-actions">
         {replacing && <span className="field-note">Starting a new scene replaces the current one.</span>}
         {onCancel && (

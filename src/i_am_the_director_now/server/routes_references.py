@@ -77,7 +77,9 @@ def register(app: FastAPI, context: RouteContext) -> None:
     async def add_reference(request: Request) -> JSONResponse:
         runtime()
         image, label, role = await read_reference_form(request, with_meta=True)
-        change = _with_incoming(image, lambda path: runtime().add_reference(path, label or "", role or "subject"))
+        face_only = request.state.reference_face_only  # the subject's Face & hair switch, set when adding
+        change = _with_incoming(image, lambda path: runtime().add_reference(path, label or "", role or "subject",
+                                                                            face_only=face_only))  # fmt: skip
         return await run_in_threadpool(_reference_change, change, True)
 
     @app.put("/api/references/order")
@@ -116,7 +118,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     @app.put("/api/references/{ref_id}/face-only")
     def set_reference_face_only(ref_id: str, body: ReferenceFaceOnlyBody) -> JSONResponse:
-        """A subject's Face only switch, from the next segment."""
+        """A subject's Face & hair switch, from the next segment."""
         return _reference_change(lambda: runtime().set_reference_face_only(ref_id, body.on))
 
     @app.post("/api/references/actor")
@@ -124,4 +126,4 @@ def register(app: FastAPI, context: RouteContext) -> None:
         rt = runtime()
         if getattr(rt, "add_actor_reference", None) is None:
             return _json({"detail": "the cast is not available in this runtime"}, 409)
-        return _reference_change(lambda: rt.add_actor_reference(body.actor))
+        return _reference_change(lambda: rt.add_actor_reference(body.actor, face_only=body.face_only))

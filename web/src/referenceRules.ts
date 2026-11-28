@@ -1,6 +1,9 @@
 // Scene reference images: the set's rules as the page checks them before sending (pure).
 // The server checks the same rules again (domain/references.py); these only spare a round trip.
 
+import type { ReferencePersonView } from "./apiState";
+import { FACE_HAIR, faceHairMissing } from "./personRules";
+
 export type ReferenceRole = "subject" | "background";
 
 // The limits the server applies (GET /api/page-rules, server/page_rules.py); these are safe defaults until the
@@ -188,8 +191,12 @@ export function moved<T>(list: readonly T[], index: number, delta: number): T[] 
   return out;
 }
 
-/** The one-line summary of the panel: the names in slot order (a person once, with its photos), or the default. */
-export function summaryText(slots: { label: string; status: string; role?: string }[], implicitLabel: string): string {
+/** The one-line summary of the panel: the names in slot order (a person once, with its photos), or the default; a
+ * subject with Face & hair on and no face found says so (the panel may be closed). */
+export function summaryText(
+  slots: { label: string; status: string; role?: string; person?: ReferencePersonView | null }[],
+  implicitLabel: string,
+): string {
   if (slots.length === 0) return `None: the ${implicitLabel.toLocaleLowerCase()} is reference 1`;
   const items = slots.map((s) => ({ label: s.label, role: (s.role ?? "subject") as ReferenceRole }));
   const counts = photoCounts(items);
@@ -198,6 +205,7 @@ export function summaryText(slots: { label: string; status: string; role?: strin
   slots.forEach((s, n) => {
     const key = `${items[n].role}:${personKey(s.label)}`;
     if (s.status !== "ok") parts.push(`${s.label} (${s.status})`);
+    else if (items[n].role === "subject" && faceHairMissing(s.person)) parts.push(`${s.label} (${FACE_HAIR}: no face found)`);
     else if (!shown.has(key)) parts.push(counts[n] > 1 ? `${s.label} (${counts[n]} photos)` : s.label);
     shown.add(key);
   });

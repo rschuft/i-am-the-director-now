@@ -265,7 +265,14 @@ button.icon {
   font-size: 13px;
 }
 
-/* The person a picture is for (the Cast's picker, under the row) and the Face only switch (in the row). */
+/* A new scene's actor and, once chosen, its Face & hair switch beside it. */
+.seed-actor-item {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+
+/* The person a picture is for (the Cast's picker, under the row) and the Face & hair switch (in the row). */
 .ref-item {
   flex-wrap: wrap;
 }

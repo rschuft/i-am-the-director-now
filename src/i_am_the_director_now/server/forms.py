@@ -141,15 +141,17 @@ def _text_field(value: bytes, what: str) -> str:
 
 @dataclass(frozen=True)
 class FormReference:
-    """A reference image as received: its bytes, label and role (checked by the runtime)."""
+    """A reference image as received: its bytes, label, role and Face & hair switch (checked by the runtime)."""
 
     image: bytes
     label: str
     role: str
+    face_only: bool = False  # the subject's Face & hair switch, set before the scene starts
 
 
-def _reference_meta(raw: bytes | None, count: int) -> list[dict[str, str]]:
-    """The ``references`` part of a seed form: a JSON list of ``{"label", "role"}``, one per ``reference`` image."""
+def _reference_meta(raw: bytes | None, count: int) -> list[dict[str, Any]]:
+    """The ``references`` part of a seed form: a JSON list of ``{"label", "role", "face_only"}`` (``face_only``
+    optional, true or false: a subject's Face & hair switch), one per ``reference`` image."""
     if raw is None:
         if count:
             raise HTTPException(422, "reference images need a 'references' part with their labels and roles")
@@ -159,8 +161,9 @@ def _reference_meta(raw: bytes | None, count: int) -> list[dict[str, str]]:
     except json.JSONDecodeError:
         raise HTTPException(422, "'references' must be a JSON list of {label, role}") from None
     if not isinstance(meta, list) or not all(
-        isinstance(m, dict) and set(m) <= {"label", "role"} and isinstance(m.get("label"), str)
-        and m.get("role", "subject") in ("subject", "background") for m in meta
+        isinstance(m, dict) and set(m) <= {"label", "role", "face_only"} and isinstance(m.get("label"), str)
+        and m.get("role", "subject") in ("subject", "background") and isinstance(m.get("face_only", False), bool)
+        for m in meta
     ):  # fmt: skip
         raise HTTPException(422, "'references' must be a JSON list of {label, role}")
     if len(meta) != count:
@@ -179,6 +182,14 @@ def _cast_part(raw: bytes | None) -> list[str]:
     if not isinstance(ids, list) or len(ids) > refs.MAX_REFERENCES or not all(
             isinstance(i, str) and re.match(r"^actor_[0-9a-f]{16}$", i) for i in ids) or len(set(ids)) != len(ids):  # fmt: skip
         raise HTTPException(422, "'cast' must be a JSON list of distinct actor ids")
+    return ids
+
+
+def _cast_face_only_part(raw: bytes | None, cast: list[str]) -> list[str]:
+    """The ``cast_face_only`` part of a seed form: the actors of its ``cast`` part whose Face & hair switch is on."""
+    ids = _cast_part(raw)
+    if any(i not in cast for i in ids):
+        raise HTTPException(422, "'cast_face_only' may name only actors of the 'cast' part")
     return ids
 
 
@@ -209,11 +220,12 @@ def _frame_part(raw: bytes | None) -> dict[str, float] | None:
 async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool, list[FormReference], list[str]]:
     """Fields ``image`` (required), ``seed_prompt``, ``direct`` (``true``/``false``: the director switch,
     default on = not direct) and up to five ``reference`` images with one ``references``
-    part (a JSON list of ``{"label", "role"}`` in the same order); a ``cast`` part (actor ids);
+    part (a JSON list of ``{"label", "role", "face_only"}`` in the same order); a ``cast`` part (actor ids) and a
+    ``cast_face_only`` part (those of them with Face & hair on, ``request.state.seed_cast_face_only``);
     a ``frame`` part (the dragged crop window, :func:`_frame_part`)."""
     parts = await read_multipart(request, files={"image": 1, "reference": refs.MAX_REFERENCES},
-                                 fields=("seed_prompt", "direct", "references", "cast", "hold", "frame", "start_image",
-                                         "download"),
+                                 fields=("seed_prompt", "direct", "references", "cast", "cast_face_only", "hold",
+                                         "frame", "start_image", "download"),
                                  route="POST /api/seed", limit=SEED_BODY_LIMIT)  # fmt: skip
     fields = {name: data for name, data in parts if name != "reference"}
     images = [data for name, data in parts if name == "reference"]
@@ -244,16 +256,20 @@ async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool, lis
     meta = _reference_meta(fields.get("references"), len(images))
     if any(not data for data in images):
         raise HTTPException(422, "a reference image is empty")
-    references = [FormReference(data, m["label"], m.get("role", "subject")) for data, m in zip(images, meta)]
+    references = [FormReference(data, m["label"], m.get("role", "subject"), m.get("face_only", False))
+                  for data, m in zip(images, meta)]  # fmt: skip
     request.state.seed_hold = _flag(fields, "hold")  # the new scene's "Hold" switch (absent: off)
     request.state.seed_download = _flag(fields, "download")  # W16: the answer to downloading models (absent: ask)
     request.state.seed_frame = _frame_part(fields.get("frame"))  # the dragged crop window
-    return image, prompt, direct, references, _cast_part(fields.get("cast"))
+    cast = _cast_part(fields.get("cast"))
+    request.state.seed_cast_face_only = _cast_face_only_part(fields.get("cast_face_only"), cast)
+    return image, prompt, direct, references, cast
 
 
 async def read_reference_form(request: Request, *, with_meta: bool) -> tuple[bytes, str | None, str | None]:
-    """``image`` (required) and, when adding, ``label`` (required) and ``role`` (default subject)."""
-    fields = ("label", "role") if with_meta else ()
+    """``image`` (required) and, when adding, ``label`` (required), ``role`` (default subject) and ``face_only``
+    (``true``/``false``, default off: the subject's Face & hair switch, ``request.state.reference_face_only``)."""
+    fields = ("label", "role", "face_only") if with_meta else ()
     parts = dict(await read_multipart(request, files={"image": 1}, fields=fields, route="this route",
                                       limit=REFERENCE_BODY_LIMIT))  # fmt: skip
     image = parts.get("image")
@@ -261,6 +277,7 @@ async def read_reference_form(request: Request, *, with_meta: bool) -> tuple[byt
         raise HTTPException(422, "an 'image' file is required")
     if not with_meta:
         return image, None, None
+    request.state.reference_face_only = bool(_flag(parts, "face_only"))
     label = _text_field(parts["label"], "label") if "label" in parts else ""
     role = _text_field(parts["role"], "role") if "role" in parts else "subject"
     return image, label, role

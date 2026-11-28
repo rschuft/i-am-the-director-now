@@ -196,18 +196,20 @@ class ReferencesMixin:
             raise
 
     @writes_uploads
-    def add_reference(self, source: Path, label: str, role: str, *, position: int | None = None) -> ReferenceImage:
-        """Add a reference image to the current scene (from its next revision on)."""
+    def add_reference(self, source: Path, label: str, role: str, *, position: int | None = None,
+                      face_only: bool = False) -> ReferenceImage:  # fmt: skip
+        """Add a reference image to the current scene (from its next revision on); ``face_only``: a subject added with
+        its Face & hair switch on (one change, as if switched on after adding)."""
         self._check_open()
         try:
-            refs.checked_label(label, blank=True), refs.checked_role(role)
+            refs.checked_label(label, blank=True), refs.checked_role(role), refs.checked_face_only(face_only, role)
         except refs.ReferenceRejected as exc:
             raise SubmissionRejected(str(exc)) from None
         if len(self.references()) >= refs.MAX_REFERENCES:
             raise SubmissionRejected(f"a scene has at most {refs.MAX_REFERENCES} references")
         new = self._normalized_reference(source, label, role)
         try:
-            new = self._with_found(new)  # the faces in it, the only one chosen at once
+            new = dataclasses.replace(self._with_found(new), face_only=face_only)  # its faces, the only one chosen
         except BaseException:
             self._drop_files(self._files_of(new))
             raise
@@ -239,14 +241,18 @@ class ReferencesMixin:
         return dataclasses.replace(image, actor_id=material.actor_id, views=material.views, lora_id=lora)
 
     @writes_uploads
-    def add_actor_reference(self, actor_id: str, *, position: int | None = None) -> ReferenceImage:
-        """Fill a subject slot of the current scene from a cast actor (from its next revision on)."""
+    def add_actor_reference(self, actor_id: str, *, position: int | None = None,
+                            face_only: bool = False) -> ReferenceImage:  # fmt: skip
+        """Fill a subject slot of the current scene from a cast actor (from its next revision on); ``face_only``: with
+        its Face & hair switch on."""
         self._check_open()
+        if not isinstance(face_only, bool):
+            raise SubmissionRejected(refs.FACE_ONLY_ON_OFF)
         if len(self.references()) >= refs.MAX_REFERENCES:
             raise SubmissionRejected(f"a scene has at most {refs.MAX_REFERENCES} references")
         if any(r.actor_id == actor_id for r in self.references()):
             raise SubmissionRejected("this actor is already in the scene; an actor appears once")
-        new = self._actor_reference(actor_id)
+        new = dataclasses.replace(self._actor_reference(actor_id), face_only=face_only)
         self._change_references("add", lambda current: refs.added(current, new, position), new)
         return new
 
@@ -354,10 +360,10 @@ class ReferencesMixin:
         return next(r for r in updated if r.ref_id == ref_id)
 
     def set_reference_face_only(self, ref_id: str, on: bool) -> ReferenceImage:
-        """A subject's Face only switch, from the next segment: the director describes only the face, hair, age and
-        build, and identity hold uses the face crop. Raises KeyError / SubmissionRejected."""
+        """A subject's Face only switch (the page's "Face & hair"), from the next segment: the director describes only
+        the face, hair, age and build, and identity hold uses the face crop. Raises KeyError / SubmissionRejected."""
         if not isinstance(on, bool):
-            raise SubmissionRejected("Face only is on or off")
+            raise SubmissionRejected(refs.FACE_ONLY_ON_OFF)
         updated = self._change_references("face_only", lambda now: refs.with_face_only(now, ref_id, on))
         return next(r for r in updated if r.ref_id == ref_id)
 

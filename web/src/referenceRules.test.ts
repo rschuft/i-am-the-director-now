@@ -59,6 +59,12 @@ describe("reference set rules", () => {
     expect(summaryText([{ label: "Anna", status: "ok" }, { label: "Ben", status: "missing" }], "Starting image")).toBe(
       "Anna · Ben (missing)",
     );
+    // A Face & hair subject without a face found says so even with the panel closed.
+    const none = { faces: [], face: null, origin: null, box: null, head: null, detected: true, hint: null, face_only: true, uses: "picture" as const };
+    expect(summaryText([{ label: "Wren", status: "ok", role: "subject", person: none }, { label: "Hall", status: "ok", role: "background", person: none }], "Starting image")).toBe(
+      "Wren (Face & hair: no face found) · Hall",
+    );
+    expect(summaryText([{ label: "Wren", status: "ok", role: "subject", person: { ...none, face_only: false } }], "Starting image")).toBe("Wren");
     expect(statusText("ok")).toBeNull();
     expect(statusText("altered")).toMatch(/changed/);
   });

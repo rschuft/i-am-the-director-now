@@ -41,6 +41,7 @@ class SeedMixin:
         direct: bool = False,
         references: Sequence[ReferenceUpload] = (),
         actors: Sequence[str] = (),
+        face_only_actors: Sequence[str] = (),
         hold: bool = end_hold.SCENE_DEFAULT,
         frame: Mapping[str, Any] | None = None,
         start: Mapping[str, Any] | None = None,
@@ -69,8 +70,10 @@ class SeedMixin:
         new scene's render size (one of ``recipe.SIZES``; default the recipe default): the upload is
         normalized to it and every render of the scene uses it. ``direct``: the seed prompt is sent
         to LTX as typed (no director). ``references``: the scene's reference images in slot order
-        , each normalized into the managed uploads. ``actors``: cast actors filling subject slots after
-        those. ``hold``: the new scene's "Hold" switch (the opening follows it). Raises ``AnchorError`` for an unusable image, ``KeyError`` for an unknown actor and
+        , each normalized into the managed uploads (with its Face & hair switch, ``ReferenceUpload.face_only``).
+        ``actors``: cast actors filling subject slots after those; ``face_only_actors``: those of them that start
+        with the Face & hair switch on. ``hold``: the new scene's "Hold" switch (the opening follows it). Raises
+        ``AnchorError`` for an unusable image, ``KeyError`` for an unknown actor and
         ``SubmissionRejected`` for an unsupported size or reference set (nothing changes).
         """
         self._check_open()
@@ -80,8 +83,11 @@ class SeedMixin:
         for item in references:
             try:
                 refs.checked_label(item.label, blank=True), refs.checked_role(item.role)
+                refs.checked_face_only(item.face_only, item.role)
             except refs.ReferenceRejected as exc:
                 raise SubmissionRejected(str(exc)) from None
+        if any(actor_id not in actors for actor_id in face_only_actors):
+            raise SubmissionRejected(f"{refs.FACE_HAIR} can be set only for an actor the scene starts with")
         if size is None:
             size = (self._coordinator.config.profile.width, self._coordinator.config.profile.height)
         try:
@@ -103,8 +109,10 @@ class SeedMixin:
             for item in references:
                 images.append(self._normalized_reference(item.source, item.label, item.role))
                 images[-1] = self._with_found(images[-1])  # the faces in it, the only one chosen at once
+                images[-1] = dataclasses.replace(images[-1], face_only=item.face_only)
             for actor_id in actors:
                 images.append(self._actor_reference(actor_id))
+                images[-1] = dataclasses.replace(images[-1], face_only=actor_id in face_only_actors)
             loaded = {lora.id for lora in self.identity_loras}
             for item in carried:  # W6: an earlier scene's images, each a new managed copy
                 if item.from_start:  # W27: its picture is this scene's starting image (no copy of its own)

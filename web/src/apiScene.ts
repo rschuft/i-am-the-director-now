@@ -17,6 +17,7 @@ export interface DraftReference {
   file: File;
   label: string;
   role: "subject" | "background";
+  face_only?: boolean; // a subject's Face & hair switch, on from the scene's start
 }
 
 export function postSeed(
@@ -29,6 +30,7 @@ export function postSeed(
   frame: FrameBox | null = null,
   startImage: string | null = null, // a Fit or Generate result instead of the image
   download: boolean | null = null, // the Owner's answer to downloading the models the scene needs (null: ask)
+  castFaceOnly: string[] = [], // the actors of ``cast`` that start with Face & hair on
 ): Promise<SeedAccepted> {
   const form = new FormData();
   if (startImage) form.append("start_image", startImage);
@@ -37,9 +39,12 @@ export function postSeed(
   if (direct) form.append("direct", "true");
   if (references.length > 0) {
     for (const ref of references) form.append("reference", ref.file, ref.file.name || "reference");
-    form.append("references", JSON.stringify(references.map((r) => ({ label: r.label, role: r.role }))));
+    const meta = references.map((r) => ({ label: r.label, role: r.role, ...(r.face_only && r.role === "subject" ? { face_only: true } : {}) }));
+    form.append("references", JSON.stringify(meta));
   }
   if (cast.length > 0) form.append("cast", JSON.stringify(cast)); // actors after the references
+  const faceOnly = castFaceOnly.filter((id) => cast.includes(id));
+  if (faceOnly.length > 0) form.append("cast_face_only", JSON.stringify(faceOnly));
   if (hold) form.append("hold", "true"); // the new scene's "Hold" switch
   if (frame) form.append("frame", JSON.stringify(frame)); // the crop window the Owner moved
   if (download !== null) form.append("download", download ? "true" : "false");

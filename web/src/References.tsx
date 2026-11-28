@@ -7,8 +7,10 @@
 // an earlier build is shown and can be removed). One slot order, one shared limit, and a picker that cannot add says
 // why in plain words.
 // The Owner's requests of 2026-11-27: a reference picture with several people asks which one it is for (the Cast's own
-// picker: click a face or draw a box), and each subject, an actor too, has a "Face only" switch (only the face and
-// hair are described and held, never the picture's clothes).
+// picker: click a face or draw a box), and each subject, an actor too, has a "Face & hair" switch (only the face and
+// hair are described and held, never the picture's clothes; the API's face_only). The Owner later: "I can specify
+// Subject for reference images, but not Face & Hair": the same switch sits beside the role wherever a subject is
+// chosen (the new scene's references and actors, and both add rows), so a subject can start with it on.
 // The Owner (2026-11-27): "unchecking a cast resource might be enough to remove the user, likewise the inverse": an
 // actor the Owner adds to "Cast in this scene" also adds "<Name> walks into the scene." to the direction box, and one
 // he removes "<Name> leaves the scene." (directionLines.ts); nothing is sent, the line goes with his next direction.
@@ -58,7 +60,7 @@ import {
 } from "./referenceRules";
 import { canJoin, castPickerNote, noImageNote, orientationOf, photoPending } from "./castRules";
 import { FaceBoxFrame } from "./FaceBoxFrame";
-import { canPick, FACE_ONLY_HELP, faceLabel, personText, pickerOpen, pickerTitle } from "./personRules";
+import { canPick, FACE_HAIR, FACE_ONLY_HELP, faceLabel, personAttention, personText, pickerOpen, pickerTitle } from "./personRules";
 import { useCastActors } from "./castStore";
 import { UploadNotes, uploadNote, uploadProblem } from "./UploadNote";
 import { PICKER_ACCEPT } from "./uploadSizing";
@@ -156,8 +158,8 @@ export function ReferencePanel({ view, onChanged, onCast }: PanelProps) {
             <AddActor
               slots={slots}
               busy={busy}
-              onAdd={async (actorId, name) => {
-                if ((await run(() => addActorReference(actorId))) && name) onCast?.(actorId, name, true);
+              onAdd={async (actorId, name, faceOnly) => {
+                if ((await run(() => addActorReference(actorId, faceOnly))) && name) onCast?.(actorId, name, true);
               }}
             />
           )}
@@ -185,7 +187,9 @@ export function ReferencePanel({ view, onChanged, onCast }: PanelProps) {
               ))}
             </ol>
           )}
-          {view.editable && <AddReference slots={slots} busy={busy} onAdd={(file, label, role) => run(() => addReference(file, label, role))} />}
+          {view.editable && (
+            <AddReference slots={slots} busy={busy} onAdd={(file, label, role, faceOnly) => run(() => addReference(file, label, role, faceOnly))} />
+          )}
         </section>
         {error && (
           <p className="field-error" data-testid="references-error">
@@ -287,28 +291,33 @@ function ActorItem({
   );
 }
 
-// A subject's "Face only" switch: the director describes only the face, hair, age and build, and identity hold uses
-// only the face (the picture's clothes never come into the scene). From the next segment.
-function FaceOnlySwitch({ slot, busy, onRun }: Pick<MoveRemoveProps, "slot" | "busy" | "onRun">) {
-  if (slot.role !== "subject" || !slot.person) return null;
-  const on = slot.person.face_only;
+// A subject's "Face & hair" switch: the director describes only the face, hair, age and build, and identity hold
+// uses only the face and hair (the picture's clothes never come into the scene). The same plain switch on a card
+// (from the next segment), beside a draft's role (from the scene's start) and in the add rows (when adding).
+function FaceHairSwitch({ on, disabled = false, testId, onToggle }: { on: boolean; disabled?: boolean; testId: string; onToggle: () => void }) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={on}
-      disabled={busy}
+      disabled={disabled}
       className={`director-switch ref-face-only ${on ? "on" : "off"}`}
-      data-testid="ref-face-only"
+      data-testid={testId}
       title={FACE_ONLY_HELP}
-      onClick={() => void onRun(() => setReferenceFaceOnly(slot.ref_id, !on))}
+      onClick={onToggle}
     >
       <span className="switch-track" aria-hidden="true">
         <span className="switch-thumb" />
       </span>
-      <span className="switch-label">Face only</span>
+      <span className="switch-label">{FACE_HAIR}</span>
     </button>
   );
+}
+
+function FaceOnlySwitch({ slot, busy, onRun }: Pick<MoveRemoveProps, "slot" | "busy" | "onRun">) {
+  if (slot.role !== "subject" || !slot.person) return null;
+  const on = slot.person.face_only;
+  return <FaceHairSwitch on={on} disabled={busy} testId="ref-face-only" onToggle={() => void onRun(() => setReferenceFaceOnly(slot.ref_id, !on))} />;
 }
 
 // What the picture gives the scene: the hint when there is something to do, else whom it is used for.
@@ -316,8 +325,9 @@ function PersonLine({ slot, actor = false }: { slot: ReferenceSlotView; actor?: 
   if (slot.role !== "subject") return null;
   const text = personText(slot.person, actor);
   if (!text) return null;
+  const attention = personAttention(slot.person); // something to do, or Face & hair without a face
   return (
-    <span className={slot.person?.hint ? "ref-reason" : "field-note"} data-testid="ref-person-line" role={slot.person?.hint ? "status" : undefined}>
+    <span className={attention ? "ref-reason" : "field-note"} data-testid="ref-person-line" role={attention ? "status" : undefined}>
       {text}
     </span>
   );
@@ -517,13 +527,14 @@ function PhotoLora({ slot, lora, busy, onRun }: { slot: ReferenceSlotView; lora:
 interface AddActorProps {
   slots: { label: string; role: ReferenceRole; actor_id?: string | null }[];
   busy: boolean;
-  onAdd: (actorId: string, name: string) => Promise<void>;
+  onAdd: (actorId: string, name: string, faceOnly: boolean) => Promise<void>;
 }
 
 function AddActor({ slots, busy, onAdd }: AddActorProps) {
   const cast = useCastActors(); // the shared, current cast
   const actors = cast.filter(canJoin); // a cropped photo, or the LoRA's reference image
   const [choice, setChoice] = useState("");
+  const [faceOnly, setFaceOnly] = useState(false); // added with Face & hair on
   const free = actors.filter((a) => !slots.some((s) => s.actor_id === a.actor_id));
   const { addable, blocked } = actorChoices(slots, free);
   const note = castPickerNote(photoPending(cast), actors.length);
@@ -582,14 +593,16 @@ function AddActor({ slots, busy, onAdd }: AddActorProps) {
           </option>
         ))}
       </select>
+      <FaceHairSwitch on={faceOnly} testId="ref-actor-face-only" onToggle={() => setFaceOnly(!faceOnly)} />
       <button
         type="button"
         className="primary small"
         data-testid="ref-actor-submit"
         disabled={busy || !choice}
         onClick={async () => {
-          await onAdd(choice, addable.find((a) => a.actor_id === choice)?.name ?? "");
+          await onAdd(choice, addable.find((a) => a.actor_id === choice)?.name ?? "", faceOnly);
           setChoice("");
+          setFaceOnly(false);
         }}
       >
         Add actor
@@ -606,8 +619,17 @@ function AddActor({ slots, busy, onAdd }: AddActorProps) {
 }
 
 
-/** The cast actors a new scene starts with (sent with the starting image, after the reference images). */
-export function DraftActors({ chosen, drafts, onChange }: { chosen: string[]; drafts: DraftReference[]; onChange: (ids: string[]) => void }) {
+interface DraftActorsProps {
+  chosen: string[];
+  drafts: DraftReference[];
+  onChange: (ids: string[]) => void;
+  faceOnly: string[]; // the chosen actors that start with Face & hair on
+  onFaceOnly: (ids: string[]) => void;
+}
+
+/** The cast actors a new scene starts with (sent with the starting image, after the reference images), each chosen
+ * one with its Face & hair switch beside it. */
+export function DraftActors({ chosen, drafts, onChange, faceOnly, onFaceOnly }: DraftActorsProps) {
   const cast = useCastActors(); // the shared, current cast (an actor made meanwhile shows up)
   const actors = cast.filter(canJoin); // a cropped photo, or the LoRA's reference image
   if (cast.length === 0) return null;
@@ -633,18 +655,30 @@ export function DraftActors({ chosen, drafts, onChange }: { chosen: string[]; dr
       )}
       {actors.map((a) => {
         const on = chosen.includes(a.actor_id);
+        const face = faceOnly.includes(a.actor_id);
         return (
-          <button
-            key={a.actor_id}
-            type="button"
-            className={`secondary small ${on ? "active" : ""}`}
-            aria-pressed={on}
-            data-testid="seed-actor"
-            disabled={!on && reasons.get(a.actor_id) != null}
-            onClick={() => onChange(on ? chosen.filter((id) => id !== a.actor_id) : [...chosen, a.actor_id])}
-          >
-            {a.name}
-          </button>
+          <span key={a.actor_id} className="seed-actor-item" data-testid="seed-actor-item">
+            <button
+              type="button"
+              className={`secondary small ${on ? "active" : ""}`}
+              aria-pressed={on}
+              data-testid="seed-actor"
+              disabled={!on && reasons.get(a.actor_id) != null}
+              onClick={() => {
+                onChange(on ? chosen.filter((id) => id !== a.actor_id) : [...chosen, a.actor_id]);
+                if (on && face) onFaceOnly(faceOnly.filter((id) => id !== a.actor_id)); // off with the actor
+              }}
+            >
+              {a.name}
+            </button>
+            {on && (
+              <FaceHairSwitch
+                on={face}
+                testId="seed-actor-face-only"
+                onToggle={() => onFaceOnly(face ? faceOnly.filter((id) => id !== a.actor_id) : [...faceOnly, a.actor_id])}
+              />
+            )}
+          </span>
         );
       })}
       {reason && (
@@ -659,10 +693,11 @@ export function DraftActors({ chosen, drafts, onChange }: { chosen: string[]; dr
 interface AddProps {
   slots: { label: string; role: ReferenceRole }[];
   busy: boolean;
-  onAdd: (file: File, label: string, role: ReferenceRole) => Promise<unknown>;
+  onAdd: (file: File, label: string, role: ReferenceRole, faceOnly: boolean) => Promise<unknown>;
 }
 
 function AddReference({ slots, busy, onAdd }: AddProps) {
+  const [faceOnly, setFaceOnly] = useState(false); // a subject added with Face & hair on
   const input = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [fileNote, setFileNote] = useState<string | null>(null); // the chosen image was reduced
@@ -725,6 +760,7 @@ function AddReference({ slots, busy, onAdd }: AddProps) {
         <option value="subject">Subject</option>
         <option value="background">Background</option>
       </select>
+      {role === "subject" && <FaceHairSwitch on={faceOnly} testId="ref-add-face-only" onToggle={() => setFaceOnly(!faceOnly)} />}
       <button
         type="button"
         className="primary small"
@@ -732,10 +768,11 @@ function AddReference({ slots, busy, onAdd }: AddProps) {
         disabled={busy || preparing || !file || problem !== null || reason !== null}
         onClick={async () => {
           if (!file) return;
-          await onAdd(file, label, role);
+          await onAdd(file, label, role, role === "subject" && faceOnly);
           setFile(null);
           setFileNote(null);
           setLabel("");
+          setFaceOnly(false);
           if (input.current) input.current.value = "";
         }}
       >
@@ -777,10 +814,9 @@ export function DraftReferences({ drafts, onChange }: DraftProps) {
           Who is in the scene: up to {MAX_REFERENCES} images.{" "}
           <details className="inline-more" data-testid="seed-references-more">
             <summary>More</summary>
-            One may be the background. Without any, the starting image is reference 1. With Identity hold on
-            (Settings) they condition every render; otherwise they describe the scene. Once the scene has started,
-            each reference's card lets you pick the person in a picture of several people, and turn on Face only
-            to keep just the face (not the clothes).
+            One may be the background; the others are people. {FACE_HAIR} on a person keeps just their face and
+            hair, not their clothes. Without any reference, the starting image is reference 1. They describe the
+            scene, and with identity hold on they also condition every render.
           </details>
         </span>
         {drafts.length > 0 && (
@@ -816,11 +852,14 @@ export function DraftReferences({ drafts, onChange }: DraftProps) {
                     className="ref-role"
                     value={draft.role}
                     aria-label={`Role of reference ${index + 1}`}
-                    onChange={(e) => update(index, { role: e.target.value as ReferenceRole })}
+                    onChange={(e) => update(index, { role: e.target.value as ReferenceRole, face_only: false })}
                   >
                     <option value="subject">Subject</option>
                     <option value="background">Background</option>
                   </select>
+                  {draft.role === "subject" && (
+                    <FaceHairSwitch on={Boolean(draft.face_only)} testId="draft-face-only" onToggle={() => update(index, { face_only: !draft.face_only })} />
+                  )}
                   {chip && (
                     <span className="pill" data-testid="draft-person" title="The same name: one person with several photos">
                       {chip}

@@ -42,7 +42,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     def submit_seed(image: bytes, prompt: str | None, direct: bool, references: list[FormReference],
                     actors: list[str] | None = None, hold: bool | None = None, frame: dict[str, float] | None = None,
-                    start_image: str | None = None, download: bool | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
+                    start_image: str | None = None, download: bool | None = None,
+                    face_only_actors: list[str] | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
         """W16: a new scene asks first for the models it needs (the length model, the image model when it preserves
         styling, the official transformer for Ingredients); a yes starts the scene after the download, a no starts it
         without (10 s segments; not held) or, for the official transformer, does not start it."""
@@ -77,7 +78,8 @@ def register(app: FastAPI, context: RouteContext) -> None:
             def start_later() -> None:  # after the download (the models are there now)
                 rt.rearm_detector()
                 rt.reselect_for_scene_model()
-                status, body = start_seed(image, prompt, direct, references, actors, hold, frame, start_image)
+                status, body = start_seed(image, prompt, direct, references, actors, hold, frame, start_image,
+                                          face_only_actors)  # fmt: skip
                 if status >= 400:
                     raise RuntimeError(body.get("detail") or f"refused ({status})")
 
@@ -87,11 +89,12 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 rt.models_gate(gates, None, lambda: None)
             except SubmissionRejected as exc:
                 return 409, {"detail": str(exc)}
-        return start_seed(image, prompt, direct, references, actors, hold, frame, start_image)
+        return start_seed(image, prompt, direct, references, actors, hold, frame, start_image, face_only_actors)
 
     def start_seed(image: bytes, prompt: str | None, direct: bool, references: list[FormReference],
                    actors: list[str] | None = None, hold: bool | None = None, frame: dict[str, float] | None = None,
-                   start_image: str | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
+                   start_image: str | None = None,
+                   face_only_actors: list[str] | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
         rt = runtime()
         with preferences_lock:
             size = (preferences["width"], preferences["height"])  # the size chosen for the next new scene
@@ -114,10 +117,12 @@ def register(app: FastAPI, context: RouteContext) -> None:
             uploads = []
             for path, ref in received:
                 path.write_bytes(ref.image)
-                uploads.append(ReferenceUpload(path, ref.label, ref.role))
+                uploads.append(ReferenceUpload(path, ref.label, ref.role, ref.face_only))
             extra: dict[str, Any] = {"references": uploads} if uploads else {}
             if actors:
                 extra["actors"] = actors
+            if face_only_actors:  # those of them that start with Face & hair on
+                extra["face_only_actors"] = face_only_actors
             if hold is not None:
                 extra["hold"] = hold
             if frame is not None:
@@ -157,16 +162,20 @@ def register(app: FastAPI, context: RouteContext) -> None:
         image, prompt, direct, references, actors = await read_seed_form(request)
         hold, frame, start = request.state.seed_hold, request.state.seed_frame, request.state.seed_start
         download = request.state.seed_download
+        face_only_actors = request.state.seed_cast_face_only
         fingerprint = _fingerprint(image, *([] if start is None else [b"start=" + start.encode()]),
                                    *([] if download is None else [b"download=%d" % download]),
                                    b"-" if prompt is None else b"+" + prompt.encode("utf-8"),
                                    b"direct" if direct else b"director",
-                                   *(part for r in references for part in (r.image, r.label.encode(), r.role.encode())),
+                                   *(part for r in references for part in (r.image, r.label.encode(), r.role.encode(),
+                                                                           *([b"face_only"] if r.face_only else []))),
                                    *(a.encode() for a in actors), *([] if hold is None else [b"hold=%d" % hold]),
+                                   *(b"face_only=" + a.encode() for a in face_only_actors),
                                    *([] if frame is None else [json.dumps(frame, sort_keys=True).encode()]))  # fmt: skip
         status, body, replayed = await run_in_threadpool(
             idempotency.run, "seed", key, fingerprint,
-            lambda: submit_seed(image, prompt, direct, references, actors, hold, frame, start, download),
+            lambda: submit_seed(image, prompt, direct, references, actors, hold, frame, start, download,
+                                face_only_actors),
         )
         return _json(body, status, {"Idempotent-Replayed": "true"} if replayed else None)
 

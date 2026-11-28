@@ -85,7 +85,7 @@ def test_pick_the_person_and_face_only_for_a_picture_and_an_actor(edge, clips, t
         switch = item.get_by_test_id("ref-face-only")
         switch.click()
         expect(switch).to_have_attribute("aria-checked", "true")
-        expect(item.get_by_test_id("ref-person-line")).to_have_text("Face only: the face and hair are used")
+        expect(item.get_by_test_id("ref-person-line")).to_have_text("Face & hair: the face and hair are used")
         assert app.runtime.references()[0].face_only is True
         _references_shot(page, "w13-03-face-only-switch")
 
@@ -99,7 +99,7 @@ def test_pick_the_person_and_face_only_for_a_picture_and_an_actor(edge, clips, t
         expect(actor.get_by_test_id("ref-picker")).to_have_count(0)  # an actor's box is chosen in the Cast
         actor_switch.click()
         expect(actor_switch).to_have_attribute("aria-checked", "true")
-        expect(actor.get_by_test_id("ref-person-line")).to_have_text("Face only: the face and hair are used")
+        expect(actor.get_by_test_id("ref-person-line")).to_have_text("Face & hair: the face and hair are used")
         page.get_by_test_id("ref-cast-part").scroll_into_view_if_needed()
         cast_ui._shot(page, "w13-04-actor-face-only")
 

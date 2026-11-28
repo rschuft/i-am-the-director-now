@@ -76,6 +76,14 @@ hair (``cast/geometry.face_and_hair``), without the actor's other views (they sh
 pick are kept with the set, so each revision records them (:func:`record_for`: ``person``, ``face_only``,
 ``used_sha256``); without them the record is exactly what it was before.
 
+**Face & hair, set when adding** (W30, the Owner: "I can specify Subject for reference images, but not Face & Hair."):
+the page names the switch "Face & hair" (:data:`FACE_HAIR`; the field, the API keys and the record keys stay
+``face_only``, so old records and saved scenes read as before). A subject can be added with it on (a reference image or
+a cast actor added during a scene, and each reference and actor a new scene starts with): the same as switching it on
+right after adding, with the same set, crops and records. A picture with no face found keeps the switch on: the
+director still describes only the face and hair (its own request and the clothing rule), while identity hold, with no
+face crop to use, uses the person's box or the whole picture; the reference card and the panel's summary say so.
+
 **Faces of the starting image** (W27, the Owner's decision of 2026-11-28: "should we preserve the faces from the same
 image to keep the face stable?" - yes). When a scene starts with identity hold on (and usable) and the user supplied no
 references, each face the face detector finds in the starting image (at or above its acceptance threshold, at most
@@ -145,7 +153,10 @@ PICK_HINT = "Several people: pick the one this is for"
 DRAW_HINT = "No face found: draw a box around the person"
 NO_DETECTOR_HINT = "Draw a box around the person (no face detector)"
 ORIGIN_PROPOSED, ORIGIN_USER, ORIGIN_CAST = "proposed", "user", "cast"
-NOT_A_SUBJECT = "only a person (a subject) has a face to pick or a Face only switch"
+# W30: the page's one name for the Face only switch (the field, API keys and records keep ``face_only``).
+FACE_HAIR = "Face & hair"
+FACE_ONLY_ON_OFF = f"{FACE_HAIR} is on or off"
+NOT_A_SUBJECT = f"only a person (a subject) has a face to pick or a {FACE_HAIR} switch"
 ACTOR_PICK = "an actor's picture is already the actor's crop: choose the actor's box in the Cast"
 _REF_ID_RE = re.compile(r"^upload_[0-9a-f]{16}$")
 _LORA_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$")  # models/lora.py: a LoRA slot folder name
@@ -185,6 +196,15 @@ def checked_role(role: Any) -> str:
     if role not in ROLES:
         raise ReferenceRejected(f"a reference role is one of {', '.join(ROLES)}")
     return str(role)
+
+
+def checked_face_only(face_only: Any, role: str) -> bool:
+    """A Face only switch given with a new reference: on or off, and on only for a subject."""
+    if not isinstance(face_only, bool):
+        raise ReferenceRejected(FACE_ONLY_ON_OFF)
+    if face_only and role != ROLE_SUBJECT:
+        raise ReferenceRejected(f"a background has no {FACE_HAIR} switch: only a person (a subject) has one")
+    return face_only
 
 
 def person_key(label: str) -> str:
@@ -295,7 +315,7 @@ def _check_persons(items: Sequence[ReferenceImage]) -> None:
     """Face only is a subject's switch; a pick names a face that was found; each crop is a managed upload."""
     for r in items:
         if r.face_only and r.role != ROLE_SUBJECT:
-            raise ReferenceRejected(f"the background {r.label!r} has no Face only switch")
+            raise ReferenceRejected(f"the background {r.label!r} has no {FACE_HAIR} switch")
         p = r.person
         if p is None:
             continue

@@ -170,14 +170,18 @@ plays it), sound and full screen.
     this is for") and you click the person it is for. Until then the whole picture is used, so it never
     holds up a direction. With no face found, drag on the picture to draw a box around the person. The
     director and identity hold then see only that person. You can change the pick or the box later.
-  - **Face only** (on each reference and each actor in the scene, off by default): the director
+  - **Face & hair** (a switch beside each person's role, off by default: on each reference and each
+    actor in the scene, and already when you add one or choose the new scene's references and actors):
+    the director
     describes only the person's face, hair, age, build and glasses, never the picture's clothes (it looks
     at the whole person, so the age and build stay as they are), and identity hold uses only the face and
     hair. Their clothes then come from the scene itself or from
-    your words. Use it when a reference's outfit should not come into the scene.
+    your words. Use it when a reference's outfit should not come into the scene. With no face found in
+    the picture it stays on and the card says so: the director still describes only the face and hair,
+    but identity hold uses the whole picture (or the box you draw).
   - **Faces of the starting image** (with *Identity hold* on): a scene started without references takes
     each face the face detector finds in its starting image (up to four) as a reference of its own, named
-    Person 1, Person 2, ... from left to right, with Face only on and marked "From the starting image".
+    Person 1, Person 2, ... from left to right, with Face & hair on and marked "From the starting image".
     Remove one or change its box like any reference; once removed, it does not come back in that scene.
     With no face found, no face detector or identity hold off, the whole starting image is used, as before.
 - **Scenes**: every scene you made. Earlier scenes can be watched and exported, not continued.

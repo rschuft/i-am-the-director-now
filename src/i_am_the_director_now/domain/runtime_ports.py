@@ -49,11 +49,12 @@ class NormalizedUpload:
 
 @dataclass(frozen=True)
 class ReferenceUpload:
-    """A reference image as submitted: the received file, its label and role."""
+    """A reference image as submitted: the received file, its label, role and Face & hair switch."""
 
     source: Path
     label: str
     role: str
+    face_only: bool = False  # a subject's Face & hair switch, on from the scene's start
 
 
 @dataclass(frozen=True)
