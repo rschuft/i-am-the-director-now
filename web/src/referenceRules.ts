@@ -404,3 +404,16 @@ export function draftKey(file: object): string {
   }
   return key;
 }
+
+/** W27: what a reference card says of a reference made from a face of the starting image. */
+export const FROM_START_NOTE = "From the starting image";
+
+/** A revision's references as the History names them (W27: the faces taken from the starting image are said so). */
+export function historyReferencesText(slots: { label: string; from_start?: boolean }[], changed: boolean): string {
+  const start = changed ? "References changed: " : "References: ";
+  const names = slots.map((s) => s.label).join(" · ");
+  const fromStart = slots.filter((s) => s.from_start).length;
+  if (fromStart === 0) return start + names;
+  if (fromStart === slots.length) return `${start}${names} (${fromStart === 1 ? "the face" : "the faces"} from the starting image)`;
+  return start + slots.map((s) => (s.from_start ? `${s.label} (from the starting image)` : s.label)).join(" · ");
+}

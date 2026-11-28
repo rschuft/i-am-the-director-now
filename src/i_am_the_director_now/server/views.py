@@ -131,6 +131,11 @@ def _reference_view(slot: int, ref: ReferenceImage, loras: dict[str, IdentityLor
     if ref.actor_id is not None:  # filled from a cast actor (and its view kinds)
         view["actor_id"] = ref.actor_id
         view["views"] = [v.kind for v in ref.views]
+    if ref.from_start:  # W27: a face of the starting image; its picture is served as the starting image
+        view["from_start"] = True
+        view["from_start_note"] = refs.FROM_START_NOTE
+        if ref.status != refs.STATUS_MISSING:
+            view["url"] = media_url(Path(ref.path).stem, UPLOAD_FILE, ref.sha256)
     return view
 
 

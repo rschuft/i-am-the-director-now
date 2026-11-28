@@ -175,6 +175,11 @@ plays it), sound and full screen.
     at the whole person, so the age and build stay as they are), and identity hold uses only the face and
     hair. Their clothes then come from the scene itself or from
     your words. Use it when a reference's outfit should not come into the scene.
+  - **Faces of the starting image** (with *Identity hold* on): a scene started without references takes
+    each face the face detector finds in its starting image (up to four) as a reference of its own, named
+    Person 1, Person 2, ... from left to right, with Face only on and marked "From the starting image".
+    Remove one or change its box like any reference; once removed, it does not come back in that scene.
+    With no face found, no face detector or identity hold off, the whole starting image is used, as before.
 - **Scenes**: every scene you made. Earlier scenes can be watched and exported, not continued.
 - **History**: each direction as typed, the prompt it rendered with, and what happened. From here you
   can **Redo** a segment (a new take; the latest freely, an earlier one keeping its start and end,

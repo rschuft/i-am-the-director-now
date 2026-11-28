@@ -38,6 +38,7 @@ import {
   canAdd,
   draftKey,
   filledLabels,
+  FROM_START_NOTE,
   fullReason,
   LABEL_HELP,
   labelProblem,
@@ -431,6 +432,11 @@ function ReferenceItem({ slot, chip, lora, others, first, last, busy, onMove, on
         {chip && (
           <span className="pill" data-testid="ref-person" title="The same name: one person with several photos">
             {chip}
+          </span>
+        )}
+        {slot.from_start && (
+          <span className="field-note" data-testid="ref-from-start" title="Found in the starting image when the scene started: remove it or change its box like any reference">
+            {slot.from_start_note ?? FROM_START_NOTE}
           </span>
         )}
         <FaceOnlySwitch slot={slot} busy={busy} onRun={onRun} />

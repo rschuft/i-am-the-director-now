@@ -44,12 +44,17 @@ class SeedMixin:
         start: Mapping[str, Any] | None = None,
         exact: bool = False,
         carried: Sequence[ReferenceImage] = (),
+        starting_faces: bool = True,
     ) -> int:
         """Normalize a starting image and open a new scene epoch; return its revision.
 
         ``exact`` (W6, :meth:`start_again`): ``image`` is already a scene's first frame at the scene's size (no cut);
         ``start`` is then that scene's framing record, kept as it was (None: none). ``carried``: reference images of an
-        earlier scene, copied into the managed uploads with their actor, views and LoRA (a LoRA not loaded now drops).
+        earlier scene, copied into the managed uploads with their actor, views and LoRA (a LoRA not loaded now drops);
+        W27: a face of that scene's starting image becomes the same face of this one's (``exact``: the same pixels).
+        ``starting_faces`` (W27): with identity hold on and no reference at all, the starting image's faces become
+        its references (``domain/references.py`` "Faces of the starting image"); False: never (:meth:`start_again`
+        of a scene that had them: the user's set as it was, even an emptied one).
 
         ``start``: ``image`` is a Fit or Generate result (``imagegen/start_jobs.py``) and this is its
         record: the image must already be the scene's size (it becomes the first frame pixel for pixel: no cut), and
@@ -100,7 +105,12 @@ class SeedMixin:
                 images.append(self._actor_reference(actor_id))
             loaded = {lora.id for lora in self.identity_loras}
             for item in carried:  # W6: an earlier scene's images, each a new managed copy
-                copy = self._normalized_reference(Path(item.path), item.label, item.role)
+                if item.from_start:  # W27: its picture is this scene's starting image (no copy of its own)
+                    copy = dataclasses.replace(item, ref_id=f"upload_{uuid.uuid4().hex[:16]}",
+                                               path=os.path.realpath(upload.path), sha256=upload.sha256,
+                                               width=width, height=height, person=None)  # fmt: skip
+                else:
+                    copy = self._normalized_reference(Path(item.path), item.label, item.role)
                 images.append(copy)
                 images[-1] = self._carried_person(copy, item)  # with its pick and Face only switch
                 images[-1] = dataclasses.replace(images[-1], actor_id=item.actor_id, views=item.views,
@@ -113,6 +123,12 @@ class SeedMixin:
                 raise SubmissionRejected("the scene's Preserve styling switch is on or off")
             applied = self._apply_model_picks()  # a video-model pick applies at the scene start
             chosen = self._with_parts(self._choose_scene_model())  # may check the official files (outside the lock)
+            if not images and starting_faces and self._holds_identity_from_start(chosen):
+                images = self._starting_faces(os.path.realpath(upload.path), upload.sha256, width, height)
+                try:
+                    images = list(refs.check_set(refs.labelled(images)))  # "Person 1", ... left to right
+                except refs.ReferenceRejected as exc:
+                    raise SubmissionRejected(str(exc)) from None
             with self._lock:
                 switch = None
                 if chosen.bundle_id != self._coordinator.snapshot().gpu_bundle_id or applied:
@@ -152,6 +168,17 @@ class SeedMixin:
         if not preloaded_for_it:
             self._release_stills("the scene ended (a new starting image)")
         return step.revision
+
+    def _holds_identity_from_start(self, chosen: Any) -> bool:
+        """W27: whether a scene starting now on ``chosen`` runs identity hold (on, with a usable mechanism, and not an
+        Ingredients scene that had to start without its official files): only then do the starting image's faces
+        become its references."""
+        with self._lock:
+            enabled = self._identity_hold
+        mechanism = self._mechanism() if enabled else None
+        if mechanism is None:
+            return False
+        return not (mechanism == refs.MECHANISM_INGREDIENTS and self.hold_bundles is not None and not chosen.ingredients)
 
     # -- the starting image's crop --------------------------------------------
 
@@ -220,9 +247,12 @@ class SeedMixin:
         if not image.is_file():
             raise SubmissionRejected("its starting image is gone: add an image again")
         size = session.size or (self._coordinator.config.profile.width, self._coordinator.config.profile.height)
+        # W27: a scene whose opening had the starting image's faces keeps its set as the user left it (even emptied).
+        had_faces = any(slot.get("from_start") for slot in (record.references or {}).get("slots") or ())
         try:
             return self.submit_seed(image, session.seed_prompt, size=size,
                                     direct=record.direction_mode == DirectionMode.DIRECT, hold=bool(session.hold),
-                                    start=session.framing, exact=True, carried=self.store.references(snap.epoch))  # fmt: skip
+                                    start=session.framing, exact=True, carried=self.store.references(snap.epoch),
+                                    starting_faces=not had_faces)  # fmt: skip
         except AnchorError as exc:
             raise SubmissionRejected(f"its starting image cannot be used again: {exc}") from None

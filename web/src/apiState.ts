@@ -194,6 +194,7 @@ export interface RevisionReferences {
     sha256: string;
     description_sha256: string | null;
     lora?: LoraBinding; // the bound identity LoRA; absent: unbound
+    from_start?: boolean; // W27: a face of the starting image (its picture is that image)
   }[];
   unavailable?: { ref_id: string; role: string; label: string; sha256: string; status: string; reason: string; lora_id?: string }[];
   triggers?: { mode: "director" | "direct"; inserted: { ref_id: string; lora: string; trigger: string }[] };
@@ -232,6 +233,8 @@ export interface ReferenceSlotView {
   actor_id?: string | null; // filled from this cast actor
   views?: string[]; // the actor's view kinds the reference sheet uses
   person?: ReferencePersonView; // the person the picture is for, and Face only
+  from_start?: boolean; // W27: made from a face of the starting image when the scene started
+  from_start_note?: string; // "From the starting image"
 }
 
 export interface PictureBox {

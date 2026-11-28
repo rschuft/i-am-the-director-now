@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   USE_NOTE,
+  FROM_START_NOTE,
+  historyReferencesText,
   canAdd,
   draftKey,
   filledLabels,
@@ -192,5 +194,24 @@ describe("a photo's Role choices say why one cannot be chosen (R1b)", () => {
         }
       }
     }
+  });
+});
+
+describe("W27: the faces taken from the starting image", () => {
+  it("the History says when a revision's references are the starting image's faces", () => {
+    const faces = [
+      { label: "Person 1", from_start: true },
+      { label: "Person 2", from_start: true },
+    ];
+    expect(historyReferencesText(faces, false)).toBe("References: Person 1 · Person 2 (the faces from the starting image)");
+    expect(historyReferencesText([faces[0]], true)).toBe("References changed: Person 1 (the face from the starting image)");
+    expect(historyReferencesText([faces[0], { label: "Anna" }], true)).toBe(
+      "References changed: Person 1 (from the starting image) · Anna",
+    );
+  });
+
+  it("a set without them reads as before", () => {
+    expect(historyReferencesText([{ label: "Anna" }, { label: "Ben", from_start: false }], false)).toBe("References: Anna · Ben");
+    expect(FROM_START_NOTE).toBe("From the starting image");
   });
 });

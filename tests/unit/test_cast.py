@@ -45,7 +45,7 @@ from i_am_the_director_now.steering.prompts import PromptCatalog
 from .schema_undo import UNDO_V23, UNDO_V22, UNDO_V21, UNDO_V20, UNDO_V19, UNDO_V18, UNDO_V10, UNDO_V11, UNDO_V12, UNDO_V13, UNDO_V14, UNDO_V15, UNDO_V16, UNDO_V17
 from .test_api import BASE, GPU, IMAGES, REPO, SEED, TIMEOUT, Rig, _jpeg, _seed
 from .test_lora_binding import ANNA, BEN
-from .test_references_api import RefDirector, _direct
+from .test_references_api import RefDirector, _delete, _direct
 
 MODEL_DIR = REPO / ".local" / "models" / "downloaded" / "face-detector"
 PORTRAIT, TABLE = IMAGES / "portrait.jpg", IMAGES / "person_beside_table.jpg"
@@ -722,6 +722,8 @@ def test_identity_hold_composes_the_actors_views_into_the_reference_sheet(tmp_pa
         assert c.get("/").status_code == 200
         assert c.put("/api/settings/identity-hold", json={"enabled": True}).status_code == 200
         rig.wait_published(_seed(c, prompt=SEED).json()["revision"])
+        for slot in c.get("/api/references").json()["slots"]:  # W27: the starting image's face, removed
+            assert slot["from_start"] and _delete(c, slot["ref_id"]).status_code == 200
         anna = _actor_with_views(c, "Anna")
         assert c.post("/api/references/actor", json={"actor": anna["actor_id"]}).status_code == 200
         record = _direct(rig, c, "Anna waves")

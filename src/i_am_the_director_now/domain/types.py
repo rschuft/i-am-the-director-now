@@ -196,7 +196,9 @@ class ReferenceImage:
     ``actor_id`` / ``views``: the cast actor the subject was filled from and the actor's views
     (cast crops) the reference sheet uses; without an actor both are empty and nothing differs from before.
     ``person``: the faces found in a subject's picture and the person picked (None: none was looked for, as before);
-    ``face_only``: the subject's Face only switch (off: as before).
+    ``face_only``: the subject's Face only switch (off: as before). ``from_start`` (W27): an automatic reference made
+    at the scene start from a face of the starting image; its picture *is* the starting image (``path``/``sha256``:
+    the scene's upload, no file of its own; ``ref_id`` is still the slot's own id), off: as before.
     """
 
     ref_id: str  # the managed upload id (``upload_<16 hex>``); also its media id
@@ -212,6 +214,7 @@ class ReferenceImage:
     views: tuple[ReferenceView, ...] = ()  # the actor's views, in VIEW_KINDS order
     person: ReferencePerson | None = None  # the faces found and the person picked
     face_only: bool = False  # describe and hold only the face and hair
+    from_start: bool = False  # W27: made from a face of the scene's starting image (its picture is that image)
 
     def to_json(self) -> dict[str, Any]:
         out = asdict(self)
@@ -225,6 +228,8 @@ class ReferenceImage:
             out["person"] = self.person.to_json()
         if not self.face_only:
             del out["face_only"]
+        if not self.from_start:
+            del out["from_start"]
         return out
 
 

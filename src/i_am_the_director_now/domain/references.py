@@ -75,6 +75,18 @@ strips any clothing it still writes), and identity hold uses the **face crop**: 
 hair (``cast/geometry.face_and_hair``), without the actor's other views (they show the outfit). The switch and the
 pick are kept with the set, so each revision records them (:func:`record_for`: ``person``, ``face_only``,
 ``used_sha256``); without them the record is exactly what it was before.
+
+**Faces of the starting image** (W27, the Owner's decision of 2026-11-28: "should we preserve the faces from the same
+image to keep the face stable?" - yes). When a scene starts with identity hold on (and usable) and the user supplied no
+references, each face the face detector finds in the starting image (at or above its acceptance threshold, at most
+:data:`MAX_SUBJECTS`, the most confident first: :func:`starting_faces`) becomes a subject reference of its own, Face
+only on, its face the detector's box, in left-to-right order and named like any blank label (``Person 1``, ...). Its
+picture is the starting image itself (``ReferenceImage.from_start``: no file of its own; its person and face crops are
+cut like any pick's). They are ordinary references of the scene's set from then on: removed, given another box or
+switched like any other, from the next segment; the default is applied only when a scene starts, so a set the user
+emptied stays empty. No face, no detector, or identity hold off: the starting image is reference 1, exactly as before.
+Each revision records such a slot (``from_start``), and identity hold's recipe names it (:data:`SOURCE_START_FACE`)
+with the face box and the crop it held (:func:`msr_slots`).
 """
 
 from __future__ import annotations
@@ -105,6 +117,8 @@ LABEL_HELP = ("Optional: the name you'll use for this person in your directions;
               "of them.")  # fmt: skip
 SOURCE_USER = "user"
 SOURCE_IMPLICIT = "implicit"
+SOURCE_START_FACE = "starting_image_face"  # W27: an identity-hold slot made from a face of the starting image
+FROM_START_NOTE = "From the starting image"  # W27: what the reference card says of such a reference
 CHANGE_USER = "user_supplied"
 ADAPTER_NONE = "none"
 USE_NOTE = "Used for the scene description; identity hold needs the reference adapter"
@@ -506,6 +520,16 @@ def described(references: Sequence[ReferenceImage]) -> tuple[ReferenceImage, ...
     return tuple(as_described(r) for r in usable(references))
 
 
+def starting_faces(faces: Sequence[Any], floor: float, limit: int = MAX_SUBJECTS) -> list[int]:
+    """W27: which faces found in the starting image become its references (see the module): the indices of the faces
+    at or above the detector's acceptance threshold ``floor``, the most confident first (at an equal score the larger),
+    at most ``limit``, returned in left-to-right order (by the centre of the face). Each face has ``x``, ``w``, ``h``
+    and ``score`` (``cast.geometry.Face``)."""
+    kept = [i for i, f in enumerate(faces) if f.score >= floor]
+    kept.sort(key=lambda i: (-faces[i].score, -(faces[i].w * faces[i].h), i))
+    return sorted(kept[: max(0, limit)], key=lambda i: (faces[i].x + faces[i].w / 2, i))
+
+
 def _key(r: ReferenceImage) -> str:
     return reference_key(as_used(r).sha256, face_only(r))
 
@@ -618,6 +642,8 @@ def record_for(references: Sequence[ReferenceImage], upload_path: str, upload_sh
                 slot["actor_id"] = r.actor_id
             if r.views:
                 slot["views"] = [{"kind": v.kind, "sha256": v.sha256} for v in r.views]
+            if r.from_start:
+                slot["from_start"] = True  # W27: its picture is the starting image (a face found in it)
             slot.update(person_record(r))
         source = SOURCE_USER
     else:
@@ -769,6 +795,9 @@ def msr_slots(user: Sequence[tuple[Any, ReferenceImage]], starting: tuple[str, s
             views = getattr(image, "views", ())
             if views:  # an actor's views (the reference sheet's panels)
                 slot["views"] = [{"kind": v.kind, "path": v.path, "sha256": v.sha256} for v in views]
+            if getattr(image, "from_start", False):  # W27: a face of the starting image, and the boxes it holds
+                slot["source"] = SOURCE_START_FACE
+                slot["start_face"] = start_face_record(image)
         return slots
     if starting is None:
         return []
@@ -776,6 +805,27 @@ def msr_slots(user: Sequence[tuple[Any, ReferenceImage]], starting: tuple[str, s
     stem = path.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0]
     return [{"slot": 1, "source": SOURCE_IMPLICIT, "role": ROLE_SUBJECT, "label": IMPLICIT_LABEL, "path": path,
              "ref_id": stem, "sha256": sha}]  # fmt: skip
+
+
+def start_face_record(r: ReferenceImage) -> dict[str, Any]:
+    """W27: what identity hold's recipe records of a reference made from a face of the starting image: the face's box
+    (``face_box``, in the starting image's pixels; None: a box the user drew), the box of the crop it held
+    (``crop_box``: the face and hair with Face only on, else the person; None: the whole picture) and how the box was
+    chosen (``origin``: ``proposed`` by the app, or ``user``)."""
+    p = r.person
+    if p is None:
+        return {"face_box": None, "crop_box": None, "origin": None}
+    face = list(p.faces[p.face]) if p.face is not None and 0 <= p.face < len(p.faces) else None
+    crop = p.head if face_only(r) and p.head is not None else p.person
+    return {"face_box": face, "crop_box": None if crop is None else list(crop.box), "origin": p.origin}
+
+
+def _hold_slot(slot: Mapping[str, Any]) -> dict[str, Any]:
+    """One identity-hold slot as the recipe records it: ids and SHA-256 (W27: and a starting-image face's boxes)."""
+    out = {k: slot[k] for k in ("slot", "source", "role", "ref_id", "sha256")}
+    if "start_face" in slot:
+        out["start_face"] = slot["start_face"]
+    return out
 
 
 def reference_prompt(prompt: str, slots: Sequence[dict[str, Any]]) -> tuple[str, str | None]:
@@ -823,7 +873,7 @@ def recipe_record(*, mode: str, identity_hold: bool, available: bool, adapter: d
     if mode == "msr":
         record.update({
             "adapter": adapter,
-            "slots": [{k: s[k] for k in ("slot", "source", "role", "ref_id", "sha256")} for s in slots],
+            "slots": [_hold_slot(s) for s in slots],
             "reference_frames": frames, "strength": strength, "placement": placement,
             "prompt_convention": PROMPT_CONVENTION,
             "prompt_prefix": prefix, "stage_2_sigmas": None if stage_2_sigmas is None else list(stage_2_sigmas),
@@ -831,7 +881,7 @@ def recipe_record(*, mode: str, identity_hold: bool, available: bool, adapter: d
     if mode == MECHANISM_INGREDIENTS:
         record.update({
             "adapter": adapter,
-            "slots": [{k: s[k] for k in ("slot", "source", "role", "ref_id", "sha256")} for s in slots],
+            "slots": [_hold_slot(s) for s in slots],
             "sheet": sheet, "reference_frames": frames, "strength": strength, "stages": "both",
             "prompt_convention": prompt_convention, "prompt_prefix": prefix,
         })  # fmt: skip

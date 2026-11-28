@@ -43,8 +43,10 @@ class ReferencesMixin:
 
     @staticmethod
     def _files_of(image: ReferenceImage) -> tuple[str, ...]:
-        """A reference's files: its picture and the crops of its pick."""
-        return (image.path, *(c.path for c in (image.person.crops() if image.person is not None else ())))
+        """A reference's files: its picture and the crops of its pick (W27: a starting-image face's picture is the
+        scene's starting image, never one of its own)."""
+        picture = () if image.from_start else (image.path,)
+        return (*picture, *(c.path for c in (image.person.crops() if image.person is not None else ())))
 
     # -- the person a picture is for ------------------------------------------
 
@@ -100,6 +102,35 @@ class ReferencesMixin:
             except (AnchorError, refs.ReferenceRejected):
                 pass
         return dataclasses.replace(picture, person=found)
+
+    def _starting_faces(self, path: str, sha256: str, width: int, height: int) -> list[ReferenceImage]:
+        """W27: the faces of a scene's starting image (``path``) as references of their own (``domain/references.py``
+        "Faces of the starting image"): one Face only subject per face :func:`refs.starting_faces` keeps, left to right,
+        its picture the starting image, its face chosen as the app proposes it and cut like a pick. No cast, no face
+        detector or no face: none (the starting image stays reference 1). A face that cannot be cut is left out."""
+        from i_am_the_director_now.cast.faces import SCORE_FLOOR
+        from i_am_the_director_now.cast.library import detect_faces
+
+        detector = None if self.cast is None else self._face_detector()
+        if detector is None:
+            return []  # never asks for the detector: the starting image is used whole, as before
+        faces, detector_id, note = detect_faces(detector, Path(path), NO_DETECTOR)
+        found = ReferencePerson(tuple((round(f.x, 1), round(f.y, 1), round(f.w, 1), round(f.h, 1)) for f in faces),
+                                detector_id, note)  # fmt: skip
+        made: list[ReferenceImage] = []
+        try:
+            for index in refs.starting_faces(faces, SCORE_FLOOR):
+                picture = ReferenceImage(f"upload_{uuid.uuid4().hex[:16]}", refs.ROLE_SUBJECT, "", path, sha256, width,
+                                         height, face_only=True, from_start=True)  # fmt: skip
+                try:
+                    person = self._picked(picture, found, face=index, origin=refs.ORIGIN_PROPOSED)
+                except (AnchorError, refs.ReferenceRejected):
+                    continue
+                made.append(dataclasses.replace(picture, person=person))
+        except BaseException:
+            self._drop_files(p for r in made for p in self._files_of(r))
+            raise
+        return made
 
     def _actor_face(self, image: ReferenceImage, face: tuple[float, float, float, float] | None) -> ReferenceImage:
         """An actor's slot with the actor's face (as the Cast chose it, ``face`` in fractions of the crop, else the

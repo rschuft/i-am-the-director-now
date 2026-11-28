@@ -257,9 +257,8 @@ def test_face_only_describes_and_holds_the_face_from_the_next_segment(tmp_path: 
 def test_identity_hold_receives_the_face_crop(tmp_path: Path) -> None:
     rig = PersonRig(tmp_path, ONE, adapter=INFO)
     with _client(rig) as c:
-        assert c.get("/").status_code == 200
+        _start(rig, c)  # identity hold off at the start: no reference from the starting image's face (W27)
         assert c.put("/api/settings/identity-hold", json={"enabled": True}).status_code == 200
-        _start(rig, c)
         assert _add_wren(c).status_code == 200
         ref = _ref(rig)
         dressed = _direct(rig, c, "Wren waves")
@@ -359,9 +358,8 @@ def _actor(c: TestClient, name: str) -> str:
 def test_a_cast_actor_has_the_face_only_switch_with_the_face_the_cast_chose(tmp_path: Path) -> None:
     rig = PersonRig(tmp_path, adapter=INFO)  # the fake detector's default: one centred face per photo
     with _client(rig) as c:
-        assert c.get("/").status_code == 200
+        _start(rig, c)  # identity hold off at the start: no reference from the starting image's face (W27)
         assert c.put("/api/settings/identity-hold", json={"enabled": True}).status_code == 200
-        _start(rig, c)
         actor_id = _actor(c, "Wren")
         added = c.post("/api/references/actor", json={"actor": actor_id})
         assert added.status_code == 200, added.text

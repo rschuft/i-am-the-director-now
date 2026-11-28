@@ -25,6 +25,7 @@ import { DeleteButton } from "./Delete";
 import { entryDeleteAction } from "./deleteRules";
 import { directionHoldDefault, HOLD_LABEL, HOLD_TOOLTIP, holdNote, holdPill } from "./holdRules";
 import { historyModelIds, historyModelLine } from "./sceneModelRules";
+import { historyReferencesText } from "./referenceRules";
 import { lengthText, partLabel } from "./partRules";
 import { isWaiting, WAITING_DIRECTION } from "./downloadRules";
 import { useModelsGate } from "./ModelsGate";
@@ -665,8 +666,7 @@ function HistoryItem({
       )}
       {r.references?.source === "user" && (r.references.change === "user_supplied" || r.kind !== "continuation") && (
         <p className="field-note" data-testid="history-references">
-          {r.references.change === "user_supplied" ? "References changed: " : "References: "}
-          {r.references.slots.map((s) => s.label).join(" · ")}
+          {historyReferencesText(r.references.slots, r.references.change === "user_supplied")}
         </p>
       )}
       {r.references?.unavailable?.map((u) => (
