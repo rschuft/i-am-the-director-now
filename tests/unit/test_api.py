@@ -730,7 +730,7 @@ def test_settings_reject_invalid_prompts_and_unknown_ids(client, rig) -> None:
     formless = client.put("/api/settings/prompts/director_system", json={"text": "# Director\nBe brief."})
     assert formless.status_code == 422 and "reply form" in formless.json()["detail"]
     assert not (rig.settings.config_dir / "director.system.md").exists()
-    long = "# Director\nChanges: People: Place: Prompt:\n" + "Keep every sentence short and visual. " * 300
+    long = "# Director\nChanges: People: Place: Prompt:\n## Scene description task\n" + "Keep it short and visual. " * 400
     view = client.put("/api/settings/prompts/director_system", json={"text": long}).json()
     assert view["edited"] and len(view["text"]) <= view["max_chars"] == 12_000 and not view["outdated"]
     restored = client.post("/api/settings/prompts/director_system/restore", content=b"{}").json()

@@ -499,7 +499,8 @@ class Capture:
 
 
 # An edit of the director system prompt keeps its reply form's labels (W22), so it is served.
-OWNER_POLICY = "An owner's own director policy. Reply with Changes:, People:, Place: and Prompt: lines."
+OWNER_POLICY = ("An owner's own director policy. Reply with Changes: and Prompt: lines; in the ## Scene description "
+                "task with People: and Place: lines.")
 
 
 def test_the_end_state_prompt_is_its_own_default_and_the_owner_override_path_is_unaffected(tmp_path) -> None:

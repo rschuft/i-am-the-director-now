@@ -20,21 +20,27 @@ the system turn; one tiny pre-warm request after the startup probe caches the sy
 prompt (:meth:`Director.prewarm`). No tools, no JSON mode, no thinking turn.
 
 The director leads the prompt (W22, the Owner's decision of 2026-11-27). Every direction (and every part of a split
-one) is ONE request: the frame, the scene's current description (who is in it, how they look, the place and the light),
-the Cast the user put in the scene (names, their descriptions, Face only), the last few directions, the user's words
-and the guidance (the system prompt). The reply has a fixed form (:func:`parse_direction_reply`): a ``Changes:`` line
-(what this direction changes: people, look, place, light, or none), the updated scene description (``People: N``, one
-sentence per person, ``Place:``) and the full LTX prompt (``Prompt:``). The application stores the description as the
-scene's state for the next direction and sends the prompt to LTX as written; nothing in the application decides from
-the user's words what the model may attempt (no word lists, no notes, no app-written sentences). A malformed reply is
+one) is first ONE prompt request: the frame, the scene's current description (who is in it, how they look, the place
+and the light), the Cast the user put in the scene (names, their descriptions, Face only), the last few directions, the
+user's words and the guidance (the system prompt). Its reply has a fixed form (:func:`parse_prompt_reply`): a
+``Changes:`` line (what this direction changes: people, look, place, light, or none) and the full LTX prompt
+(``Prompt:``). Post-S13 W24 (the Owner: "That's fine if two is needed to successfully direct the movie"): when the
+Changes line names anything, or the scene has no stored description yet (an opening, whose observed description is
+only its context, or a scene started from a picture alone), a second, short request asks for the scene
+description as that prompt leaves it (:func:`scene_task_text`, the system prompt's "Scene description task"): the
+previous description, the frame, the Cast and the prompt just written; its reply is ``People: N``, one sentence per
+person, ``Place:`` (:func:`parse_scene_reply`). The application stores the description as the scene's state for the
+next direction and sends the prompt to LTX as written; nothing in the application decides from the user's words what
+the model may attempt (no word lists, no notes, no app-written sentences). A malformed reply (of either request) is
 asked for once more, then the direction fails plainly (the literal user text, ``enhancement_failed``).
 
 The scene's first description is observed: an opening first describes the upload in its own short request (the
 editable appearance request, a counted three-part reply, :func:`parse_scene_description`), and the opening's direction
 request gets it as context. A description that a direction changes (its ``Changes:`` line lists anything) is
 ``requested`` by that revision and becomes the scene's state; a continuation whose reply changes nothing keeps the
-scene's description exactly (``kept``: no rewording drifts into the state), as does a failed direction; the first
-description a reply writes (an opening, or a scene without one) is ``observed``. The changes also tell the identity
+scene's description exactly (``kept``: no second request, no rewording drifts into the state), as does a failed
+direction; the first description the director writes (an opening's, from its observed one, or a scene's without one)
+is ``observed``. The changes also tell the identity
 hold (a requested change renders without the scene's reference frame) and the tone hold (a requested light change
 re-anchors the look).
 
@@ -225,6 +231,9 @@ class DirectorTimings:
     generated_tokens: int | None = None
     appearance_ms: float | None = None  # the description requests (the opening's upload, the Cast; part of total_ms)
     replies: int | None = None  # direction replies asked for (2: the first did not have the reply form)
+    # W24: the scene description request after the prompt (None: not asked: nothing changed, or the prompt failed).
+    description_ms: float | None = None  # part of total_ms
+    description_replies: int | None = None
 
 
 @dataclass(frozen=True)
@@ -476,15 +485,29 @@ def parse_scene_description(content: str) -> SceneDescription | None:
 # context and never pasted into the prompt by the application), the Cast and the recent directions. The reply form is
 # the system prompt's own ("## Reply form", prompts.REPLY_FORM_LABELS): the task text only asks for it.
 
-NO_DESCRIPTION = ("Scene description: none yet. Write it from the attached image: exactly the people it shows (or "
-                  "nobody), the place and the light.")
+NO_DESCRIPTION = ("Scene description: none yet. The attached image shows the scene as it is: exactly the people it "
+                  "shows (or nobody), the place and the light.")
 OBSERVED_HEADER = "Scene description (the scene as observed in this image, before the seed prompt):"
 CAST_HEADER = ("Cast (the people the user put in this scene, as their pictures show them; a name before a colon is "
                "the user's name for that person):")
 FACE_ONLY_NOTE = ("Face only: {names}. Their Cast description gives only the face, hair, age and build; what they wear "
                   "comes from the scene description, the frame and the user's words, never from their Cast picture.")
-REPLY_NOTE = ("Reply in the reply form: the Changes line, the Prompt, then the scene description as it stands at the "
-              "end of that prompt.")  # fmt: skip
+REPLY_NOTE = "Reply in the reply form: the Changes line, then the Prompt."
+
+# W24: the scene description request (after the prompt request, when its Changes line names anything or the scene has
+# no description yet). The system prompt's section of that name holds its rules and its form; the task text names it.
+SCENE_TASK_HEADING = "## Scene description task"
+SCENE_FRAME = {
+    MODE_OPENING: "the uploaded image: the exact first frame of the opening shot",
+    MODE_CONTINUATION: "the last frame of the scene so far: the exact first frame of this shot",
+}
+PREVIOUS_HEADER = "Scene description before this shot:"
+NO_PREVIOUS = ("Scene description before this shot: none yet. Start from the attached image: exactly the people it "
+               "clearly shows (or nobody), the place and the light.")
+SCENE_REPLY_NOTE = ("This task writes no shot: no Changes line and no Prompt. Reply in the scene description task's form "
+                    "only: \"People:\" and the number of people on one line, then one sentence for each person on its "
+                    "own line, then \"Place:\" and the place and the light.")
+SCENE_USER_LABEL = "Prompt of this shot (what the video model renders from the attached image)"
 
 
 @dataclass(frozen=True)
@@ -526,6 +549,20 @@ def continuation_task_text(context: SceneContext, cast: CastContext | None = Non
         "" if context.appearance else NO_DESCRIPTION,
         cast_block(cast),
         REPLY_NOTE,
+    ]
+    return "\n\n".join(part for part in parts if part)
+
+
+def scene_task_text(mode: str, previous: str | None, cast: CastContext | None = None) -> str:
+    """The scene description task (W24): the frame, the description before the shot (when there is one), the Cast.
+    The prompt the shot's first request wrote follows in the user turn (:data:`SCENE_USER_LABEL`)."""
+    header = OBSERVED_HEADER if mode == MODE_OPENING else PREVIOUS_HEADER
+    parts = [
+        f"## Current task: scene description\nThe attached image is {SCENE_FRAME[mode]}. The prompt below is this shot. "
+        "Write the scene description as it stands at the end of that prompt.",
+        f"{header}\n{neutralize_markup(previous)}" if previous else NO_PREVIOUS,
+        cast_block(cast),
+        SCENE_REPLY_NOTE,
     ]
     return "\n\n".join(part for part in parts if part)
 
@@ -837,26 +874,32 @@ def guard_description(content: str, finish_reason: str | None = None) -> tuple[s
     return text, parsed.people, parsed.canonical() if text == parsed.text else text
 
 
-# -- the direction reply ----------------------------------------------------------------
+# -- the direction's two replies ---------------------------------------------------------
 #
-# The form the system prompt defines ("## Reply form"; W23b: the prompt first, then the scene as it stands at the end of
-# that prompt, so the description follows what the prompt decided, e.g. who leaves):
+# The forms the system prompt defines. W24: a direction is two requests (the Owner's decision). The prompt request's
+# reply ("## Reply form"):
 #
 #     Changes: none | people, look, place, light
 #     Prompt: <the LTX prompt, one paragraph>
+#
+# and, when its Changes line names anything or the scene has no description yet, the scene description request's
+# reply ("## Scene description task"), the scene as it stands at the end of that prompt:
+#
 #     People: N
 #     <one sentence per person>
 #     Place: <the place and the light>
 #
-# The W22 order (the description, then the Prompt line last) is read too: a saved edit of the system prompt written
-# for it keeps every label and still works.
+# A prompt reply that still carries a description (the one-request forms of W22 and W23b, before or after the prompt)
+# is read by its Changes line and its prompt alone; a description reply in the prompt reply's form by its description
+# part. A saved edit of the system prompt written for one request (without the scene description task) is outdated.
 #
 # Only the form is checked here (its labels, a count, a place, a usable prompt within its bound); what the description
 # and the prompt say is the director's.
 
 CHANGE_KINDS = ("people", "look", "place", "light")
-# The labels the reply form names (an edited system prompt must keep them: prompts.SPECS, PromptLoader.required).
-REPLY_FORM_LABELS = ("Changes:", "People:", "Place:", "Prompt:")
+# The labels the reply forms name and the task section the scene description request switches to by name (an edited
+# system prompt must keep them: prompts.SPECS, PromptLoader.required).
+REPLY_FORM_LABELS = ("Changes:", "People:", "Place:", "Prompt:", SCENE_TASK_HEADING)
 # How the reply may spell each kind (its words, not the user's): the parse of the director's own Changes line.
 _CHANGE_SPELLINGS = (
     ("people", re.compile(r"^(?:people|person|persons|cast)$")),
@@ -870,7 +913,8 @@ _NO_CHANGE_RE = re.compile(r"^(?:none|nothing|no|n/a|-)$")
 _NOT_DESCRIBED_RE = re.compile(r"^(?:camera|cameras|framing|frame|shot|zoom|action|actions|motion|movement|sound|"
                                r"moves?|only|just|the)$")  # fmt: skip
 MAX_DIRECTION_PROMPT_CHARS = 2400  # within the LTX bound (recipe.MAX_LTX_PROMPT_CHARS) with room for LoRA triggers
-DIRECTION_MAX_TOKENS = 900  # the description and the prompt (a reply is typically 200 to 400 tokens)
+DIRECTION_MAX_TOKENS = 900  # the prompt reply (typically 100 to 250 tokens; room for one written in the old form)
+SCENE_MAX_TOKENS = 600  # the scene description reply (MAX_DESCRIPTION_CHARS, typically 60 to 200 tokens)
 DIRECTION_ATTEMPTS = 2  # a malformed reply is asked for once more, then the direction fails plainly
 _CHANGES_LINE_RE = re.compile(r"^[ \t*_#>-]{0,6}changes?[ \t*_]{0,4}:[ \t*_]*(?P<what>[^\n]*)$",
                               re.IGNORECASE | re.MULTILINE)  # fmt: skip
@@ -886,15 +930,16 @@ _SCENE_HEADING_RE = re.compile(r"^[ \t*_#>-]{0,6}(?:updated\s+)?scene(?:\s+descr
 
 @dataclass(frozen=True)
 class DirectionReply:
-    """A direction reply's three parts."""
+    """What a direction's replies give: the changes and the prompt (the prompt request), the updated scene description
+    (the scene description request; ``None``: not asked, the scene keeps its description)."""
 
     changes: tuple[str, ...]  # CHANGE_KINDS in that order (empty: nothing changes)
-    scene: SceneDescription  # the updated scene description
+    scene: SceneDescription | None  # the updated scene description (None: the scene description request did not run)
     prompt: str  # the LTX prompt (guarded: one paragraph, within MAX_DIRECTION_PROMPT_CHARS)
 
     @property
-    def description(self) -> str:
-        return self.scene.canonical()
+    def description(self) -> str | None:
+        return self.scene.canonical() if self.scene is not None else None
 
 
 def parse_changes(text: str) -> tuple[str, ...]:
@@ -928,32 +973,44 @@ def _unusable(text: str) -> bool:
                 or "<|" in text or "|>" in text)
 
 
-def parse_direction_reply(content: str, finish_reason: str | None = None) -> DirectionReply:
-    """The three parts of a direction reply, or :class:`GuardRejected` (``reply_form: ...`` or the prompt guard's
-    reason) when the reply does not have the form."""
+def _reply_text(content: str) -> str:
+    """``content`` without thought blocks and a code fence, or :class:`GuardRejected`."""
     if not isinstance(content, str):
         raise GuardRejected("no_text")
     text = _THOUGHT_BLOCK_RE.sub("", content).strip()
     if _UNTERMINATED_THOUGHT_RE.search(text):
         raise GuardRejected("reasoning")
     fenced = _FENCE_RE.match(text)
-    if fenced:
-        text = fenced.group(1).strip()
+    return fenced.group(1).strip() if fenced else text
+
+
+def parse_prompt_reply(content: str, finish_reason: str | None = None) -> DirectionReply:
+    """The prompt request's reply: its Changes line and its prompt (``scene`` is ``None``), or :class:`GuardRejected`
+    (``reply_form: ...`` or the prompt guard's reason) when the reply does not have the form. A scene description the
+    reply still carries (before the Prompt line, or from a ``People:`` line after it) is no part of the prompt."""
+    text = _reply_text(content)
     label = _PROMPT_LINE_RE.search(text)
     if label is None:
         raise GuardRejected("reply_form: no Prompt line")
-    after = _PEOPLE_AFTER_PROMPT_RE.search(text, label.end())
-    if after is not None:  # W23b: Prompt, then the description
-        head, body = f"{text[: label.start()]}\n{text[after.start() :]}", text[label.end() : after.start()]
-    else:  # W22: the description, then the Prompt last
-        head, body = text[: label.start()], text[label.end() :]
-    changes_line = _CHANGES_LINE_RE.search(head)
+    changes_line = _CHANGES_LINE_RE.search(text)
     if changes_line is None:
         raise GuardRejected("reply_form: no Changes line")
     changes = parse_changes(changes_line.group("what"))
-    head = f"{head[: changes_line.start()]}\n{head[changes_line.end() :]}".strip()
-    head = _SCENE_HEADING_RE.sub("", head, count=1).strip()
-    scene = parse_scene_description(head)
+    after = _PEOPLE_AFTER_PROMPT_RE.search(text, label.end())
+    end = after.start() if after is not None else len(text)
+    if label.end() <= changes_line.start() < end:  # the Changes line after the prompt
+        end = changes_line.start()
+    prompt = guard_output(text[label.end() : end], finish_reason, max_chars=MAX_DIRECTION_PROMPT_CHARS)
+    return DirectionReply(changes, None, prompt)
+
+
+def parse_scene_reply(content: str, finish_reason: str | None = None) -> SceneDescription:
+    """The scene description request's reply (``People: N``, one sentence per person, ``Place:``), or
+    :class:`GuardRejected` (``reply_form: ...``) when it does not have the form. A reply in the prompt reply's form
+    is read by its description part."""
+    del finish_reason  # only the form is read (as the one-request reply's description was): its labels and its cap
+    text =_SCENE_HEADING_RE.sub("", _description_part(_reply_text(content)), count=1).strip()
+    scene = parse_scene_description(text)
     if scene is None:
         raise GuardRejected("reply_form: no People line")
     if not scene.place:
@@ -964,8 +1021,7 @@ def parse_direction_reply(content: str, finish_reason: str | None = None) -> Dir
         raise GuardRejected("reply_form: the scene description holds markup, braces or special tokens")
     if len(scene.canonical()) > MAX_DESCRIPTION_CHARS:
         raise GuardRejected("reply_form: the scene description is too long")
-    prompt = guard_output(body, finish_reason, max_chars=MAX_DIRECTION_PROMPT_CHARS)
-    return DirectionReply(changes, scene, prompt)
+    return scene
 
 
 # -- Face only: the clothing backstop and the glasses rule -----------------------------------------
@@ -990,8 +1046,10 @@ def face_only_backstop(reply: DirectionReply, garments: frozenset[str]) -> Direc
         text = without_negated_glasses(text)
         return without_garments(text, garments) if garments else text
 
-    persons = tuple(s for s in (clean(p) for p in reply.scene.persons) if s)
-    scene = replace(reply.scene, persons=persons, place=clean(reply.scene.place) or reply.scene.place)
+    scene = reply.scene
+    if scene is not None:
+        persons = tuple(s for s in (clean(p) for p in scene.persons) if s)
+        scene = replace(scene, persons=persons, place=clean(scene.place) or scene.place)
     prompt = clean(reply.prompt)
     if len(prompt.split()) < _MIN_WORDS:
         raise GuardRejected("face_only: nothing of the prompt is left")
@@ -1095,7 +1153,8 @@ class Director:
         messages = build_messages(revision.text, task, url, "Seed prompt (the user's exact words)", seed,
                                   image_first=True)  # fmt: skip
         return self._resolve(MODE_OPENING, seed, messages, source, timeout_s, started, described, cast,
-                             previous=described.stored or described.text)  # fmt: skip
+                             previous=described.stored or described.text, system_prompt=revision.text,
+                             image_url=url)  # fmt: skip
 
     def resolve_direction(
         self,
@@ -1124,7 +1183,7 @@ class Director:
         messages = build_messages(revision.text, continuation_task_text(context, cast.context), url,
                                   "Direction (the user's exact words)", instruction)  # fmt: skip
         return self._resolve(MODE_CONTINUATION, instruction, messages, source, timeout_s, started, kept, cast,
-                             previous=context.appearance)  # fmt: skip
+                             previous=context.appearance, system_prompt=revision.text, image_url=url)  # fmt: skip
 
     def prewarm(self, timeout_s: float = PREWARM_TIMEOUT_S) -> float | None:
         """One tiny request after the startup probe: the stable system prompt, a one-word user turn and
@@ -1268,16 +1327,16 @@ class Director:
             failure = f"guard: {exc.reason}"
         return _Described(None, None, failure, round((self._clock() - started) * 1000.0, 1), task_sha)
 
-    def _ask(self, payload: dict[str, Any], timeout_s: float | None) -> tuple[DirectionReply | None, ChatReply | None,
-                                                                             str | None, int]:  # fmt: skip
-        """``(reply, its chat reply, failure, replies asked for)``: a malformed reply is asked for once more
-        (:data:`DIRECTION_ATTEMPTS`); a timeout or a server error is not."""
+    def _ask(self, payload: dict[str, Any], timeout_s: float | None, parse: Any = parse_prompt_reply,
+             ) -> tuple[Any, ChatReply | None, str | None, int]:  # fmt: skip
+        """``(parsed reply, its chat reply, failure, replies asked for)``: a malformed reply is asked for once more
+        (:data:`DIRECTION_ATTEMPTS`); a timeout or a server error is not. ``parse``: the reply's form."""
         reply: ChatReply | None = None
         failure: str | None = None
         for attempt in range(1, DIRECTION_ATTEMPTS + 1):
             try:
                 reply = self._transport.chat(payload, self.request_timeout_s if timeout_s is None else timeout_s)
-                return parse_direction_reply(reply.content, reply.finish_reason), reply, None, attempt
+                return parse(reply.content, reply.finish_reason), reply, None, attempt
             except LlamaRequestTimeout:
                 return None, reply, "timeout", attempt
             except LlamaServerError as exc:
@@ -1286,27 +1345,53 @@ class Director:
                 failure = f"guard: {exc.reason}"
         return None, reply, failure, DIRECTION_ATTEMPTS
 
+    @staticmethod
+    def _backstopped(parsed: DirectionReply | None, failure: str | None,
+                     garments: frozenset[str] | None) -> tuple[DirectionReply | None, str | None]:  # fmt: skip
+        """``parsed`` with the Face only rules applied (``garments`` None: no Face only person in the Cast)."""
+        if parsed is None or garments is None:
+            return parsed, failure
+        try:
+            return face_only_backstop(parsed, garments), failure
+        except GuardRejected as exc:
+            return None, f"guard: {exc.reason}"
+
     def _resolve(self, mode: str, original: str, messages: list[dict], source: DirectorSource,
                  timeout_s: float | None, started: float, described: _Described, cast: _Cast, *,
-                 previous: str | None) -> DirectorResult:  # fmt: skip
-        """One direction request (retried once on a malformed reply) and its result. ``described``: the scene's
-        description before it (the opening's observed one, or the context's, ``kept``), which a failure keeps;
-        ``previous``: that description's text (what the Face only rule allows besides the user's words)."""
+                 previous: str | None, system_prompt: str, image_url: str) -> DirectorResult:  # fmt: skip
+        """The prompt request, then (when its Changes line names anything or there is no description yet) the scene
+        description request, each retried once on a malformed reply, and their result. ``described``: the scene's
+        description before it (the opening's observed one, or the context's, ``kept``), which a failure and a reply
+        that changes nothing keep; ``previous``: that description's text (what the Face only rule allows besides the
+        user's words, and the description the scene description request starts from)."""
         payload = build_payload(self.bundle_id, messages, DIRECTION_MAX_TOKENS)
         parsed, reply, failure, attempts = self._ask(payload, timeout_s)
-        if parsed is not None and cast.context is not None and cast.context.face_only:
-            try:
-                parsed = face_only_backstop(parsed, picture_garments(cast.pictures, f"{previous or ''} {original}"))
-            except GuardRejected as exc:
-                parsed, failure = None, f"guard: {exc.reason}"
+        garments = None
+        if cast.context is not None and cast.context.face_only:
+            garments = picture_garments(cast.pictures, f"{previous or ''} {original}")
+        parsed, failure = self._backstopped(parsed, failure, garments)
+        scene_ms = scene_replies = None
+        # An opening's scene has no stored description yet (the observed one is its context), as a scene without one.
+        if parsed is not None and (parsed.changes or not previous or mode == MODE_OPENING):
+            # W24: the scene as that prompt leaves it, in its own short request (the prompt as LTX gets it).
+            scene_started = self._clock()
+            scene_messages = build_messages(system_prompt, scene_task_text(mode, previous, cast.context), image_url,
+                                            SCENE_USER_LABEL, parsed.prompt, image_first=True)  # fmt: skip
+            scene, _, scene_failure, scene_replies = self._ask(
+                build_payload(self.bundle_id, scene_messages, SCENE_MAX_TOKENS), timeout_s, parse_scene_reply)
+            scene_ms = round((self._clock() - scene_started) * 1000.0, 1)
+            if scene is None:  # the plain fallback, as for a failed prompt reply: never a prompt without its scene
+                parsed, failure = None, scene_failure
+            else:
+                parsed, failure = self._backstopped(replace(parsed, scene=scene), failure, garments)
         if parsed is None:  # the literal fallback: the user's words go to LTX as with the director off
             prompt, changes = as_sent(original, director=False), ()
             appearance, origin, people = described.stored or described.text, described.origin, described.people
-        elif mode == MODE_CONTINUATION and not parsed.changes and previous:
+        elif parsed.scene is None:
             # The director says this shot changes nothing: the scene keeps its description exactly (no rewording
             # drifts into the state), and its origin and revision (the latest requested change) stay as they are.
             prompt, changes = parsed.prompt, ()
-            appearance, origin, people = previous, APPEARANCE_KEPT, described.people
+            appearance, origin, people = described.stored or described.text, described.origin, described.people
         else:
             prompt, changes = parsed.prompt, parsed.changes
             appearance, people = parsed.description, parsed.scene.people
@@ -1322,6 +1407,8 @@ class Director:
             _count(t.get("predicted_n")),
             round((described.ms or 0.0) + cast.ms, 1) if described.ms is not None or cast.context is not None else None,
             attempts,
+            scene_ms,
+            scene_replies,
         )
         found = {**(described.descriptions or {}), **(cast.descriptions or {})}
         failures = "; ".join(f for f in (described.failure, cast.failure) if f)[:300] or None

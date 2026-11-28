@@ -152,7 +152,8 @@ WREN_PROMPT = ("Wren, a young woman with freckles and curly red hair, wearing ro
 
 def test_the_backstop_takes_a_garment_only_her_picture_shows_out_of_the_description_and_the_prompt(wren) -> None:
     """W22: the director-led reply keeps the Owner's two Face only rules: no garment from her Cast picture, no "no
-    glasses" mention, in the scene description and in the prompt."""
+    glasses" mention, in the scene description and in the prompt. W24: in both requests' replies, and the scene
+    description request is given the prompt as cleaned."""
     director, transport, picture, sha, frame = wren
     on = (DirectorReference(1, "subject", "Wren", picture, sha, face_only=True),)
     prompt_sha = director._prompts.current().sha256
@@ -165,6 +166,15 @@ def test_the_backstop_takes_a_garment_only_her_picture_shows_out_of_the_descript
     assert "round glasses" in result.appearance and "curly red hair" in result.prompt
     assert "no glasses" not in result.prompt and "does not wear glasses" not in result.prompt  # the glasses rule
     assert "She looks up at the ceiling" in result.prompt and result.prompt.endswith("Soft hallway hum.")
+    assert "raincoat" not in transport.calls[-1]["messages"][1]["content"][1]["text"]  # the scene request's prompt
+    # A scene without a description yet: the scene description request writes it, from the cleaned prompt.
+    first = SceneContext(epoch=1, context_revision=2, anchor_revision=1)
+    written = director.resolve_direction(AnchorRef("a1", frame, 1), "she looks up and smiles", first, prompt_sha,
+                                         references=on)  # fmt: skip
+    asked = transport.calls[-1]["messages"][1]["content"][1]["text"]
+    assert asked.startswith("## Current task: scene description") and "raincoat" not in asked
+    assert "raincoat" not in written.appearance and "round glasses" in written.appearance
+    assert "raincoat" not in written.prompt and written.appearance_origin == "observed"
 
 
 def test_the_backstop_keeps_a_garment_the_scene_or_the_users_words_give_her(wren) -> None:

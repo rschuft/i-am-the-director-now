@@ -1,0 +1,226 @@
+"""A direction is two requests (post-S13 W24, the Owner's decision: "That's fine if two is needed to successfully direct
+the movie").
+
+W23's GPU smoke: with one request writing the prompt and the scene description, the director described two helpers
+identically and LTX removed both when "one of them leaves". Now the first request writes the prompt (``Changes:`` and
+``Prompt:``; the guidance makes the prompt say how each newcomer looks), and, when its Changes line names anything or
+the scene has no description yet, a second, short request writes the scene description as that prompt leaves it, from
+the previous description, the frame, the Cast and the prompt. Only the forms are read: nothing here checks what the
+description or the prompt says. The real :class:`Director` over scripted transports.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+import pytest
+
+from i_am_the_director_now.steering.director import (
+    DIRECTION_MAX_TOKENS,
+    ENHANCEMENT_FAILED,
+    NO_PREVIOUS,
+    PREVIOUS_HEADER,
+    REPLY_FORM_LABELS,
+    REPLY_NOTE,
+    SCENE_MAX_TOKENS,
+    SCENE_REPLY_NOTE,
+    SCENE_TASK_HEADING,
+    SCENE_USER_LABEL,
+    AnchorRef,
+    Director,
+    DirectorReference,
+    MemoryDescriptionCache,
+    guard_description,
+    parse_prompt_reply,
+)
+from i_am_the_director_now.steering.llama_server import ChatReply, LlamaRequestTimeout
+from i_am_the_director_now.steering.prompts import DIRECTOR_SYSTEM, PromptCatalog
+from i_am_the_director_now.steering.scene_context import SceneContext
+
+from .director_replies import CAFE, PROMPT, WOMAN, description, reply
+from .test_director import BUNDLE, FakeTransport, is_scene_request, png, prompts  # noqa: F401  (the fixtures)
+from .test_references import _png
+
+SYSTEM = Path(__file__).resolve().parents[2] / "config" / "director.system.default.md"
+MAN = "A man with short grey hair in a green jacket stands on the left of the table."
+GIRL = "A woman with a black ponytail in a yellow dress stands on the right of the table."
+HELPERS = "two helpers walk into the scene from out of frame"
+HELPERS_PROMPT = (
+    "A woman with long dark hair in a light grey hooded parka sits at a round wooden table in a dim cafe. A man with "
+    "short grey hair in a green jacket walks in from the left, and a woman with a black ponytail in a yellow dress "
+    "walks in from the right. They stop on either side of the table. The camera holds still and the framing stays as "
+    "in the first frame. Soft footsteps sound on the wooden floor."
+)
+
+
+def _prompt_only(prompt: str = PROMPT, changes: str = "none") -> str:
+    return f"Changes: {changes}\nPrompt: {prompt}"
+
+
+def _context(appearance: str | None = description(), people: int | None = 1) -> SceneContext:
+    return SceneContext(epoch=1, context_revision=5, anchor_revision=4, appearance=appearance or "",
+                        appearance_origin="observed" if appearance else None, appearance_revision=1 if appearance else None,
+                        appearance_people=people if appearance else None)  # fmt: skip
+
+
+def _direct(transport, prompts, png, words: str = HELPERS, context: SceneContext | None = None, **kw):  # noqa: ANN001, ANN003, ANN202, F811
+    return Director(transport, prompts, BUNDLE).resolve_direction(
+        AnchorRef("anchor_000004", png, 4), words, _context() if context is None else context,
+        prompts.current().sha256, **kw)  # fmt: skip
+
+
+# --- the second request ----------------------------------------------------------------------------------------------
+
+
+def test_a_direction_that_changes_the_scene_asks_for_the_description_in_a_second_short_request(
+        prompts, tmp_path, png) -> None:  # noqa: F811
+    wren, wren_sha = _png(tmp_path / "wren.png", (240, 200, 40))
+    cast = "People: 1\nA young woman with curly red hair, wearing round glasses and a yellow raincoat.\nPlace: A wall."
+
+    class Script(FakeTransport):
+        def chat(self, payload, timeout_s):  # noqa: ANN001, ANN201
+            if "Task: " in payload["messages"][1]["content"][1]["text"]:  # the Cast picture's description request
+                self.calls.append((payload, timeout_s))
+                return ChatReply(cast, "stop", {}, 1)
+            return super().chat(payload, timeout_s)
+
+    transport = Script(_prompt_only(HELPERS_PROMPT, "people"), scenes=[description((WOMAN, MAN, GIRL))])
+    references = (DirectorReference(1, "subject", "Wren", wren, wren_sha, face_only=True),)
+    result = _direct(transport, prompts, png, references=references, descriptions=MemoryDescriptionCache())
+    first, second = transport.calls[-2][0], transport.calls[-1][0]
+    assert not is_scene_request(first) and is_scene_request(second)
+    assert first["max_tokens"] == DIRECTION_MAX_TOKENS and second["max_tokens"] == SCENE_MAX_TOKENS
+    assert first["messages"][0]["content"].endswith(REPLY_NOTE)
+    # The system prompt alone (the cached prefix every director request shares), then the frame, then the task.
+    system, user = second["messages"]
+    assert system["content"] == prompts.current().text
+    assert user["content"][0]["image_url"] == first["messages"][1]["content"][0]["image_url"]  # the same frame
+    text = user["content"][1]["text"]
+    assert text.startswith("## Current task: scene description\nThe attached image is the last frame of the scene so far")
+    # The previous description, the Cast (Face only named, her picture's clothing never), then the prompt just written.
+    assert f"{PREVIOUS_HEADER}\n{description()}" in text and "Wren: A young woman with curly red hair" in text
+    assert "raincoat" not in text and "Face only: Wren." in text and SCENE_REPLY_NOTE in text
+    assert text.endswith(f"{SCENE_REPLY_NOTE}\n\n{SCENE_USER_LABEL}: {HELPERS_PROMPT}")
+    # Not the user's words or the recent directions: the prompt is what the description follows.
+    assert HELPERS not in text and "requested" not in text
+    # The result: the prompt request's prompt, the scene description request's description, requested by it.
+    assert result.enhanced and result.prompt == HELPERS_PROMPT and result.changes == ("people",)
+    assert result.appearance == description((WOMAN, MAN, GIRL)) and result.appearance_people == 3
+    assert result.appearance_origin == "requested"
+    assert (result.timings.replies, result.timings.description_replies) == (1, 1)
+    assert result.timings.description_ms is not None and result.timings.description_ms <= result.timings.total_ms
+
+
+def test_a_direction_that_changes_nothing_is_one_request_and_keeps_the_description_exactly(prompts, png) -> None:  # noqa: F811
+    transport = FakeTransport(_prompt_only(PROMPT), scenes=[])
+    result = _direct(transport, prompts, png, "she smiles")
+    assert len(transport.calls) == 1 and result.prompt == PROMPT
+    assert (result.appearance, result.appearance_origin, result.appearance_people) == (description(), "kept", 1)
+    assert result.timings.description_ms is None and result.timings.description_replies is None
+
+
+def test_a_scene_without_a_description_yet_asks_for_it_even_when_nothing_changes(prompts, png) -> None:  # noqa: F811
+    """A picture-only start: the first direction's second request writes the first description from the frame."""
+    transport = FakeTransport(_prompt_only(PROMPT), scenes=[description()])
+    result = _direct(transport, prompts, png, "she smiles", context=_context(None))
+    assert NO_PREVIOUS in transport.calls[-1][0]["messages"][1]["content"][1]["text"]
+    assert "none yet" in transport.calls[0][0]["messages"][0]["content"]  # the prompt request is told so too
+    assert (result.appearance, result.appearance_origin, result.appearance_people, result.changes) == (
+        description(), "observed", 1, ())  # fmt: skip
+
+
+def test_a_light_change_is_requested_by_the_second_reply_for_the_tone_hold(prompts, png) -> None:  # noqa: F811
+    dim = "A dim cafe with a round wooden table in blue evening light."
+    transport = FakeTransport(_prompt_only(PROMPT, "light"), scenes=[description(place=dim)])
+    result = _direct(transport, prompts, png, "the lights dim to evening")
+    assert result.lighting_requested and result.changes == ("light",)
+    assert (result.appearance, result.appearance_origin) == (description(place=dim), "requested")
+
+
+# --- failures: one retry each, then the plain fallback ----------------------------------------------------------------
+
+
+def test_a_malformed_description_reply_is_asked_for_once_more_with_the_same_request(prompts, png) -> None:  # noqa: F811
+    transport = FakeTransport(_prompt_only(HELPERS_PROMPT, "people"),
+                              scenes=[_prompt_only(HELPERS_PROMPT), description((WOMAN, MAN, GIRL))])  # fmt: skip
+    result = _direct(transport, prompts, png)
+    assert transport.calls[1][0] == transport.calls[2][0] and len(transport.calls) == 3
+    assert result.enhanced and result.appearance == description((WOMAN, MAN, GIRL))
+    assert result.timings.description_replies == 2
+
+
+@pytest.mark.parametrize("scenes", [
+    ["Two helpers stand by the table.", "Two helpers stand by the table."],  # no form, twice
+    [LlamaRequestTimeout("slow")],
+])  # fmt: skip
+def test_a_failed_description_request_fails_the_direction_plainly(prompts, png, scenes) -> None:  # noqa: F811
+    """Never a prompt without the scene it leaves: the literal words go to LTX and the scene keeps its description."""
+    transport = FakeTransport(_prompt_only(HELPERS_PROMPT, "people"), scenes=scenes)
+    result = _direct(transport, prompts, png)
+    assert not result.enhanced and result.diagnostic == ENHANCEMENT_FAILED
+    assert result.failure_reason == ("timeout" if len(scenes) == 1 else "guard: reply_form: no People line")
+    assert result.prompt == HELPERS and result.changes == () and not result.lighting_requested
+    assert (result.appearance, result.appearance_origin, result.appearance_people) == (description(), "kept", 1)
+
+
+# --- the forms ---------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("content", [
+    f"Changes: people\nPrompt: {PROMPT}\nPeople: 2\n{WOMAN}\n{MAN}\nPlace: {CAFE}",  # W23b's one-request order
+    f"Changes: people\nPrompt: {PROMPT}\nScene description:\nPeople: 2\n{WOMAN}\n{MAN}\nPlace: {CAFE}",
+    reply(persons=(WOMAN, MAN), changes="people"),  # W22's: the description, then the prompt last
+    f"Prompt: {PROMPT}\nChanges: people",  # the Changes line after the prompt
+])  # fmt: skip
+def test_a_prompt_reply_that_still_carries_a_description_is_read_by_its_prompt(content) -> None:
+    parsed = parse_prompt_reply(content)
+    assert parsed.prompt == PROMPT and parsed.changes == ("people",) and parsed.scene is None
+
+
+def test_a_description_answered_in_the_prompt_first_order_is_taken_by_its_description_part() -> None:
+    text, people, stored = guard_description(f"Changes: none\nPrompt: {PROMPT}\nPeople: 1\n{WOMAN}\nPlace: {CAFE}")
+    assert (text, people, stored) == (f"{WOMAN} {CAFE}", 1, description())
+
+
+def test_the_shipped_guidance_has_both_forms() -> None:
+    text = SYSTEM.read_text(encoding="utf-8")
+
+    def labels(part: str) -> list[str]:
+        return [line.split(":", 1)[0] for line in part.split("\n- ", 1)[0].splitlines()
+                if line.split(":", 1)[0] in ("Changes", "Prompt", "People", "Place")]  # fmt: skip
+
+    assert labels(text.split("## Reply form", 1)[1]) == ["Changes", "Prompt"]
+    scene = text.split(f"{SCENE_TASK_HEADING}\n", 1)[1]
+    assert labels(scene) == ["People", "Place"]
+    assert "as it stands at the\nend of that prompt" in scene
+    assert SCENE_TASK_HEADING in REPLY_FORM_LABELS and f"\n{SCENE_TASK_HEADING}\n" in text
+
+
+# --- an edit written for one request ------------------------------------------------------------------------------------
+
+
+def _one_request_edit(order: str) -> str:
+    """A saved edit of the W22 or W23b guidance: every reply label, but no scene description task."""
+    form = {"w23b": "Changes: none\nPrompt: The full video prompt.\nPeople: 1\nOne sentence per person.\nPlace: The place.",
+            "w22": "Changes: none\nPeople: 1\nOne sentence per person.\nPlace: The place.\nPrompt: The full video prompt."}
+    return f"# My director\n\n## Reply form\n{form[order]}\n\nKeep every action slow."
+
+
+@pytest.mark.parametrize("order", ["w23b", "w22"])
+def test_a_saved_edit_written_for_one_request_is_kept_and_not_used(tmp_path, order) -> None:
+    """It asks for the description in the prompt reply and has no scene description task for the second request:
+    the new default is used, the edit stays on disk exactly as saved until the user restores the original."""
+    config = tmp_path / "config"
+    config.mkdir()
+    edit = config / "director.system.md"
+    edit.write_text(_one_request_edit(order), encoding="utf-8")
+    saved = hashlib.sha256(edit.read_bytes()).hexdigest()
+    catalog = PromptCatalog.open(config, SYSTEM)
+    loader = catalog.loader(DIRECTOR_SYSTEM)
+    assert loader.current().is_default and loader.outdated
+    view = catalog.view(DIRECTOR_SYSTEM)
+    assert (view["edited"], view["outdated"], view["outdated_text"]) == (True, True, _one_request_edit(order))
+    assert view["text"] == view["default_text"] and SCENE_TASK_HEADING in view["required"]
+    assert hashlib.sha256(edit.read_bytes()).hexdigest() == saved  # never rewritten or removed
+    assert loader.restore().is_default and not edit.exists()  # the user's click removes it

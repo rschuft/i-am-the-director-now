@@ -13,6 +13,9 @@ opening / continuation CPU director, the mode switch after the system prompt wit
 task text              context: the scene description, the recent directions, the Cast
                        and Face only (:func:`~.director.opening_task_text`,
                        ``continuation_task_text``, ``cast_block``)
+scene description      CPU director, W24: the second request of a direction that changes   no
+task text              the scene: the description before it, the Cast and the prompt just
+                       written (:func:`~.director.scene_task_text`)
 reference user turns   CPU director: describe one reference image by its role (I4)         no
                        (:data:`~.director.DESCRIBE_TEXT`)
 user-turn labels       CPU director: "Seed prompt (the user's exact words)", "Direction"   no
@@ -24,10 +27,12 @@ direction split        CPU director: split a direction into its beats (no
 The non-editable texts are contracts with code, not style: the task texts switch the system
 prompt's modes by name and hand the director its context (the scene description as the scene's
 state, never text the application pastes into a prompt); the labels keep the requested/observed
-separation (architecture). The director system prompt defines the reply the application parses
-(W22: ``Changes:``, the scene description ``People: N`` / one sentence per person / ``Place:``, and
-``Prompt:``; :func:`~.director.parse_direction_reply`), so an edit must keep those labels
-(:data:`~.director.REPLY_FORM_LABELS`): a stored edit without them was written for the earlier form,
+separation (architecture). The director system prompt defines the replies the application parses
+(W24: the prompt request's ``Changes:`` and ``Prompt:``, :func:`~.director.parse_prompt_reply`; its
+"Scene description task" section, the scene description ``People: N`` / one sentence per person /
+``Place:``, :func:`~.director.parse_scene_reply`), so an edit must keep those labels and that section
+(:data:`~.director.REPLY_FORM_LABELS`): a stored edit without them was written for an earlier form (W22's
+and W23b's one-request forms have no scene description task),
 and the shipped default is used instead while the edit stays saved and the Settings window says so
 (:attr:`~.prompt_loader.PromptLoader.outdated`). The appearance request's reply form (``People: N``,
 one sentence per person, ``Place:``) is parsed too, and an edited request that drops it is handled as
@@ -67,8 +72,9 @@ SPECS: tuple[PromptSpec, ...] = (
     PromptSpec(
         DIRECTOR_SYSTEM,
         "Director system prompt",
-        "The CPU director's policy and reply form: how it turns your words, the current frame and the scene into "
-        "the updated scene description and the LTX prompt. Keep the reply form's labels.",
+        "The CPU director's policy and reply forms: how it turns your words, the current frame and the scene into "
+        "the LTX prompt, and then into the updated scene description (its Scene description task). Keep the reply "
+        "forms' labels and that section.",
         "director.system.md",
         MAX_PROMPT_CHARS,
         REPLY_FORM_LABELS,

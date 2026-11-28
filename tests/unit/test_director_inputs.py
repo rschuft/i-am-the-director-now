@@ -67,8 +67,8 @@ def test_an_opening_sends_the_image_right_after_the_system_prompt(prompts, tmp_p
     frame = _png(tmp_path / "frame.png", (768, 448))
     transport = FakeTransport("People: 0\nPlace: A quiet room with a table.", reply())
     Director(transport, prompts, BUNDLE).resolve_opening(frame, "dust drifts", prompts.current().sha256)
-    described, action = (call[0]["messages"] for call in transport.calls)
-    for messages in (described, action):  # the same prefix: system prompt, then the same image
+    described, action, scene = (call[0]["messages"] for call in transport.calls)
+    for messages in (described, action, scene):  # the same prefix: system prompt, then the same image
         assert messages[0] == {"role": "system", "content": prompts.current().text}
         assert messages[1]["content"][0] == described[1]["content"][0]
     assert action[1]["content"][1]["text"].startswith("## Current task: opening shot")

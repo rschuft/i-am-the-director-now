@@ -43,14 +43,32 @@ ANCHORED = SceneContext(appearance=APPEARANCE, appearance_origin="observed", app
 DESCRIBED = "People: 1\nA woman with long dark hair wears a light grey hooded parka.\nPlace: A dim cafe in warm light."
 
 
+def is_scene_request(payload: dict) -> bool:
+    """W24: the scene description request a direction sends after its prompt request."""
+    user = payload["messages"][1]["content"]
+    return isinstance(user, list) and "## Current task: scene description" in user[1]["text"]
+
+
 class FakeTransport:
-    def __init__(self, *replies) -> None:
+    """Scripted replies in order. W24: a scene description request is answered from ``scenes`` when given, else with
+    the last direction reply again (a reply in the one-request form: its description part is the description)."""
+
+    def __init__(self, *replies, scenes=None) -> None:  # noqa: ANN001
         self.replies = list(replies)
+        self.scenes = None if scenes is None else list(scenes)
+        self.last = None
         self.calls: list[tuple[dict, float]] = []
+
+    def direction_calls(self) -> list[tuple[dict, float]]:
+        return [call for call in self.calls if not is_scene_request(call[0])]
 
     def chat(self, payload: dict, timeout_s: float) -> ChatReply:
         self.calls.append((payload, timeout_s))
-        reply = self.replies.pop(0)
+        if is_scene_request(payload):
+            reply = self.scenes.pop(0) if self.scenes is not None else self.last
+        else:
+            reply = self.replies.pop(0)
+            self.last = reply
         if isinstance(reply, BaseException):
             raise reply
         if isinstance(reply, ChatReply):
@@ -144,11 +162,13 @@ def test_opening_uses_the_uploaded_image_and_seed(prompts, tmp_path) -> None:
     director = Director(transport, prompts, BUNDLE, max_output_tokens=200)
     seed = "he smiles and slowly turns his head toward the window"
     result = director.resolve_opening(jpeg, seed, prompts.current().sha256)
-    described, opening = (call[0] for call in transport.calls)
+    described, opening, scene = (call[0] for call in transport.calls)
     assert described["max_tokens"] == 200 and opening["max_tokens"] == DIRECTION_MAX_TOKENS
-    described, opening = described["messages"], opening["messages"]
-    # Both opening requests are image-first: the system prompt alone, then the image, then the task.
-    assert described[0]["content"] == opening[0]["content"] == prompts.current().text
+    described, opening, scene = described["messages"], opening["messages"], scene["messages"]
+    # The opening's requests are image-first: the system prompt alone, then the image, then the task (W24: the scene
+    # description request too, the scene has no stored description yet).
+    assert described[0]["content"] == opening[0]["content"] == scene[0]["content"] == prompts.current().text
+    assert scene[1]["content"][1]["text"].startswith("## Current task: scene description")
     asked = described[1]["content"][1]["text"]
     assert "appearance description mode" in asked and "opening shot" not in asked
     assert described[1]["content"][0]["image_url"] == opening[1]["content"][0]["image_url"]  # the same upload
@@ -217,18 +237,19 @@ def test_a_failed_opening_description_leaves_the_description_to_the_direction_re
     assert "Scene description: none yet" in transport.calls[1][0]["messages"][1]["content"][1]["text"]
 
 
-def test_a_continuation_without_a_description_asks_the_reply_to_write_it(prompts, png) -> None:
+def test_a_continuation_without_a_description_asks_the_scene_request_to_write_it(prompts, png) -> None:
     transport = FakeTransport(reply())
     result = Director(transport, prompts, BUNDLE).resolve_direction(
         AnchorRef("a", png, 1), "set the table", SceneContext(), prompts.current().sha256)
-    assert len(transport.calls) == 1 and result.appearance == description()
+    assert len(transport.calls) == 2 and result.appearance == description()  # W24: the prompt, then the scene
     assert "Scene description: none yet" in transport.calls[0][0]["messages"][0]["content"]
+    assert "before this shot: none yet" in transport.calls[1][0]["messages"][1]["content"][1]["text"]
 
 
 def test_timeout_override_is_passed_through(prompts, png) -> None:
     transport = FakeTransport(DESCRIBED, reply())
     Director(transport, prompts, BUNDLE).resolve_opening(png, "wave", prompts.current().sha256, timeout_s=0.05)
-    assert [call[1] for call in transport.calls] == [0.05, 0.05]  # the description and the direction
+    assert [call[1] for call in transport.calls] == [0.05] * 3  # the description, the prompt and the scene
 
 
 def test_request_uses_the_named_prompt_revision(prompts, png) -> None:

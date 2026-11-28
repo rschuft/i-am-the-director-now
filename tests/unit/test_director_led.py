@@ -25,13 +25,15 @@ from i_am_the_director_now.steering.director import (
     FACE_ONLY_NOTE,
     REPLY_FORM_LABELS,
     REPLY_NOTE,
+    SCENE_USER_LABEL,
     AnchorRef,
     Director,
     DirectorReference,
     GuardRejected,
     MemoryDescriptionCache,
     parse_changes,
-    parse_direction_reply,
+    parse_prompt_reply,
+    parse_scene_reply,
 )
 from i_am_the_director_now.steering.llama_server import ChatReply
 from i_am_the_director_now.steering.prompt_loader import PromptLoader, PromptRejected
@@ -40,7 +42,7 @@ from i_am_the_director_now.steering.scene_context import SceneBeat, SceneContext
 from tests.unit.director_replies import CAFE, PROMPT, WOMAN, description, reply
 
 from .test_api import BASE, Rig
-from .test_director import BUNDLE, FakeTransport, png, prompts  # noqa: F401  (the fixtures)
+from .test_director import BUNDLE, FakeTransport, is_scene_request, png, prompts  # noqa: F401  (the fixtures)
 from .test_references import _png
 from .test_scene_runtime import TIMEOUT, ComposingDirector, Site, _published
 
@@ -94,7 +96,7 @@ def test_a_direction_request_holds_the_frame_the_description_the_cast_the_recent
     result = director.resolve_direction(AnchorRef("anchor_000004", anchor, 4), HELPERS, _context(),
                                         prompts.current().sha256, references=references,
                                         descriptions=MemoryDescriptionCache())  # fmt: skip
-    payload = transport.calls[-1][0]
+    payload = transport.direction_calls()[-1][0]
     system, user = payload["messages"]
     text = system["content"]
     # The guidance (the system prompt) first, then the task with its context.
@@ -133,27 +135,41 @@ def test_a_direction_request_holds_the_frame_the_description_the_cast_the_recent
     # the Changes line after the description
     (f"People: 1\n{WOMAN}\nPlace: {CAFE}\nChanges: light\nPrompt: {PROMPT}", ("light",), (WOMAN,)),
 ])  # fmt: skip
-def test_the_reply_form_is_parsed(content: str, changes: tuple, persons: tuple) -> None:
-    parsed = parse_direction_reply(content)
-    assert parsed.changes == changes and parsed.scene.persons == persons and parsed.scene.place == CAFE
-    assert parsed.prompt == PROMPT and parsed.description == description(persons)
+def test_the_reply_forms_are_parsed(content: str, changes: tuple, persons: tuple) -> None:
+    """W24: the prompt reply is read by its Changes line and its prompt (a description it still carries is no part of
+    it); the scene description reply by its description part (also when written in the one-request form)."""
+    parsed = parse_prompt_reply(content)
+    assert parsed.changes == changes and parsed.prompt == PROMPT and parsed.scene is None
+    scene = parse_scene_reply(content)
+    assert scene.persons == persons and scene.place == CAFE and scene.canonical() == description(persons)
 
 
 @pytest.mark.parametrize(("content", "reason"), [
     (PROMPT, "reply_form: no Prompt line"),  # an action alone: the form before W22
     (f"People: 1\n{WOMAN}\nPlace: {CAFE}\nPrompt: {PROMPT}", "reply_form: no Changes line"),
-    (f"Changes: none\n{WOMAN}\nPlace: {CAFE}\nPrompt: {PROMPT}", "reply_form: no People line"),
-    (f"Changes: none\nPeople: 1\n{WOMAN}\nPrompt: {PROMPT}", "reply_form: no Place line"),
-    (f"Changes: none\nPeople: 2\nPlace: {CAFE}\nPrompt: {PROMPT}", "reply_form: no sentence for the people counted"),
     (reply(changes="she walks in"), "reply_form: the Changes line names no change and not none"),
-    (reply(persons=("A woman {with} braces.",)), "reply_form: the scene description holds markup"),
-    (reply(persons=("A woman. " * 300,)), "reply_form: the scene description is too long"),
     (reply("She nods."), "too_short"),
     (reply("<|turn>model sets the table with plates and cutlery."), "special_tokens"),
 ])  # fmt: skip
-def test_a_reply_without_the_form_is_refused(content: str, reason: str) -> None:
+def test_a_prompt_reply_without_the_form_is_refused(content: str, reason: str) -> None:
     with pytest.raises(GuardRejected) as info:
-        parse_direction_reply(content)
+        parse_prompt_reply(content)
+    assert info.value.reason.startswith(reason)
+
+
+@pytest.mark.parametrize(("content", "reason"), [
+    (PROMPT, "reply_form: no People line"),
+    (f"Changes: people\nPrompt: {PROMPT}", "reply_form: no People line"),  # a prompt reply instead
+    (f"Changes: none\n{WOMAN}\nPlace: {CAFE}\nPrompt: {PROMPT}", "reply_form: no People line"),
+    (f"People: 1\n{WOMAN}", "reply_form: no Place line"),
+    (f"Changes: none\nPeople: 1\n{WOMAN}\nPrompt: {PROMPT}", "reply_form: no Place line"),
+    (f"People: 2\nPlace: {CAFE}", "reply_form: no sentence for the people counted"),
+    (description(("A woman {with} braces.",)), "reply_form: the scene description holds markup"),
+    (description(("A woman. " * 300,)), "reply_form: the scene description is too long"),
+])  # fmt: skip
+def test_a_scene_reply_without_the_form_is_refused(content: str, reason: str) -> None:
+    with pytest.raises(GuardRejected) as info:
+        parse_scene_reply(content)
     assert info.value.reason.startswith(reason)
 
 
@@ -194,7 +210,7 @@ def test_the_description_a_direction_writes_is_the_next_directions_context(promp
                                            appearance_people=first.appearance_people)  # fmt: skip
     assert after.appearance == first.appearance and after.appearance_revision == 5
     second = director.resolve_direction(AnchorRef("a5", png, 5), "one of them leaves", after, sha)
-    system = transport.calls[1][0]["messages"][0]["content"]
+    system = transport.direction_calls()[1][0]["messages"][0]["content"]
     assert first.appearance in system and f'requested "{HELPERS}"' in system  # given to the next direction
     assert "changed as the user's direction at revision 5 asked" in system
     assert second.appearance == description((WOMAN, HELPER_B)) and second.appearance_people == 2
@@ -331,7 +347,11 @@ class LedDirector(ComposingDirector):
         text = user[1]["text"]
         if "appearance description mode" in text:
             return ChatReply(f"People: 1\n{WOMAN}\nPlace: {CAFE}", "stop", {}, None)
-        words = text.rsplit("(the user's exact words): ", 1)[1]
+        if "## Current task: scene description" in text:  # W24: the scene as the prompt leaves it
+            prompt = text.rsplit(f"{SCENE_USER_LABEL}: ", 1)[1]
+            persons = (WOMAN, HELPER_A, HELPER_B) if "helpers" in prompt.casefold() else (WOMAN,)
+            return ChatReply(description(persons), "stop", {}, None)
+        words =text.rsplit("(the user's exact words): ", 1)[1]
         prompt = f"A woman with long dark hair sits in a dim cafe. {words[:1].upper()}{words[1:]}. The camera holds still."
         if "helpers" in words:  # the scripted model brings them in
             return ChatReply(reply(prompt, persons=(WOMAN, HELPER_A, HELPER_B), changes="people"), "stop", {}, None)
@@ -342,7 +362,9 @@ class LedDirector(ComposingDirector):
 
 
 def _system(site: Site, n: int = -1) -> str:
-    return site.director.payloads[n]["messages"][0]["content"]
+    """The system turn of the ``n``th direction request (W24: the scene description requests left out)."""
+    payloads = [p for p in site.director.payloads if not is_scene_request(p)]
+    return payloads[n]["messages"][0]["content"]
 
 
 def test_each_part_of_a_split_direction_is_directed_with_the_description_the_part_before_wrote(tmp_path) -> None:
@@ -397,7 +419,8 @@ def test_start_again_directs_the_new_opening_on_the_director_led_path(tmp_path) 
         assert again.epoch == 2 and again.instruction == "she drops the vase"
         assert again.resolved_prompt.endswith("She drops the vase. The camera holds still.")
         assert (again.appearance, again.appearance_origin) == (description(), "observed")
-        assert re.search(r"## Current task: opening shot", site.director.payloads[-1]["messages"][1]["content"][1]["text"])
+        opening = [p for p in site.director.payloads if not is_scene_request(p)][-1]
+        assert re.search(r"## Current task: opening shot", opening["messages"][1]["content"][1]["text"])
     finally:
         rt.close()
 

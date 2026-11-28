@@ -14,6 +14,7 @@ from i_am_the_director_now.steering.director import (
     APPEARANCE_TASK,
     DESCRIBE_SCENE_TEXT,
     REPLY_FORM_LABELS,
+    SCENE_TASK_HEADING,
     AnchorRef,
     Director,
     DirectorReference,
@@ -95,8 +96,8 @@ def test_the_request_holds_the_rules_and_the_system_prompt_the_reply_form(tmp_pa
     assert "## Appearance description mode" not in system and "Silently count" not in system
     assert "People:" in APPEARANCE_TASK and "Place:" in APPEARANCE_TASK and "digit" in APPEARANCE_TASK
     assert DESCRIBE_SCENE_TEXT == "Write the People line, the people's sentences and the Place line."
-    # W22: the system prompt holds the direction reply's form (the same People / Place parts, then the prompt).
-    assert system.index("## Reply form") < system.index("## The scene description") < system.index("## The prompt")
+    # W24: the system prompt holds the prompt reply's form, then the scene description task (People / Place).
+    assert system.index("## Reply form") < system.index("## The prompt") < system.index(SCENE_TASK_HEADING)
     for label in REPLY_FORM_LABELS:
         assert f"\n{label}" in system
 

@@ -847,7 +847,7 @@ class ChangingDirector(ComposingDirector):
         text = payload["messages"][1]["content"][1]["text"]
         if "appearance description mode" in text:
             return ChatReply(OLD_LOOK, "stop", {}, None)
-        if COAT in text:
+        if COAT in text or COAT_PROMPT in text:  # W24: the scene description request carries the prompt
             return ChatReply(reply(COAT_PROMPT, persons=("A woman wears a red coat.",), place="A dim cafe.",
                                    changes="look"), "stop", {}, None)  # fmt: skip
         return ChatReply(GOOD_REPLY, "stop", {}, None)
