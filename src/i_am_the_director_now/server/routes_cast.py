@@ -99,21 +99,15 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     @app.delete("/api/cast/actors/{actor_id}")
     def delete_actor(actor_id: str) -> JSONResponse:
-        from i_am_the_director_now.cast.library import CastRejected
+        from i_am_the_director_now.cast.deletes import delete_actor as delete_one
 
         runner = getattr(runtime(), "training", None)
         sheets = getattr(runtime(), "sheets", None)
         deleted: list[str] = []
 
-        def change() -> None:
-            if runner is not None and runner.training_actor() == actor_id:
-                raise CastRejected("this actor's LoRA is training; cancel the training first")
-            if sheets is not None and sheets.sheet_actor() == actor_id:
-                raise CastRejected("this actor's reference sheet is being made; cancel it first")
-            lora_id = cast_library().delete_actor(actor_id)
-            if runner is not None:  # W23: their trained LoRAs are deleted now (hidden at once when in use)
-                removed, pending = runner.actor_deleted(actor_id, lora_id)
-                deleted.extend((*removed, *pending))
+        def change() -> None:  # W23: their trained LoRAs are deleted now (hidden at once when in use)
+            removed, pending = delete_one(cast_library(), runner, sheets, actor_id)
+            deleted.extend((*removed, *pending))
 
         return _cast_change(change, reselect=lambda: bool(deleted))
 

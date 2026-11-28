@@ -32,6 +32,9 @@ from i_am_the_director_now.persistence.store import SessionRow
 from i_am_the_director_now.steering.scene_context import SceneContext
 
 
+WAIT_RENDERING = "Wait until rendering finishes: a scene is being made or has directions waiting. Nothing was removed."
+
+
 class HistoryMixin:
     """Lists and deletes scenes for :class:`~.runtime_core.SceneRuntime`."""
 
@@ -83,16 +86,34 @@ class HistoryMixin:
                 "ends_scene": ends_live, "blocked": blocked, "clears_waiting": clears if ends_live else 0,
                 "in_use": {"files": len(held), "bytes": sum(sizes.get(a, 0) for a in held)}}  # fmt: skip
 
+    def history_busy(self) -> str | None:
+        """Why Settings > Storage's Delete history waits now (None: it can run): anything rendering, queued or being
+        directed, or a running job reading scene media (W26: stricter than Delete all scenes, which clears waiting
+        directions with the scene)."""
+        with self._lock:
+            snap = self._coordinator.snapshot()
+            if self._scene_busy(snap) or snap.queued_revisions or snap.held_revision is not None or self._effect_inputs:
+                return WAIT_RENDERING
+            return None
+
+    def delete_history(self) -> dict[str, Any]:
+        """Settings > Storage's Delete history: every scene with its directions, revisions, renders and pictures,
+        the scene on screen included, through :meth:`delete` (``all``), refused (``SubmissionRejected``, nothing
+        removed) while :meth:`history_busy`. Media a player still holds goes when it lets go (never while held)."""
+        return self.delete(DELETE_ALL, idle_only=True)
+
     def delete(self, kind: str, *, epoch: int | None = None, slot: int | None = None,
-               revision: int | None = None) -> dict[str, Any]:  # fmt: skip
+               revision: int | None = None, idle_only: bool = False) -> dict[str, Any]:  # fmt: skip
         """Delete a scene, a segment (and every later one of its scene), a history entry or take, or every scene.
 
         One SQLite transaction removes the rows and marks the media ``retiring``; the reclaimer then removes the files
         at once, except what a lease or a running job keeps (removed as soon as that ends). Raises ``KeyError`` /
-        ``SubmissionRejected`` with nothing changed. Returns what went.
+        ``SubmissionRejected`` with nothing changed (``idle_only``: also while :meth:`history_busy`). Returns what went.
         """
         with self._lock:
             self._check_open()
+            if idle_only and (why := self.history_busy()) is not None:
+                raise SubmissionRejected(why)
             event = self._delete_event(kind, epoch=epoch, slot=slot, revision=revision)
             sizes = self._asset_sizes(event.deletion)
             event = dataclasses.replace(event, deletion=dataclasses.replace(event.deletion, bytes=sum(sizes.values()),

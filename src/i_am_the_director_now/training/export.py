@@ -39,7 +39,7 @@ import shutil
 import struct
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -145,6 +145,32 @@ def actor_loras(loras: Path, actor_id: str) -> list[Path]:
     except OSError:
         return []
     return [p for p in folders if p.name != RETIRED and lora_actor_id(p) == actor_id]
+
+
+def actor_deletion_folders(loras_dir: Path, others: Sequence[Mapping[str, Any]], actor_id: str,
+                           lora_id: str | None = None) -> list[Path]:  # fmt: skip
+    """The trained LoRA folders deleting the actor ``actor_id`` deletes (``lora_id``: the LoRA they had; ``others``:
+    the cast's other actors, rows with ``actor_id`` and ``lora_id``), in order, each once.
+
+    Theirs (post-S13 W23): the current and retired LoRAs trained for them (their header or sidecar names them) and the
+    trained LoRA they had (a restored actor's LoRA names the actor it was trained for), with that LoRA's own actor's
+    retired versions when that actor is gone too. A LoRA another actor of the cast has now is never deleted (it is that
+    actor's). Only the trained folder is looked in: the Owner's own files are never touched."""
+    loras_dir = Path(loras_dir)
+    existing = {str(a["actor_id"]) for a in others} - {actor_id}
+    taken = {str(a["lora_id"]).lower() for a in others if a.get("lora_id") and a["actor_id"] != actor_id}
+    owners = {actor_id}
+    folders: list[Path] = []
+    had = loras_dir / lora_id if lora_id else None
+    if had is not None and had.parent == loras_dir and (had / f"{had.name}{LORA_SUFFIX}").is_file():
+        folders.append(had)
+        owner = lora_actor_id(had)
+        if owner and owner not in existing:
+            owners.add(owner)
+    for owner in sorted(owners):
+        folders += actor_loras(loras_dir, owner) + actor_loras(loras_dir / RETIRED, owner)
+    return [f for i, f in enumerate(folders) if f not in folders[:i]
+            and not (f.parent == loras_dir and f.name.lower() in taken)]  # fmt: skip
 
 
 def next_version(loras_dir: Path, actor_id: str) -> int:

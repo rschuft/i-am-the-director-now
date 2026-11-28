@@ -24,3 +24,22 @@
 .storage-head > button {
   margin-left: auto;
 }
+
+/* W26: a sub-tab per kind of file (the Models tab's pills: .models-tabs / .models-tab), its clean-ups below it. */
+.storage-tabs {
+  margin-top: 4px;
+}
+.storage-tab-size {
+  color: var(--muted, #9aa3ad);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.storage-panel > .field-note:first-child {
+  margin-top: 6px;
+}
+.storage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 4px 0 10px;
+}

@@ -4,8 +4,8 @@ real :class:`SceneRuntime`, with the synthetic clips and fake services of ``test
 One confirmation dialog for every delete: it states what goes (counts) and the disk space it frees, Cancel and
 Escape change nothing, and only "Delete" deletes. A segment of the current scene (with every later one) leaves the
 player's timeline and the history; an earlier scene leaves the scene list; a delete is refused while the current
-scene is rendering; "Delete all scenes" in Settings returns the page to its start state, Escape closing only the
-dialog above the Settings window. Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves
+scene is rendering; Delete history in Settings > Storage (post-S13 W26; "Delete all scenes" before) returns the page
+to its start state, Escape closing only the dialog above the Settings window. Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves
 full-page screenshots of each state.
 """
 
@@ -121,26 +121,28 @@ def test_delete_dialogs_for_a_segment_a_scene_and_every_scene(edge, clips, tmp_p
         expect(items.first).to_have_attribute("data-epoch", "2")
         assert all(_gone(app, b) for b in first)
 
-        # Every scene, from Settings: Escape closes only the dialog above the Settings window.
+        # Every scene, from Settings > Storage > Scenes & history (W26: Delete history): Escape closes only the
+        # dialog above the Settings window.
         page.get_by_test_id("settings-open").click()
         settings = page.get_by_test_id("settings")
         settings.get_by_test_id("settings-tab-storage").click()  # 2026-11-24: Settings -> Storage
-        settings.get_by_test_id("delete-all").scroll_into_view_if_needed()
-        settings.get_by_test_id("delete-all").click()
-        dialog = _dialog(page)
-        expect(dialog).to_have_attribute("data-kind", "all")
-        expect(dialog).to_contain_text("The cast, actors, trained LoRAs, reference sheets, settings and models are kept.")
-        expect(dialog).to_contain_text("This is the current scene: it ends")
-        expect(page.get_by_test_id("delete-confirm")).to_have_text("Delete all scenes")
+        settings.get_by_test_id("storage-tab-history").click()
+        settings.get_by_test_id("storage-clean-delete-history").scroll_into_view_if_needed()
+        settings.get_by_test_id("storage-clean-delete-history").click()
+        dialog = page.get_by_test_id("clean-dialog")
+        expect(dialog).to_have_attribute("data-state", "ready", timeout=UI_MS)
+        expect(dialog).to_contain_text("Kept: Uploaded pictures no scene used, the Cast, settings, prompt edits and models")
+        expect(dialog).to_contain_text("the scene on screen ends")
+        expect(page.get_by_test_id("clean-confirm")).to_have_text("Delete history")
         _shot(page, "delete-all-dialog")
         page.keyboard.press("Escape")
-        expect(page.get_by_test_id("delete-dialog")).to_have_count(0)
+        expect(page.get_by_test_id("clean-dialog")).to_have_count(0)
         expect(settings).to_be_visible()
-        settings.get_by_test_id("delete-all").click()
-        _dialog(page)
-        page.get_by_test_id("delete-confirm").click()
-        expect(page.get_by_test_id("delete-done")).to_contain_text("The current scene ended")
-        page.get_by_test_id("delete-close").click()
+        settings.get_by_test_id("storage-clean-delete-history").click()
+        expect(dialog).to_have_attribute("data-state", "ready", timeout=UI_MS)
+        page.get_by_test_id("clean-confirm").click()
+        expect(page.get_by_test_id("clean-done")).to_contain_text("The scene on screen ended")
+        page.get_by_test_id("clean-close").click()
         page.get_by_test_id("settings-close").click()
         expect(page.get_by_test_id("status")).to_contain_text("Add a starting image")
         expect(page.get_by_test_id("seed-file")).to_be_attached()

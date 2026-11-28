@@ -294,7 +294,8 @@ def test_storage_is_measured_on_request_and_a_cleanup_says_what_goes_then_remove
     view = client.get("/api/settings/storage").json()
     got = {c["id"]: c for c in view["categories"]}
     assert got["previews"]["bytes"] == 1234 and got["previews"]["action"] == "previews-caches"
-    assert got["trained-loras"]["action"] is None and view["measured_ms"] >= 0
+    assert got["trained-loras"]["action"] == "delete-actors" and view["measured_ms"] >= 0  # W26: Delete all actors
+    assert [t["id"] for t in view["tabs"]] == ["actors", "history", "logs", "caches"]
     plan = client.get("/api/settings/storage/clean/previews-caches").json()
     assert plan["title"] == "Clear previews and caches" and plan["bytes"] == 1234 and preview.is_file()  # only listed
     assert client.get("/api/settings/storage/clean/everything").status_code == 404

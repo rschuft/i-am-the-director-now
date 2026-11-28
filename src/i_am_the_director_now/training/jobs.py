@@ -301,20 +301,7 @@ class TrainingRunner:
             actors = list(self.cast.rows.actors())
         except Exception:  # noqa: BLE001 - a cast that cannot be read: nothing another actor has is known, keep all
             return [], []
-        existing = {a["actor_id"] for a in actors} - {actor_id}
-        taken = {str(a["lora_id"]).lower() for a in actors if a.get("lora_id") and a["actor_id"] != actor_id}
-        owners = {actor_id}
-        folders: list[Path] = []
-        had = loras_dir / lora_id if lora_id else None  # only a trained LoRA: the Owner's own files are never touched
-        if had is not None and had.parent == loras_dir and (had / f"{had.name}{export.LORA_SUFFIX}").is_file():
-            folders.append(had)
-            owner = export.lora_actor_id(had)
-            if owner and owner not in existing:
-                owners.add(owner)
-        for owner in sorted(owners):
-            folders += export.actor_loras(loras_dir, owner) + export.actor_loras(loras_dir / export.RETIRED, owner)
-        chosen = [f for i, f in enumerate(folders) if f not in folders[:i]
-                  and not (f.parent == loras_dir and f.name.lower() in taken)]  # fmt: skip
+        chosen = export.actor_deletion_folders(loras_dir, actors, actor_id, lora_id)  # W26: shared with Storage
         gone = export.delete_loras(loras_dir, training_dir, chosen) if chosen else ([], [])
         with self._lock:
             running = None if self._live is None else self._live.job_id

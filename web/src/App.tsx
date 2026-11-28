@@ -39,6 +39,7 @@ import {
   type QueueView,
   type SceneDetail,
   type StateSnapshot,
+  type StorageReport,
 } from "./api";
 import {
   clearedText,
@@ -378,6 +379,17 @@ export function App() {
     [viewing, dispatch, backToCurrent, openScene],
   );
   const closeDelete = useCallback(() => setDeleting(null), []);
+  // Settings > Storage (W26): Delete history is followed as any delete of every scene; Delete all actors as a Cast change.
+  const onCleaned = useCallback(
+    (report: StorageReport) => {
+      if (report.history) onDeleted(report.history);
+      if (report.action === "delete-actors") {
+        void refreshCastActors(); // the scene pickers show the cast as it is now
+        dispatch({ type: "resync" });
+      }
+    },
+    [onDeleted, dispatch],
+  );
 
   const failed = viewing ? null : failedOpening(snapshot);
   const barShown = showsDirectionBar(hasScene, viewing !== null); // W6: nothing to direct without a scene
@@ -431,6 +443,7 @@ export function App() {
           place={settingsPlace}
           onClose={closeSettings}
           onToneHold={() => dispatch({ type: "resync" })}
+          onCleaned={onCleaned}
         />
       )}
       <main className="main">

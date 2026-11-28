@@ -408,6 +408,12 @@ class ExportJobs:
         with self._lock:
             return self._jobs.get(job_id)
 
+    @property
+    def running(self) -> bool:
+        """An export is being made now (its clips are leased until it ends)."""
+        with self._lock:
+            return any(job.state == "running" for job in self._jobs.values())
+
     def download_path(self, job_id: str) -> Path | None:
         with self._lock:
             job = self._jobs.get(job_id)

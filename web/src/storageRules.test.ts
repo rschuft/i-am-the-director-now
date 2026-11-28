@@ -2,10 +2,24 @@ import { describe, expect, it } from "vitest";
 
 import type { StorageCategory, StoragePlan } from "./api";
 import { queuedNote } from "./queueRules";
-import { actionButtons, categoryLine, keptLines, planSpaceLine, reportText, totalLine } from "./storageRules";
+import {
+  ACTION_LABELS,
+  activeStorageTab,
+  categoryLine,
+  deletes,
+  keptLines,
+  nextStorageTab,
+  planSpaceLine,
+  rememberedStorageTab,
+  rememberStorageTab,
+  reportText,
+  STORAGE_TAB_KEY,
+  tabCategories,
+  totalLine,
+} from "./storageRules";
 
-function cat(id: string, bytes: number, count: number, unit: string, action: string | null = null): StorageCategory {
-  return { id, label: id, purpose: "p", bytes, files: count, count, unit, action, note: null };
+function cat(id: string, bytes: number, count: number, unit: string, action: string | null = null, tab = "caches"): StorageCategory {
+  return { id, label: id, purpose: "p", bytes, files: count, count, unit, action, note: null, tab };
 }
 
 describe("Settings > Storage (W7)", () => {
@@ -16,23 +30,41 @@ describe("Settings > Storage (W7)", () => {
     expect(totalLine([cat("a", 1024 ** 2, 1, "files"), cat("b", 1024 ** 2, 1, "files")])).toBe("In all: 2.0 MB");
   });
 
-  it("offers each cleanup once, on the first category it cleans", () => {
-    const buttons = actionButtons([
-      cat("training-leftovers", 1, 1, "trainings", "training-leftovers"),
-      cat("trained-loras", 1, 1, "LoRAs"),
-      cat("previews", 1, 1, "previews", "previews-caches"),
-      cat("caches", 1, 1, "files", "previews-caches"),
-    ]);
-    expect([...buttons.entries()]).toEqual([
-      ["training-leftovers", "training-leftovers"],
-      ["previews-caches", "previews"],
-    ]);
+  it("puts each category on its sub-tab and moves between the sub-tabs (W26)", () => {
+    const all = [cat("scenes", 1, 1, "scenes", "delete-history", "history"), cat("cast", 1, 1, "actors", "delete-actors", "actors"), cat("logs", 1, 1, "files", "delete-logs", "logs")];
+    expect(tabCategories(all, "actors").map((c) => c.id)).toEqual(["cast"]);
+    const ids = ["actors", "history", "logs", "caches"];
+    expect(activeStorageTab(ids, "logs")).toBe("logs");
+    expect(activeStorageTab(ids, "gone")).toBe("actors");
+    expect(activeStorageTab([], null)).toBeNull();
+    expect(nextStorageTab(ids, "caches", "ArrowRight")).toBe("actors");
+    expect(nextStorageTab(ids, "actors", "ArrowLeft")).toBe("caches");
+    expect(nextStorageTab(ids, "history", "End")).toBe("caches");
+    expect(nextStorageTab(ids, "history", "a")).toBeNull();
+    const store = new Map<string, string>();
+    const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
+    expect(rememberedStorageTab(storage)).toBeNull();
+    rememberStorageTab(storage, "logs");
+    expect(store.get(STORAGE_TAB_KEY)).toBe("logs");
+    expect(rememberedStorageTab(storage)).toBe("logs");
+    const broken = { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); } };
+    expect(rememberedStorageTab(broken)).toBeNull();
+    expect(() => rememberStorageTab(broken, "logs")).not.toThrow();
+  });
+
+  it("names every clean-up in plain words and marks the deletes", () => {
+    expect(ACTION_LABELS["delete-actors"]).toBe("Delete all actors…");
+    expect(ACTION_LABELS["delete-history"]).toBe("Delete history…");
+    expect(ACTION_LABELS["delete-logs"]).toBe("Delete logs…");
+    expect(["delete-actors", "delete-history", "delete-logs"].every(deletes)).toBe(true);
+    expect(deletes("previews-caches")).toBe(false);
   });
 
   it("lists what goes, the space freed and what stays, then the result", () => {
     const plan: StoragePlan = {
       action: "retired-loras",
       title: "Remove retired LoRA versions",
+      confirm: "Remove",
       items: [{ label: "Wren's earlier LoRA wren-0001", bytes: 5 * 1024 ** 2 }],
       bytes: 5 * 1024 ** 2,
       kept: [{ label: "LoRA hand-1", reason: "not made by this app: left as it is" }],
@@ -43,6 +75,8 @@ describe("Settings > Storage (W7)", () => {
     expect(keptLines(plan)).toEqual(["Kept: LoRA hand-1 (not made by this app: left as it is)."]);
     expect(reportText({ ...plan, removed: 1, freed: plan.bytes, failed: [] })).toBe("Removed 1 item, freed 5.0 MB.");
     expect(reportText({ ...plan, removed: 0, freed: 0, failed: ["x"] })).toBe("Nothing was removed. Could not remove: x (in use; try again later).");
+    const note = "gpu-worker.log is being written now: it was emptied, not deleted.";
+    expect(reportText({ ...plan, removed: 1, freed: plan.bytes, failed: [], notes: [note] })).toBe(`Removed 1 item, freed 5.0 MB. ${note}`);
   });
 });
 

@@ -59,7 +59,7 @@ def test_tabs_keyboard_remembered_tab_and_deep_links(edge, clips, tmp_path) -> N
         panel = page.get_by_role("tabpanel")
         expect(panel).to_have_attribute("aria-labelledby", "settings-tab-general")
         expect(page.get_by_test_id("settings-size")).to_be_visible()
-        expect(page.get_by_test_id("settings-scenes")).to_have_count(0)  # on Storage
+        expect(page.get_by_test_id("settings-storage")).to_have_count(0)  # on Storage
         player._shot(page, "tabs-01-general")
 
         # The keyboard: arrows move selection and focus, wrapping; Home and End.
@@ -70,7 +70,7 @@ def test_tabs_keyboard_remembered_tab_and_deep_links(edge, clips, tmp_path) -> N
         expect(page.get_by_test_id("settings-tab-general")).to_have_attribute("tabindex", "-1")  # one tab stop
         page.keyboard.press("End")
         _selected(page, "storage")
-        expect(page.get_by_test_id("settings-scenes")).to_be_visible()
+        expect(page.get_by_test_id("settings-storage")).to_be_visible()
         page.keyboard.press("ArrowRight")
         _selected(page, "general")  # wrapped
         page.keyboard.press("ArrowLeft")

@@ -123,9 +123,37 @@ class _LogSink:
         with self._lock:
             self._close()
 
+    def empty(self) -> None:
+        """Empty the file in place (Settings > Storage, Delete logs): the writer keeps writing to the same file."""
+        with self._lock:
+            self._close()
+            try:
+                with open(self.path, "r+b") as handle:
+                    handle.truncate(0)
+            except FileNotFoundError:
+                pass  # nothing written yet
+            self._size = 0
+
 
 _sink_lock = threading.Lock()
 _sinks: dict[str, _LogSink] = {}
+
+
+def log_in_use(path: Path) -> bool:
+    """Whether a child of this process writes the log file ``path`` now."""
+    with _sink_lock:
+        return os.path.normcase(os.path.abspath(path)) in _sinks
+
+
+def empty_log(path: Path) -> bool:
+    """Empty the log file ``path`` in place when a child of this process writes it (True); False: none does (raises
+    ``OSError`` when it cannot be emptied)."""
+    with _sink_lock:
+        sink = _sinks.get(os.path.normcase(os.path.abspath(path)))
+    if sink is None:
+        return False
+    sink.empty()
+    return True
 
 
 def _acquire_sink(path: Path, cap_bytes: int, backups: int) -> _LogSink:

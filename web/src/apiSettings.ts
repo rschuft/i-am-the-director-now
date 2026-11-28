@@ -2,6 +2,7 @@
 
 import { call, JSON_HEADERS } from "./apiCore";
 import type { Profile, SceneHold, Size, SplitSetting } from "./apiState";
+import type { DeleteReport } from "./apiTimeline";
 
 // --- Settings > Storage (W7) -----------------------------------------------------------------------------------
 
@@ -15,11 +16,23 @@ export interface StorageCategory {
   unit: string; // what count counts (scenes, actors, trainings, versions, ...)
   action: string | null; // the cleanup that removes from it (null: none is offered)
   note: string | null;
+  tab: string; // the sub-tab it sits on (W26)
+}
+
+/** A Storage sub-tab (W26): one kind of file, its size and its clean-ups. */
+export interface StorageTab {
+  id: string;
+  label: string;
+  holds: string; // what it holds, in plain words
+  bytes: number;
+  files: number;
+  actions: { id: string; title: string }[];
 }
 
 export interface StoragePlan {
   action: string;
   title: string;
+  confirm: string; // the confirming button's words ("Remove", "Delete history", ...)
   items: { label: string; bytes: number }[];
   bytes: number;
   kept: { label: string; reason: string }[];
@@ -30,9 +43,11 @@ export interface StorageReport extends StoragePlan {
   removed: number;
   freed: number;
   failed: string[];
+  notes?: string[]; // what the report adds (a LoRA in use, a log emptied, the scene on screen ended)
+  history?: DeleteReport; // Delete history: the delete of every scene (the page follows it as after any delete)
 }
 
-export function fetchStorage(): Promise<{ categories: StorageCategory[]; measured_ms: number }> {
+export function fetchStorage(): Promise<{ categories: StorageCategory[]; tabs: StorageTab[]; measured_ms: number }> {
   return call("/api/settings/storage");
 }
 

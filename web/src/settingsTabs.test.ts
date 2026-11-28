@@ -25,8 +25,10 @@ describe("the Settings tabs", () => {
       "Hold opening look",
       "Models in use",
       "Prompts",
-      "Disk space",
-      "Scenes",
+      "Actors & LoRAs",
+      "Scenes & history",
+      "Logs",
+      "Caches & leftovers",
     ]);
   });
 

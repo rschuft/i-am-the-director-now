@@ -83,15 +83,19 @@ def by_id(categories: list[dict]) -> dict[str, dict]:
 def test_every_category_is_measured_with_its_size_and_count(site) -> None:
     p, _, _ = site
     got = by_id(storage.measure(p, scenes=1))
-    assert list(got) == ["scenes", "exports", "cast", "training-leftovers", "retired-loras", "trained-loras",
-                         "training-results", "lora-references", "previews", "caches", "logs", "database"]  # fmt: skip
+    assert list(got) == ["scenes", "exports", "database", "cast", "trained-loras", "orphan-loras", "retired-loras",
+                         "training-results", "lora-references", "logs", "training-leftovers", "previews",
+                         "caches"]  # fmt: skip
+    # W26: each category sits on its sub-tab, in tab order.
+    assert [c["tab"] for c in got.values()] == ["history"] * 3 + ["actors"] * 6 + ["logs"] + ["caches"] * 3
     assert (got["scenes"]["bytes"], got["scenes"]["count"], got["scenes"]["unit"]) == (1500, 1, "scenes")
     assert (got["exports"]["bytes"], got["exports"]["count"]) == (300, 1)
     assert (got["cast"]["bytes"], got["cast"]["count"], got["cast"]["unit"]) == (250, 2, "actors")
     assert (got["training-leftovers"]["bytes"], got["training-leftovers"]["count"]) == (4 * 410 + 60 + 5, 5)
     retired = storage.walk(p.retired)[0]
     assert got["retired-loras"]["count"] == 3 and got["retired-loras"]["bytes"] == retired
-    assert got["trained-loras"]["count"] == 1 and got["trained-loras"]["action"] is None  # never offered
+    assert got["trained-loras"]["count"] == 1 and got["trained-loras"]["action"] == storage.DELETE_ACTORS  # W26
+    assert got["orphan-loras"]["count"] == 0  # without the actors' LoRAs known, every trained LoRA is an actor's
     assert got["trained-loras"]["bytes"] == storage.walk(p.trained / "wren-0002")[0]
     assert (got["training-results"]["bytes"], got["training-results"]["count"]) == (60, 2)
     assert (got["lora-references"]["bytes"], got["lora-references"]["count"]) == (70, 1)
@@ -169,7 +173,7 @@ def test_previews_and_caches_are_cleared_unless_in_use(site) -> None:
 def test_no_cleanup_touches_a_scene_the_cast_the_logs_or_the_database(site) -> None:
     p, ctx, _ = site
     before = {c["id"]: c["bytes"] for c in storage.measure(p, scenes=1)}
-    for action in storage.ACTIONS:
+    for action in (TRAINING_LEFTOVERS, RETIRED_LORAS, PREVIEWS_CACHES):  # the W7 cleanups (W26's delete on purpose)
         storage.run(action, p, ctx)
     after = {c["id"]: c["bytes"] for c in storage.measure(p, scenes=1)}
     for kept in ("scenes", "exports", "cast", "trained-loras", "lora-references", "logs", "database"):

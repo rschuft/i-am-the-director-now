@@ -1,28 +1,39 @@
 """Settings > Storage (W7): every kind of file the app writes, its size and count, and the cleanups the Owner can run.
 
+**Tabs** (post-S13 W26, the Owner: "Storage might need sub tabs."): one per kind of file (:data:`TABS`), each with its
+categories, its size and its clean-ups: Actors & LoRAs, Scenes & history, Logs, Caches & leftovers. The models folder's
+overrides (``.local\\models\\overrides\\...``: the Owner's own model files and LoRAs) are never measured, offered or
+touched by any clean-up (the Owner: "Override directory contents don't need to be cleaned up in settings."); the one
+folder under it the app writes itself is the trained-LoRA folder (``overrides\\video\\<model>\\trained\\``,
+:attr:`Places.trained`), and only the LoRAs the app trained there are deleted.
+
 Sizes are measured on demand (when the Storage tab asks), never in the scene's hot path: one walk of each folder
 (``os.scandir``, links and junctions are never followed). Every category says what it is for in plain words.
 
 **Categories** (:func:`measure`), from :class:`Places` (the state folders of ``Settings`` and the scene media root):
 
 * ``scenes``: the scenes' videos, images and end stills (the media folder without its exports, previews and caches);
-  counted in scenes. Removed with the scenes (Delete all scenes, or each scene's own Delete).
+  counted in scenes. Removed with the scenes (:data:`DELETE_HISTORY`, or each scene's own Delete).
 * ``exports``: the exported scene videos; counted in files. Removed with their scene.
-* ``cast``: the actors' photos, crops and reference sheets; counted in actors. Removed with the actor.
+* ``cast``: the actors' photos, crops and reference sheets; counted in actors. Removed with the actor
+  (:data:`DELETE_ACTORS`, or the Cast's Delete actor).
 * ``training-leftovers``: training job folders (the photos copied for the training, the prepared images, the trainer's
   settings and progress); counted in jobs. Cleanup :data:`TRAINING_LEFTOVERS`.
 * ``retired-loras``: earlier LoRA versions a newer training of the same actor replaced; counted in versions. Cleanup
   :data:`RETIRED_LORAS`.
-* ``trained-loras``: the actors' current LoRAs (with their reference images); counted in LoRAs. Never offered for
-  removal (deleting an actor removes theirs).
+* ``trained-loras``: the LoRAs actors have now (with their reference images); counted in LoRAs. Removed with their
+  actor.
+* ``orphan-loras``: the trained LoRAs no actor has (the Cast's "LoRAs without an actor"); counted in LoRAs. Removed by
+  :data:`DELETE_ACTORS` (or the Cast's Delete beside Restore).
 * ``training-results``: each LoRA's samples and loss curve, shown in the Cast; counted in LoRAs. A retired version's
   goes with it.
 * ``lora-references``: the reference images saved for LoRAs the app did not train; counted in LoRAs.
 * ``previews``: starting images made by Fit or Generate and not used for a scene. Cleanup :data:`PREVIEWS_CACHES`.
 * ``caches``: reference sheets composed for identity hold (Ingredients) and half-written stream files; counted in
   files. Cleanup :data:`PREVIEWS_CACHES` (the reference sheets; stream files are removed at every start).
-* ``logs``: the app's and its helpers' log files; counted in files.
-* ``database``: the scene history, the cast and the settings (SQLite); counted in files.
+* ``logs``: the app's and its helpers' log files; counted in files. Cleanup :data:`DELETE_LOGS`.
+* ``database``: the scene history, the cast and the settings (SQLite); counted in files. Never removed as a file: its
+  rows go with what they describe.
 
 **Cleanups** (:func:`plan` lists what goes and the space it frees; :func:`run` plans again and removes exactly that).
 Never removed: an actor's current trained LoRA, a LoRA an actor is bound to, anything a running training or
@@ -32,6 +43,15 @@ ownership is unclear is never touched: a training job folder whose name is not t
 app's training did not make (no training job of this install in its header) are listed as kept, with the reason.
 "Train again" needs nothing from earlier jobs (it copies the actor's current photos again); a job whose LoRA still
 exists keeps its prepared images, which the Cast shows as the images that LoRA was trained on.
+
+**Deleting** (W26; the same plan, confirm, run and report). :data:`DELETE_ACTORS` deletes every actor through the
+Cast's own Delete actor (``cast/deletes.py``: their photos and the LoRAs the app trained for them; a LoRA in use is
+hidden at once and deleted when it is let go, never offered for Restore), then every LoRA without an actor; video
+LoRAs the Owner installed and every other model file stay. :data:`DELETE_HISTORY` deletes every scene through the
+app's own delete of all scenes (``SceneRuntime.delete_history``: rows deleted in one transaction, media removed by the
+reclaimer, never while a player holds it), refused while anything renders, waits or is directed, or an export or
+job reads scene media; uploaded pictures no scene used, the Cast, settings, prompt edits and models stay.
+:data:`DELETE_LOGS` deletes the log files; one a helper process writes now is emptied in place, not deleted.
 """
 
 from __future__ import annotations
@@ -39,10 +59,13 @@ from __future__ import annotations
 import os
 import shutil
 import stat
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
+
+from i_am_the_director_now import childproc
 
 from i_am_the_director_now.imagegen.start_jobs import ROOT_DIR as PREVIEWS_DIR
 from i_am_the_director_now.media.export import EXPORT_DIR
@@ -52,12 +75,33 @@ from i_am_the_director_now.models import layout
 from i_am_the_director_now.training import backgrounds, export
 
 TRAINING_LEFTOVERS, RETIRED_LORAS, PREVIEWS_CACHES = "training-leftovers", "retired-loras", "previews-caches"
-ACTIONS = (TRAINING_LEFTOVERS, RETIRED_LORAS, PREVIEWS_CACHES)
+DELETE_ACTORS, DELETE_HISTORY, DELETE_LOGS = "delete-actors", "delete-history", "delete-logs"  # W26
+ACTIONS = (TRAINING_LEFTOVERS, RETIRED_LORAS, PREVIEWS_CACHES, DELETE_ACTORS, DELETE_HISTORY, DELETE_LOGS)
 TITLES = {
     TRAINING_LEFTOVERS: "Remove finished trainings' leftovers",
     RETIRED_LORAS: "Remove retired LoRA versions",
     PREVIEWS_CACHES: "Clear previews and caches",
+    DELETE_ACTORS: "Delete all actors",
+    DELETE_HISTORY: "Delete history",
+    DELETE_LOGS: "Delete logs",
 }
+CONFIRMS = {DELETE_ACTORS: "Delete all actors", DELETE_HISTORY: "Delete history", DELETE_LOGS: "Delete logs"}
+
+# W26: the sub-tabs, one per kind of file, in order: what each holds and its clean-ups (each category names its tab).
+ACTORS_TAB, HISTORY_TAB, LOGS_TAB, CACHES_TAB = "actors", "history", "logs", "caches"
+TABS: tuple[dict[str, Any], ...] = (
+    {"id": ACTORS_TAB, "label": "Actors & LoRAs", "actions": [DELETE_ACTORS, RETIRED_LORAS],
+     "holds": "The actors and their photos, the LoRAs trained for them, and LoRAs without an actor."},
+    {"id": HISTORY_TAB, "label": "Scenes & history", "actions": [DELETE_HISTORY],
+     "holds": "The scenes: their renders, directions and history."},
+    {"id": LOGS_TAB, "label": "Logs", "actions": [DELETE_LOGS], "holds": "The app's log files."},
+    {"id": CACHES_TAB, "label": "Caches & leftovers", "actions": [PREVIEWS_CACHES, TRAINING_LEFTOVERS],
+     "holds": "Pictures and files the app can make again, and what finished trainings left behind."},
+)  # fmt: skip
+NOT_HISTORY = ("Uploaded pictures no scene used, the Cast, settings, prompt edits and models",
+               "Delete history keeps them")  # fmt: skip
+NOT_ACTORS = ("Video LoRAs you installed yourself, their reference images and every other model file",
+              "Delete all actors never touches them")  # fmt: skip
 KEPT_PREPARED = (backgrounds.PREPARED_FILE, backgrounds.PREPARED_DIR)  # shown with the LoRA that job made
 FINISHED = ("done", "failed", "cancelled")  # persistence.training.TERMINAL
 NOT_OURS = "not made by this app: left as it is"
@@ -178,48 +222,87 @@ def _sum(*sizes: tuple[int, int]) -> tuple[int, int]:
     return sum(s[0] for s in sizes), sum(s[1] for s in sizes)
 
 
-def measure(places: Places, *, scenes: int) -> list[dict[str, Any]]:
-    """Every category with its size (bytes, files), its count in its own unit and its cleanup action (or None)."""
+def measure(places: Places, *, scenes: int, bound: Iterable[str] | None = None) -> list[dict[str, Any]]:
+    """Every category with its size (bytes, files), its count in its own unit, its cleanup action (or None) and its
+    tab, in tab order. ``bound``: the LoRA ids actors have now (None: every trained LoRA counts as an actor's)."""
     p = places
     deleting = layout.pending_deletes(p.trained)  # W23: deleted on request, waiting for its files to be let go
     trained = [d for d in _dirs(p.trained, skip=(export.RETIRED, export.TRAINED_STAGING))
                if d.name.lower() not in deleting]  # fmt: skip
+    taken = None if bound is None else set(bound)
+    orphans = [d for d in trained if taken is not None and d.name not in taken]
+    trained = [d for d in trained if d not in orphans]
     sheets, remux = walk(p.sheets), walk(p.remux)
-    return [
+    found = [
         _category("scenes", "Scenes", "The scenes' videos, images and end pictures.",
                   walk(p.media, skip=(EXPORT_DIR, PREVIEWS_DIR, SHEETS_DIR, REMUX_DIR)), scenes, "scenes",
-                  note="Removed with the scenes (Delete all scenes below, or a scene's own Delete)."),
+                  DELETE_HISTORY, note="Removed with the scenes (Delete history, or a scene's own Delete)."),
         _category("exports", "Exported videos", "The scene videos you exported.", walk(p.exports),
-                  walk(p.exports)[1], "files", note="Removed with their scene."),
-        _category("cast", "Cast", "The actors' photos, crops and reference sheets.", walk(p.cast),
-                  len(_dirs(p.cast)), "actors", note="Removed with the actor."),
-        _category(TRAINING_LEFTOVERS, "Training leftovers",
-                  "What each LoRA training worked on: the photos copied for it, the prepared images and its "
-                  "settings and progress.", walk(p.jobs), len(_dirs(p.jobs)), "trainings", TRAINING_LEFTOVERS),
+                  walk(p.exports)[1], "files", DELETE_HISTORY, note="Removed with their scene."),
+        _category("database", "Scene history and settings", "The scenes' history, the cast and the settings.",
+                  walk(p.data), walk(p.data)[1], "files",
+                  note="Deleting history or the actors deletes their records in it; the file keeps its size."),
+        _category("cast", "Actors", "The actors' photos, crops and reference sheets.", walk(p.cast),
+                  len(_dirs(p.cast)), "actors", DELETE_ACTORS, note="Removed with the actor."),
+        _category("trained-loras", "Actors' LoRAs", "The LoRA each actor uses now, with its reference image.",
+                  _sum(*(walk(d) for d in trained)), len(trained), "LoRAs", DELETE_ACTORS,
+                  note="Deleting an actor removes theirs."),
+        _category("orphan-loras", "LoRAs without an actor", "LoRAs the app trained that no actor has now (the Cast "
+                  "lists them to restore or delete).", _sum(*(walk(d) for d in orphans)), len(orphans), "LoRAs",
+                  DELETE_ACTORS),
         _category(RETIRED_LORAS, "Retired LoRA versions",
                   "Earlier LoRAs of an actor that a newer training replaced. Scenes use only the newest.",
                   walk(p.retired), len(_dirs(p.retired)), "versions", RETIRED_LORAS),
-        _category("trained-loras", "Actors' LoRAs", "The LoRA each actor uses now, with its reference image.",
-                  _sum(*(walk(d) for d in trained)), len(trained), "LoRAs",
-                  note="Kept: scenes use them. Deleting an actor removes theirs."),
         _category("training-results", "Training results", "Each LoRA's sample pictures and loss curve (shown in "
                   "the Cast).", walk(p.results), len(_dirs(p.results)), "LoRAs",
-                  note="A retired version's results go with it."),
+                  note="A LoRA's results go with it."),
         _category("lora-references", "LoRA reference images",
                   "Reference images saved for LoRAs the app did not train.", walk(p.lora_references),
-                  len(_dirs(p.lora_references)), "LoRAs"),
+                  len(_dirs(p.lora_references)), "LoRAs", note="Kept: they belong to LoRAs you installed yourself."),
+        _category("logs", "Logs", "What the app and its helpers wrote while they ran.", walk(p.logs),
+                  walk(p.logs)[1], "files", DELETE_LOGS),
+        _category(TRAINING_LEFTOVERS, "Training leftovers",
+                  "What each LoRA training worked on: the photos copied for it, the prepared images and its "
+                  "settings and progress.", walk(p.jobs), len(_dirs(p.jobs)), "trainings", TRAINING_LEFTOVERS),
         _category("previews", "Starting-image previews", "Pictures made by Fit or Generate that no scene started "
                   "from.", walk(p.previews), len(_dirs(p.previews)), "previews", PREVIEWS_CACHES),
         _category("caches", "Caches", "Reference sheets composed for identity hold, and stream files being "
                   "written.", _sum(sheets, remux), sheets[1] + remux[1], "files", PREVIEWS_CACHES),
-        _category("logs", "Logs", "What the app and its helpers wrote while they ran.", walk(p.logs),
-                  walk(p.logs)[1], "files"),
-        _category("database", "Scene history and settings", "The scenes' history, the cast and the settings.",
-                  walk(p.data), walk(p.data)[1], "files"),
     ]  # fmt: skip
+    for category in found:
+        category["tab"] = CATEGORY_TABS[category["id"]]
+    return found
+
+
+CATEGORY_TABS = {
+    "scenes": HISTORY_TAB, "exports": HISTORY_TAB, "database": HISTORY_TAB,
+    "cast": ACTORS_TAB, "trained-loras": ACTORS_TAB, "orphan-loras": ACTORS_TAB, RETIRED_LORAS: ACTORS_TAB,
+    "training-results": ACTORS_TAB, "lora-references": ACTORS_TAB,
+    "logs": LOGS_TAB,
+    TRAINING_LEFTOVERS: CACHES_TAB, "previews": CACHES_TAB, "caches": CACHES_TAB,
+}  # fmt: skip
+
+
+def tabs(categories: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The sub-tabs in order, each with its size and file count (the sum of its categories) and its clean-ups."""
+    out = []
+    for tab in TABS:
+        mine = [c for c in categories if c.get("tab") == tab["id"]]
+        out.append({**tab, "actions": [{"id": a, "title": TITLES[a]} for a in tab["actions"]],
+                    "bytes": sum(int(c["bytes"]) for c in mine), "files": sum(int(c["files"]) for c in mine)})  # fmt: skip
+    return out
 
 
 # --- cleanups ---------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """What an item's own removal did (W26): the space it freed now, a note for the report, and data for the page."""
+
+    freed: int
+    note: str | None = None
+    data: Mapping[str, Any] | None = None
 
 
 @dataclass
@@ -227,6 +310,7 @@ class Item:
     label: str
     paths: tuple[Path, ...]
     bytes: int
+    apply: Callable[[], Outcome] | None = None  # W26: removed through the app's own path (else: ``paths`` removed)
 
     def to_json(self) -> dict[str, Any]:
         return {"label": self.label, "bytes": self.bytes}
@@ -245,9 +329,9 @@ class Plan:
         return sum(i.bytes for i in self.items)
 
     def to_json(self) -> dict[str, Any]:
-        return {"action": self.action, "title": TITLES[self.action], "items": [i.to_json() for i in self.items],
-                "bytes": self.bytes, "kept": [{"label": w, "reason": r} for w, r in self.kept],
-                "blocked": self.blocked}  # fmt: skip
+        return {"action": self.action, "title": TITLES[self.action], "confirm": CONFIRMS.get(self.action, "Remove"),
+                "items": [i.to_json() for i in self.items], "bytes": self.bytes,
+                "kept": [{"label": w, "reason": r} for w, r in self.kept], "blocked": self.blocked}  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -261,6 +345,20 @@ class Context:
     preview_job_running: bool = False  # a Fit / Generate job runs now
     rendering: bool = False  # a render (and with it the reference-sheet cache) is in use now
     clear_previews: Callable[[], None] | None = None  # the starting-image runner forgets its preview
+    # W26 Delete all actors: the cast's actor rows (actor_id, name, lora_id) and photo counts, its LoRAs without an
+    # actor (``CastLibrary.orphan_loras``), why it cannot run now, and the Cast's own deletes.
+    cast_actors: tuple[Mapping[str, Any], ...] = ()
+    photos: Mapping[str, int] = field(default_factory=dict)
+    orphans: tuple[Mapping[str, Any], ...] = ()
+    cast_busy: str | None = None
+    delete_actor: Callable[[str], tuple[list[str], list[str]]] | None = None  # (removed, pending) LoRA folders
+    delete_orphan: Callable[[str], tuple[list[str], list[str]]] | None = None
+    actors_deleted: Callable[[], None] | None = None  # the models are selected again
+    # W26 Delete history: what deleting every scene would remove (``SceneRuntime.delete_preview("all")`` with the
+    # exports; None: no scene), why it waits now, and the delete itself (its report).
+    history: Mapping[str, Any] | None = None
+    history_busy: str | None = None
+    delete_history: Callable[[], Mapping[str, Any]] | None = None
 
 
 def _size(paths: Iterable[Path]) -> int:
@@ -348,8 +446,163 @@ def _previews_caches(p: Places, ctx: Context) -> Plan:
     return plan
 
 
+# --- W26: deleting the actors, the history and the logs ------------------------------------------------------
+
+
+def _plural(n: int, word: str, words: str | None = None) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {words or word + 's'}"
+
+
+def _actor_outcome(delete: Callable[[str], tuple[list[str], list[str]]], actor_id: str, sizes: Mapping[str, int],
+                   total: int) -> Outcome:  # fmt: skip
+    _, pending = delete(actor_id)
+    pending = [name for name in pending if name in sizes]  # an earlier item's LoRA still in use is that item's note
+    if not pending:
+        return Outcome(total)
+    held = sum(sizes.get(name, 0) for name in pending)
+    return Outcome(total - held, f"LoRA {', '.join(pending)} is in use by a render: it is hidden now and deleted as "
+                                 "soon as the render lets go of it (never offered for Restore).")  # fmt: skip
+
+
+def _orphan_outcome(delete: Callable[[str], tuple[list[str], list[str]]], lora_id: str, sizes: Mapping[str, int],
+                    total: int) -> Outcome:  # fmt: skip
+    try:
+        return _actor_outcome(delete, lora_id, sizes, total)
+    except KeyError:  # no longer without an actor's: it went with an actor deleted before it
+        return Outcome(0)
+
+
+def _delete_actors(p: Places, ctx: Context) -> Plan:
+    plan = Plan(DELETE_ACTORS, kept=[NOT_ACTORS])
+    if not ctx.cast_actors and not ctx.orphans:
+        return plan
+    if ctx.cast_busy:
+        plan.blocked = ctx.cast_busy
+        return plan
+    if (ctx.cast_actors and ctx.delete_actor is None) or (ctx.orphans and ctx.delete_orphan is None):
+        plan.blocked = "The Cast is not available now."
+        return plan
+    seen: set[Path] = set()
+    actors = sorted(ctx.cast_actors, key=lambda a: (str(a.get("name") or "").casefold(), str(a["actor_id"])))
+    remaining = list(actors)
+    for actor in actors:  # in the order they are deleted: each actor's folders as the Cast's Delete actor finds them
+        actor_id = str(actor["actor_id"])
+        remaining = [a for a in remaining if a["actor_id"] != actor_id]
+        folders = [f for f in export.actor_deletion_folders(p.trained, remaining, actor_id, actor.get("lora_id"))
+                   if f not in seen]  # fmt: skip
+        seen.update(folders)
+        jobs = [p.jobs / job for job, row in ctx.jobs.items() if row.get("actor_id") == actor_id and _job_name(job)]
+        sizes = {f.name: walk(f)[0] + walk(p.results / f.name)[0] for f in folders}
+        total = walk(p.cast / actor_id)[0] + sum(sizes.values()) + _size(jobs)
+        what = [_plural(int(ctx.photos.get(actor_id, 0)), "photo")]
+        current = [f.name for f in folders if f.parent == p.trained]
+        if current:
+            what.append(f"LoRA {', '.join(current)}")
+        if len(folders) > len(current):
+            what.append(_plural(len(folders) - len(current), "earlier LoRA version"))
+        plan.items.append(Item(f"{actor.get('name') or actor_id}: {', '.join(what)}",
+                               (p.cast / actor_id, *folders, *jobs), total,
+                               partial(_actor_outcome, ctx.delete_actor, actor_id, sizes, total)))  # fmt: skip
+    for entry in ctx.orphans:
+        lora_id = str(entry["lora_id"])
+        owner = entry.get("actor_id")
+        folders = [p.trained / lora_id, *(export.actor_loras(p.retired, str(owner)) if owner else [])]
+        folders = [f for f in folders if f not in seen]
+        if p.trained / lora_id not in folders:
+            continue  # it goes with its actor
+        seen.update(folders)
+        sizes = {f.name: walk(f)[0] + walk(p.results / f.name)[0] for f in folders}
+        total = sum(sizes.values())
+        name = f" ({entry['name']})" if entry.get("name") else ""
+        plan.items.append(Item(f"LoRA {lora_id}{name}, without an actor", tuple(folders), total,
+                               partial(_orphan_outcome, ctx.delete_orphan, lora_id, sizes, total)))  # fmt: skip
+    plan.after = ctx.actors_deleted if plan.items else None
+    return plan
+
+
+def _history_outcome(delete: Callable[[], Mapping[str, Any]]) -> Outcome:
+    report = delete()
+    notes = []
+    deferred = report.get("deferred") or {}
+    if deferred.get("files"):
+        notes.append(f"{_plural(int(deferred['files']), 'file')} a player still holds go as soon as it lets go "
+                     "of them.")  # fmt: skip
+    if report.get("ended_scene"):
+        notes.append("The scene on screen ended: the page starts fresh.")
+    return Outcome(int((report.get("freed") or {}).get("bytes") or 0), " ".join(notes) or None, {"history": report})
+
+
+def _delete_history(p: Places, ctx: Context) -> Plan:
+    plan = Plan(DELETE_HISTORY, kept=[NOT_HISTORY])
+    view = ctx.history
+    if view is None or not view.get("scenes"):
+        return plan
+    if ctx.history_busy:
+        plan.blocked = ctx.history_busy
+        return plan
+    if ctx.delete_history is None:
+        plan.blocked = "The scenes cannot be deleted now."
+        return plan
+    counts = [_plural(int(view.get("segments") or 0), "segment")]
+    if view.get("takes"):
+        counts.append(_plural(int(view["takes"]), "other take"))
+    if view.get("entries"):
+        counts.append(_plural(int(view["entries"]), "history entry", "history entries"))
+    exports = int((view.get("exports") or {}).get("files") or 0)
+    if exports:
+        counts.append(_plural(exports, "exported video"))
+    label = f"{_plural(int(view['scenes']), 'scene')} with their directions, renders and history ({', '.join(counts)})"
+    if view.get("ends_scene"):
+        label += "; the scene on screen ends"
+    plan.items.append(Item(label, (), int(view.get("bytes") or 0), partial(_history_outcome, ctx.delete_history)))
+    return plan
+
+
+def _log_files(folder: Path) -> list[Path]:
+    """Every file under the logs folder (links and junctions never followed), path order."""
+    found: list[Path] = []
+    stack = [Path(folder)]
+    while stack:
+        try:
+            entries = list(os.scandir(stack.pop()))
+        except OSError:
+            continue
+        for entry in entries:
+            if _link(entry):
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                stack.append(Path(entry.path))
+            elif entry.is_file(follow_symlinks=False):
+                found.append(Path(entry.path))
+    return sorted(found)
+
+
+def _clear_log(path: Path, name: str, size: int) -> Outcome:
+    """Delete one log file; one a helper writes now (or another program holds open) is emptied in place instead."""
+    if childproc.empty_log(path):
+        return Outcome(size, f"{name} is being written now: it was emptied, not deleted.")
+    try:
+        path.unlink(missing_ok=True)
+        return Outcome(size)
+    except PermissionError:
+        with open(path, "r+b") as handle:  # raises OSError when it cannot be opened either: reported as failed
+            handle.truncate(0)
+        return Outcome(size, f"{name} is open in another program: it was emptied, not deleted.")
+
+
+def _delete_logs(p: Places, ctx: Context) -> Plan:
+    plan = Plan(DELETE_LOGS)
+    for path in _log_files(p.logs):
+        name = path.relative_to(p.logs).as_posix()
+        size = walk(path)[0]
+        label = f"{name} (being written now: emptied, not deleted)" if childproc.log_in_use(path) else name
+        plan.items.append(Item(label, (path,), size, partial(_clear_log, path, name, size)))
+    return plan
+
+
 PLANNERS: dict[str, Callable[[Places, Context], Plan]] = {
-    TRAINING_LEFTOVERS: _training_leftovers, RETIRED_LORAS: _retired_loras, PREVIEWS_CACHES: _previews_caches}
+    TRAINING_LEFTOVERS: _training_leftovers, RETIRED_LORAS: _retired_loras, PREVIEWS_CACHES: _previews_caches,
+    DELETE_ACTORS: _delete_actors, DELETE_HISTORY: _delete_history, DELETE_LOGS: _delete_logs}  # fmt: skip
 
 
 def plan(action: str, places: Places, ctx: Context) -> Plan:
@@ -368,9 +621,22 @@ def run(action: str, places: Places, ctx: Context) -> dict[str, Any]:
     """Plan ``action`` again and remove exactly that; the report says what went, the space freed and what failed."""
     current = plan(action, places, ctx)
     if current.blocked:
-        return {**current.to_json(), "removed": 0, "freed": 0, "failed": []}
-    removed, freed, failed = 0, 0, []
+        return {**current.to_json(), "removed": 0, "freed": 0, "failed": [], "notes": []}
+    removed, freed, failed, notes, data = 0, 0, [], [], {}
     for item in current.items:
+        if item.apply is not None:
+            try:
+                outcome = item.apply()
+            except Exception as exc:  # noqa: BLE001 - one item that cannot go is reported; the others still go
+                failed.append(item.label)
+                if str(exc) and not isinstance(exc, OSError):
+                    notes.append(str(exc))
+                continue
+            removed += 1
+            freed += outcome.freed
+            notes += [outcome.note] if outcome.note else []
+            data.update(outcome.data or {})
+            continue
         ok = True
         for path in item.paths:
             try:
@@ -384,4 +650,4 @@ def run(action: str, places: Places, ctx: Context) -> dict[str, Any]:
             failed.append(item.label)
     if current.after is not None:
         current.after()
-    return {**current.to_json(), "removed": removed, "freed": freed, "failed": failed}
+    return {**current.to_json(), **data, "removed": removed, "freed": freed, "failed": failed, "notes": notes}
