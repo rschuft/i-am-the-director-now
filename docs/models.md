@@ -486,13 +486,15 @@ still only chooses which model files load at start, and your prompt
 edits apply to whichever director model runs. The *Director* switch decides per direction
 whether any director runs at all; with it off, no director prompt is used.
 
-Every scene starts with one fixed description of its people and setting: the
-director writes it once from the scene's opening image, and every video prompt of
-the scene begins with it word for word, followed by the action for your direction.
-The director describes the people again only when your direction changes their
-appearance, clothing or setting (for example "she puts on a coat"). The policy's
-"Appearance description mode" and "Write only the action" sections control this; a
-copy edited before this change lacks them, so use *Restore original* to take the new default.
+Every scene keeps a description of its people, their look, the place and the light: the
+director observes it first in the scene's opening image, gets it as context with every
+direction, and returns it updated with the whole video prompt it writes (the reply form in
+the policy's "Reply form" section: `Changes:`, `People:`, the people, `Place:`, `Prompt:`).
+The app sends that prompt to the video model as written and keeps the description for the
+next direction; it changes only what your direction changes. An edit of the policy must keep
+those four labels, and a new edit without them is refused. A copy edited before this form
+(it lacks them) cannot produce the reply: the app uses the new default, keeps your file as it
+is, and Settings > Prompts says so and shows your text; *Restore original* removes it.
 
 **The image model's words and the guides.** The words an image model gets are files too:
 `config\guidance\tasks\start-fit.md` and `start-generate.md` (Fit and Generate), `sheet-views.md` and

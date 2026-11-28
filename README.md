@@ -5,7 +5,9 @@ direction becomes a short segment (2-10 s, as long as its action, with sound) th
 where the last one ended, so the scene grows into one continuous movie while it plays.
 
 A small CPU director (Gemma 4 E2B via llama.cpp) turns your words into a detailed prompt; the official
-LTX-2.5 pipeline renders video and audio on the GPU. Everything runs on your PC, and the web page is
+LTX-2.5 pipeline renders video and audio on the GPU. The director sees the last frame, keeps a description of
+the scene (who is in it, how they look, the place and the light) and decides the whole prompt itself: it
+brings people in, changes a look or the light, or moves the camera only when your words ask for it. Everything runs on your PC, and the web page is
 served on `127.0.0.1` only.
 
 ## What you need
@@ -212,7 +214,9 @@ use: yourself, people who agreed, or fictional characters.
   its switch and a **strength** control: a video LoRA's change applies from the next segment (the video model
   reloads, so that segment starts later), an image LoRA's from the next image job. A `strength` in a LoRA's
   `manifest.toml` is only the fallback when none is set here.
-- **Prompts**: edit the director's prompts; *Restore original* brings back the shipped text.
+- **Prompts**: edit the director's prompts; *Restore original* brings back the shipped text. An edit of the
+  director system prompt keeps its reply form's labels (`Changes:`, `People:`, `Place:`, `Prompt:`). A saved
+  edit written for the earlier form is kept but not used: the card says so and shows it on request.
 - **Storage**: what takes disk space, cleanups, and *Delete all scenes*.
 
 ## Where files live
@@ -289,7 +293,8 @@ pwsh -NoProfile -File scripts\doctor.ps1          # -Deep also re-hashes the mod
 - A segment's length is predicted from its action; slow or travelling actions can be cut short.
 - Redoing an earlier segment can show a small step where the kept last second begins.
 - Each new prompt re-reads the text encoder (about 23 GiB) from disk: 12-15 s of each render.
-- The small director can misdescribe what it sees, and that description stays for the scene.
+- The small director can misdescribe what it sees or miss part of a direction; its scene description carries
+  on until a direction changes it.
 
 Measurements: [docs/build-provenance.md](docs/build-provenance.md).
 
