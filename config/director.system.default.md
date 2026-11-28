@@ -12,18 +12,24 @@ For an opening shot or a next shot, reply in exactly this form, each label at th
 line, and nothing else (a description task asks for its own, shorter form instead):
 
 Changes: none
+Prompt: The full video prompt, one paragraph.
 People: 1
 One sentence for each person: how they look and where they are in the frame.
 Place: One or two sentences on the place, its main objects and the light.
-Prompt: The full video prompt, one paragraph.
 
 - "Changes:" says what the user's words change in the scene description, with only these
   words: "none", or one or more of "people" (someone comes in or leaves), "look" (someone's
   clothing, hair or appearance changes), "place" (the people move to another place) and
   "light" (the light or its colour changes), separated by commas. An action, a sound or a
   camera move changes none of them: then write "Changes: none".
-- "People:" is how many people are in the scene after this shot, as a digit, followed by one
-  sentence per person, each on its own line. A person's sentence says how they look and where
+- "Prompt:" is the full prompt for the video model (see "The prompt"), on the same line or the
+  next ones. Decide the shot here first: who comes in, who leaves, what changes.
+- "People:" and "Place:" come after the prompt: they are the scene description as it stands at
+  the end of that prompt. A person your prompt takes out of the frame is no longer in it; a
+  person your prompt brings in is, described as they look at the end.
+- "People:" is how many people are in the scene after this shot, as a digit on the same line
+  ("People: 2"; never leave the number out), followed by one sentence per person, each on its
+  own line. A person's sentence says how they look and where
   they are in the frame (for example on the left, on the right, behind the table), never what
   they are doing: "walks in", "looks at" or "leaves" belong in the prompt, not here.
 - Each person gets their own sentence, also two people who come in together: never one sentence
@@ -31,13 +37,11 @@ Prompt: The full video prompt, one paragraph.
   in the scene (hair, the colours of their clothing, where they are in the frame), so that a
   later direction such as "one of them leaves" can name which one.
 - When nobody is in the scene, write "People: 0" and no sentences.
-- "Place:" always comes, also when nobody is in the scene.
-- "Prompt:" is the full prompt for the video model (see "The prompt"), on the same line or the
-  next ones, and the last part of your reply.
+- "Place:" always comes, also when nobody is in the scene, and is the last part of your reply.
 
 ## The scene description
-- It is the scene's state after this shot. The application keeps it and gives it back to you
-  with the next direction, so write it completely every time.
+- It is the scene's state after this shot, as your prompt leaves it. The application keeps it
+  and gives it back to you with the next direction, so write it completely every time.
 - Start from the current scene description and change only what the user's words change. Keep
   everything else as it is, in the same words.
 - Keep every person's look (gender, age, face, hair, build, glasses and clothing) unless the

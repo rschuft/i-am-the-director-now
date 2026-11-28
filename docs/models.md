@@ -501,7 +501,8 @@ whether any director runs at all; with it off, no director prompt is used.
 Every scene keeps a description of its people, their look, the place and the light: the
 director observes it first in the scene's opening image, gets it as context with every
 direction, and returns it updated with the whole video prompt it writes (the reply form in
-the policy's "Reply form" section: `Changes:`, `People:`, the people, `Place:`, `Prompt:`).
+the policy's "Reply form" section: `Changes:`, `Prompt:`, then the scene as it stands at the end of that prompt:
+`People:`, the people, `Place:`; a saved edit in the earlier order, with `Prompt:` last, is read too).
 The app sends that prompt to the video model as written and keeps the description for the
 next direction; it changes only what your direction changes. An edit of the policy must keep
 those four labels, and a new edit without them is refused. A copy edited before this form

@@ -482,7 +482,8 @@ CAST_HEADER = ("Cast (the people the user put in this scene, as their pictures s
                "the user's name for that person):")
 FACE_ONLY_NOTE = ("Face only: {names}. Their Cast description gives only the face, hair, age and build; what they wear "
                   "comes from the scene description, the frame and the user's words, never from their Cast picture.")
-REPLY_NOTE = "Reply in the reply form: the Changes line, the updated scene description, then the Prompt line."
+REPLY_NOTE = ("Reply in the reply form: the Changes line, the Prompt, then the scene description as it stands at the "
+              "end of that prompt.")  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -837,13 +838,17 @@ def guard_description(content: str, finish_reason: str | None = None) -> tuple[s
 
 # -- the direction reply ----------------------------------------------------------------
 #
-# The form the system prompt defines ("## Reply form"):
+# The form the system prompt defines ("## Reply form"; W23b: the prompt first, then the scene as it stands at the end of
+# that prompt, so the description follows what the prompt decided, e.g. who leaves):
 #
 #     Changes: none | people, look, place, light
+#     Prompt: <the LTX prompt, one paragraph>
 #     People: N
 #     <one sentence per person>
 #     Place: <the place and the light>
-#     Prompt: <the LTX prompt, one paragraph>
+#
+# The W22 order (the description, then the Prompt line last) is read too: a saved edit of the system prompt written
+# for it keeps every label and still works.
 #
 # Only the form is checked here (its labels, a count, a place, a usable prompt within its bound); what the description
 # and the prompt say is the director's.
@@ -869,6 +874,11 @@ DIRECTION_ATTEMPTS = 2  # a malformed reply is asked for once more, then the dir
 _CHANGES_LINE_RE = re.compile(r"^[ \t*_#>-]{0,6}changes?[ \t*_]{0,4}:[ \t*_]*(?P<what>[^\n]*)$",
                               re.IGNORECASE | re.MULTILINE)  # fmt: skip
 _PROMPT_LINE_RE = re.compile(r"^[ \t*_#>-]{0,6}(?:video\s+|ltx\s+)?prompt[ \t*_]{0,4}:[ \t*_]*", re.I | re.M)
+# W23b: the description's "People: N" line after the Prompt line (the reply form's order since W23b).
+_PEOPLE_AFTER_PROMPT_RE = re.compile(r"^[ \t*_#>-]{0,6}(?:updated\s+)?"
+                                     r"(?:scene(?:\s+description)?[ \t*_]{0,4}:?[ \t*_]*\n"
+                                     r"[ \t*_#>-]{0,6})?people[ \t*_]{0,4}:[ \t*_]{0,4}(?:\d{1,2}|"
+                                     + "|".join(_COUNT_WORDS) + r")\b", re.IGNORECASE | re.MULTILINE)  # fmt: skip
 _SCENE_HEADING_RE = re.compile(r"^[ \t*_#>-]{0,6}(?:updated\s+)?scene(?:\s+description)?[ \t*_]{0,4}:?[ \t*_]*\n",
                                re.IGNORECASE)  # fmt: skip
 
@@ -902,7 +912,11 @@ def _description_part(content: str) -> str:
     if not isinstance(content, str):
         return content
     label = _PROMPT_LINE_RE.search(content)
-    text = content[: label.start()] if label is not None else content
+    after = _PEOPLE_AFTER_PROMPT_RE.search(content, label.end()) if label is not None else None
+    if after is not None:  # W23b's order: the description after the prompt
+        text = f"{content[: label.start()]}\n{content[after.start() :]}"
+    else:
+        text = content[: label.start()] if label is not None else content
     line = _CHANGES_LINE_RE.search(text)
     text = f"{text[: line.start()]}\n{text[line.end() :]}" if line is not None else text
     return text.strip() if (label is not None or line is not None) else content
@@ -927,7 +941,11 @@ def parse_direction_reply(content: str, finish_reason: str | None = None) -> Dir
     label = _PROMPT_LINE_RE.search(text)
     if label is None:
         raise GuardRejected("reply_form: no Prompt line")
-    head, body = text[: label.start()], text[label.end() :]
+    after = _PEOPLE_AFTER_PROMPT_RE.search(text, label.end())
+    if after is not None:  # W23b: Prompt, then the description
+        head, body = f"{text[: label.start()]}\n{text[after.start() :]}", text[label.end() : after.start()]
+    else:  # W22: the description, then the Prompt last
+        head, body = text[: label.start()], text[label.end() :]
     changes_line = _CHANGES_LINE_RE.search(head)
     if changes_line is None:
         raise GuardRejected("reply_form: no Changes line")
