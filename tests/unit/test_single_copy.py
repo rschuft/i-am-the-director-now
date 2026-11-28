@@ -81,7 +81,7 @@ def launch(tmp_path, monkeypatch):
             self.started = True
 
     monkeypatch.setattr(entry, "AppServer", FakeServer)
-    monkeypatch.setattr(entry, "uvicorn_config", lambda settings, warm_up=True: object())
+    monkeypatch.setattr(entry, "uvicorn_config", lambda settings: object())
     handlers = list(entry.log.handlers)
     yield seen
     for handler in entry.log.handlers[len(handlers):]:  # configure_logging's, on this test's captured stderr

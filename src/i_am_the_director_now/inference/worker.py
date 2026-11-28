@@ -5,10 +5,8 @@ stderr), verify the model bundle, initialize CUDA and build the pinned Distilled
 once, emit ``ready``, then serve ``render`` and ``length`` requests from stdin strictly one
 at a time until ``shutdown`` or end of input. Logs go to stderr only.
 
-Stdin is read on its own thread (:class:`Inbox`), and a worker started with ``--warm-up`` warms itself
-right after ``ready`` (``engine.warm_up``: the weights a first render would fill), reporting ``warm_up`` messages. The
-warm-up yields as soon as any line is waiting (a request, ``shutdown`` or end of input), at its next step, and the
-waiting request is then served exactly as without a warm-up.
+Stdin is read on its own thread (:class:`Inbox`). The worker loads no model ahead of a request (post-S13 W18: W1's
+warm-up is gone): its first render fills the models it uses and reports that as its ``loading`` phase.
 
 Exit codes: 0 clean shutdown, 2 startup failure (bundle/device), 4 fatal CUDA failure; a native
 crash exits with its NTSTATUS (the client reports it in hex) after faulthandler's stack dump.
@@ -47,7 +45,6 @@ from i_am_the_director_now.inference.protocol import (
     Ready,
     RenderRequest,
     ShutdownRequest,
-    WarmUp,
 )
 
 LTX_BUNDLE = "ltx"
@@ -242,22 +239,21 @@ _READ_CHUNK = 64 * 1024
 
 
 class Inbox:
-    """Request lines from stdin, read on their own thread, so the warm-up can see one waiting.
+    """Request lines from stdin, read on their own thread.
 
     Items: a line (bytes ending in a newline), :data:`_TOO_LONG` for a line over ``MAX_LINE_BYTES`` (the rest of it
-    is skipped) or an unterminated last line, and :data:`_EOF` once at the end of input. :meth:`pending` is true while
-    an item waits; :meth:`first_waiting` is when the oldest waiting item arrived (``time.perf_counter``). The thread
-    reads the file descriptor with ``os.read``, never through ``sys.stdin``'s buffered reader: a daemon thread blocked
-    inside that reader holds its lock, and the interpreter's shutdown then aborts (measured: exit 0xC0000005)."""
+    is skipped) or an unterminated last line, and :data:`_EOF` once at the end of input. The thread reads the file
+    descriptor with ``os.read``, never through ``sys.stdin``'s buffered reader: a daemon thread blocked inside that
+    reader holds its lock, and the interpreter's shutdown then aborts (measured: exit 0xC0000005)."""
 
     def __init__(self, fd: int) -> None:
         self._fd = fd
-        self._items: queue.Queue[tuple[Any, float]] = queue.Queue()
+        self._items: queue.Queue[Any] = queue.Queue()
         self._thread = threading.Thread(target=self._run, name="gpu-worker-stdin", daemon=True)
         self._thread.start()
 
     def _put(self, item: Any) -> None:
-        self._items.put((item, time.perf_counter()))
+        self._items.put(item)
 
     def _run(self) -> None:
         pending = b""
@@ -292,14 +288,7 @@ class Inbox:
             self._put(_EOF)
 
     def get(self) -> Any:
-        return self._items.get()[0]
-
-    def pending(self) -> bool:
-        return not self._items.empty()
-
-    def first_waiting(self) -> float | None:
-        with self._items.mutex:
-            return self._items.queue[0][1] if self._items.queue else None
+        return self._items.get()
 
 
 class Worker:
@@ -325,37 +314,6 @@ class Worker:
                 cuda_init_count=e.cuda_init_count,
             )
         )
-
-    def warm_up(self, inbox: Inbox) -> int | None:
-        """Warm the engine now, yielding to the first waiting line; returns an exit code only when the
-        worker must stop (a fatal device failure during the warm-up)."""
-        warm = getattr(self.engine, "warm_up", None)
-        if warm is None:
-            return None
-        self.out.send(WarmUp("running"))
-        started = time.perf_counter()
-        try:
-            result = warm(inbox.pending)
-            state, parts, detail, figures = result.state, result.parts, result.detail, result.figures
-        except WorkerFailure as exc:
-            log.error("warm-up failed: %s %s", exc.code, exc)
-            if exc.fatal:
-                self.out.send(WarmUp("failed", round((time.perf_counter() - started) * 1000.0, 3), None, str(exc)))
-                self._error(None, exc.code, str(exc), True)
-                return EXIT_FATAL
-            state, parts, detail, figures = "failed", None, str(exc), None
-        except Exception as exc:  # noqa: BLE001 - a failed warm-up only means a cold first render
-            log.exception("warm-up failed")
-            state, parts, detail, figures = "failed", None, f"{type(exc).__name__}: {exc}", None
-        stopped = time.perf_counter()
-        arrived = inbox.first_waiting()
-        waited = round((stopped - arrived) * 1000.0, 3) if state == "preempted" and arrived is not None else None
-        ms = round((stopped - started) * 1000.0, 3)
-        log.info("warm-up %s in %.0f ms%s: %s%s", state, ms,
-                 "" if waited is None else f" (a request waited {waited:.0f} ms)", parts,
-                 f" ({detail})" if detail else "")  # fmt: skip
-        self.out.send(WarmUp(state, ms, parts, detail, waited, figures))
-        return None
 
     def serve(self, inbox: Inbox) -> int:
         while True:
@@ -502,7 +460,6 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--generation", type=int, required=True)
     parser.add_argument("--bundle-id", required=True)
     parser.add_argument("--allow-root", action="append", required=True, help="managed media root (repeatable)")
-    parser.add_argument("--warm-up", action="store_true", help="warm the engine right after ready")
     return parser.parse_args(argv)
 
 
@@ -529,10 +486,6 @@ def main(argv: list[str] | None = None) -> int:
     inbox = Inbox(sys.stdin.fileno())
     worker.ready()
     try:
-        if args.warm_up:
-            code = worker.warm_up(inbox)
-            if code is not None:
-                return code
         return worker.serve(inbox)
     finally:
         engine.close()

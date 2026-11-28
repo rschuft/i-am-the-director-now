@@ -95,8 +95,8 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          closed the starting-image panel and its Hold choice: while it is open the idle GPU worker
                          switches early to the next scene's bundle (and klein loads early for a held new scene);
                          closed without starting, the current scene's bundle again. ``GET /api/state`` ``gpu``: what
-                         the GPU lane does ahead (``indicator``: warming_up | switching | loading_image_model | null,
-                         its words, the worker's warm-up and the last early action).
+                         the GPU lane does ahead (``indicator``: switching | loading_image_model | restarting | null,
+                         its words, the bundle the worker serves and the last early action).
 ``POST /api/playback``   Browser lease heartbeat/release (:mod:`..media.leases`), journaled
                          in SQLite by the runtime; the S12 reclaimer never retires leased media.
 ``GET /media/{id}/{tag}/{file}`` Published bundle files (manifest-listed names only) and the
@@ -160,7 +160,6 @@ request returns the first (successful) response without creating another revisio
 
 from __future__ import annotations
 
-import functools
 import secrets
 import threading
 import uuid
@@ -312,10 +311,10 @@ def _export_jobs(rt: Any, join: Callable[[Sequence[ExportClip], Path], Any] | No
     )
 
 
-def default_runtime_factory(settings: Settings, *, warm_up: bool = False) -> Any:
+def default_runtime_factory(settings: Settings) -> Any:
     from i_am_the_director_now.domain.runtime import start_scene_runtime
 
-    return start_scene_runtime(settings, warm_up=warm_up)
+    return start_scene_runtime(settings)
 
 
 def create_app(
@@ -441,14 +440,15 @@ class AppServer(uvicorn.Server):
         await super().shutdown(sockets=sockets)
 
 
-def uvicorn_config(settings: Settings, *, warm_up: bool = True) -> uvicorn.Config:
+def uvicorn_config(settings: Settings) -> uvicorn.Config:
     """Server configuration; the bind host is always the IPv4 loopback address.
 
-    ``warm_up`` (the default for a launch) starts the GPU worker with the app (S13). Run it with :class:`AppServer`, which ends the open event streams
+    The GPU worker is not started with the app (post-S13 W18): the first operation that needs the video model starts
+    it. Run it with :class:`AppServer`, which ends the open event streams
     when shutdown begins; ``timeout_graceful_shutdown`` only bounds a request that still hangs.
     """
     return uvicorn.Config(
-        create_app(settings, runtime_factory=functools.partial(default_runtime_factory, warm_up=warm_up)),
+        create_app(settings, runtime_factory=default_runtime_factory),
         host=settings.host,
         port=settings.port,
         log_level="info",

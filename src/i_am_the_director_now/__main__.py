@@ -1,7 +1,7 @@
-"""Entry point: ``python -m i_am_the_director_now [--port N] [--open] [--no-warmup]``.
+"""Entry point: ``python -m i_am_the_director_now [--port N] [--open]``.
 
-Prints the URL and the startup time once the server listens, optionally opens the default
-browser there, and by default warms the GPU worker in the background (S13). Ctrl+C in the
+Prints the URL and the startup time once the server listens and optionally opens the default
+browser there; the GPU worker starts with the first operation that needs the video model (post-S13 W18). Ctrl+C in the
 console stops the server gracefully: the lifespan closes the scene runtime, which stops the
 GPU worker (clean ``shutdown``) and the CPU director; the exit code is then 0.
 
@@ -81,8 +81,6 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="i-am-the-director-now")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="loopback TCP port")
     parser.add_argument("--open", action="store_true", help="open the default browser once the app is ready")
-    parser.add_argument("--no-warmup", action="store_true",
-                        help="start the GPU worker on the first scene instead of at startup")  # fmt: skip
     args = parser.parse_args(argv)
     configure_logging()
     try:
@@ -106,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     if settings.state_root is not None:
         log.info("State root %s (%s): database, media, logs and prompt edits", settings.state_root, STATE_ROOT_ENV)
     rotate_logs(settings.run_logs())  # keep the previous runs' logs (bounded) instead of truncating them
-    server = AppServer(uvicorn_config(settings, warm_up=not args.no_warmup), url=url, open_browser=args.open)
+    server = AppServer(uvicorn_config(settings), url=url, open_browser=args.open)
     try:
         server.run(sockets=[sock])
     except KeyboardInterrupt:  # uvicorn re-raises the Ctrl+C it handled after a graceful shutdown

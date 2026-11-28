@@ -64,7 +64,7 @@ def _free_port() -> int:
 class Launch:
     def __init__(self, scratch: Path, port: int) -> None:
         self.settings = scratch_settings(scratch, port)
-        self.app = create_app(self.settings, runtime_factory=lambda s: default_runtime_factory(s, warm_up=True),
+        self.app = create_app(self.settings, runtime_factory=default_runtime_factory,
                               web_dist=REPO / "web" / "dist")  # fmt: skip
         self.server = AppServer(uvicorn.Config(self.app, host="127.0.0.1", port=port, log_level="warning",
                                                timeout_graceful_shutdown=3))  # fmt: skip

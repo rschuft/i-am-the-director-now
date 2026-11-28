@@ -265,7 +265,7 @@ def test_a_restarted_scene_selects_the_bundle_of_its_cast(tmp_path: Path) -> Non
                       identity_loras=(WREN, ANNA), cast=s.cast, cast_bundles=CAST_BUNDLES,
                       fixed_length=recipe.SEGMENT_FRAMES)  # fmt: skip
     try:
-        assert renderer.selected == [GPU_W]  # the warm-up starts the worker the restored scene's cast needs
+        assert renderer.selected == [GPU_W]  # a worker started before a render serves the restored scene's cast
     finally:
         rt.close()
 
@@ -465,7 +465,7 @@ def test_an_unbound_lora_is_fused_everywhere_and_follows_its_actor_once_given_on
     assert rt.faults == []
 
 
-def test_a_restart_warms_up_with_the_unbound_loras(tmp_path: Path) -> None:
+def test_a_launch_selects_the_unbound_loras_for_a_worker_it_starts(tmp_path: Path) -> None:
     s = Site(tmp_path, actors={"actor_wren": ("Wren", WREN.id)})
     s.runtime.close()
     store = SqliteSceneStore.open(tmp_path / "state.sqlite3", MediaRoots.of(s.media, s.cast.root))

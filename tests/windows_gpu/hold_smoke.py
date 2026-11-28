@@ -154,7 +154,7 @@ def main() -> int:
     result: dict = {"image": str(args.image), "segments": [], "started": time.time()}
     t_start = time.perf_counter()
     mark("start")
-    runtime = start_scene_runtime(settings, warm_up=True)
+    runtime = start_scene_runtime(settings)
     runtime_box["rt"] = runtime
     result["startup_s"] = round(time.perf_counter() - t_start, 1)
     result["models"] = runtime.models

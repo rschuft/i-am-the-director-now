@@ -79,17 +79,6 @@ Bound upstream API (LTX-2 f0f2f860 / ltx-pipelines 1.6.2, see ``recipe.py`` for 
   ``ltx_core.duration_head``, built with upstream's loader beside the pipeline, which itself keeps
   ``duration_head_path=None``) on the prompt encoder's output for one prompt; the app snaps the seconds to a
   recipe length and sends an explicit frame count, so a render of a given length is the render it always was.
-* Warm-up (:meth:`LtxAdapter.warm_up`): upstream exposes no load call (pinned 1.6.2: each block builds
-  its model inside its own call and the registry's retention policy keeps what a build filled), so the warm-up runs
-  exactly those builds without running a model: the stage's own transformer build context
-  (``DiffusionStage._transformer_ctx``: the streaming build's RAM fill, unit by unit, and the residents), then one
-  build of the embeddings processor, the video encoder, the spatial upsampler, the video decoder and the audio
-  decoder + vocoder, each with the arguments its block's call uses, freed at once. The text encoder stays
-  disk-streamed per job. While the warm-up's transformer build runs, upstream ``_fill_ram_unit`` is wrapped by a gate
-  that stops it before the next unit when a request is waiting or RAM would fall below the warm-up floor
-  (``recipe.WARM_UP_*``); every unit filled before stays in the registry (``_fill_ram_unit`` adopts each unit as it
-  fills it), so the request's own build fills only the rest. All of it is guarded by the hash of the upstream sources
-  it relies on (:func:`check_upstream_warm_up`); a mismatch makes the warm-up ``unsupported``, never the worker.
 * Prompt-encoding cache (S05.1): upstream has no precomputed-embeddings input on
   ``DistilledPipeline.__call__``; ``_prepare_run`` calls its ``prompt_encoder`` block
   (``distilled.py:284-290``) and uses only the returned ``EmbeddingsProcessorOutput``. The
@@ -149,7 +138,6 @@ from i_am_the_director_now.inference.engine import (
     RenderOOM,
     RenderResult,
     StartupFailure,
-    WarmUpResult,
     WorkerFailure,
     host_memory,
 )
@@ -936,59 +924,9 @@ class PromptEncodingCache:
         self._entries.clear()
 
 
-# --- warm-up ----------------------------------------------------------------------
-# The upstream code the warm-up relies on (ltx-pipelines / ltx-core 1.6.2): the stage's build context, the streaming
-# build and its per-unit RAM fill (the gate), and every other block's call (the warm-up builds what each call builds,
-# with the same arguments). The hash covers their sources in this order.
-_WARM_UP_SOURCES: tuple[tuple[str, str], ...] = (
-    ("ltx_pipelines.utils.blocks.diffusion_stage", "DiffusionStage._transformer_ctx"),
-    ("ltx_pipelines.utils.blocks.diffusion_stage", "DiffusionStage._streaming_transformer_ctx"),
-    ("ltx_pipelines.utils.blocks.diffusion_stage", "DiffusionStage._prepared_builder"),
-    ("ltx_core.loader.streaming_builder", "StreamingBuilder.build"),
-    ("ltx_core.loader.streaming_builder", "_fill_ram_unit"),
-    ("ltx_pipelines.utils.blocks.prompt_encoder", "PromptEncoder._build_embeddings_processor"),
-    ("ltx_pipelines.utils.blocks.prompt_encoder", "PromptEncoder.__call__"),
-    ("ltx_pipelines.utils.blocks.image_conditioner", "ImageConditioner.__call__"),
-    ("ltx_pipelines.utils.blocks.image_conditioner", "ImageConditioner._build_encoder"),
-    ("ltx_pipelines.utils.blocks.video_upsampler", "VideoUpsampler.__call__"),
-    ("ltx_pipelines.utils.blocks.video_decoder", "VideoDecoder.__call__"),
-    ("ltx_pipelines.utils.blocks.audio_decoder", "AudioDecoder.__call__"),
-)
-_UPSTREAM_WARM_UP_SHA256 = "d602db308349c6d71913c21829846aed5fa7e1f744cc9bcaf7bc6077b5a5ed34"
-WARM_UP_PARTS = ("transformer", "embeddings_processor", "video_encoder", "upsampler", "video_decoder", "audio_decoder")
-
-
-def warm_up_sources_digest() -> str:
-    """SHA-256 of the upstream sources the warm-up relies on (:data:`_WARM_UP_SOURCES`, in order)."""
-    import importlib
-
-    digest = hashlib.sha256()
-    for module_name, qualname in _WARM_UP_SOURCES:
-        obj: Any = importlib.import_module(module_name)
-        for part in qualname.split("."):
-            obj = getattr(obj, part)
-        digest.update(f"{module_name}:{qualname}\n".encode("utf-8"))
-        digest.update(inspect.getsource(obj).encode("utf-8"))
-    return digest.hexdigest()
-
-
-def check_upstream_warm_up(digest: str, version: str) -> str | None:
-    """None when the upstream sources are exactly those the warm-up was written against, else why not."""
-    if version != _UPSTREAM_LTX_CORE_VERSION or digest != _UPSTREAM_WARM_UP_SHA256:
-        return (f"the upstream build code changed (ltx-pipelines {version}, sha256 {digest[:12]}); the warm-up was "
-                f"written for {_UPSTREAM_LTX_CORE_VERSION} sha256 {_UPSTREAM_WARM_UP_SHA256[:12]}")  # fmt: skip
-    return None
-
-
-class _WarmUpStop(BaseException):
-    """Ends the warm-up from inside an upstream build (a BaseException: no upstream ``except Exception`` keeps it)."""
-
-    def __init__(self, state: str, detail: str | None = None) -> None:
-        super().__init__(detail or state)
-        self.state = state
-        self.detail = detail
-
-
+# --- the loading phase ----------------------------------------------------------------
+# A render that fills a model unit (its worker's first render, after a start, a crash or a switch) reports it as
+# the ``loading`` progress phase: upstream ``_fill_ram_unit`` is wrapped for the render's duration only.
 _UPSTREAM_FILL_RAM_UNIT = _streaming_builder._fill_ram_unit
 
 
@@ -1007,13 +945,6 @@ def _fill_gate(gate: Callable[[Any], None]) -> Iterator[None]:
         yield
     finally:
         _streaming_builder._fill_ram_unit = _UPSTREAM_FILL_RAM_UNIT  # type: ignore[assignment]
-
-
-def _unwrapped(block: Any) -> Any:
-    """The pipeline's own block under this adapter's timing / caching proxies."""
-    while isinstance(block, (_Timed, _Stepped, PromptEncodingCache)):
-        block = block._inner
-    return block
 
 
 def decoded_formats(bundle: Any) -> dict[str, Any]:
@@ -1459,122 +1390,6 @@ class LtxAdapter:
             tone=tone_report,
             splice=splice,
         )
-
-    # -- warm-up -----------------------------------------------------------------------------------
-
-    def _warm_parts(self) -> list[tuple[str, Callable[[], None]]]:
-        """(part, build) in order; each build is what the block's own call builds (see the module), freed at once."""
-        from ltx_pipelines.utils.gpu_model import gpu_model
-
-        p = self.pipeline
-        stage, prompt = _unwrapped(p.stage), _unwrapped(p.prompt_encoder)
-        images, up = _unwrapped(p.image_conditioner), _unwrapped(p.upsampler)
-        decoder, audio = _unwrapped(p.video_decoder), _unwrapped(p.audio_decoder)
-
-        def freed(block: Any, model: Any) -> None:
-            with gpu_model(model, alloc_trim_strategy=block._alloc_trim_strategy):
-                pass
-
-        def transformer() -> None:
-            with stage._transformer_ctx():
-                pass
-
-        def upsampler() -> None:
-            freed(up, up._encoder_builder.build(device=up._device, dtype=up._dtype).eval())
-            freed(up, up._upsampler_builder.build(device=up._device, dtype=up._dtype).eval())
-
-        def audio_decoder() -> None:
-            freed(audio, audio._decoder_builder.build(device=audio._device, dtype=audio._dtype).eval())
-            vocoder = torch.float32 if audio._device.type == "mps" else audio._dtype  # as AudioDecoder.__call__
-            freed(audio, audio._vocoder_builder.build(device=audio._device, dtype=vocoder).eval())
-
-        return [
-            ("transformer", transformer),
-            ("embeddings_processor", lambda: freed(prompt, prompt._build_embeddings_processor())),
-            ("video_encoder", lambda: images(lambda encoder: None)),
-            ("upsampler", upsampler),
-            ("video_decoder",
-             lambda: freed(decoder, decoder._prepared_builder().build(device=decoder._device, dtype=decoder._dtype).eval())),
-            ("audio_decoder", audio_decoder),
-        ]  # fmt: skip
-
-    def warm_up(self, should_stop: Callable[[], bool]) -> WarmUpResult:
-        """Fill now what a first render would fill (see the module), yielding when ``should_stop()`` turns true."""
-        problem = check_upstream_warm_up(warm_up_sources_digest(), metadata.version("ltx-pipelines"))
-        if problem is not None:
-            log.warning("warm-up unsupported: %s", problem)
-            return WarmUpResult("unsupported", {}, problem)
-        if recipe.OFFLOAD_MODE != "cpu":
-            return WarmUpResult("unsupported", {}, f"the warm-up fills a RAM-streamed transformer (offload {recipe.OFFLOAD_MODE})")
-        device = self._torch_device
-        floor = recipe.WARM_UP_HOST_FLOOR_GIB
-        figures: dict[str, float] = {"units_filled": 0.0}
-        parts: dict[str, float] = {}
-
-        def host_avail() -> float | None:
-            avail = host_memory().get("avail_phys")
-            if avail is None:
-                return None
-            gib = avail / _GiB
-            figures["host_avail_min_gib"] = round(min(figures.get("host_avail_min_gib", gib), gib), 3)
-            return gib
-
-        def vram_free() -> float:
-            free, _ = torch.cuda.mem_get_info(device)
-            gib = free / _GiB
-            figures["vram_free_min_gib"] = round(min(figures.get("vram_free_min_gib", gib), gib), 3)
-            return gib
-
-        def check(next_bytes: int = 0) -> None:
-            if should_stop():
-                raise _WarmUpStop("preempted")
-            avail = host_avail()
-            if avail is not None and avail - next_bytes / _GiB < floor:
-                raise _WarmUpStop("stopped", f"host RAM: {avail:.1f} GiB available; the warm-up keeps {floor:g} GiB")
-
-        def gate(spec: Any) -> None:
-            from ltx_core.loader.streaming_delivery import active_nbytes
-
-            check(int(active_nbytes(spec)))
-            figures["units_filled"] += 1
-
-        need = recipe.WARM_UP_VRAM_NEED_GIB + recipe.WARM_UP_VRAM_HEADROOM_GIB
-        free = vram_free()
-        if free < need:
-            return WarmUpResult("stopped", parts, f"VRAM: {free:.1f} GiB free; the warm-up needs {need:g} GiB", figures)
-        log.info("warm-up: %s", memory_line(device, self.registry))
-        state, detail = "done", None
-        failure: BaseException | None = None
-        try:
-            with torch.inference_mode():
-                for name, build in self._warm_parts():
-                    check()
-                    started = time.perf_counter()
-                    if name == "transformer":
-                        with _fill_gate(gate):
-                            build()
-                    else:
-                        build()
-                    torch.cuda.synchronize(device)
-                    parts[name] = round((time.perf_counter() - started) * 1000.0, 3)
-                    vram_free()
-                    log.info("warm-up %s in %.0f ms: %s", name, parts[name], memory_line(device, self.registry))
-        except _WarmUpStop as stop:
-            state, detail = stop.state, stop.detail
-        except torch.cuda.OutOfMemoryError as exc:
-            failure = exc
-        except Exception as exc:  # noqa: BLE001 - classified after cleanup below
-            log.exception("warm-up failed")
-            failure = exc
-        gc.collect()
-        torch.cuda.empty_cache()
-        log.info("warm-up %s: %s", state if failure is None else "failed", memory_line(device, self.registry))
-        if failure is not None:
-            if not self._device_usable():
-                raise FatalDevice(f"CUDA context unusable after the warm-up: {failure}"[:500])
-            raise WorkerFailure(f"{type(failure).__name__}: {failure}"[:500], code="OOM" if isinstance(
-                failure, torch.cuda.OutOfMemoryError) else "INTERNAL")  # fmt: skip
-        return WarmUpResult(state, parts, detail, figures)
 
     def _device_usable(self) -> bool:
         try:

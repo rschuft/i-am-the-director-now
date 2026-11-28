@@ -304,7 +304,7 @@ export interface StateSnapshot {
   // A queue restored after a restart, held because its scene never answered the length question: the question.
   length_question?: ModelsOfferLike | null;
   scene_model?: SceneModelView | null; // this scene's GPU bundle (official for Ingredients)
-  gpu?: GpuView | null; // what the GPU lane does ahead (warming up, switching or loading early)
+  gpu?: GpuView | null; // what the GPU lane does ahead (switching or loading the image model early)
   segments: SegmentView[]; // every playable segment of the scene, oldest first
   takes?: SlotView[]; // each segment's takes
   redo?: RedoInfo; // the redo notes

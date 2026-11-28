@@ -251,9 +251,6 @@ class CrashOnce:
 
         return SimpleNamespace(state=self.state)
 
-    def warming(self) -> bool:
-        return False
-
 
 def test_a_crash_restarts_the_worker_at_once_and_the_direction_runs_again(tmp_path) -> None:
     site = Site(tmp_path)

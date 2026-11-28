@@ -33,6 +33,10 @@ SPLIT_PREFERENCE_KEY = "split_directions"
 # Render steps the runtime itself reports as progress phases (the worker reports its own), so the header
 # names what runs between a render's start and the worker's first phase.
 PROMPT_PHASE = "encoding_prompt"  # the length prediction: the worker encodes the prompt, then the duration head
+# The render will load the video model (post-S13 W18: nothing loads it ahead of need): no worker serves its bundle yet
+# (the first render of a run, a switch), or the worker serving it has not rendered yet (started after a Fit, a Generate,
+# a sheet, a training or a crash).
+LOADING_MODEL_PHASE = "loading_model"
 END_STATE_PHASE = "end_state"  # the end-frame hold: the director writes the end state (CPU)
 END_STILL_PHASE = "end_still"  # ... and the image model makes the end still
 SPLIT_DEFAULT = False
@@ -193,8 +197,8 @@ class _JobState:
 
 
 class _RestartGpu:
-    """A GPU-lane item that starts the GPU worker again right after a crash (it warms itself after ready),
-    ahead of the re-run's render."""
+    """A GPU-lane item that starts the GPU worker again right after a crash, ahead of the re-run's render (the re-run
+    is first in line, so the worker is needed at once; its render loads the video model)."""
 
 
 class _PrepareGpu:
@@ -202,11 +206,10 @@ class _PrepareGpu:
 
 
 # What the page shows while the GPU lane works ahead (``gpu.indicator``), and its words.
-GPU_WARMING, GPU_SWITCHING, GPU_LOADING_IMAGE = "warming_up", "switching", "loading_image_model"
+GPU_SWITCHING, GPU_LOADING_IMAGE = "switching", "loading_image_model"
 GPU_RESTARTING = "restarting"  # the worker crashed; it is started again at once
 GPU_HANDOFF_WAIT_S = 120.0  # a bound on early GPU work in flight at a hand-off (a switch, a klein load)
 GPU_LABELS = {
-    GPU_WARMING: "Warming up the video model…",
     GPU_SWITCHING: "Switching the video model for the next scene…",
     GPU_LOADING_IMAGE: "Loading the image model to preserve styling…",
     GPU_RESTARTING: "Restarting the video worker…",

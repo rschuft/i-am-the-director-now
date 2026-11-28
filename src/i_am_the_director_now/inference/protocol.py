@@ -1,14 +1,11 @@
 """Versioned server <-> GPU-worker protocol: newline-delimited JSON, one persistent child.
 
 Server -> worker (stdin): ``render``, ``length`` and ``shutdown``.
-Worker -> server (stdout): ``ready``, ``progress``, ``complete``, ``length_result``, ``warm_up``
- and ``error``. Logs go to stderr only; stdout carries nothing but these lines.
+Worker -> server (stdout): ``ready``, ``progress``, ``complete``, ``length_result`` and ``error``.
+Logs go to stderr only; stdout carries nothing but these lines.
 
-A worker started with ``--warm-up`` warms itself right after ``ready``: it reports ``warm_up`` with
-``state`` ``running``, fills the weights a first render would fill (:class:`WarmUp`), and reports one final ``warm_up``
-(``done``, ``preempted`` when a request arrived and the warm-up yielded to it, ``stopped`` when a memory guard ended it,
-``failed`` or ``unsupported``). The requests are unchanged: one that arrives while the worker warms up is served as soon
-as the warm-up yields, at its next step. A worker started without the flag never sends ``warm_up``.
+The worker loads no model ahead of a request (post-S13 W18): the first render of a worker fills the models it uses
+and reports that as its ``loading`` phase. W1's ``warm_up`` message is gone; a line of that type is a protocol error.
 
 Only small metadata crosses the pipe: prompts, ids, numbers and local file paths. Media
 and tensors never do (each line is capped at ``MAX_LINE_BYTES``). Every message is parsed
@@ -1112,84 +1109,12 @@ class ErrorMessage:
         )
 
 
-WARM_UP_STATES = ("running", "done", "preempted", "stopped", "failed", "unsupported")
-WARM_UP_FINAL_STATES = WARM_UP_STATES[1:]
-_MAX_WARM_ENTRIES = 16
-_WARM_KEY_RE = re.compile(r"^[a-z0-9_]{1,40}$")
-
-
-def _warm_numbers(value: Any, what: str) -> dict[str, float] | None:
-    if value is None:
-        return None
-    if not isinstance(value, dict) or len(value) > _MAX_WARM_ENTRIES:
-        raise ProtocolError(f"{what} must be an object of at most {_MAX_WARM_ENTRIES} numbers")
-    out: dict[str, float] = {}
-    for key, number in value.items():
-        if not isinstance(key, str) or not _WARM_KEY_RE.match(key):
-            raise ProtocolError(f"{what} key {key!r} is not a short lower-case name")
-        out[key] = _float({key: number}, key)
-    return out
-
-
-@dataclass(frozen=True)
-class WarmUp:
-    """The worker warming itself after ``ready`` (``type`` ``warm_up``; see the module).
-
-    ``state``: one of :data:`WARM_UP_STATES`. ``ms``: the warm-up's time so far (final states). ``parts``: each warmed
-    part's time in ms (``transformer`` = the RAM fill of the streamed transformer, then the other blocks). ``detail``:
-    why it stopped, failed or is unsupported. ``waited_ms`` (``preempted``): how long the first request that arrived
-    waited for the warm-up to yield. ``figures``: memory minima seen by its guards (GiB) and fill counts.
-    """
-
-    state: str
-    ms: float | None = None
-    parts: dict[str, float] | None = None
-    detail: str | None = None
-    waited_ms: float | None = None
-    figures: dict[str, float] | None = None
-    type: str = field(default="warm_up", init=False)
-
-    KEYS: ClassVar[tuple[str, ...]] = ("protocol", "type", "state", "ms", "parts", "detail", "waited_ms", "figures")
-
-    def __post_init__(self) -> None:
-        if self.state not in WARM_UP_STATES:
-            raise ProtocolError(f"warm_up state must be one of {WARM_UP_STATES}")
-        for key in ("ms", "waited_ms"):
-            value = getattr(self, key)
-            if value is not None:
-                _float({key: value}, key)
-        object.__setattr__(self, "parts", _warm_numbers(self.parts, "parts"))
-        object.__setattr__(self, "figures", _warm_numbers(self.figures, "figures"))
-        if self.detail is not None:
-            object.__setattr__(self, "detail", _str({"detail": self.detail[:MAX_MESSAGE_CHARS]}, "detail",
-                                                    max_chars=MAX_MESSAGE_CHARS, allow_empty=True))  # fmt: skip
-
-    @property
-    def final(self) -> bool:
-        return self.state in WARM_UP_FINAL_STATES
-
-    def to_json(self) -> dict[str, Any]:
-        return {"protocol": PROTOCOL_VERSION, "type": "warm_up", "state": self.state, "ms": self.ms,
-                "parts": self.parts, "detail": self.detail, "waited_ms": self.waited_ms,
-                "figures": self.figures}  # fmt: skip
-
-    @classmethod
-    def from_json(cls, data: dict[str, Any]) -> WarmUp:
-        _exact_keys(data, cls.KEYS, "warm_up")
-        ms = None if data["ms"] is None else _float(data, "ms")
-        waited = None if data["waited_ms"] is None else _float(data, "waited_ms")
-        detail = data["detail"]
-        if detail is not None:
-            detail = _str(data, "detail", max_chars=MAX_MESSAGE_CHARS, allow_empty=True)
-        return cls(_choice(data, "state", WARM_UP_STATES), ms, data["parts"], detail, waited, data["figures"])
-
-
 ServerMessage = RenderRequest | LengthRequest | ShutdownRequest
-WorkerMessage = Ready | Progress | Complete | LengthResult | WarmUp | ErrorMessage
+WorkerMessage = Ready | Progress | Complete | LengthResult | ErrorMessage
 
 _SERVER_TYPES: dict[str, Any] = {"render": RenderRequest, "length": LengthRequest, "shutdown": ShutdownRequest}
 _WORKER_TYPES: dict[str, Any] = {"ready": Ready, "progress": Progress, "complete": Complete,
-                                 "length_result": LengthResult, "warm_up": WarmUp, "error": ErrorMessage}  # fmt: skip
+                                 "length_result": LengthResult, "error": ErrorMessage}  # fmt: skip
 
 
 # --- framing -----------------------------------------------------------------------------

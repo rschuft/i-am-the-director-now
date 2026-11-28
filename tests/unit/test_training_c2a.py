@@ -5,11 +5,11 @@
   failed step reports the traceback's exception line, not the library noise printed after it.
 * The hand-off: host RAM and VRAM measured before and after the stop and checked against the trainer's needs (the
   job's and the driver's checks); early GPU work in flight ends before the stop; while a training runs no worker
-  start, warm-up, bundle switch or klein load happens; the outstanding early work runs after rendering resumes.
+  start, bundle switch or klein load happens; the outstanding early work runs after rendering resumes.
 * The result: the samples, the loss and the with/without pair saved with the LoRA, served to the Cast, and removed
   with the LoRA.
 
-No GPU, no trainer: the driver processes are ``training_fakes.FakeChild``; the runtime rigs are W1's.
+No GPU, no trainer: the driver processes are ``training_fakes.FakeChild``; the runtime rigs are W1's early-work rigs.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from i_am_the_director_now.training import driver, environment, export, handoff,
 from .test_training import JobRig, TrainRig, _clone, _client, _ready_actor, _wait_job
 from .test_scene_runtime import GPU, SEED, TIMEOUT
 from .test_scene_model import HOLD_SHEET
-from .test_warm_up import WarmSite
+from .test_early_gpu_work import EarlySite
 from .training_fakes import FakeChild, train_ok
 
 _MISSING = object()
@@ -212,14 +212,14 @@ def test_the_drivers_own_refusal_is_the_jobs_message(tmp_path) -> None:
 
 
 @pytest.fixture
-def warm_site(tmp_path):  # noqa: ANN001, ANN201
-    s = WarmSite(tmp_path)
+def early_site(tmp_path):  # noqa: ANN001, ANN201
+    s = EarlySite(tmp_path)
     yield s
     if s.runtime is not None:
         s.runtime.close()
 
 
-def _stoppable(site: WarmSite) -> None:
+def _stoppable(site: EarlySite) -> None:
     renderer = site.renderer
 
     def stop() -> None:
@@ -233,40 +233,39 @@ def _stoppable(site: WarmSite) -> None:
     renderer.stop, renderer.start = stop, start
 
 
-def test_nothing_loads_on_the_gpu_while_a_training_holds_it(warm_site: WarmSite) -> None:
-    rt = warm_site.start()
-    _stoppable(warm_site)
-    warm_site.published(rt.submit_seed(warm_site.image, SEED))
+def test_nothing_loads_on_the_gpu_while_a_training_holds_it(early_site: EarlySite) -> None:
+    rt = early_site.start()
+    _stoppable(early_site)
+    early_site.published(rt.submit_seed(early_site.image, SEED))
     rt.prepare_next_scene(True, hold=True, size=(576, 320))  # klein preloaded for the next scene
-    rt.wait_until(lambda _snap: bool(warm_site.stills.preloads), TIMEOUT)
+    rt.wait_until(lambda _snap: bool(early_site.stills.preloads), TIMEOUT)
     rt.wait_prepared(TIMEOUT)
     rt.pause_renders("Ada's LoRA trains")
     released = rt.stop_renderer()
     assert released["klein_released"] is True and released["early_work_idle"] is True
-    assert not warm_site.stills.resident and warm_site.renderer.running is None
-    mark = len(warm_site.log)
-    # While it trains: the user opens the panel, chooses Ingredients and Hold; a warm-up report arrives.
+    assert not early_site.stills.resident and early_site.renderer.running is None
+    mark = len(early_site.log)
+    # While it trains: the user opens the panel, chooses Ingredients and Hold.
     rt.set_identity_hold(True, "ingredients")
     rt.prepare_next_scene(True, hold=True, size=(768, 448))
-    warm_site.renderer.report()
-    assert warm_site.log[mark:] == []  # no switch, no klein, no worker start
+    assert early_site.log[mark:] == []  # no switch, no klein, no worker start
     assert rt._prepare_blockers() == ("paused", "paused")
-    # The training ends: the worker restarts (and warms itself), rendering resumes, the outstanding work runs after.
+    # The training ends: the worker restarts, rendering resumes, the outstanding work runs after.
     rt.reload_models()
     rt.resume_renders()
     rt.wait_prepared(TIMEOUT)
-    after = warm_site.log[mark:]
+    after = early_site.log[mark:]
     assert after[0] == ("start", True)
     assert ("switch", HOLD_SHEET) in after and after.index(("start", True)) < after.index(("switch", HOLD_SHEET))
 
 
-def test_early_work_in_flight_ends_before_the_worker_is_stopped(warm_site: WarmSite) -> None:
-    rt = warm_site.start()
-    _stoppable(warm_site)
-    warm_site.published(rt.submit_seed(warm_site.image, SEED))
-    warm_site.renderer.gate = (threading.Event(), threading.Event())
+def test_early_work_in_flight_ends_before_the_worker_is_stopped(early_site: EarlySite) -> None:
+    rt = early_site.start()
+    _stoppable(early_site)
+    early_site.published(rt.submit_seed(early_site.image, SEED))
+    early_site.renderer.gate = (threading.Event(), threading.Event())
     rt.set_identity_hold(True, "ingredients")  # an early switch starts and is held mid-way
-    assert warm_site.renderer.gate[0].wait(TIMEOUT)
+    assert early_site.renderer.gate[0].wait(TIMEOUT)
     rt.pause_renders("Ada's LoRA trains")
     done = threading.Event()
     box: dict = {}
@@ -277,11 +276,11 @@ def test_early_work_in_flight_ends_before_the_worker_is_stopped(warm_site: WarmS
 
     threading.Thread(target=hand_off, daemon=True).start()
     assert not done.wait(0.3)  # the stop waits for the switch in flight (it would otherwise start a worker after it)
-    warm_site.renderer.gate[1].set()
+    early_site.renderer.gate[1].set()
     assert done.wait(TIMEOUT)
-    kinds = [entry[0] for entry in warm_site.log]
+    kinds = [entry[0] for entry in early_site.log]
     assert kinds.index("switch") < kinds.index("stop") and box["released"]["early_work_idle"] is True
-    assert warm_site.renderer.running is None
+    assert early_site.renderer.running is None
 
 
 # --- the result ---------------------------------------------------------------------------------------------------

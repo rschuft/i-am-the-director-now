@@ -13,6 +13,7 @@ import i_am_the_director_now.domain.references as refs
 import i_am_the_director_now.domain.tone_hold as tones
 from i_am_the_director_now.domain.runtime_downloads import LENGTH_DECLINED
 from i_am_the_director_now.domain.runtime_support import (
+    LOADING_MODEL_PHASE,
     PROMPT_PHASE,
     _JobState,
     _log,
@@ -163,8 +164,10 @@ class JobsMixin:
             return chosen(fallback, "fallback", predicted_s=None, reason="this renderer cannot predict a length")
         # The prediction encodes the prompt on the worker (the text encoder, then the duration head); the
         # render reuses that encoding. It is most of the time between a render's start and the worker's first phase
-        # (C2f: 10.2 of 10.1 s in an opening, 4.6 of 4.5 s in a direction), so the page names it.
-        self._progress_reporter(effect_id, job.job_id, "action")(Progress(job.job_id, PROMPT_PHASE))
+        # (C2f: 10.2 of 10.1 s in an opening, 4.6 of 4.5 s in a direction), so the page names it; without a worker
+        # serving the bundle yet, the prediction starts it and loads the models first, and the page says that instead.
+        if not self._loading_model(effect_id, job):
+            self._progress_reporter(effect_id, job.job_id, "action")(Progress(job.job_id, PROMPT_PHASE))
         try:
             result = predict(LengthRequest(job.job_id, job.gpu_bundle_id, prompt, fps), timeout_s=self.render_timeout_s)
         except Exception as exc:  # noqa: BLE001 - the fallback length; the render goes on
@@ -180,6 +183,25 @@ class JobsMixin:
             return chosen(fallback, "fallback", predicted_s=None, reason=str(exc), head=result.head)
         return chosen(frames, "duration-head", predicted_s=round(result.seconds, 3), head=result.head,
                       ms=round(result.ms, 1))  # fmt: skip
+
+    def _worker_generation(self) -> int | None:
+        status = getattr(self.renderer, "status", None)
+        return getattr(status(), "generation", None) if status is not None else None
+
+    def _loading_model(self, effect_id: int, job: Any) -> bool:
+        """Report :data:`LOADING_MODEL_PHASE` once per job when its render will load the video model: no worker serves
+        ``job``'s bundle yet (the first render of a run, or a switch inside the GPU client), or the worker serving it
+        has not rendered yet (started after a hand-off, a crash or a switch: it loads nothing until a render needs it).
+        Nothing loaded the model ahead of need, so the page says so. Returns whether it was reported."""
+        serving = getattr(self.renderer, "serving", None)
+        if serving is None or self._loading_job == job.job_id:
+            return False
+        generation = self._worker_generation()
+        if serving() == job.gpu_bundle_id and (generation is None or generation == self._rendered_generation):
+            return False
+        self._loading_job = job.job_id
+        self._progress_reporter(effect_id, job.job_id, "action")(Progress(job.job_id, LOADING_MODEL_PHASE))
+        return True
 
     def _progress_reporter(self, effect_id: int, job_id: str, render: str) -> Callable[..., None]:
         """Hands the worker's progress of one render to the coordinator (``job.progress``); the runtime
@@ -312,8 +334,10 @@ class JobsMixin:
                     "dropped": dropped,
                 }}  # fmt: skip
             conditioning_sha = _sha256_file(Path(image))  # what is actually dispatched
+            self._loading_model(effect.effect_id, job)  # no length prediction said it: the render loads the model
             complete = self.renderer.render(request, timeout_s=self.render_timeout_s,
                                             on_progress=self._progress_reporter(effect.effect_id, job.job_id, "action"))  # fmt: skip
+            self._rendered_generation = self._worker_generation()  # this worker's models are loaded now
             with self._lock:
                 self._jobs[job.job_id] = _JobState(request, complete)
             if complete.tone is not None:

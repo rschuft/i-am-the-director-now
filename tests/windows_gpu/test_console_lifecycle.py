@@ -8,14 +8,15 @@ window does (every attached process gets ``CTRL_CLOSE_EVENT``). The process tree
 interpreter) is captured while the app runs, with handles held, and every one of them must have
 exited afterwards.
 
-- :func:`test_ctrl_c_stops_the_app_director_and_warm_gpu_worker` (``windows_gpu``): the default
-  launch, i.e. with the startup warm-up (the GPU worker loads its pipeline before the first scene).
-  After ``GPU worker ready`` a page's event stream (``GET /api/events``, as an open tab holds it)
-  is attached, then Ctrl+C must shut down gracefully and promptly: the stream ends with its
+- :func:`test_ctrl_c_stops_the_app_and_director_and_no_gpu_worker_starts_at_launch` (``windows_gpu``): the
+  default launch. Since W18 (the Owner, 2026-11-27) it starts no GPU worker: the first operation that needs the video
+  model starts it, so the tree is the app and the director only. A page's event stream (``GET /api/events``, as an
+  open tab holds it) is attached, then Ctrl+C must shut down gracefully and promptly: the stream ends with its
   ``closed`` event, the console shows no ``ERROR`` line, traceback or ``CancelledError`` (uvicorn
-  never cancels a task at its graceful timeout), and the worker log shows the protocol
-  ``shutdown`` and a clean exit. Timings go to ``<tmp_path>/s13-console.json``.
-- :func:`test_closing_the_console_kills_the_app_tree` (``director_live``): ``-NoWarmup`` (no GPU),
+  never cancels a task at its graceful timeout), and no worker log was written. Timings go to
+  ``<tmp_path>/s13-console.json``. (Before W18 this test also stopped the worker that S13's warm-up started at launch;
+  a worker's own clean stop is covered by ``tests/contract/test_gpu_worker_fake.py``.)
+- :func:`test_closing_the_console_kills_the_app_tree` (``director_live``): the default launch (no GPU worker),
   then the console is closed; the app's kill-on-close jobs must take the director with it.
 
 Both run on scratch roots: the console's environment sets ``IATDN_STATE_ROOT=<tmp_path>/roots``, so the
@@ -58,7 +59,6 @@ pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows console
 REPO = Path(__file__).resolve().parents[2]
 SETTINGS = load_settings(environ={})  # the clone's models only; the launched app's state is on scratch roots
 APP_READY_CEILING_S = 180.0  # hang bounds, not expected durations
-WORKER_READY_CEILING_S = 900.0
 STOP_CEILING_S = 120.0
 
 try:
@@ -432,7 +432,7 @@ def _log_tail(path: Path) -> str:
 
 @pytest.mark.windows_gpu
 @pytest.mark.skipif(SKIP is not None, reason=SKIP or "")
-def test_ctrl_c_stops_the_app_director_and_warm_gpu_worker(tmp_path) -> None:
+def test_ctrl_c_stops_the_app_and_director_and_no_gpu_worker_starts_at_launch(tmp_path) -> None:
     port = _free_port()
     _mark("launch")
     launched = time.monotonic()
@@ -444,15 +444,9 @@ def test_ctrl_c_stops_the_app_director_and_warm_gpu_worker(tmp_path) -> None:
         app_ready_s = time.monotonic() - launched
         _mark("app-ready")
         assert _health(port) == {"status": "ok", "version": __version__}
-        warm = console.wait_for(r"GPU worker ready in ([0-9.]+) s \(generation (\d+), worker pid (\d+)\)",
-                                WORKER_READY_CEILING_S)  # fmt: skip
-        assert warm, console.text()[-3000:]
-        worker_ready_s = time.monotonic() - launched
-        _mark("worker-ready")
         tree = _tree(console)
         names = [exe.lower() for _, _, exe in tree]
-        assert "llama-server.exe" in names and names.count("python.exe") >= 4, tree  # app + worker (each launcher + interpreter)
-        assert int(warm.group(3)) in [pid for pid, _, _ in tree]
+        assert "llama-server.exe" in names and names.count("python.exe") == 2, tree  # the app only: no GPU worker
         watched = Watched(tree)
         page = EventStream(port)  # an open tab's event stream, held through Ctrl+C
 
@@ -473,15 +467,12 @@ def test_ctrl_c_stops_the_app_director_and_warm_gpu_worker(tmp_path) -> None:
         for bad in ("ERROR", "Traceback", "CancelledError", "timeout graceful shutdown exceeded"):
             assert bad not in console_text, console_text[-3000:]
         _assert_ran_on_scratch(console, settings)
-        log = _log_tail(settings.gpu_worker_log)
-        assert "shutdown requested" in log and "exiting" in log  # graceful protocol shutdown, not a kill
-        mem = re.findall(r"mem (ready): (.*)", log)
+        assert _log_tail(settings.gpu_worker_log) == ""  # no GPU worker ran
         evidence = {
             "port": port, "app_ready_s": round(app_ready_s, 2), "app_reported_started_s": float(ready.group(1)),
-            "worker_ready_s": round(worker_ready_s, 2), "worker_reported_ready_s": float(warm.group(1)),
             "ctrl_c_to_exit_s": round(stopped_s, 2), "pwsh_exit_code": code, "state_root": str(settings.state_root),
             "event_stream_tail": page.lines[-4:],
-            "tree": [{"pid": p, "parent": pp, "exe": e} for p, pp, e in tree], "worker_mem": mem,
+            "tree": [{"pid": p, "parent": pp, "exe": e} for p, pp, e in tree],
             "console_tail": text[-2500:],
         }  # fmt: skip
         (tmp_path / "s13-console.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
@@ -499,13 +490,13 @@ def test_ctrl_c_stops_the_app_director_and_warm_gpu_worker(tmp_path) -> None:
 @pytest.mark.skipif(SKIP is not None, reason=SKIP or "")
 def test_closing_the_console_kills_the_app_tree(tmp_path) -> None:
     port = _free_port()
-    console, settings = _launch(port, tmp_path / "roots", "-NoWarmup")
+    console, settings = _launch(port, tmp_path / "roots")
     watched = None
     try:
         assert console.wait_for(rf"is ready at http://127\.0\.0\.1:{port}/", APP_READY_CEILING_S), console.text()[-3000:]
         tree = _tree(console)
         names = [exe.lower() for _, _, exe in tree]
-        assert "llama-server.exe" in names and names.count("python.exe") == 2, tree  # no GPU worker without warm-up
+        assert "llama-server.exe" in names and names.count("python.exe") == 2, tree  # no GPU worker at launch
         watched = Watched(tree)
         closed_at = time.monotonic()
         assert console.close_console(30), "ClosePseudoConsole did not return"

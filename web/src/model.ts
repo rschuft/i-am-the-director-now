@@ -252,8 +252,8 @@ export function statusFor(model: Model): Status {
   }
   if (s.epoch_status === "initializing") return status(openingLabel(s), "busy", waiting);
   const r = s.rendering;
-  // After a GPU worker crash: the worker restarts and loads the video model, the direction runs again.
-  const recovery = recoveryStatus(s.gpu?.recovery, r.active !== null);
+  // After a GPU worker crash: the worker restarts, the direction runs again (its render loads the video model).
+  const recovery = recoveryStatus(s.gpu?.recovery);
   if (recovery) return status(recovery.label, recovery.tone, recovery.detail);
   // A failed direction holds the queue; nothing behind it is made until it is retried or removed.
   const held = s.queue?.held ?? null;

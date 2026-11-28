@@ -528,8 +528,8 @@ class RenderProgress:
 
 @dataclass(frozen=True)
 class GpuWorkerObserved:
-    """The GPU lane's state as the page shows it changed (warming up, switching the model early, loading
-    the image model early, ready). Display only: the coordinator records nothing and emits ``gpu.worker`` so the page
+    """The GPU lane's state as the page shows it changed (switching the model early, loading the image model
+    early, restarting the worker after a crash, ready). Display only: the coordinator records nothing and emits ``gpu.worker`` so the page
     re-reads the state."""
 
     state: str

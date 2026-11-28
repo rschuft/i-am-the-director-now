@@ -16,7 +16,6 @@ from i_am_the_director_now.domain.runtime_support import (
     GPU_LOADING_IMAGE,
     GPU_RESTARTING,
     GPU_SWITCHING,
-    GPU_WARMING,
     _PrepareGpu,
     _RestartGpu,
     _startup_log,
@@ -33,8 +32,9 @@ class GpuMixin:
     # -- a GPU worker crash ------------------------------------------------------------------
 
     def recovery_view(self) -> dict[str, Any] | None:
-        """After a GPU worker crash: ``phase`` restarting | loading | ready | failed, since when (wall clock), the
-        crashed revision and its re-run; None when there was no crash or it is over (the re-run finished)."""
+        """After a GPU worker crash: ``phase`` restarting | ready | failed, since when (wall clock), the crashed revision
+        and its re-run; None when there was no crash or it is over (the re-run finished). Ready: the worker runs again;
+        the re-run's own render loads the video model (its progress says so)."""
         with self._lock:
             crash = None if self._crash is None else dict(self._crash)
             activity = self._gpu_activity
@@ -42,13 +42,10 @@ class GpuMixin:
             return None
         status = getattr(self.renderer, "status", None)
         state = status().state if status is not None else "ready"
-        warming = getattr(self.renderer, "warming", lambda: False)()
         if activity == GPU_RESTARTING or state in ("starting", "crashed", "not_started", "stopped"):
             phase = "restarting"
         elif state == "failed":
             phase = "failed"
-        elif warming:
-            phase = "loading"
         else:
             phase = "ready"
         if phase == "ready" and crash.get("rerun") is None:
@@ -71,7 +68,7 @@ class GpuMixin:
         self._gpu_changed()
 
     def _run_restart(self) -> None:
-        """On the GPU lane: start the worker now (it warms itself after ready), before the re-run's render."""
+        """On the GPU lane: start the worker now, before the re-run's render (which loads the video model)."""
         start = getattr(self.renderer, "start", None)
         if start is None or self._closed:
             return
@@ -175,7 +172,8 @@ class GpuMixin:
         Never while a GPU transaction runs or other GPU work waits, nor while renders are paused. A switch runs while
         nothing renders; to another bundle than the one new work of the current scene uses, only while nothing of it
         is in flight (never under a scene that is still rendering); never while a worker is still starting. klein
-        loads only beside a ready worker that is not warming up, after any outstanding switch."""
+        loads only beside a ready worker (so its memory checks see the worker), after any outstanding switch. Nothing
+        here starts a worker that is not running: the video model is never loaded ahead of need."""
         with self._lock:
             if self._closed:
                 return "closed", "closed"
@@ -202,11 +200,8 @@ class GpuMixin:
             why_klein = "a switch comes first"
         else:
             serving = getattr(self.renderer, "serving", lambda: None)()
-            warming = getattr(self.renderer, "warming", lambda: False)()
             if serving is None or state == "starting":
                 why_klein = "no ready worker"
-            elif warming:
-                why_klein = "the worker is warming up"
         return why_bundle, why_klein
 
     def _maybe_prepare(self) -> None:
@@ -229,7 +224,7 @@ class GpuMixin:
                 target, reason = self._prepare_bundle  # type: ignore[misc]
                 self._prepare_bundle = None
             self._prepare_switch(target, reason)
-            return  # klein waits for the new worker's warm-up (its report triggers the next round)
+            return  # klein in the next round (this lane item's end asks for it)
         if why_klein is None:
             with self._lock:
                 width, height, reason = self._prepare_klein  # type: ignore[misc]
@@ -308,18 +303,9 @@ class GpuMixin:
             self._gpu_activity = activity
         self._gpu_changed()
 
-    def _worker_changed(self) -> None:
-        """The GPU client's observer (its reader thread): a warm-up report arrived."""
-        self._gpu_changed()
-        self._maybe_prepare()
-
     def _gpu_indicator_now(self) -> str | None:
         with self._lock:
-            activity = self._gpu_activity
-        if activity is not None:
-            return activity
-        warming = getattr(self.renderer, "warming", None)
-        return GPU_WARMING if warming is not None and warming() else None
+            return self._gpu_activity
 
     def _gpu_changed(self) -> None:
         """Tell the page when the indicator changes (``gpu.worker``: it re-reads the state)."""
@@ -342,17 +328,15 @@ class GpuMixin:
             raise TimeoutError(f"early GPU work still outstanding after {timeout_s:g}s: {self.gpu_view()}")
 
     def gpu_view(self) -> dict[str, Any]:
-        """What the page shows of the GPU lane's early work: ``indicator`` (warming_up | switching |
-        loading_image_model | None) and its words, the running worker's warm-up and bundle, and the last early action."""
+        """What the page shows of the GPU lane's early work: ``indicator`` (switching | loading_image_model |
+        restarting | None) and its words, the running worker's bundle, and the last early action."""
         indicator = self._gpu_indicator_now()
-        view = getattr(self.renderer, "warm_up_view", None)
-        warm = view() if view is not None else None
         with self._lock:
             last = self.prepared[-1] if self.prepared else None
             outstanding = {"bundle": None if self._prepare_bundle is None else self._prepare_bundle[0],
                            "klein": self._prepare_klein is not None}  # fmt: skip
         return {"indicator": indicator, "label": GPU_LABELS.get(indicator) if indicator else None,
-                "warm_up": warm, "serving": getattr(self.renderer, "serving", lambda: None)(),
+                "serving": getattr(self.renderer, "serving", lambda: None)(),
                 "outstanding": outstanding, "last": last,
                 "recovery": self.recovery_view()}  # fmt: skip
 
@@ -413,7 +397,7 @@ class GpuMixin:
     def stop_renderer(self, timeout_s: float = GPU_HANDOFF_WAIT_S) -> dict[str, Any]:
         """Hand the GPU over (the Owner's rule): with renders paused, let early GPU work in flight (an
         I8 switch, a klein preload) end - none starts while paused - then release klein and stop the GPU worker (its
-        VRAM and host RAM go to the trainer or the sheet); the next start loads it again (and warms it). Returns what
+        VRAM and host RAM go to the trainer or the sheet); the next start loads it again. Returns what
         was released."""
         with self._changed:
             idle = self._changed.wait_for(lambda: self._closed or (not self._prepare_queued and self._gpu_activity is None),

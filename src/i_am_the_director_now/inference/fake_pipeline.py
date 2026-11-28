@@ -15,9 +15,6 @@ finishes). ``IATDN_GPU_WORKER_FAKE_STARTUP`` = ``hang`` | ``fail`` exercises sta
 A ``length`` request is answered without a model: :func:`fake_seconds` of the prompt (deterministic:
 1.5 s plus 0.3 s per word), ``[fake:nolength]`` in the prompt answers that no duration head is installed and
 ``[fake:lengthfail]`` that the prediction failed.
-The fake warms up in ``IATDN_GPU_WORKER_FAKE_WARM`` = ``<parts>x<ms>`` steps (default ``3x20``: three
-parts of 20 ms, each checked every 5 ms for a waiting request, so a long one is preempted as the real warm-up is),
-``fail`` (it raises) or ``unsupported``.
 """
 
 from __future__ import annotations
@@ -36,7 +33,6 @@ from i_am_the_director_now.inference.engine import (
     RenderOOM,
     RenderResult,
     StartupFailure,
-    WarmUpResult,
 )
 from i_am_the_director_now.inference.protocol import MEDIA_FORMAT_FAKE, RenderRequest
 
@@ -44,9 +40,6 @@ FAKE_ENV = "IATDN_GPU_WORKER_FAKE"
 FAKE_STARTUP_ENV = "IATDN_GPU_WORKER_FAKE_STARTUP"
 FAKE_ADAPTER_ENV = "IATDN_GPU_WORKER_FAKE_ADAPTER"
 FAKE_SHEET_ENV = "IATDN_GPU_WORKER_FAKE_SHEET"
-FAKE_WARM_ENV = "IATDN_GPU_WORKER_FAKE_WARM"
-FAKE_WARM_DEFAULT = "3x20"
-_FAKE_WARM_TICK_S = 0.005
 FAKE_OUTPUT_NAME = "fake-render.json"
 FAKE_DIFFUSION_STEPS = 11  # 8 stage-1 + 3 stage-2 steps, the real distilled schedule
 FAKE_HEAD = "fake-duration-head@000000000000"
@@ -142,27 +135,6 @@ class FakePipeline:
         if "[fake:lengthfail]" in prompt:
             return LengthPrediction(None, "RuntimeError: fake prediction failure", FAKE_HEAD)
         return LengthPrediction(fake_seconds(prompt), None, FAKE_HEAD)
-
-    def warm_up(self, should_stop) -> WarmUpResult:  # noqa: ANN001 - Callable[[], bool]
-        spec = os.environ.get(FAKE_WARM_ENV) or FAKE_WARM_DEFAULT
-        if spec == "fail":
-            raise RuntimeError("fake warm-up failure")
-        if spec == "unsupported":
-            return WarmUpResult("unsupported", {}, "the fake engine was told it cannot warm up")
-        count, _, ms = spec.partition("x")
-        parts: dict[str, float] = {}
-        for index in range(int(count)):
-            started = time.perf_counter()
-            deadline = started + float(ms) / 1000.0
-            while True:
-                if should_stop():
-                    return WarmUpResult("preempted", parts, None, {"units_filled": float(index)})
-                left = deadline - time.perf_counter()
-                if left <= 0:
-                    break
-                time.sleep(min(_FAKE_WARM_TICK_S, left))
-            parts[f"part{index + 1}"] = round((time.perf_counter() - started) * 1000.0, 3)
-        return WarmUpResult("done", parts, None, {"units_filled": float(int(count))})
 
     def close(self) -> None:
         return None

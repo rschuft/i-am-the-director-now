@@ -300,20 +300,6 @@ RETENTION = "active-units-in-pinned-host-ram-except-text-encoder"
 # Alternative (not selected): OFFLOAD_MODE = "none" with RETENTION = "clean-units-in-host-ram"
 # builds whole blocks on the GPU per call from pageable RAM; ltx_adapter maps both.
 
-# --- Warm-up ------------------------------------------------------------------------------------------
-# A worker started with --warm-up fills, right after ``ready``, what a first render would fill (the transformer's RAM
-# fill through upstream's own streaming build, unit by unit, then one build of every other retained block); the text
-# encoder stays disk-streamed per job (RETENTION). It yields to any request between two fill units or two blocks, and
-# its guards stop it: the next transformer unit is filled only while at least WARM_UP_HOST_FLOOR_GIB of RAM would stay
-# available (the app's 6 GiB floor + 1.5 GiB for that unit and its read), and it starts only with
-# WARM_UP_VRAM_NEED_GIB + WARM_UP_VRAM_HEADROOM_GIB free on the device (the cold 768x448 render's measured need beside
-# klein, H1: a fill needs no activations, so a superset). WARM_UP_MAX_WAIT_S: the predeclared bound on how long a
-# request waits for the warm-up to yield (dev/warm_w1/PREDECLARED.md).
-WARM_UP_HOST_FLOOR_GIB = 7.5
-WARM_UP_VRAM_NEED_GIB = 11.3
-WARM_UP_VRAM_HEADROOM_GIB = 1.5
-WARM_UP_MAX_WAIT_S = 5.0
-
 # --- Launch-time LoRAs (I3) -----------------------------------------------------------------
 # LoRAs from the LoRA slot (models/lora.py) are fused ONCE, when the transformer is RAM-filled,
 # into the retained (page-locked) weights, through upstream's own LoRA path (DistilledPipeline

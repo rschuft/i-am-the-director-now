@@ -37,10 +37,9 @@ export interface ProgressView {
   phaseEnd: number; // 0..1: where the current phase's share ends (the striped span runs from fill to here)
   counted: boolean; // the current phase has a real count (diffusion steps)
   waiting: number; // further directions waiting behind this one
-  // The video model is loading (a cold load inside the render, or the warm-up after a worker crash); the
-  // page shows the elapsed time from ``loadingSince`` (epoch ms; null: from when the page first saw it).
+  // The video model is loading (the render starts the worker it needs, or fills the model cold); the page shows the
+  // time since it first saw it.
   loading?: boolean;
-  loadingSince?: number | null;
 }
 
 /** Each phase's fixed share of a direction (declared from C2f's wall-time shares on the target PC,
@@ -71,10 +70,12 @@ const PHASE_TEXT: Record<string, string> = {
   decode: "decoding",
   encode: "encoding",
   switching_model: "switching model…", // the worker restarts on the scene's bundle first
+  loading_model: "loading the video model…", // no worker serves the bundle yet: it starts and loads the model
   loading: "loading the video model…", // a cold model load inside the render (its own phase)
 };
 const RENDER_PHASES: Record<string, Phase> = {
   switching_model: "starting",
+  loading_model: "starting", // before the prompt is encoded (the worker starts first)
   end_state: "starting",
   end_still: "starting",
   encoding_prompt: "prompt",
@@ -133,7 +134,6 @@ export function progressFor(snapshot: StateSnapshot | null): ProgressView | null
   let revision: number | null = null;
   let detail: { phase: Phase; text: string; fraction: number | null } | null = null;
   let loading = false;
-  let loadingSince: number | null = null;
   const active = snapshot.rendering.active;
   const recovery = snapshot.gpu?.recovery ?? null;
   if (active) {
@@ -141,18 +141,16 @@ export function progressFor(snapshot: StateSnapshot | null): ProgressView | null
     if (active.stage === "render") detail = renderDetail(active);
     else if (active.stage === "package") detail = { phase: "finishing", text: "", fraction: null };
     else detail = { phase: "publishing", text: "", fraction: null }; // publish, or a literal opening's anchor
-    loading = active.stage === "render" && active.progress?.phase === "loading";
+    loading = active.stage === "render" && (active.progress?.phase === "loading" || active.progress?.phase === "loading_model");
   } else {
     const directing = open.find((rec) => rec.status === "directing");
     if (directing) {
       revision = directing.revision;
       detail = { phase: "director", text: "writing the prompt", fraction: null };
-    } else if (recovery && recovery.rerun !== null && (recovery.phase === "restarting" || recovery.phase === "loading")) {
-      // After a crash the re-run waits for the worker: restarting it, then loading the video model.
+    } else if (recovery && recovery.rerun !== null && recovery.phase === "restarting") {
+      // After a crash the re-run waits for the worker to restart (its render then loads the video model).
       revision = recovery.rerun;
-      loading = recovery.phase === "loading";
-      loadingSince = loading && recovery.ready_at ? recovery.ready_at * 1000 : null;
-      detail = { phase: "starting", text: loading ? PHASE_TEXT.loading : "restarting the video worker…", fraction: null };
+      detail = { phase: "starting", text: "restarting the video worker…", fraction: null };
     }
   }
   if (revision === null || detail === null) return null;
@@ -179,7 +177,7 @@ export function progressFor(snapshot: StateSnapshot | null): ProgressView | null
     phaseEnd: scale(start + share),
     counted: detail.fraction !== null,
     waiting: open.filter((rec) => rec.revision !== revision).length,
-    ...(loading ? { loading: true, loadingSince } : {}),
+    ...(loading ? { loading: true } : {}),
   };
 }
 

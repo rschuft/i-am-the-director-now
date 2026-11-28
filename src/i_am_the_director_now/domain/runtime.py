@@ -146,7 +146,6 @@ from i_am_the_director_now.domain.runtime_startup import (
     record_lora_detections,
     start_cast,
     start_scene_runtime,
-    warm_gpu_worker,
 )
 from i_am_the_director_now.domain.runtime_support import (
     DEFAULT_RENDER_TIMEOUT_S,
@@ -159,7 +158,7 @@ from i_am_the_director_now.domain.runtime_support import (
     GPU_LOADING_IMAGE,
     GPU_RESTARTING,
     GPU_SWITCHING,
-    GPU_WARMING,
+    LOADING_MODEL_PHASE,
     MAX_JOB_ERROR_CHARS,
     PROMPT_PHASE,
     SPLIT_DEFAULT,
@@ -187,5 +186,4 @@ __all__ = [
     "ids_after_existing_media",
     "proposal_from",
     "start_scene_runtime",
-    "warm_gpu_worker",
 ]

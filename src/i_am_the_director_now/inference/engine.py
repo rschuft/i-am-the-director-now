@@ -97,20 +97,6 @@ class Engine(Protocol):
 
 
 @dataclass(frozen=True)
-class WarmUpResult:
-    """How an engine's warm-up ended (``engine.warm_up(should_stop)``, optional on an engine).
-
-    ``state``: ``done``, ``preempted`` (``should_stop`` became true: a request is waiting), ``stopped`` (a memory guard
-    ended it; ``detail`` says which) or ``unsupported`` (``detail``: why this engine cannot warm up). ``parts``: each
-    warmed part's time in ms. ``figures``: what its guards saw (GiB minima, fill counts)."""
-
-    state: str
-    parts: dict[str, float]
-    detail: str | None = None
-    figures: dict[str, float] | None = None
-
-
-@dataclass(frozen=True)
 class LengthPrediction:
     """The duration head's raw prediction for one prompt (``seconds``), or why there is none."""
 

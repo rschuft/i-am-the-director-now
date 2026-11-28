@@ -260,7 +260,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 "download": rt.download_view() if hasattr(rt, "download_view") else None,
                 # W16b: a restored queue held for the length question (the question), or None.
                 "length_question": rt.length_question() if hasattr(rt, "length_question") else None,
-                "gpu": gpu_view(rt),  # warming up, switching early, loading the image model early
+                "gpu": gpu_view(rt),  # switching early, loading the image model early, restarting after a crash
                 # Why new segments are refused now (an actor's LoRA trains), or None.
                 "renders_paused": getattr(rt, "renders_paused", None),
                 "segments": _segments(rt, lib, snap),

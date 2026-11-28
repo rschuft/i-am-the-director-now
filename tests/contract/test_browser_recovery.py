@@ -82,9 +82,6 @@ class TroubleRenderer(player.ClipRenderer):
     def status(self):
         return SimpleNamespace(state=self.state)
 
-    def warming(self) -> bool:
-        return False
-
 
 class TroubleApp(player.App):
     def __init__(self, root: Path, clips_, **kwargs) -> None:

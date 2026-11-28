@@ -210,7 +210,7 @@ class SceneRuntime(
             gpu_bundle_id = self._scene_target()
             select = getattr(renderer, "select", None)
             if select is not None:
-                select(gpu_bundle_id)  # the warm-up starts the worker the preference needs
+                select(gpu_bundle_id)  # a worker started before the first render serves the preference's bundle
         recovery = recover(self.store, media)  # before any lane runs: the only writer
         self.recovery: RecoveryReport = recovery.report
         self._coordinator = Coordinator(
@@ -223,7 +223,7 @@ class SceneRuntime(
                               actor_loras=self._actor_loras),
             recovery.restored,
         )  # fmt: skip
-        if self.cast_bundles:  # the warm-up starts the worker the restored scene's renders need
+        if self.cast_bundles:  # a worker started before the first render serves the restored scene's cast
             target = self._render_target()
             select = getattr(renderer, "select", None)
             if select is not None and target != gpu_bundle_id:
@@ -270,12 +270,14 @@ class SceneRuntime(
         self._gpu_activity: str | None = None  # GPU_SWITCHING / GPU_LOADING_IMAGE while the lane does it
         self._gpu_indicator: str | None = None  # the last indicator the page was told about
         self._crash: dict[str, Any] | None = None  # the last GPU worker crash until its re-run finished
+        # The worker generation that finished the last render (its models are loaded), and the job that already said the
+        # video model loads (W18: a worker that has not rendered yet loads the model in its first render).
+        self._rendered_generation: int | None = None
+        self._loading_job: str | None = None
         self.prepared: list[dict[str, Any]] = []  # the early actions of this launch and their outcome (diagnostics)
         self._next_scene_hold = False  # the seed panel's Hold choice while it is open (klein for the next scene)
         self._director_lane = _Lane("director", self._run_director, self._fault, self._effect_done)
         self._gpu_lane = _Lane("gpu", self._run_gpu, self._fault, self._effect_done)
-        if hasattr(renderer, "observer"):
-            renderer.observer = self._worker_changed  # the worker's warm-up reports
         self._gc_stop = threading.Event()
         self._gc_thread: threading.Thread | None = None
         if gc_interval_s:

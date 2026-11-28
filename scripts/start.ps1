@@ -15,9 +15,9 @@
     running on the port, it says so, opens that app's page with -Open and exits
     without starting a second copy.
 
-    At startup the CPU director starts at once and the GPU worker loads in the
-    background so the first scene does not pay
-    for it (-NoWarmup defers the worker to the first scene). The console prints the
+    At startup the CPU director starts at once; the GPU worker and the video model
+    load when the first operation needs them (a scene start), so a first Fit or
+    Generate has the GPU to itself. The console prints the
     URL when the app is ready. Ctrl+C stops the app, the director and the GPU worker;
     closing the console window ends them as well.
 
@@ -26,9 +26,6 @@
 
 .PARAMETER Open
     Open the default browser at the app's URL once it is ready.
-
-.PARAMETER NoWarmup
-    Do not start the GPU worker at startup; the first scene starts it.
 
 .PARAMETER NoOverrides
     Ignore every model override in .local\models\overrides for this run (the files stay
@@ -47,7 +44,6 @@ param(
     [ValidateRange(1, 65535)]
     [int]$Port = 8765,
     [switch]$Open,
-    [switch]$NoWarmup,
     [switch]$NoOverrides
 )
 
@@ -94,7 +90,6 @@ if ($LASTEXITCODE -ne 0) {
 
 $appArgs = @('-I', '-m', 'i_am_the_director_now', '--port', $Port)
 if ($Open) { $appArgs += '--open' }
-if ($NoWarmup) { $appArgs += '--no-warmup' }
 Write-Host "[start] Starting at http://127.0.0.1:$Port/ (Ctrl+C stops the app)"
 & $Py @appArgs
 exit $LASTEXITCODE

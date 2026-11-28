@@ -1,7 +1,7 @@
 // A render cut off by a GPU worker crash or an app stop, Retry, and plain failure words (pure).
 //
-// A render the video worker's crash (or the app's stop) cut off has not failed: the app restarts the worker at once,
-// loads the video model and runs the direction again by itself (once). The page says so in plain words; internal ids,
+// A render the video worker's crash (or the app's stop) cut off has not failed: the app restarts the worker at once
+// and runs the direction again by itself (once); that render loads the video model and its progress says so. The page says so in plain words; internal ids,
 // exit codes and worker log lines stay out of the main text (they are in the history's Details and in the log). A
 // direction that really failed holds the queue until Retry or Remove; Retry makes it again, first in line.
 
@@ -9,7 +9,6 @@ import type { GpuRecovery, RevisionView, StateSnapshot } from "./api";
 
 export const CRASH_TEXT = "The video worker stopped unexpectedly.";
 export const RESTARTING_TEXT = "The video worker stopped unexpectedly. Restarting it…";
-export const LOADING_TEXT = "Loading the video model…";
 export const RUNS_AGAIN_TEXT = "Your direction will run again.";
 export const STOPPED_TEXT = "The app stopped before it was finished.";
 
@@ -60,14 +59,13 @@ export interface RecoveryStatus {
 }
 
 /** The header status after a crash (null: no crash, or the re-run renders as usual). */
-export function recoveryStatus(recovery: GpuRecovery | null | undefined, rendering: boolean): RecoveryStatus | null {
+export function recoveryStatus(recovery: GpuRecovery | null | undefined): RecoveryStatus | null {
   if (!recovery) return null;
   const again = recovery.rerun !== null && recovery.rerun !== undefined ? RUNS_AGAIN_TEXT : null;
   if (recovery.phase === "restarting") return { label: RESTARTING_TEXT, tone: "busy", detail: again };
   if (recovery.phase === "failed") {
     return { label: "The video worker could not be restarted", tone: "error", detail: "Restart the app; the log has the details." };
   }
-  if (recovery.phase === "loading" && !rendering) return { label: LOADING_TEXT, tone: "busy", detail: again };
   return null;
 }
 

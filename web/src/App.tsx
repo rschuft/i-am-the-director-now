@@ -527,7 +527,7 @@ function StatusBar({ status, progress, snapshot, onSettings, onCast }: StatusBar
 }
 
 /** The current scene's render size (read-only; the size for the next scene is chosen in Settings). */
-// The GPU lane works ahead of the next render (warming up, switching early, loading the image model).
+// The GPU lane works ahead of the next render (switching early, loading the image model).
 function GpuIndicator({ snapshot }: { snapshot: StateSnapshot | null }) {
   const shown = gpuIndicator(snapshot?.gpu);
   if (!shown) return null;
@@ -554,22 +554,22 @@ function Resolution({ snapshot }: { snapshot: StateSnapshot | null }) {
   );
 }
 
-/** Seconds since ``since`` (epoch ms), ticking once a second while ``on``. */
-function useElapsed(on: boolean, since: number | null | undefined): string | null {
+/** Seconds since ``on`` turned true (epoch ms), ticking once a second while ``on``. */
+function useElapsed(on: boolean): string | null {
   const [now, setNow] = useState(() => Date.now());
   const seen = useRef<number | null>(null);
   if (!on) seen.current = null;
-  else if (seen.current === null) seen.current = since ?? Date.now();
+  else if (seen.current === null) seen.current = Date.now();
   useEffect(() => {
     if (!on) return undefined;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [on]);
-  return on && seen.current !== null ? elapsedText(since ?? seen.current, now) : null;
+  return on && seen.current !== null ? elapsedText(seen.current, now) : null;
 }
 
 function RenderProgress({ view }: { view: ProgressView }) {
-  const elapsed = useElapsed(view.loading === true, view.loadingSince);
+  const elapsed = useElapsed(view.loading === true);
   // One bar for the whole direction (progress.ts): the fill is the finished share and moves only on real
   // events; a phase without a count shows a striped span for its share.
   const fill = Math.round(view.fill * 1000) / 10;

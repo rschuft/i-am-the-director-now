@@ -49,21 +49,15 @@ describe("crash wording", () => {
     expect(plainError("")).toBeNull();
   });
 
-  it("the header follows the restart: restarting, loading, then the re-run renders as usual", () => {
-    expect(recoveryStatus(recovery({}), false)).toEqual({
+  it("the header follows the restart: restarting, then the re-run renders (and loads the model) as usual", () => {
+    expect(recoveryStatus(recovery({}))).toEqual({
       label: "The video worker stopped unexpectedly. Restarting it…",
       tone: "busy",
       detail: "Your direction will run again.",
     });
-    expect(recoveryStatus(recovery({ phase: "loading", ready_at: 1010 }), false)).toEqual({
-      label: "Loading the video model…",
-      tone: "busy",
-      detail: "Your direction will run again.",
-    });
-    expect(recoveryStatus(recovery({ phase: "loading" }), true)).toBeNull(); // the re-run's render shows its own progress
-    expect(recoveryStatus(recovery({ phase: "ready" }), false)).toBeNull();
-    expect(recoveryStatus(recovery({ phase: "failed" }), false)?.tone).toBe("error");
-    expect(recoveryStatus(null, false)).toBeNull();
+    expect(recoveryStatus(recovery({ phase: "ready", ready_at: 1010 }))).toBeNull(); // the re-run's render shows its own progress
+    expect(recoveryStatus(recovery({ phase: "failed" }))?.tone).toBe("error");
+    expect(recoveryStatus(null)).toBeNull();
     expect(elapsedText(1_000, 24_900)).toBe("23 s");
   });
 
@@ -98,16 +92,22 @@ describe("the loading phase", () => {
   it("shows a cold model load inside the render as its own phase", () => {
     const active = { revision: 3, stage: "render", kind: "continuation", progress: { render: "action", phase: "loading", step: null, steps: null } };
     const view = progressFor(snap([rec(3, "rendering", { direct: true })], { rendering: { active, pending_revision: null, director_busy: false } }));
-    expect(view).toMatchObject({ title: "Action · loading the video model…", loading: true, loadingSince: null, counted: false });
+    expect(view).toMatchObject({ title: "Action · loading the video model…", loading: true, counted: false });
   });
 
-  it("shows the warm-up after a crash with the time it started", () => {
-    const view = progressFor(
-      snap([rec(19, "queued", { direct: true })], { gpu: { indicator: null, label: null, warm_up: null, serving: null, outstanding: { bundle: null, klein: false }, last: null, recovery: recovery({ phase: "loading", ready_at: 1010 }) } }),
+  it("says the video model loads when the render has to start the worker first", () => {
+    const active = { revision: 3, stage: "render", kind: "continuation", progress: { render: "action", phase: "loading_model", step: null, steps: null } };
+    const view = progressFor(snap([rec(3, "rendering", { direct: true })], { rendering: { active, pending_revision: null, director_busy: false } }));
+    expect(view).toMatchObject({ title: "Action · loading the video model…", loading: true, phase: "starting", counted: false });
+  });
+
+  it("shows the restart after a crash, then nothing of its own once the worker runs", () => {
+    const ready = progressFor(
+      snap([rec(19, "queued", { direct: true })], { gpu: { indicator: null, label: null, serving: null, outstanding: { bundle: null, klein: false }, last: null, recovery: recovery({ phase: "ready", ready_at: 1010 }) } }),
     );
-    expect(view).toMatchObject({ revision: 19, title: "Action · loading the video model…", loading: true, loadingSince: 1_010_000 });
+    expect(ready).toBeNull(); // the re-run's own render reports its progress (and its loading phase)
     const restarting = progressFor(
-      snap([rec(19, "queued", { direct: true })], { gpu: { indicator: "restarting", label: null, warm_up: null, serving: null, outstanding: { bundle: null, klein: false }, last: null, recovery: recovery({}) } }),
+      snap([rec(19, "queued", { direct: true })], { gpu: { indicator: "restarting", label: null, serving: null, outstanding: { bundle: null, klein: false }, last: null, recovery: recovery({}) } }),
     );
     expect(restarting).toMatchObject({ revision: 19, title: "Action · restarting the video worker…" });
     expect(restarting?.loading).toBeUndefined();

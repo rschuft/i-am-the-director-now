@@ -22,10 +22,11 @@ transformer, block by block) -> ``training`` (step / total, loss, ETA; the healt
 result sample at step 0 and every ``recipe.VALIDATION_EVERY`` steps) -> ``exporting`` (the last checkpoint with its
 metadata into ``training\\loras\\<actor id>-<n>``, atomically; then the LoRA detection must find an identity LoRA
 with the actor's trigger; the loss curve and the samples into ``training\\results\\<lora id>``) ->
-``restarting`` (the models re-selected with the new LoRA, the GPU worker started again and warmed, the LoRA bound to
+``restarting`` (the models re-selected with the new LoRA, the GPU worker started again on them, the LoRA bound to
 the actor; before it, one of the photos it trained on saved as the LoRA's reference image,
-``cast/lora_references.py``) -> ``done``. No worker start, warm-up, bundle switch or klein load happens between ``pausing`` and
-``restarting``: renders and the runtime's early GPU work are paused, and the warm-up runs with the restart.
+``cast/lora_references.py``) -> ``done``. No worker start, bundle switch or klein load happens between ``pausing`` and
+``restarting``: renders and the runtime's early GPU work are paused. The restarted worker loads no model ahead of need
+(post-S13 W18): the next render loads the video model.
 ``cancelled`` (the user, or the app stopping) and ``failed`` (with a plain message) end a job from any state;
 rendering is resumed and the worker restarted either way. A job found unfinished at startup was interrupted by the app stopping and is marked failed.
 
@@ -871,7 +872,7 @@ class TrainingRunner:
                 if paused and not self._closed:
                     if not reloaded:
                         self._set(live, "restarting")
-                        self.host.reload_models()  # the worker restarts on the same models (warm)
+                        self.host.reload_models()  # the worker restarts on the same models
                     self.host.resume_renders()
                 elif paused:
                     self.host.resume_renders()

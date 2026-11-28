@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import logging
-import threading
-import time
 from pathlib import Path
 from typing import Any
 
@@ -22,33 +19,6 @@ from i_am_the_director_now.domain.runtime_core import SceneRuntime
 from i_am_the_director_now.domain.runtime_ports import FFmpegMedia, ServiceDirector
 from i_am_the_director_now.domain.runtime_support import _startup_log
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
-
-
-def warm_gpu_worker(client: Any, *, log: logging.Logger = _startup_log) -> threading.Thread:
-    """Start the GPU worker now, in the background (S13 startup warm-up).
-
-    The worker loads the pipeline before ``ready``; nothing is rendered. A job submitted meanwhile
-    waits for that start (the client starts one worker at a time). A failure is logged; the first
-    job then starts the worker as before. Closing the runtime stops a worker that is still starting.
-    """
-
-    def run() -> None:
-        started = time.perf_counter()
-        log.info("GPU worker warm-up: loading the pipeline")
-        try:
-            ready = client.start()
-        except Exception as exc:  # noqa: BLE001 - reported; the first job retries the start
-            if client.status().state == "stopped":
-                log.info("GPU worker warm-up cancelled: the app is stopping")
-            else:
-                log.warning("GPU worker warm-up failed (the first scene retries): %s", str(exc).splitlines()[0][:300])
-            return
-        log.info("GPU worker ready in %.1f s (generation %d, worker pid %d)%s", time.perf_counter() - started,
-                 ready.generation, ready.worker_pid, " [FAKE pipeline]" if ready.fake else "")  # fmt: skip
-
-    thread = threading.Thread(target=run, name="gpu-warmup", daemon=True)
-    thread.start()
-    return thread
 
 
 def start_cast(settings: Any, store: SqliteSceneStore, *, captioner: Any = None) -> Any:
@@ -155,13 +125,12 @@ def start_scene_runtime(
     media_root: Path | None = None,
     worker_config: Any = None,
     store: SqliteSceneStore | None = None,
-    warm_up: bool = False,
 ) -> SceneRuntime:
     """Start the resident CPU director and wire it with the GPU worker.
 
-    Without ``warm_up`` the GPU worker starts lazily on the first job; with it (the app's
-    launch) the worker starts at once in the background (:func:`warm_gpu_worker`) and every worker
-    generation warms itself right after ``ready`` (``WorkerConfig.warm_up``). Scene memory is ``settings.state_db_file``
+    The GPU worker is not started here (post-S13 W18, the Owner's decision: nothing loads or warms the video model
+    ahead of need, so a first Fit or Generate has the GPU and RAM to itself): the first job that needs the video model
+    starts it, and that render loads the model (its progress says so). Scene memory is ``settings.state_db_file``
     (``.local\\data\\state.sqlite3``) unless ``store`` is given; the runtime restores its last
     committed scene from it.
     """
@@ -218,7 +187,7 @@ def start_scene_runtime(
         # The editable prompts; opening them adopts an edit file that only repeats
         # its default (the pre-D-ui first-use copy of the director prompt) as unedited.
         prompts = PromptCatalog.for_settings(settings)
-        worker_config = worker_config or default_worker_config(settings, warm_up=warm_up)
+        worker_config = worker_config or default_worker_config(settings)
         worker_env = tuple((k, v) for k, v in worker_config.extra_env if k not in (DISABLE_ENV, model_picks.PICKS_ENV))
         worker_config = dataclasses.replace(worker_config, extra_env=(
             *worker_env, (DISABLE_ENV, disabled_setting(disabled)), (model_picks.PICKS_ENV, model_picks.to_env(video_picks))))
@@ -313,8 +282,6 @@ def start_scene_runtime(
     except BaseException:
         runtime.close()
         raise
-    if warm_up and gpu is not None:  # without the video model there is nothing to warm up until it is downloaded
-        warm_gpu_worker(client)
     # A restored queue and re-runs go on (everything its renders use is set), unless the scene never answered the
     # length question while the length model is missing: then it waits for the answer (W16b).
     runtime.resume_restored_queue()

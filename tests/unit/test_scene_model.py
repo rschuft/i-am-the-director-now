@@ -367,7 +367,7 @@ def test_a_restarted_ingredients_scene_keeps_its_bundle(tmp_path) -> None:  # no
         opening = site.published(rt.submit_seed(site.image, SEED))
     finally:
         rt.close()
-    rt = site.start()  # a new launch: the scene's bundle is restored, the worker warm-up starts that one
+    rt = site.start()  # a new launch: the scene's bundle is restored, a worker started for it serves that one
     try:
         assert site.renderer.selected == [HOLD_SHEET] and rt.snapshot().gpu_bundle_id == HOLD_SHEET
         rt.set_identity_hold(False)

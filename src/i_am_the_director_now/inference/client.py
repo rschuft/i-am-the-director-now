@@ -11,10 +11,9 @@ render never restarts the worker on its own success path.
 When the LTX bundle is not installed and verified, the client does not start anything and
 reports ``bundle_missing`` with an actionable message instead of failing the app.
 
-With ``WorkerConfig.warm_up`` every worker generation starts with ``--warm-up`` and warms itself right
-after ``ready``; its ``warm_up`` reports are taken off the protocol stream by the reader (they belong to no job) and
-kept as the generation's warm-up state (:meth:`GpuWorkerClient.warm_up_view`); ``observer`` is called after each.
-A job sent while the worker warms up is sent as always: the worker yields to it.
+The client starts a worker only when a job needs one (or the runtime asks after a GPU hand-off or a crash); the
+worker loads no model ahead of a request (post-S13 W18: W1's warm-up is gone), so the first render of a worker
+generation fills its models and reports that as its ``loading`` phase.
 """
 
 from __future__ import annotations
@@ -43,7 +42,6 @@ from i_am_the_director_now.inference.protocol import (
     Ready,
     RenderRequest,
     ShutdownRequest,
-    WarmUp,
 )
 
 BUNDLE_MISSING_MESSAGE = "The LTX-2.5 video model is not downloaded or does not verify: starting a scene asks to download it"
@@ -96,7 +94,6 @@ class WorkerConfig:
     extra_env: tuple[tuple[str, str], ...] = ()  # test harness only (e.g. the fake pipeline)
     max_restarts: int = 3
     restart_window_s: float = 600.0
-    warm_up: bool = False  # every generation warms itself right after ready (the app's launch config)
 
 
 @dataclass(frozen=True)
@@ -120,7 +117,6 @@ class WorkerStatus:
     last_timings: dict[str, float] | None
     last_peak_vram_bytes: int | None
     last_error: str | None
-    warm_up: dict[str, Any] | None = None  # the running generation's warm-up (warm_up_view)
 
 
 def ltx_bundle_probe(settings: Any) -> Callable[[], str]:
@@ -150,8 +146,6 @@ def build_worker_args(cfg: WorkerConfig, generation: int, bundle_id: str) -> lis
     args = [str(cfg.python_exe), "-I", "-m", WORKER_MODULE, "--generation", str(generation), "--bundle-id", bundle_id]
     for root in cfg.allow_roots:
         args += ["--allow-root", os.path.realpath(root)]
-    if cfg.warm_up:
-        args.append("--warm-up")
     return args
 
 
@@ -165,13 +159,11 @@ def worker_environment(cfg: WorkerConfig) -> dict[str, str]:
 
 
 class _Reader:
-    """Reads one child's stdout into a bounded queue of parsed protocol messages; ``warm_up`` reports
-    go to ``on_warm`` instead (they belong to no job)."""
+    """Reads one child's stdout into a bounded queue of parsed protocol messages."""
 
-    def __init__(self, stream: IO[bytes], on_warm: Callable[[WarmUp], None] | None = None) -> None:
+    def __init__(self, stream: IO[bytes]) -> None:
         self.messages: queue.Queue[Any] = queue.Queue(maxsize=_QUEUE_LIMIT)
         self._stream = stream
-        self._on_warm = on_warm
         self._thread = threading.Thread(target=self._run, name="gpu-worker-stdout", daemon=True)
         self._thread.start()
 
@@ -190,10 +182,6 @@ class _Reader:
                     message = protocol.decode_worker_message(line)
                 except ProtocolError as exc:
                     self.messages.put(exc)
-                    continue
-                if isinstance(message, WarmUp):
-                    if self._on_warm is not None:
-                        self._on_warm(message)
                     continue
                 self.messages.put(message)
         except (OSError, ValueError):
@@ -237,10 +225,6 @@ class GpuWorkerClient:
         self._last: Complete | None = None
         self._last_job_id: str | None = None
         self._last_error: str | None = None
-        # The warm-up of the worker generation that reported last ({"child": ..., view fields}), and who
-        # to tell after each report (the scene runtime; called on the reader thread, outside the client's locks).
-        self._warm: dict[str, Any] | None = None
-        self.observer: Callable[[], None] | None = None
 
     # -- lifecycle -------------------------------------------------------------------
 
@@ -331,7 +315,7 @@ class GpuWorkerClient:
                     log_file=self.cfg.log_file,
                     protocol_pipes=True,
                 )
-                reader = _Reader(child.stdout, self._warm_reporter(child, generation, bundle_id))
+                reader = _Reader(child.stdout)
                 self._child, self._reader = child, reader
             try:
                 ready = self._wait_ready(child, reader, generation, bundle_id)
@@ -347,41 +331,6 @@ class GpuWorkerClient:
                 self._generation, self._ready = generation, ready
                 self._state, self._message = "ready", "GPU worker ready" + (" (FAKE pipeline)" if ready.fake else "")
             return ready
-
-    # -- warm-up -------------------------------------------------------
-
-    def _warm_reporter(self, child: ManagedChild, generation: int, bundle_id: str) -> Callable[[WarmUp], None]:
-        def report(message: WarmUp) -> None:
-            view = {"state": message.state, "generation": generation, "bundle_id": bundle_id, "ms": message.ms,
-                    "parts": message.parts, "detail": message.detail, "waited_ms": message.waited_ms,
-                    "figures": message.figures, "at": time.time()}  # fmt: skip
-            with self._lock:
-                self._warm = {"child": child, **view}
-            if message.final:
-                log.info("GPU worker generation %d warm-up %s in %s ms%s", generation, message.state, message.ms,
-                         f" ({message.detail})" if message.detail else "")  # fmt: skip
-            observer = self.observer
-            if observer is not None:
-                try:
-                    observer()
-                except Exception:  # noqa: BLE001 - display only; never breaks the protocol reader
-                    log.exception("warm-up observer failed")
-
-        return report
-
-    def warm_up_view(self) -> dict[str, Any] | None:
-        """The running worker's warm-up: ``state`` (running | done | preempted | stopped | failed | unsupported), its
-        times and figures; None when no worker of this client reported one (or that worker is gone)."""
-        with self._lock:
-            warm = self._warm
-            if warm is None or warm["child"] is not self._child or self._child is None or self._child.poll() is not None:
-                return None
-            return {k: v for k, v in warm.items() if k != "child"}
-
-    def warming(self) -> bool:
-        """True while the running worker warms itself (a job sent now makes it yield)."""
-        view = self.warm_up_view()
-        return view is not None and view["state"] == "running"
 
     def _wait_ready(self, child: ManagedChild, reader: _Reader, generation: int, bundle_id: str) -> Ready:
         deadline = time.monotonic() + self.cfg.ready_timeout_s
@@ -419,7 +368,7 @@ class GpuWorkerClient:
     def stop(self) -> None:
         """Ask a ready worker to shut down cleanly, then make sure its whole tree is gone.
 
-        A worker that is still starting (loading, or warming its prompt cache) does not read
+        A worker that is still starting (initializing CUDA and its pipeline) does not read
         its stdin yet, so it is terminated at once instead of waiting out the shutdown timeout.
         """
         with self._lock:
@@ -654,15 +603,12 @@ class GpuWorkerClient:
                 last_timings=dict(last.timings) if last else None,
                 last_peak_vram_bytes=last.peak_vram_bytes if last else None,
                 last_error=self._last_error,
-                warm_up=None if self._warm is None or self._warm["child"] is not child or not alive
-                else {k: v for k, v in self._warm.items() if k != "child"},
             )
 
 
-def default_worker_config(settings: Any, *, extra_roots: Sequence[Path] = (), warm_up: bool = False) -> WorkerConfig:
+def default_worker_config(settings: Any, *, extra_roots: Sequence[Path] = ()) -> WorkerConfig:
     """The worker of ``settings``' app. An app on a state root hands it to the worker explicitly
-    (``IATDN_STATE_ROOT``): the worker re-selects the models at its start, and the trained LoRAs live in the state.
-    ``warm_up`` (the app's launch) makes every generation warm itself right after ``ready``."""
+    (``IATDN_STATE_ROOT``): the worker re-selects the models at its start, and the trained LoRAs live in the state."""
     from i_am_the_director_now.settings import STATE_ROOT_ENV
 
     state_root = getattr(settings, "state_root", None)
@@ -671,5 +617,4 @@ def default_worker_config(settings: Any, *, extra_roots: Sequence[Path] = (), wa
         cwd=settings.local_dir,
         log_file=settings.gpu_worker_log,
         extra_env=((STATE_ROOT_ENV, str(state_root)),) if state_root is not None else (),
-        warm_up=warm_up,
     )

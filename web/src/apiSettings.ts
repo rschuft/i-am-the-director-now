@@ -117,21 +117,20 @@ export interface SettingsView {
 }
 
 /** The current scene's "Hold" switch. */
-/** The GPU lane's early work: the indicator the status bar shows, the worker's warm-up, the last action. */
+/** The GPU lane's early work: the indicator the status bar shows, the bundle the worker serves, the last action. */
 export interface GpuView {
-  indicator: "warming_up" | "switching" | "loading_image_model" | "restarting" | null;
+  indicator: "switching" | "loading_image_model" | "restarting" | null;
   label: string | null;
-  warm_up: { state: string; ms: number | null; parts: Record<string, number> | null; detail: string | null } | null;
   serving: string | null;
   outstanding: { bundle: string | null; klein: boolean };
   last: Record<string, unknown> | null;
   recovery?: GpuRecovery | null; // after a GPU worker crash
 }
 
-/** After a GPU worker crash: restarting the worker, loading the video model, ready (the re-run renders)
+/** After a GPU worker crash: restarting the worker, ready (the re-run renders and loads the video model itself)
  * or failed (it could not be restarted); the crashed revision and its automatic re-run; times in epoch seconds. */
 export interface GpuRecovery {
-  phase: "restarting" | "loading" | "ready" | "failed";
+  phase: "restarting" | "ready" | "failed";
   at: number;
   ready_at: number | null;
   revision: number | null;

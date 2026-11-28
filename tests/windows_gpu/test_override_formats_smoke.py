@@ -97,7 +97,7 @@ def assert_picture(stats: dict) -> None:
 
 
 def worker_log_numbers(log: str) -> dict:
-    """Load/warm-up times and the last retained-pinned / peak numbers from the worker log."""
+    """Load times and the last retained-pinned / peak numbers from the worker log."""
     out: dict = {}
     m = re.search(r"pipeline ready in (\d+) ms", log)
     out["pipeline_ready_ms"] = int(m.group(1)) if m else None
