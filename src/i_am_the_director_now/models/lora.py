@@ -19,7 +19,8 @@ in the folder (its id is the file name without the extension)::
 **Detection** (the manifest became optional, :func:`detect`). Every value the manifest does not give
 is read from the file's safetensors header: the ``kind`` (``reference-adapter`` when it carries the MSR
 ``reference_slot_embedding`` tensors; ``reference-sheet`` when its metadata has ``reference_downscale_factor``, as
-Lightricks' IC-LoRAs do; otherwise ``identity`` when it holds LoRA factor pairs only), the ``base_model`` (metadata
+Lightricks' IC-LoRAs do; otherwise ``identity`` when it holds LoRA factor pairs only: without a manifest ``kind`` and
+not trained, a plain video LoRA, :func:`plain_lora`), the ``base_model`` (metadata
 ``iatdn.base_model``, ``modelspec.architecture``, ``ss_base_model_version``, ``model_version``,
 ``ss_sd_model_name``; else "not declared") and the ``trigger`` (``iatdn.trigger``, ``modelspec.trigger_phrase``,
 the most frequent tag of kohya's ``ss_tag_frequency``, or kohya's ``<repeats>_<trigger>`` dataset folder in
@@ -29,7 +30,8 @@ the file and what is missing. The app never writes into the override folders: wh
 its evidence (:attr:`LoraIdentity.detected`) and recorded in the app's own database (``lora_detections``).
 
 At most :data:`~..inference.recipe.LORA_MAX` LoRAs load: one reference adapter, one reference-sheet IC-LoRA
-(``models/reference_sheet.py``) and two identity LoRAs (``recipe.LORA_MAX_PER_KIND``). Folders
+(``models/reference_sheet.py``) and two actor (identity) LoRAs (``recipe.LORA_MAX_PER_KIND``); a plain video LoRA
+counts only towards the total. Folders
 are taken in name order; one over a limit, or one that fails a check, is refused with its reason and the app
 starts without it. A reference-sheet LoRA is an ordinary factor-pair file (no extra tensors); like a reference
 adapter it is fused only into the identity-hold bundle that uses it (``resolver.select_bundle``).
@@ -110,6 +112,25 @@ def person_lora(lora: Any) -> bool:
         pass
     lora_id = getattr(lora, "id", None)
     return path.parent.name == lora_id and (path.parent / "actor.json").is_file()
+
+
+def plain_lora(lora: Any) -> bool:
+    """A plain video LoRA (post-S13 W23, the Owner: "It isn't in training, it's a video lora like the others"): factor
+    pairs whose role nothing declares - no manifest ``kind`` (its detection defaulted to ``identity``) and not a trained
+    (person) LoRA. It is fused into every render like the model's other video LoRAs, is never an actor's (the Cast
+    and the reference slots do not offer it) and does not take an actor LoRA's place in the limits. Its ``kind`` stays
+    ``identity`` (what the detection records; nothing on disk changes). A LoRA whose detection evidence is unknown
+    (built without one) is not plain."""
+    if getattr(lora, "kind", None) != IDENTITY:
+        return False
+    source = dict(getattr(lora, "detected", ()) or ()).get("kind")
+    return source is not None and source != "manifest.toml" and not person_lora(lora)
+
+
+def actor_lora(lora: Any) -> bool:
+    """An actor (identity) LoRA: a trained one, or one whose manifest.toml declares ``kind = "identity"`` (fused only
+    into the segments of the actor it is given to; given to none, into every render unless it is trained)."""
+    return getattr(lora, "kind", None) == IDENTITY and not plain_lora(lora)
 
 # Transformer checkpoint -> model keys (ltx-core LTXV_MODEL_COMFY_RENAMING_MAP and
 # transformer_checkpoint_selection_ops, model_configurator.py:218-233).
@@ -413,7 +434,7 @@ def detect(header: SafetensorsHeader, manifest: dict[str, Any] | None = None) ->
             "\"reference-sheet\""
         )
     else:
-        kind, evidence["kind"] = IDENTITY, "LoRA factor pairs only, no reference metadata (an identity LoRA)"
+        kind, evidence["kind"] = IDENTITY, "LoRA factor pairs only, no reference metadata, no role declared"
     if "base_model" in manifest:
         base_model, evidence["base_model"] = manifest["base_model"], "manifest.toml"
     else:
@@ -513,6 +534,7 @@ class LoraReport:
     manifest: dict[str, Any] | None = None
     format: str | None = None
     kind: str | None = None  # known when the header checks passed (also for one over a limit)
+    plain: bool = False  # W23: a plain video LoRA (:func:`plain_lora`)
 
 
 @dataclass(frozen=True)
@@ -673,12 +695,17 @@ def apply_limits(
         if same_id is not None:
             refused[index] = f"the id {lora.id!r} is taken by the LoRA {same_id.ref}"
             continue
-        same_kind = sum(1 for s in taken if s.kind == lora.kind)
-        if len(taken) >= recipe.LORA_MAX or same_kind >= recipe.LORA_MAX_PER_KIND[lora.kind]:
+        # W23: a plain video LoRA counts only towards the total; the identity limit is the actors' LoRAs'.
+        plain = plain_lora(lora)
+        same_kind = sum(1 for s in taken if s.kind == lora.kind and plain_lora(s) == plain)
+        cap = None if plain else recipe.LORA_MAX_PER_KIND[lora.kind]
+        if len(taken) >= recipe.LORA_MAX or (cap is not None and same_kind >= cap):
+            what = "plain video LoRAs" if plain else f"of kind {lora.kind}"
             refused[index] = (
                 f"over the limit: at most {recipe.LORA_MAX} LoRAs load ("
                 + ", ".join(f"{n} {k}" for k, n in recipe.LORA_MAX_PER_KIND.items())
-                + f"), taken in name order; {len(taken)} already loaded, {same_kind} of kind {lora.kind}"
+                + f"; plain video LoRAs count only towards the {recipe.LORA_MAX}), taken in name order; "
+                + f"{len(taken)} already loaded, {same_kind} {what}"
             )
             continue
         taken.append(lora)
@@ -690,7 +717,7 @@ def apply_limits(
             reports.append((candidate, LoraReport(candidate.name, "rejected", candidate.files, candidate.reason)))
         elif index in refused:
             reports.append((candidate, LoraReport(candidate.name, "rejected", candidate.files, refused[index],
-                                                  kind=lora.kind)))  # fmt: skip
+                                                  kind=lora.kind, plain=plain_lora(lora))))  # fmt: skip
         else:
             manifest = {k: v for k, v in (("base_model", lora.base_model), ("strength", lora.strength),
                                           ("kind", lora.kind), ("trigger", lora.trigger)) if v is not None}  # fmt: skip
@@ -698,7 +725,7 @@ def apply_limits(
             if detected:
                 manifest["detected"] = detected
             reports.append((candidate, LoraReport(candidate.name, "selected", candidate.files, None, manifest,
-                                                  lora.format.descriptor, lora.kind)))  # fmt: skip
+                                                  lora.format.descriptor, lora.kind, plain_lora(lora))))  # fmt: skip
     return tuple(accepted[i] for i in sorted(accepted)), reports
 
 

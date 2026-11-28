@@ -214,11 +214,12 @@ def test_system_loras_of_no_known_role_are_off_until_switched_and_override_ones_
     tmo.write_safetensors(models / "overrides" / "video" / "ltx-2.5" / "lora" / "my-look" / "b.safetensors",
                           {**GOOD, **pair("transformer_blocks.0.attn1.to_k")})  # fmt: skip
     gpu = select_bundle(site.settings, "ltx", picks={})
-    assert [lo.id for lo in gpu.cast_loras] == ["my-look"]  # identity kind: fused per segment cast (post-S13 L1)
+    # Post-S13 W23: no declared role, so a plain video LoRA, fused into every bundle (not per segment cast).
+    assert [lo.id for lo in gpu.loras] == ["my-look"] and gpu.cast_loras == ()
     off = slot(gpu, "lora/ltx-2.5/sys-look")
     assert off.status == ov.OFF and off.reason == ov.SWITCHED_OFF_DEFAULT and off.source == "system"
     on = select_bundle(site.settings, "ltx", picks={"lora-on:ltx-2.5:sys-look": "on"})
-    assert [lo.id for lo in on.cast_loras] == ["my-look", "sys-look"]
+    assert [lo.id for lo in on.loras] == ["my-look", "sys-look"]
 
 
 def test_an_override_lora_of_the_same_name_replaces_the_system_one(site) -> None:  # noqa: F811

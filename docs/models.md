@@ -145,11 +145,13 @@ override). It is never silent: the reason is shown in Models in use and recorded
 example a style LoRA) that **you** installed (`overrides\<kind>\<model>\lora\`, or the old `lora\ltx-2.5\`) is **on by
 default** - an override is used when it is there - and can be switched off; one in the system's folder is off until you
 switch it on. Unsupported formats (LoKr, LoHa, DoRA, ...) stay refused. A video LoRA has one switch; video LoRAs are
-fused when the GPU worker loads, so a switch applies at the next scene start. A video LoRA that is neither Ingredients
-nor MSR is an actor (`identity`) LoRA - a style LoRA too, since its file cannot say otherwise. Given to an actor in the
-*Cast* it is fused only into the segments that actor is in; given to no actor (a style LoRA, say) it is
-fused into every render, as long as its switch is on. A trained LoRA (in a `trained\` folder,
-or whose header or `actor.json` names its actor) is never fused into every render: only its actor's segments use it.
+fused when the GPU worker loads, so a switch applies at the next scene start. A video LoRA of no declared role
+(neither Ingredients nor MSR, no `kind` in a `manifest.toml`, not trained in the app: a style LoRA, say) is a **plain
+video LoRA**: fused into every render while its switch is on, like the model's other LoRAs, and never an actor's (the
+*Cast* does not offer it). An actor (`identity`) LoRA is one the app trained or one whose `manifest.toml` says
+`kind = "identity"`: given to an actor in the *Cast* it is fused only into the segments that actor is in; given to no
+actor, into every render. A trained LoRA (in a `trained\` folder, or whose header or `actor.json` names its actor) is
+never fused into every render: only its actor's segments use it.
 
 **Image LoRAs per use.** An image LoRA has a switch for each use - **Reference sheets**, **Generate**,
 **Fit** and **Hold stills** (the end-frame hold's end pictures) - shown as one row of switches under the LoRA; a use its
@@ -278,8 +280,9 @@ fallback notes, the director fallback, and the previous launch as `last_known_go
 ## LoRAs
 
 A LoRA changes the video transformer a little (for example to keep one person's
-face). Video LoRAs are fused when the GPU worker loads (an actor LoRA only into the segments its actor is in, see
-*Binding an identity LoRA to a person*); each has an on/off switch (and Ingredients and MSR a
+face, or a style). Video LoRAs are fused when the GPU worker loads (a plain video LoRA into every render, an actor
+LoRA only into the segments its actor is in, see *Binding an identity LoRA to a person*); each has an on/off switch
+(and Ingredients and MSR a
 picker when there are several) in *Settings* → *Models*, applied at the next scene start. A video model's LoRAs are
 inside it: drop the `.safetensors` file **directly** into `.local\models\overrides\video\ltx-2.5\lora\` (its name
 without `.safetensors` is its id), or into **its own folder** there:
@@ -297,7 +300,8 @@ The system's own (Ingredients, MSR) are in `.local\models\downloaded\video\ltx-2
 
 **No manifest needed.** The app reads what it needs from the file's header: the **kind** (an MSR reference
 adapter by its `reference_slot_embedding` tensors, an IC-LoRA reference sheet such as Ingredients by its
-`reference_downscale_factor` metadata, otherwise an identity LoRA), the **base model** (header metadata such as
+`reference_downscale_factor` metadata, otherwise LoRA factor pairs of no declared role: a plain video LoRA, unless
+it is trained in the app or its `manifest.toml` says `kind = "identity"`), the **base model** (header metadata such as
 `modelspec.architecture`, kohya's `ss_base_model_version` or `model_version`) and the **trigger** (`modelspec.
 trigger_phrase`, the most frequent tag of kohya's `ss_tag_frequency`, or kohya's `<repeats>_<trigger>` dataset
 folder); the strength is set in the app (see "Strength" below), 1.0 by default. What was detected, and from where, is shown in `diagnostics.models` and kept in
@@ -308,13 +312,15 @@ values:
 ```toml
 base_model = "LTX-2.5 distilled"   # what the LoRA was trained for (reported, not checked)
 strength = 0.8                       # optional fallback; -10 .. 10 (the app's own setting wins)
-kind = "identity"                    # "identity", "reference-adapter" or "reference-sheet"
+kind = "identity"                    # "identity" (an actor's LoRA), "reference-adapter" or "reference-sheet";
+                                     # without it, a LoRA of factor pairs only is a plain video LoRA
 trigger = "ohwx man"                 # the word it was trained with (see "Binding" below)
 source = "https://..."               # provenance
 notes = "..."                        # free text
 ```
 
-- **How many:** at most 4 load: two `identity` LoRAs, one `reference-adapter` and one `reference-sheet`.
+- **How many:** at most 4 load: two actor (`identity`) LoRAs, one `reference-adapter` and one `reference-sheet`;
+  a plain video LoRA counts only towards the 4.
   Folders and files are taken in name order (yours, then the old places, then the system's; a name already taken
   by a higher folder is *replaced*); one more than that
   is refused with the reason and the app starts without it. For the reference adapter and the reference sheet your
@@ -388,7 +394,8 @@ again. The app keeps the value with its model picks in its own database, never i
 
 ### Binding an identity LoRA to a person
 
-A loaded `identity` LoRA can be **bound** to one person of the scene, so that its trigger
+A loaded actor (`identity`) LoRA - trained in the app, or with `kind = "identity"` in its `manifest.toml` - can be
+**bound** to one person of the scene, so that its trigger
 word reaches that person's part of the prompt. Example: a LoRA trained on "Anna" with the
 trigger `ohwx woman`:
 
@@ -426,8 +433,9 @@ triggers so you can type them yourself.
 **Which renders use a LoRA.** LoRAs are loaded at startup (at most two actor LoRAs; a LoRA whose
 switch is off is not loaded), but an actor's LoRA is fused **only into the segments whose cast includes that actor** -
 the actor's slot is in the scene's references and the LoRA is given to the actor: a segment without the actor renders
-without it, and a scene with two such actors uses both. A loaded LoRA you placed and gave to **no** actor is fused
-into **every** render; giving it to an actor in the *Cast* limits it to that actor's segments from the
+without it, and a scene with two such actors uses both. A loaded actor LoRA you placed and gave to **no** actor is
+fused into **every** render (as a plain video LoRA always is); giving it to an actor in the *Cast* limits it to that
+actor's segments from the
 next render, and taking it away makes it apply everywhere again. A trained LoRA without an actor (deleted, taken away,
 or under *LoRAs without an actor*) is used **nowhere**: *Settings* -> *Models* says "not used: given to no actor (give it
 to an actor in the Cast, or restore its actor)"; a scene that still shows a deleted actor's slot no longer fuses it. The bundle each segment rendered with is in its record (`gpu_bundle_id`). Adding or removing an

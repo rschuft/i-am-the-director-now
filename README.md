@@ -201,7 +201,8 @@ use: yourself, people who agreed, or fictional characters.
   (a number field, -10 to 10 with up to 3 decimals, saved on Enter or when you leave it; *Reset* goes back to the
   LoRA's file or 1.00); it stays with the actor
   when the LoRA is retrained, and applies from the next segment. You can also drop your own LoRAs into
-  the model folders; see [docs/models.md](docs/models.md).
+  the model folders; see [docs/models.md](docs/models.md). A LoRA you add without a role (a style LoRA, say) is a
+  plain video LoRA: every render uses it while its switch is on, and it is no actor's.
 
 ## Settings
 

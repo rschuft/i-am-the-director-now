@@ -185,6 +185,9 @@ def test_trained_loras_load_after_the_override_slot_within_the_limits(tmp_path) 
     trained = overrides / "video" / "ltx-2.5" / "trained"  # post-S13 L7
     weights = write_safetensors(tmp_path / "w.safetensors", lora_tensors())
     write_safetensors(overrides / "lora" / "mine" / "mine.safetensors", lora_tensors(), {"iatdn.trigger": "mine"})
+    # An actor LoRA by its manifest (post-S13 W23: one of no declared role is a plain video LoRA, outside the actors'
+    # limit; tests/unit/test_plain_loras.py).
+    (overrides / "lora" / "mine" / "manifest.toml").write_text('kind = "identity"\n', encoding="utf-8")
     for actor in ("actor_00000000000000aa", "actor_00000000000000bb"):
         export.install(trained, actor, export.lora_id_for(actor, 1), weights, _metadata(trigger=actor[-6:], actor=actor))
     hashes = HashCache(tmp_path / "hashes.json")

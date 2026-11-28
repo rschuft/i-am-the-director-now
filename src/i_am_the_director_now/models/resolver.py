@@ -38,7 +38,7 @@ from i_am_the_director_now.models.overrides import (
     unknown_entries,
 )
 from i_am_the_director_now.settings import Settings
-from i_am_the_director_now.models.lora import IDENTITY, REFERENCE_ADAPTER, REFERENCE_SHEET
+from i_am_the_director_now.models.lora import REFERENCE_ADAPTER, REFERENCE_SHEET, actor_lora
 
 TRANSFORMER_SLOT = "transformer"  # the override slot an Ingredients scene does without
 
@@ -123,7 +123,8 @@ def select_bundle(
     part of the bundle id, so with identity hold off the bundle is exactly the one without the adapter folder.
     The Owner's decision: identity LoRAs are loaded (``SelectedBundle.cast_loras``) but fused only
     when named in ``cast_loras`` (the identity LoRAs of a segment's cast actors, :func:`with_cast`); without it the
-    bundle has none, and its id is exactly that of a selection without identity LoRAs.
+    bundle has none, and its id is exactly that of a selection without identity LoRAs. A plain video LoRA (W23,
+    ``models.lora.plain_lora``: no role declared, not trained) is no identity LoRA: it is fused into every bundle.
 
     ``reference_sheet``: the same for the slot's reference-sheet IC-LoRA (the Ingredients
     identity-hold bundle); recorded as ``SelectedBundle.reference_sheet`` either way. At most one of the two
@@ -182,8 +183,10 @@ def select_bundle(
         hashes.save()
     adapters = [lora for lora in loras if lora.kind == REFERENCE_ADAPTER]
     sheets = [lora for lora in loras if lora.kind == REFERENCE_SHEET]
-    cast = tuple(lora for lora in loras if lora.kind == IDENTITY)  # fused per segment cast (with_cast)
-    loras = tuple(lora for lora in loras if lora.kind != IDENTITY)
+    # The actors' LoRAs are fused per segment cast (with_cast); a plain video LoRA (W23: no role declared) is fused into
+    # every bundle like the model's other video LoRAs.
+    cast = tuple(lora for lora in loras if actor_lora(lora))
+    loras = tuple(lora for lora in loras if not actor_lora(lora))
     if not reference_adapter:
         loras = tuple(lora for lora in loras if lora.kind != REFERENCE_ADAPTER)
     if not reference_sheet:
@@ -225,7 +228,7 @@ def with_cast(bundle: SelectedBundle, lora_ids: Iterable[str]) -> SelectedBundle
     wanted = set(lora_ids)
     if not wanted:
         return bundle
-    if any(lora.kind == IDENTITY for lora in bundle.loras):
+    if any(actor_lora(lora) for lora in bundle.loras):
         raise ValueError("with_cast starts from a bundle without identity LoRAs")
     loaded = {lora.id for lora in bundle.cast_loras}
     missing = sorted(wanted - loaded)

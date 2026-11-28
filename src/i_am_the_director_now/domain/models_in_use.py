@@ -66,6 +66,11 @@ CAST_LORA_UNBOUND = ("given to no actor, so it is fused into every render (givin
 USED_BY_EVERY_RENDER = "every render"
 # A trained (person) LoRA no actor has is fused nowhere.
 CAST_LORA_UNBOUND_PERSON = "not used: given to no actor (give it to an actor in the Cast, or restore its actor)"
+# W23 (the Owner: "It isn't in training, it's a video lora like the others"): a LoRA of no declared role is a plain
+# video LoRA, fused into every render; it is never an actor's.
+PLAIN_LORA = "Video LoRA"
+PLAIN_LORA_NOTE = "fused into every render"
+PLAIN_ROLE = "video"
 CAST_LORA_FUSED_NOW = "the GPU worker has it fused now (the current segment's cast)"
 
 
@@ -631,14 +636,22 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
                        and s.slot.rsplit("/", 1)[1] in (lora.id, lora.id + ".safetensors")), None)  # fmt: skip
         path, source = _lora_path(ctx, lora, getattr(report, "source", None) if report is not None else None)
         label = KIND_LABELS.get(lora.kind, lora.kind)
-        if lora.kind == "identity":
+        from i_am_the_director_now.models.lora import plain_lora
+
+        plain = plain_lora(lora)
+        actor = lora.kind == "identity" and not plain
+        if plain:
+            label = f"{PLAIN_LORA} {lora.id}"
+        elif actor:
             name = bound.get(lora.id)
             label = f"Actor LoRA {lora.id}" + (f" (bound to {name})" if name else " (not bound)")
             if lora.trigger:
                 label += f", trigger {lora.trigger!r}"
         is_fused = any(x is lora for x in planned.loras)
         used_by = None
-        if lora.kind == "identity":  # fused only into the segments its actor is in
+        if plain:
+            used_by, notes = [USED_BY_EVERY_RENDER], [PLAIN_LORA_NOTE]
+        elif actor:  # fused only into the segments its actor is in
             from i_am_the_director_now.models.lora import person_lora
 
             name = bound.get(lora.id)
@@ -648,7 +661,7 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
             if (lora.id, lora.sha256) in fused_now:
                 notes.append(CAST_LORA_FUSED_NOW)
         state = "in use"
-        if lora.kind == "identity" and not name and person:
+        if actor and not name and person:
             state = "not used"  # W6: an actor's trained LoRA given to no actor is fused into no render
         if lora.kind in HOLD_MECHANISM_OF_KIND:
             state, notes = _hold_state(lora.kind, is_fused, identity_hold)
@@ -664,14 +677,15 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
             picker = picker_of(pick_report, options, pick_report.slot)
             notes += list(pick_report.notes)
         components_loaded = None if fused is None else (lora.sha256 in fused if is_fused else None)
-        if lora.kind == "identity" and fused is not None:  # fused into the worker's bundle right now
+        if actor and fused is not None:  # fused into the worker's bundle right now
             components_loaded = True if (lora.id, lora.sha256) in fused_now else None
         switch = None
         if report is not None and source != "trained":
             key = LTX_SWITCH + report.slot.rsplit("/", 1)[1]
             switch = _switch(key, True, True, picks, NEXT_SCENE)
         row = _component(f"lora:{lora.id}", label, path, source, state=state, loaded=components_loaded, notes=notes,
-                         move_to=move_to, picker=picker, role=ROLE_NAMES.get(lora.kind, lora.kind),
+                         move_to=move_to, picker=picker,
+                         role=PLAIN_ROLE if plain else ROLE_NAMES.get(lora.kind, lora.kind),
                          strength=float(lora.strength), switch=switch, used_by=used_by)  # fmt: skip
         row["strength_control"] = video_strength_control(picks, lora.id, actors, getattr(lora, "file_strength", None))
         listed.append(row)
@@ -686,7 +700,8 @@ def _lora_components(ctx: ModelsContext, planned: Any, loaded: Any, bound: Mappi
         row = _component(f"refused:{s.slot}", f"LoRA {name}", getattr(s, "where", None) or _slot_path(ctx, s.slot),
                          "trained" if s.slot.startswith("trained/") else (getattr(s, "source", None) or "lora"),
                          state="refused" if s.status == "rejected" else s.status, notes=[s.reason or ""],
-                         move_to=s.move_to, role=ROLE_NAMES.get(s.kind or "", s.kind), switch=switch)  # fmt: skip
+                         move_to=s.move_to, role=PLAIN_ROLE if getattr(s, "plain", False) else ROLE_NAMES.get(
+                             s.kind or "", s.kind), switch=switch)  # fmt: skip
         if s.status == "off":  # W12: its strength can be set before it is switched on
             file = (s.manifest or {}).get("strength")
             row["strength_control"] = video_strength_control(picks, name.removesuffix(".safetensors"), actors,

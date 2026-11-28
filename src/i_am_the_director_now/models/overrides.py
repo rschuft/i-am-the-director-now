@@ -114,6 +114,7 @@ from i_am_the_director_now.models.lora import (
     apply_limits,
     collect_loras,
     lora_dir,
+    plain_lora,
     transformer_model_keys,
     with_strength,
 )
@@ -282,6 +283,7 @@ class SlotReport:
     chosen: str | None = None
     notes: tuple[str, ...] = ()
     kind: str | None = None
+    plain: bool = False  # W23: a plain video LoRA (models.lora.plain_lora): no role declared, never an actor's
     move_to: str | None = None
     # The folder of the entry used as the page shows it, its source (system | override | lora | trained) and
     # each candidate (name, shown path, source) a picker offers.
@@ -309,6 +311,8 @@ class SlotReport:
             data["notes"] = list(self.notes)
         if self.kind is not None:
             data["kind"] = self.kind
+        if self.plain:
+            data["plain"] = True
         if self.move_to is not None:
             data["move_to"] = self.move_to
         return data
@@ -725,14 +729,14 @@ def select_lora_slot(
             reports.append(SlotReport(f"{c.group}/{c.name}", OFF, c.files,
                                       SWITCHED_OFF_DEFAULT if by_default else SWITCHED_OFF,
                                       {"strength": c.lora.file_strength},  # type: ignore[union-attr]  # W12: its file's
-                                      kind=c.lora.kind,  # type: ignore[union-attr]
+                                      kind=c.lora.kind, plain=plain_lora(c.lora),  # type: ignore[union-attr]
                                       move_to=legacy_lora_move(models, folder, c.name, c.lora.kind),  # type: ignore[union-attr]
                                       where=layout.shown(folder.path / c.name, models), source=folder.source))  # fmt: skip
         loras, entries = apply_limits(candidates, (), kind_picks)
         for candidate, e in entries:
             folder = where[id(candidate)]
             reports.append(SlotReport(f"{candidate.group}/{e.name}", SELECTED if e.status == "selected" else REJECTED,
-                                      e.files, e.reason, e.manifest, format=e.format, kind=e.kind,
+                                      e.files, e.reason, e.manifest, format=e.format, kind=e.kind, plain=e.plain,
                                       move_to=legacy_lora_move(models, folder, candidate.name, e.kind),
                                       where=layout.shown(folder.path / candidate.name, models),
                                       source=folder.source))  # fmt: skip
@@ -765,7 +769,7 @@ def select_lora_slot(
         added, entries = apply_limits(more, loras)
         loras = (*loras, *added)
         reports += [SlotReport(f"trained/{e.name}", SELECTED if e.status == "selected" else REJECTED, e.files, e.reason,
-                               e.manifest, format=e.format, kind=e.kind, source=TRAINED_SLOT,
+                               e.manifest, format=e.format, kind=e.kind, plain=e.plain, source=TRAINED_SLOT,
                                where=trained_where.get(id(c))) for c, e in entries]  # fmt: skip
     # W12: a strength set in the app (``lora-strength:ltx-2.5:<id>``; an actor's is written there by the app) wins
     # over the file's; the GPU worker selects with the same picks, so it fuses exactly that value.
