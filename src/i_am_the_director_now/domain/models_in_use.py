@@ -399,6 +399,40 @@ def is_ingredients(bundle: Any) -> bool:
     return sheet is not None and any(lora is sheet for lora in getattr(bundle, "loras", ()))
 
 
+LORA_PART = "lora:"  # a scene part kind for a LoRA: "lora:<its kind>", "lora:video" for a plain video LoRA
+
+
+def part_label(kind: str) -> str:
+    """The Settings > Models label of a scene part kind (:func:`scene_parts`): a video part's row label ("Text encoder"),
+    a LoRA's ("Video LoRA", "Ingredients IC-LoRA", ...)."""
+    if kind.startswith(LORA_PART):
+        lora_kind = kind[len(LORA_PART):]
+        return PLAIN_LORA if lora_kind == PLAIN_ROLE else KIND_LABELS.get(lora_kind, lora_kind)
+    return ROLE_LABELS.get(kind, kind)
+
+
+def scene_parts(bundle: Any) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """W25 (the Owner: "The history says 'Video model: default model' but my settings say the override is in place and
+    used"): what a scene's bundle is made of, recorded when the scene starts. The video model whose parts it renders
+    (Settings' "Video model <name>"; the system model when none was selected) and each of the user's own files it
+    includes, as ``(kind, name)`` in Settings' order: every part file from the overrides tree (kind: its slot,
+    "text_encoder"; name: its file name), then every LoRA fused into it that is not a system download (kind:
+    ``lora:<kind>``; name: its id). A cast actor's LoRA is fused per segment, not into the scene's bundle."""
+    from i_am_the_director_now.models.lora import plain_lora
+    from i_am_the_director_now.models.overrides import LTX_SLOTS, OVERRIDE
+
+    slot_of = {role: slot for slot, role in LTX_SLOTS.items()}
+    parts = [(slot_of.get(f.role, f.role), Path(f.path).name) for f in getattr(bundle, "identity", ())
+             if f.source == OVERRIDE]  # fmt: skip
+    for lora in getattr(bundle, "loras", ()):
+        report = next((s for s in getattr(bundle, "slots", ()) if s.status == "selected" and "/" in s.slot
+                       and s.slot.rsplit("/", 1)[1] in (lora.id, lora.id + ".safetensors")), None)  # fmt: skip
+        if getattr(report, "source", None) == layout.SYSTEM:
+            continue  # downloaded with the app (the Ingredients IC-LoRA, the MSR adapter)
+        parts.append((LORA_PART + (PLAIN_ROLE if plain_lora(lora) else lora.kind), lora.id))
+    return getattr(bundle, "model", None) or layout.SYSTEM_VIDEO_MODEL, tuple(parts)
+
+
 def _bundle_files(bundle: Any) -> dict[str, Any]:
     from i_am_the_director_now.models.overrides import LTX_SLOTS
 

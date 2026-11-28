@@ -100,7 +100,7 @@ export interface IdentityHold {
   mechanisms?: HoldMechanism[];
   caveat?: string | null; // the mechanism's measured limitation; null: the I5 caveat
   reference_sheet?: { id: string; sha256: string; method: string } | null;
-  official_note?: string | null; // why Ingredients scenes start on the default model (null: they do not)
+  official_note?: string | null; // why Ingredients scenes start without it, on the other scenes' model (null: they do not)
 }
 
 /** Hold opening look: each segment's overall brightness and colour held to the scene's look. */

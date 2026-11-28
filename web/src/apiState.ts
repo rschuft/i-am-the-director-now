@@ -104,7 +104,19 @@ export interface SceneModelView {
   ingredients: boolean; // the scene uses Ingredients (on the official LTX transformer)
   wanted: boolean; // Ingredients was on when the scene started
   reason: string | null; // why a wanted Ingredients was released
-  note: string | null; // what the page says about it (null: nothing, the default model as always)
+  note: string | null; // what the page says about it (null: nothing, the scene's usual model as always)
+  // W25: what the bundle was made of when the scene started, in Settings > Models' names. null (or absent): the
+  // scene's record does not say (an earlier build's scene).
+  video_model?: string | null; // the video model whose parts it renders ("ltx-2.5")
+  overrides?: SceneModelPart[] | null; // the user's own files it included ([]: none)
+  overrides_text?: string | null; // the same as one plain list ("text encoder my-te.safetensors, video LoRA x")
+}
+
+/** One of the user's own files a scene's bundle included. */
+export interface SceneModelPart {
+  kind: string; // a video part ("text_encoder") or "lora:<kind>"
+  name: string;
+  label: string; // its Settings > Models label ("Text encoder", "Video LoRA")
 }
 
 /** How a redo made a take. */

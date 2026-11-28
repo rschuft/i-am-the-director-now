@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 
 import type { SceneModelView } from "./api";
-import { OTHER_FILES_TEXT, historyModelIds, historyModelLine, sceneModelNotice } from "./sceneModelRules";
+import {
+  NO_OVERRIDES_TEXT,
+  OTHER_FILES_TEXT,
+  UNRECORDED_TEXT,
+  historyModelIds,
+  historyModelLine,
+  modelName,
+  sceneModelNotice,
+} from "./sceneModelRules";
 
 const official: SceneModelView = {
   bundle_id: "ltx25-distilled@5ee7c0ffee00",
@@ -17,7 +25,7 @@ const released: SceneModelView = {
   ingredients: false,
   wanted: true,
   reason: "the official LTX transformer is not installed or does not verify",
-  note: "Ingredients is off for this scene: the official LTX transformer is not installed or does not verify. It renders on the default model.",
+  note: "Ingredients is off for this scene: the official LTX transformer is not installed or does not verify. It renders on the video model of the scenes without Ingredients.",
 };
 const plain: SceneModelView = { ...released, wanted: false, reason: null, note: null };
 
@@ -33,7 +41,7 @@ describe("scene model", () => {
     const opening = { kind: "seeded_opening", gpu_bundle_id: official.bundle_id, scene_model: official } as const;
     expect(historyModelLine(opening)).toBe("Video model: official LTX transformer (Ingredients)");
     expect(historyModelLine({ kind: "literal_anchor", gpu_bundle_id: released.bundle_id, scene_model: released })).toBe(
-      "Video model: default model · Ingredients released: the official LTX transformer is not installed or does not verify",
+      `Video model: ${UNRECORDED_TEXT} · Ingredients released: the official LTX transformer is not installed or does not verify`,
     );
     expect(historyModelLine({ kind: "continuation", gpu_bundle_id: official.bundle_id, scene_model: official })).toBeNull();
     const own = { kind: "continuation", gpu_bundle_id: "ltx25-distilled@feedfacecafe", scene_model: plain } as const;
@@ -44,5 +52,53 @@ describe("scene model", () => {
     expect(historyModelIds(opening)).toBe("Scene: ltx25-distilled@5ee7c0ffee00");
     expect(historyModelIds(own)).toBe("Scene: ltx25-distilled@0123456789ab\nThis segment: ltx25-distilled@feedfacecafe");
     expect(historyModelIds({ kind: "continuation", gpu_bundle_id: official.bundle_id, scene_model: official })).toBeNull();
+  });
+});
+
+// W25: what the bundle was made of when the scene started, as the server recorded it (Settings > Models' names).
+const parts = [
+  { kind: "text_encoder", name: "my-te.safetensors", label: "Text encoder" },
+  { kind: "lora:video", name: "sunbeam-2-base", label: "Video LoRA" },
+];
+const listed = "text encoder my-te.safetensors, video LoRA sunbeam-2-base";
+const withOverrides: SceneModelView = { ...plain, video_model: "ltx-2.5", overrides: parts, overrides_text: listed };
+const withoutOverrides: SceneModelView = { ...plain, video_model: "ltx-2.5", overrides: [], overrides_text: "" };
+
+describe("what a scene rendered on (W25)", () => {
+  it("names the video model and the overrides the scene's bundle included, never 'default'", () => {
+    const line = historyModelLine({ kind: "seeded_opening", gpu_bundle_id: plain.bundle_id, scene_model: withOverrides });
+    expect(line).toBe("Video model: ltx-2.5 · your overrides: text encoder my-te.safetensors, video LoRA sunbeam-2-base");
+    expect(line).not.toMatch(/default/i);
+    expect(historyModelLine({ kind: "literal_anchor", gpu_bundle_id: null, scene_model: withoutOverrides })).toBe(
+      `Video model: ltx-2.5 · ${NO_OVERRIDES_TEXT}`,
+    );
+    // The bundle ids stay in the Details disclosure.
+    expect(historyModelIds({ kind: "seeded_opening", gpu_bundle_id: plain.bundle_id, scene_model: withOverrides })).toBe(
+      `Scene: ${plain.bundle_id}`,
+    );
+  });
+
+  it("keeps an Ingredients scene's words and adds the overrides its bundle kept", () => {
+    const kept = { ...official, video_model: "ltx-2.5", overrides: parts, overrides_text: listed };
+    expect(modelName(kept)).toBe(`official LTX transformer (Ingredients) · your overrides kept: ${listed}`);
+    expect(modelName({ ...official, video_model: "ltx-2.5", overrides: [], overrides_text: "" })).toBe(
+      "official LTX transformer (Ingredients)",
+    );
+    expect(modelName(official)).toBe("official LTX transformer (Ingredients)"); // an earlier build's record
+  });
+
+  it("says a scene of an earlier build does not list its overrides, without claiming the default", () => {
+    for (const old of [plain, { ...plain, overrides: null, overrides_text: null }]) {
+      const line = historyModelLine({ kind: "seeded_opening", gpu_bundle_id: plain.bundle_id, scene_model: old });
+      expect(line).toBe(`Video model: ${UNRECORDED_TEXT}`);
+      expect(line).not.toMatch(/default/i);
+    }
+  });
+
+  it("names the files in a released scene's line too", () => {
+    const why = { ...withOverrides, wanted: true, reason: released.reason };
+    expect(historyModelLine({ kind: "seeded_opening", gpu_bundle_id: plain.bundle_id, scene_model: why })).toBe(
+      `Video model: ltx-2.5 · your overrides: ${listed} · Ingredients released: ${released.reason}`,
+    );
   });
 });

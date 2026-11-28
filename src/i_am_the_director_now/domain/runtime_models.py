@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -114,6 +115,18 @@ class ModelsMixin:
             if problem:
                 return scene_models.released(default, problem)
         return scene_models.SceneModel(official, scene_models.OFFICIAL, True, True)
+
+    def _with_parts(self, model: scene_models.SceneModel) -> scene_models.SceneModel:
+        """``model`` with what its bundle is made of (W25: the video model and the user's files it includes), taken
+        from the selection that made the bundle; unchanged (not recorded) when this runtime knows no such selection."""
+        from i_am_the_director_now.domain.models_in_use import scene_parts
+
+        ctx = self.models_context
+        bundle = None if ctx is None else ctx.bundles.get(model.bundle_id)
+        if bundle is None:
+            return model
+        video_model, overrides = scene_parts(bundle)
+        return dataclasses.replace(model, video_model=video_model, overrides=overrides)
 
     def scene_model_view(self) -> dict[str, Any] | None:
         """The current scene's bundle choice as the page shows it (None: no scene, or an earlier build's scene)."""

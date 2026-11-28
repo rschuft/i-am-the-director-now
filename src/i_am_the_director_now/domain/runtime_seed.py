@@ -112,7 +112,7 @@ class SeedMixin:
             if not isinstance(hold, bool):
                 raise SubmissionRejected("the scene's Preserve styling switch is on or off")
             applied = self._apply_model_picks()  # a video-model pick applies at the scene start
-            chosen = self._choose_scene_model()  # may check the official files (outside the lock)
+            chosen = self._with_parts(self._choose_scene_model())  # may check the official files (outside the lock)
             with self._lock:
                 switch = None
                 if chosen.bundle_id != self._coordinator.snapshot().gpu_bundle_id or applied:

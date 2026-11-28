@@ -376,7 +376,7 @@ function IdentityHoldSection({ hold, onChanged }: { hold: IdentityHold | null; o
       )}
       {hold?.mechanism === "ingredients" && hold.official_note && (
         <p className="field-note" data-testid="identity-hold-official">
-          Ingredients scenes start on the default model without it: {hold.official_note}.
+          Ingredients scenes start without it, on the video model the other scenes use: {hold.official_note}.
         </p>
       )}
       {available && hold?.reload_note && (

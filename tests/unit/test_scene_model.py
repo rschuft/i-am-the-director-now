@@ -144,7 +144,8 @@ def test_the_scene_model_record_round_trips_and_says_what_the_page_shows() -> No
         assert scene_models.SceneModel.from_json(json.loads(json.dumps(model.to_json()))) == model
     assert scene_models.note(official) == scene_models.OFFICIAL_NOTE
     assert scene_models.note(released) == ("Ingredients is off for this scene: the official LTX transformer is not "
-                                           "installed or does not verify. It renders on the default model.")  # fmt: skip
+                                           "installed or does not verify. It renders on the video model of the scenes "
+                                           "without Ingredients.")  # fmt: skip
     assert scene_models.note(default) is None and scene_models.view(None) is None
     assert scene_models.SceneModel.from_json(None) is None and scene_models.SceneModel.from_json({"x": 1}) is None
     with pytest.raises(ValueError):
@@ -170,7 +171,8 @@ def test_a_default_scene_is_recorded_with_its_bundle_and_never_switches(site: Si
     site.published(rt.submit_instruction("pours the wine"))
     assert site.session_model(opening.epoch) == scene_models.SceneModel(GPU, scene_models.DEFAULT, False)
     assert rt.scene_model_view() == {"bundle_id": GPU, "model": "default", "ingredients": False, "wanted": False,
-                                     "reason": None, "note": None}  # fmt: skip
+                                     "reason": None, "note": None, "video_model": None, "overrides": None,
+                                     "overrides_text": None}  # fmt: skip
     assert site.renderer.switches == [] and all(r.model_bundle_id == GPU for r in site.renderer.requests)
     assert not any(e.kind.startswith("gpu.bundle") for e in rt.events_after(0))
     assert "model_switch" not in opening.recipe
