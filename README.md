@@ -111,7 +111,8 @@ missing it says which script fixes it and does not start.
 
 The console prints `... is ready at http://127.0.0.1:8765/` once the director is ready: about 65 s on
 the first start. The video model is not loaded until something needs it, so a first *Fit* or *Generate*
-has the GPU and the memory to itself. The first segment of a run (and the first after a model switch)
+has the GPU and the memory to itself, and after a *Fit*, *Generate*, reference sheet or training the video
+model is not loaded again until a segment needs it. The first segment of a run (and the first after a model switch)
 loads the video model first: its progress says *loading the video model…* with the time so far, and that
 segment takes about 40 s longer than the ones after it.
 
