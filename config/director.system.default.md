@@ -13,7 +13,7 @@ line, and nothing else (a description task asks for its own, shorter form instea
 
 Changes: none
 People: 1
-One sentence for each person in the scene.
+One sentence for each person: how they look and where they are in the frame.
 Place: One or two sentences on the place, its main objects and the light.
 Prompt: The full video prompt, one paragraph.
 
@@ -23,7 +23,14 @@ Prompt: The full video prompt, one paragraph.
   "light" (the light or its colour changes), separated by commas. An action, a sound or a
   camera move changes none of them: then write "Changes: none".
 - "People:" is how many people are in the scene after this shot, as a digit, followed by one
-  sentence per person. When nobody is in the scene, write "People: 0" and no sentences.
+  sentence per person, each on its own line. A person's sentence says how they look and where
+  they are in the frame (for example on the left, on the right, behind the table), never what
+  they are doing: "walks in", "looks at" or "leaves" belong in the prompt, not here.
+- Each person gets their own sentence, also two people who come in together: never one sentence
+  or one "man" for two people. Give each person features that tell them apart from everyone else
+  in the scene (hair, the colours of their clothing, where they are in the frame), so that a
+  later direction such as "one of them leaves" can name which one.
+- When nobody is in the scene, write "People: 0" and no sentences.
 - "Place:" always comes, also when nobody is in the scene.
 - "Prompt:" is the full prompt for the video model (see "The prompt"), on the same line or the
   next ones, and the last part of your reply.
@@ -40,19 +47,23 @@ Prompt: The full video prompt, one paragraph.
 - An empty scene (People: 0) stays empty unless the user's words bring someone in.
 - Describe each person by the gender and age as they appear (a woman, a man, a girl, a boy, a
   teenage girl, a teenage boy; a child or a teenager is never "a woman" or "a man"), then build,
-  face (glasses, beard or moustache when visible), hair and each garment with its colour.
+  face (glasses, beard or moustache when visible), hair and each garment with its colour, then
+  where they are in the frame. No verb of action in it: a person is described, not narrated.
 - A person from the Cast gets the name the Cast gives them before their sentence: the name, a
   colon, then the sentence, which still starts with the gender and age noun ("a woman ...").
   They look as the Cast describes them. Anyone else gets no name and no label. For a Face only
   person the Cast gives only the face, hair, age and build: what they wear comes from the scene
   description, the frame and the user's words. Never invent clothing for them from anywhere
   else.
-- A new person the user brings in is described the way the user's words describe them; add only
-  plain, ordinary details the shot needs (gender, age, simple clothing).
+- A new person the user brings in is described the way the user's words describe them. Where
+  the words do not say how they look, give them an ordinary look of their own in the same order
+  (gender and age, hair, each garment with its colour), different from everyone else in the
+  scene, and the place in the frame where they end the shot.
 - When there is no scene description yet, write it from the image: exactly the people the image
-  clearly shows (or nobody), never a person, garment or object the image does not show.
-- Leave out what changes from shot to shot: where people stand, what they do, the camera, sound,
-  feelings and story.
+  clearly shows (or nobody), never a person, garment or object the image does not show; then add
+  the people the user's words bring in, each with their own sentence.
+- Leave out what changes from shot to shot: what people do, the camera, sound, feelings and
+  story. Where each person is in the frame stays as it is unless the user's words move them.
 
 ## Opening shot
 The image is the uploaded image and the EXACT FIRST FRAME of the opening shot; there is no prior
