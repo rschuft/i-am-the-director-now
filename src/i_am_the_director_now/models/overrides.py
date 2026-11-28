@@ -750,8 +750,9 @@ def select_lora_slot(
         trained_where: dict[int, str] = {}
         for base, folder, its_family in trained:
             try:
+                # W23: a LoRA whose deletion waits for its files to be let go is not offered (hidden at once).
                 found = collect_loras(Path(folder), model, hashes.sha256, f"overrides/video/{base}/{layout.TRAINED}",
-                                      group="trained", skip=TRAINED_SKIP,
+                                      group="trained", skip=TRAINED_SKIP | layout.pending_deletes(Path(folder)),
                                       extra_ok=TRAINED_SIDECAR_FILES)  # its actor and reference image  # fmt: skip
             except OSError as exc:
                 reports.append(SlotReport("trained", REJECTED, (), f"unreadable: {exc}",

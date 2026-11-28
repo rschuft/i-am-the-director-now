@@ -14,6 +14,7 @@ import {
   type TrainingJob,
 } from "./api";
 import {
+  deleteActorText,
   loraStatusText,
   loraUseText,
   newestFirst,
@@ -231,6 +232,9 @@ export function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScen
         <span className="cast-actions">
           {confirmDelete ? (
             <>
+              <span className="field-note" data-testid="cast-delete-question">
+                {deleteActorText(actor.name)}
+              </span>
               <button
                 type="button"
                 className="secondary small danger"

@@ -289,16 +289,19 @@ class CastLibrary:
             self.rows.update_actor(actor_id, {"lora_id": lora_id, "lora_training": 0})
             return self.actor_view(actor_id)
 
-    def delete_actor(self, actor_id: str) -> None:
+    def delete_actor(self, actor_id: str) -> str | None:
+        """Delete the actor, their photos and folder; returns the id of the LoRA they had (their trained LoRAs are the
+        training runner's to delete, ``TrainingRunner.actor_deleted``)."""
         with self._lock:
             self._check_open()
-            self._actor_row(actor_id)
+            row = self._actor_row(actor_id)
             for photo in self.rows.photos(actor_id):
                 self._status.pop(photo["photo_id"], None)
             self.rows.delete_actor(actor_id)
             folder = self.root / actor_id
             if folder.resolve().is_relative_to(self.root.resolve()) and folder != self.root:
                 shutil.rmtree(folder, ignore_errors=True)
+            return row["lora_id"] or None
 
     # -- photos -------------------------------------------------------------------------------
 

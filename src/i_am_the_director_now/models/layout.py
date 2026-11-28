@@ -138,6 +138,24 @@ def trained_dir(models: Path, model: str = TRAINING_BASE) -> Path:
     return model_dir(models, OVERRIDE, VIDEO, model) / TRAINED
 
 
+# Post-S13 W23: the trained LoRAs whose deletion was asked for but waits for their files to be let go (a render or a
+# GPU worker still holds one), ``<trained>\.staging\pending-delete.json`` (``training/export.py`` writes it): hidden
+# from every listing of the trained folder until they are gone.
+PENDING_DELETES = "pending-delete.json"
+
+
+def pending_deletes(trained: Path) -> frozenset[str]:
+    """The names of the LoRA folders of ``trained`` whose deletion is pending (lower case; none when unreadable)."""
+    import json
+
+    try:
+        data = json.loads((Path(trained) / TRAINED_STAGING / PENDING_DELETES).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return frozenset()
+    entries = data.get("pending") if isinstance(data, dict) else None
+    return frozenset(str(e).lower() for e in entries or () if isinstance(e, str) and "/" not in e and "\\" not in e)
+
+
 def training_dir(models: Path, model: str = TRAINING_BASE) -> Path:
     """The training-only checkpoint folder of video model ``model`` (Owner decision 2026-11-25:
     ``.local\\models\\training-dev\\`` moved into the system model): ``downloaded\\video\\<model>\\training\\``. A system

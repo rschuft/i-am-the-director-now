@@ -48,6 +48,7 @@ from i_am_the_director_now.imagegen.start_jobs import ROOT_DIR as PREVIEWS_DIR
 from i_am_the_director_now.media.export import EXPORT_DIR
 from i_am_the_director_now.media.reference_sheet import SHEETS_DIR
 from i_am_the_director_now.media.stream import REMUX_DIR
+from i_am_the_director_now.models import layout
 from i_am_the_director_now.training import backgrounds, export
 
 TRAINING_LEFTOVERS, RETIRED_LORAS, PREVIEWS_CACHES = "training-leftovers", "retired-loras", "previews-caches"
@@ -180,7 +181,9 @@ def _sum(*sizes: tuple[int, int]) -> tuple[int, int]:
 def measure(places: Places, *, scenes: int) -> list[dict[str, Any]]:
     """Every category with its size (bytes, files), its count in its own unit and its cleanup action (or None)."""
     p = places
-    trained = _dirs(p.trained, skip=(export.RETIRED, export.TRAINED_STAGING))
+    deleting = layout.pending_deletes(p.trained)  # W23: deleted on request, waiting for its files to be let go
+    trained = [d for d in _dirs(p.trained, skip=(export.RETIRED, export.TRAINED_STAGING))
+               if d.name.lower() not in deleting]  # fmt: skip
     sheets, remux = walk(p.sheets), walk(p.remux)
     return [
         _category("scenes", "Scenes", "The scenes' videos, images and end pictures.",

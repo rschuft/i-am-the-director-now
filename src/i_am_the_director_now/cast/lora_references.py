@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.cast import geometry as geo
+from i_am_the_director_now.models.layout import pending_deletes
 
 SIDECAR, PHOTO_FILE, CROP_FILE = "actor.json", "reference.png", "reference-crop.png"
 SCHEMA = "iatdn-lora-actor.v1"
@@ -262,9 +263,10 @@ class LoraStore:
         except OSError:
             return []
         out = []
+        deleting = pending_deletes(self.trained)  # W23: deleted on request, waiting for its files: never listed
         for folder in folders:
             lora_id = folder.name
-            if not _ID_RE.match(lora_id) or lora_id.lower() in (RETIRED, STAGING) or \
+            if not _ID_RE.match(lora_id) or lora_id.lower() in (RETIRED, STAGING) or lora_id.lower() in deleting or \
                     not (folder / f"{lora_id}.safetensors").is_file():  # fmt: skip
                 continue
             meta = self.header(lora_id)

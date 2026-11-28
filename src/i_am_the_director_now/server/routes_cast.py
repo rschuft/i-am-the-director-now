@@ -53,7 +53,9 @@ def register(app: FastAPI, context: RouteContext) -> None:
         view = rt.cast_view() if getattr(rt, "cast_view", None) is not None else None
         return {"available": False} if view is None else {"available": True, **view}
 
-    def _cast_change(change: Callable[[], Any]) -> JSONResponse:
+    def _cast_change(change: Callable[[], Any], *, reselect: Callable[[], bool] | None = None) -> JSONResponse:
+        """``reselect``: after the change, whether the models must be selected again even with the same picks (W23: a
+        deleted actor's trained LoRA left the trained folder)."""
         from i_am_the_director_now.cast.library import CastRejected
 
         cast_library()
@@ -69,7 +71,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
             raise HTTPException(503, "the scene runtime is not running") from None
         follow = getattr(runtime(), "cast_loras_changed", None)  # W12: an actor's strength follows their LoRA
         if follow is not None:
-            follow()
+            follow(force=True) if reselect is not None and reselect() else follow()
         return _json(cast_body())
 
     @app.get("/api/cast")
@@ -101,17 +103,19 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
         runner = getattr(runtime(), "training", None)
         sheets = getattr(runtime(), "sheets", None)
+        deleted: list[str] = []
 
         def change() -> None:
             if runner is not None and runner.training_actor() == actor_id:
                 raise CastRejected("this actor's LoRA is training; cancel the training first")
             if sheets is not None and sheets.sheet_actor() == actor_id:
                 raise CastRejected("this actor's reference sheet is being made; cancel it first")
-            cast_library().delete_actor(actor_id)
-            if runner is not None:
-                runner.actor_deleted(actor_id)
+            lora_id = cast_library().delete_actor(actor_id)
+            if runner is not None:  # W23: their trained LoRAs are deleted now (hidden at once when in use)
+                removed, pending = runner.actor_deleted(actor_id, lora_id)
+                deleted.extend((*removed, *pending))
 
-        return _cast_change(change)
+        return _cast_change(change, reselect=lambda: bool(deleted))
 
     @app.post("/api/cast/actors/{actor_id}/train")
     def train_actor(actor_id: str, body: TrainBody | None = None) -> JSONResponse:

@@ -336,18 +336,20 @@ class ModelsMixin:
         _startup_log.info("model picks applied at a scene start: GPU bundle %s", selection.bundle_id)
         return True
 
-    def _apply_strengths(self, why: str) -> bool:
+    def _apply_strengths(self, why: str, *, force: bool = False) -> bool:
         """W12: a LoRA strength set in the app applies from the next segment. The GPU models are selected again with
         the adopted picks and every strength as set now (a pending pick stays pending until the next scene start), the
         new bundle and its variants are adopted (the old ones stay known, so a render still running on them finishes
         with its strength), and the coordinator renders the next segment on the new bundle (``GpuBundleRequested``:
         applied when no transaction is active; the GPU client switches the worker before that render). A failed
-        selection keeps the current models (logged; the next scene start selects again). Returns whether it applied."""
+        selection keeps the current models (logged; the next scene start selects again). ``force`` (W23): select
+        again with the same picks too (a deleted actor's trained LoRA left the trained folder). Returns whether it
+        applied."""
         ctx = self.models_context
         if ctx is None or ctx.reselect is None:
             return False
         picks = ctx.strength_picks()
-        if picks == ctx.adopted_picks:
+        if picks == ctx.adopted_picks and not force:
             return False
         previous_plain, previous_picks = self._plain_bundle, dict(ctx.adopted_picks)
         try:
@@ -372,9 +374,11 @@ class ModelsMixin:
         _startup_log.info("LoRA strength applied from the next segment: GPU bundle %s (%s)", target, why)
         return True
 
-    def cast_loras_changed(self) -> bool:
+    def cast_loras_changed(self, *, force: bool = False) -> bool:
         """W12: after a Cast change: an actor's LoRA strength follows the LoRA the actor has now (from the next
-        segment), and the strength of an actor that no longer exists is forgotten. Returns whether it applied."""
+        segment), and the strength of an actor that no longer exists is forgotten. ``force`` (W23: a deleted actor's
+        trained LoRA was deleted): the models are selected again even with the same picks, so the deleted LoRA is no
+        longer loaded or offered. Returns whether it applied."""
         ctx = self.models_context
         rows = getattr(getattr(self.cast, "rows", None), "actors", None)
         if ctx is None or rows is None:
@@ -392,7 +396,7 @@ class ModelsMixin:
                         and k[len(model_picks.ACTOR_STRENGTH_PREFIX):] not in actors]  # fmt: skip
                 if gone:
                     ctx.save_picks({k: v for k, v in stored.items() if k not in gone})
-        return self._apply_strengths("an actor's LoRA changed")
+        return self._apply_strengths("an actor's LoRA deleted" if force else "an actor's LoRA changed", force=force)
 
     def set_lora_strength(self, key: str, value: Any) -> dict[str, Any]:
         """W12: store (``value``) or remove (None: "Reset") a LoRA strength set in the app, checked against the range

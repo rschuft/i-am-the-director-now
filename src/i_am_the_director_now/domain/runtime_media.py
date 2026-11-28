@@ -162,3 +162,19 @@ class MediaMixin:
                 self._collect("timer")
                 if self._deleted_pending:
                     self._deleted_pending = self._still_retiring(self._deleted_pending)
+            self._finish_lora_deletes()
+
+    def _finish_lora_deletes(self) -> None:
+        """W23: the trained LoRAs deleted while their files were in use go as soon as the files are let go (a render
+        or the GPU worker held them); they stay hidden meanwhile. A failure is reported, never fatal."""
+        finish = getattr(getattr(self, "training", None), "finish_deletes", None)
+        if finish is None:
+            return
+        try:
+            removed, _ = finish()
+        except Exception as exc:  # noqa: BLE001 - retried at the next tick and at the next start
+            self.faults.append(f"deleting trained LoRAs: {type(exc).__name__}: {exc}"[:1000])
+            return
+        if removed:
+            logging.getLogger("i_am_the_director_now.media").info("deleted %d trained LoRA folder(s) let go",
+                                                                   len(removed))  # fmt: skip

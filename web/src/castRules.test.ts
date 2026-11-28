@@ -41,6 +41,7 @@ import {
   triggerProblem,
   upscaled,
   viewControl,
+  deleteActorText,
 } from "./castRules";
 
 describe("where and how an actor is used next", () => {
@@ -209,6 +210,16 @@ describe("cast texts", () => {
 });
 
 // --- training and the caption fix --------------------------------------------------
+
+describe("deleting an actor (W23)", () => {
+  it("asks in plain words and says the trained LoRA goes for good", () => {
+    const text = deleteActorText("Wren");
+    expect(text.startsWith("Delete Wren?")).toBe(true);
+    expect(text).toContain("any LoRA the app trained for them are deleted from this PC");
+    expect(text).toContain("cannot be undone");
+    expect(text).not.toMatch(/restore/i);
+  });
+});
 
 describe("actor LoRA training", () => {
   const job = {

@@ -375,6 +375,16 @@ export function loraReferenceText(
   return `Reference image of LoRA ${loraId}, ${where}. ${use}`;
 }
 
+/** Delete actor's question (post-S13 W23, the Owner: "removal by asking for deletion should work"): what goes, in
+ * plain words. Their trained LoRA is really deleted (never a "LoRA without an actor" to restore afterwards); a LoRA
+ * you added yourself is never deleted. */
+export function deleteActorText(name: string): string {
+  return (
+    `Delete ${name}? Their photos and any LoRA the app trained for them are deleted from this PC. ` +
+    "This cannot be undone."
+  );
+}
+
 /** A LoRA without an actor: what restoring it gives, or whose it is. */
 export function orphanLoraText(l: { name: string | null; restore_name: string; reference: unknown; sidecar: string; owner: { name: string } | null }): string {
   if (l.owner) return `Belongs to ${l.owner.name}: choose it in ${l.owner.name}'s LoRA list.`;

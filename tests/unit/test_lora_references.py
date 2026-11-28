@@ -340,11 +340,12 @@ def test_an_actor_deleted_on_purpose_does_not_come_back(tmp_path) -> None:
         (orphan,) = r.json()["orphan_loras"]
         assert orphan["owner"] == {"actor_id": aid, "name": "Wren"}
         assert c.post("/api/cast/loras/wren-0001/restore", json={}).status_code == 409
-        # Deleted: its LoRA is removed at the next start and never listed meanwhile.
+        # Deleted (post-S13 W23): its LoRA is deleted at once and never listed (tests/unit/test_lora_delete.py).
         r = c.request("DELETE", f"/api/cast/actors/{aid}", json={})
         assert r.status_code == 200 and r.json()["orphan_loras"] == []
-        assert export.scheduled(rig.settings.training_dir) == [aid]
-    assert export.purge_scheduled(rig.settings.training_dir, rig.settings.trained_lora_dir) == ["wren-0001"]
+        assert not (rig.settings.trained_lora_dir / "wren-0001").exists()
+        assert export.scheduled(rig.settings.training_dir) == []
+    assert export.purge_scheduled(rig.settings.training_dir, rig.settings.trained_lora_dir) == []
 
 
 # --- photos made by a LoRA never count for training (post-S13 P1b, kept) ------------------------------------------

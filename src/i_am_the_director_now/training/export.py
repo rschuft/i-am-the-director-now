@@ -19,9 +19,10 @@
 * **Atomic.** The folder is written under ``trained\\.staging`` and renamed into place (same volume); a previous LoRA
   of the same actor is moved to ``trained\\retired`` in the same step, so the discovery sees one LoRA per actor and
   never a half-written file.
-* **Removal.** Deleting an actor schedules its trained LoRAs for removal (``training\\remove.json``); they are removed
-  at the next app start, before the models are selected: the running launch may still have one fused, and its GPU
-  worker re-selects the same files whenever it restarts.
+* **Removal** (post-S13 W23). Deleting an actor deletes its trained LoRAs at once (:func:`delete_loras`): recorded,
+  hidden from every listing, removed; one whose files a render or the GPU worker still holds is removed when they are
+  let go (at the latest at the next start). Before W23 the deletion was only scheduled for the next start
+  (``training\\remove.json``, still honoured).
 * **Result.** What a training learned - ``result.json`` (the loss of every step, the samples, the
   with/without pair, the time the samples added) and the sample clips ``step-NNNNN.mp4`` - lives in
   ``<state>\\training\\results\\<lora id>\\`` (a LoRA folder holds exactly one ``.safetensors``, the discovery's
@@ -36,10 +37,13 @@ import os
 import re
 import shutil
 import struct
+import threading
 import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+
+from i_am_the_director_now.models.layout import PENDING_DELETES
 
 LORA_SUFFIX = ".safetensors"
 STAGING = "staging"  # <training>\staging: a result being written
@@ -313,18 +317,121 @@ def scheduled(training_dir: Path) -> list[str]:
 
 
 def purge_scheduled(training_dir: Path, loras_dir: Path) -> list[str]:
-    """At startup: remove the scheduled actors' current and retired LoRAs (in ``loras_dir``, the trained folder)
-    and their results; returns the removed folder names."""
+    """At startup: delete what is still to be deleted (:func:`finish_deletes`; before W23 an actor's deletion only
+    scheduled its current and retired LoRAs, ``remove.json``: those are recorded as pending deletes first, so a folder
+    still in use stays recorded and hidden instead of coming back as a LoRA without an actor) and their results;
+    returns the removed folder names."""
     training_dir = Path(training_dir)
-    removed = []
-    for actor_id in scheduled(training_dir):
-        for folder in (Path(loras_dir), Path(loras_dir) / RETIRED):
-            for path in actor_loras(folder, actor_id):  # by header or sidecar, whatever the name
-                shutil.rmtree(training_dir / RESULTS / path.name, ignore_errors=True)
+    actors = scheduled(training_dir)
+    if actors:
+        folders = [path for actor_id in actors for folder in (Path(loras_dir), Path(loras_dir) / RETIRED)
+                   for path in actor_loras(folder, actor_id)]  # by header or sidecar, whatever the name  # fmt: skip
+        _add_pending(Path(loras_dir), folders)
+        for actor_id in actors:
+            for path in earlier_loras(training_dir / RESULTS, actor_id):  # an old-named result whose LoRA is gone
                 shutil.rmtree(path, ignore_errors=True)
-                removed.append(path.name)
-        for path in earlier_loras(training_dir / RESULTS, actor_id):  # an old-named result whose LoRA is gone
-            shutil.rmtree(path, ignore_errors=True)
-    (training_dir / REMOVALS).unlink(missing_ok=True)
+        (training_dir / REMOVALS).unlink(missing_ok=True)
+    removed, _ = finish_deletes(loras_dir, training_dir)
     shutil.rmtree(training_dir / STAGING, ignore_errors=True)
     return removed
+
+
+# --- deleting trained LoRAs (post-S13 W23) ----------------------------------------------------------------------
+#
+# The Owner: "It's good to be able to restore if the lora gets disconnected from the rest of the data by manual
+# cleanup, but removal by asking for deletion should work." A deletion is recorded first (``<trained>\.staging\
+# pending-delete.json``, ``models.layout.pending_deletes``: every listing of the trained folder - the model selection,
+# the Cast's LoRAs without an actor, Storage - skips a recorded folder, so it is hidden at once and never a Restore
+# candidate), then each folder is renamed into ``.staging`` and removed with its result. A folder whose files are in use
+# (a render or a GPU worker still has it open: Windows refuses the rename) stays recorded and in place;
+# :func:`finish_deletes` tries again (the app's minute timer, and every start before the models are selected) until it
+# is gone.
+
+_DELETES_LOCK = threading.Lock()
+_DELETING = ".deleting-"
+
+
+def _pending_file(loras: Path) -> Path:
+    return Path(loras) / TRAINED_STAGING / PENDING_DELETES
+
+
+def _read_pending(loras: Path) -> list[str]:
+    try:
+        data = json.loads(_pending_file(loras).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    entries = data.get("pending") if isinstance(data, dict) else None
+    return [str(e) for e in entries or () if isinstance(e, str) and e and ".." not in e.split("/")]
+
+
+def _write_pending(loras: Path, entries: list[str]) -> None:
+    path = _pending_file(loras)
+    if not entries:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({"pending": sorted(set(entries))}, indent=1) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _add_pending(loras: Path, folders: list[Path]) -> None:
+    loras = Path(loras)
+    with _DELETES_LOCK:
+        entries = _read_pending(loras)
+        for folder in folders:
+            rel = Path(folder).relative_to(loras).as_posix()
+            if rel not in entries:
+                entries.append(rel)
+        _write_pending(loras, entries)
+
+
+def pending_deletes(loras_dir: Path) -> list[str]:
+    """The recorded deletions not finished yet (folders relative to the trained folder ``loras_dir``)."""
+    return _read_pending(Path(loras_dir))
+
+
+def delete_loras(loras_dir: Path, training_dir: Path, folders: list[Path]) -> tuple[list[str], list[str]]:
+    """Delete these trained LoRA folders (of ``loras_dir`` or its ``retired``) and their results now; one whose files
+    are in use is hidden and deleted when they are let go (see above). Returns ``(removed, pending)`` folder names."""
+    if folders:
+        _add_pending(Path(loras_dir), [Path(f) for f in folders])
+    return finish_deletes(loras_dir, training_dir)
+
+
+def finish_deletes(loras_dir: Path, training_dir: Path) -> tuple[list[str], list[str]]:
+    """Try every recorded deletion again: ``(removed, pending)`` folder names (a LoRA's results go with it)."""
+    loras, results = Path(loras_dir), Path(training_dir) / RESULTS
+    removed: list[str] = []
+    left: list[str] = []
+    with _DELETES_LOCK:
+        entries = _read_pending(loras)
+        if not entries:
+            return [], []
+        for rel in entries:
+            path = loras / rel
+            name = path.name.split(_DELETING)[0]
+            if path.exists() and path.parent.name != TRAINED_STAGING:
+                moved = loras / TRAINED_STAGING / f"{name}{_DELETING}{os.urandom(4).hex()}"
+                moved.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.rename(path, moved)
+                except FileNotFoundError:
+                    moved = path
+                except OSError:  # in use (WinError 5 / 32): hidden, tried again later
+                    left.append(rel)
+                    continue
+                path, rel = moved, moved.relative_to(loras).as_posix()
+            if path.exists():
+                shutil.rmtree(path, ignore_errors=True)
+            if path.exists() or (results / name).exists() and not _removed(results / name):
+                left.append(rel)
+                continue
+            removed.append(name)
+        _write_pending(loras, left)
+    return removed, [Path(e).name.split(_DELETING)[0] for e in left]
+
+
+def _removed(path: Path) -> bool:
+    shutil.rmtree(path, ignore_errors=True)
+    return not path.exists()

@@ -436,8 +436,10 @@ the actor's slot is in the scene's references and the LoRA is given to the actor
 without it, and a scene with two such actors uses both. A loaded actor LoRA you placed and gave to **no** actor is
 fused into **every** render (as a plain video LoRA always is); giving it to an actor in the *Cast* limits it to that
 actor's segments from the
-next render, and taking it away makes it apply everywhere again. A trained LoRA without an actor (deleted, taken away,
-or under *LoRAs without an actor*) is used **nowhere**: *Settings* -> *Models* says "not used: given to no actor (give it
+next render, and taking it away makes it apply everywhere again. Deleting an actor deletes the LoRAs the app trained
+for them (one a render still uses goes when it is let go, at the latest at the next start; it is hidden at once and
+never offered for *Restore actor*). A trained LoRA without an actor (taken away, or under *LoRAs without an actor*
+after its records were cleared) is used **nowhere**: *Settings* -> *Models* says "not used: given to no actor (give it
 to an actor in the Cast, or restore its actor)"; a scene that still shows a deleted actor's slot no longer fuses it. The bundle each segment rendered with is in its record (`gpu_bundle_id`). Adding or removing an
 actor (or giving the actor another LoRA) inside a running scene applies from the next segment: before it the GPU
 worker reloads once with the new set (the progress line says *switching model*); the scene's model (the transformer,

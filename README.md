@@ -197,6 +197,9 @@ use: yourself, people who agreed, or fictional characters.
   nothing. Without enough free space there is no *Download*: free some (*Settings* → *Storage*) first.
 - **Make reference sheet** (needs an image model; asks to download one first): five views of the actor for
   identity hold through Ingredients.
+- **Delete actor** asks first, then deletes the actor, their photos and the LoRAs the app trained for them (one a
+  render still uses goes as soon as it is let go). *LoRAs without an actor* with *Restore actor* lists only trained
+  LoRAs whose actor records are gone (for example after the cast was cleared), never a deleted one.
 - An actor's LoRA is used only in the segments that actor is in. Its **strength** is set on the actor's card
   (a number field, -10 to 10 with up to 3 decimals, saved on Enter or when you leave it; *Reset* goes back to the
   LoRA's file or 1.00); it stays with the actor

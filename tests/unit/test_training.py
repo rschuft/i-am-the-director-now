@@ -27,6 +27,7 @@ from i_am_the_director_now.domain.types import IdentityLora
 from i_am_the_director_now.models import lora as loras
 from i_am_the_director_now.models import training_assets as assets
 from i_am_the_director_now.models.formats import read_safetensors_header
+from i_am_the_director_now.models.layout import pending_deletes
 from i_am_the_director_now.models.overrides import HashCache, select_lora_slot
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.persistence.training import TrainingRows
@@ -630,7 +631,9 @@ class TrainRig(CastRig):
     def reselect(self) -> GpuSelection:
         found = []
         folder = self.settings.trained_lora_dir
-        for sub in sorted(p for p in folder.iterdir() if p.name not in ("retired", ".staging")) if folder.is_dir() else ():
+        deleting = pending_deletes(folder)  # W23: as the selection, a LoRA whose deletion is pending is not offered
+        for sub in sorted(p for p in folder.iterdir() if p.name not in ("retired", ".staging")
+                          and p.name.lower() not in deleting) if folder.is_dir() else ():  # fmt: skip
             header = read_safetensors_header(next(sub.glob("*.safetensors")))
             found.append(IdentityLora(sub.name, header.metadata["iatdn.trigger"], "s" * 64, 1.0))
         return GpuSelection("ltx25-distilled@7ea1fed00b1b" if found else GPU, tuple(found), None, None)

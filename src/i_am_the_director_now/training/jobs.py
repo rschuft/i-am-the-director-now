@@ -285,19 +285,48 @@ class TrainingRunner:
         with self._lock:
             return None if self._live is None else self._live.actor_id
 
-    def actor_deleted(self, actor_id: str) -> None:
-        """An actor was deleted: its trained LoRAs are removed at the next app start (``training/export.py``);
-        its jobs' folders (the copied crops and the prepared images) are removed now (none of its jobs runs)."""
+    def actor_deleted(self, actor_id: str, lora_id: str | None = None) -> tuple[list[str], list[str]]:
+        """An actor was deleted (``lora_id``: the LoRA they had): their trained LoRAs are deleted now
+        (``export.delete_loras``: one whose files are in use is hidden and deleted when they are let go); its jobs'
+        folders (the copied crops and the prepared images) are removed now (none of its jobs runs). Returns
+        ``(removed, pending)`` LoRA folder names.
+
+        Theirs (post-S13 W23): the current and retired LoRAs trained for them (their header or sidecar names them) and
+        the trained LoRA they had (a restored actor's LoRA names the actor it was trained for), with that LoRA's own
+        actor's retired versions when that actor is gone too. A LoRA another actor of the cast has now is never
+        deleted (it is that actor's)."""
         training_dir = Path(self.settings.training_dir)
         loras_dir = Path(self.settings.trained_lora_dir)  # in the video model it was trained on
-        if export.actor_loras(loras_dir, actor_id) or \
-                export.actor_loras(loras_dir / export.RETIRED, actor_id):  # fmt: skip  # any name
-            export.schedule_removal(training_dir, actor_id)
+        try:
+            actors = list(self.cast.rows.actors())
+        except Exception:  # noqa: BLE001 - a cast that cannot be read: nothing another actor has is known, keep all
+            return [], []
+        existing = {a["actor_id"] for a in actors} - {actor_id}
+        taken = {str(a["lora_id"]).lower() for a in actors if a.get("lora_id") and a["actor_id"] != actor_id}
+        owners = {actor_id}
+        folders: list[Path] = []
+        had = loras_dir / lora_id if lora_id else None  # only a trained LoRA: the Owner's own files are never touched
+        if had is not None and had.parent == loras_dir and (had / f"{had.name}{export.LORA_SUFFIX}").is_file():
+            folders.append(had)
+            owner = export.lora_actor_id(had)
+            if owner and owner not in existing:
+                owners.add(owner)
+        for owner in sorted(owners):
+            folders += export.actor_loras(loras_dir, owner) + export.actor_loras(loras_dir / export.RETIRED, owner)
+        chosen = [f for i, f in enumerate(folders) if f not in folders[:i]
+                  and not (f.parent == loras_dir and f.name.lower() in taken)]  # fmt: skip
+        gone = export.delete_loras(loras_dir, training_dir, chosen) if chosen else ([], [])
         with self._lock:
             running = None if self._live is None else self._live.job_id
         for job in self.rows.jobs(actor_id, limit=10_000):
             if job["job_id"] != running and JOB_ID.match(job["job_id"]):
                 shutil.rmtree(Path(self.settings.training_jobs_dir) / job["job_id"], ignore_errors=True)
+        return gone
+
+    def finish_deletes(self) -> tuple[list[str], list[str]]:
+        """Delete the trained LoRAs whose files were in use when their deletion was asked for, as far as they are let go
+        now (the runtime's minute timer; every start does it too). Returns ``(removed, pending)``."""
+        return export.finish_deletes(Path(self.settings.trained_lora_dir), Path(self.settings.training_dir))
 
     # -- the photos' backgrounds ---------------------------------------------------------------
 
