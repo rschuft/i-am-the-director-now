@@ -120,7 +120,9 @@ from i_am_the_director_now.models.lora import (
 )
 from i_am_the_director_now.models.manifest import DIRECTOR, LTX
 from i_am_the_director_now.models.picks import LORA_KIND_PREFIX
-from i_am_the_director_now.models.weight_formats import DECODER_VERSION, UnsupportedFormat, WeightFormat, detect_file
+from i_am_the_director_now.models.weight_formats import (
+    DECODER_VERSION, UnsupportedFormat, WeightFormat, detect_file, plain_words,
+)  # fmt: skip
 
 DIRECTOR_SLOT = "director"
 # LTX slot -> the default component's repository path (manifest.LTX.files order).
@@ -290,6 +292,8 @@ class SlotReport:
     where: str | None = None
     source: str | None = None
     options: tuple[tuple[str, str, str], ...] = ()
+    # S14: each candidate's detected weight format in plain words (or why it is refused), for Settings > Models.
+    formats: tuple[tuple[str, str], ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         data: dict[str, Any] = {"slot": self.slot, "status": self.status, "files": list(self.files), "reason": self.reason}
@@ -315,6 +319,8 @@ class SlotReport:
             data["plain"] = True
         if self.move_to is not None:
             data["move_to"] = self.move_to
+        if self.formats:
+            data["formats"] = dict(self.formats)
         return data
 
 
@@ -585,6 +591,10 @@ def validate_ltx_file(
                 raise SlotRejected(f"{path.name} belongs in the {other} slot (its tensors match the default {other}), not {slot}")
         raise SlotRejected(
             f"{path.name} ({fmt.descriptor}) does not match the {slot.replace('_', ' ')} of the locked recipe: {diff}"
+        )
+    if fmt.kept and slot != "transformer":
+        raise SlotRejected(
+            f"{path.name} is {plain_words(fmt.descriptor)}; NVFP4 layers are read in the transformer slot only"
         )
     if not fmt.native and slot not in DECODED_SLOTS:
         raise SlotRejected(
@@ -934,6 +944,17 @@ def _part_identity(role: str, slot: str, part: Any, hashes: HashCache, fmt: Weig
                         hashes.sha256(part.path), descriptor, fmt, assets_from=assets_from)  # fmt: skip
 
 
+def _plain_format(validated: Any, default_header: Callable[[], SafetensorsHeader]) -> str:
+    """A candidate's format in plain words: what it was detected as, or why it is refused; ``None``: the default's
+    own file (read as stored)."""
+    if isinstance(validated, BaseException):
+        return f"refused: {_refusal(validated)}"
+    if validated is None:
+        dtypes = "/".join(sorted({t.dtype for t in default_header().tensors.values()}))
+        return plain_words(f"native {dtypes}")
+    return plain_words(validated[1].descriptor)
+
+
 def _refusal(exc: BaseException) -> str:
     return f"unreadable: {exc}" if isinstance(exc, OSError) else str(exc)
 
@@ -1002,16 +1023,35 @@ def select_video(
             by = {p.name: p for p in offered}
             lock_part = next((p for p in cands if p.lock), None)
 
-            def check(n: str, slot: str = slot, role: str = role, by: dict = by) -> tuple[FileIdentity, Any]:
+            # S14: every candidate's format is detected first (header only; nothing is hashed), so each one is shown
+            # in plain words and the fallback tries the kept-4-bit (NVFP4) ones last: without a pick the slot keeps
+            # what it used before NVFP4 was readable (a pick chooses NVFP4).
+            validated: dict[str, Any] = {}
+            for n, part in by.items():
+                if part.lock:
+                    continue
+                manifest_path = part.path.parent / MANIFEST_NAME
+                try:
+                    validated[n] = validate_ltx_file(slot, part.path, headers,
+                                                     manifest_path if manifest_path.is_file() else None)  # fmt: skip
+                except (SlotRejected, OSError) as exc:
+                    validated[n] = exc
+            kept_4bit = {n for n, v in validated.items() if not isinstance(v, BaseException) and v[1].kept}
+            order = [n for n in by if n not in kept_4bit] + [n for n in by if n in kept_4bit]
+
+            def check(n: str, slot: str = slot, role: str = role, by: dict = by,
+                      validated: dict = validated) -> tuple[FileIdentity, Any]:  # fmt: skip
                 part = by[n]
                 if part.lock:
                     return lock[role], None
-                manifest_path = part.path.parent / MANIFEST_NAME
-                manifest, fmt, borrow = validate_ltx_file(slot, part.path, headers,
-                                                          manifest_path if manifest_path.is_file() else None)  # fmt: skip
+                if isinstance(validated[n], BaseException):
+                    raise validated[n]
+                manifest, fmt, borrow = validated[n]
                 return _part_identity(role, slot, part, hashes, fmt, lock[role].path if borrow else None), manifest
 
-            outcome = picks_module.run_chain(list(by), picks.get(slot), check, (SlotRejected, OSError), reason=_refusal,
+            formats = tuple((n, _plain_format(validated.get(n), headers[slot]) if not by[n].lock
+                             else _plain_format(None, headers[slot])) for n in by)  # fmt: skip
+            outcome = picks_module.run_chain(order, picks.get(slot), check, (SlotRejected, OSError), reason=_refusal,
                                              keep_order=True)  # fmt: skip
             several = len(by) > 1 or outcome.picked is not None
             chain = dict(candidates=outcome.candidates, picked=outcome.picked, chosen=outcome.name,
@@ -1026,7 +1066,7 @@ def select_video(
             reason = _chain_reason(outcome) if status == REJECTED else None
             reports.append(SlotReport(slot, status, tuple(by), reason, manifest,
                                       format=identity.format, move_to=chosen.move_to, where=chosen.where,
-                                      source=chosen.source, **chain))  # fmt: skip
+                                      source=chosen.source, formats=formats, **chain))  # fmt: skip
         return files, reports
 
     names = [m.name for m in catalog]

@@ -13,6 +13,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
   ApiError,
+  downloadOptionalModel,
   fetchModels,
   putLoraStrength,
   putModelPick,
@@ -49,6 +50,7 @@ import {
   useStateLabel,
   useTitle,
 } from "./modelRules";
+import { DOWNLOAD_DONE_EVENT, useModelsGate } from "./ModelsGate";
 import { StrengthInput } from "./StrengthControl";
 
 function message(err: unknown): string {
@@ -82,12 +84,18 @@ export function ModelsInUseSection({ group: linked = null }: { group?: string | 
 
   useEffect(() => {
     let live = true;
-    fetchModels()
-      .then((r) => live && setView(r.models))
-      .catch((err) => live && setError(message(err)))
-      .finally(() => live && setLoading(false));
+    const load = () =>
+      fetchModels()
+        .then((r) => live && setView(r.models))
+        .catch((err) => live && setError(message(err)))
+        .finally(() => live && setLoading(false));
+    void load();
+    // A finished download (an optional file asked for here): its part's picker now offers it.
+    const done = () => void load();
+    window.addEventListener(DOWNLOAD_DONE_EVENT, done);
     return () => {
       live = false;
+      window.removeEventListener(DOWNLOAD_DONE_EVENT, done);
     };
   }, []);
 
@@ -472,6 +480,7 @@ function ModelRow({
         <strong>{c.label}</strong>
         <StatePills c={c} />
         <Picker c={c} saving={saving} onPick={onPick} />
+        <DownloadOffer c={c} />
       </div>
       <Attention c={c} />
       <Details c={c} />
@@ -502,10 +511,44 @@ function PartRow({ c, saving, onPick }: { c: ModelComponent; saving: boolean; on
         <span className="models-lora-name">{c.label}</span>
         <StatePills c={c} />
         <Picker c={c} saving={saving} onPick={onPick} />
+        <DownloadOffer c={c} />
       </div>
       <Attention c={c} />
       <Details c={c} />
     </li>
+  );
+}
+
+/** S14: Download for an optional file not downloaded yet: the one download question (its size, the free space, the
+ * sign-in it needs), then the download bar; the panel reloads when it is done. */
+function DownloadOffer({ c }: { c: ModelComponent }) {
+  const gate = useModelsGate();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const offer = c.download;
+  if (!offer) return null;
+  const start = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await gate((download) => downloadOptionalModel(offer.model, download));
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <button type="button" className="secondary" data-testid={`model-${c.id}-download`} disabled={busy} onClick={start}>
+        Download ({offer.size_text})
+      </button>
+      {error && (
+        <span className="field-error" data-testid={`model-${c.id}-download-error`}>
+          {error}
+        </span>
+      )}
+    </>
   );
 }
 

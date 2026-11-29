@@ -317,6 +317,9 @@ RETENTION = "active-units-in-pinned-host-ram-except-text-encoder"
 # Basis: docs/build-provenance.md "Launch-time LoRAs (I3)".
 LORA_FUSE_RULE = "iatdn-dither-v1"
 LORA_DITHER_SEED = 20261119
+# S14: on an NVFP4 transformer (kept 4-bit, inference/nvfp4.py) nothing is fused: every LoRA is applied at run time,
+# W x + B A x, by a forward hook on each Linear it targets. Its identity entry says so (a bundle id of its own).
+LORA_RUNTIME_RULE = "iatdn-runtime-v1"
 LORA_MAX = 4  # one reference adapter, one reference-sheet IC-LoRA + two identity LoRAs
 LORA_MAX_PER_KIND = {"reference-adapter": 1, "reference-sheet": 1, "identity": 2}
 LORA_STRENGTH_RANGE = (-10.0, 10.0)  # W12b: a manifest.toml strength, as the app's (models/picks.py)

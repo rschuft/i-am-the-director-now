@@ -414,10 +414,14 @@ def test_borrowed_assets_join_the_bundle_identity(tmp_path: Path) -> None:
          "belongs in the audio_vae slot"),
         ("transformer", lambda d: write_model(d / "gemma.gguf"), "is a GGUF file"),
         ("transformer", lambda d: write_model(d / "gemma.gguf"), "GGUF weights are not supported yet"),
+        ("transformer", lambda d: write_comfy(d / "mxfp8.safetensors", STRUCTURES["transformer"], {
+            "model.diffusion_model.block.0.attn1.to_q": {"format": "mxfp8"}}),
+         "uses an unsupported weight format: model.diffusion_model.block.0.attn1.to_q: ComfyUI quantization format "
+         "'mxfp8' is not supported"),
+        # S14: NVFP4 is read in the transformer slot (kept 4-bit); an NVFP4 file without its scales is refused there.
         ("transformer", lambda d: write_comfy(d / "nvfp4.safetensors", STRUCTURES["transformer"], {
             "model.diffusion_model.block.0.attn1.to_q": {"format": "nvfp4"}}),
-         "uses an unsupported weight format: model.diffusion_model.block.0.attn1.to_q: ComfyUI quantization format "
-         "'nvfp4' is not supported"),
+         "model.diffusion_model.block.0.attn1.to_q: comfy nvfp4 needs model.diffusion_model.block.0.attn1.to_q.weight"),
         ("text_encoder", lambda d: write_comfy(d / "g64.safetensors", STRUCTURES["text_encoder"], {
             "model.layers.0.self_attn.q_proj": {**INT8_CONVROT, "convrot_groupsize": 64}}), "group size 64 is not supported"),
         ("video_vae", lambda d: write_safetensors(d / "f16.safetensors", {

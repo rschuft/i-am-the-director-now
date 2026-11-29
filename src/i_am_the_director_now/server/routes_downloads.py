@@ -15,8 +15,8 @@ from fastapi.responses import JSONResponse
 
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.models.downloads import DownloadBusy, ModelsNeeded
-from i_am_the_director_now.server.bodies import AnswerBody
-from i_am_the_director_now.server.routes_common import RouteContext, _json
+from i_am_the_director_now.server.bodies import AnswerBody, OptionalModelBody
+from i_am_the_director_now.server.routes_common import RouteContext, _json, gated
 
 
 def register(app: FastAPI, context: RouteContext) -> None:
@@ -101,6 +101,26 @@ def register(app: FastAPI, context: RouteContext) -> None:
     @app.post("/api/settings/hub/sign-out")
     def hub_sign_out() -> JSONResponse:
         return _json({"available": True, **account().sign_out()})
+
+    @app.post("/api/settings/models/download")
+    def download_optional_model(body: OptionalModelBody) -> JSONResponse:
+        """S14: Download for an optional video model file (the official NVFP4 transformer): asked first (409
+        ``models_needed``: its size, the drive's free space, the sign-in it needs), then downloaded by the one download
+        service (202) and the models selected again, so its part's picker offers it (never chosen on its own). No: nothing
+        happens. Already downloaded: 200 with the panel."""
+        rt = runtime()
+        answer = getattr(rt, "download_optional_model", None)
+        if answer is None:
+            return _json({"detail": "model downloads are not available in this runtime"}, 409)
+        if body.download is False:
+            return _json({"declined": True, "download": rt.download_view()})
+        try:
+            status, result = gated(lambda: answer(body.model, body.download),
+                                   lambda _view: (200, {"models": rt.models_in_use()}),
+                                   extra=lambda: {"download": rt.download_view()})  # fmt: skip
+        except LookupError as exc:
+            return _json({"detail": str(exc)}, 404)
+        return _json(result, status)
 
     @app.post("/api/downloads/length")
     def answer_length(body: AnswerBody) -> JSONResponse:

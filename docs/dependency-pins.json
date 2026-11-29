@@ -67,23 +67,27 @@
     "frames_note": "Owner decision post-S13 E: published segments of 12 s (288 frames); a continuation renders 313 frames (24 prefix + anchor + 288 new) and the idle loop is gone; docs/build-provenance.md 'Seamless segments (post-S13 E)'",
     "fps": 24,
     "video_vae": "conv",
-    "nvfp4_windows_status": "source-level scoped port proposed from pinned Linux upstream; native cp312-win_amd64 wheel not yet built or validated; retain FP8 as reliable default",
+    "nvfp4_windows_status": "S14 (2026-11-28, the Owner's request): no native wheel; NVFP4 files are read as stored, kept 4-bit and dequantized at use by the app (inference/nvfp4.py) with the torch already pinned; FP8 stays the default",
     "nvfp4_port": {
-      "scope": "upstream nvfp4_cpp extension only; defer unrelated all2all, ops and blockwise kernels",
-      "cuda_arch": "sm_120a",
-      "wheel_target": "cp312-win_amd64",
-      "sources": [
-        "csrc/nvfp4/api.cpp",
-        "csrc/nvfp4/gemm.cpp",
-        "csrc/nvfp4/quantize.cu"
-      ],
-      "build_changes": [
-        "MSVC-compatible compiler flags",
-        "Windows CUDA import libs and DLL linkage",
-        "native build paths; remove Linux symlink/soname logic",
-        "pin package source, PyTorch CUDA ABI and wheel sha256"
-      ],
-      "status": "not built; only use when import, kernels and end-to-end A/V continuation pass on RTX 5090"
+      "status": "superseded by S14: not built and not needed. The Owner: \"We don't want to convert anything, but supporting nvfp4 seems wise if we want efficient memory usage to be an option.\" and \"I'm ok with sacrificing speed for smaller memory footprint.\" A compiled nvfp4_cpp port would add a native build and a pinned wheel for faster FP4 matmuls; the Owner asked for the memory footprint, which dequantizing each layer at use gives without either",
+      "earlier_plan": {
+        "scope": "upstream nvfp4_cpp extension only; defer unrelated all2all, ops and blockwise kernels",
+        "cuda_arch": "sm_120a",
+        "wheel_target": "cp312-win_amd64",
+        "sources": [
+          "csrc/nvfp4/api.cpp",
+          "csrc/nvfp4/gemm.cpp",
+          "csrc/nvfp4/quantize.cu"
+        ],
+        "build_changes": [
+          "MSVC-compatible compiler flags",
+          "Windows CUDA import libs and DLL linkage",
+          "native build paths; remove Linux symlink/soname logic",
+          "pin package source, PyTorch CUDA ABI and wheel sha256"
+        ],
+        "status": "not built; only use when import, kernels and end-to-end A/V continuation pass on RTX 5090"
+      },
+      "now": "models/weight_formats.py detects NVFP4 (ComfyUI comfy_quant blobs, the header's _quantization_metadata, ltx-core's prequant layout: U8 [N, K/2] high nibble first, F8_E4M3 per-16 block scales in cuBLAS 128x4 tiles, F32 per-tensor scale); inference/nvfp4.py keeps the layers 4-bit in pinned host RAM, expands one layer per forward (float32 e2m1 * scale_2 * block), applies LoRAs at run time (W x + B A x). No FP4 matmul: torch's FP4 scaled_mm would quantize the activations to 4 bits too"
     },
     "resolution_semantics": "requested width/height are final output; internal stage 1 is half size (576x320 final => 288x160 stage 1)",
     "seeded_opening_binding": "ImageReplace(normalized upload, frame_idx=0, strength 1.0), the same binding as continuation; a frame-0 ImageGuide reproduces the image as the opening frame (S03b-S03d), so a seed prompt describes motion from the image and cannot change its setting"
@@ -274,6 +278,17 @@
       "note": "W10: the LTX-2.5 dev transformer actor LoRA training starts from (models/training_assets.py), 42,018,190,584 bytes, LTX-2.x Community License; before W10 placed by hand, now a system download fetched only on request (models fetch --bundle ltx-dev-transformer); size and SHA-256 from the Hub's anonymous file metadata, the bytes verified on the target machine in L1b",
       "files": [
         "diffusion_models/ltx-2.5-22b-dev-transformer-bf16.safetensors"
+      ]
+    },
+    "ltx-nvfp4-transformer": {
+      "repository": "Lightricks/LTX-2.5",
+      "revision": "49b093a39c19169a8a81721dcc541e07e945232f",
+      "gated": true,
+      "optional": true,
+      "target": "downloaded/video/ltx-2.5/transformer",
+      "note": "S14: the official distilled transformer in NVFP4, 18,721,548,408 bytes, sha256 4b94231e734c1950f8f6826cb8bd8715d94be5b3e04f8256ee060c5bc3886c30 (the Hub's LFS metadata; the bytes verified on the target machine by the app's own download, S14). Optional, fetched only when the Owner asks in Settings > Models; a candidate of the transformer's picker beside the BF16 file, never the default. Read as stored: kept 4-bit, dequantized at use (inference/nvfp4.py)",
+      "files": [
+        "diffusion_models/ltx-2.5-22b-distilled-transformer-nvfp4.safetensors"
       ]
     }
   },

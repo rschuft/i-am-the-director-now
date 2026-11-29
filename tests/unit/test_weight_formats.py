@@ -125,7 +125,9 @@ def test_digest_names_the_plan(tmp_path: Path) -> None:
     ("tensors", "metadata", "message"),
     [
         ({"blocks.0.q.weight": torch.zeros(4, 128, dtype=torch.uint8), "blocks.0.q.weight_scale": torch.ones(1),
-          "blocks.0.q.comfy_quant": blob({"format": "nvfp4"})}, None, "ComfyUI quantization format 'nvfp4' is not supported"),
+          "blocks.0.q.comfy_quant": blob({"format": "mxfp8"})}, None, "ComfyUI quantization format 'mxfp8' is not supported"),
+        ({"blocks.0.q.weight": torch.zeros(4, 128, dtype=torch.uint8), "blocks.0.q.weight_scale": torch.ones(1),
+          "blocks.0.q.comfy_quant": blob({"format": "nvfp4"})}, None, "comfy nvfp4 needs blocks.0.q.weight"),
         ({}, {"_quantization_metadata": "{}"}, "_quantization_metadata"),
         ({"blocks.0.q.weight": f8((4, 256)), "blocks.0.q.weight_scale": torch.ones(4, 1),
           "blocks.0.q.comfy_quant": blob({"format": "float8_e4m3fn"})}, None, "one float scale per tensor"),
@@ -137,7 +139,7 @@ def test_digest_names_the_plan(tmp_path: Path) -> None:
           "blocks.0.q.weight_scale": torch.ones(4, 1), "blocks.0.q.comfy_quant": blob(INT8)}, None, "mixes"),
         ({"blocks.0.q.weight": torch.zeros(4, 256, dtype=torch.int8), "blocks.0.q.weight_scale": torch.ones(4, 1),
           "blocks.0.q.comfy_quant": blob(INT8), "blocks.0.q.input_scale": torch.ones(())}, None,
-         "activation scale blocks.0.q.input_scale without a scaled FP8 weight"),
+         "activation scale blocks.0.q.input_scale without a scaled FP8 or NVFP4 weight"),
         ({"blocks.0.q.weight": f8((4, 256)), "blocks.0.q.weight_scale": torch.ones(1)}, None, "one float scale per tensor"),
         ({"blocks.0.q.foo_scale": torch.ones(())}, None, "of no supported format, e.g. blocks.0.q.foo_scale"),
         ({"blocks.0.q.weight": torch.zeros(4, 256, dtype=torch.int8), "blocks.0.q.weight_scale": torch.ones(4, 1),
@@ -203,8 +205,10 @@ def test_mixed_int8_and_w4a8_and_a_header_config_that_agrees(tmp_path: Path) -> 
         ({"blocks.0.k.weight_s_rel": f8((4, 16))}, None, "of no supported format, e.g. blocks.0.k.weight_s_rel"),
         (w4a8(), {"_quantization_metadata": json.dumps({"layers": {"blocks.0.q": {**W4A8, "group_size": 32}}})},
          "disagrees with the stored comfy_quant blob on group_size"),
+        # S14: a layer configured in the header alone is read from that config (ComfyUI's reading): here it lacks its
+        # tensors, so it is refused naming them.
         (w4a8(), {"_quantization_metadata": json.dumps({"layers": {"blocks.0.k": W4A8}})},
-         "configures 1 layer(s) without a stored comfy_quant blob, e.g. blocks.0.k.comfy_quant"),
+         "blocks.0.k: asym_w4a8_int8 needs blocks.0.k.weight, blocks.0.k.weight_s_rel and blocks.0.k.weight_s_channel"),
         (w4a8(), {"_quantization_metadata": json.dumps({"format_version": "2.0", "layers": {}})}, "format_version '2.0'"),
         (w4a8(), {"_quantization_metadata": "not json"}, "_quantization_metadata is not JSON"),
         ({"blocks.0.q.weight": torch.zeros(4, 256, dtype=torch.int8), "blocks.0.q.weight_scale": torch.ones(()),

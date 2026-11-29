@@ -84,6 +84,14 @@ export interface ModelComponent {
   part_of?: string | null; // the id of the model row this file is a part of (shown under it, listed once)
   used_by?: string[]; // what uses this model ("the director", "scenes", "reference sheets", ...)
   strength_control?: StrengthControl | null; // a LoRA's strength, adjusted here (W12)
+  download?: OptionalDownload | null; // an optional file not downloaded yet: its Download (S14)
+}
+
+/** An optional video model file (the official NVFP4 transformer): its name for the download and its size. */
+export interface OptionalDownload {
+  model: string;
+  bytes: number | null;
+  size_text: string;
 }
 
 export interface ModelPart {
@@ -128,6 +136,15 @@ export function putLoraStrength(key: string, value: number | null): Promise<{ mo
   return call<{ models: ModelsView | null }>("/api/settings/lora-strength", {
     method: "PUT",
     body: JSON.stringify({ key, value }),
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+/** Download an optional video model file (``download`` null: ask first; the 409 carries the question). */
+export function downloadOptionalModel(model: string, download: boolean | null): Promise<{ models?: ModelsView | null }> {
+  return call<{ models?: ModelsView | null }>("/api/settings/models/download", {
+    method: "POST",
+    body: JSON.stringify({ model, download }),
     headers: { "Content-Type": "application/json" },
   });
 }

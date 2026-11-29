@@ -242,10 +242,26 @@ LTX_DEV_TRANSFORMER = BundleSpec(
 )  # fmt: skip
 TRAINING_SPECS = (LTX_DEV_TRANSFORMER,)
 
+# S14 (the Owner, 2026-11-28: "supporting nvfp4 seems wise if we want efficient memory usage to be an option"; he
+# approved downloading it through the app): the official distilled transformer in NVFP4, 18.7 GB, from the LTX bundle's
+# own revision. Optional and fetched only when the Owner asks for it in Settings > Models; it lands in the system
+# model's transformer folder beside the BF16 file, so the transformer's picker offers it. Never the default: the BF16
+# file stays first among the system files, and nothing downloads it on its own. Kept 4-bit in memory and dequantized
+# at use (``inference/nvfp4.py``). No dev NVFP4 file exists: training keeps its dev transformer.
+LTX_NVFP4_TRANSFORMER_FILE = "diffusion_models/ltx-2.5-22b-distilled-transformer-nvfp4.safetensors"
+LTX_NVFP4_TRANSFORMER = BundleSpec(
+    name="ltx-nvfp4-transformer", label="ltx25-distilled-nvfp4", repo_id="Lightricks/LTX-2.5",
+    revision="49b093a39c19169a8a81721dcc541e07e945232f", files=(LTX_NVFP4_TRANSFORMER_FILE,), gated=True,
+    optional=True, target="video/ltx-2.5", on_request=True,
+    placement=((LTX_NVFP4_TRANSFORMER_FILE, f"transformer/{PurePosixPath(LTX_NVFP4_TRANSFORMER_FILE).name}"),),
+)  # fmt: skip
+VIDEO_OPTION_SPECS = (LTX_NVFP4_TRANSFORMER,)
+
 # Processing order: the small, ungated director bundle first.
 BUNDLE_SPECS: dict[str, BundleSpec] = {
     spec.name: spec
-    for spec in (DIRECTOR, LTX, DURATION_HEAD, BIREFNET, *IMAGE_SPECS, *VIDEO_LORA_SPECS, *TRAINING_SPECS)
+    for spec in (DIRECTOR, LTX, DURATION_HEAD, BIREFNET, *IMAGE_SPECS, *VIDEO_LORA_SPECS, *TRAINING_SPECS,
+                 *VIDEO_OPTION_SPECS)
 }
 
 # How a user-facing text says a missing system model is fetched (the app's own bundle, never a file the

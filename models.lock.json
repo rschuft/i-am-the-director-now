@@ -559,6 +559,23 @@
           "verification": "verified"
         }
       ]
+    },
+    "ltx-nvfp4-transformer": {
+      "bundle_id": "ltx25-distilled-nvfp4@49b093a39c19",
+      "label": "ltx25-distilled-nvfp4",
+      "repository": "Lightricks/LTX-2.5",
+      "revision": "49b093a39c19169a8a81721dcc541e07e945232f",
+      "gated": true,
+      "target": "video/ltx-2.5",
+      "files": [
+        {
+          "path": "diffusion_models/ltx-2.5-22b-distilled-transformer-nvfp4.safetensors",
+          "bytes": 18721548408,
+          "sha256": "4b94231e734c1950f8f6826cb8bd8715d94be5b3e04f8256ee060c5bc3886c30",
+          "verification": "verified",
+          "local": "transformer/ltx-2.5-22b-distilled-transformer-nvfp4.safetensors"
+        }
+      ]
     }
   }
 }

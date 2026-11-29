@@ -57,6 +57,7 @@ from i_am_the_director_now.models.manifest import (
     LTX_DEV_TRANSFORMER,
     LTX_INGREDIENTS,
     LTX_LICON,
+    LTX_NVFP4_TRANSFORMER,
     BundleSpec,
     ModelLock,
     local_file,
@@ -80,6 +81,7 @@ SCENE_MODEL = "scene-model"  # a scene on the official LTX transformer (Ingredie
 DETECTION = "detection"  # face boxes proposed for Cast photos and reference pictures
 VIDEO = "video"  # W16c: a scene needs the LTX-2.5 video model, not downloaded at setup (gated: sign-in and license)
 DIRECTOR = "director"  # W17: a direction, a scene start, a caption or a description needs the director's model
+VIDEO_OPTION = "video-option"  # S14: an optional video model file the Owner asked for in Settings > Models
 
 
 @dataclass(frozen=True)
@@ -137,6 +139,11 @@ OPERATIONS: dict[str, Operation] = {op.id: op for op in (
               "No: nothing that needs the director happens (a direction or scene with the director off still runs "
               "with your words as typed).", " Nothing was installed and the director did not start.",
               "the director did not start"),
+    Operation(VIDEO_OPTION, "This optional video model file",
+              ("The transformer's picker in Settings > Models offers it when it's ready (a pick applies at the next "
+               "scene).", "The pickers in Settings > Models offer them when they're ready."),
+              "No: nothing is downloaded and the video model stays as it is.", " Nothing was installed.",
+              "nothing changed"),
     Operation(DETECTION, "Face detection",
               ("The waiting pictures get their face boxes (and the starting image's crop its place by face) when it's "
                "ready.", "The waiting pictures get their face boxes when they're ready."),
@@ -325,6 +332,9 @@ def app_requirements() -> tuple[Requirement, ...]:
         Requirement(LTX_INGREDIENTS, "LTX-2.5 Ingredients IC-LoRA", lambda s: bundle_missing(s, LTX_INGREDIENTS),
                     operations=(IDENTITY,)),
         Requirement(LTX, "LTX-2.5 video model", lambda s: bundle_missing(s, LTX), operations=(SCENE_MODEL, VIDEO)),
+        # S14: optional, only when the Owner asks for it in Settings > Models (never by an operation on its own).
+        Requirement(LTX_NVFP4_TRANSFORMER, "LTX-2.5 NVFP4 transformer (4-bit, optional)",
+                    lambda s: bundle_missing(s, LTX_NVFP4_TRANSFORMER), operations=(VIDEO_OPTION,)),
         Requirement(None, "Face detector (YuNet)", _detector_needed, operations=(DETECTION,), url=_face_detector_url()),
         # W17: the director (ungated; fetched at setup when it can be). A training describes what it trains with it,
         # except with the photos' backgrounds kept (then the captions describe the crops as they are).
@@ -370,6 +380,8 @@ def offer_text(models: Sequence[dict[str, Any]], op: str = TRAINING) -> str:
     o = operation(op)
     listed = ", ".join(f"{m['label']} ({'about ' if m.get('estimated') else ''}{size_text(m['bytes'])})" for m in models)
     verb = "need" if o.plural else "needs"
+    if op == VIDEO_OPTION:  # S14: asked for in Settings > Models, needed by nothing
+        return f"Download {listed}? It is optional. {o.then[0 if len(models) == 1 else 1]}"
     if len(models) == 1:
         return f"{o.subject} {verb} a model that isn't downloaded yet: {listed}. Download it now? {o.then[0]}"
     return (f"{o.subject} {verb} {len(models)} models that aren't downloaded yet: {listed}. Download them now? "

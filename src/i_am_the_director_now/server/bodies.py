@@ -234,6 +234,14 @@ class AnswerBody(BaseModel):
     download: StrictBool | None = None  # W16: the Owner's answer to downloading the models it needs (None: ask)
 
 
+class OptionalModelBody(BaseModel):
+    """S14: an optional video model file the Owner asked for in Settings > Models (``model``: its bundle name)."""
+
+    model_config = ConfigDict(extra="forbid")
+    model: str
+    download: StrictBool | None = None  # None: ask first (409 ``models_needed`` with its size and the free space)
+
+
 class TrainBody(BaseModel):
     """Train: ``download`` is the Owner's yes to downloading the models the training needs first."""
 

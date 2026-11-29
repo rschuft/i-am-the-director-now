@@ -118,7 +118,8 @@ def test_a_weights_only_text_encoder_shows_whose_configuration_it_uses(tmp_path:
         view = c.get("/api/settings/models").json()["models"]
     te = _component(view, "video", "text_encoder")
     assert te["path"] == r".local\models\overrides\text_encoder\te.safetensors" and te["source"] == "override"
-    assert te["notes"] == ["weights: override; config and tokenizer: default (override has none)"]
+    assert te["notes"] == ["weights: override; config and tokenizer: default (override has none)",
+                           "te.safetensors: INT8 (ComfyUI int8_tensorwise), expanded at load"]  # S14: its format
     assert _component(view, "video", "transformer")["notes"] == []
 
 
@@ -238,6 +239,11 @@ def test_the_video_image_and_language_sections_list_every_model_with_its_parts_a
         assert ltx["used_by"] == ["scenes"] and ltx["parts"] == []  # post-S13 S1: its parts are the slot rows
         video = next(g for g in view["groups"] if g["id"] == "video")
         parts = {c["id"]: (c["source"], c["path"]) for c in video["components"] if c["part_of"] == ltx["id"]}
+        # S14: the optional NVFP4 transformer, not downloaded here, is offered under the model in use with its size.
+        offer = next(c for c in video["components"] if c["id"] == "download:ltx-nvfp4-transformer")
+        assert offer["state"] == "not downloaded" and offer["download"]["model"] == "ltx-nvfp4-transformer"
+        assert "never the default" in " ".join(offer["notes"])  # its size: from the lock (this rig has its own)
+        parts.pop(offer["id"], None)
         assert set(parts) == {"transformer", "text_encoder", "video_vae", "audio_vae", "spatial_upscaler"}
         assert parts["video_vae"] == ("override", r".local\models\overrides\video_vae\A-vae.safetensors")
         assert parts["transformer"][0] == "default" and parts["transformer"][1].startswith(r".local\models\downloaded\ltx")

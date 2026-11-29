@@ -39,6 +39,7 @@ from i_am_the_director_now.models.overrides import (
 )
 from i_am_the_director_now.settings import Settings
 from i_am_the_director_now.models.lora import REFERENCE_ADAPTER, REFERENCE_SHEET, actor_lora
+from i_am_the_director_now.models.weight_formats import kept_layers
 
 TRANSFORMER_SLOT = "transformer"  # the override slot an Ingredients scene does without
 
@@ -181,6 +182,9 @@ def select_bundle(
             reports = (*reports, *lora_reports)
         files.update(adopted)
         hashes.save()
+    if name == "ltx" and kept_layers(files[BUNDLE_SPECS[name].files[0]].weight_format):
+        # S14: an NVFP4 transformer applies its LoRAs at run time (inference/nvfp4.py): their identity says so.
+        loras = tuple(replace(lora, fuse_rule=recipe.LORA_RUNTIME_RULE) for lora in loras)
     adapters = [lora for lora in loras if lora.kind == REFERENCE_ADAPTER]
     sheets = [lora for lora in loras if lora.kind == REFERENCE_SHEET]
     # The actors' LoRAs are fused per segment cast (with_cast); a plain video LoRA (W23: no role declared) is fused into

@@ -13,6 +13,9 @@ Bound upstream API (LTX-2 f0f2f860 / ltx-pipelines 1.6.2, see ``recipe.py`` for 
   then the dithered rule (``lora_fuse.DITHER_RULE``), and the fill reads each block's LoRA factors
   as it fuses that block instead of preloading all of them (W35, ``lora_fuse.StreamedFactorStateLoader``).
   No LoRA (or only strength 0): ``loras=[]`` and the unchanged recipe policy and loader, exactly as before.
+* NVFP4 transformer (S14, ``inference/nvfp4.py``): its NVFP4 layers stay 4-bit in the retained host RAM and are
+  expanded per layer at use (a module op appended to the same fp8-cast policy); its LoRAs, of every kind, are applied
+  at run time by forward hooks (``loras=[]`` upstream, no fuse rule). Any other transformer: exactly the path above.
 * ``offload_mode``: upstream ``OffloadMode.CPU`` (the prescribed 32 GiB mode): the
   transformer blocks are RAM-streamed through small reusable GPU slots
   (``DiffusionStage.from_checkpoint`` builds a ``StreamingBuilder``). The pipeline's
@@ -119,6 +122,7 @@ from ltx_core.conditioning import ConditioningItem, VideoConditionByLatentIndex
 from ltx_core.loader.placement import NO_RETENTION, Placement, RetentionPolicy
 from ltx_core.loader.registry import ModelRegistry
 from ltx_core.loader.units import PatchedUnitSpec, UnitSpec
+from ltx_core.model.transformer.model_configurator import LTXV_MODEL_COMFY_RENAMING_MAP
 from ltx_core.model.video_vae import TileSizeConfig, VideoEncoder
 from ltx_core.quantization.fp8_cast import build_policy as build_fp8_cast_policy
 from ltx_core.types import VIDEO_SCALE_FACTORS, Audio
@@ -131,7 +135,9 @@ from ltx_pipelines.utils.model_paths import ModelPaths
 from ltx_pipelines.utils.types import ImageConditioningInput, LoadedImageConditioning, OffloadMode
 from PIL import Image
 
-from i_am_the_director_now.inference import ingredients, lora_fuse, msr, recipe, redo_splice, tone_hold, weight_decode
+from i_am_the_director_now.inference import (
+    ingredients, lora_fuse, msr, nvfp4, recipe, redo_splice, tone_hold, weight_decode,
+)  # fmt: skip
 from i_am_the_director_now.inference.engine import (
     FatalDevice,
     LengthPrediction,
@@ -143,6 +149,7 @@ from i_am_the_director_now.inference.engine import (
     host_memory,
 )
 from i_am_the_director_now.models.overrides import ASSETS_NOTE
+from i_am_the_director_now.models.weight_formats import kept_layers
 from i_am_the_director_now.models.reference_adapter import find_reference_adapter
 from i_am_the_director_now.models.reference_sheet import ReferenceSheetInfo, find_reference_sheet
 from i_am_the_director_now.inference.protocol import (
@@ -1047,22 +1054,44 @@ class LtxAdapter:
             log.info("text encoder %s: %s (Gemma configuration and tokenizer read from %s)", weights.name, ASSETS_NOTE,
                      assets.name)  # fmt: skip
         registry = _retention_registry(files[TEXT_ENCODER])
-        # Launch-time LoRAs (I3, inference/lora_fuse.py): upstream binds them to the transformer and
-        # fuses them once, at its RAM fill, into the retained weights, with the dithered fuse rule.
         loras = tuple(getattr(bundle, "loras", ()))
-        for lora in loras:
-            log.info("LoRA %s (%s): %s, %d bytes, sha256 %s, strength %g, %s; fuse rule %s%s", lora.id, lora.kind,
-                     lora.ref, lora.bytes, lora.sha256, lora.strength, lora.format.descriptor, lora_fuse.RULE_NAME,
-                     "" if lora.strength else " (strength 0: loaded, nothing fused)")  # fmt: skip
-        if lora_fuse.active(loras) and lora_fuse.install_streamed_factors():
-            # W35: the RAM fill reads each block's LoRA factors as it fuses that block (none preloaded).
-            log.info("LoRA factors streamed block by block during the RAM fill (%s)", lora_fuse.__name__)
+        # Overrides in another weight format (models/weight_formats.py) are read directly: a decode
+        # stage goes in front of every builder reading such a file; default files keep today's stages.
+        formats = decoded_formats(bundle)
+        kept = kept_layers(formats.get(TRANSFORMER))
+        if kept:
+            # S14 (inference/nvfp4.py): an NVFP4 transformer stays 4-bit and is expanded per layer at use; its LoRAs
+            # are applied at run time (nothing is fused into 4 bits), so the pipeline gets none.
+            layers = nvfp4.model_layer_names(kept, LTXV_MODEL_COMFY_RENAMING_MAP)
+            for lora in loras:
+                log.info("LoRA %s (%s): %s, %d bytes, sha256 %s, strength %g, %s; applied at run time (%s)%s", lora.id,
+                         lora.kind, lora.ref, lora.bytes, lora.sha256, lora.strength, lora.format.descriptor,
+                         recipe.LORA_RUNTIME_RULE, "" if lora.strength else " (strength 0: loaded, not applied)")  # fmt: skip
+            factors = nvfp4.load_runtime_factors(lora_fuse.active(loras))
+            identity = [json.dumps(lora.identity_entry()) for lora in lora_fuse.active(loras)]
+            quantization = nvfp4.policy(build_fp8_cast_policy(files[TRANSFORMER]), layers, factors, identity)
+            pipeline_loras: list[Any] = []
+            log.info("NVFP4 transformer: %d layers kept 4-bit and expanded at use; run-time LoRA factors for %d "
+                     "Linears, %.2f GiB in pinned host RAM", len(layers), len(factors),
+                     nvfp4.factor_bytes(factors) / 2**30)  # fmt: skip
+        else:
+            # Launch-time LoRAs (I3, inference/lora_fuse.py): upstream binds them to the transformer and
+            # fuses them once, at its RAM fill, into the retained weights, with the dithered fuse rule.
+            for lora in loras:
+                log.info("LoRA %s (%s): %s, %d bytes, sha256 %s, strength %g, %s; fuse rule %s%s", lora.id, lora.kind,
+                         lora.ref, lora.bytes, lora.sha256, lora.strength, lora.format.descriptor, lora_fuse.RULE_NAME,
+                         "" if lora.strength else " (strength 0: loaded, nothing fused)")  # fmt: skip
+            if lora_fuse.active(loras) and lora_fuse.install_streamed_factors():
+                # W35: the RAM fill reads each block's LoRA factors as it fuses that block (none preloaded).
+                log.info("LoRA factors streamed block by block during the RAM fill (%s)", lora_fuse.__name__)
+            quantization = lora_fuse.policy(build_fp8_cast_policy(files[TRANSFORMER]), loras)
+            pipeline_loras = lora_fuse.requests(loras)
         pipeline = DistilledPipeline(
             model_paths=model_paths,
             spatial_upsampler_path=files[SPATIAL_UPSCALER],
-            loras=lora_fuse.requests(loras),
+            loras=pipeline_loras,
             device=device,
-            quantization=lora_fuse.policy(build_fp8_cast_policy(files[TRANSFORMER]), loras),
+            quantization=quantization,
             registry=registry,
             compilation_config=None,
             offload_mode=_offload_mode(),
@@ -1074,9 +1103,6 @@ class LtxAdapter:
             pipeline.prompt_encoder = PromptEncoder(
                 model_paths, pipeline.dtype, device, registry=registry, offload_mode=_text_encoder_offload_mode()
             )
-        # Overrides in another weight format (models/weight_formats.py) are read directly: a decode
-        # stage goes in front of every builder reading such a file; default files keep today's stages.
-        formats = decoded_formats(bundle)
         for role, fmt in formats.items():
             log.info("weight format of %s: %s (decoder %s)", role, fmt.descriptor, weight_decode.DECODER_VERSION)
         changed = weight_decode.install(pipeline, {Path(files[role]): fmt for role, fmt in formats.items()})

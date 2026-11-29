@@ -114,6 +114,16 @@ class DownloadsMixin:
         return {**combined, "operations": [g.op for g, _ in found], "text": " ".join(o["text"] for _, o in found),
                 "no_text": " ".join(o["no_text"] for _, o in found)}  # fmt: skip
 
+    def download_optional_model(self, name: str, download: bool | None) -> Any:
+        """S14: an optional video model file the Owner asked for in Settings > Models (``models.downloads.VIDEO_OPTION``):
+        asked, downloaded, then the models are selected again (:meth:`~.runtime_models.ModelsMixin.reload_models`) so its
+        part's picker offers it; a pick chooses it, at the next scene. ``LookupError``: no such optional file."""
+        downloads = getattr(self, "downloads", None)
+        reqs = [] if downloads is None else [r for r in downloads.requirements if dl.VIDEO_OPTION in r.operations]
+        if name not in {r.name for r in reqs}:
+            raise LookupError(f"{name!r} is not an optional video model file")
+        return self.models_gate([Gate(dl.VIDEO_OPTION, (name,))], download, self.reload_models)
+
     def models_gate(self, gates: Sequence[Gate], download: bool | None, act: Callable[[], T], *,
                     key: str | None = None, who: str | None = None) -> T | Downloading:  # fmt: skip
         if any(g.op == dl.VIDEO and g.names for g in gates):  # W16c: the downloaded video model is selected first

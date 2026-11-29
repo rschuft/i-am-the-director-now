@@ -26,7 +26,25 @@ Descriptor                      Stored form -> default tensor (float32 math, the
 ``comfy int8_tensorwise ...``   ``comfy_quant`` INT8 (optionally ConvRot g256): :mod:`.comfy_int8`
 ``comfy asym_w4a8_int8 ...``    ``comfy_quant`` 4-bit codes + ``weight_codebook`` / ``weight_s_rel``
                                 / ``weight_s_channel`` (g16, ConvRot g256): :mod:`.comfy_int8`
+``comfy nvfp4``                 ``{"format": "nvfp4"}`` (a ``comfy_quant`` blob or the header's config):
+                                KEPT 4-bit, not decoded at load (S14, below)
+``prequant nvfp4``              the same tensors without a layer config (ltx-core's prequant layout,
+                                ``quantization/nvfp4/prequant_unit.py`` ``discover_layers``): KEPT
 ==============================  ===============================================================
+
+NVFP4 (S14; the Owner: "supporting nvfp4 seems wise if we want efficient memory usage to be an option") is the one
+format that is not decoded at load: its layers stay 4-bit in the transformer's pinned host RAM and are expanded per
+layer at use (``inference.nvfp4``). A layer ``X`` stores ``X.weight`` U8 ``[N, K/2]`` (two E2M1 values per byte, element
+``2j`` in the HIGH nibble), ``X.weight_scale`` F8_E4M3 ``[roundup(N, 128), roundup(K/16, 4)]`` (one block scale per 16
+values in cuBLAS's 128x4 tiled layout), ``X.weight_scale_2`` F32 scalar (the per-tensor decode scale) and optionally
+``X.input_scale`` (a calibrated activation scale, dropped: activations stay BF16): ``W = e2m1 * scale_2 * block``. The
+layout is ltx-kernels' (LTX-2 f0f2f860 ``packages/ltx-kernels/docs/NVFP4.md``, ``hi_first=True``) and comfy-kitchen's
+(@ 4d0a99666d7a3ca7ec5161364e0c561dc968eb46 ``tensor/nvfp4.py``, ``float_utils.py`` ``pack_uint4`` / ``to_blocked``);
+both NVFP4 files on this machine (Lightricks' official one, configured in the header; the Owner's ComfyUI one, with
+blobs) dequantize under exactly that reading to their BF16 counterparts (S14 check: cosine 0.99+, the other three
+readings near 0 or far worse). Its decode plan still says what each kept tensor stands for (the default's name,
+shape and dtype), so the structure check is the same. Only the transformer slot reads it
+(:func:`kept_layers` / ``models.overrides.validate_ltx_file``).
 
 Sources: ComfyUI comfy/ops.py and comfy/utils.py @ 491bf3b928db565328292f83268d00af57867786 and
 @ 1f13e29b267f051b84e5c5476ee7a65badb28288 (``asym_w4a8_int8``, ``_quantization_metadata``),
@@ -37,16 +55,16 @@ comfy-kitchen @ a0fd1b8497867730f791aff998fb6f2520b3e45b (``tensor/fp8.py``
 
 ComfyUI's ``_quantization_metadata`` header (``{"format_version": "1.0", "layers": {L: config}}``)
 becomes ``L.comfy_quant`` on load, replacing any stored one (comfy/utils.py ``convert_old_quants``).
-It is read only when every layer it names also stores a ``comfy_quant`` blob with the same config
-(they may differ only in the writer's ``orig_dtype`` / ``per_row``, which no ComfyUI loader reads),
-so either reading gives the same plan. Anything else (another ``comfy_quant`` format, a header
-config that disagrees with or lacks its blob, per-row FP8 scales, integer tensors without a layer
-config, GGUF) is refused with the format named.
+A layer it names that also stores a ``comfy_quant`` blob must say the same there (they may differ only in the
+writer's ``orig_dtype`` / ``per_row``, which no ComfyUI loader reads), so either reading gives the same plan; a layer it
+names without a blob (Lightricks' NVFP4 file has none, S14) is read from the header's config alone, as ComfyUI reads
+it. Anything else (another ``comfy_quant`` format, a header config that disagrees with its blob, per-row FP8 scales,
+integer tensors without a layer config, GGUF) is refused with the format named.
 
 Decoding happens where a value operation of the loader can find the companions of a weight by
 name: ``X.weight`` with ``X.weight_scale`` / ``X.comfy_quant`` / ``X.input_scale`` /
 ``X.scale_weight`` / ``X.scale_input`` / ``X.weight_s_rel`` / ``X.weight_s_channel`` /
-``X.weight_codebook``, ``X.bias`` with ``X.bias_scale`` (:data:`AUXILIARY`).
+``X.weight_codebook`` / ``X.weight_scale_2``, ``X.bias`` with ``X.bias_scale`` (:data:`AUXILIARY`).
 """
 
 from __future__ import annotations
@@ -62,7 +80,9 @@ from i_am_the_director_now.models.formats import SafeTensor, SafetensorsHeader, 
 
 DECODER_VERSION = "1"
 NATIVE = "native"
-CAST, SCALED, INT8, W4A8 = "cast", "scaled", "int8", "w4a8"
+CAST, SCALED, INT8, W4A8, NVFP4 = "cast", "scaled", "int8", "w4a8", "nvfp4"
+FORMAT_NVFP4 = "nvfp4"  # the ComfyUI layer config's format name
+NVFP4_BLOCK = 16  # values per E4M3 block scale
 FLOAT_DTYPES = ("BF16", "F16", "F32", "F64")
 FP8_DTYPES = ("F8_E4M3", "F8_E5M2")
 COMFY_FP8 = {"float8_e4m3fn": "F8_E4M3", "float8_e5m2": "F8_E5M2"}  # comfy/quant_ops.py QUANT_ALGOS storage_t
@@ -70,12 +90,13 @@ LEGACY_MARKER = "scaled_fp8"
 # Primary suffix -> the companion suffixes a decode of that primary may read (replacing the suffix).
 AUXILIARY: dict[str, tuple[str, ...]] = {
     ".weight": (".weight_scale", ".comfy_quant", ".input_scale", ".scale_weight", ".scale_input",
-                ".weight_s_rel", ".weight_s_channel", ".weight_codebook"),  # fmt: skip
+                ".weight_s_rel", ".weight_s_channel", ".weight_codebook", ".weight_scale_2"),  # fmt: skip
     ".bias": (".bias_scale",),
 }
 _MAX_BLOB = 4096
 _COMFY_FP8_KEYS = {"format", "full_precision_matrix_mult"}
 _W4A8_COMPANIONS = (".weight_s_rel", ".weight_s_channel", ".weight_codebook")
+_NVFP4_KEYS = {"format", "orig_dtype", "full_precision_matrix_mult"}  # the matmul path only (always dequantized here)
 _QUANT_METADATA = "_quantization_metadata"
 _QUANT_METADATA_VERSION = "1.0"
 
@@ -89,7 +110,7 @@ class TensorDecode:
     """How one default tensor is produced from stored tensors of the same file."""
 
     name: str  # the default tensor's name; also the stored primary tensor
-    kind: str  # CAST | SCALED | INT8 | W4A8
+    kind: str  # CAST | SCALED | INT8 | W4A8 | NVFP4 (kept 4-bit, expanded at use)
     stored_dtype: str
     dtype: str  # the default's dtype
     shape: tuple[int, ...]  # the decoded (default) shape
@@ -97,11 +118,19 @@ class TensorDecode:
     int8: comfy_int8.QuantSpec | None = None
     channel_scale: str | None = None  # W4A8: s_channel
     codebook: str | None = None  # W4A8: the codebook, if stored
+    scale_2: str | None = None  # NVFP4: the per-tensor decode scale (``scale`` is the block scales)
+
+    @property
+    def kept(self) -> bool:
+        """Whether the tensor stays as stored in memory and is expanded only at use (NVFP4)."""
+        return self.kind == NVFP4
 
     def key(self) -> tuple:
         spec = self.int8.describe() if self.int8 else ""
         base = (self.name, self.kind, self.stored_dtype, self.dtype, list(self.shape), self.scale or "", spec)
-        return (*base, self.channel_scale or "", self.codebook or "") if self.kind == W4A8 else base
+        if self.kind == W4A8:
+            return (*base, self.channel_scale or "", self.codebook or "")
+        return (*base, self.scale_2 or "") if self.kind == NVFP4 else base
 
 
 @dataclass(frozen=True)
@@ -126,6 +155,11 @@ class WeightFormat:
             decode = self.decodes.get(name)
             out[name] = (decode.dtype, decode.shape) if decode else (dtype, shape)
         return out
+
+    @property
+    def kept(self) -> tuple[str, ...]:
+        """The weights kept 4-bit (NVFP4) and expanded at use, by stored name (none: everything decodes at load)."""
+        return tuple(sorted(n for n, d in self.decodes.items() if d.kept))
 
     @property
     def markers(self) -> frozenset[str]:
@@ -194,22 +228,22 @@ def detect(
 
     configs = sorted(n for n in extra if n.endswith(".comfy_quant"))
     markers = sorted(n for n in extra if n == LEGACY_MARKER or n.endswith("." + LEGACY_MARKER))
-    if configs and markers:
+    if (configs or header_configs) and markers:
         raise UnsupportedFormat("the file mixes ComfyUI comfy_quant layers with the legacy scaled_fp8 marker")
-    missing = sorted(f"{layer}.comfy_quant" for layer in header_configs if f"{layer}.comfy_quant" not in tensors)
-    if missing:
-        raise UnsupportedFormat(
-            f"{_QUANT_METADATA} configures {len(missing)} layer(s) without a stored comfy_quant blob, e.g. {missing[0]}"
-        )
-    for config in configs:
-        stem = config.removesuffix(".comfy_quant")
-        info = tensors[config]
-        if info.dtype != "U8" or len(info.shape) != 1 or info.end - info.start > _MAX_BLOB:
-            raise UnsupportedFormat(f"{config} is not a comfy_quant config blob (U8 [n], at most {_MAX_BLOB} bytes)")
+    # Each configured layer: its blob's config (the header's must agree), or the header's alone (ComfyUI's reading).
+    for stem in sorted({c.removesuffix(".comfy_quant") for c in configs} | set(header_configs)):
+        config = stem + ".comfy_quant"
+        has_blob = config in extra
         weight, scale = stem + ".weight", stem + ".weight_scale"
         try:
-            conf = comfy_int8.decode_config(read_blob(config), layer=stem)
-            if stem in header_configs:  # ComfyUI reads the header's config; the blob must say the same
+            if has_blob:
+                info = tensors[config]
+                if info.dtype != "U8" or len(info.shape) != 1 or info.end - info.start > _MAX_BLOB:
+                    raise UnsupportedFormat(f"{config} is not a comfy_quant config blob (U8 [n], at most {_MAX_BLOB} bytes)")
+                conf = comfy_int8.decode_config(read_blob(config), layer=stem)
+            else:
+                conf = dict(header_configs[stem])
+            if has_blob and stem in header_configs:  # ComfyUI reads the header's config; the blob must say the same
                 head = header_configs[stem]
                 differ = sorted(k for k in set(head) & set(conf) if head[k] != conf[k])
                 differ += sorted((set(head) ^ set(conf)) - comfy_int8.WRITER_ONLY_KEYS)
@@ -220,9 +254,20 @@ def detect(
                 conf = {**conf, **head}
             fmt = conf.get("format")
             if fmt == comfy_int8.FORMAT_ASYM_W4A8:
-                auxiliary.add(config)
+                if has_blob:
+                    auxiliary.add(config)
                 _w4a8(stem, comfy_int8.w4a8_spec(conf, layer=stem), tensors, extra, default_float, decodes, auxiliary)
                 parts.add(f"comfy {decodes[weight].int8.describe()}")
+                continue
+            if fmt == FORMAT_NVFP4:
+                unknown = sorted(set(conf) - _NVFP4_KEYS)
+                if unknown:
+                    raise UnsupportedFormat(f"{stem}: comfy_quant has unsupported key(s) {', '.join(unknown)}")
+                if has_blob:
+                    auxiliary.add(config)
+                part = "comfy nvfp4" if has_blob else "comfy nvfp4 (header config)"
+                _nvfp4(stem, tensors, extra, default_float, decodes, auxiliary, part)
+                parts.add(part)
                 continue
             if weight not in tensors or scale not in extra:
                 raise UnsupportedFormat(f"{stem}: comfy_quant without {stem}.weight and {stem}.weight_scale")
@@ -236,11 +281,13 @@ def detect(
             else:
                 raise UnsupportedFormat(
                     f"{stem}: ComfyUI quantization format {fmt!r} is not supported (supported: "
-                    f"{comfy_int8.FORMAT_INT8_TENSORWISE}, {comfy_int8.FORMAT_ASYM_W4A8}, {', '.join(COMFY_FP8)})"
+                    f"{comfy_int8.FORMAT_INT8_TENSORWISE}, {comfy_int8.FORMAT_ASYM_W4A8}, {FORMAT_NVFP4}, "
+                    f"{', '.join(COMFY_FP8)})"
                 )
         except comfy_int8.ComfyQuantRefused as exc:
             raise UnsupportedFormat(str(exc)) from None
-        auxiliary.add(config)
+        if has_blob:
+            auxiliary.add(config)
         if spec is None:
             scaled(weight, scale, (COMFY_FP8[fmt],), f"comfy {fmt}")
         else:
@@ -269,6 +316,10 @@ def detect(
                 raise UnsupportedFormat(f"{scale} has no {weight}")
             # convert_old_quants marks every scale_weight layer float8_e4m3fn (comfy/utils.py).
             scaled(weight, scale, ("F8_E4M3",), "comfy scaled_fp8")
+    # ltx-core's prequant NVFP4 layout (no layer config): a U8 weight with block and per-tensor scales stays 4-bit.
+    for scale_2 in sorted(n for n in extra if n.endswith(".weight_scale_2") and n not in auxiliary):
+        _nvfp4(scale_2.removesuffix(".weight_scale_2"), tensors, extra, default_float, decodes, auxiliary, "prequant nvfp4")
+        parts.add("prequant nvfp4")
     # ltx-core's prequant convention: any remaining X.weight_scale / X.bias_scale folds into its parent.
     for scale in sorted(n for n in extra if n.endswith((".weight_scale", ".bias_scale")) and n not in auxiliary):
         parent = scale.removesuffix("_scale")
@@ -277,11 +328,15 @@ def detect(
         scaled(parent, scale, (*FP8_DTYPES, *FLOAT_DTYPES), "prequant scaled fp8", ndim0=True)
     for name in sorted(n for n in extra if n.endswith((".input_scale", ".scale_input"))):
         weight = name.rsplit(".", 1)[0] + ".weight"
-        if weight not in decodes or decodes[weight].kind != SCALED:
-            raise UnsupportedFormat(f"activation scale {name} without a scaled FP8 weight {weight}")
+        if weight not in decodes or decodes[weight].kind not in (SCALED, NVFP4):
+            raise UnsupportedFormat(f"activation scale {name} without a scaled FP8 or NVFP4 weight {weight}")
+        info = tensors[name]
+        if info.dtype not in FLOAT_DTYPES or not _scalar(info.shape):
+            raise UnsupportedFormat(f"activation scale {name} is not one float, but {info.dtype}{list(info.shape)}")
         auxiliary.add(name)  # activations stay BF16 (ltx-core _drop_activation_scale; ComfyUI input_scale)
     stray = sorted(
-        n for n in extra if n.endswith((".comfy_quant", "_scale", ".scale_weight", *_W4A8_COMPANIONS)) and n not in auxiliary
+        n for n in extra
+        if n.endswith((".comfy_quant", "_scale", ".weight_scale_2", ".scale_weight", *_W4A8_COMPANIONS)) and n not in auxiliary
     )
     if stray:
         raise UnsupportedFormat(f"{len(stray)} scale/config tensor(s) of no supported format, e.g. {stray[0]}")
@@ -303,7 +358,7 @@ def detect(
     for weight, decode in decodes.items():
         for suffix in AUXILIARY.get(primary_suffix(weight), ()):
             owners[_companion(weight, suffix)] = weight
-        for scale in (decode.scale, decode.channel_scale, decode.codebook):
+        for scale in (decode.scale, decode.channel_scale, decode.codebook, decode.scale_2):
             if scale is not None and _companion(weight, _scale_suffix(scale)) != scale:
                 raise UnsupportedFormat(f"{weight}: its scale {scale} cannot be found by name at load time")
     for name in auxiliary:
@@ -381,6 +436,82 @@ def _w4a8(
         codebook=codebook if codebook in used else None,
     )  # fmt: skip
     auxiliary.update(used)
+
+
+def nvfp4_scale_shape(rows: int, k: int) -> tuple[int, int]:
+    """The stored block-scale shape of an ``[rows, k]`` NVFP4 weight (cuBLAS 128x4 tiles, zero-padded)."""
+    return (rows + 127) // 128 * 128, (k // NVFP4_BLOCK + 3) // 4 * 4
+
+
+def _nvfp4(
+    stem: str,
+    tensors: Mapping[str, SafeTensor],
+    extra: set[str],
+    default_float: Callable[[str, str], str],
+    decodes: dict[str, TensorDecode],
+    auxiliary: set[str],
+    part: str,
+) -> None:
+    """Plan one NVFP4 layer (kept 4-bit; the stored tensors checked against the layout in the module notes)."""
+    weight, scale, scale_2 = stem + ".weight", stem + ".weight_scale", stem + ".weight_scale_2"
+    if weight not in tensors or scale not in extra or scale_2 not in extra:
+        raise UnsupportedFormat(f"{stem}: {part} needs {weight}, {scale} and {scale_2}")
+    w, s, s2 = tensors[weight], tensors[scale], tensors[scale_2]
+    if w.dtype != "U8" or len(w.shape) != 2:
+        raise UnsupportedFormat(f"{weight}: {part} weights are U8 [out, in/2] (two 4-bit values a byte), not "
+                                f"{w.dtype}{list(w.shape)}")  # fmt: skip
+    n, k = w.shape[0], w.shape[1] * 2
+    if k % NVFP4_BLOCK:
+        raise UnsupportedFormat(f"{weight}: {k} input features are not a multiple of the NVFP4 block of {NVFP4_BLOCK}")
+    want = nvfp4_scale_shape(n, k)
+    if s.dtype != "F8_E4M3" or s.shape != want:
+        raise UnsupportedFormat(f"{scale}: expected F8_E4M3 {list(want)} (one scale per {NVFP4_BLOCK} values in "
+                                f"128x4 tiles), not {s.dtype}{list(s.shape)}")  # fmt: skip
+    if s2.dtype != "F32" or not _scalar(s2.shape):
+        raise UnsupportedFormat(f"{scale_2}: expected one F32 per-tensor scale, not {s2.dtype}{list(s2.shape)}")
+    target = default_float(weight, part)
+    decodes[weight] = TensorDecode(weight, NVFP4, "U8", target, (n, k), scale=scale, scale_2=scale_2)
+    auxiliary.update((scale, scale_2))
+
+
+def kept_layers(fmt: WeightFormat | None) -> tuple[str, ...]:
+    """The layers (stored names without ``.weight``) ``fmt`` keeps 4-bit; ``()`` for every other format or none."""
+    return () if fmt is None else tuple(n.removesuffix(".weight") for n in fmt.kept)
+
+
+# Plain words for Settings > Models (each descriptor part; joined with " + ").
+_PLAIN_PARTS: tuple[tuple[str, str], ...] = (
+    ("comfy nvfp4 (header config)", "NVFP4 4-bit (configured in the file header, as in Lightricks' official file), "
+                                     "kept 4-bit in memory"),
+    ("comfy nvfp4", "NVFP4 4-bit (ComfyUI nvfp4), kept 4-bit in memory"),
+    ("prequant nvfp4", "NVFP4 4-bit (ltx-core layout), kept 4-bit in memory"),
+    ("comfy asym_w4a8_int8", "4-bit codes on INT8 (ComfyUI asym_w4a8_int8), expanded at load"),
+    ("comfy int8_tensorwise", "INT8 (ComfyUI int8_tensorwise), expanded at load"),
+    ("comfy float8_e4m3fn", "FP8 e4m3 (ComfyUI)"),
+    ("comfy float8_e5m2", "FP8 e5m2 (ComfyUI)"),
+    ("comfy scaled_fp8", "scaled FP8 (ComfyUI)"),
+    ("prequant scaled fp8", "scaled FP8"),
+    ("plain F8_E4M3", "FP8 e4m3"),
+    ("plain F8_E5M2", "FP8 e5m2"),
+)
+
+
+def plain_words(descriptor: str) -> str:
+    """A format descriptor in plain words (``comfy nvfp4 + comfy int8_tensorwise convrot g256`` -> "NVFP4 4-bit
+    (ComfyUI nvfp4), kept 4-bit in memory + INT8 (ComfyUI int8_tensorwise), expanded at load")."""
+    if descriptor.startswith(NATIVE + " ") or descriptor == NATIVE:
+        stored = descriptor.removeprefix(NATIVE).strip()
+        return f"read as stored ({stored})" if stored else "read as stored"
+    words = []
+    for part in descriptor.split(" + "):
+        plain = next((text for prefix, text in _PLAIN_PARTS if part.startswith(prefix)), None)
+        if plain is None and part.endswith(" without a decoder"):
+            plain = f"{part.removesuffix(' without a decoder')} (no decoder)"
+        if plain is None and " cast to " in part:
+            stored, target = part.split(" cast to ", 1)
+            plain = f"{stored} parts read as {target}"
+        words.append(plain or part)
+    return " + ".join(dict.fromkeys(words))
 
 
 def _scale_suffix(scale: str) -> str:

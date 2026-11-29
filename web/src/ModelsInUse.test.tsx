@@ -140,3 +140,21 @@ describe("Settings > Models: a group's tab is marked iff its panel shows an atte
     );
   });
 });
+
+describe("an optional file not downloaded yet (S14)", () => {
+  it("shows a Download with its size under the model in use", () => {
+    const offer = component("download:ltx-nvfp4-transformer", {
+      label: "LTX-2.5 NVFP4 transformer (4-bit, optional)",
+      source: "system",
+      state: "not downloaded",
+      part_of: inUse.id,
+      notes: ["18.7 GB to download"],
+      download: { model: "ltx-nvfp4-transformer", bytes: 18721548408, size_text: "18.7 GB" },
+    });
+    const html = renderToStaticMarkup(
+      <ModelGroupView group={video([inUse, offer])} saving={false} onPick={() => undefined} />,
+    );
+    expect(html).toContain('data-testid="model-download:ltx-nvfp4-transformer-download"');
+    expect(html).toContain("Download (18.7 GB)");
+  });
+});

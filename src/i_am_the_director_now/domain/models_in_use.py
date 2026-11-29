@@ -37,6 +37,7 @@ from typing import Any
 
 from i_am_the_director_now.models import layout
 from i_am_the_director_now.models import picks as picks_module
+from i_am_the_director_now.models.weight_formats import plain_words
 
 NEXT_SCENE, NEXT_SHEET, NEXT_LAUNCH = "the next scene", "the next reference sheet", "the next launch"
 # When an image LoRA's per-use switch applies.
@@ -170,7 +171,11 @@ class ModelsContext:
 
 
 def _slot(bundle: Any, name: str) -> Any:
-    return next((s for s in getattr(bundle, "slots", ()) if s.slot == name), None)
+    """The report of slot ``name``: the one that chose (S14: with overrides disabled, a part whose system folder holds
+    two files has a disabled report for its override files and a chain report for the system ones; the picker is the
+    chain's)."""
+    found = [s for s in getattr(bundle, "slots", ()) if s.slot == name]
+    return next((s for s in found if s.status != "disabled"), found[0] if found else None)
 
 
 def _models(ctx: ModelsContext) -> Path:
@@ -474,18 +479,52 @@ def video_group(ctx: ModelsContext, *, planned: Any, loaded_id: str | None, scen
             notes.append("a scene that uses Ingredients renders on the official LTX transformer")
         if getattr(f, "assets_from", None) is not None:
             notes.append(ASSETS_NOTE)
+        # S14: what each candidate file is, as the app detected it from its header (or why it is refused).
+        if report is not None and getattr(report, "formats", ()):
+            notes += [f"{name}: {words}" for name, words in report.formats]
+        elif getattr(f, "decoded", False):
+            notes.append(f"format: {plain_words(f.format)}")
         was = loaded_files.get(slot)
         is_loaded = None if loaded is None else (was is not None and was.path == f.path)
         loaded_path = None if was is None or is_loaded else _file_entry(ctx, was)[0]
         picker = None if report is None else picker_of(report, _override_options(ctx, slot, report), slot)
         components.append(_component(slot, ROLE_LABELS.get(slot, slot), path, source, state=state, loaded=is_loaded,
                                      notes=notes, picker=picker, loaded_path=loaded_path, part_of=owner))  # fmt: skip
-    components = [*models, *components, *_lora_components(ctx, planned, loaded, bound or {}, identity_hold)]
+    components = [*models, *components, *optional_downloads(ctx, owner),
+                  *_lora_components(ctx, planned, loaded, bound or {}, identity_hold)]
     return {"id": "video", "title": "Video", "applies_to": NEXT_SCENE, "components": components,
             "bundle": _bundle_line(planned.bundle_id, loaded_id, scene_id, cast_bundles)}  # fmt: skip
 
 
 FAMILY_NAMES = {"ltx": "LTX"}
+OPTIONAL_NOTE = ("optional: once downloaded, the transformer's picker offers it beside the shipped file; it is never "
+                 "the default and nothing downloads it on its own")
+
+
+def optional_downloads(ctx: ModelsContext, owner: str | None) -> list[dict[str, Any]]:
+    """S14: the optional video model files not downloaded yet (the official NVFP4 transformer), each a row with its
+    size and a Download (``POST /api/settings/models/download``, the app's one download service). Downloaded: no row
+    (the file is a candidate of its part's picker)."""
+    from i_am_the_director_now.models import downloads as dl
+    from i_am_the_director_now.models.manifest import GATED_NOTE, ModelLock
+
+    rows = []
+    for req in dl.app_requirements():
+        if dl.VIDEO_OPTION not in req.operations or req.spec is None or not req.needed(ctx.settings):
+            continue
+        try:
+            locked = ModelLock.load(Path(ctx.settings.models_lock_file)).bundles.get(req.spec.name)
+        except (OSError, ValueError):
+            locked = None
+        size = sum(f.bytes for f in locked.files) if locked is not None else None
+        notes = [f"{dl.size_text(size)} to download", OPTIONAL_NOTE]
+        if req.spec.gated:
+            notes.append(f"{GATED_NOTE.split(':')[0]}: it needs the Hugging Face sign-in and its license accepted")
+        row = _component(f"download:{req.name}", req.label, None, "system", state="not downloaded", notes=notes,
+                         part_of=owner)  # fmt: skip
+        row["download"] = {"model": req.name, "bytes": size, "size_text": dl.size_text(size)}
+        rows.append(row)
+    return rows
 
 
 def _model_state(name: str, chosen: str | None, refused: str | None) -> str:

@@ -17,6 +17,9 @@ fp8-cast fold and downcast) sees exactly the default component's tensors. ltx-co
   where the loader puts its inputs (``mapping.transform_group``: on a CUDA target on the GPU,
   for the RAM-filled transformer on the host).
 
+An NVFP4 layer (S14) is the exception to decoding: the stage passes it on 4-bit (``inference.nvfp4.kept_tensors``) and
+the recipe policy gets the module op that expands it at use (``nvfp4.policy``, in ``ltx_adapter``).
+
 A builder that reads no decoded file keeps exactly its upstream stages (:func:`with_decode_stage`
 returns it unchanged), so the default bundle loads as before.
 """
@@ -38,6 +41,7 @@ from ltx_core.loader.streaming_builder import StreamingBuilder
 from ltx_pipelines.utils.blocks.diffusion_stage import DiffusionStage
 from ltx_pipelines.utils.blocks.prompt_encoder import PromptEncoder
 
+from i_am_the_director_now.inference import nvfp4
 from i_am_the_director_now.models import comfy_int8
 from i_am_the_director_now.models.weight_formats import (
     AUXILIARY,
@@ -87,7 +91,11 @@ def decode_tensor(decode: TensorDecode, inputs: Mapping[str, torch.Tensor]) -> t
 
 def _decode(table: Mapping[str, TensorDecode], key: str, inputs: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     decode = table.get(key)
-    return {key: inputs[key]} if decode is None else {key: decode_tensor(decode, inputs)}
+    if decode is None:
+        return {key: inputs[key]}
+    if decode.kept:  # NVFP4 (S14): passed on 4-bit under names no recipe stage touches (inference/nvfp4.py)
+        return nvfp4.kept_tensors(key.removesuffix(".weight"), inputs[key], inputs[decode.scale], inputs[decode.scale_2])
+    return {key: decode_tensor(decode, inputs)}
 
 
 def _decode_abstract(
@@ -96,6 +104,8 @@ def _decode_abstract(
     decode = table.get(key)
     if decode is None:
         return {key: inputs[key]}
+    if decode.kept:
+        return nvfp4.kept_meta(key.removesuffix(".weight"), *decode.shape)
     return {key: torch.empty(decode.shape, dtype=TORCH_DTYPES[decode.dtype], device="meta")}
 
 
