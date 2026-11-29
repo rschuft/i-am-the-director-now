@@ -157,10 +157,12 @@ BIREFNET = BundleSpec(
     optional=True,
 )
 
-# The image-edit models and LoRAs the app's maintainers fetched for the Cast's reference sheets and the
-# starting images (Owner-approved; THIRD_PARTY.md), recorded here as the app's own: they live in the system tree
+# The image-edit model and LoRA the app's maintainers fetched for the starting images and the end-frame hold
+# (Owner-approved; THIRD_PARTY.md), recorded here as the app's own: they live in the system tree
 # (``downloaded/image/<model>/``, their LoRAs in ``lora/<name>/`` inside), never in the overrides folder. Optional and
-# fetched only on request (tens of GB). Files: every file of the download but the repository's .gitattributes.
+# fetched only on request. Files: every file of the download but the repository's .gitattributes. (Post-S13 W37 removed
+# the reference sheet maker's Qwen-Image-Edit 2511 and its Multiple-Angles and Lightning LoRAs; ``models/retired.py``
+# deletes their files.)
 _KLEIN_FILES = (
     "LICENSE.md", "README.md", "model_index.json", "scheduler/scheduler_config.json", "text_encoder/config.json",
     "text_encoder/generation_config.json", "text_encoder/model-00001-of-00002.safetensors",
@@ -170,41 +172,10 @@ _KLEIN_FILES = (
     "tokenizer/vocab.json", "transformer/config.json", "transformer/diffusion_pytorch_model.safetensors",
     "vae/config.json", "vae/diffusion_pytorch_model.safetensors",
 )  # fmt: skip
-_QWEN_EDIT_FILES = (
-    "README.md", "model_index.json", "processor/added_tokens.json", "processor/chat_template.jinja",
-    "processor/merges.txt", "processor/preprocessor_config.json", "processor/special_tokens_map.json",
-    "processor/tokenizer.json", "processor/tokenizer_config.json", "processor/video_preprocessor_config.json",
-    "processor/vocab.json", "scheduler/scheduler_config.json", "text_encoder/config.json",
-    "text_encoder/generation_config.json", *(f"text_encoder/model-0000{i}-of-00004.safetensors" for i in range(1, 5)),
-    "text_encoder/model.safetensors.index.json", "tokenizer/added_tokens.json", "tokenizer/chat_template.jinja",
-    "tokenizer/merges.txt", "tokenizer/special_tokens_map.json", "tokenizer/tokenizer_config.json",
-    "tokenizer/vocab.json", "transformer/config.json",
-    *(f"transformer/diffusion_pytorch_model-0000{i}-of-00005.safetensors" for i in range(1, 6)),
-    "transformer/diffusion_pytorch_model.safetensors.index.json", "vae/config.json",
-    "vae/diffusion_pytorch_model.safetensors",
-)  # fmt: skip
 FLUX2_KLEIN = BundleSpec(
     name="flux2-klein-4b", label="flux2-klein-4b", repo_id="black-forest-labs/FLUX.2-klein-4B",
     revision="e7b7dc27f91deacad38e78976d1f2b499d76a294", files=_KLEIN_FILES, optional=True,
     target="image/flux2-klein-4b", on_request=True,
-)  # fmt: skip
-QWEN_IMAGE_EDIT = BundleSpec(
-    name="qwen-image-edit-2511", label="qwen-image-edit-2511", repo_id="Qwen/Qwen-Image-Edit-2511",
-    revision="6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9", files=_QWEN_EDIT_FILES, optional=True,
-    target="image/qwen-image-edit-2511", on_request=True,
-)  # fmt: skip
-QWEN_MULTIPLE_ANGLES = BundleSpec(
-    name="qwen-image-edit-2511-multiple-angles", label="qwen-image-edit-2511-multiple-angles",
-    repo_id="fal/Qwen-Image-Edit-2511-Multiple-Angles-LoRA", revision="e3066224ab74263f4a5b6179cd1a3b0a15577e44",
-    files=("README.md", "qwen-image-edit-2511-multiple-angles-lora.safetensors"), optional=True,
-    target="image/qwen-image-edit-2511/lora/multiple-angles", on_request=True,
-)  # fmt: skip
-QWEN_LIGHTNING = BundleSpec(
-    name="qwen-image-edit-2511-lightning", label="qwen-image-edit-2511-lightning",
-    repo_id="lightx2v/Qwen-Image-Edit-2511-Lightning", revision="107d238d68b8387e32843d0b4a2e24ceb0d3ad86",
-    files=("Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors",
-           "Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors", "README.md"), optional=True,
-    target="image/qwen-image-edit-2511/lora/lightning", on_request=True,
 )  # fmt: skip
 # (Owner-approved 2026-11-25, Apache-2.0): fal's green-border outpainting LoRA for FLUX.2 [klein] 4B, Fit's
 # outpaint path (``imagegen/start_jobs.py``). Only the weights file: the repository's README is a plain Git file (no
@@ -214,22 +185,18 @@ FLUX2_KLEIN_OUTPAINT = BundleSpec(
     revision="b11770ac6a3cf9325dcf81742c12b1c4e257880f", files=("flux-outpaint-lora.safetensors",), optional=True,
     target="image/flux2-klein-4b/lora/outpaint", on_request=True,
 )  # fmt: skip
-IMAGE_SPECS = (FLUX2_KLEIN, QWEN_IMAGE_EDIT, QWEN_MULTIPLE_ANGLES, QWEN_LIGHTNING, FLUX2_KLEIN_OUTPAINT)
+IMAGE_SPECS = (FLUX2_KLEIN, FLUX2_KLEIN_OUTPAINT)
 
-# The system video model's LoRAs the maintainers fetched (Owner-approved, THIRD_PARTY.md), recorded as the
-# app's own in downloaded/video/ltx-2.5/lora/<name>/: Ingredients (I7, reference sheet) and Licon MSR V2 (I5, reference
-# adapter). Optional and fetched only on request; their kind is read from the file's header (models/lora.py).
-LTX_INGREDIENTS = BundleSpec(
-    name="ic-lora-ingredients", label="ltx25-ic-lora-ingredients", repo_id="Lightricks/LTX-2.5-22b-IC-LoRA-Ingredients",
-    revision="5f83f6f7e5e6cd6eadfade02a57f03b9212d6434", files=("ltx-2.5-22b-ic-lora-ingredients-0.9.safetensors",),
-    gated=True, optional=True, target="video/ltx-2.5/lora/ic-lora-ingredients", on_request=True,
-)  # fmt: skip
+# The system video model's LoRA the maintainers fetched (Owner-approved, THIRD_PARTY.md), recorded as the
+# app's own in downloaded/video/ltx-2.5/lora/<name>/: Licon MSR V2 (I5, the reference adapter). Optional and fetched only
+# on request; its kind is read from the file's header (models/lora.py). (Post-S13 W37 removed Lightricks' IC-LoRA
+# Ingredients, I7; ``models/retired.py`` deletes its file.)
 LTX_LICON = BundleSpec(
     name="licon-msr-v2", label="ltx25-licon-msr-v2", repo_id="LiconStudio/LTX-2.5-Multiple-Subject-Reference",
     revision="aa19b48f845995525d8ace60cdc89b842e951ce6", files=("LTX-2.5-Licon-MSR-V2.safetensors",), optional=True,
     target="video/ltx-2.5/lora/licon-msr-v2", on_request=True,
 )  # fmt: skip
-VIDEO_LORA_SPECS = (LTX_INGREDIENTS, LTX_LICON)
+VIDEO_LORA_SPECS = (LTX_LICON,)
 
 # The LTX-2.5 dev transformer the Cast trains actor LoRAs from (``models/training_assets.py`` pins it and verifies it
 # before a training): 42 GB, gated like LTX-2.5, fetched only on request into the system video model's training folder

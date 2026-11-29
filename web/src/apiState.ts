@@ -100,10 +100,10 @@ export interface SplitSetting {
 /** The GPU bundle a scene renders on, chosen when it starts. */
 export interface SceneModelView {
   bundle_id: string;
-  model: "default" | "official";
-  ingredients: boolean; // the scene uses Ingredients (on the official LTX transformer)
-  wanted: boolean; // Ingredients was on when the scene started
-  reason: string | null; // why a wanted Ingredients was released
+  model: "default" | "official"; // "official": an earlier build's scene that used Ingredients (removed in W37)
+  ingredients: boolean; // an earlier build's: the scene used Ingredients (on the official LTX transformer)
+  wanted: boolean; // an earlier build's: Ingredients was on when the scene started
+  reason: string | null; // an earlier build's: why a wanted Ingredients was released
   note: string | null; // what the page says about it (null: nothing, the scene's usual model as always)
   // W25: what the bundle was made of when the scene started, in Settings > Models' names. null (or absent): the
   // scene's record does not say (an earlier build's scene).
@@ -231,7 +231,7 @@ export interface ReferenceSlotView {
   url: string | null;
   lora?: LoraBinding | null;
   actor_id?: string | null; // filled from this cast actor
-  views?: string[]; // the actor's view kinds the reference sheet uses
+  views?: string[]; // the actor's view kinds (its crops' angles)
   person?: ReferencePersonView; // the person the picture is for, and Face & hair
   from_start?: boolean; // W27: made from a face of the starting image when the scene started
   from_start_note?: string; // "From the starting image"
@@ -318,8 +318,8 @@ export interface StateSnapshot {
   renders_paused?: string | null; // new segments wait while an actor's LoRA trains
   // A queue restored after a restart, held because its scene never answered the length question: the question.
   length_question?: ModelsOfferLike | null;
-  scene_model?: SceneModelView | null; // this scene's GPU bundle (official for Ingredients)
-  gpu?: GpuView | null; // what the GPU lane does ahead (switching or loading the image model early)
+  scene_model?: SceneModelView | null; // this scene's GPU bundle (what it is made of)
+  gpu?: GpuView | null; // what the GPU lane does ahead (loading the image model early, restarting after a crash)
   segments: SegmentView[]; // every playable segment of the scene, oldest first
   takes?: SlotView[]; // each segment's takes
   redo?: RedoInfo; // the redo notes

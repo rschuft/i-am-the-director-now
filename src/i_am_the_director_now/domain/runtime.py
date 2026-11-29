@@ -40,12 +40,10 @@ image as reference 1), its prompt gets the slot convention (``references.referen
 continuation carries no scene reference guide. Every render's choice is recorded in its recipe record
 (``RenderOutcome.recipe`` -> ``scenes.recipe_json``).
 
-Identity hold mechanisms: identity hold conditions renders through ONE of two mechanisms, each fused
-only into its own GPU bundle: ``ingredients`` (Lightricks' IC-LoRA Ingredients, a ``reference-sheet`` LoRA: the
-revision's references, or the starting image, composed into one reference sheet, ``media/reference_sheet.py``,
-named in the request's ``reference_sheet`` key, with the card's two-part prompt; the motion prefix and the scene
-reference guide stay) and ``msr`` (I5's Licon MSR adapter, as above). The Owner chooses which when both are
-installed (``preferences`` key ``identity_hold_mechanism``); Ingredients is preferred when it is present.
+Identity hold has one mechanism, I5's Licon MSR adapter (as above). Post-S13 W37 removed the second one,
+Lightricks' IC-LoRA Ingredients (I7), with its per-scene switch to the official LTX transformer (I8): the Owner's
+stored choice of mechanism (``identity_hold_mechanism``) was dropped by migration 24, and a scene of an earlier build
+that rendered on the official transformer reads and shows as it was recorded (``domain/scene_model.py``).
 
 Identity LoRA bindings: ``identity_loras`` are the identity LoRAs the launch loaded;
 :meth:`SceneRuntime.bind_reference_lora` binds one to a subject reference from the next revision. The
@@ -60,9 +58,9 @@ actor's segments fuse (L1c; the actors' LoRAs are observed from the cast at each
 a LoRA to an actor or taking it away applies from the next render). Every model selection derives, for each base bundle
 (the plain one and each identity-hold one, selected without identity LoRAs), the bundle of every set of loaded identity
 LoRAs (``cast_bundles``, ``resolver.with_cast``, the worker variants naming the set in ``IATDN_GPU_WORKER_CAST_LORAS``);
-the coordinator names it in each job. The scene's MODEL (its base bundle, I8) still never changes inside a scene; an
+the coordinator names it in each job. The scene's MODEL (its base bundle) never changes inside a scene; an
 actor added to or removed from a running scene changes the LoRAs from its next revision on: before that render the GPU
-lane reports ``switching_model`` and switches the worker (one reload), exactly like a scene-start switch. The reason
+lane reports ``switching_model`` and switches the worker (one reload). The reason
 this is safe: like MSR's per-segment switch (I5b) a transaction renders, validates and publishes with one bundle, the
 switch runs between transactions (the client's job lock; never two workers), and a continuation is conditioned on
 published media (the anchor and the motion prefix), never on worker state.
@@ -77,8 +75,8 @@ marks ``lighting_requested`` is not held and re-anchors the look. Off: the reque
 The cast: ``cast`` is the launch's :class:`~..cast.library.CastLibrary` (actors, photos, boxes,
 crops, captions drafted by the director in the background). :meth:`SceneRuntime.add_actor_reference` (and
 ``submit_seed(actors=...)``) fills a subject slot from an actor: its primary crop normalized into the managed uploads,
-the actor's name as the label, its crops as the slot's views (the reference sheet's panels, verified by SHA-256 at
-each render; a view whose crop changed or is gone is left out) and its LoRA bound through the I6 binding when this
+the actor's name as the label, its crops as the slot's views (verified by SHA-256 at each render; a view whose crop
+changed or is gone is left out) and its LoRA bound through the I6 binding when this
 launch loaded it. Without actors nothing differs from before.
 
 End-frame hold (``domain/end_hold.py``): a per-scene "Hold" switch (``sessions.hold``, off by default,
@@ -89,16 +87,10 @@ director for the end state (``end_state``), has :attr:`SceneRuntime.stills` (``i
 beside the idle LTX worker, memory-checked) edit the reference into it, stores the still under ``<media>\\holds``
 (``media/hold_stills.py``) and names it in the request's last conditioning item. Any missing piece releases the hold:
 the render is exactly an unheld one and the reason is recorded under ``recipe_json["hold"]``. klein is released when
-the scene ends, the switch goes off, rendering is paused for a sheet or a training, and at close.
+the scene ends, the switch goes off, rendering is paused for a starting image or a training, and at close.
 
-The scene's GPU bundle (``domain/scene_model.py``): chosen when a scene starts (:meth:`SceneRuntime
-.submit_seed`) and never changed inside it. A scene that uses Ingredients (identity hold on with that mechanism) renders
-on the official LTX transformer's bundle (``hold_bundles["ingredients"]``, ``resolver.select_ingredients_bundle``);
-every other scene on the default bundle exactly as before (the launch's bundle, or MSR's identity-hold bundle). When
-the official transformer is missing or does not verify (``official_check``), the scene starts on the default bundle
-with Ingredients released and the reason recorded (``sessions.model_json``) and shown. Before the first render on
-another bundle the GPU lane releases the image-edit model and switches the worker (``switch_to``: stop, then start on
-the scene's bundle; never two LTX workers), reporting the ``switching_model`` progress phase.
+The scene's GPU bundle (``domain/scene_model.py``): recorded when a scene starts (:meth:`SceneRuntime
+.submit_seed`): the launch's bundle, or MSR's identity-hold bundle, and what it is made of (``sessions.model_json``).
 
 Segment length and parts: inside a render's GPU turn, before the request is built, the runtime asks the
 worker for the duration head's prediction for the exact prompt it will render (``predict_length``; the render then
@@ -126,8 +118,6 @@ from i_am_the_director_now.domain.runtime_bundles import (
     add_cast_variants,
     identity_hold_options,
     identity_loras_of,
-    official_checker,
-    official_problem,
     picks_subset,
 )
 from i_am_the_director_now.domain.runtime_core import SceneRuntime
@@ -157,7 +147,6 @@ from i_am_the_director_now.domain.runtime_support import (
     GPU_LABELS,
     GPU_LOADING_IMAGE,
     GPU_RESTARTING,
-    GPU_SWITCHING,
     LOADING_MODEL_PHASE,
     MAX_JOB_ERROR_CHARS,
     PROMPT_PHASE,

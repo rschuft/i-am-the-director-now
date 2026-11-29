@@ -15,10 +15,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import i_am_the_director_now.domain.references as refs
-from i_am_the_director_now.domain.types import Effect, Proposal, ReferenceImage, ReferenceView, SessionRecord
+from i_am_the_director_now.domain.types import (
+    LEGACY_CARD_VIEW,
+    Effect,
+    Proposal,
+    ReferenceImage,
+    ReferenceView,
+    SessionRecord,
+)
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.protocol import Complete, RenderRequest
-from i_am_the_director_now.media import reference_sheet as sheets
 from i_am_the_director_now.steering.director import DescriptionKey, DirectorReference, DirectorResult
 
 if TYPE_CHECKING:
@@ -123,10 +129,12 @@ def _sha256_file(path: Path) -> str:
 def _with_verified_views(image: ReferenceImage) -> ReferenceImage:
     """``image`` keeping only the views whose crop still matches its SHA-256; fewer than two: none.
 
-    An actor's accepted reference card (view kind ``sheet``) is one view on its own: kept when its file
-    still matches."""
+    A reference of an earlier build may hold an actor's accepted reference card (view kind ``sheet``, the reference
+    sheet maker's, removed in W37): it is never used, and such a reference has no views."""
     if not image.views:
         return image
+    if any(v.kind == LEGACY_CARD_VIEW for v in image.views):
+        return dataclasses.replace(image, views=())
     kept: list[ReferenceView] = []
     for view in image.views:
         try:
@@ -134,10 +142,6 @@ def _with_verified_views(image: ReferenceImage) -> ReferenceImage:
                 kept.append(view)
         except OSError:
             continue
-    if any(v.kind == sheets.CARD for v in kept):
-        return dataclasses.replace(image, views=tuple(v for v in kept if v.kind == sheets.CARD))
-    if any(v.kind == sheets.CARD for v in image.views):
-        return dataclasses.replace(image, views=())
     return dataclasses.replace(image, views=tuple(kept) if len(kept) >= 2 else ())
 
 
@@ -225,11 +229,10 @@ class _PrepareGpu:
 
 
 # What the page shows while the GPU lane works ahead (``gpu.indicator``), and its words.
-GPU_SWITCHING, GPU_LOADING_IMAGE = "switching", "loading_image_model"
+GPU_LOADING_IMAGE = "loading_image_model"
 GPU_RESTARTING = "restarting"  # the worker crashed; it is started again at once
-GPU_HANDOFF_WAIT_S = 120.0  # a bound on early GPU work in flight at a hand-off (a switch, a klein load)
+GPU_HANDOFF_WAIT_S = 120.0  # a bound on early GPU work in flight at a hand-off (a klein load)
 GPU_LABELS = {
-    GPU_SWITCHING: "Switching the video model for the next scene…",
     GPU_LOADING_IMAGE: "Loading the image model to preserve styling…",
     GPU_RESTARTING: "Restarting the video worker…",
 }

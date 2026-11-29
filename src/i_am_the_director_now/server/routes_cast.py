@@ -1,4 +1,4 @@
-"""The cast: actors, their photos, reference sheets, LoRA training and their files."""
+"""The cast: actors, their photos, LoRA training and their files."""
 
 from __future__ import annotations
 
@@ -22,9 +22,7 @@ from i_am_the_director_now.server.bodies import (
     BoxBody,
     LoraReferenceBody,
     PhotoEdit,
-    SheetMakeBody,
-    SheetRedoBody,
-    SheetSourcesBody,
+    PhotosModeBody,
     TrainBody,
 )
 from i_am_the_director_now.server.forms import read_reference_form
@@ -102,11 +100,10 @@ def register(app: FastAPI, context: RouteContext) -> None:
         from i_am_the_director_now.cast.deletes import delete_actor as delete_one
 
         runner = getattr(runtime(), "training", None)
-        sheets = getattr(runtime(), "sheets", None)
         deleted: list[str] = []
 
         def change() -> None:  # W23: their trained LoRAs are deleted now (hidden at once when in use)
-            removed, pending = delete_one(cast_library(), runner, sheets, actor_id)
+            removed, pending = delete_one(cast_library(), runner, actor_id)
             deleted.extend((*removed, *pending))
 
         return _cast_change(change, reselect=lambda: bool(deleted))
@@ -142,99 +139,21 @@ def register(app: FastAPI, context: RouteContext) -> None:
         training_runner().set_background_mode(body.mode)
         return _json(cast_body())
 
-    # -- reference sheets -------------------------------------------------------
+    # -- the actors' photos Generate sends ---------------------------------------------------------
 
-    def sheet_runner() -> Any:
-        runner = getattr(runtime(), "sheets", None)
+    @app.put("/api/cast/generate-photos")
+    def set_generate_photos(body: PhotosModeBody) -> JSONResponse:
+        """W37: whether Generate sends the actors' photos as they are or cut out (the setting the reference sheet's
+        "Photos for the views" was; a running job keeps its own)."""
+        from i_am_the_director_now.imagegen.start_jobs import StartRejected
+
+        runner = getattr(runtime(), "start_images", None)
         if runner is None:
-            raise HTTPException(409, "reference sheets are not available in this runtime")
-        return runner
-
-    def _start_sheet(actor_id: str, kinds: list[str] | None, picks: dict[str, Any] | None = None,
-                     outfit: str | None = None, download: bool | None = None) -> JSONResponse:  # fmt: skip
-        """W16: a sheet asks first for the models it needs (the image-edit model; BiRefNet when the photos are cut out);
-        a yes makes it after the download, a no makes none."""
-        from i_am_the_director_now.domain.runtime_downloads import Gate
-        from i_am_the_director_now.imagegen.jobs import SheetRejected
-        from i_am_the_director_now.models import downloads as dl
-
-        runner = sheet_runner()
-        rt = runtime()
-
-        def make() -> Any:
-            if kinds is None:  # a whole sheet: the outfit typed
-                return runner.start(actor_id, kinds, outfit=outfit)
-            if picks:  # a redo keeps its view's outfit
-                return runner.start(actor_id, kinds, picks)
-            return runner.start(actor_id, kinds)
-
-        needs = getattr(runner, "models_needed", None)
-        names = tuple(needs()) if needs is not None else ()
-        gates = [Gate(dl.SHEET, names)] if names and hasattr(rt, "models_gate") else []
-        if download is False and gates and rt.needed_offer(gates) is not None:
-            return _json({"detail": dl.OPERATIONS[dl.SHEET].no, **cast_body()}, 409)
+            raise HTTPException(409, "the starting images are not available in this runtime")
         try:
-            if gates:
-                cast_library()._actor_row(actor_id)  # an unknown actor is refused before asking (KeyError)
-            status, body = gated(lambda: rt.models_gate(gates, download, make) if gates else make(),
-                                 lambda _: (202, {}), extra=cast_body)  # fmt: skip
-        except KeyError:
-            return _json({"detail": "no such actor in the cast"}, 404)
-        except SheetRejected as exc:
-            return _json({"detail": str(exc), **cast_body()}, 409)
-        return _json({**cast_body(), **body}, status)
-
-    @app.post("/api/cast/actors/{actor_id}/sheet")
-    def make_sheet(actor_id: str, body: SheetMakeBody | None = None) -> JSONResponse:
-        """Make the actor's reference sheet: every view, in the background (in ``outfit``, if given)."""
-        return _start_sheet(actor_id, None, outfit=None if body is None else body.outfit,
-                            download=None if body is None else body.download)
-
-    @app.post("/api/cast/actors/{actor_id}/sheet/views/{kind}/redo")
-    def redo_sheet_view(actor_id: str, kind: str, body: SheetRedoBody | None = None) -> JSONResponse:
-        """Render one view again; with ``face`` (and ``outfit``) from the photos the user picked."""
-        if body is not None and body.face is None and body.outfit is not None:
-            raise HTTPException(422, "pick the photo for the face too")
-        picks = None if body is None or body.face is None else {kind: {"face": body.face, "outfit": body.outfit}}
-        return _start_sheet(actor_id, [kind], picks, download=None if body is None else body.download)
-
-    @app.post("/api/cast/actors/{actor_id}/sheet/use-all")
-    def use_all_sheet_views(actor_id: str) -> JSONResponse:
-        return use_sheet_view(actor_id, None)
-
-    @app.post("/api/cast/actors/{actor_id}/sheet/views/{kind}/use")
-    def use_sheet_view(actor_id: str, kind: str | None) -> JSONResponse:
-        from i_am_the_director_now.imagegen.sheets import SheetChangeRejected
-
-        runner = sheet_runner()
-        library = getattr(cast_library(), "sheets", None)
-        if library is None:
-            raise HTTPException(409, "reference sheets are not available in this runtime")
-        if runner.sheet_actor() == actor_id:
-            return _json({"detail": "this actor's reference sheet is being made; use its views when it is done",
-                          **cast_body()}, 409)  # fmt: skip
-        try:
-            if kind is None:
-                library.use_all(actor_id)
-            else:
-                library.use_view(actor_id, kind)
-        except KeyError:
-            return _json({"detail": "no such actor in the cast"}, 404)
-        except SheetChangeRejected as exc:
-            return _json({"detail": str(exc), **cast_body()}, 409)
-        return _json(cast_body())
-
-    @app.put("/api/cast/sheets/sources")
-    def set_sheet_sources(body: SheetSourcesBody) -> JSONResponse:
-        """Whether the next reference sheets are made from the photos as they are or cut out (a running
-        job keeps its own)."""
-        sheet_runner().set_sources_mode(body.mode)
-        return _json(cast_body())
-
-    @app.post("/api/cast/sheets/cancel")
-    def cancel_sheet() -> JSONResponse:
-        if sheet_runner().cancel() is None:
-            return _json({"detail": "no reference sheet is being made", **cast_body()}, 409)
+            runner.set_photos_mode(body.mode)
+        except StartRejected as exc:
+            return _json({"detail": str(exc), **cast_body()}, 422)
         return _json(cast_body())
 
     @app.post("/api/cast/actors/{actor_id}/photos")

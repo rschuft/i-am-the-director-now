@@ -4,7 +4,7 @@
 // by the director in the background and stay editable. Everything is read and written through the local API.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { answerDetection, answerDirector, type CastView, createActor, fetchCast, type IdentityHold } from "./api";
+import { answerDetection, answerDirector, type CastView, createActor, fetchCast, setGeneratePhotos } from "./api";
 import { modelsOfferFrom } from "./downloadRules";
 import { DOWNLOAD_DONE_EVENT, useModelsAsk } from "./ModelsGate";
 import { captionProgressText } from "./castRules";
@@ -20,17 +20,15 @@ function pending(view: CastView | null): boolean {
   if ((view.captions?.pending ?? 0) > 0) return true;
   if (view.training?.running) return true; // follow the training job
   if (view.training?.download?.running) return true; // follow the download of the models it needs
-  if (view.sheets?.running) return true; // follow the reference sheet job
   return (view.actors ?? []).some((a) => a.photos.some((p) => p.caption_status === "queued" || p.caption_status === "drafting"));
 }
 
 interface CastScreenProps {
   onClose: () => void;
   hasScene?: boolean; // a scene is running (where an actor is used next)
-  hold?: IdentityHold | null; // whether a reference sheet is used
 }
 
-export function CastScreen({ onClose, hasScene = false, hold = null }: CastScreenProps) {
+export function CastScreen({ onClose, hasScene = false }: CastScreenProps) {
   const [view, setView] = useState<CastView | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -49,7 +47,7 @@ export function CastScreen({ onClose, hasScene = false, hold = null }: CastScree
     void load();
   }, [load]);
 
-  // A model download ended (the face detector found the waiting photos' faces; a sheet or a training started).
+  // A model download ended (the face detector found the waiting photos' faces; a training started).
   useEffect(() => {
     const done = () => void load();
     window.addEventListener(DOWNLOAD_DONE_EVENT, done);
@@ -133,6 +131,34 @@ export function CastScreen({ onClose, hasScene = false, hold = null }: CastScree
             {view.captions && !view.captions.available && view.captions.note && (
               <p className="field-note">Captions: {view.captions.note}.</p>
             )}
+            {view.generate_photos && (
+              <label className="cast-backgrounds field-note" data-testid="cast-generate-photos">
+                Actors' photos for Generate{" "}
+                <select
+                  value={view.generate_photos.mode}
+                  data-testid="cast-generate-photos-mode"
+                  disabled={busy}
+                  title="What Generate sends the image model of each actor: the photo as it is, or the person cut out on plain grey, so the photo's place stays out"
+                  onChange={(e) => {
+                    const mode = e.currentTarget.value;
+                    void run(() => setGeneratePhotos(mode));
+                  }}
+                >
+                  {view.generate_photos.modes.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                      {m.id === view.generate_photos?.default ? " (default)" : ""}
+                    </option>
+                  ))}
+                </select>
+                {view.generate_photos.mode !== "original" && !view.generate_photos.available && (
+                  <span className="ref-warning" data-testid="cast-generate-photos-note">
+                    {" "}
+                    {view.generate_photos.note}
+                  </span>
+                )}
+              </label>
+            )}
             <div className="cast-layout">
               <ActorList
                 actors={actors}
@@ -157,7 +183,6 @@ export function CastScreen({ onClose, hasScene = false, hold = null }: CastScree
                   run={run}
                   onDeleted={() => setSelected(null)}
                   hasScene={hasScene}
-                  hold={hold}
                 />
               ) : (
                 <p className="field-note cast-empty">Add an actor: a name, then a few photos of them.</p>

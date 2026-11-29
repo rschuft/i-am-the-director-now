@@ -187,23 +187,23 @@ def test_video_picks_that_could_not_be_selected_are_an_attention_line_of_the_vid
     assert "attention" not in video and video["bundle"]["planned"] != mrig.launch.bundle_id  # the picks, planned
 
 
-def test_an_image_pick_and_a_lora_switch_are_stored_for_the_next_sheet(mrig: ModelsRig) -> None:
+def test_an_image_pick_and_a_lora_switch_are_stored_for_the_next_image_job(mrig: ModelsRig) -> None:
     with TestClient(mrig.app(web_dist=mrig.settings.repo_root / "no-dist"), base_url=BASE) as c:
         assert c.get("/").status_code == 200
         r = c.put("/api/settings/model-pick", json={"key": "image-model", "choice": "flux2-klein-4b"})
         assert r.status_code == 200
         image = _component(r.json()["models"], "image", "image-model")
-        assert image["path"].endswith("flux2-klein-4b") and image["picker"]["applies_to"] == "the next reference sheet"
+        assert image["path"].endswith("flux2-klein-4b") and image["picker"]["applies_to"] == "the next image job"
         row = "lora-on:qwen-image-edit-2511:qwen-angles"  # the row's id; post-S13 L8: a switch per use
-        key = "lora-use:qwen-image-edit-2511:qwen-angles:sheets"
-        r = c.put("/api/settings/model-pick", json={"key": key, "choice": "off"})
+        key = "lora-use:qwen-image-edit-2511:qwen-angles:fit"
+        r = c.put("/api/settings/model-pick", json={"key": key, "choice": "on"})
         uses = {u["use"]: u for u in _component(r.json()["models"], "image", row)["uses"]}
-        assert r.status_code == 200 and uses["sheets"]["on"] is False and uses["sheets"]["set"] is True
-        assert uses["sheets"]["applies_to"] == "the next reference sheet"
+        assert r.status_code == 200 and uses["fit"]["on"] is True and uses["fit"]["set"] is True
+        assert uses["fit"]["applies_to"] == "the next starting image (Fit)" and set(uses) == {"generate", "fit", "stills"}
         assert c.put("/api/settings/model-pick", json={"key": key, "choice": "maybe"}).status_code == 409
         assert c.put("/api/settings/model-pick", json={"key": "image-model", "choice": None}).status_code == 200
         stored = mrig.runtime.model_picks()
-    assert stored == {key: "off"}
+    assert stored == {key: "on"}
 
 
 def test_the_render_records_the_model_notes(monkeypatch) -> None:
@@ -233,7 +233,7 @@ def test_the_video_image_and_language_sections_list_every_model_with_its_parts_a
         view = c.get("/api/settings/models").json()["models"]
         titles = [g["title"] for g in view["groups"]]
         assert titles[:3] == ["Video", "Language (the director, on the CPU)",
-                              "Image (Cast reference sheets, starting images, end-frame hold)"]  # fmt: skip
+                              "Image (starting images, end-frame hold)"]  # fmt: skip
         ltx = _component(view, "video", "video-model:ltx-2.5")
         assert ltx["state"] == "in use" and ltx["source"] == "override"  # the old overrides\video_vae overlays it
         assert ltx["used_by"] == ["scenes"] and ltx["parts"] == []  # post-S13 S1: its parts are the slot rows
@@ -370,8 +370,8 @@ def test_no_group_lists_a_file_twice(mrig: ModelsRig) -> None:
     assert vae["part_of"] == owner["id"] and vae["picker"]["in_effect"] == "A-vae.safetensors"
 
 
-def test_one_image_model_used_for_sheets_and_the_end_frame_hold_is_one_row(mrig: ModelsRig) -> None:
-    """Post-S13 S1: the end-frame hold's klein is its own row only when the sheets use another model."""
+def test_one_image_model_used_for_starting_images_and_the_end_frame_hold_is_one_row(mrig: ModelsRig) -> None:
+    """Post-S13 S1: the end-frame hold's klein is its own row only when the starting images use another model."""
     from i_am_the_director_now.domain import models_in_use as miu
     from i_am_the_director_now.imagegen import detect
 
@@ -383,8 +383,8 @@ def test_one_image_model_used_for_sheets_and_the_end_frame_hold_is_one_row(mrig:
     rows = {c["id"]: c for c in both["components"]}
     assert "stills-model" not in rows
     image = rows["image-model"]
-    assert image["path"] == klein.where and image["label"] == "Image-edit model (reference sheets, end-frame hold)"
-    assert {"reference sheets", "hold stills"} <= set(image["used_by"])
+    assert image["path"] == klein.where and image["label"] == "Image-edit model (starting images, end-frame hold)"
+    assert "hold stills" in image["used_by"] and "reference sheets" not in image["used_by"]
     assert "end-frame hold: the first FLUX.2 [klein] model found" in image["notes"]
     assert any(n.startswith("end-frame hold: LoRAs fused: ") for n in image["notes"])
     paths = _listed_paths(both)

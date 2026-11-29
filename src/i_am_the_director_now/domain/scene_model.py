@@ -1,12 +1,13 @@
-"""Which GPU bundle a scene renders on (Owner decision 2026-11-23 "Switch per scene").
+"""Which GPU bundle a scene renders on, recorded when it starts.
 
-A scene that uses Ingredients (identity hold on with the IC-LoRA Ingredients mechanism when the scene starts) renders
-on the OFFICIAL LTX transformer: Ingredients works only there (X5: the Owner's remix transformer pastes the sheet's
-face panel into every frame as an inset). Every other scene keeps the Owner's default bundle (his transformer and text
-encoder overrides, as the launch selected them). The choice is made once, when the scene starts (its epoch boundary),
-and never changes inside the scene: its directions, redos and take switches all render on the scene's bundle. When the
-official transformer is not installed or does not verify, the scene starts on the default bundle with Ingredients
-released and the reason recorded and shown; the scene never fails for it.
+Every scene renders on the Owner's default bundle (his transformer and text encoder overrides, as the launch selected
+them), or MSR's identity-hold bundle. The choice is made once, when the scene starts (its epoch boundary), and never
+changes inside the scene: its directions, redos and take switches all render on the scene's bundle.
+
+Post-S13 W37 (the Owner, 2026-11-29: "Remove ingredients") removed I8's switch per scene (Owner decision 2026-11-23): a
+scene that used Ingredients rendered on the OFFICIAL LTX transformer (``model`` :data:`OFFICIAL`), and one that wanted
+it but had to start without it recorded why (``reason``). Such records of an earlier build are read and shown as they
+were made (:func:`note`); no new one is written.
 
 The bundle chosen here is the scene's BASE bundle (its model). Each render adds the identity LoRAs of its
 own cast actors (``domain/lora_bindings.py``), so a cast change inside a scene changes the LoRAs from the next segment
@@ -26,20 +27,16 @@ from dataclasses import dataclass
 from typing import Any
 
 DEFAULT = "default"  # the launch's default bundle (the Owner's overrides), or its MSR identity-hold bundle
-OFFICIAL = "official"  # the official LTX transformer with the reference-sheet IC-LoRA fused (Ingredients)
+OFFICIAL = "official"  # an earlier build's: the official LTX transformer with the Ingredients IC-LoRA fused (I8)
 MODELS = (DEFAULT, OFFICIAL)
 
-# The progress phase the page shows while the GPU worker switches bundles before a scene's first render.
+# The progress phase the page shows while the GPU worker switches bundles before a render (a segment's cast changed
+# the identity LoRAs fused: one reload).
 SWITCHING_PHASE = "switching_model"
 
-OFFICIAL_NOTE = "This scene uses Ingredients, so it renders on the official LTX transformer."
-RELEASED_PREFIX = "Ingredients is off for this scene"
-NEXT_SCENE = ("Ingredients starts with the next scene: it renders on the official LTX transformer, and a scene never "
-              "switches models midway.")  # fmt: skip
-KEEPS_SCENE = ("This scene keeps Ingredients until it ends: it renders on the official LTX transformer, and a scene "
-               "never switches models midway.")  # fmt: skip
-NOT_INSTALLED = "the official LTX transformer is not installed or does not verify"
-CHANGED = "the official LTX model files changed since the app started (restart the app to use them)"
+# How a scene of an earlier build that used Ingredients (removed in W37) reads.
+OFFICIAL_NOTE = "This scene used Ingredients (since removed from the app), so it rendered on the official LTX transformer."
+RELEASED_PREFIX = "Ingredients was off for this scene"
 
 
 @dataclass(frozen=True)
@@ -47,10 +44,10 @@ class SceneModel:
     """The GPU bundle chosen for one scene when it started."""
 
     bundle_id: str  # name@hash: the scene's base bundle (each render adds its cast's identity LoRAs)
-    model: str  # DEFAULT | OFFICIAL
-    ingredients: bool  # the scene uses Ingredients (on the official transformer)
-    wanted: bool = False  # identity hold through Ingredients was on when the scene started
-    reason: str | None = None  # why a wanted Ingredients was released (the scene renders on the default bundle)
+    model: str  # DEFAULT (OFFICIAL: an earlier build's Ingredients scene)
+    ingredients: bool  # an earlier build's: the scene used Ingredients (on the official transformer)
+    wanted: bool = False  # an earlier build's: identity hold through Ingredients was on when the scene started
+    reason: str | None = None  # an earlier build's: why a wanted Ingredients was released
     # W25: what the bundle was made of when the scene started, in Settings > Models' names (models_in_use.scene_parts):
     # the video model whose parts it renders and each of the user's own files it included, (kind, name) in order.
     # None: not recorded (a scene of an earlier build, or a runtime that knows no selection); never read from Settings
@@ -102,29 +99,25 @@ def _recorded_parts(data: dict[str, Any]) -> tuple[str | None, tuple[tuple[str, 
     return (video_model if isinstance(video_model, str) else None), tuple(out)
 
 
-def released(bundle_id: str, reason: str) -> SceneModel:
-    """A scene that wanted Ingredients and starts on the default bundle without it."""
-    return SceneModel(bundle_id, DEFAULT, False, True, reason)
-
-
 def note(model: SceneModel | None) -> str | None:
     """The plain sentence the page shows for a scene's model (None: nothing to say, the scene's usual bundle as
     always). W25: never "the default model" for a bundle that carried the user's own files. W26: a record without the
-    override list (an earlier build's) names no model files at all: the released reason alone."""
+    override list (an earlier build's) names no model files at all: the released reason alone. W37: an earlier build's
+    Ingredients scene says so, in the past."""
     if model is None:
         return None
     if model.ingredients:
         kept = overrides_text(model)
-        return f"{OFFICIAL_NOTE} It keeps your overrides: {kept}." if kept else OFFICIAL_NOTE
+        return f"{OFFICIAL_NOTE} It kept your overrides: {kept}." if kept else OFFICIAL_NOTE
     if model.reason:
         on = renders_on(model)
-        return f"{RELEASED_PREFIX}: {model.reason}." + (f" It renders on {on}." if on else "")
+        return f"{RELEASED_PREFIX}: {model.reason}." + (f" It rendered on {on}." if on else "")
     return None
 
 
 def in_sentence(label: str) -> str:
     """A Settings > Models label inside a sentence: "Text encoder" -> "text encoder", "Video LoRA" -> "video LoRA";
-    a name kept as written ("LTX transformer", "MSR reference adapter", "Ingredients IC-LoRA")."""
+    a name kept as written ("LTX transformer", "MSR reference adapter", an earlier record's "Ingredients IC-LoRA")."""
     first, _, rest = label.partition(" ")
     if first[:1].isupper() and first[1:].islower() and first not in KEPT_CAPITALIZED:
         return f"{first.lower()} {rest}".rstrip()
@@ -146,8 +139,8 @@ def overrides_text(model: SceneModel | None) -> str | None:
 
 
 def renders_on(model: SceneModel) -> str | None:
-    """The files a scene without Ingredients renders on, in plain words (for its released note); None when its record
-    does not list them (an earlier build's: nothing is said, never "no overrides")."""
+    """The files a scene without Ingredients rendered on, in plain words (for an earlier build's released note); None
+    when its record does not list them (an earlier build's: nothing is said, never "no overrides")."""
     text = overrides_text(model)
     if text is None:
         return None

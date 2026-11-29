@@ -49,10 +49,9 @@ from i_am_the_director_now.inference.protocol import (
 
 LTX_BUNDLE = "ltx"
 # The identity-hold bundle this worker serves, set by the client per generation: "1" = the MSR reference adapter
-# fused, "ingredients" = the reference-sheet IC-LoRA fused, else the plain bundle.
+# fused, else the plain bundle.
 REFERENCE_ADAPTER_ENV = "IATDN_REFERENCE_ADAPTER"
 HOLD_ENV_MSR = "1"
-HOLD_ENV_INGREDIENTS = "ingredients"
 # The identity LoRAs fused into the bundle this worker serves (the LoRAs of the cast actors of the segments
 # that render on it), comma-separated LoRA ids, set by the client per generation; absent or empty: none. An
 # IATDN_GPU_WORKER_ name: the client never passes an inherited one on (client.worker_environment), only its variant's.
@@ -122,12 +121,6 @@ def check_request_paths(request: RenderRequest, roots: tuple[str, ...]) -> Path:
             raise BadRequest(f"pinned tail does not exist: {clip}")
         if clip.stat().st_size > MAX_CONDITIONING_VIDEO_BYTES:
             raise BadRequest(f"pinned tail is larger than {MAX_CONDITIONING_VIDEO_BYTES} bytes: {clip}")
-    if request.reference_sheet is not None:  # its SHA-256 is verified when the engine reads it
-        sheet = _real_path_within(request.reference_sheet.path, roots, "reference sheet")
-        if not sheet.is_file():
-            raise BadRequest(f"reference sheet does not exist: {sheet}")
-        if sheet.stat().st_size > MAX_CONDITIONING_IMAGE_BYTES:
-            raise BadRequest(f"reference sheet is larger than {MAX_CONDITIONING_IMAGE_BYTES} bytes: {sheet}")
     if request.reference_adapter is not None:  # the references are read only when they condition
         for ref in request.references or ():
             image = _real_path_within(ref.path, roots, "reference image")
@@ -139,16 +132,7 @@ def check_request_paths(request: RenderRequest, roots: tuple[str, ...]) -> Path:
 
 
 def check_reference_adapter(request: RenderRequest, engine: Engine) -> None:
-    """A request's reference adapter or reference-sheet LoRA must be exactly the one
-    this worker loaded."""
-    sheet = request.reference_sheet
-    if sheet is not None:
-        loaded = getattr(engine, "reference_sheet_lora_id", None)
-        if loaded is None:
-            raise BadRequest(f"request conditions through reference-sheet LoRA {sheet.lora_id}; this worker loaded none")
-        if (sheet.lora_id, sheet.lora_sha256) != tuple(loaded):
-            raise BadRequest(f"request conditions through reference-sheet LoRA {sheet.lora_id} "
-                             f"({sheet.lora_sha256[:12]}); this worker holds {loaded[0]} ({loaded[1][:12]})")
+    """A request's reference adapter must be exactly the one this worker loaded."""
     wanted = request.reference_adapter
     if wanted is None:
         return
@@ -176,19 +160,16 @@ def verify_ltx_bundle(expected_bundle_id: str):
     generation; if the overrides (or a default file) changed since, the ids differ and the worker
     refuses to start rather than adopt a replacement between scenes.
     """
-    from i_am_the_director_now.models.resolver import BundleUnavailableError, select_bundle, select_ingredients_bundle
+    from i_am_the_director_now.models.resolver import BundleUnavailableError, select_bundle
     from i_am_the_director_now.settings import load_settings
 
     settings = load_settings()
     try:
         # The client says per generation whether this is the identity-hold bundle (the reference
-        # adapter fused) or the plain one. The Ingredients bundle is the official transformer's.
+        # adapter fused) or the plain one.
         hold = os.environ.get(REFERENCE_ADAPTER_ENV)
         cast = cast_loras_from_env(os.environ.get(CAST_LORAS_ENV))  # the segment cast's identity LoRAs
-        if hold == HOLD_ENV_INGREDIENTS:
-            bundle = select_ingredients_bundle(settings, cast_loras=cast)
-        else:
-            bundle = select_bundle(settings, LTX_BUNDLE, reference_adapter=hold == HOLD_ENV_MSR, cast_loras=cast)
+        bundle = select_bundle(settings, LTX_BUNDLE, reference_adapter=hold == HOLD_ENV_MSR, cast_loras=cast)
     except BundleUnavailableError as exc:
         raise StartupFailure(str(exc), code="BUNDLE_UNAVAILABLE") from None
     if bundle.bundle_id != expected_bundle_id:

@@ -55,7 +55,7 @@ Run everything from the clone root in PowerShell 7.
 
 **Hugging Face sign-in and licenses are handled in the app.** You need no account to set up. When the first
 scene needs the video model (or anything else needs a gated model: LTX-2.5, the duration head, the dev
-transformer, the Ingredients IC-LoRA), the app asks to download it and shows each gated model's *Open license
+transformer), the app asks to download it and shows each gated model's *Open license
 page* button. After *Download* it checks the access first: if this PC is not signed in, it shows a field for a
 Hugging Face access token (with a link to make one; read access is enough) and signs in with it; if the license
 is not accepted yet, it says which one. *Check again* continues once it is fixed; nothing is downloaded before
@@ -71,11 +71,9 @@ goes ahead (see *Models the app downloads when something needs them* below). To 
 
 | `<name>` | What it adds | Size |
 |---|---|---|
-| `flux2-klein-4b` | Image model: *Generate*, *Fit* → *Outpaint*, *Preserve styling*, reference sheets | 16 GB |
+| `flux2-klein-4b` | Image model: *Generate*, *Fit* → *Outpaint*, *Preserve styling* | 16 GB |
 | `flux2-klein-4b-outpaint` | The outpaint LoRA that makes *Fit* → *Outpaint* reliable | 76 MB |
-| `qwen-image-edit-2511` (+ `-multiple-angles`, `-lightning`) | Image-edit model for reference sheets (its LoRAs keep clothes consistent, and make it fast) | 58 GB (+ 2 GB) |
-| `licon-msr-v2` | Identity hold through the reference adapter | 2.2 GB |
-| `ic-lora-ingredients` | Identity hold through a reference sheet (experimental; gated) | 1.3 GB |
+| `licon-msr-v2` | Identity hold (the reference adapter) | 2.2 GB |
 | `ltx-dev-transformer` | The LTX-2.5 dev transformer actor LoRAs are trained from (gated) | 42 GB |
 | `duration-head`, `birefnet`, `face-detector` | Automatic segment lengths (gated), background removal, the Cast's face boxes | 4 MB, 444 MB, 0.2 MB |
 
@@ -91,10 +89,8 @@ rendering meanwhile; nothing half-downloaded is ever left in place, and nothing 
 |---|---|---|---|
 | A new scene starts (or a direction of a scene that never answered) | the length model (4 MB) | the scene (or the direction) starts after the download, with predicted lengths | this scene renders every segment at 10 s, and its notes say so; asked again at the next scene |
 | *Preserve styling* turned on (the scene's switch, the new scene's, or one direction's) | FLUX.2 [klein] 4B (16 GB) | the switch turns on (the direction is sent) after the download | the switch stays off (the direction is sent without it) |
-| *Make reference sheet* or a view's redo | an image model (FLUX.2 [klein] 4B) and, with cut-out photos, BiRefNet | the sheet is made after the download | no sheet is made (never the original photos instead) |
 | *Generate*, or *Fit* → *Outpaint* | FLUX.2 [klein] 4B (+ its outpaint LoRA for Fit; BiRefNet for Generate with cut-out actors) | the picture is made after the download | no picture; *Fit* → *Blurred sides* needs no model |
-| *Identity hold* turned on | Licon MSR V2 (or the Ingredients IC-LoRA) | it turns on after the download, without restarting the app | it stays off |
-| A scene starts with identity hold through *Ingredients* | the official LTX-2.5 files | the scene starts on the official transformer after the download | the scene does not start: choose another mechanism or turn identity hold off |
+| *Identity hold* turned on | Licon MSR V2 | it turns on after the download, without restarting the app | it stays off |
 | A Cast photo or a reference picture is added, the starting image's crop is proposed, or a new scene needs faces (its crop placed by face, its reference pictures) | the face detector (0.2 MB) | the waiting pictures get their face boxes, the crop is placed around the faces, the scene starts after the download | draw the boxes by hand; the crop is centred and you place it (asked once per launch) |
 | The app restarted with directions waiting in a scene that never answered the length question | the length model (4 MB) | the waiting directions render after the download, with predicted lengths | they render at 10 s, and their notes say so |
 | *Train LoRA* | the dev transformer, the training environment (about 80 MB of Python packages and the LTX-2 trainer, built once) and, for most Photo backgrounds, BiRefNet and the director | the training starts after the download | no training |
@@ -113,7 +109,7 @@ missing it says which script fixes it and does not start.
 
 The console prints `... is ready at http://127.0.0.1:8765/` once the director is ready: about 65 s on
 the first start. The video model is not loaded until something needs it, so a first *Fit* or *Generate*
-has the GPU and the memory to itself, and after a *Fit*, *Generate*, reference sheet or training the video
+has the GPU and the memory to itself, and after a *Fit*, *Generate* or training the video
 model is not loaded again until a segment needs it. The first segment of a run (and the first after a model switch)
 loads the video model first: its progress says *loading the video model…* with the time so far, and that
 segment takes about 40 s longer than the ones after it.
@@ -221,8 +217,8 @@ use: yourself, people who agreed, or fictional characters.
   the free space, and asks. *Download* fetches and verifies them (progress and Cancel where the training
   status appears; scenes keep rendering), then the training starts. *Cancel* downloads and trains
   nothing. Without enough free space there is no *Download*: free some (*Settings* → *Storage*) first.
-- **Make reference sheet** (needs an image model; asks to download one first): five views of the actor for
-  identity hold through Ingredients.
+- **Actors' photos for Generate**: *Cut out (the person on plain grey)*, the default, sends each actor's photos
+  to *Generate* with the background removed (BiRefNet, asked for once); *Original photos* sends them as they are.
 - **Delete actor** asks first, then deletes the actor, their photos and the LoRAs the app trained for them (one a
   render still uses goes as soon as it is let go). *LoRAs without an actor* with *Restore actor* lists only trained
   LoRAs whose actor records are gone (for example after the cast was cleared), never a deleted one; *Delete…* beside
@@ -345,8 +341,11 @@ pwsh -NoProfile -File scripts\doctor.ps1          # -Deep also re-hashes the mod
 - The director's second request (the scene description) adds about 2-10 s to a direction that changes the
   scene (median 4.2 s measured).
 - *Camera… → Handheld* was not confirmed: its shake is not visible on the contact sheets of its GPU check.
-- Identity hold through *Ingredients* (experimental) with *Face & hair* on fills the frame with the reference
-  sheet's large faces (one GPU check); use the reference adapter (Licon MSR) for Face & hair.
+- The Cast's reference sheet maker and identity hold through *Ingredients* were removed (2026-11-29): identity
+  hold is the reference adapter (Licon MSR) only. Scenes made with *Ingredients* still open, with their history;
+  their new segments render on the default model. At its first start after the update the app deletes the
+  Qwen image-edit and *Ingredients* model files it downloaded (only those, at their exact places and sizes) and
+  says so in *Settings* → *Storage*.
 
 Measurements: [docs/build-provenance.md](docs/build-provenance.md).
 

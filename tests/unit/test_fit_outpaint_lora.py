@@ -92,23 +92,22 @@ def test_the_outpaint_lora_is_never_on_for_any_use_whatever_the_switches_say(tmp
     for use in detect.USES:
         assert detect.default_use(x, use) == (False, detect.OUTPAINT_WHY)
         assert found.use_on({}, x, use) is False and found.use_on(every_switch, x, use) is False
-    sheets = found.choose(("flux2-klein",), recipe.FAST_STEPS, every_switch, detect.SHEETS)
-    assert "outpaint" not in [y.id for y in sheets.applied]
-    assert dict(sheets.skipped)["outpaint"] == detect.OUTPAINT_WHY
-    assert found.outpaint_loras(sheets.model) == [x]
+    generate = found.choose(("flux2-klein",), recipe.FAST_STEPS, every_switch, detect.GENERATE)
+    assert "outpaint" not in [y.id for y in generate.applied]
+    assert dict(generate.skipped)["outpaint"] == detect.OUTPAINT_WHY
+    assert found.outpaint_loras(generate.model) == [x]
 
 
 def test_no_job_but_fits_outpaint_ever_takes_it(tmp_path) -> None:
     from i_am_the_director_now.imagegen import still
 
     found = installed(tmp_path)
-    switches = {"lora-use:flux2-klein-4b:outpaint:sheets": "on", "lora-use:flux2-klein-4b:outpaint:generate": "on",
-                "lora-use:flux2-klein-4b:outpaint:stills": "on", "lora-on:flux2-klein-4b:outpaint": "on"}  # fmt: skip
-    sheets = found.choose(("flux2-klein",), recipe.FAST_STEPS, switches, detect.SHEETS)
+    switches = {"lora-use:flux2-klein-4b:outpaint:generate": "on", "lora-use:flux2-klein-4b:outpaint:stills": "on",
+                "lora-on:flux2-klein-4b:outpaint": "on"}  # fmt: skip
     generate = start_jobs.choose_for(found, start_jobs.GENERATE, switches)[0]
     stills = still.choose_for(found, switches)[0]
     today = start_jobs.choose_for(found, start_jobs.FIT, switches, green=False)[0]
-    for chosen in (sheets, generate, stills, today):
+    for chosen in (generate, stills, today):
         assert "outpaint" not in [y.id for y in chosen.applied] and chosen.outpaint is None
     assert [y.id for y in generate.applied] == [y.id for y in stills.applied] == ["t2i"]  # the Owner's LoRA as before
     green = start_jobs.choose_for(found, start_jobs.FIT, {}, green=True)[0]
@@ -142,7 +141,7 @@ def test_settings_shows_the_outpaint_lora_without_switches_and_refuses_one(tmp_p
     rows = {c["id"]: c for c in miu.image_lora_components(found, per_use, {})}
     row = rows["lora-on:flux2-klein-4b:outpaint"]
     assert row["uses"] == [] and row["role"] == "outpaint" and row["strength"] == 1.1 and row["switch"] is None
-    assert row["state"] == ("in use" if start_jobs.FIT_GREEN else "off") and "never used by sheets" in row["notes"][0]
+    assert row["state"] == ("in use" if start_jobs.FIT_GREEN else "off") and "never used by Generate" in row["notes"][0]
     ctx = type("Ctx", (), {"planned": None, "bundles": {}, "plain": None, "settings": None})()
     original = detect.installed
     detect.installed = lambda settings: found

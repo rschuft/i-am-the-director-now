@@ -8,6 +8,7 @@ a fake detector and a canned captioner.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import io
 import json
@@ -25,8 +26,7 @@ from i_am_the_director_now.cast import geometry as geo
 from i_am_the_director_now.cast import triggers
 from i_am_the_director_now.cast.library import CastLibrary, CastRejected
 from i_am_the_director_now.domain.runtime import SceneRuntime, _with_verified_views, start_cast
-from i_am_the_director_now.domain.types import IdentityLora, ReferenceImage, ReferenceView
-from i_am_the_director_now.media import reference_sheet as rs
+from i_am_the_director_now.domain.types import LEGACY_CARD_VIEW, IdentityLora, ReferenceImage, ReferenceView
 from i_am_the_director_now.models.face_detector import YUNET, DetectorUnavailable, verified_model
 from i_am_the_director_now.persistence.cast import CastRows
 from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
@@ -42,7 +42,7 @@ from i_am_the_director_now.steering.director import (
 from i_am_the_director_now.steering.llama_server import ChatReply
 from i_am_the_director_now.steering.prompts import PromptCatalog
 
-from .schema_undo import UNDO_V23, UNDO_V22, UNDO_V21, UNDO_V20, UNDO_V19, UNDO_V18, UNDO_V10, UNDO_V11, UNDO_V12, UNDO_V13, UNDO_V14, UNDO_V15, UNDO_V16, UNDO_V17
+from .schema_undo import UNDO_V24, UNDO_V23, UNDO_V22, UNDO_V21, UNDO_V20, UNDO_V19, UNDO_V18, UNDO_V10, UNDO_V11, UNDO_V12, UNDO_V13, UNDO_V14, UNDO_V15, UNDO_V16, UNDO_V17
 from .test_api import BASE, GPU, IMAGES, REPO, SEED, TIMEOUT, Rig, _jpeg, _seed
 from .test_lora_binding import ANNA, BEN
 from .test_references_api import RefDirector, _delete, _direct
@@ -150,17 +150,17 @@ def _photo(path: Path, size=(1200, 900), color=(120, 140, 160)) -> Path:
 
 def test_the_cast_schema_and_a_schema_9_database_migrates_with_a_backup(tmp_path) -> None:
     store = _store(tmp_path)
-    assert store.schema_version() == SCHEMA_VERSION == 23
+    assert store.schema_version() == SCHEMA_VERSION == 24
     CastLibrary(tmp_path / "cast", store, caption_thread=False).create_actor("Anna")
     store.close()
     db = tmp_path / "data" / "state.sqlite3"
     conn = sqlite3.connect(db, isolation_level=None)
-    for statement in (*UNDO_V23, *UNDO_V22, *UNDO_V21, *UNDO_V20, *UNDO_V19, *UNDO_V18, *UNDO_V17, *UNDO_V16, *UNDO_V15, *UNDO_V14, *UNDO_V13, *UNDO_V12, *UNDO_V11, *UNDO_V10):
+    for statement in (*UNDO_V24, *UNDO_V23, *UNDO_V22, *UNDO_V21, *UNDO_V20, *UNDO_V19, *UNDO_V18, *UNDO_V17, *UNDO_V16, *UNDO_V15, *UNDO_V14, *UNDO_V13, *UNDO_V12, *UNDO_V11, *UNDO_V10):
         conn.execute(statement)
     conn.close()
     store = _store(tmp_path)
     try:
-        assert store.migration.from_version == 9 and store.migration.applied == (10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23)
+        assert store.migration.from_version == 9 and store.migration.applied == (10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24)
         assert store.migration.backup is not None and store.migration.backup.name.startswith("state.sqlite3.v9-")
         assert CastRows(store).actors() == []  # the table is new and empty
         columns = {r[1] for r in store._query("PRAGMA table_info(scene_references)")}
@@ -666,7 +666,7 @@ def test_a_new_scene_starts_with_cast_actors(tmp_path) -> None:
         assert unknown.status_code == 422 and "no such actor" in unknown.json()["detail"]
 
 
-def test_views_reach_the_reference_sheet_and_are_verified_at_each_render(tmp_path) -> None:
+def test_views_reach_the_slot_and_are_verified_at_each_render(tmp_path) -> None:
     face, full = tmp_path / "face.png", tmp_path / "full.png"
     Image.new("RGB", (768, 448), (200, 10, 10)).save(face)
     Image.new("RGB", (448, 768), (10, 200, 10)).save(full)
@@ -676,9 +676,10 @@ def test_views_reach_the_reference_sheet_and_are_verified_at_each_render(tmp_pat
                            views=(ReferenceView("face", str(face), sha(face)), ReferenceView("full", str(full), sha(full))))  # fmt: skip
     slots = refs.msr_slots([(SimpleNamespace(path=str(face)), image)], None)
     assert [v["kind"] for v in slots[0]["views"]] == ["face", "full"]
-    source = rs.SheetSource.from_slot(slots[0])
-    assert [v.kind for v in source.ordered_views] == ["face", "full"]
     assert _with_verified_views(image) == image
+    # W37: an earlier build's accepted reference card (view kind "sheet") is never used: no views.
+    card = dataclasses.replace(image, views=(ReferenceView(LEGACY_CARD_VIEW, str(face), sha(face)),))
+    assert _with_verified_views(card).views == ()
     full.write_bytes(b"changed")  # a re-cropped or deleted view is left out; one view alone is no view set
     assert _with_verified_views(image).views == ()
     plain = ReferenceImage("upload_00000000000000bb", "subject", "Ben", str(face), sha(face), 768, 448)
@@ -702,34 +703,3 @@ def test_a_record_without_actors_is_exactly_as_before() -> None:
     assert same["change"] is None
 
 
-def test_identity_hold_composes_the_actors_views_into_the_reference_sheet(tmp_path) -> None:
-    """With Ingredients on, an actor's subject gets one sheet panel per view (face close-up, full body)."""
-    from .test_ingredients import HOLD_SHEET, SHEET
-
-    class SheetRig(CastRig):
-        def factory(self, settings):
-            store = SqliteSceneStore.open(settings.state_db_file, MediaRoots.of(self.media, settings.cast_dir))
-            cast = CastLibrary(settings.cast_dir, store, detector=self.detector, captioner=self.captioner)
-            prompts = PromptCatalog.open(settings.config_dir, REPO / "config" / "director.system.default.md")
-            self.runtime = SceneRuntime(director=self.director, renderer=self.renderer, media=self.media,
-                                        gpu_bundle_id=GPU, store=store, prompts=prompts, identity_loras=self.loras,
-                                        cast=cast, reference_sheet=SHEET, hold_bundles={False: GPU,
-                                                                                        "ingredients": HOLD_SHEET})  # fmt: skip
-            return self.runtime
-
-    rig = SheetRig(tmp_path)
-    with _client(rig) as c:
-        assert c.get("/").status_code == 200
-        assert c.put("/api/settings/identity-hold", json={"enabled": True}).status_code == 200
-        rig.wait_published(_seed(c, prompt=SEED).json()["revision"])
-        for slot in c.get("/api/references").json()["slots"]:  # W27: the starting image's face, removed
-            assert slot["from_start"] and _delete(c, slot["ref_id"]).status_code == 200
-        anna = _actor_with_views(c, "Anna")
-        assert c.post("/api/references/actor", json={"actor": anna["actor_id"]}).status_code == 200
-        record = _direct(rig, c, "Anna waves")
-    request = rig.renderer.requests[-1]
-    assert request.reference_sheet is not None and request.model_bundle_id == HOLD_SHEET
-    sheet = record.recipe["sheet"]
-    assert [(p["slot"], p["kind"]) for p in sheet["panels"]] == [(1, "face"), (1, "full")] and sheet["views"] == "multi"
-    assert request.prompt.startswith("Reference sheet: Black background, no text. Panel 1: Anna, a close-up of the face. "
-                                     "Panel 2: Anna, full view.")  # fmt: skip

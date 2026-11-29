@@ -161,19 +161,6 @@
   background: #000;
 }
 
-/* --- the reference sheet's Outfit box ------------------------------------------------ */
-
-.cast-sheet-outfit {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  flex-wrap: wrap;
-}
-.cast-sheet-outfit input {
-  flex: 1 1 16rem;
-  max-width: 28rem;
-}
-
 /* --- the prepared training images -------------------------------------------------- */
 
 .cast-backgrounds select {

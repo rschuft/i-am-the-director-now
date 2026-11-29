@@ -15,7 +15,6 @@ import pytest
 import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.lora_bindings import bound_slots, insert_triggers
 from i_am_the_director_now.domain.types import IdentityLora, ReferenceImage
-from i_am_the_director_now.media import reference_sheet as sheets
 from i_am_the_director_now.steering.director import compose_reference_appearance
 
 
@@ -168,16 +167,6 @@ def test_msr_sends_one_slot_per_photo_with_a_persons_photos_together() -> None:
     plain = refs.check_set([_ref(1, "Anna"), _ref(5, "Room", "background"), _ref(2, "Ben")])
     order = [s["ref_id"] for s in refs.msr_slots([(SimpleNamespace(path=r.path), r) for r in plain], None)]
     assert order == [_ref(1).ref_id, _ref(2).ref_id, _ref(5).ref_id]
-
-
-def test_the_reference_sheet_shows_a_persons_photos_together_under_one_name() -> None:
-    items = _grouped()
-    slots = refs.msr_slots([(SimpleNamespace(path=r.path), r) for r in items], None)
-    sources = [sheets.SheetSource.from_slot(s) for s in slots]
-    assert sheets.sheet_description(sources) == (
-        "Black background, no text. Panel 1: Anna, a close-up of the face. Panel 2: Anna, full view. "
-        "Panel 3: Anna, a close-up of the face. Panel 4: Anna, full view. Panel 5: Ben, a close-up of the face. "
-        "Panel 6: Ben, full view. Panel 7: the location, Kitchen.")  # fmt: skip
 
 
 def test_the_scene_description_names_a_person_once_from_all_their_photos() -> None:

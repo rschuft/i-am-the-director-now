@@ -20,9 +20,11 @@ supersede this baseline explicitly.
 
 The engineering decisions in this repository are settled. **Implement the product, do not
 research architecture alternatives.** Work in the stated order through S13 to
-produce the first working Windows application. S14 (native NVFP4 Windows port)
-and S15 (optional further performance tuning) are **deferred enhancements**,
-not automatic next steps or requirements for release.
+produce the first working Windows application. S14 (NVFP4 transformer files
+kept 4-bit, detected by format) is implemented, on the Owner's request of
+2026-11-28, with no compiled port and the FP8 default unchanged. S15 (optional
+further performance tuning) is a **deferred enhancement**, not an automatic
+next step or a requirement for release.
 
 - No comparative frameworks, runtime bake-offs, exploratory research matrices,
   custom model training, or large test harnesses to find an ideal architecture.
@@ -37,16 +39,16 @@ not automatic next steps or requirements for release.
 - Treat quality limitations (imperfect identity persistence, non-invisible
   transitions, generation lag) as measured product limitations, not as a reason
   to invent new subsystems before shipping.
-- If the optional Windows NVFP4 build is not already supported, retain the
-  working official Windows FP8 path. Do not block release on NVFP4.
+- Keep the working official Windows FP8 path the default; an NVFP4 file is
+  an option the Owner picks (S14). Do not block release on NVFP4.
 - Stop after S13 with a runnable application and concise evidence. Do not
-  autonomously begin S14 or S15 without a new owner request.
+  autonomously begin S15 without a new owner request.
 
 ## Execution rules
 
 - Work one bounded slice at a time, starting with S00. Advance when acceptance
   is evidenced; do not impose unrelated serial approval ceremonies. Complete
-  S00–S13 first; keep S14–S15 deferred.
+  S00–S13 first; keep S15 deferred.
 - Favor upstream `ltx-core` / `ltx-pipelines`, llama.cpp, FastAPI, React, FFmpeg,
   SQLite and standard libraries. Own only small integration code.
 - No general-purpose plugin framework, message broker, ComfyUI, chat framework,

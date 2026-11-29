@@ -35,7 +35,7 @@ never used). The override overlays the system copy part by part (model, projecto
 spatial_upscaler}\\`` (parts of ``ltx-2.5``), ``overrides\\director\\`` (a pair directly in it: the override of
 ``gemma-4-E2B``; a pair per subfolder: a model of that name), and the old LTX LoRA places
 ``overrides\\lora\\<name>\\`` (I3) and ``lora\\ltx-2.5\\<name>\\`` (U5), whose LoRAs now belong in
-``<tree>\\video\\ltx-2.5\\lora\\<name>\\`` (the app's own, Ingredients and Licon MSR V2, are system downloads:
+``<tree>\\video\\ltx-2.5\\lora\\<name>\\`` (the app's own, Licon MSR V2, is a system download:
 ``downloaded\\``; the Owner's go in ``overrides\\``).
 """
 

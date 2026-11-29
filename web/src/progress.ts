@@ -69,7 +69,7 @@ const PHASE_TEXT: Record<string, string> = {
   diffusion: "diffusion",
   decode: "decoding",
   encode: "encoding",
-  switching_model: "switching model…", // the worker restarts on the scene's bundle first
+  switching_model: "switching model…", // the worker restarts on the segment cast's bundle first
   loading_model: "loading the video model…", // no worker serves the bundle yet: it starts and loads the model
   loading: "loading the video model…", // a cold model load inside the render (its own phase)
 };

@@ -1,4 +1,4 @@
-// The cast: actors, photos, reference sheets and LoRA training.
+// The cast: actors, photos and LoRA training.
 
 import { call, JSON_HEADERS } from "./apiCore";
 import type { StrengthControl } from "./apiModels";
@@ -93,7 +93,6 @@ export interface CastActor {
   ready: number; // photos with a crop
   views: string[];
   training_set?: TrainingSet; // photos ready to train / needed
-  sheet?: ActorSheet; // the reference sheet's views and card
   training_result?: TrainingResult | null; // what the actor's current trained LoRA learned
   lora_reference?: LoraReference | null; // the bound LoRA's reference image
   scene_image?: "photos" | "lora_reference" | null; // what a scene takes of the actor
@@ -178,108 +177,6 @@ export interface BackgroundsView {
   available: boolean;
   note: string | null;
   modes: { id: string; label: string }[];
-}
-
-/** One view of an actor's reference sheet. */
-export interface SheetViewItem {
-  kind: string; // face | front | three_quarter | side | back
-  label: string;
-  made: boolean;
-  url?: string;
-  sha256?: string;
-  status?: "proposed" | "accepted";
-  seed?: number;
-  attempt?: number;
-  width?: number;
-  height?: number;
-  model?: string | null;
-  seconds?: number | null;
-  sources?: SheetSource[]; // the photos the view was made from
-  sources_recorded?: boolean; // false: made before C2b recorded them
-  low_detail?: boolean;
-  low_detail_note?: string | null;
-  prompt_files?: string[] | null;
-  prompt_errors?: string[];
-  sources_mode?: string; // "original" or "cutout" (what the view was made from)
-  sources_reason?: string | null; // why the original photos were used although "cutout" was asked
-  outfit?: string | null; // the outfit text the view was dressed in (null: the photos' clothes)
-  outfit_photo_omitted?: boolean; // the outfit photo was left out because of the outfit text
-}
-
-/** One photo a sheet view was made from. */
-export interface SheetSource {
-  role: "face" | "outfit";
-  photo_id: string;
-  url: string | null; // the photo's crop, null when the photo was removed
-  removed: boolean;
-  view: string | null;
-  picked: boolean;
-  scale: number | null; // canvas pixels per photo pixel (> 1: enlarged)
-  face_px_photo: number | null;
-  low_detail: boolean;
-}
-
-/** An actor's reference sheet: its views, the composed card, whether every view is used. */
-export interface ActorSheet {
-  views: SheetViewItem[];
-  card: { url: string; sha256: string; status: "draft" | "accepted"; width: number; height: number } | null;
-  accepted: boolean;
-  used: number;
-  total: number;
-  outfit?: string | null; // the outfit text every made view shares (null: the photos' clothes, or mixed)
-  outfit_mixed?: boolean; // the views were made in different outfits
-}
-
-/** One reference-sheet job (the running one, or an actor's last one this launch). */
-export interface SheetJob {
-  job_id: string;
-  actor_id: string;
-  state: string;
-  label: string;
-  kinds: string[];
-  view_index: number | null;
-  view_kind: string | null;
-  view_label: string | null;
-  step: number | null;
-  steps: number | null;
-  done: string[];
-  fraction: number | null;
-  message: string | null;
-  model: { id: string; family: string; revision: string | null } | null;
-  elapsed_s: number | null;
-  running: boolean;
-  rendering_paused: boolean;
-  cut_done?: number | null; // photos cut out so far ("cutting")
-  cut_total?: number | null;
-  outfit?: string | null; // the outfit text the job dresses the views in
-}
-
-export interface SheetsView {
-  running: SheetJob | null;
-  last: Record<string, SheetJob>;
-  model: {
-    id: string;
-    family: string;
-    label: string;
-    revision: string | null;
-    lora: string | null;
-    fast: { id: string; steps: number } | null; // a fast-sampling (Lightning) LoRA in use
-  } | null;
-  available: boolean;
-  download?: boolean; // no image model, but Make reference sheet asks to download one first
-  note: string | null;
-  rejected: { id: string; reason: string }[];
-  paused_note: string | null;
-  sources?: BackgroundsView; // the photos as they are, or cut out (same shape as the training's)
-  outfit?: SheetOutfitOffer; // whether the Outfit box is offered
-}
-
-/** The sheet's Outfit box: offered (C2g's measurement), the text's limit, whether the outfit photo is
- *  still sent with an outfit text. */
-export interface SheetOutfitOffer {
-  offered: boolean;
-  max_chars: number;
-  photo_with_text: boolean;
 }
 
 /** Whether an actor's photos can train a LoRA. */
@@ -372,7 +269,7 @@ export interface CastView {
   loras?: { id: string; trigger: string | null; strength: number | null }[];
   limits?: { actors: number; photos: number; name_chars: number; image_bytes: number; upscale_side: number };
   training?: TrainingView | null;
-  sheets?: SheetsView | null;
+  generate_photos?: BackgroundsView | null; // W37: what Generate sends of the actors' photos (as they are or cut out)
   orphan_loras?: OrphanLora[]; // trained LoRAs no actor is bound to
   renders_paused?: string | null;
 }
@@ -475,50 +372,7 @@ export function setTrainingBackgrounds(mode: string): Promise<CastView> {
   return call<CastView>("/api/cast/training/backgrounds", { method: "PUT", body: JSON.stringify({ mode }), headers: JSON_HEADERS });
 }
 
-/** Make the actor's reference sheet (every view; the job runs in the background); dressed
- *  in ``outfit`` when given (null or blank: the photos' clothes). */
-export function makeSheet(actorId: string, outfit: string | null = null, download: boolean | null = null): Promise<CastView> {
-  return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/sheet`, {
-    method: "POST",
-    body: JSON.stringify({ ...(outfit === null ? {} : { outfit }), ...(download === null ? {} : { download }) }),
-    headers: JSON_HEADERS,
-  });
-}
-
-/** Render one view of the actor's sheet again (a new seed); optionally from the photos the
- *  user picked (``face``, and ``outfit`` or null for none); without a pick the app chooses them. */
-export function redoSheetView(
-  actorId: string,
-  kind: string,
-  pick?: { face: string; outfit: string | null },
-  download: boolean | null = null,
-): Promise<CastView> {
-  return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/sheet/views/${encodeURIComponent(kind)}/redo`, {
-    method: "POST",
-    body: JSON.stringify({ ...(pick ? { face: pick.face, outfit: pick.outfit } : {}), ...(download === null ? {} : { download }) }),
-    headers: JSON_HEADERS,
-  });
-}
-
-/** Use (accept) the actor's current view; with every view used the sheet is accepted. */
-export function useSheetView(actorId: string, kind: string): Promise<CastView> {
-  return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/sheet/views/${encodeURIComponent(kind)}/use`, {
-    method: "POST",
-    body: "{}",
-    headers: JSON_HEADERS,
-  });
-}
-
-/** Use every view of the actor's sheet at once (the sheet is accepted when all five exist). */
-export function useAllSheetViews(actorId: string): Promise<CastView> {
-  return call<CastView>(`/api/cast/actors/${encodeURIComponent(actorId)}/sheet/use-all`, { method: "POST", body: "{}", headers: JSON_HEADERS });
-}
-
-/** Whether the next reference sheets are made from the photos as they are or cut out. */
-export function setSheetSources(mode: string): Promise<CastView> {
-  return call<CastView>("/api/cast/sheets/sources", { method: "PUT", body: JSON.stringify({ mode }), headers: JSON_HEADERS });
-}
-
-export function cancelSheet(): Promise<CastView> {
-  return call<CastView>("/api/cast/sheets/cancel", { method: "POST", body: "{}", headers: JSON_HEADERS });
+/** Whether Generate sends the actors' photos as they are or cut out (W37: the Cast's one photos setting). */
+export function setGeneratePhotos(mode: string): Promise<CastView> {
+  return call<CastView>("/api/cast/generate-photos", { method: "PUT", body: JSON.stringify({ mode }), headers: JSON_HEADERS });
 }

@@ -14,7 +14,6 @@ from i_am_the_director_now.server.routes_common import RouteContext, _json
 
 EXPORT_RUNNING = "Wait until the export finishes: it reads the scenes' videos. Nothing was removed."
 TRAINING_NOW = "A LoRA is training now: delete the actors when it is done (or cancel it in the Cast)."
-SHEET_NOW = "A reference sheet is being made now: delete the actors when it is done (or cancel it in the Cast)."
 
 
 def storage_context(rt: Any, exports: Any) -> Any:
@@ -30,7 +29,6 @@ def storage_context(rt: Any, exports: Any) -> Any:
     snap = rt.snapshot()
     training = getattr(rt, "training", None)
     runner = getattr(rt, "start_images", None)
-    sheets = getattr(rt, "sheets", None)
     cast = getattr(rt, "cast", None)
     photos: dict[str, int] = {}
     for photo in CastRows(rt.store).photos():
@@ -38,11 +36,9 @@ def storage_context(rt: Any, exports: Any) -> Any:
     cast_busy = None
     if training is not None and training.running:
         cast_busy = TRAINING_NOW
-    elif sheets is not None and getattr(sheets, "sheet_actor", lambda: None)() is not None:
-        cast_busy = SHEET_NOW
 
     def delete_one(actor_id: str) -> tuple[list[str], list[str]]:
-        return delete_actor(cast, training, sheets, actor_id)
+        return delete_actor(cast, training, actor_id)
 
     def delete_orphan(lora_id: str) -> tuple[list[str], list[str]]:
         removed, pending = training.delete_orphan_lora(lora_id)
@@ -117,8 +113,11 @@ def register(app: FastAPI, context: RouteContext) -> None:
         places, ctx = storage_parts(rt)
         started = time.perf_counter()
         categories = storage.measure(places, scenes=len(rt.store.scene_list()), bound=ctx.bound, database=ctx.database)
+        from i_am_the_director_now.models import retired
+
         return _json({"categories": categories, "tabs": storage.tabs(categories),
-                      "measured_ms": round((time.perf_counter() - started) * 1000, 1)})  # fmt: skip
+                      "measured_ms": round((time.perf_counter() - started) * 1000, 1),
+                      "notices": retired.notices()})  # fmt: skip
 
     @app.get("/api/settings/storage/clean/{action}")
     def storage_plan(action: str) -> JSONResponse:

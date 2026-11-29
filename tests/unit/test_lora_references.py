@@ -17,7 +17,7 @@ from i_am_the_director_now.cast import geometry as geo
 from i_am_the_director_now.cast import lora_references as lr
 from i_am_the_director_now.cast.library import CastLibrary, CastRejected
 from i_am_the_director_now.domain.runtime import SceneRuntime
-from i_am_the_director_now.imagegen.sheets import SheetLibrary
+from i_am_the_director_now.imagegen.sources import ActorPhotos
 from i_am_the_director_now.models.overrides import HashCache, select_lora_slot
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.steering.prompts import PromptCatalog
@@ -195,8 +195,7 @@ def test_the_loras_reference_image_is_the_scene_and_generate_picture_without_pho
         assert view["can_join"] is True and view["scene_image"] == "lora_reference" and view["ready"] == 0
         material = cast.scene_material(aid)
         assert material.primary == cast.lora_refs.folder("wren-1111") / "reference-crop.png" and material.views == ()
-        sheets = SheetLibrary(cast.root, cast.rows.store)
-        sheets.lora_refs = cast.lora_refs
+        sheets = ActorPhotos(cast.root, cast.rows.store, cast.lora_refs)
         assert sheets.sources(aid) == []
         (source,) = sheets.scene_sources(aid)
         assert source.photo == cast.lora_refs.folder("wren-1111") / "reference.png"

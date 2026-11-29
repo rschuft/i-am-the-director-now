@@ -85,7 +85,7 @@ describe("the confirmation dialog's words", () => {
     expect(deleteLines(all)).toContain("4 scenes, with their history");
     expect(deleteLines({ ...all, scenes: 1 })).toContain("1 scene, with its history");
     expect(deleteLines(all)).toContain("1 export file");
-    expect(deleteNotes(all)).toContain("The cast, actors, trained LoRAs, reference sheets, settings and models are kept.");
+    expect(deleteNotes(all)).toContain("The cast, actors, trained LoRAs, settings and models are kept.");
     const entry = preview({ kind: "entry", segments: 0, takes: 0, entries: 1, files: 0, bytes: 0 });
     expect(deleteTitle({ kind: "entry", revision: 15 }, entry)).toBe("Delete this history entry?");
     expect(spaceLine(entry)).toBe("No files on disk: only the history entry goes.");

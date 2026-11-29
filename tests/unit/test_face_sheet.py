@@ -74,7 +74,7 @@ def test_the_sheet_is_white_at_the_render_size_with_the_faces_in_their_boxes(tmp
     image, panels = sheets.compose_face_sheet(heads, 768, 448, slot=2)
     assert image.size == (768, 448) and image.mode == "RGB"
     assert [image.getpixel(p) for p in ((0, 0), (767, 0), (0, 447), (767, 447), (384, 5))] == [WHITE] * 5
-    assert [(p.slot, p.kind, p.supplied) for p in panels] == [(2, sheets.FACE, False)] * 2
+    assert [(p.slot, p.kind) for p in panels] == [(2, sheets.FACE)] * 2
     for panel, color in zip(panels, ((200, 30, 30), (30, 30, 200)), strict=True):
         left, top, w, h = panel.box
         assert h == 224 and image.getpixel((left + w // 2, top + h // 2)) == color
@@ -93,7 +93,7 @@ def test_the_cache_keeps_a_face_sheet_by_its_faces_and_size(tmp_path: Path) -> N
     assert first.record()["version"] == sheets.FACE_SHEET_VERSION and again.panels == first.panels
     assert "views" not in first.record() and Image.open(first.path).size == (768, 448)
     assert cache.face_sheet([(head, sha)], 384, 224).key != first.key  # another size, another sheet
-    assert sheets.Sheet(first.path, "0" * 64, "k", 1, 1, (), False).record()["version"] == sheets.SHEET_VERSION  # Ingredients
+    assert sheets.Sheet(first.path, "0" * 64, "k", 1, 1, (), False).record()["version"] == sheets.FACE_SHEET_VERSION
 
 
 # --- one slot per person and the role in the prompt -----------------------------------------------------------------

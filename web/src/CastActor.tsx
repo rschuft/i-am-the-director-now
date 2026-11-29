@@ -8,7 +8,6 @@ import {
   deleteActor,
   editActor,
   fetchCast,
-  type IdentityHold,
   prepareImage,
   putLoraStrength,
   type TrainingJob,
@@ -19,37 +18,17 @@ import {
   loraUseText,
   newestFirst,
   sceneUseText,
-  SHEET_SETTING,
-  SHEET_SETTING_TAB,
-  sheetUseText,
   triggerHelp,
   triggerOriginText,
   triggerProblem,
   VIEW_TEXT,
 } from "./castRules";
-import { settingsHash } from "./settingsTabs";
 import { uploadNote, UploadNotes, uploadProblem } from "./UploadNote";
 import { LoraReferencePanel } from "./CastLoras";
 import { PhotoCard } from "./CastPhoto";
-import { SheetPanel } from "./CastSheet";
 import { TrainingPanel } from "./CastTraining";
 import { ACCEPT } from "./castShared";
 import { StrengthInput } from "./StrengthControl";
-
-/** The actor card's sheet line; where it names the Settings place, that place is a link that opens its tab. */
-function SheetUse({ text }: { text: string }) {
-  const at = text.indexOf(SHEET_SETTING);
-  if (at < 0) return <p data-testid="actor-use-sheet">{text}</p>;
-  return (
-    <p data-testid="actor-use-sheet">
-      {text.slice(0, at)}
-      <a href={settingsHash(SHEET_SETTING_TAB)} data-testid="actor-use-sheet-settings">
-        {SHEET_SETTING}
-      </a>
-      {text.slice(at + SHEET_SETTING.length)}
-    </p>
-  );
-}
 
 // --- the actor list -------------------------------------------------------------------------------
 
@@ -120,10 +99,9 @@ interface ActorEditorProps {
   run: (change: () => Promise<CastView>) => Promise<CastView | null>;
   onDeleted: () => void;
   hasScene: boolean;
-  hold: IdentityHold | null;
 }
 
-export function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScene, hold }: ActorEditorProps) {
+export function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScene }: ActorEditorProps) {
   const [name, setName] = useState(actor.name);
   const [trigger, setTrigger] = useState(actor.trigger);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -286,13 +264,9 @@ export function ActorEditor({ actor, others, view, busy, run, onDeleted, hasScen
           </p>
         )}
         <p data-testid="actor-use-lora">{loraUseText(actor.name, actor.lora_id, actor.lora_loaded, actor.can_join, actor.lora_plain ?? false)}</p>
-        {sheetUseText(Boolean(actor.sheet?.accepted), hold) && (
-          <SheetUse text={sheetUseText(Boolean(actor.sheet?.accepted), hold) ?? ""} />
-        )}
       </div>
       <LoraReferencePanel actor={actor} busy={busy} run={run} />
       <TrainingPanel actor={actor} view={view} busy={busy} run={run} />
-      <SheetPanel actor={actor} view={view} busy={busy} run={run} />
       <p className="field-note">
         {actor.ready} of {actor.photos.length} photos cropped{actor.views.length > 0 ? ` · views: ${actor.views.map((v) => VIEW_TEXT[v] ?? v).join(", ")}` : ""}.
       </p>

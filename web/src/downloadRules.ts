@@ -39,7 +39,7 @@ export const TOKENS_URL = "https://huggingface.co/settings/tokens";
 export interface ModelsOfferLike {
   licenses?: LicenseLink[]; // the gated repositories this download needs
   access?: AccessProblem | null; // after a yes: what to do first (Check again asks once more)
-  operation?: string; // training | length | hold | sheet | generate | fit | identity | scene-model | detection
+  operation?: string; // training | length | hold | generate | fit | identity | detection | video | director
   operations?: string[]; // a question for several operations at once (a new scene)
   subject?: string;
   models: NeededModelLike[];

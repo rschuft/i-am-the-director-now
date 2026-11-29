@@ -1,30 +1,28 @@
-"""Browser contract for the per-scene GPU bundle (post-S13 I8), in headless Microsoft Edge.
+"""Browser contract for a scene's model, in headless Microsoft Edge.
+
+Post-S13 W37 removed identity hold through the IC-LoRA Ingredients and its per-scene switch to the official LTX
+transformer (I8). An earlier build's Ingredients scene stays readable: this checks that such a scene (its session's
+model and its opening's recipe written into the database the way that build left them) still opens with its notice in
+the past tense, lists its model ids in the history, and that a new direction in it renders on this build's default
+bundle with no model switch.
 
 The app is the real one (real :class:`SceneRuntime`, coordinator, API and built ``web/dist``); every render goes through
-the REAL GPU worker process in its test-only fake mode, and the switch to an Ingredients scene's official bundle is the
-real GPU client's ``switch_to`` (the worker process is stopped and one for the other bundle is started), held at a gate
-so the page can be seen while it switches.
-
-Checked: a default scene renders on the default bundle with no notice; with Ingredients chosen, the next scene's first
-render shows "switching model…" in the progress bar while the worker switches, then renders on the official bundle
-(the worker process itself received the reference sheet) and the scene says it renders on the official transformer;
-the history names the scene's bundle on its opening; when the official transformer does not verify, the next scene
-starts on the default model and says why. Post-S13 W1: choosing Ingredients switches the idle worker early for the next
-scene, so the "switching model…" step is seen when a direction in the current default scene switches it back.
+the REAL GPU worker process in its test-only fake mode behind the real GPU client. ``SwitchingRenderer`` keeps the real
+client's ``switch_to`` (post-S13 L1's per-cast switches use it), gated so a page can be seen while it switches; the
+model-loading contract (``test_browser_model_loading.py``) builds on it.
 
 Skips like ``test_browser_player.py``. ``IATDN_SHOTS_DIR=<folder>`` saves the screenshots.
 """
 
 import importlib.util
+import json
 import threading
 from pathlib import Path
 
 import i_am_the_director_now.domain.scene_model as scene_models
 from i_am_the_director_now.domain.runtime import SceneRuntime
 from i_am_the_director_now.inference.client import GpuWorkerClient, WorkerConfig
-from i_am_the_director_now.inference.fake_pipeline import FAKE_SHEET_ENV
-from i_am_the_director_now.inference.worker import FAKE_ENV, HOLD_ENV_INGREDIENTS, REFERENCE_ADAPTER_ENV
-from i_am_the_director_now.models.reference_sheet import ReferenceSheetInfo
+from i_am_the_director_now.inference.worker import FAKE_ENV, REFERENCE_ADAPTER_ENV
 from i_am_the_director_now.steering.prompts import PromptCatalog
 
 _spec = importlib.util.spec_from_file_location("browser_settings", Path(__file__).with_name("test_browser_settings.py"))
@@ -38,14 +36,11 @@ clips = player.clips
 expect = player.expect
 REPO = Path(__file__).resolve().parents[2]
 TIMEOUT = player.TIMEOUT
-OFFICIAL = "ltx25-distilled@0ff1c1a10000"
-SHEET = ReferenceSheetInfo(id="ic-lora-ingredients", sha256="cd" * 32,
-                           ref="overrides/lora/ic-lora-ingredients/ingredients.safetensors",
-                           method="LTX-2.5 IC-LoRA Ingredients (reference sheet)", strength=1.0)  # fmt: skip
+OFFICIAL = "ltx25-distilled@0ff1c1a10000"  # the bundle an earlier build's Ingredients scene rendered on
 
 
 class SwitchingRenderer(settings_mod.FakeWorkerRenderer):
-    """The fake-mode worker behind a GPU client with the two scene bundles; ``gate`` holds a switch until released."""
+    """The fake-mode worker behind a real GPU client; ``gate`` holds a switch until released."""
 
     def __init__(self, root: Path, media_root: Path, clip: Path) -> None:
         super().__init__(root, media_root, clip)
@@ -53,8 +48,7 @@ class SwitchingRenderer(settings_mod.FakeWorkerRenderer):
             WorkerConfig(allow_roots=(media_root,), cwd=root, ready_timeout_s=60.0, log_file=root / "gpu-worker.log",
                          extra_env=((FAKE_ENV, "1"),)),
             bundle_probe=lambda: player.GPU,
-            variants={player.GPU: ((REFERENCE_ADAPTER_ENV, "0"),),
-                      OFFICIAL: ((REFERENCE_ADAPTER_ENV, HOLD_ENV_INGREDIENTS), (FAKE_SHEET_ENV, f"{SHEET.id}@{SHEET.sha256}"))},
+            variants={player.GPU: ((REFERENCE_ADAPTER_ENV, "0"),)},
         )  # fmt: skip
         self.gate: tuple[threading.Event, threading.Event] | None = None
         self.switched: list[tuple[int | None, int | None]] = []  # (old worker pid, new worker pid)
@@ -80,83 +74,60 @@ class App(settings_mod.App):
     def _factory(self, settings) -> SceneRuntime:  # noqa: ANN001
         prompts = PromptCatalog.open(settings.config_dir, REPO / "config" / "director.system.default.md")
         self.runtime = SceneRuntime(director=self.director, renderer=self.renderer, media=self.media,
-                                    gpu_bundle_id=player.GPU, prompts=prompts, reference_sheet=SHEET,
-                                    hold_bundles={False: player.GPU, "ingredients": OFFICIAL})  # fmt: skip
+                                    gpu_bundle_id=player.GPU, prompts=prompts)  # fmt: skip
         return self.runtime
 
 
-def _new_scene(page) -> None:  # noqa: ANN001
-    page.get_by_role("button", name="New scene").click()  # W6: was "Add image"
-    player._upload(page)  # image only: A0 is the upload, nothing renders until the first direction
+def _as_an_earlier_ingredients_scene(runtime: SceneRuntime, epoch: int, revision: int) -> None:
+    """Rewrite a scene's records as an earlier build's Ingredients scene left them (I7/I8 shapes)."""
+    old = {"bundle_id": OFFICIAL, "model": "official", "ingredients": True, "wanted": True, "reason": None}
+    assert runtime.store.set_scene_model(epoch, old)
+    recipe = {**(runtime.store_record(revision).recipe or {}), "reference_mode": "ingredients", "identity_hold": True,
+              "adapter": {"id": "ic-lora-ingredients", "sha256": "cd" * 32, "lora_strength": 1.0,
+                          "method": "LTX-2.5 IC-LoRA Ingredients (reference sheet)"},
+              "sheet": {"sha256": "ef" * 32, "key": "0" * 32, "version": "iatdn-sheet-v1", "width": 768,
+                        "height": 448, "reused": False, "panels": [{"slot": 1, "kind": "face", "box": [0, 0, 10, 10]}]},
+              "prompt_convention": "ingredients-two-part-v1"}  # fmt: skip
+    with runtime.store._transaction() as db:
+        db.execute("UPDATE scenes SET recipe_json = ?, gpu_bundle_id = ? WHERE revision = ?",
+                   (json.dumps(recipe), OFFICIAL, revision))  # fmt: skip
+    with runtime._lock:  # the scene's model as a launch of this build reads it (this rig's store lives in memory)
+        runtime._scene_model = runtime._restored_scene_model()
 
 
-def test_an_ingredients_scene_switches_the_model_with_a_notice_and_records_it(edge, clips, tmp_path) -> None:  # noqa: ANN001
+def test_an_earlier_builds_ingredients_scene_opens_with_its_notice_and_renders_on_the_default_model(edge, clips,
+                                                                                                     tmp_path) -> None:  # noqa: ANN001
     with App(tmp_path, clips) as app:
         page = edge.new_page()
         page.set_viewport_size({"width": 1280, "height": 800})
         page.goto(app.base + "/")
         expect(page.get_by_test_id("status")).to_contain_text("Add a starting image")
-
-        # A default scene: the worker starts on the default bundle; no notice.
         player._upload(page)
-        app.published(app.record(lambda r: r.kind == "literal_anchor").revision)
-        player._direct(page, "pours the wine")
-        app.published(app.record(lambda r: r.instruction == "pours the wine").revision)
-        expect(page.get_by_test_id("scene-model")).to_have_count(0)
-        assert app.renderer.client.serving() == player.GPU and app.renderer.switched == []
+        opening = app.record(lambda r: r.kind == "literal_anchor")
+        app.published(opening.revision)
+        expect(page.get_by_test_id("scene-model")).to_have_count(0)  # this build's scene: no notice
 
-        # Ingredients chosen: it waits for the next scene. Post-S13 W1: the idle worker switches early for it, so a
-        # direction in this default scene switches it back inside its render ("switching model…").
-        app.runtime.set_identity_hold(True, "ingredients")
-        app.runtime.wait_prepared(TIMEOUT)
-        assert app.renderer.client.serving() == OFFICIAL and len(app.renderer.switched) == 1
-        app.renderer.gate = (threading.Event(), threading.Event())
-        player._direct(page, "smiles at the camera")
-        assert app.renderer.gate[0].wait(TIMEOUT)  # the GPU lane is in the switch now
-        expect(page.get_by_test_id("progress-label")).to_have_text("Action · switching model…")
-        page.evaluate("window.scrollTo(0, 0)")  # the progress bar is in the header
-        player._shot(page, "i8-01-switching-model")
-        app.renderer.gate[1].set()
-        back = app.record(lambda r: r.instruction == "smiles at the camera")
-        app.published(back.revision)
-        app.renderer.gate = None
-        assert app.renderer.client.serving() == player.GPU and app.renderer.worker_requests[-1]["model_bundle_id"] == player.GPU
-
-        # The next scene: on the official bundle (switched early when its panel opened, or by its first render).
-        _new_scene(page)
-        epoch = app.record(lambda r: r.kind == "literal_anchor" and r.epoch == 2).epoch
-        app.published(app.record(lambda r: r.epoch == epoch).revision)
-        expect(page.get_by_test_id("scene-model")).to_have_attribute("data-model", "official")
-        expect(page.get_by_test_id("scene-model")).to_have_text(scene_models.OFFICIAL_NOTE)
-        player._direct(page, "nods slowly")
-        held = app.record(lambda r: r.instruction == "nods slowly")
-        app.published(held.revision)
-        assert len(app.renderer.switched) == 3 and app.renderer.client.serving() == OFFICIAL
-        assert all(old != new for old, new in app.renderer.switched)
-        sent = app.renderer.worker_requests[-1]  # what the worker process itself received
-        assert sent["model_bundle_id"] == OFFICIAL and sent["reference_sheet"]["lora"]["id"] == SHEET.id
-        expect(page.get_by_test_id("status")).to_contain_text("Ready")
-        player._shot(page, "i8-02-official-scene")
+        _as_an_earlier_ingredients_scene(app.runtime, opening.epoch, opening.revision)
+        page.reload()
+        notice = page.get_by_test_id("scene-model")
+        expect(notice).to_have_attribute("data-model", "official")
+        expect(notice).to_have_text(scene_models.OFFICIAL_NOTE)  # "... (since removed from the app) ..."
+        page.evaluate("window.scrollTo(0, 0)")
+        player._shot(page, "w37-01-earlier-ingredients-scene")
 
         page.get_by_test_id("history").locator("summary").first.click()
-        # W26: this rig selects no models, so its scenes' records list no overrides (as an earlier build's): no model
-        # line (the line's words: web/src/sceneModelRules.test.ts); the ids stay under Model ids (W4).
-        expect(page.get_by_test_id("history-model")).to_have_count(0)
         ids = page.get_by_test_id("history-model-details").first
         ids.locator("summary").click()
         expect(ids).to_contain_text(f"Scene: {OFFICIAL}")
-        player._shot(page, "i8-03-history-model")
+        player._shot(page, "w37-02-history-model")
 
-        # The official transformer stops verifying: the next scene starts on the default model and says why.
-        app.runtime._official_check = lambda bundle_id: scene_models.CHANGED
-        _new_scene(page)
-        app.published(app.record(lambda r: r.kind == "literal_anchor" and r.epoch == 3).revision)
-        notice = page.get_by_test_id("scene-model")
-        expect(notice).to_have_attribute("data-model", "default")
-        expect(notice).to_contain_text("Ingredients is off for this scene: the official LTX model files changed")
-        player._shot(page, "i8-04-released")
-        player._direct(page, "waves")
-        waved = app.record(lambda r: r.instruction == "waves")
-        app.published(waved.revision)
-        assert app.renderer.worker_requests[-1]["model_bundle_id"] == player.GPU
-        assert "reference_sheet" not in app.renderer.worker_requests[-1]
+        player._direct(page, "pours the wine")
+        poured = app.record(lambda r: r.instruction == "pours the wine")
+        app.published(poured.revision)
+        sent = app.renderer.worker_requests[-1]  # what the worker process itself received
+        assert sent["model_bundle_id"] == player.GPU and "reference_sheet" not in sent
+        assert app.renderer.switched == [] and app.renderer.client.serving() == player.GPU
+        done = app.runtime.wait_for_revision(poured.revision, TIMEOUT)
+        assert done.recipe.get("reference_mode") != "ingredients" and "sheet" not in done.recipe
+        assert app.runtime.store_record(opening.revision).recipe["reference_mode"] == "ingredients"  # kept as it was
+        page.close()

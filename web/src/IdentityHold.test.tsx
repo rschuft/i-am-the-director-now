@@ -18,7 +18,7 @@ const missing: IdentityHold = {
   status: "Identity hold is unavailable: No reference adapter is installed.",
   note: "Identity hold is unavailable: No reference adapter is installed: download Licon MSR V2.",
 };
-const on: IdentityHold = { enabled: true, available: true, active: true, status: "", mechanism: "msr" };
+const on: IdentityHold = { enabled: true, available: true, active: true, status: "" };
 
 function button(html: string, testId: string): string {
   const found = html.match(new RegExp(`<button[^>]*data-testid="${testId}"[^>]*>.*?</button>`));
@@ -41,9 +41,11 @@ describe("identity hold's switch", () => {
     const panel = renderToStaticMarkup(<IdentityHoldSwitch hold={on} testId="ref-identity-hold" note={false} />);
     expect(button(panel, "ref-identity-hold-switch")).toMatch(/aria-checked="true"/);
     expect(panel).toContain("Identity hold on");
-    expect(panel).not.toMatch(/ref-identity-hold-note|ref-identity-hold-caveat|ref-identity-hold-mechanisms/);
+    expect(panel).not.toMatch(/ref-identity-hold-note|ref-identity-hold-caveat/);
     const settings = renderToStaticMarkup(<IdentityHoldSwitch hold={on} testId="identity-hold" details />);
     expect(settings).toMatch(/data-testid="identity-hold-caveat"/);
+    // W37: one mechanism (the reference adapter): Settings offers no choice of one.
+    expect(settings).not.toMatch(/mechanism|radiogroup|Ingredients/);
   });
 
   it("sits with the new scene's references when the page hands it the view", () => {

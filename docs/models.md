@@ -14,12 +14,12 @@ contained in its own folder under its kind (`video`, `language`, `image`):
                     changed by hand
         video\ltx-2.5\                 the video model (LTX-2.5 distilled)
             transformer\  text_encoder\  video_vae\  audio_vae\  spatial_upscaler\
-            lora\<lora name>\          its LoRAs (Ingredients, MSR)
+            lora\<lora name>\          its LoRAs (MSR)
             training\                  the pinned dev transformer the Cast trains actor LoRAs from (training only,
                                        never rendered with; downloaded when a training first needs it)
         language\gemma-4-E2B\          the director's language model and its vision projector (original names)
-        image\<model>\                 an image-edit model (Qwen-Image-Edit-2511, FLUX.2 [klein] 4B)
-            lora\<lora name>\          that model's LoRAs (camera angles, Lightning, ...)
+        image\<model>\                 an image-edit model (FLUX.2 [klein] 4B)
+            lora\<lora name>\          that model's LoRAs (outpaint, ...)
     overrides\      what you install by hand
         video\<model>\                 your video model, or your parts of the system's model of that name
             transformer\ ...           (any of the five part folders)
@@ -39,15 +39,15 @@ its size and the free space on its drive; *Download* runs the same fetch as `mod
 are checked before a file is moved into its place, the lock and `bundles.json` are updated, the Hugging Face sign-in
 this PC already has is used), then the training starts; *Cancel* downloads and trains nothing. The same rule holds for
 every other system model: the length model (a scene's automatic segment lengths), FLUX.2 [klein] 4B and its outpaint
-LoRA (*Preserve styling*, reference sheets, *Generate*, *Fit* → *Outpaint*), BiRefNet (cut-out sheet photos), Licon MSR
-V2 and the Ingredients IC-LoRA (*Identity hold*, used without a restart: the models are selected again), the official
-LTX-2.5 files (a scene on the official transformer) and the face detector (the Cast's and the references' face boxes,
+LoRA (*Preserve styling*, *Generate*, *Fit* → *Outpaint*), BiRefNet (the training's backgrounds, *Generate*'s
+cut-out actors), Licon MSR V2 (*Identity hold*, used without a restart: the models are selected again) and the face
+detector (the Cast's and the references' face boxes,
 from the OpenCV Zoo). The README lists when each is asked for and what *No* means. One download runs at a time; a
 stopped or failed download leaves nothing in a model's place (*Retry* downloads it again), and nothing starts on its
 own after a restart. A model you put in the overrides tree (your own image-edit model) counts: then nothing is asked.
 
 **Gated models: the sign-in and the licenses in the app** (W16c). LTX-2.5 (the video model, the duration head,
-the dev transformer) and the Ingredients IC-LoRA are gated on Hugging Face. Setup needs no account: the app starts
+the dev transformer) is gated on Hugging Face. Setup needs no account: the app starts
 without the video model, and the first scene asks to download it. Every question for a gated model shows its *Open
 license page* button; after *Download* the app checks the access before anything is downloaded (this PC signed in
 with a token Hugging Face accepts, and the license accepted with that account) and says which is missing: a field
@@ -121,32 +121,32 @@ pick, a missing model or video picks that could not be selected, is marked with 
 the group's status line). Each row shows the name, the source, the state, whether it is loaded
 and its dropdown; paths, parts, notes and "move to" wait behind the row's **Details**, while a refusal, a fallen-back
 pick or a missing model stays visible. A model's LoRAs are listed under it, one line each with their switches. Each
-model is one row, marked with what uses it (*used by the director*, *used by scenes*, *used by reference sheets,
-Generate and hold stills*); the files of the model in use are listed once, as its parts under its row, each with its
+model is one row, marked with what uses it (*used by the director*, *used by scenes*, *used by Generate, Fit and
+hold stills*); the files of the model in use are listed once, as its parts under its row, each with its
 source, loaded state and its own dropdown (a video slot), while the director's dropdown and notes sit on its language
-model's row. An image model that makes both the reference sheets and the end-frame hold's stills is one row too. The
+model's row. An image model that makes both the starting images and the end-frame hold's stills is one row too. The
 rules for choosing and the old-layout / not-used lists are collapsed under **How models are chosen** (a short line
 above says when there is something in them).
 
 **Picking among several.** When a slot holds more than one candidate - several checkpoints in one override slot,
 several director pairs (each in its own `director\<name>\` folder), several image-edit models, several LoRAs of one
-role (Ingredients, MSR, camera angles, fast sampling) - its row has a dropdown. With no pick the **first found** is
-used: case-insensitive name order (image-edit models and their LoRAs: yours before the system's, then by the sheet
-recipe's family order, Qwen-Image-Edit then FLUX.2 [klein]; a fast-sampling LoRA by its step count, 8 then 4). Picks are saved with the preferences. A video
+role (MSR, fast sampling) - its row has a dropdown. With no pick the **first found** is
+used: case-insensitive name order (image-edit models and their LoRAs: yours before the system's, then by family,
+Qwen-Image-Edit, one you installed yourself, then FLUX.2 [klein]; a fast-sampling LoRA by its step count, 8 then 4). Picks are saved with the preferences. A video
 pick applies at the **next scene start** (the scene's model switch; a scene never switches models midway), an
-image pick at the **next reference sheet**, the director pick at the **next launch**.
+image pick at the **next image job**, the director pick at the **next launch**.
 
 **The fallback chain**, per slot: your pick -> the first usable one found in that slot -> the shipped default (no
 override). It is never silent: the reason is shown in Models in use and recorded with every render
 (`provenance.models` in the segment's part manifest: the picks and each fallback note).
 
 **LoRAs on and off.** Every LoRA has a switch in Models in use. What the app picks by role is on by default
-(Ingredients and MSR by their role; the image LoRA of each role the sheet recipe uses). A LoRA of no known role (for
+(MSR by its role; an image fast-sampling LoRA for Fit). A LoRA of no known role (for
 example a style LoRA) that **you** installed (`overrides\<kind>\<model>\lora\`, or the old `lora\ltx-2.5\`) is **on by
 default** - an override is used when it is there - and can be switched off; one in the system's folder is off until you
 switch it on. Unsupported formats (LoKr, LoHa, DoRA, ...) stay refused. A video LoRA has one switch; video LoRAs are
 fused when the GPU worker loads, so a switch applies at the next scene start. A video LoRA of no declared role
-(neither Ingredients nor MSR, no `kind` in a `manifest.toml`, not trained in the app: a style LoRA, say) is a **plain
+(not MSR, no `kind` in a `manifest.toml`, not trained in the app: a style LoRA, say) is a **plain
 video LoRA**: fused into every render while its switch is on, like the model's other LoRAs, and never an actor's (the
 *Cast* does not offer it; its strength is set in Settings only). An actor given such a LoRA by an earlier version keeps
 that binding as stored, but it applies neither the actor's strength nor the actor's segments to it: the *Cast* says
@@ -155,21 +155,22 @@ that binding as stored, but it applies neither the actor's strength nor the acto
 actor, into every render. A trained LoRA (in a `trained\` folder, or whose header or `actor.json` names its actor) is
 never fused into every render: only its actor's segments use it.
 
-**Image LoRAs per use.** An image LoRA has a switch for each use - **Reference sheets**, **Generate**,
-**Fit** and **Hold stills** (the end-frame hold's end pictures) - shown as one row of switches under the LoRA; a use its
+**Image LoRAs per use.** An image LoRA has a switch for each use - **Generate**, **Fit** and **Hold stills** (the end-frame hold's end pictures) - shown as one row of switches under the LoRA; a use its
 model cannot serve is shown disabled with the reason (a Qwen-Image-Edit LoRA for Generate or Hold stills: those use
 FLUX.2 [klein] only). With no switch set:
 
-| LoRA | Reference sheets | Generate | Fit | Hold stills |
-| --- | --- | --- | --- | --- |
-| yours (override), no known role | on | on | **off** | on |
-| system, no known role | off | off | off | off |
-| camera-angle | on | - | off | - |
-| fast-sampling (Lightning) | on | - | on | - |
+| LoRA | Generate | Fit | Hold stills |
+| --- | --- | --- | --- |
+| yours (override), no known role | on | **off** | on |
+| system, no known role | off | off | off |
+| fast-sampling (Lightning) | - | on | - |
+
+(The reference sheets' use, and the camera-angle role, went with the Cast's reference sheet maker, removed on
+2026-11-29: a camera-angle LoRA is now one of no known role.)
 
 Fit keeps the photo's look, so a LoRA that changes the look is off for Fit unless you switch it on. A LoRA that is on
 for a use is fused into that use's jobs at the strength set in *Settings* → *Models* (see "Strength" below), else its
-`image-model.toml` strength, else its role's (1.0; a camera-angle LoRA its family's); FLUX.2 [klein] takes
+`image-model.toml` strength, else its role's (1.0); FLUX.2 [klein] takes
 LoRAs too (a LoRA in the original FLUX.2 naming, as ai-toolkit writes it, is mapped by diffusers' own
 converter). **The steps follow the fast-sampling LoRA applied**: Lightning 8-step -> 8 steps, 4-step -> 4 (true CFG
 1.0, Lightning's scheduler); none -> the model's own full-step settings from its model card (Qwen-Image-Edit-2511: 40
@@ -207,7 +208,7 @@ holds a valid file. To run once on the downloaded official files without moving 
 It ignores the whole overlay: the image-edit models and LoRAs under `overrides\image\` (and in the old places; the
 system's `downloaded\image\` stays in use), every video and language model part under `overrides\`, the LoRAs
 under `overrides\` (`overrides-lora` names them alone) and the actors' trained LoRAs (`trained` names them alone; they
-are then not even listed). The system's LoRAs (`downloaded\video\ltx-2.5\lora\`: Ingredients, MSR) and the old
+are then not even listed). The system's LoRAs (`downloaded\video\ltx-2.5\lora\`: MSR) and the old
 `lora\ltx-2.5\` stay in use. To leave out every video LoRA but the trained ones, name them:
 `IATDN_DISABLE_OVERRIDES=lora` (or switch them off in Settings); `image` names the image overlay alone.
 
@@ -303,7 +304,7 @@ fallback notes, the director fallback, and the previous launch as `last_known_go
 A LoRA changes the video transformer a little (for example to keep one person's
 face, or a style). Video LoRAs are fused when the GPU worker loads (a plain video LoRA into every render, an actor
 LoRA only into the segments its actor is in, see *Binding an identity LoRA to a person*); each has an on/off switch
-(and Ingredients and MSR a
+(and MSR a
 picker when there are several) in *Settings* → *Models*, applied at the next scene start. A video model's LoRAs are
 inside it: drop the `.safetensors` file **directly** into `.local\models\overrides\video\ltx-2.5\lora\` (its name
 without `.safetensors` is its id), or into **its own folder** there:
@@ -316,12 +317,11 @@ without `.safetensors` is its id), or into **its own folder** there:
         manifest.toml          (optional)
 ```
 
-The system's own (Ingredients, MSR) are in `.local\models\downloaded\video\ltx-2.5\lora\`. (The old places,
+The system's own (MSR) is in `.local\models\downloaded\video\ltx-2.5\lora\`. (The old places,
 `.local\models\lora\ltx-2.5\` and `.local\models\overrides\lora\`, are still read, flagged "move to".)
 
 **No manifest needed.** The app reads what it needs from the file's header: the **kind** (an MSR reference
-adapter by its `reference_slot_embedding` tensors, an IC-LoRA reference sheet such as Ingredients by its
-`reference_downscale_factor` metadata, otherwise LoRA factor pairs of no declared role: a plain video LoRA, unless
+adapter by its `reference_slot_embedding` tensors, otherwise LoRA factor pairs of no declared role: a plain video LoRA, unless
 it is trained in the app or its `manifest.toml` says `kind = "identity"`), the **base model** (header metadata such as
 `modelspec.architecture`, kohya's `ss_base_model_version` or `model_version`) and the **trigger** (`modelspec.
 trigger_phrase`, the most frequent tag of kohya's `ss_tag_frequency`, or kohya's `<repeats>_<trigger>` dataset
@@ -333,18 +333,18 @@ values:
 ```toml
 base_model = "LTX-2.5 distilled"   # what the LoRA was trained for (reported, not checked)
 strength = 0.8                       # optional fallback; -10 .. 10 (the app's own setting wins)
-kind = "identity"                    # "identity" (an actor's LoRA), "reference-adapter" or "reference-sheet";
+kind = "identity"                    # "identity" (an actor's LoRA) or "reference-adapter";
                                      # without it, a LoRA of factor pairs only is a plain video LoRA
 trigger = "ohwx man"                 # the word it was trained with (see "Binding" below)
 source = "https://..."               # provenance
 notes = "..."                        # free text
 ```
 
-- **How many:** at most 4 load: two actor (`identity`) LoRAs, one `reference-adapter` and one `reference-sheet`;
+- **How many:** at most 4 load: two actor (`identity`) LoRAs and one `reference-adapter`;
   a plain video LoRA counts only towards the 4.
   Folders and files are taken in name order (yours, then the old places, then the system's; a name already taken
   by a higher folder is *replaced*); one more than that
-  is refused with the reason and the app starts without it. For the reference adapter and the reference sheet your
+  is refused with the reason and the app starts without it. For the reference adapter your
   pick in Settings goes first.
 - **Formats:** the usual LTX LoRA files: `<module>.lora_A.weight` /
   `lora_B.weight` or `lora_down.weight` / `lora_up.weight` pairs, with or without
@@ -360,20 +360,12 @@ notes = "..."                        # free text
   *Identity hold*. Like an `identity` LoRA (fused only into its actor's segments) it is fused only where it is used:
   **only while Identity hold is on**: with the switch off the renders are exactly those without the
   folder (the same GPU bundle id).
-  A `reference-sheet` LoRA (kind `reference-sheet`, factor pairs only, `reference_downscale_factor` 1) is
-  **Lightricks' LTX-2.5 IC-LoRA Ingredients** (`Lightricks/LTX-2.5-22b-IC-LoRA-Ingredients`, gated, LTX-2.x
-  Community License; file `ltx-2.5-22b-ic-lora-ingredients-0.9.safetensors` in
-  `.local\models\downloaded\video\ltx-2.5\lora\ic-lora-ingredients\` with `manifest.toml`: `kind = "reference-sheet"`,
-  `strength = 1.0`), also a system download (`... models fetch --bundle ic-lora-ingredients`, after accepting its
-  license on Hugging Face with the account this PC is signed in with; a request that turns identity hold on with
-  *Ingredients* while it is missing asks to download it). It is Identity hold's **experimental** second mechanism: the scene's references (or the
-  starting image) are composed into one reference sheet (per person a face close-up and the whole photo, the
-  background, on black, no text) that conditions every new segment, and the prompt gets the model's two parts
-  ("Reference sheet: ... Generated video: ..."). Like the adapter it is fused only while it is the mechanism in
-  use with the switch on. Measured with one photo per person it **copied the sheet's layout into the video**
-  instead of using it as a reference (`docs\build-provenance.md`, "Identity hold through IC-LoRA Ingredients"), so it is off by default and never chosen
-  automatically when the adapter is installed; it waits for multi-view cast sheets. Its bundle is built on the
-  **official** transformer, whatever is in `overrides\video\ltx-2.5\transformer\`: Ingredients works only on the official one.
+  Identity hold's second mechanism, Lightricks' LTX-2.5 IC-LoRA Ingredients (a `reference-sheet` LoRA), was
+  removed on 2026-11-29 (W37): such a LoRA (kind `reference-sheet` in its `manifest.toml`, or Lightricks'
+  `reference_downscale_factor` header metadata) is refused with the reason and never loaded. At its first start
+  after the update the app deletes the Ingredients file it downloaded (and the one in the old place
+  `.local\models\overrides\lora\ic-lora-ingredients\`), each only at its exact place and size; a folder with
+  anything else in it (such as a `manifest.toml` you wrote) stays, and *Settings* → *Storage* says so.
 - **Checks at startup (from the file header, no weights read):** every pair is
   complete, **every** target is a weight of the LTX-2.5 transformer (nothing is
   silently dropped), and the factor shapes fit those weights. `base_model` is
@@ -395,7 +387,7 @@ notes = "..."                        # free text
 ### Strength
 
 Every LoRA's strength is set in the app: a number field under each LoRA in *Settings* → *Models* (video and image
-LoRAs, yours and the system's, such as Ingredients and MSR), and on an actor's card in the *Cast* for the actor's LoRA.
+LoRAs, yours and the system's, such as MSR), and on an actor's card in the *Cast* for the actor's LoRA.
 Type a number from -10 to 10 with up to 3 decimals (most LoRAs work within -2 to 2; some slider-concept LoRAs expect
 the wider range, with values such as 0.097) and press Enter, or leave the field: that saves it. The field shows two
 decimals (1.00, 0.80), and three when the value has a third (0.097). An entry that is not such a number is not saved:
@@ -463,8 +455,8 @@ never offered for *Restore actor*). A trained LoRA without an actor (taken away,
 after its records were cleared) is used **nowhere**: *Settings* -> *Models* says "not used: given to no actor (give it
 to an actor in the Cast, or restore its actor)"; a scene that still shows a deleted actor's slot no longer fuses it. The bundle each segment rendered with is in its record (`gpu_bundle_id`). Adding or removing an
 actor (or giving the actor another LoRA) inside a running scene applies from the next segment: before it the GPU
-worker reloads once with the new set (the progress line says *switching model*); the scene's model (the transformer,
-Ingredients or not) never changes inside a scene. *Settings* -> *Models* lists each actor LoRA as *used by the
+worker reloads once with the new set (the progress line says *switching model*); the scene's other models never
+change inside a scene. *Settings* -> *Models* lists each actor LoRA as *used by the
 segments <actor> is in* (or *used by every render* when no actor has it) and says when the running worker has it
 fused. A LoRA bound to a plain photo by an earlier build only adds its trigger. To render without a LoRA everywhere, remove its folder (or
 `IATDN_DISABLE_OVERRIDES=lora`) and restart.
@@ -531,8 +523,7 @@ lacks the section and cannot produce the replies: the app uses the new default, 
 it is, and Settings > Prompts says so and shows your text; *Restore original* removes it.
 
 **The image model's words and the guides.** The words an image model gets are files too:
-`config\guidance\tasks\start-fit.md` and `start-generate.md` (Fit and Generate), `sheet-views.md` and
-`sheet-views.<view>.md` (reference sheets; the comment in `sheet-views.md` explains its lines and names).
+`config\guidance\tasks\start-fit.md` and `start-generate.md` (Fit and Generate).
 `config\guidance\tasks\` and `config\guidance\models\` also hold short prompting guides for the director's
 *Preserve styling* request; they were measured and did not improve the end pictures, so they are not used
 by default. To use your own version of any of these, put a file with the same name in

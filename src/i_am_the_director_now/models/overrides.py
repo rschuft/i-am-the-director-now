@@ -107,7 +107,6 @@ from i_am_the_director_now.models.lora import (
     LORA_DIR_ENV,
     LORA_SLOT,
     REFERENCE_ADAPTER,
-    REFERENCE_SHEET,
     TRAINED_SIDECAR_FILES,
     LoraCandidate,
     LoraIdentity,
@@ -131,7 +130,7 @@ LTX_SLOTS: dict[str, str] = dict(
 )
 OVERRIDE_SLOTS = (DIRECTOR_SLOT, *LTX_SLOTS)  # the override slots of the bundles
 SLOTS = (*OVERRIDE_SLOTS, LORA_SLOT)
-# The image-edit models for the Cast's reference sheets (``imagegen/detect.py``). Not part of any
+# The image-edit models for the starting images and the end-frame hold (``imagegen/detect.py``). Not part of any
 # bundle and never adopted here: known, so it is not reported as an unknown folder.
 IMAGE_SLOT = "image"
 TRAINED_SLOT = "trained"  # the actors' trained LoRAs (overrides\video\<model>\trained\)
@@ -341,9 +340,6 @@ class SelectedBundle:
     # The slot's reference adapter, fused only into the identity-hold bundle
     # (select_bundle(reference_adapter=True)); listed here in both, so the app knows it can offer it.
     reference_adapter: LoraIdentity | None = None
-    # The slot's reference-sheet IC-LoRA, fused only into the Ingredients identity-hold bundle
-    # (select_bundle(reference_sheet=True)); listed in every bundle, like the reference adapter.
-    reference_sheet: LoraIdentity | None = None
     # The Owner's picks this bundle was selected with (picker key -> candidate name; part of no id).
     picks: dict[str, str] = field(default_factory=dict)
     # The video or language model folder it was selected from (None: the system default as downloaded,
@@ -384,9 +380,6 @@ class SelectedBundle:
             "reference_adapter": None if self.reference_adapter is None else {
                 **self.reference_adapter.to_json(),
                 "fused": any(lora is self.reference_adapter for lora in self.loras)},
-            "reference_sheet": None if self.reference_sheet is None else {
-                **self.reference_sheet.to_json(),
-                "fused": any(lora is self.reference_sheet for lora in self.loras)},
             "slots": [s.to_json() for s in self.slots],
             **({"cast_loras": [lora.to_json() for lora in self.cast_loras]} if self.cast_loras else {}),
             **({"picks": dict(self.picks)} if self.picks else {}),
@@ -620,7 +613,7 @@ def packed_asset_names(default: dict[str, tuple[str, tuple[int, ...]]]) -> froze
 
 
 TRAINED_REF_ROOT = "training/loras"  # how a trained LoRA's file was shown in older records
-LORA_PICK_KINDS = (REFERENCE_ADAPTER, REFERENCE_SHEET)  # the LTX LoRA kinds that load once: the Owner can pick (U5)
+LORA_PICK_KINDS = (REFERENCE_ADAPTER,)  # the LTX LoRA kinds that load once: the Owner can pick (U5)
 REPLACED = "replaced"  # a LoRA whose name a higher folder of the model has too (that one is used)
 TRAINED_SKIP = frozenset({layout.TRAINED_RETIRED, layout.TRAINED_STAGING})
 TRAINED_FAMILY_KEY = "iatdn.family"  # written by training/export.py
@@ -632,14 +625,14 @@ def lora_pick_key(kind: str) -> str:
 
 
 def default_on(kind: str | None, source: str) -> bool:
-    """Whether an LTX LoRA nobody switched loads (L6's rule): one of a known role (Ingredients, MSR: its role
+    """Whether an LTX LoRA nobody switched loads (L6's rule): one of a known role (MSR: its role
     decides when it is used) and one under overrides\\ (the overlay is used when it is there); a system LoRA of no
     known role stays off until switched on. U5's lora\\ltx-2.5\\ (an old layout) keeps its U5 default: on."""
     return kind in LORA_PICK_KINDS or source != layout.SYSTEM
 
 
 def legacy_lora_move(models: Path, folder: Any, name: str, kind: str | None) -> str | None:
-    """Where an LTX LoRA of an old place belongs: one of a known role (the maintainers' Ingredients and MSR) in the system
+    """Where an LTX LoRA of an old place belongs: one of a known role (the maintainers' MSR) in the system
     model's lora\\, any other in the override's."""
     if folder.legacy is None:
         return None

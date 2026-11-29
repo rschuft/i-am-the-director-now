@@ -108,12 +108,13 @@ describe("the cast and the reference images (R1, the Owner's decision of 2026-11
     expect(actorLoraText(subject("Wren", "a1", { id: "wren-v1", trigger: null, status: "unavailable" }))).toBe(
       "LoRA wren-v1 · not loaded in this launch",
     );
+    // W37: an earlier build's reference card ("sheet") is not used: only the primary crop.
     expect([undefined, [], ["face"], ["face", "profile", "full"], ["sheet"]].map(anglesText)).toEqual([
       "1 angle",
       "1 angle",
       "1 angle",
       "3 angles",
-      "reference sheet",
+      "1 angle",
     ]);
   });
 

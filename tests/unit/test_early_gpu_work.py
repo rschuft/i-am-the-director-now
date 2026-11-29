@@ -1,9 +1,9 @@
-"""The GPU lane's early work (post-S13 W1): the early bundle switch and klein's preload; the worker's stdin.
+"""The GPU lane's early work (post-S13 W1): klein's preload; the worker's stdin.
 
 W18 removed W1's worker warm-up (the Owner: the video model is never loaded or warmed ahead of need; its tests went
 with it, ``test_startup_launch`` shows that nothing of it remains). What stays is the early work beside a worker that
-already runs: an I8 switch while the GPU is idle and klein's preload beside a ready worker; neither ever starts a
-worker. Torch-free except the driver's positional loader (CPU tensors). The runtime's early work runs with the fake
+already runs: klein's preload beside a ready worker; it never starts a worker (W37 removed the early switch to I8's
+per-scene official transformer, the only bundle it switched to). Torch-free except the driver's positional loader (CPU tensors). The runtime's early work runs with the fake
 director/media of ``test_scene_runtime`` and a renderer exposing the GPU client's switch port (``test_scene_model``), so
 the tests see exactly when the worker would switch, when klein would load and what the page is told.
 """
@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 import i_am_the_director_now.domain.end_hold as end_hold
-from i_am_the_director_now.domain.runtime import GPU_LOADING_IMAGE, GPU_SWITCHING
+from i_am_the_director_now.domain.runtime import GPU_LOADING_IMAGE
 from i_am_the_director_now.domain.types import Phase
 from i_am_the_director_now.imagegen import still as stills
 from i_am_the_director_now.inference import protocol
@@ -25,7 +25,7 @@ from i_am_the_director_now.inference.protocol import ShutdownRequest, encode
 from i_am_the_director_now.inference.worker import Inbox
 
 from .test_end_hold import FakeStills
-from .test_scene_model import HOLD_MSR, HOLD_SHEET, Site, SwitchRenderer, _ingredients
+from .test_scene_model import HOLD_MSR, Site, SwitchRenderer
 from .test_scene_runtime import GPU, SEED, TIMEOUT
 
 # --- the worker's stdin ------------------------------------------------------------------------------------------
@@ -121,83 +121,14 @@ def _gpu_events(rt) -> list[str]:  # noqa: ANN001
     return [e.data["state"] for e in rt.events_after(0) if e.kind == "gpu.worker"]
 
 
-def test_ingredients_for_the_next_scene_switches_the_idle_worker_at_once_and_switching_back_undoes_it(
-        early_site: EarlySite) -> None:  # fmt: skip
-    rt = early_site.start()
-    early_site.published(rt.submit_seed(early_site.image, SEED))
-    _ingredients(rt)  # waits for the early work
-    assert early_site.renderer.switches == [(GPU, HOLD_SHEET)]
-    row = rt.prepared[-1]
-    assert row["kind"] == "switch" and (row["from"], row["to"]) == (GPU, HOLD_SHEET) and "error" not in row
-    assert _gpu_events(rt) == [GPU_SWITCHING, "ready"]  # the page saw the switch
-    rt.set_identity_hold(False)
-    rt.wait_prepared(TIMEOUT)
-    assert early_site.renderer.switches == [(GPU, HOLD_SHEET), (HOLD_SHEET, GPU)]  # the intent changed: undone
-    nxt = early_site.published(rt.submit_seed(early_site.image, SEED))  # the next scene renders with no switch
-    assert early_site.renderer.switches[-1] == (HOLD_SHEET, GPU) and "model_switch" not in nxt.recipe
-
-
-def test_the_starting_image_panel_switches_early_for_the_next_scene_and_closing_it_switches_back(
-        early_site: EarlySite) -> None:  # fmt: skip
-    rt = early_site.start()
-    early_site.published(rt.submit_seed(early_site.image, SEED))
-    rt.prepare_next_scene(False)  # nothing differs: nothing switches
-    rt.wait_prepared(TIMEOUT)
-    _ingredients(rt)
-    rt.prepare_next_scene(False)  # closed without starting: the current (default) scene's bundle
-    rt.wait_prepared(TIMEOUT)
-    assert early_site.renderer.switches == [(GPU, HOLD_SHEET), (HOLD_SHEET, GPU)]
-    rt.prepare_next_scene(True)  # opened again: the next scene uses Ingredients
-    rt.wait_prepared(TIMEOUT)
-    assert early_site.renderer.switches[-1] == (GPU, HOLD_SHEET)
-    opening = early_site.published(rt.submit_seed(early_site.image, SEED))  # the Ingredients scene: already switched
-    assert early_site.request(opening.revision).model_bundle_id == HOLD_SHEET and "model_switch" not in opening.recipe
-    phases = [e.data.get("phase") for e in rt.events_after(0) if e.kind == "job.progress" and e.revision == opening.revision]
-    assert "switching_model" not in phases
-    rt.prepare_next_scene(False)  # after the start: the current scene IS the Ingredients scene, nothing to undo
-    rt.wait_prepared(TIMEOUT)
-    assert early_site.renderer.switches[-1] == (GPU, HOLD_SHEET) and len(early_site.renderer.switches) == 3
-
-
-def test_an_early_switch_never_runs_under_a_scene_that_is_still_rendering(early_site: EarlySite) -> None:
-    rt = early_site.start()
-    early_site.published(rt.submit_seed(early_site.image, SEED))
-    gate = threading.Event()
-    early_site.renderer.gates["continuation"] = gate
-    revision = rt.submit_instruction("pours the wine")
-    rt.wait_until(lambda snap: snap.active is not None and snap.active.stage == "render", TIMEOUT)
-    rt.set_identity_hold(True, "ingredients")  # the intent is known now, the GPU is not idle
-    assert early_site.renderer.switches == [] and rt.gpu_view()["outstanding"]["bundle"] == HOLD_SHEET
-    gate.set()
-    record = early_site.published(revision)
-    rt.wait_prepared(TIMEOUT)  # once the scene is idle the switch runs
-    assert early_site.request(record.revision).model_bundle_id == GPU
-    assert early_site.renderer.switches == [(GPU, HOLD_SHEET)]
-    assert early_site.log.index(("render", GPU)) < early_site.log.index(("switch", HOLD_SHEET))
-
-
-def test_an_early_switch_waits_for_a_starting_worker_and_never_starts_one(early_site: EarlySite) -> None:
-    rt = early_site.start()
-    early_site.published(rt.submit_seed(early_site.image, SEED))
-    early_site.renderer.state = "starting"
-    rt.set_identity_hold(True, "ingredients")
-    assert rt._prepare_blockers()[0] == "starting" and early_site.renderer.switches == []
-    early_site.renderer.state = "ready"
-    rt.resume_renders()  # what follows a worker start off the GPU lane (the restart after a sheet or a training)
-    rt.wait_prepared(TIMEOUT)
-    assert early_site.renderer.switches == [(GPU, HOLD_SHEET)]
-    early_site.renderer.running = None  # no worker: an early switch would have to start one; it does not
-    rt.set_identity_hold(False)
-    rt.wait_prepared(TIMEOUT)
-    assert early_site.renderer.switches == [(GPU, HOLD_SHEET)]
-
-
 def test_msr_switches_stay_inside_the_render_as_before(early_site: EarlySite) -> None:
     rt = early_site.start()
     early_site.published(rt.submit_seed(early_site.image, SEED))
-    rt.set_identity_hold(True, "msr")  # from the next segment: the client's own switch (I5b), never early
+    rt.set_identity_hold(True)  # from the next segment: the client's own switch (I5b), never early
+    rt.prepare_next_scene(True)  # the starting-image panel opened: nothing switches early either (W37)
+    rt.prepare_next_scene(False)
     rt.wait_prepared(TIMEOUT)
-    assert early_site.renderer.switches == []
+    assert early_site.renderer.switches == [] and "bundle" not in rt.gpu_view()["outstanding"]
     looked = early_site.published(rt.submit_instruction("looks up"))
     assert early_site.request(looked.revision).model_bundle_id == HOLD_MSR
 
@@ -206,7 +137,7 @@ def test_klein_never_loads_early_without_a_running_worker_and_never_starts_one(e
     rt = early_site.start()
     rt.prepare_next_scene(True, hold=True, size=(768, 448))  # the panel's Hold choice right after the launch
     rt.wait_prepared(TIMEOUT)
-    assert early_site.stills.preloads == [] and rt._prepare_blockers()[1] == "no ready worker"
+    assert early_site.stills.preloads == [] and rt._prepare_blockers() == "no ready worker"
     assert early_site.renderer.running is None and early_site.log == []  # nothing started for it
     assert rt.gpu_view()["outstanding"]["klein"] is True  # it waits for a worker that a render starts
 
@@ -237,7 +168,7 @@ def test_switching_hold_off_before_klein_loads_cancels_it_and_identity_hold_excl
     rt.resume_renders()  # what follows a worker start off the GPU lane
     rt.wait_prepared(TIMEOUT)
     assert early_site.stills.preloads == [] and rt.gpu_view()["outstanding"]["klein"] is False
-    rt.set_identity_hold(True, "msr")  # identity hold active: the holds exclude each other, no preload
+    rt.set_identity_hold(True)  # identity hold active: the holds exclude each other, no preload
     rt.set_scene_hold(True)
     rt.wait_prepared(TIMEOUT)
     assert early_site.stills.preloads == []
@@ -265,19 +196,6 @@ def test_the_panels_hold_choice_loads_klein_for_the_next_scene_and_withdrawing_i
     assert held.recipe[end_hold.RECORD_KEY]["held"] is True and early_site.stills.resident
     with pytest.raises(Exception):
         rt.prepare_next_scene(True, size=(100, 100))  # not a recipe size
-
-
-def test_the_gpu_view_names_the_early_switch_while_it_runs(early_site: EarlySite) -> None:
-    rt = early_site.start()
-    early_site.published(rt.submit_seed(early_site.image, SEED))
-    early_site.renderer.gate = (threading.Event(), threading.Event())
-    rt.set_identity_hold(True, "ingredients")
-    assert early_site.renderer.gate[0].wait(TIMEOUT)
-    view = rt.gpu_view()
-    assert view["indicator"] == GPU_SWITCHING and view["label"] == "Switching the video model for the next scene…"
-    early_site.renderer.gate[1].set()
-    rt.wait_prepared(TIMEOUT)
-    assert rt.gpu_view()["indicator"] is None and rt.gpu_view()["last"]["to"] == HOLD_SHEET
 
 
 def test_a_runtime_without_the_ports_never_prepares(tmp_path: Path) -> None:

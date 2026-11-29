@@ -324,14 +324,8 @@ class ReferencesMixin:
         for actor in view["actors"]:
             actor["training_result"] = None if result_view is None else result_view(actor["actor_id"], actor["lora_id"])
             actor["lora_strength"] = self._actor_strength_control(actor["actor_id"], actor["lora_id"])
-        # Reference sheets (the running job, the image model, and each actor's views and card).
-        library = getattr(self.cast, "sheets", None)
-        if self.sheets is not None and library is not None:
-            view["sheets"] = self.sheets.view()
-            for actor in view["actors"]:
-                actor["sheet"] = library.actor_view(actor["actor_id"])
-        else:
-            view["sheets"] = None
+        # W37: what Generate sends of the actors' photos (as they are or cut out); None without the starting images.
+        view["generate_photos"] = None if self.start_images is None else self.start_images.photos_view()
         view["renders_paused"] = self.renders_paused
         # The trained LoRAs on disk no actor is bound to (Restore actor), read from the storage each time.
         orphans = getattr(self.cast, "orphan_loras", None)

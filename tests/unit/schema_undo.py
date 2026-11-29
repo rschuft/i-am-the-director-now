@@ -1,5 +1,15 @@
 """SQL that turns a current database back into an older build's (tests of the numbered migrations)."""
 
+from i_am_the_director_now.persistence.migrations import _V12
+
+# Migration 24 (post-S13 W37: the reference sheet maker and Ingredients removed) undone: the actors' sheet tables back,
+# empty (the preferences it dropped are not put back); run it before undoing older ones.
+UNDO_V24 = (
+    *_V12,
+    "DELETE FROM schema_version WHERE version >= 24",
+    "PRAGMA user_version = 23",
+)
+
 # Migration 23 (the person a reference picture is for, and Face only) undone; run it before undoing older ones.
 UNDO_V23 = (
     "ALTER TABLE scene_references DROP COLUMN person_json",

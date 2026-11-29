@@ -1,16 +1,15 @@
 // What the GPU lane does ahead of the next render (pure).
 //
 // Nothing loads the video model ahead of need (post-S13 W18): a worker's first render loads it, and the scene's
-// progress says so. A scene's next bundle (Ingredients for the next scene, or the starting-image panel opened) is
-// switched to early while the GPU is idle and a worker runs, and the image model is loaded early beside a running
-// worker when a Hold switch turns on. The status bar shows one quiet indicator while any of it runs.
+// progress says so. The image model is loaded early beside a running worker when a Hold switch turns on. The status
+// bar shows one quiet indicator while it runs. (W37 removed the early switch to the next scene's bundle, which only
+// Ingredients scenes needed.)
 
 import type { GpuView } from "./api";
 
-export type GpuIndicatorKind = "switching" | "loading_image_model";
+export type GpuIndicatorKind = "loading_image_model";
 
 const TEXT: Record<GpuIndicatorKind, string> = {
-  switching: "Switching the video model for the next scene…",
   loading_image_model: "Loading the image model to preserve styling…",
 };
 

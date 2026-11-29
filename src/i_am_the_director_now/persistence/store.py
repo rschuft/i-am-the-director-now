@@ -97,6 +97,7 @@ from i_am_the_director_now.persistence.migrations import (
     backup_files,
     migrate,
     remove_backups,
+    retired_sheet_files,
 )
 from i_am_the_director_now.steering.scene_context import (
     COMMITTED,
@@ -120,7 +121,7 @@ _CHUNK = 500  # SQL variables per statement
 # actors empties them; W28b: with the trainings' rows and the caption drafts); every other table is the app's own
 # records (settings, launches, the media journal and the delete records that keep media ids unique, LoRA detections).
 HISTORY_TABLES = ("sessions", "scenes", "contexts", "facts", "takes", "scene_references", "reference_descriptions")
-CAST_TABLES = ("actors", "actor_photos", "actor_sheet_views", "actor_sheets", "training_jobs", "crop_captions")
+CAST_TABLES = ("actors", "actor_photos", "training_jobs", "crop_captions")
 
 
 def _utc_now() -> datetime:
@@ -312,12 +313,16 @@ class SqliteSceneStore:
         migration: MigrationReport,
         journal_mode: str,
         clock: Any = _utc_now,
+        retired_sheet_files: Sequence[tuple[str, str]] = (),
     ) -> None:
         conn.row_factory = sqlite3.Row
         self._conn = conn
         self.roots = roots
         self.db_path = db_path
         self.migration = migration
+        # W37: the reference sheet files the rows migration 24 dropped named, ``(actor id, file name)``; the app deletes
+        # them after a verified start (``runtime_startup.remove_retired_sheets``).
+        self.retired_sheet_files = tuple(retired_sheet_files)
         self.journal_mode = journal_mode
         self._clock = clock
         self._lock = threading.RLock()
@@ -335,11 +340,13 @@ class SqliteSceneStore:
             journal = str(conn.execute("PRAGMA journal_mode = WAL").fetchone()[0])
             conn.execute("PRAGMA synchronous = FULL")  # a commit after a publish survives power loss
             conn.execute("PRAGMA foreign_keys = ON")
+            sheet_files = retired_sheet_files(conn)  # W37: read before migration 24 drops their rows
             report = migrate(conn, db_path, clock=clock)
         except BaseException:
             conn.close()
             raise
-        return cls(conn, roots, db_path=db_path, migration=report, journal_mode=journal, clock=clock)
+        return cls(conn, roots, db_path=db_path, migration=report, journal_mode=journal, clock=clock,
+                   retired_sheet_files=sheet_files)  # fmt: skip
 
     @classmethod
     def in_memory(cls, roots: MediaRoots, *, clock: Any = _utc_now) -> SqliteSceneStore:

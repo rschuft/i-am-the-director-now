@@ -49,9 +49,9 @@ function group(id: string, title: string, components: ModelComponent[] = []): Mo
 }
 
 const use: LoraUse = {
-  use: "sheets",
-  label: "Reference sheets",
-  key: "lora-use:qwen-image-edit-2511:qwen-angles:sheets",
+  use: "generate",
+  label: "Generate",
+  key: "lora-use:flux2-klein-4b:t2i:generate",
   on: true,
   default_on: true,
   default_why: "its role",
@@ -61,7 +61,7 @@ const use: LoraUse = {
   reason: null,
   in_use: true,
   note: null,
-  applies_to: "the next reference sheet",
+  applies_to: "the next starting image (Generate)",
 };
 
 const parts = [{ name: "transformer", path: ".local\\models\\x\\transformer", source: "system" }];
@@ -70,7 +70,7 @@ describe("the model group sub-tabs", () => {
   const groups = [
     group("video", "Video"),
     group("director", "Language (the director, on the CPU)"),
-    group("image", "Image (Cast reference sheets, starting images, end-frame hold)"),
+    group("image", "Image (starting images, end-frame hold)"),
     group("helpers", "Helper models"),
   ];
 
@@ -81,7 +81,7 @@ describe("the model group sub-tabs", () => {
     expect(groups.map(groupHint)).toEqual([
       null,
       "the director, on the CPU",
-      "Cast reference sheets, starting images, end-frame hold",
+      "starting images, end-frame hold",
       null,
     ]);
     expect(groupLabel(group("x", "   "))).toBe("x");

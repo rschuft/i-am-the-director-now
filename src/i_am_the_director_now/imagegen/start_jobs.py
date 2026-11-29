@@ -23,19 +23,18 @@ to image where there's no starting upload at all, it just generates."
 * **Generate** (:data:`GENERATE`): the Owner's words become the starting image (a text-to-image family,
   :data:`T2I_FAMILIES`), at the edit size (about one megapixel with the scene's shape) and scaled down to the scene's.
   Picked cast actors go with it as reference images: per actor its best face picture (``imagegen/sources.py``, chosen
-  and scaled as a sheet's face close-up picture; cut out on the studio grey when the sheet setting says ``cutout`` and
-  BiRefNet verifies, ``imagegen/cutouts.py``), and the prompt says who is in which picture.
+  and scaled to a head-and-shoulders picture; cut out on the studio grey when the Cast's "Actors' photos for Generate"
+  says ``cutout`` and BiRefNet verifies, ``imagegen/cutouts.py``), and the prompt says who is in which picture.
 
 The Owner sees the result before *Start scene*, makes it again with a new seed (*Fill again* / *Generate again*: the
 ``attempt`` number, :func:`seed_for`), and starts the scene from it (``POST /api/seed`` with ``start_image``: the
 result becomes the scene's normalized upload, its first frame, and its record is kept with the scene).
 
-**The GPU** (the reference sheet's mechanism, ``imagegen/jobs.py``; no third one): one job at a time, never beside a
-sheet or a training (the runtime's ``training_busy_reason`` covers all three); new renders are refused and the LTX
-worker stopped (the GPU hand-off, ``SceneRuntime.stop_renderer``: early work drained, klein released) while the image
-driver's windowless child runs (``imagegen/driver.py render``, the sheet's command, torch capped to leave
-``jobs.HEADROOM_GIB`` free), then rendering resumed, whatever the outcome; the worker is not started again (the next
-video job starts it, W18). Cancel kills
+**The GPU** (the image job's mechanism, ``imagegen/jobs.py``): one job at a time, never beside a training (the
+runtime's ``training_busy_reason`` covers both); new renders are refused and the LTX worker stopped (the GPU hand-off,
+``SceneRuntime.stop_renderer``: early work drained, klein released) while the image driver's windowless child runs
+(``imagegen/driver.py render``, torch capped to leave ``jobs.HEADROOM_GIB`` free), then rendering resumed, whatever the
+outcome; the worker is not started again (the next video job starts it, W18). Cancel kills
 the child. The end-frame hold's resident klein (``imagegen/still.py``) was not used: it is klein-only and lives beside
 an idle LTX worker during a held scene, while Fit may use Qwen-Image-Edit, which does not fit beside it.
 
@@ -70,7 +69,7 @@ from typing import Any
 from PIL import Image
 
 from i_am_the_director_now.childproc import ManagedChild
-from i_am_the_director_now.imagegen import cutouts, detect, jobs, recipe, sheet_prompts, sources, start_compose
+from i_am_the_director_now.imagegen import cutouts, detect, jobs, recipe, sources, start_compose
 from i_am_the_director_now.imagegen import start_prompts
 from i_am_the_director_now.imagegen.still import edit_size
 from i_am_the_director_now.media.anchors import AnchorError
@@ -298,14 +297,15 @@ def choose_for(found: detect.ImageModels, mode: str, picks: dict[str, str],
 
 
 class StartImageRunner:
-    """The Fit and Generate jobs (see the module). ``host``: the runtime (``jobs.SheetHost``); ``actors``: the cast as
-    the sheet sees it (``jobs.SheetSink``: names and cropped photos; None: Generate takes no actors); ``store``: the
-    app's preferences (the image picks, the sheet's sources setting)."""
+    """The Fit and Generate jobs (see the module). ``host``: the runtime (``jobs.ImageJobHost``); ``actors``: the
+    cast's names and cropped photos (``sources.ActorPhotos``; None: Generate takes no actors); ``store``: the app's
+    preferences (the image picks, the actors' photos setting)."""
 
     def __init__(self, settings: Any, host: Any, *, root: Path, actors: Any = None,
                  spawn: Callable[..., Any] = ManagedChild, scan: Callable[[Any], detect.ImageModels] | None = None,
                  python: Path | None = None, poll_s: float = 0.5, store: Any = None,
                  cutout_model: Callable[[Any], Any] = jobs.default_cutout_model,
+                 cutout_installed: Callable[[Any], bool] = jobs.default_cutout_installed,
                  fit_green: bool | None = None, fit_green_max_margin: Any = _UNSET,
                  fit_green_blend_px: int | None = None, fit_green_tone: Any = _UNSET) -> None:  # fmt: skip
         self.settings = settings
@@ -329,6 +329,7 @@ class StartImageRunner:
         self._store = store
         self._preferences: dict[str, Any] = {}
         self._cutout_model = cutout_model
+        self._cutout_installed = cutout_installed
         self._lock = threading.RLock()
         self._live: _Live | None = None
         self._last: dict[str, Any] | None = None
@@ -463,6 +464,20 @@ class StartImageRunner:
         else:
             self._preferences[FIT_MODE_PREFERENCE_KEY] = mode
         return self.view()
+
+    def photos_view(self) -> dict[str, Any]:
+        """The Cast's "Actors' photos for Generate": the setting, its choices and whether BiRefNet looks installed."""
+        return cutouts.photos_view(self._stored(), self._cutout_installed(self.settings))
+
+    def set_photos_mode(self, mode: str) -> dict[str, Any]:
+        """Keep ``mode`` (``cutouts.MODES``) as what Generate sends of the actors' photos (a preference)."""
+        if mode not in cutouts.MODES:
+            raise StartRejected(f"the actors' photos are one of {', '.join(cutouts.MODES)}")
+        if self._store is not None:
+            self._store.save_preferences({cutouts.PREFERENCE_KEY: mode})
+        else:
+            self._preferences[cutouts.PREFERENCE_KEY] = mode
+        return self.photos_view()
 
     # -- views ---------------------------------------------------------------------------------
 
@@ -698,7 +713,7 @@ class StartImageRunner:
             if live.cancel.is_set():
                 outcome = ("cancelled", live.message or "Cancelled.")
             else:
-                known = (jobs.SheetFailed, StartRejected, start_prompts.StartPromptError, sources.SourceRejected)
+                known = (jobs.JobFailed, StartRejected, start_prompts.StartPromptError, sources.SourceRejected)
                 text = str(exc) if isinstance(exc, known) else f"{type(exc).__name__}: {exc}"
                 _log.warning("start image job %s failed in %s: %s", live.job_id, live.state, text.splitlines()[0][:300])
                 outcome = ("failed", f"The starting image failed while {LABELS[live.state].lower()}: {text}"[:1500])
@@ -731,7 +746,7 @@ class StartImageRunner:
         fast = chosen.fast
         sample = recipe.sampling(model.family, None if fast is None else fast.steps)  # the steps follow the fast LoRA
         steps, true_cfg, negative = sample["steps"], sample["true_cfg"], sample["negative"]
-        library = sheet_prompts.library_for(self.settings)
+        library = start_prompts.library_for(self.settings)
         width, height = live.size
         ew, eh = edit_size(width, height)
         inputs = live.folder / "inputs"
@@ -835,16 +850,15 @@ class StartImageRunner:
         return plan
 
     def _actor_picture(self, actor_id: str, dest: Path) -> tuple[sources.SourcePhoto, Path, dict[str, Any]]:
-        """The actor's best face picture (a sheet's face close-up picture: ``sources.choose`` / ``prepare``)."""
+        """The actor's best face picture (``sources.choose_face`` / ``prepare``)."""
         photos = self._actor_sources(actor_id)
         if not photos:
             raise StartRejected("an actor has no cropped photo")
         quality = {}
-        for photo in photos:  # every canvas, as the sheet measures them (choose also weighs a full-body photo's)
+        for photo in photos:
             with Image.open(photo.photo) as image:
-                for canvas in sources.CANVAS:
-                    quality[(photo.photo_id, canvas)] = sources.measure(photo, canvas, image)
-        first = sources.choose(recipe.FACE, photos, quality)[0]
+                quality[(photo.photo_id, sources.CLOSE)] = sources.measure(photo, sources.CLOSE, image)
+        first = sources.choose_face(photos, quality)
         prepared = sources.prepare(first.photo, sources.CLOSE, dest)
         return first.photo, dest, sources.record(first, prepared, quality[(first.photo.photo_id, sources.CLOSE)])
 
@@ -854,8 +868,8 @@ class StartImageRunner:
         return scene_sources(actor_id) if scene_sources is not None else self.actors.sources(actor_id)
 
     def _cut_out(self, live: _Live) -> None:
-        """Generate with actors and the sheet setting ``cutout``: the chosen photos cut out onto the studio grey (the
-        sheet's ``cutout`` driver command) and their pictures prepared again; on failure the original photos stay."""
+        """Generate with actors and the photos setting ``cutout``: the chosen photos cut out onto the studio grey (the
+        driver's ``cutout`` command) and their pictures prepared again; on failure the original photos stay."""
         plan = live.sources_plan
         if plan is None or plan.get("used") != cutouts.CUTOUT or not live.picked:
             if plan is not None:
@@ -886,7 +900,7 @@ class StartImageRunner:
         except Exception as exc:  # noqa: BLE001 - the cut-outs are optional: the original photos, with the reason
             if live.cancel.is_set():
                 raise jobs.JobCancelled() from None
-            text = str(exc) if isinstance(exc, jobs.SheetFailed) else f"{type(exc).__name__}: {exc}"
+            text = str(exc) if isinstance(exc, jobs.JobFailed) else f"{type(exc).__name__}: {exc}"
             _log.warning("start image job %s: the cut-out step failed: %s", live.job_id, text.splitlines()[0][:300])
             for photo, dest in live.picked:
                 sources.prepare(photo, sources.CLOSE, dest)
@@ -919,7 +933,7 @@ class StartImageRunner:
         started = time.perf_counter()
         out = Path(job["views"][-1]["output"])  # the last pass's
         if not out.is_file():
-            raise jobs.SheetFailed("the image model reported a picture but wrote none")
+            raise jobs.JobFailed("the image model reported a picture but wrote none")
         width, height = live.size
         with Image.open(out) as opened:
             made = opened.convert("RGB")

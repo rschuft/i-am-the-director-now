@@ -45,7 +45,7 @@ from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
 from i_am_the_director_now.persistence.recovery import INTERRUPTED_ERROR
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 
-from .schema_undo import UNDO_V23, UNDO_V22, UNDO_V21
+from .schema_undo import UNDO_V24, UNDO_V23, UNDO_V22, UNDO_V21
 from .test_cast_loras import ANNA, CAST_BUNDLES, GPU_A, GPU_W, WREN
 from .test_coordinator import DIRECTOR, GPU, PROMPT_1, UPLOAD_A, Sim, literal_ready
 from .test_length_parts import BEATS, TEXT, PartSim
@@ -516,7 +516,7 @@ def test_migration_21_is_additive_and_a_scene_of_an_earlier_build_behaves_as_bef
     finally:
         _stop_mid_job(rt, gate)
     conn = sqlite3.connect(site.db)
-    for statement in (*UNDO_V23, *UNDO_V22, *UNDO_V21):  # the database as an earlier build left it (schema 20)
+    for statement in (*UNDO_V24, *UNDO_V23, *UNDO_V22, *UNDO_V21):  # the database as an earlier build left it (schema 20)
         conn.execute(statement)
     conn.commit()
     conn.row_factory = sqlite3.Row
@@ -525,7 +525,7 @@ def test_migration_21_is_additive_and_a_scene_of_an_earlier_build_behaves_as_bef
     assert "queue_json" not in before["scenes"][0] and "queue_json" not in before["sessions"][0]
     store = SqliteSceneStore.open(site.db, MediaRoots.of(site.media))
     try:
-        assert store.schema_version() == SCHEMA_VERSION == 23 and store.migration.applied == (21, 22, 23)
+        assert store.schema_version() == SCHEMA_VERSION == 24 and store.migration.applied == (21, 22, 23, 24)
         assert store.migration.backup is not None
         assert store.live_queue(1) is None  # NULL: no queue was kept
     finally:

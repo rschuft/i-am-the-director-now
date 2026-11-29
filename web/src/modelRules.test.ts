@@ -73,9 +73,7 @@ describe("models in use", () => {
 
   it("says what uses a model", () => {
     expect(usedByLabel({ used_by: ["the director"] })).toBe("used by the director");
-    expect(usedByLabel({ used_by: ["reference sheets", "Generate", "hold stills"] })).toBe(
-      "used by reference sheets, Generate and hold stills",
-    );
+    expect(usedByLabel({ used_by: ["Generate", "Fit", "hold stills"] })).toBe("used by Generate, Fit and hold stills");
     expect(usedByLabel({ used_by: [] })).toBe("");
     expect(usedByLabel({})).toBe("");
   });
@@ -119,10 +117,10 @@ describe("models in use", () => {
       "Fit: default off: Fit keeps the photo's look, so a LoRA that changes the look is off for Fit. " +
         "A change applies at the next starting image (Fit).",
     );
-    const sheets: LoraUse = { ...fit, use: "sheets", label: "Reference sheets", on: true, note: "on, but Reference sheets uses qwen" };
-    expect(useNotes([fit, stills, sheets, { ...sheets, in_use: true }])).toEqual([
+    const generate: LoraUse = { ...fit, use: "generate", label: "Generate", on: true, note: "on, but Generate uses klein-2" };
+    expect(useNotes([fit, stills, generate, { ...generate, in_use: true }])).toEqual([
       "Hold stills: not available: klein only",
-      "Reference sheets: on, but Reference sheets uses qwen",
+      "Generate: on, but Generate uses klein-2",
     ]);
   });
 });

@@ -74,7 +74,7 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          worker's report), refusal and fallback reasons, "move to" flags and the pickers.
 ``PUT /api/settings/model-pick`` ``{"key": str, "choice": str | null}``: pick one candidate of a slot (null: back to
                          the first found); persisted; a video pick applies at the next scene, an image pick at the
-                         next reference sheet, the director's at the next launch. 409 with the reason for a key or
+                         next image job, the director's at the next launch. 409 with the reason for a key or
                          choice that is not offered.
 ``PUT /api/settings/lora-strength`` ``{"key": str, "value": number | null}``: a LoRA's strength set in the app
                          (``lora-strength:<model>:<name>``, ``actor-strength:<actor id>``; null: Reset, the LoRA's
@@ -92,11 +92,10 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          field (the new scene's switch). ``GET /api/state`` ``hold``: the switch and the image
                          model; each revision's ``hold``: what its render did (held, or released and why).
 ``PUT /api/next-scene``  ``{"preparing": bool, "hold": bool}``: the page opened (``preparing``) or
-                         closed the starting-image panel and its Hold choice: while it is open the idle GPU worker
-                         switches early to the next scene's bundle (and klein loads early for a held new scene);
-                         closed without starting, the current scene's bundle again. ``GET /api/state`` ``gpu``: what
-                         the GPU lane does ahead (``indicator``: switching | loading_image_model | restarting | null,
-                         its words, the bundle the worker serves and the last early action).
+                         closed the starting-image panel and its Hold choice: while it is open klein loads early for
+                         a held new scene; closed without starting, a klein loaded only for it is released.
+                         ``GET /api/state`` ``gpu``: what the GPU lane does ahead (``indicator``: loading_image_model |
+                         restarting | null, its words, the bundle the worker serves and the last early action).
 ``POST /api/playback``   Browser lease heartbeat/release (:mod:`..media.leases`), journaled
                          in SQLite by the runtime; the S12 reclaimer never retires leased media.
 ``GET /media/{id}/{tag}/{file}`` Published bundle files (manifest-listed names only) and the
@@ -126,16 +125,10 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          person's face and hair, ``training.face_plans`` lists each actor's photos it leaves out);
                          ``GET /training/jobs/{job}/prepared/{file}`` serves a job's prepared images (the photos
                          as they were trained).
-                         ``POST /api/cast/actors/{id}/sheet`` makes the actor's reference sheet
-                         (``{"outfit": text}`` dresses every view in that outfit; blank keeps the
-                         photos' clothes; a redo keeps its view's outfit)
-                         with the local image model (every view; one job at a time, never beside a training; 409
-                         with the reason), ``POST .../sheet/views/{kind}/redo`` renders one view again
-                         (optionally from the photos the user picked, ``{"face", "outfit"}``),
-                         ``POST .../sheet/views/{kind}/use`` uses it (all five used: the sheet is accepted),
-                         ``POST .../sheet/use-all`` uses every view at once,
-                         ``POST /api/cast/sheets/cancel`` cancels; ``GET /api/cast`` carries ``sheets`` (the job,
-                         the image model or where to put one) and each actor's ``sheet`` (views, card).
+                         ``PUT /api/cast/generate-photos`` ``{"mode": "original" | "cutout"}``: whether Generate
+                         sends the actors' photos as they are or cut out; ``GET /api/cast`` carries
+                         ``generate_photos`` (the setting, its choices, whether BiRefNet is installed). (Post-S13 W37
+                         removed the reference sheet maker's routes.)
                          ``POST /api/references/actor`` ``{"actor"}`` fills a subject of the current scene from
                          an actor; ``POST /api/seed`` takes a ``cast`` part (a JSON list of actor ids).
                          ``PUT /api/cast/actors/{id}/lora-reference`` ``{"photo_id"}`` makes a cropped
@@ -223,9 +216,6 @@ from i_am_the_director_now.server.bodies import (
     ReferenceOrder,
     RetryBody,
     SceneBody,
-    SheetMakeBody,
-    SheetRedoBody,
-    SheetSourcesBody,
     SplitBody,
     StartDiscardBody,
     StorageCleanBody,

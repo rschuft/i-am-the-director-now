@@ -103,11 +103,11 @@ describe("the loading phase", () => {
 
   it("shows the restart after a crash, then nothing of its own once the worker runs", () => {
     const ready = progressFor(
-      snap([rec(19, "queued", { direct: true })], { gpu: { indicator: null, label: null, serving: null, outstanding: { bundle: null, klein: false }, last: null, recovery: recovery({ phase: "ready", ready_at: 1010 }) } }),
+      snap([rec(19, "queued", { direct: true })], { gpu: { indicator: null, label: null, serving: null, outstanding: { klein: false }, last: null, recovery: recovery({ phase: "ready", ready_at: 1010 }) } }),
     );
     expect(ready).toBeNull(); // the re-run's own render reports its progress (and its loading phase)
     const restarting = progressFor(
-      snap([rec(19, "queued", { direct: true })], { gpu: { indicator: "restarting", label: null, serving: null, outstanding: { bundle: null, klein: false }, last: null, recovery: recovery({}) } }),
+      snap([rec(19, "queued", { direct: true })], { gpu: { indicator: "restarting", label: null, serving: null, outstanding: { klein: false }, last: null, recovery: recovery({}) } }),
     );
     expect(restarting).toMatchObject({ revision: 19, title: "Action · restarting the video worker…" });
     expect(restarting?.loading).toBeUndefined();

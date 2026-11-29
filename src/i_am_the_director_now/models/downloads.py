@@ -5,10 +5,10 @@ but if they say no, no training will happen." and, for every other operation tha
 
 * **What can be downloaded** (:data:`APP_REQUIREMENTS`): every model an operation can need and the app can fetch, each
   with its plain name, the operations that need it, and whether it is needed now (missing, or not matching its pin):
-  the LTX-2.5 dev transformer (training), BiRefNet (training, reference sheets, Generate with actors), the length model
-  (automatic segment lengths), FLUX.2 [klein] 4B (Preserve styling, reference sheets, Generate, Fit's outpaint), its
-  outpaint LoRA (Fit's outpaint), Licon MSR V2 and the Ingredients IC-LoRA (identity hold), the official LTX-2.5 files
-  (a scene on the official transformer), the face detector (face boxes) and, since W17, the director's model (a
+  the LTX-2.5 dev transformer (training), BiRefNet (training, Generate with actors), the length model (automatic
+  segment lengths), FLUX.2 [klein] 4B (Preserve styling, Generate, Fit's outpaint), its outpaint LoRA (Fit's outpaint),
+  Licon MSR V2 (identity hold), the LTX-2.5 video model (a scene), the face detector (face boxes) and, since W17, the
+  director's model (a
   direction, a scene start, a caption, a training's descriptions) and the training environment (training; built, not
   downloaded as one file: its size is an estimate). Hub models are the pinned bundles of ``models.lock.json``; the face
   detector is the pinned OpenCV Zoo file (``models/face_detector.py``); the training environment is built by
@@ -55,7 +55,6 @@ from i_am_the_director_now.models.manifest import (
     FLUX2_KLEIN_OUTPAINT,
     LTX,
     LTX_DEV_TRANSFORMER,
-    LTX_INGREDIENTS,
     LTX_LICON,
     LTX_NVFP4_TRANSFORMER,
     BundleSpec,
@@ -73,11 +72,9 @@ CHILD_MODULE = "i_am_the_director_now.models.fetch_child"
 TRAINING = "training"
 LENGTH = "length"  # a segment's length predicted by the length model (the duration head)
 HOLD = "hold"  # Preserve styling: the end-frame hold's image model
-SHEET = "sheet"  # making or remaking a reference sheet
 GENERATE = "generate"  # a starting image made from words
 FIT = "fit"  # Fit's outpaint
-IDENTITY = "identity"  # identity hold's reference adapter or reference-sheet LoRA
-SCENE_MODEL = "scene-model"  # a scene on the official LTX transformer (Ingredients)
+IDENTITY = "identity"  # identity hold's reference adapter
 DETECTION = "detection"  # face boxes proposed for Cast photos and reference pictures
 VIDEO = "video"  # W16c: a scene needs the LTX-2.5 video model, not downloaded at setup (gated: sign-in and license)
 DIRECTOR = "director"  # W17: a direction, a scene start, a caption or a description needs the director's model
@@ -114,8 +111,6 @@ OPERATIONS: dict[str, Operation] = {op.id: op for op in (
                                          "Preserve styling turns on when they're ready."),
               "No: Preserve styling stays off and nothing is held.",
               " Nothing was installed and Preserve styling stays off.", "Preserve styling did not turn on"),
-    Operation(SHEET, "A reference sheet", ("The sheet is made when it's ready.", "The sheet is made when they're ready."),
-              "No: no sheet is made.", " Nothing was installed and no sheet was made.", "the sheet was not made"),
     Operation(GENERATE, "Generate", ("The picture is made when it's ready.", "The picture is made when they're ready."),
               "No: no picture is made.", " Nothing was installed and no picture was made.", "the picture was not made"),
     Operation(FIT, "Fit with outpaint", ("The picture is made when it's ready.",
@@ -126,11 +121,6 @@ OPERATIONS: dict[str, Operation] = {op.id: op for op in (
                                           "Identity hold turns on when they're ready, without restarting the app."),
               "No: identity hold stays off.", " Nothing was installed and identity hold stays off.",
               "identity hold did not turn on"),
-    Operation(SCENE_MODEL, "This scene's model (Ingredients on the official LTX-2.5 transformer)",
-              ("The scene starts when it's ready.", "The scene starts when they're ready."),
-              "No: the scene does not start; choose another identity-hold mechanism or turn identity hold off in "
-              "Settings, then start it.", " Nothing was installed and the scene did not start.",
-              "the scene did not start"),
     Operation(VIDEO, "A scene", ("The scene starts when it's ready.", "The scene starts when they're ready."),
               "No: no scene starts until the video model is downloaded.",
               " Nothing was installed and the scene did not start.", "the scene did not start", plural=False),
@@ -321,17 +311,15 @@ def app_requirements() -> tuple[Requirement, ...]:
     return (
         Requirement(LTX_DEV_TRANSFORMER, "LTX-2.5 dev transformer", _dev_transformer_needed, operations=(TRAINING,)),
         Requirement(BIREFNET, "BiRefNet background removal", _birefnet_needed,
-                    lambda mode: mode in backgrounds.USES_MODEL, operations=(TRAINING, SHEET, GENERATE)),
+                    lambda mode: mode in backgrounds.USES_MODEL, operations=(TRAINING, GENERATE)),
         Requirement(DURATION_HEAD, "LTX-2.5 length model", _head_needed, operations=(LENGTH,)),
         Requirement(FLUX2_KLEIN, "FLUX.2 [klein] 4B image model", lambda s: bundle_missing(s, FLUX2_KLEIN),
-                    operations=(HOLD, SHEET, GENERATE, FIT)),
+                    operations=(HOLD, GENERATE, FIT)),
         Requirement(FLUX2_KLEIN_OUTPAINT, "FLUX.2 [klein] outpaint LoRA", lambda s: bundle_missing(s, FLUX2_KLEIN_OUTPAINT),
                     operations=(FIT,)),
         Requirement(LTX_LICON, "Licon MSR V2 reference adapter", lambda s: bundle_missing(s, LTX_LICON),
                     operations=(IDENTITY,)),
-        Requirement(LTX_INGREDIENTS, "LTX-2.5 Ingredients IC-LoRA", lambda s: bundle_missing(s, LTX_INGREDIENTS),
-                    operations=(IDENTITY,)),
-        Requirement(LTX, "LTX-2.5 video model", lambda s: bundle_missing(s, LTX), operations=(SCENE_MODEL, VIDEO)),
+        Requirement(LTX, "LTX-2.5 video model", lambda s: bundle_missing(s, LTX), operations=(VIDEO,)),
         # S14: optional, only when the Owner asks for it in Settings > Models (never by an operation on its own).
         Requirement(LTX_NVFP4_TRANSFORMER, "LTX-2.5 NVFP4 transformer (4-bit, optional)",
                     lambda s: bundle_missing(s, LTX_NVFP4_TRANSFORMER), operations=(VIDEO_OPTION,)),

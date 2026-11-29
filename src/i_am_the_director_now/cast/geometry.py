@@ -20,7 +20,7 @@ part of another face is shrunk around this one (:func:`propose`). **A crop alway
 :func:`hold_face`): a box shorter or narrower than the face needs is enlarged around the face first. ``fits`` says
 whether the whole proposal region stayed inside. The subject is thus centred with a margin whenever the photo allows it.
 
-**View kind** (the reference sheet's views, ``media/reference_sheet.py``): ``full`` for a body box whose region
+**View kind** (a subject's views, ``SceneMaterial.views``): ``full`` for a body box whose region
 fits the photo; else from the five landmarks: the nose's horizontal offset from the eyes' midpoint in units of
 the eye distance (``yaw``), and the eye distance relative to the face width: ``profile`` when the eyes nearly
 overlap (ratio under :data:`PROFILE_EYE_RATIO`) or the nose is far out (``|yaw| > 0.6``), ``three_quarter`` when
@@ -43,7 +43,7 @@ ORIENTATIONS = (LANDSCAPE, PORTRAIT)
 HEAD, BODY = "head", "body"
 FRAMINGS = (HEAD, BODY)
 FACE, THREE_QUARTER, PROFILE, FULL = "face", "three_quarter", "profile", "full"
-VIEW_KINDS = (FACE, THREE_QUARTER, PROFILE, FULL)  # media/reference_sheet.VIEW_KINDS
+VIEW_KINDS = (FACE, THREE_QUARTER, PROFILE, FULL)  # a subject's views, in order
 ANGLES = (FACE, THREE_QUARTER, PROFILE)  # the views of a head-and-shoulders crop
 VIEW_LABELS = {FACE: "Face close-up", THREE_QUARTER: "Three-quarter", PROFILE: "Profile", FULL: "Full body"}
 MIN_BOX_SIDE = 64  # a box's short side in photo pixels

@@ -626,6 +626,30 @@ _V22 = ("ALTER TABLE scenes ADD COLUMN reference_set_json TEXT",)
 
 _V23 = ("ALTER TABLE scene_references ADD COLUMN person_json TEXT",)
 
+# --- migration 24: the reference sheet maker and Ingredients removed (post-S13 W37) -----------------------
+#
+# The Owner, 2026-11-29: "Remove ingredients and the reference sheet maker". The actors' reference sheets' tables
+# (migration 12) are dropped; the sheet files their rows named are deleted by the app after this start was verified
+# (``SqliteSceneStore.retired_sheet_files``, read before this migration). Identity hold's choice of mechanism
+# (``identity_hold_mechanism``: a choice of Ingredients means the reference adapter, MSR, from now on) and the model
+# picks only those features read are dropped: an image LoRA's switch for the reference sheets
+# (``lora-use:<model>:<name>:sheets``), the pick of a camera-angle LoRA (``image-lora:<family>:camera-angles``) and of
+# the reference-sheet IC-LoRA (``lora:reference-sheet``). Every scene, revision and recipe keeps what it recorded
+# (``sessions.model_json`` of a scene on the official transformer, a recipe's ``reference_mode: ingredients`` and its
+# sheet): they are read as they are.
+
+_DEAD_PICK = ("(j.key GLOB 'lora-use:*:sheets' OR j.key GLOB 'image-lora:*:camera-angles' "
+              "OR j.key = 'lora:reference-sheet')")
+_V24 = (
+    "DROP TABLE actor_sheet_views",
+    "DROP TABLE actor_sheets",
+    "DELETE FROM preferences WHERE key = 'identity_hold_mechanism'",
+    "UPDATE preferences SET value = (SELECT json_group_object(j.key, CASE WHEN j.type IN ('object', 'array') "
+    f"THEN json(j.value) ELSE j.value END) FROM json_each(preferences.value) AS j WHERE NOT {_DEAD_PICK}) "
+    "WHERE key = 'model_picks' AND json_valid(value) AND json_type(value) = 'object' "
+    f"AND EXISTS (SELECT 1 FROM json_each(preferences.value) AS j WHERE {_DEAD_PICK})",
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
     Migration(2, "model bundle selection per launch", _V2),
@@ -650,7 +674,23 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(21, "the direction queue: each scene's waiting directions in order, and what the queue did with each", _V21),
     Migration(22, "the reference set each direction renders with (Retry and the re-run of an interrupted render)", _V22),
     Migration(23, "the person a scene reference picture is for (its pick and crops) and its Face only switch", _V23),
+    Migration(24, "the reference sheet maker and Ingredients removed: the sheet tables and their preferences", _V24),
 )
+
+RETIRED_SHEETS_FROM = 12  # the schema level that added the actors' reference sheets (migration 12)
+RETIRED_SHEETS_UNTIL = 24  # the migration that drops them
+
+
+def retired_sheet_files(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+    """Before migration 24 drops them: the files the actors' reference sheet rows name, ``(actor id, file name)``
+    (relative to the actor's cast folder); empty when the database is not between the two migrations."""
+    level = current_version(conn)
+    if not RETIRED_SHEETS_FROM <= level < RETIRED_SHEETS_UNTIL:
+        return []
+    rows = conn.execute("SELECT actor_id, file FROM actor_sheet_views UNION SELECT actor_id, file FROM actor_sheets")
+    return sorted((str(actor), str(name)) for actor, name in rows.fetchall())
+
+
 SCHEMA_VERSION = MIGRATIONS[-1].version
 
 

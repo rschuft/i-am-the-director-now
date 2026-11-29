@@ -132,7 +132,7 @@ class SeedMixin:
             if not isinstance(hold, bool):
                 raise SubmissionRejected("the scene's Preserve styling switch is on or off")
             applied = self._apply_model_picks()  # a video-model pick applies at the scene start
-            chosen = self._with_parts(self._choose_scene_model())  # may check the official files (outside the lock)
+            chosen = self._with_parts(self._choose_scene_model())
             if not images and starting_faces and self._holds_identity_from_start(chosen):
                 images = self._starting_faces(os.path.realpath(upload.path), upload.sha256, width, height)
                 try:
@@ -170,25 +170,20 @@ class SeedMixin:
             self._drop_files([upload.path, *files] if references or actors or carried else files)
             raise
         assert step.revision is not None
-        with self._lock:  # the next scene started; its render switches (I8) and holds as before
+        with self._lock:  # the next scene started; its render holds as before
             preloaded_for_it = hold and self._next_scene_hold  # klein loaded early for this held scene stays
             self._next_scene_hold = False
-            self._prepare_bundle = None
             self._prepare_klein = None
         if not preloaded_for_it:
             self._release_stills("the scene ended (a new starting image)")
         return step.revision
 
     def _holds_identity_from_start(self, chosen: Any) -> bool:
-        """W27: whether a scene starting now on ``chosen`` runs identity hold (on, with a usable mechanism, and not an
-        Ingredients scene that had to start without its official files): only then do the starting image's faces
-        become its references."""
+        """W27: whether a scene starting now on ``chosen`` runs identity hold (on, with a usable reference adapter):
+        only then do the starting image's faces become its references."""
         with self._lock:
             enabled = self._identity_hold
-        mechanism = self._mechanism() if enabled else None
-        if mechanism is None:
-            return False
-        return not (mechanism == refs.MECHANISM_INGREDIENTS and self.hold_bundles is not None and not chosen.ingredients)
+        return enabled and self._hold_usable()
 
     # -- the starting image's crop --------------------------------------------
 

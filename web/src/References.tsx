@@ -274,7 +274,7 @@ function ActorItem({
         <span className="ref-actor-name" data-testid="ref-actor-name">
           {slot.label}
         </span>
-        <span className="pill" data-testid="ref-actor-angles" title="The actor's crops by angle (the reference sheet's views)">
+        <span className="pill" data-testid="ref-actor-angles" title="The actor's crops by angle">
           {anglesText(slot.views)}
         </span>
         <span className="ref-actor-lora" data-testid="ref-actor-lora" title="The actor's LoRA comes with the actor (change it in the Cast)">

@@ -117,28 +117,22 @@ def register(app: FastAPI, context: RouteContext) -> None:
     def start_again(body: AnswerBody | None = None) -> JSONResponse:
         """W6: a scene whose opening failed starts again as a new scene (the same starting image, seed prompt and
         settings); the failed scene stays failed. 409 with the plain reason. W16: a new scene asks for the length
-        model and the official transformer as a start does (``download``: the Owner's answer)."""
+        model as a start does (``download``: the Owner's answer)."""
         rt = runtime()
         download = None if body is None else body.download
-        gates = [rt.video_model_gate(), rt.director_gate(opening_directed(rt.snapshot())), rt.length_gate(new_scene=True),
-                 rt.scene_model_gate()] if hasattr(rt, "length_gate") else []  # fmt: skip
+        gates = [rt.video_model_gate(), rt.director_gate(opening_directed(rt.snapshot())),
+                 rt.length_gate(new_scene=True)] if hasattr(rt, "length_gate") else []  # fmt: skip
         if download is False and gates:
             ops = declined_ops(rt.needed_offer(gates))
             if dl.DIRECTOR in ops:
                 return _json({"detail": dl.DIRECTOR_DECLINED["scene"]}, 409)
-            for op in (dl.VIDEO, dl.SCENE_MODEL):
-                if op in ops:
-                    return _json({"detail": dl.OPERATIONS[op].no}, 409)
+            if dl.VIDEO in ops:
+                return _json({"detail": dl.OPERATIONS[dl.VIDEO].no}, 409)
             if dl.LENGTH in ops:
                 rt.decline_length(None)
             gates = []
 
-        def again() -> int:
-            if gates:
-                rt.reselect_for_scene_model()
-            return rt.start_again()
-
-        status, result = gated(lambda: rt.models_gate(gates, download, again) if gates else again(),
+        status, result = gated(lambda: rt.models_gate(gates, download, rt.start_again) if gates else rt.start_again(),
                                lambda r: (200, {"revision": r}))  # fmt: skip
         if status != 200:
             return _json(result, status)
@@ -241,7 +235,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
         with preferences_lock:
             prefs = dict(preferences)
         active = snap.active
-        model = scene_model_view(rt)  # this scene's GPU bundle (official for Ingredients)
+        model = scene_model_view(rt)  # this scene's GPU bundle (what it is made of)
         return _json(
             {
                 "stream": stream,

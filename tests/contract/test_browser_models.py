@@ -197,8 +197,8 @@ def test_models_in_use_lists_the_paths_offers_a_pick_and_shows_a_fallback(edge, 
 
 
 def test_an_image_lora_has_a_compact_row_of_switches_per_use(edge, clips, tmp_path) -> None:  # noqa: ANN001
-    """Post-S13 L8 (the Owner's decisions of 2026-11-25): an image LoRA is switched per use (reference sheets, Generate,
-    Fit, hold stills); a use its model cannot serve is disabled with the reason; the Owner's own klein LoRA is off for
+    """Post-S13 L8 (the Owner's decisions of 2026-11-25): an image LoRA is switched per use (Generate, Fit, hold
+    stills; W37 removed the reference sheets); a use its model cannot serve is disabled with the reason; the Owner's own klein LoRA is off for
     Fit by default and on for the rest; a click switches one use and leaves the others."""
     from tests.unit import imagegen_fakes as fakes
 
@@ -212,8 +212,8 @@ def test_an_image_lora_has_a_compact_row_of_switches_per_use(edge, clips, tmp_pa
         expect(section.get_by_test_id("models-group-image-loose")).to_contain_text("t2i")  # no klein model here
         row.scroll_into_view_if_needed()
         uses = row.get_by_test_id("model-lora-on:flux2-klein-4b:t2i-uses")
-        expect(uses.get_by_role("switch")).to_have_text(["Reference sheets: on (default)", "Generate: on (default)",
-                                                          "Fit: off (default)", "Hold stills: on (default)"])  # fmt: skip
+        expect(uses.get_by_role("switch")).to_have_text(["Generate: on (default)", "Fit: off (default)",
+                                                          "Hold stills: on (default)"])  # fmt: skip
         fit = row.get_by_test_id("model-lora-on:flux2-klein-4b:t2i-use-fit")
         expect(fit).to_have_attribute("aria-checked", "false")
         angles = section.get_by_test_id("model-image-model-loras").get_by_test_id(
@@ -229,8 +229,8 @@ def test_an_image_lora_has_a_compact_row_of_switches_per_use(edge, clips, tmp_pa
         fit.click()
         expect(fit).to_have_text("Fit: on")
         expect(fit).to_have_attribute("aria-checked", "true")
-        expect(row.get_by_test_id("model-lora-on:flux2-klein-4b:t2i-use-sheets")).to_have_text(
-            "Reference sheets: on (default)")
+        expect(row.get_by_test_id("model-lora-on:flux2-klein-4b:t2i-use-generate")).to_have_text(
+            "Generate: on (default)")
         assert app.runtime.model_picks() == {"lora-use:flux2-klein-4b:t2i:fit": "on"}
         page.wait_for_function("document.getAnimations().length === 0")
         player._shot(page, "l8-02-fit-on")
@@ -327,8 +327,8 @@ def test_the_models_tab_is_broken_down_by_group(edge, clips, tmp_path) -> None: 
         # Each LoRA under its model, one compact line; its details collapsed.
         loras = section.get_by_test_id("model-image-model-loras")
         angles = loras.get_by_test_id("model-lora-on:qwen-image-edit-2511:qwen-angles")
-        expect(angles).to_contain_text("Camera-angle LoRA qwen-angles")
-        expect(angles.get_by_role("switch")).to_have_count(4)
+        expect(angles).to_contain_text("Other LoRA qwen-angles")  # W37: no camera-angle role any more
+        expect(angles.get_by_role("switch")).to_have_count(3)
         expect(angles.get_by_test_id("model-lora-on:qwen-image-edit-2511:qwen-angles-path")).to_be_hidden()
         page.wait_for_function("document.getAnimations().length === 0")
         player._shot(page, "u1-01-image-group")

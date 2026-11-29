@@ -47,7 +47,12 @@ export interface StorageReport extends StoragePlan {
   history?: DeleteReport; // Delete history: the delete of every scene (the page follows it as after any delete)
 }
 
-export function fetchStorage(): Promise<{ categories: StorageCategory[]; tabs: StorageTab[]; measured_ms: number }> {
+export function fetchStorage(): Promise<{
+  categories: StorageCategory[];
+  tabs: StorageTab[];
+  measured_ms: number;
+  notices?: string[]; // W37: what this launch's start removed (the retired model files), in plain words
+}> {
   return call("/api/settings/storage");
 }
 
@@ -89,16 +94,7 @@ export interface PromptSetting {
   required: string[];
 }
 
-/** One identity-hold mechanism: the reference sheet (IC-LoRA Ingredients) or the MSR adapter. */
-export interface HoldMechanism {
-  id: "ingredients" | "msr";
-  label: string;
-  available: boolean;
-  experimental?: boolean;
-  note?: string;
-}
-
-/** Identity hold: the references condition renders through the chosen mechanism. */
+/** Identity hold: the references condition renders through the MSR reference adapter (on or off). */
 export interface IdentityHold {
   enabled: boolean; // the preference
   available: boolean; // a usable reference adapter is loaded
@@ -111,11 +107,6 @@ export interface IdentityHold {
   bundles?: { off: string; on: string; current: string } | null;
   reload_s?: number;
   reload_note?: string; // switching reloads the video model before the next segment
-  mechanism?: "ingredients" | "msr" | null; // the mechanism in use (null: none loaded)
-  mechanisms?: HoldMechanism[];
-  caveat?: string | null; // the mechanism's measured limitation; null: the I5 caveat
-  reference_sheet?: { id: string; sha256: string; method: string } | null;
-  official_note?: string | null; // why Ingredients scenes start without it, on the other scenes' model (null: they do not)
 }
 
 /** Hold opening look: each segment's overall brightness and colour held to the scene's look. */
@@ -140,10 +131,10 @@ export interface SettingsView {
 /** The current scene's "Hold" switch. */
 /** The GPU lane's early work: the indicator the status bar shows, the bundle the worker serves, the last action. */
 export interface GpuView {
-  indicator: "switching" | "loading_image_model" | "restarting" | null;
+  indicator: "loading_image_model" | "restarting" | null;
   label: string | null;
   serving: string | null;
-  outstanding: { bundle: string | null; klein: boolean };
+  outstanding: { klein: boolean };
   last: Record<string, unknown> | null;
   recovery?: GpuRecovery | null; // after a GPU worker crash
 }
@@ -191,14 +182,10 @@ export function putToneHold(enabled: boolean): Promise<{ tone_hold: ToneHold }> 
   });
 }
 
-export function putIdentityHold(
-  enabled: boolean,
-  mechanism?: string,
-  download: boolean | null = null,
-): Promise<{ identity_hold: IdentityHold }> {
+export function putIdentityHold(enabled: boolean, download: boolean | null = null): Promise<{ identity_hold: IdentityHold }> {
   return call<{ identity_hold: IdentityHold }>("/api/settings/identity-hold", {
     method: "PUT",
-    body: JSON.stringify({ enabled, ...(mechanism ? { mechanism } : {}), ...(download === null ? {} : { download }) }),
+    body: JSON.stringify({ enabled, ...(download === null ? {} : { download }) }),
     headers: { "Content-Type": "application/json" },
   });
 }

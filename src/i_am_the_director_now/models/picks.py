@@ -30,7 +30,7 @@ PICKS_ENV = "IATDN_MODEL_PICKS"
 PREFERENCE_KEY = "model_picks"
 ORDER_RULE = "case-insensitive name order"
 # The picker keys. Override slots use the slot's own name.
-LORA_KIND_PREFIX = "lora:"  # + an LTX LoRA kind that loads once (reference-adapter, reference-sheet)
+LORA_KIND_PREFIX = "lora:"  # + an LTX LoRA kind that loads once (reference-adapter)
 IMAGE_MODEL = "image-model"
 VIDEO_MODEL = "video-model"  # the video model folder (<tree>\video\<model>)
 DIRECTOR = "director"  # the language model folder the director runs (<tree>\language\<model>)

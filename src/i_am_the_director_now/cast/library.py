@@ -77,7 +77,6 @@ NO_DIRECTOR = ("captions are drafted by the director, whose model is not downloa
                "when a caption is drafted")  # W17: the launch started without the director's model
 PORTRAIT_NO_CAPTION = ("a photo made by the actor's LoRA is not used for training, so it has no caption (captions "
                        "are what the trainer reads)")
-CARD_VIEW = "sheet"  # the view kind of an actor's accepted reference card (media/reference_sheet.CARD)
 _STOP = object()
 
 
@@ -94,8 +93,7 @@ class SceneMaterial:
     trigger: str
     lora_id: str | None
     primary: Path  # the primary crop
-    views: tuple[ReferenceView, ...]  # one crop per view kind (empty with fewer than two kinds), or the accepted card
-    sheet: tuple[str, str] | None = None  # the accepted reference card (path, SHA-256), else None
+    views: tuple[ReferenceView, ...]  # one crop per view kind (empty with fewer than two kinds)
     face: tuple[float, float, float, float] | None = None  # the actor's face in the primary crop (fractions), if known
     view_faces: tuple[tuple[float, float, float, float] | None, ...] = ()  # W34: the face in each view (as ``face``)
 
@@ -141,7 +139,6 @@ class CastLibrary:
         self._detector_note: str | None = None if detector is not None or detector_factory is not None else \
             "no face detector in this runtime"  # fmt: skip
         self.captioner = captioner
-        self.sheets: Any = None  # the actors' reference sheets (imagegen.sheets.SheetLibrary), set at launch
         self.lora_refs: Any = None  # the LoRAs' sidecars and reference images (cast.lora_references.LoraStore)
         self.removal_scheduled: Any = None  # () -> actor ids whose LoRAs are removed at the next start
         self._queue: queue.Queue[Any] = queue.Queue()
@@ -601,10 +598,7 @@ class CastLibrary:
                     (self.root / row["actor_id"] / row[key]).unlink(missing_ok=True)
 
     def file(self, actor_id: str, name: str) -> tuple[Path, str] | None:
-        """A stored photo or crop (``(path, sha256)``) for serving, or None (or a reference sheet's view
-        or card)."""
-        if self.sheets is not None and name.startswith("sheet-"):
-            return self.sheets.file(actor_id, name)
+        """A stored photo or crop (``(path, sha256)``) for serving, or None."""
         if not ACTOR_ID_RE.match(actor_id) or not FILE_RE.match(name):
             return None
         photo_id = name.split(".", 1)[0]
@@ -834,13 +828,6 @@ class CastLibrary:
                                    + (" (or a reference image for its LoRA)" if row["lora_id"] else ""))  # fmt: skip
             rank = {kind: i for i, kind in enumerate(PRIMARY_ORDER)}
             primary = min(crops, key=lambda p: (rank.get(self._view_kind(p), len(rank)), p["position"]))
-            card = None if self.sheets is None else self.sheets.accepted_card(actor_id)
-            if card is not None:  # the accepted reference card is the actor's sheet for Ingredients
-                path, sha = card
-                return SceneMaterial(row["actor_id"], row["name"], row["trigger"], row["lora_id"],
-                                     self.path_of(primary, "crop_file"),
-                                     (ReferenceView(CARD_VIEW, os.path.realpath(path), sha),), (str(path), sha),
-                                     self._crop_face(primary))  # fmt: skip
             views: list[ReferenceView] = []
             faces: list[tuple[float, float, float, float] | None] = []
             for kind in geo.VIEW_KINDS:

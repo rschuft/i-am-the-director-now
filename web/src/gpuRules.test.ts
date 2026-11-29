@@ -3,21 +3,21 @@ import { describe, expect, it } from "vitest";
 import type { GpuView } from "./api";
 import { gpuIndicator, nextSceneIntent } from "./gpuRules";
 
-const idle: GpuView = { indicator: null, label: null, serving: "ltx25-distilled@0123456789ab", outstanding: { bundle: null, klein: false }, last: null };
+const idle: GpuView = { indicator: null, label: null, serving: "ltx25-distilled@0123456789ab", outstanding: { klein: false }, last: null };
 
 describe("GPU lane indicator", () => {
-  it("shows an early switch and an early image-model load, nothing when idle", () => {
+  it("shows an early image-model load, nothing when idle", () => {
     expect(gpuIndicator(idle)).toBeNull();
     expect(gpuIndicator(null)).toBeNull();
     expect(gpuIndicator(undefined)).toBeNull();
-    expect(gpuIndicator({ ...idle, indicator: "switching", label: "Switching the video model for the next scene…" })).toEqual({
-      kind: "switching",
-      text: "Switching the video model for the next scene…",
+    expect(gpuIndicator({ ...idle, indicator: "loading_image_model", label: null })).toEqual({
+      kind: "loading_image_model",
+      text: "Loading the image model to preserve styling…",
     });
-    expect(gpuIndicator({ ...idle, indicator: "switching", label: null })?.text).toBe(
-      "Switching the video model for the next scene…",
-    );
-    expect(gpuIndicator({ ...idle, indicator: "loading_image_model", label: null })?.kind).toBe("loading_image_model");
+  });
+
+  it("no longer knows the early switch to the next scene's model (W37: only Ingredients scenes needed it)", () => {
+    expect(gpuIndicator({ ...idle, indicator: "switching" as GpuView["indicator"], label: "Switching…" })).toBeNull();
   });
 
   it("ignores an indicator it does not know, and there is no warm-up indicator any more", () => {

@@ -88,21 +88,21 @@ def register(app: FastAPI, context: RouteContext) -> None:
 
     @app.put("/api/settings/identity-hold")
     def put_identity_hold(body: IdentityHoldBody) -> JSONResponse:
-        """Identity hold on or off, or its mechanism. W16: turning it on without the mechanism's LoRA asks to download
-        it (409 ``models_needed``); a yes turns it on after the download (the models are selected again: no restart),
-        a no leaves it off."""
+        """Identity hold on or off (through the MSR reference adapter). W16: turning it on without the adapter asks to
+        download it (409 ``models_needed``); a yes turns it on after the download (the models are selected again: no
+        restart), a no leaves it off."""
         rt = runtime()
         setter = getattr(rt, "set_identity_hold", None)
         if setter is None:
             return _json({"detail": "identity hold is not available in this runtime"}, 409)
-        gates = [rt.identity_gate(body.enabled, body.mechanism)] if hasattr(rt, "identity_gate") else []
+        gates = [rt.identity_gate(body.enabled)] if hasattr(rt, "identity_gate") else []
         if body.download is False and gates and rt.needed_offer(gates) is not None:
             return _json({"identity_hold": identity_hold_view(rt), "declined": True})
 
         def turn() -> dict[str, Any]:
             if gates and gates[0].names:
-                return rt.set_identity_hold_with_models(body.enabled, body.mechanism)
-            return setter(body.enabled) if body.mechanism is None else setter(body.enabled, body.mechanism)
+                return rt.set_identity_hold_with_models(body.enabled)
+            return setter(body.enabled)
 
         try:
             status, result = gated(lambda: rt.models_gate(gates, body.download, turn) if gates else turn(),

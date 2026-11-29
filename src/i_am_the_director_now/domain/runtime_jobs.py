@@ -318,16 +318,12 @@ class JobsMixin:
                 request = RenderRequest.continuation(anchor_path=image, prefix=choice.prefix,
                                                      reference_path=reference.path, **common)  # fmt: skip
                 record = {**choice.record, "reference": reference.record}
-                if hold is None:
-                    recipe_rec["reference_mode"] = reference.record.get("mode", "none")
-                else:  # identity hold through the reference sheet keeps the scene reference guide
-                    recipe_rec["guide_mode"] = reference.record.get("mode", "none")
+                recipe_rec["reference_mode"] = reference.record.get("mode", "none")
             if job.references:
                 kept = [r for r in job.references if r.ref_id not in {d["ref_id"] for d in dropped}]
                 attached_via = refs.ADAPTER_NONE
                 if hold is not None:
-                    sheet_ref = hold.get("reference_sheet")
-                    attached_via = sheet_ref.lora_id if sheet_ref is not None else hold["reference_adapter"].id
+                    attached_via = hold["reference_adapter"].id
                 record = {**record, "references": {
                     "attached": hold is not None,
                     "adapter": attached_via,

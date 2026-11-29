@@ -76,8 +76,8 @@ export function HubSection({ status, onChanged }: { status: HubStatus | null; on
       <h3>Hugging Face</h3>
       <p className="field-note" data-testid="settings-hub-status">
         {status.signed_in
-          ? `Signed in as ${status.name ?? "your account"}: the gated models (LTX-2.5, the Ingredients IC-LoRA) download with it, once you accepted their licenses.`
-          : "Not signed in. The gated models (LTX-2.5, the Ingredients IC-LoRA) need a Hugging Face account that accepted their licenses; the app asks when it needs one."}
+          ? `Signed in as ${status.name ?? "your account"}: the gated models (LTX-2.5) download with it, once you accepted their licenses.`
+          : "Not signed in. The gated models (LTX-2.5) need a Hugging Face account that accepted their licenses; the app asks when it needs one."}
       </p>
       {status.error && <p className="ref-warning">{status.error}</p>}
       {status.signed_in ? (

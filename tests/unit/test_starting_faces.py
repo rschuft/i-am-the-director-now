@@ -4,8 +4,8 @@ stable?" - yes).
 
 The app runs the real runtime, coordinator, store and cast with a fake face detector (its faces are given per test and
 found in every picture; the starting image is a gradient, so every crop has pixels of its own); the director records
-the references it is given and the renderer the requests. Identity hold runs through the reference adapter (MSR) or the
-reference sheet (Ingredients), each through its existing path.
+the references it is given and the renderer the requests. Identity hold runs through the reference adapter (MSR), its
+one mechanism since W37 removed the reference sheet (Ingredients).
 """
 
 from __future__ import annotations
@@ -21,18 +21,14 @@ from fastapi.testclient import TestClient
 import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.cast import faces as cast_faces
 from i_am_the_director_now.cast import geometry as geo
-from i_am_the_director_now.cast.library import CastLibrary
 from i_am_the_director_now.domain.runtime import SceneRuntime
 from i_am_the_director_now.domain.types import EpochStatus, Phase
 from i_am_the_director_now.inference.client import WorkerJobError
 from i_am_the_director_now.inference.protocol import ErrorMessage
-from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
-from i_am_the_director_now.steering.prompts import PromptCatalog
 
 from . import start_faces_scenario as scenario
 from .test_api import BASE, GPU, REPO, SEED, TIMEOUT, FakeRenderer, _seed
 from .test_identity_hold import INFO
-from .test_ingredients import HOLD_SHEET, SHEET
 from .test_reference_person import PICTURE, PersonRig
 from .test_references_api import _delete, _direct, _seed_refs
 
@@ -58,23 +54,11 @@ class FailingRenderer(FakeRenderer):
 
 
 class StartRig(PersonRig):
-    """The cast rig whose detector finds ``faces`` in every picture, with identity hold through MSR or Ingredients."""
+    """The cast rig whose detector finds ``faces`` in every picture, with identity hold through MSR."""
 
-    def __init__(self, root: Path, faces=FACES, mechanism: str = refs.MECHANISM_MSR) -> None:
-        super().__init__(root, faces, adapter=INFO if mechanism == refs.MECHANISM_MSR else None)
-        self.mechanism = mechanism
+    def __init__(self, root: Path, faces=FACES) -> None:
+        super().__init__(root, faces, adapter=INFO)
         self.renderer = FailingRenderer()
-
-    def factory(self, settings):  # noqa: ANN001, ANN201
-        if self.mechanism == refs.MECHANISM_MSR:
-            return super().factory(settings)
-        store = SqliteSceneStore.open(settings.state_db_file, MediaRoots.of(self.media, settings.cast_dir))
-        cast = CastLibrary(settings.cast_dir, store, detector=self.detector, captioner=self.captioner)
-        prompts = PromptCatalog.open(settings.config_dir, REPO / "config" / "director.system.default.md")
-        self.runtime = SceneRuntime(director=self.director, renderer=self.renderer, media=self.media, gpu_bundle_id=GPU,
-                                    store=store, prompts=prompts, cast=cast, reference_sheet=SHEET,
-                                    hold_bundles={False: GPU, refs.MECHANISM_INGREDIENTS: HOLD_SHEET})  # fmt: skip
-        return self.runtime
 
 
 def _client(rig) -> TestClient:  # noqa: ANN001
@@ -167,21 +151,6 @@ def test_each_face_of_the_starting_image_becomes_a_face_only_reference_held_thro
     opening_refs = rig.director.kwargs[0][1]["references"]
     assert [(r.label, r.face_only, r.sha256) for r in opening_refs] == [(r.label, True, r.person.person.sha256)
                                                                          for r in made]  # fmt: skip
-
-
-def test_the_reference_sheet_holds_the_same_faces(tmp_path: Path) -> None:
-    rig = StartRig(tmp_path, mechanism=refs.MECHANISM_INGREDIENTS)
-    with _client(rig) as c:
-        _hold_on(c)
-        opening = _open(rig, c)
-        made = rig.runtime.references()
-    request = rig.renderer.requests[0]
-    assert request.reference_sheet is not None and request.model_bundle_id == HOLD_SHEET
-    assert opening.recipe["reference_mode"] == refs.MECHANISM_INGREDIENTS
-    assert [p["slot"] for p in opening.recipe["sheet"]["panels"]] == [1, 1, 2, 2]
-    assert [(s["source"], s["sha256"], s["start_face"]) for s in opening.recipe["slots"]] == [
-        (refs.SOURCE_START_FACE, r.person.head.sha256, _start_face(r)) for r in made]
-    assert "Panel 1: Person 1" in request.prompt and "Panel 3: Person 2" in request.prompt
 
 
 def test_at_most_four_faces_and_none_below_the_detectors_threshold(tmp_path: Path) -> None:

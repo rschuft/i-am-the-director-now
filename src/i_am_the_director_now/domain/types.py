@@ -127,11 +127,14 @@ class UploadRef:
         return asdict(self)
 
 
+LEGACY_CARD_VIEW = "sheet"  # an actor's accepted reference card (L1c): an earlier build's view kind, unused since W37
+
+
 @dataclass(frozen=True)
 class ReferenceView:
     """One further view of a subject filled from an actor: a cast crop, by kind, path and SHA-256."""
 
-    kind: str  # "face" | "three_quarter" | "profile" | "full" (media/reference_sheet.VIEW_KINDS), or "sheet" (L1c card)
+    kind: str  # "face" | "three_quarter" | "profile" | "full" (cast/geometry.VIEW_KINDS); an earlier build's "sheet"
     path: str
     sha256: str
 
@@ -197,7 +200,7 @@ class ReferenceImage:
     cannot be used: ``missing`` / ``altered`` (startup re-verification of its SHA-256). ``lora_id``:
     the identity LoRA bound to this subject (its LoRA slot folder name), or ``None``.
     ``actor_id`` / ``views``: the cast actor the subject was filled from and the actor's views
-    (cast crops) the reference sheet uses; without an actor both are empty and nothing differs from before.
+    (cast crops); without an actor both are empty and nothing differs from before.
     ``person``: the faces found in a subject's picture and the person picked (None: none was looked for, as before);
     ``face_only``: the subject's Face only switch (off: as before). ``from_start`` (W27): an automatic reference made
     at the scene start from a face of the starting image; its picture *is* the starting image (``path``/``sha256``:

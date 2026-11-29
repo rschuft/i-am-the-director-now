@@ -19,7 +19,6 @@ import hashlib
 import importlib.util
 import json
 import sys
-import threading
 from pathlib import Path
 
 import pytest
@@ -245,42 +244,17 @@ def test_nothing_loads_on_the_gpu_while_a_training_holds_it(early_site: EarlySit
     assert released["klein_released"] is True and released["early_work_idle"] is True
     assert not early_site.stills.resident and early_site.renderer.running is None
     mark = len(early_site.log)
-    # While it trains: the user opens the panel, chooses Ingredients and Hold.
-    rt.set_identity_hold(True, "ingredients")
+    # While it trains: the user opens the panel and chooses Hold.
     rt.prepare_next_scene(True, hold=True, size=(768, 448))
-    assert early_site.log[mark:] == []  # no switch, no klein, no worker start
-    assert rt._prepare_blockers() == ("paused", "paused")
-    # The training ends: the models are selected again and rendering resumes. W18: no worker starts, so the outstanding
-    # early work has no worker to switch and klein waits for the worker the next render starts.
+    assert early_site.log[mark:] == []  # no klein, no worker start
+    assert rt._prepare_blockers() == "paused"
+    # The training ends: the models are selected again and rendering resumes. W18: no worker starts, so klein waits for
+    # the worker the next render starts.
     rt.reload_models()
     rt.resume_renders()
     rt.wait_prepared(TIMEOUT)
     assert early_site.log[mark:] == [] and early_site.renderer.running is None
-    assert rt._prepare_blockers()[1] == "no ready worker"
-
-
-def test_early_work_in_flight_ends_before_the_worker_is_stopped(early_site: EarlySite) -> None:
-    rt = early_site.start()
-    _stoppable(early_site)
-    early_site.published(rt.submit_seed(early_site.image, SEED))
-    early_site.renderer.gate = (threading.Event(), threading.Event())
-    rt.set_identity_hold(True, "ingredients")  # an early switch starts and is held mid-way
-    assert early_site.renderer.gate[0].wait(TIMEOUT)
-    rt.pause_renders("Ada's LoRA trains")
-    done = threading.Event()
-    box: dict = {}
-
-    def hand_off() -> None:
-        box["released"] = rt.stop_renderer()
-        done.set()
-
-    threading.Thread(target=hand_off, daemon=True).start()
-    assert not done.wait(0.3)  # the stop waits for the switch in flight (it would otherwise start a worker after it)
-    early_site.renderer.gate[1].set()
-    assert done.wait(TIMEOUT)
-    kinds = [entry[0] for entry in early_site.log]
-    assert kinds.index("switch") < kinds.index("stop") and box["released"]["early_work_idle"] is True
-    assert early_site.renderer.running is None
+    assert rt._prepare_blockers() == "no ready worker"
 
 
 # --- the result ---------------------------------------------------------------------------------------------------

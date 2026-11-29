@@ -12,19 +12,6 @@ import {
   orientationOf,
   rebucket,
   resizeBox,
-  initialPick,
-  outfitProblem,
-  outfitToSend,
-  pickerOffersOutfit,
-  pickFace,
-  sheetOutfitText,
-  pickOutfit,
-  sourceCaption,
-  sheetFraction,
-  sheetProgressText,
-  sheetSourcesNote,
-  sheetState,
-  sheetStatusText,
   syncedCaption,
   trainingCaption,
   trainingFraction,
@@ -36,7 +23,6 @@ import {
   loraStatusText,
   loraUseText,
   sceneUseText,
-  sheetUseText,
   triggerHelp,
   triggerProblem,
   upscaled,
@@ -71,18 +57,6 @@ describe("where and how an actor is used next", () => {
     expect(loraUseText("Ada", null, null)).toMatch(/^LoRA: none, so scenes with Ada use the photos only/);
     expect(loraUseText("Ada", "ada-1", true)).toMatch(/^LoRA ada-1: loaded, so the segments Ada is in use it, and only those/);
     expect(loraUseText("Ada", "ada-1", false)).toMatch(/bound but not loaded in this launch.*restart the app/);
-  });
-
-  it("says when the reference sheet is not used and where the setting is", () => {
-    const off = sheetUseText(true, { active: false, mechanism: "ingredients" });
-    expect(off).toBe(
-      "Reference sheet: not used now. Only Identity hold through Ingredients (experimental, off by default) uses it: " +
-        "Settings → Identity and look → Identity hold.",
-    );
-    expect(sheetUseText(true, null)).toBe(off);
-    expect(sheetUseText(true, { active: true, mechanism: "msr" })).toBe(off);
-    expect(sheetUseText(true, { active: true, mechanism: "ingredients" })).toMatch(/^Reference sheet: used/);
-    expect(sheetUseText(false, { active: true, mechanism: "ingredients" })).toBeNull();
   });
 });
 
@@ -302,127 +276,5 @@ describe("caption field (fix)", () => {
     expect(syncedCaption("my own words", "a drafted caption", true)).toBe("my own words");
     expect(syncedCaption("", "a drafted caption", false)).toBe("a drafted caption");
     expect(syncedCaption("old", null, false)).toBe("");
-  });
-});
-
-// --- reference sheets ---
-
-describe("reference sheet rules", () => {
-  const job = {
-    state: "rendering",
-    label: "Rendering the views",
-    kinds: ["face", "front", "three_quarter", "side", "back"],
-    view_index: 1,
-    view_label: "Front",
-    step: 10,
-    steps: 40,
-    running: true,
-    fraction: 0.25,
-  };
-
-  it("shows the view and step while rendering, the phase otherwise", () => {
-    expect(sheetProgressText(job)).toBe("Rendering the views · Front (2 of 5) · step 10 of 40");
-    expect(sheetProgressText({ ...job, state: "loading", label: "Loading the image model" })).toBe("Loading the image model");
-    expect(sheetFraction(job)).toBe(0.25);
-    expect(sheetFraction({ ...job, state: "loading" })).toBeNull();
-    const cutting = { ...job, state: "cutting", label: "Cutting out the photos", cut_done: 1, cut_total: 2 };
-    expect(sheetProgressText(cutting)).toBe("Cutting out the photos · 1 of 2 photos");
-    expect(sheetFraction(cutting)).toBeNull();
-  });
-
-  it("says when a view was made from cut-out photos, or why not", () => {
-    expect(sheetSourcesNote("cutout", null)).toBe("from the photos cut out on grey");
-    expect(sheetSourcesNote("original", "the model is not installed")).toBe("from the original photos: the model is not installed");
-    expect(sheetSourcesNote("original", null)).toBeNull();
-    expect(sheetSourcesNote(undefined, undefined)).toBeNull();
-  });
-
-  it("enables Make only with a model, a crop and a free GPU", () => {
-    const sheets = { available: true, note: null, running: null };
-    expect(sheetState(sheets, false, "a", 2)).toEqual({ enabled: true, reason: null });
-    expect(sheetState({ ...sheets, available: false, note: "No image model is installed." }, false, "a", 2)).toEqual({
-      enabled: false,
-      reason: "No image model is installed.",
-    });
-    // W16: no image model, but one can be downloaded: Make asks first (enabled).
-    expect(sheetState({ ...sheets, available: false, download: true, note: "No image model is installed." }, false, "a", 2)).toEqual({
-      enabled: true,
-      reason: null,
-    });
-    expect(sheetState({ ...sheets, running: { actor_id: "a" } }, false, "a", 2)).toEqual({ enabled: false, reason: null });
-    expect(sheetState({ ...sheets, running: { actor_id: "b" } }, false, "a", 2).reason).toMatch(/Another actor/);
-    expect(sheetState(sheets, true, "a", 2).reason).toMatch(/LoRA is training/);
-    expect(sheetState(sheets, false, "a", 0).reason).toMatch(/Add a photo/);
-    expect(sheetState(null, false, "a", 2).enabled).toBe(false);
-  });
-
-  it("says whether the sheet is used", () => {
-    const views = [{ made: true }, { made: true }];
-    expect(sheetStatusText(undefined)).toBe("");
-    expect(sheetStatusText({ used: 0, total: 5, accepted: false, card: null, views: [{ made: false }] })).toBe("");
-    expect(sheetStatusText({ used: 0, total: 5, accepted: false, card: null, views })).toMatch(/missing/);
-    expect(sheetStatusText({ used: 3, total: 5, accepted: false, card: {}, views })).toBe("3 of 5 views used · use every view to use the sheet.");
-    expect(sheetStatusText({ used: 5, total: 5, accepted: true, card: {}, views })).toMatch(/Add actor/);
-  });
-});
-
-describe("the photos a sheet view is made from", () => {
-  const face = { role: "face", photo_id: "p1", picked: false, scale: 2.6, low_detail: true, removed: false };
-  const outfit = { role: "outfit", photo_id: "p2", picked: true, scale: 0.5, low_detail: false, removed: false };
-
-  it("captions each source with its role, the pick, its scaling and the low-detail flag", () => {
-    expect(sourceCaption(face)).toBe("Face · enlarged 2.6x · low detail source");
-    expect(sourceCaption(outfit)).toBe("Outfit · picked · reduced to 0.50x");
-    expect(sourceCaption({ ...face, scale: 1.0, low_detail: false })).toBe("Face");
-    expect(sourceCaption({ ...outfit, removed: true })).toBe("Outfit · picked · photo removed");
-  });
-
-  it("starts the picker from the view's photos the actor still has", () => {
-    expect(initialPick([face, outfit], ["p1", "p2", "p3"])).toEqual({ face: "p1", outfit: "p2" });
-    expect(initialPick([face, outfit], ["p3", "p2"])).toEqual({ face: "p3", outfit: "p2" });
-    expect(initialPick(undefined, ["p3"])).toEqual({ face: "p3", outfit: null });
-    expect(initialPick([], [])).toEqual({ face: null, outfit: null });
-  });
-
-  it("never sends one photo twice", () => {
-    expect(pickFace({ face: "p1", outfit: "p2" }, "p2")).toEqual({ face: "p2", outfit: null });
-    expect(pickFace({ face: "p1", outfit: "p2" }, "p3")).toEqual({ face: "p3", outfit: "p2" });
-    expect(pickOutfit({ face: "p1", outfit: null }, "p1")).toEqual({ face: "p1", outfit: null });
-    expect(pickOutfit({ face: "p1", outfit: "p2" }, null)).toEqual({ face: "p1", outfit: null });
-    expect(pickOutfit({ face: "p1", outfit: null }, "p3")).toEqual({ face: "p1", outfit: "p3" });
-  });
-});
-
-describe("the sheet's outfit", () => {
-  it("sends the Outfit box's text with its spaces collapsed, or null when blank", () => {
-    expect(outfitToSend("")).toBeNull();
-    expect(outfitToSend("   ")).toBeNull();
-    expect(outfitToSend("  black running jacket   and grey leggings ")).toBe("black running jacket and grey leggings");
-    expect(outfitToSend("a red\nsummer dress\t")).toBe("a red summer dress");
-  });
-
-  it("refuses a text over the limit before sending it", () => {
-    expect(outfitProblem("", 200)).toBeNull();
-    expect(outfitProblem("x".repeat(200), 200)).toBeNull();
-    expect(outfitProblem(`  ${"x".repeat(200)}  `, 200)).toBeNull();
-    expect(outfitProblem("x".repeat(201), 200)).toBe("The outfit is 201 characters; at most 200.");
-  });
-
-  it("says what the sheet's views were dressed in", () => {
-    const made = [{ made: true }];
-    expect(sheetOutfitText(undefined)).toBe("");
-    expect(sheetOutfitText({ outfit: "a red dress", views: [{ made: false }] })).toBe("");
-    expect(sheetOutfitText({ outfit: null, views: made })).toBe("Outfit: as in the photos");
-    expect(sheetOutfitText({ views: made })).toBe("Outfit: as in the photos"); // a sheet made before C2g
-    expect(sheetOutfitText({ outfit: "a red summer dress", views: made })).toBe("Outfit: a red summer dress");
-    expect(sheetOutfitText({ outfit: null, outfit_mixed: true, views: made })).toMatch(/different outfits/);
-  });
-
-  it("offers an outfit photo in the picker unless the view's outfit text leaves it out", () => {
-    expect(pickerOffersOutfit(null, false)).toBe(true);
-    expect(pickerOffersOutfit(undefined, undefined)).toBe(true);
-    expect(pickerOffersOutfit("a red dress", true)).toBe(true);
-    expect(pickerOffersOutfit("a red dress", undefined)).toBe(true);
-    expect(pickerOffersOutfit("a red dress", false)).toBe(false);
   });
 });

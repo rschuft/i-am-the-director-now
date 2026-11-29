@@ -24,7 +24,6 @@ from i_am_the_director_now.domain.runtime import SceneRuntime
 from i_am_the_director_now.domain.runtime_bundles import GpuSelection, HoldOptions
 from i_am_the_director_now.inference.protocol import LengthResult
 from i_am_the_director_now.models.reference_adapter import UNAVAILABLE_NO_ADAPTER, ReferenceAdapterInfo
-from i_am_the_director_now.models.reference_sheet import UNAVAILABLE_NO_SHEET_LORA
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.domain.runtime_ports import ServiceDirector
 from i_am_the_director_now.domain.runtime_startup import NO_VIDEO_BUNDLE
@@ -124,8 +123,8 @@ class App(cast_contract.App):
 
     def hold_options(self) -> HoldOptions:
         if not download_fakes.installed(self.settings_, "licon-msr-v2"):
-            return HoldOptions(None, UNAVAILABLE_NO_ADAPTER, None, UNAVAILABLE_NO_SHEET_LORA, None, None)
-        return HoldOptions(ADAPTER, "MSR", None, UNAVAILABLE_NO_SHEET_LORA, {False: player.GPU, "msr": HOLD_MSR}, None)
+            return HoldOptions(None, UNAVAILABLE_NO_ADAPTER, None, None)
+        return HoldOptions(ADAPTER, "MSR", {False: player.GPU, "msr": HOLD_MSR}, None)
 
     def reselect(self, picks=None) -> GpuSelection:  # noqa: ANN001
         from i_am_the_director_now.models.resolver import BundleUnavailableError
@@ -297,7 +296,7 @@ def test_identity_hold_asks_downloads_the_adapter_and_turns_on_without_a_restart
         _wait_idle(app)
         expect(switch).to_have_attribute("aria-checked", "true")
         view = app.runtime.identity_hold_view()
-        assert view["active"] is True and view["mechanism"] == "msr"
+        assert view["active"] is True and "mechanism" not in view
         assert app.runtime is runtime and app.reselected == 1  # selected again in the running app: no restart
         _shot(page, "w16-07-identity-on")
         page.close()

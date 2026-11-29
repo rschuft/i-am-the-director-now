@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import dataclasses
+import os
+import re
+import stat
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -11,13 +15,13 @@ from i_am_the_director_now.domain.runtime_bundles import (
     actor_lora_pairs,
     identity_hold_options,
     identity_loras_of,
-    official_checker,
     picks_subset,
     video_selection_picks,
 )
 from i_am_the_director_now.domain.runtime_core import SceneRuntime
 from i_am_the_director_now.domain.runtime_ports import FFmpegMedia, ServiceDirector
 from i_am_the_director_now.domain.runtime_support import _startup_log
+from i_am_the_director_now.persistence.migrations import RETIRED_SHEETS_UNTIL
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 
 
@@ -48,8 +52,7 @@ def record_lora_detections(store: SqliteSceneStore, gpu: Any) -> None:
     from i_am_the_director_now.persistence.cast import CastRows
 
     found = {lora.sha256: lora for lora in (*getattr(gpu, "loras", ()), *getattr(gpu, "cast_loras", ()),
-                                            getattr(gpu, "reference_adapter", None),
-                                            getattr(gpu, "reference_sheet", None)) if lora is not None}  # fmt: skip
+                                            getattr(gpu, "reference_adapter", None)) if lora is not None}  # fmt: skip
     CastRows(store).save_lora_detections(lora.detection_row() for lora in found.values()
                                          if hasattr(lora, "detection_row"))  # fmt: skip
 
@@ -79,9 +82,8 @@ def no_hold_options() -> Any:
     """Identity hold's options for a launch without the video model (none: they come with the model)."""
     from i_am_the_director_now.domain.runtime_bundles import HoldOptions
     from i_am_the_director_now.models.reference_adapter import UNAVAILABLE_NO_ADAPTER
-    from i_am_the_director_now.models.reference_sheet import UNAVAILABLE_NO_SHEET_LORA
 
-    return HoldOptions(None, UNAVAILABLE_NO_ADAPTER, None, UNAVAILABLE_NO_SHEET_LORA, None, None)
+    return HoldOptions(None, UNAVAILABLE_NO_ADAPTER, None, None)
 
 
 def launch_director_missing(settings: Any) -> bool:
@@ -144,6 +146,52 @@ def settle_backups(store: SqliteSceneStore) -> list[Path]:
                           len(removed), store.schema_version())  # fmt: skip
     if kept is not None and store.db_path is not None:
         _log_kept_backups(store.db_path, kept)
+    return removed
+
+
+SHEET_FILE_RE = re.compile(r"^sheet-(face|front|three_quarter|side|back|card)-(?:[0-9a-f]{8}|[0-9a-f]{16})\.png$")
+ACTOR_ID_RE = re.compile(r"^actor_[0-9a-f]{16}$")
+SHEET_JOBS_DIR = "sheet-jobs"  # an actor's reference sheet job folders (each removed when its job ended)
+
+
+def remove_retired_sheets(cast_dir: Path, files: Sequence[tuple[str, str]], actors: Sequence[str]) -> list[str]:
+    """W37: after a verified start, the reference sheet files the app made in the actors' cast folders, as the rows
+    migration 24 dropped named them (``(actor id, file name)``: each a plain file of the sheet maker's name, never a
+    link), and each actor's then emptied ``sheet-jobs`` folder (a plain ``rmdir``: kept when not empty). Nothing is
+    listed. Returns what was removed (relative to the cast folder), and logs it in one line."""
+    removed: list[str] = []
+    root = Path(cast_dir)
+    for actor_id, name in files:
+        if not ACTOR_ID_RE.match(actor_id) or not SHEET_FILE_RE.match(name):
+            continue
+        path = root / actor_id / name
+        try:
+            info = os.lstat(path)
+            if not stat.S_ISREG(info.st_mode) or path.is_junction():
+                continue
+            path.unlink()
+        except OSError:
+            continue
+        removed.append(f"{actor_id}\\{name}")
+    for actor_id in sorted(set(actors) | {a for a, _ in files}):
+        if not ACTOR_ID_RE.match(actor_id):
+            continue
+        folder = root / actor_id / SHEET_JOBS_DIR
+        try:
+            info = os.lstat(folder)
+            if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode) or folder.is_junction():
+                continue
+            os.rmdir(folder)
+        except OSError:
+            continue
+        removed.append(f"{actor_id}\\{SHEET_JOBS_DIR}")
+    if removed:
+        note = (f"The reference sheet maker was removed from the app: removed {len(removed)} of its file(s) and "
+                "folder(s) from the actors' folders: " + ", ".join(removed) + ".")  # fmt: skip
+        _startup_log.info("%s", note)
+        from i_am_the_director_now.models import retired
+
+        retired.remember(note)
     return removed
 
 
@@ -261,8 +309,7 @@ def start_scene_runtime(
         runtime = SceneRuntime(
             director=director, renderer=client, media=media, gpu_bundle_id=gpu_bundle_id,
             store=store, owned=(director.close, client.stop), prompts=prompts, identity_loras=identity_loras,
-            cast=cast, reselect=reselect, official_check=official_checker(settings, disabled, lambda: models.adopted_picks),
-            **hold.runtime_kwargs(),
+            cast=cast, reselect=reselect, **hold.runtime_kwargs(),
         )  # fmt: skip
         runtime.models_context = models
         media.model_notes = runtime.render_model_notes  # recorded with each render
@@ -280,19 +327,17 @@ def start_scene_runtime(
         from i_am_the_director_now.training.jobs import TrainingRunner
 
         runtime.training = TrainingRunner(settings, store, cast, runtime, downloads=runtime.downloads)
-        from i_am_the_director_now.imagegen.jobs import SheetRunner
-        from i_am_the_director_now.imagegen.sheets import SheetLibrary
+        from i_am_the_director_now.imagegen.sources import ActorPhotos
 
-        cast.sheets = SheetLibrary(cast.root, store)  # actors' reference sheets
-        cast.sheets.lora_refs = cast.lora_refs  # Generate takes a LoRA's reference image without photos
         orphans = cast.orphan_loras()
         if orphans:
             _startup_log.info("%d trained LoRA(s) without an actor (the Cast offers Restore actor)", len(orphans))
-        runtime.sheets = SheetRunner(settings, cast.sheets, runtime, store=store)  # its setting
         from i_am_the_director_now.imagegen.start_jobs import ROOT_DIR, StartImageRunner
 
+        # Generate takes the actors' photos (or a LoRA's reference image without photos).
+        actors = ActorPhotos(cast.root, store, cast.lora_refs)
         runtime.start_images = StartImageRunner(settings, runtime, root=Path(media.uploads_root).parent / ROOT_DIR,
-                                                actors=cast.sheets, store=store)  # Fit and Generate
+                                                actors=actors, store=store)  # Fit and Generate
         from i_am_the_director_now.imagegen.still import KleinStills
 
         from i_am_the_director_now.imagegen.jobs import image_picks
@@ -315,6 +360,9 @@ def start_scene_runtime(
         runtime.close()
         raise
     settle_backups(store)  # W28b: the database is known good now; its backups have done their job
+    if store.retired_sheet_files or RETIRED_SHEETS_UNTIL in store.migration.applied:  # W37: once, after migration 24
+        remove_retired_sheets(settings.cast_dir, store.retired_sheet_files,
+                              [a["actor_id"] for a in cast.rows.actors()] if cast is not None else [])  # fmt: skip
     # A restored queue and re-runs go on (everything its renders use is set), unless the scene never answered the
     # length question while the length model is missing: then it waits for the answer (W16b).
     runtime.resume_restored_queue()

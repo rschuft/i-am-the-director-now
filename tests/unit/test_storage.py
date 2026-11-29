@@ -1,5 +1,5 @@
 """W7: Settings > Storage - every kind of file the app writes, measured on request, and the cleanups that keep what
-must stay (an actor's current LoRA, a LoRA an actor is bound to, a running job's files, the reference-sheet cache
+must stay (an actor's current LoRA, a LoRA an actor is bound to, a running job's files, the face-sheet cache
 during a render, a scene's media, and anything whose ownership is not the app's).
 
 Synthetic folders under ``tmp_path`` (the layout of one install's state root); no app, no GPU.
@@ -174,9 +174,9 @@ def test_previews_and_caches_are_cleared_unless_in_use(site) -> None:
     p, ctx, cleared = site
     making = Context(**{**ctx.__dict__, "preview_job_running": True, "rendering": True})
     held = storage.plan(PREVIEWS_CACHES, p, making).to_json()
-    assert held["items"] == [] and {k["label"] for k in held["kept"]} == {"Starting-image previews", "Reference-sheet cache"}
+    assert held["items"] == [] and {k["label"] for k in held["kept"]} == {"Starting-image previews", "Face-sheet cache"}
     report = storage.run(PREVIEWS_CACHES, p, ctx)
-    assert [i["label"] for i in report["items"]] == ["Starting-image previews (1)", "Reference-sheet cache (2 sheets)"]
+    assert [i["label"] for i in report["items"]] == ["Starting-image previews (1)", "Face-sheet cache (2 sheets)"]
     assert report["freed"] == 80 + 180 and cleared == [True]  # the runner forgets its preview
     assert not any(p.previews.iterdir()) and not any(p.sheets.iterdir())
 

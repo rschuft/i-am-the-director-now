@@ -28,7 +28,7 @@ from PIL import Image
 
 from i_am_the_director_now.domain.runtime import SceneRuntime
 from i_am_the_director_now.imagegen import detect, start_compose, start_jobs
-from i_am_the_director_now.imagegen.sheets import SheetLibrary
+from i_am_the_director_now.imagegen.sources import ActorPhotos
 from i_am_the_director_now.media.fitting import fit_box
 from i_am_the_director_now.settings import Settings
 
@@ -67,7 +67,7 @@ class App(cast_contract.App):
 
     def _factory(self, settings: Settings) -> SceneRuntime:
         runtime = super()._factory(settings)
-        runtime.cast.sheets = SheetLibrary(self.cast_root, runtime.store)
+        actors = ActorPhotos(self.cast_root, runtime.store)
 
         def script(proc) -> None:
             proc.emit("phase", phase="rendering", load_s=1.0)
@@ -82,7 +82,7 @@ class App(cast_contract.App):
 
         runtime.start_images = start_jobs.StartImageRunner(
             settings, runtime, root=Path(runtime.media.uploads_root).parent / start_jobs.ROOT_DIR,
-            actors=runtime.cast.sheets, spawn=spawn, scan=lambda s: detect.scan(self.slot), poll_s=0.02,
+            actors=actors, spawn=spawn, scan=lambda s: detect.scan(self.slot), poll_s=0.02,
             store=runtime.store, cutout_model=lambda s: fakes.NO_CUTOUT_MODEL)  # fmt: skip
         # No BiRefNet in this rig: the Owner chose the original photos (W16: never a silent fall-back to them).
         runtime.store.save_preferences({"sheet_sources": "original"})

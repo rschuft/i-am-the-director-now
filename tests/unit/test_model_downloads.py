@@ -22,7 +22,6 @@ from types import SimpleNamespace
 import pytest
 
 import i_am_the_director_now.domain.end_hold as end_hold
-import i_am_the_director_now.domain.scene_model as scene_models
 from i_am_the_director_now.cast.library import CastLibrary
 from i_am_the_director_now.domain.runtime import SceneRuntime
 from i_am_the_director_now.domain.runtime_bundles import GpuSelection, HoldOptions
@@ -30,20 +29,18 @@ from i_am_the_director_now.domain.runtime_downloads import LENGTH_DECLINED
 from i_am_the_director_now.domain.runtime_startup import NO_VIDEO_BUNDLE
 from i_am_the_director_now.models.hub_account import HubAccount
 from i_am_the_director_now.imagegen import detect, start_jobs
-from i_am_the_director_now.imagegen import jobs as sheet_jobs
-from i_am_the_director_now.imagegen.sheets import SheetLibrary
+from i_am_the_director_now.imagegen.sources import ActorPhotos
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.protocol import LengthResult
 from i_am_the_director_now.models import downloader
 from i_am_the_director_now.models import downloads as dl
 from i_am_the_director_now.models.reference_adapter import UNAVAILABLE_NO_ADAPTER
-from i_am_the_director_now.models.reference_sheet import UNAVAILABLE_NO_SHEET_LORA
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.settings import Settings
 from i_am_the_director_now.steering.prompts import PromptCatalog
 
 from . import imagegen_fakes as fakes
-from .byte_scenario import ADAPTER, HOLD_MSR, HOLD_SHEET, SHEET
+from .byte_scenario import ADAPTER, HOLD_MSR
 from .download_fakes import APP_SPECS, FakeHub, FakeHubLibrary, app_path, install, installed
 from .test_api import GPU, REPO, TIMEOUT, FakeRenderer, _jpeg, _seed
 from .test_cast import CastRig, FakeDetector, _png_bytes
@@ -99,18 +96,15 @@ class DiskStills(FakeStills):
 
 
 class W16Rig(CastRig):
-    """The API rig (cast, fake director and renderer) with the app's download service over the fixture models.
+    """The API rig (cast, fake director and renderer) with the app's download service over the fixture models; the
+    models are selected again (``reselect``, the app's reload path) from what is on disk."""
 
-    ``ingredients``: the reference-sheet IC-LoRA is installed (identity hold's Ingredients mechanism) while the official
-    transformer is not; the models are selected again (``reselect``, the app's reload path) from what is on disk."""
-
-    def __init__(self, root: Path, hub: FakeHub, *, ingredients: bool = False, preinstall=(),  # noqa: ANN001
-                 detector: bool = True, video: bool = True, library: FakeHubLibrary | None = None) -> None:  # fmt: skip
+    def __init__(self, root: Path, hub: FakeHub, *, preinstall=(), detector: bool = True, video: bool = True,  # noqa: ANN001
+                 library: FakeHubLibrary | None = None) -> None:  # fmt: skip
         super().__init__(root, loras=())
         self.settings = Settings(repo_root=root, port=self.settings.port, state_root=root / "state")
         shutil.copytree(REPO / "config" / "guidance", root / "config" / "guidance", dirs_exist_ok=True)
         self.hub = hub
-        self.ingredients = ingredients
         # The face detector is there unless a test asks about it (W16b: a new scene's crop asks for it too).
         self.preinstall = tuple(preinstall) + (("face-detector",) if detector else ())
         self.renderer = LengthRenderer(lambda: installed(self.settings, "duration-head"))
@@ -142,18 +136,9 @@ class W16Rig(CastRig):
         return FakeDetector()
 
     def hold_options(self) -> HoldOptions:
-        adapter = ADAPTER if installed(self.settings, "licon-msr-v2") else None
-        sheet = SHEET if self.ingredients else None
-        official = installed(self.settings, "ltx")
-        bundles: dict = {False: GPU}
-        if adapter is not None:
-            bundles["msr"] = HOLD_MSR
-        if sheet is not None and official:
-            bundles["ingredients"] = HOLD_SHEET
-        if adapter is None and sheet is None:
-            return HoldOptions(None, UNAVAILABLE_NO_ADAPTER, None, UNAVAILABLE_NO_SHEET_LORA, None, None)
-        return HoldOptions(adapter, "MSR" if adapter else UNAVAILABLE_NO_ADAPTER, sheet, "Ingredients", bundles, None,
-                           None if official or sheet is None else scene_models.NOT_INSTALLED)  # fmt: skip
+        if not installed(self.settings, "licon-msr-v2"):
+            return HoldOptions(None, UNAVAILABLE_NO_ADAPTER, None, None)
+        return HoldOptions(ADAPTER, "MSR", {False: GPU, "msr": HOLD_MSR}, None)
 
     def reselect(self, picks=None) -> GpuSelection:  # noqa: ANN001
         from i_am_the_director_now.models.resolver import BundleUnavailableError
@@ -171,7 +156,6 @@ class W16Rig(CastRig):
         cast_root = settings.cast_dir
         store = SqliteSceneStore.open(settings.state_db_file, MediaRoots.of(self.media, cast_root))
         cast = CastLibrary(cast_root, store, detector_factory=self.make_detector, captioner=self.captioner)
-        cast.sheets = SheetLibrary(cast_root, store)
         prompts = PromptCatalog.open(settings.config_dir, REPO / "config" / "director.system.default.md")
         self.runtime = SceneRuntime(director=self.director, renderer=self.renderer, media=self.media,
                                     gpu_bundle_id=GPU if self.video else NO_VIDEO_BUNDLE,
@@ -183,12 +167,10 @@ class W16Rig(CastRig):
         self.runtime.downloads = make_app_downloads(settings, self.hub, access=self.runtime.hub_account.check_access)
         self.runtime.video_model_missing = not self.video
         self.runtime.start_images = start_jobs.StartImageRunner(
-            settings, self.runtime, root=Path(self.media.uploads_root).parent / start_jobs.ROOT_DIR, actors=cast.sheets,
-            spawn=fakes.spawner(fakes.paints_start, seen=self.image_jobs), scan=self.scan, poll_s=0.01, store=store,
-            cutout_model=lambda s: fakes.CUTOUT_MODEL if installed(self.settings, "birefnet") else fakes.NO_CUTOUT_MODEL)  # fmt: skip
-        self.runtime.sheets = sheet_jobs.SheetRunner(
-            settings, cast.sheets, self.runtime, spawn=fakes.spawner(fakes.by_command(), seen=self.image_jobs),
-            scan=self.scan, poll_s=0.01, store=store, cutout_model=lambda s: fakes.CUTOUT_MODEL,
+            settings, self.runtime, root=Path(self.media.uploads_root).parent / start_jobs.ROOT_DIR,
+            actors=ActorPhotos(cast_root, store), spawn=fakes.spawner(fakes.paints_start, seen=self.image_jobs),
+            scan=self.scan, poll_s=0.01, store=store,
+            cutout_model=lambda s: fakes.CUTOUT_MODEL if installed(self.settings, "birefnet") else fakes.NO_CUTOUT_MODEL,
             cutout_installed=lambda s: installed(self.settings, "birefnet"))  # fmt: skip
         return self.runtime
 
@@ -375,7 +357,7 @@ def test_the_new_scene_switch_asks_and_yes_downloads(make_rig) -> None:
         assert c.put("/api/next-scene", json={"preparing": True, "hold": True}).status_code == 200  # no question now
 
 
-# --- (3) reference sheets -------------------------------------------------------------------------------------------
+# --- (3) the starting images -------------------------------------------------------------------------------------------
 
 
 def _wait_image_job(runner) -> dict:  # noqa: ANN001
@@ -384,27 +366,6 @@ def _wait_image_job(runner) -> dict:  # noqa: ANN001
         assert time.monotonic() < deadline
         threading.Event().wait(0.02)
     return runner.view()
-
-
-def test_a_sheet_asks_for_its_models_yes_makes_it_after_the_download_and_no_makes_none(make_rig) -> None:
-    rig = make_rig(preinstall=("face-detector",))
-    with _client(rig) as c:
-        assert c.get("/").status_code == 200
-        aid = _ready_actor(c, photos=2)["actor_id"]
-        sheets = c.get("/api/cast").json()["sheets"]
-        assert sheets["available"] is False and sheets["download"] is True  # Make stays pressable: it asks
-        offer = _offer(c.post(f"/api/cast/actors/{aid}/sheet"))
-        assert offer["operation"] == dl.SHEET
-        assert sorted(m["name"] for m in offer["models"]) == ["birefnet", "flux2-klein-4b"]  # cut-outs, the model
-        r = c.post(f"/api/cast/actors/{aid}/sheet", json={"download": False})
-        assert r.status_code == 409 and r.json()["detail"] == dl.OPERATIONS[dl.SHEET].no
-        assert rig.image_jobs == [] and rig.requested() == []
-        r = c.post(f"/api/cast/actors/{aid}/sheet", json={"download": True})
-        assert r.status_code == 202 and r.json()["download"]["count"] == 2, r.text
-        assert rig.wait_download() is None
-        view = _wait_image_job(rig.runtime.sheets)
-    assert [p.args[-3] for p in rig.image_jobs] == ["cutout", "render"]  # cut out, never the original photos
-    assert view["last"][aid]["state"] == "done"
 
 
 # --- (4) Generate and Fit -------------------------------------------------------------------------------------------
@@ -470,7 +431,7 @@ def test_identity_hold_yes_downloads_the_adapter_and_turns_on_without_a_restart(
         assert r.status_code == 202 and r.json()["download"]["operation"] == dl.IDENTITY
         assert rig.wait_download() is None
         hold = c.get("/api/settings").json()["identity_hold"]
-        assert hold["enabled"] is True and hold["available"] is True and hold["mechanism"] == "msr"
+        assert hold["enabled"] is True and hold["available"] is True and "mechanism" not in hold
         assert rig.reselected == 1 and rig.runtime is runtime  # the reload path, the same running app
         opening = rig.wait_published(_seed(c, prompt="she smiles").json()["revision"])
     assert rig.renderer.requests[-1].model_bundle_id == HOLD_MSR  # renders through the downloaded adapter
@@ -478,26 +439,6 @@ def test_identity_hold_yes_downloads_the_adapter_and_turns_on_without_a_restart(
 
 
 # --- (6) this scene's model ----------------------------------------------------------------------------------------
-
-
-def test_a_scene_on_the_official_transformer_asks_yes_starts_it_there_and_no_does_not_start(make_rig) -> None:
-    rig = make_rig(ingredients=True, preinstall=("duration-head",))
-    with _client(rig) as c:
-        assert c.get("/").status_code == 200
-        r = c.put("/api/settings/identity-hold", json={"enabled": True, "mechanism": "ingredients"})
-        assert r.status_code == 200, r.text
-        offer = _offer(_seed(c, prompt="she smiles"))
-        assert offer["operation"] == dl.SCENE_MODEL and [m["name"] for m in offer["models"]] == ["ltx"]
-        r = _answer(c, "false")
-        assert r.status_code == 409 and r.json()["detail"] == dl.OPERATIONS[dl.SCENE_MODEL].no
-        assert rig.runtime.snapshot().epoch == 0 and rig.requested() == []  # no scene, nothing downloaded
-        r = _answer(c, "true")
-        assert r.status_code == 202, r.text
-        assert rig.wait_download() is None
-        epoch = rig.wait_scene()
-        model = scene_models.SceneModel.from_json(rig.runtime.store.session(epoch).model)
-    assert model is not None and model.ingredients and model.bundle_id == HOLD_SHEET  # the official bundle
-    assert rig.reselected == 1  # selected again after the download: no restart
 
 
 # --- (7) face detection ---------------------------------------------------------------------------------------------
@@ -651,10 +592,9 @@ def test_every_operation_says_what_no_means_and_names_no_terminal_command(tmp_pa
         "Automatic segment lengths need a model that isn't downloaded yet: LTX-2.5 length model (4 MB). Download it "
         "now? What is waiting renders when it's ready, with a predicted length.")  # fmt: skip
     names = {r.name: set(r.operations) for r in dl.app_requirements()}
-    assert names == {"ltx-dev-transformer": {dl.TRAINING}, "birefnet": {dl.TRAINING, dl.SHEET, dl.GENERATE},
-                     "duration-head": {dl.LENGTH}, "flux2-klein-4b": {dl.HOLD, dl.SHEET, dl.GENERATE, dl.FIT},
-                     "flux2-klein-4b-outpaint": {dl.FIT}, "licon-msr-v2": {dl.IDENTITY},
-                     "ic-lora-ingredients": {dl.IDENTITY}, "ltx": {dl.SCENE_MODEL, dl.VIDEO},
+    assert names == {"ltx-dev-transformer": {dl.TRAINING}, "birefnet": {dl.TRAINING, dl.GENERATE},
+                     "duration-head": {dl.LENGTH}, "flux2-klein-4b": {dl.HOLD, dl.GENERATE, dl.FIT},
+                     "flux2-klein-4b-outpaint": {dl.FIT}, "licon-msr-v2": {dl.IDENTITY}, "ltx": {dl.VIDEO},
                      "face-detector": {dl.DETECTION}, "director": {dl.DIRECTOR, dl.TRAINING},
                      "training-environment": {dl.TRAINING},
                      "ltx-nvfp4-transformer": {dl.VIDEO_OPTION}}  # fmt: skip (S14: asked for in Settings only)
@@ -717,7 +657,6 @@ def test_restart_leaves_nothing_half_installed_and_starts_nothing(make_rig, hub)
         assert c.get("/api/downloads").json()["download"] is None  # nothing restarts by itself
         assert not downloader.staging_dir(app_path(rig.settings, "flux2-klein-4b").parent).exists()
     assert not installed(rig.settings, "flux2-klein-4b")
-
 
 
 # --- W16b: the starting image's crop, a new scene's reference pictures, a restored queue ---------------------------

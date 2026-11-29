@@ -1,0 +1,79 @@
+/* --- the actors' LoRA reference images ------------------------------------------------- */
+
+/* The reference image saved with the actor's LoRA, and the LoRAs without an actor. */
+.cast-lora-ref {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.cast-lora-ref-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.cast-lora-ref-image {
+  width: 128px;
+  height: 75px;
+  object-fit: cover;
+  border-radius: 6px;
+  flex: none;
+  background: var(--bg);
+}
+
+.cast-orphans {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+}
+
+.cast-orphans h3 {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+
+.cast-orphans ul {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cast-orphan {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.cast-orphan-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+}
+
+.cast-portrait-badge {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  max-width: calc(100% - 12px);
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 0.65);
+  color: #fff;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}

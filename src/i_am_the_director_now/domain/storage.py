@@ -25,9 +25,9 @@ Sizes are measured on demand (when the Storage tab asks), never in the scene's h
   it, and the app deletes every backup by itself once a start's database passed its checks
   (``SqliteSceneStore.settle_backups``), so one is shown only while a start has not got that far; removed by
   :data:`DELETE_HISTORY`.
-* ``cast``: the actors' photos, crops and reference sheets; counted in actors. Removed with the actor
+* ``cast``: the actors' photos and crops; counted in actors. Removed with the actor
   (:data:`DELETE_ACTORS`, or the Cast's Delete actor).
-* ``actor-records`` (W28): the actors' records in the database (names, photo details, reference sheets; W28b: their
+* ``actor-records`` (W28): the actors' records in the database (names, photo details; W28b: their
   trainings and caption drafts), their share of the file; counted in actors. Removed, and the space given back, by :data:`DELETE_ACTORS`.
 * ``training-leftovers``: training job folders (the photos copied for the training, the prepared images, the trainer's
   recipe and progress); counted in jobs. Cleanup :data:`TRAINING_LEFTOVERS`.
@@ -41,8 +41,9 @@ Sizes are measured on demand (when the Storage tab asks), never in the scene's h
   goes with it.
 * ``lora-references``: the reference images saved for LoRAs the app did not train; counted in LoRAs.
 * ``previews``: starting images made by Fit or Generate and not used for a scene. Cleanup :data:`PREVIEWS_CACHES`.
-* ``caches``: reference sheets composed for identity hold (Ingredients) and half-written stream files; counted in
-  files. Cleanup :data:`PREVIEWS_CACHES` (the reference sheets; stream files are removed at every start).
+* ``caches``: face sheets composed for identity hold (MSR; and the reference sheets an earlier build composed for
+  Ingredients) and half-written stream files; counted in files. Cleanup :data:`PREVIEWS_CACHES` (the sheets; stream
+  files are removed at every start).
 * ``logs``: the app's and its helpers' log files; counted in files. Cleanup :data:`DELETE_LOGS`.
 
 Not storage (W28; the Owner: "Settings are part of the app and don't reflect personal work or byproducts of work."):
@@ -51,7 +52,7 @@ media journal), the prompt edits and the models folder are configuration: never 
 
 **Cleanups** (:func:`plan` lists what goes and the space it frees; :func:`run` plans again and removes exactly that).
 Never removed: an actor's current trained LoRA, a LoRA an actor is bound to, anything a running training or
-starting-image job uses, the reference-sheet cache while a render runs, and anything a scene references (none of the
+starting-image job uses, the face-sheet cache while a render runs, and anything a scene references (none of the
 cleaned folders is referenced by a scene: a scene keeps its own copies of what it started from). A folder whose
 ownership is unclear is never touched: a training job folder whose name is not the app's, and a retired LoRA that this
 app's training did not make (no training job of this install in its header) are listed as kept, with the reason.
@@ -295,9 +296,9 @@ def measure(places: Places, *, scenes: int, bound: Iterable[str] | None = None,
                   "itself once the updated database has started and passed its checks.",
                   _sum(*(walk(b) for b in backups)), len(backups), "backups", DELETE_HISTORY,
                   note="Delete history removes them."),
-        _category("cast", "Actors", "The actors' photos, crops and reference sheets.", walk(p.cast),
+        _category("cast", "Actors", "The actors' photos and crops.", walk(p.cast),
                   len(_dirs(p.cast)), "actors", DELETE_ACTORS, note="Removed with the actor."),
-        _category("actor-records", "Actor records", "The actors' names, photo details, reference sheets, trainings "
+        _category("actor-records", "Actor records", "The actors' names, photo details, trainings "
                   "and caption drafts, kept in the app's database.", (int(db.get("cast_bytes", 0)), 0), int(db.get("actors", 0)), "actors",
                   DELETE_ACTORS, note="Delete all actors removes them and gives their space back."),
         _category("trained-loras", "Actors' LoRAs", "The LoRA each actor uses now, with its reference image.",
@@ -322,7 +323,7 @@ def measure(places: Places, *, scenes: int, bound: Iterable[str] | None = None,
                   "trainer's recipe and progress.", walk(p.jobs), len(_dirs(p.jobs)), "trainings", TRAINING_LEFTOVERS),
         _category("previews", "Starting-image previews", "Pictures made by Fit or Generate that no scene started "
                   "from.", walk(p.previews), len(_dirs(p.previews)), "previews", PREVIEWS_CACHES),
-        _category("caches", "Caches", "Reference sheets composed for identity hold, and stream files being "
+        _category("caches", "Caches", "Face sheets composed for identity hold, and stream files being "
                   "written.", _sum(sheets, remux), sheets[1] + remux[1], "files", PREVIEWS_CACHES),
     ]  # fmt: skip
     for category in found:
@@ -400,7 +401,7 @@ class Context:
     bound: frozenset[str]  # LoRA ids an actor is bound to
     training_running: str | None = None  # the job id a training runs now (None: none)
     preview_job_running: bool = False  # a Fit / Generate job runs now
-    rendering: bool = False  # a render (and with it the reference-sheet cache) is in use now
+    rendering: bool = False  # a render (and with it the face-sheet cache) is in use now
     clear_previews: Callable[[], None] | None = None  # the starting-image runner forgets its preview
     # W26 Delete all actors: the cast's actor rows (actor_id, name, lora_id) and photo counts, its LoRAs without an
     # actor (``CastLibrary.orphan_loras``), why it cannot run now, and the Cast's own deletes.
@@ -505,9 +506,9 @@ def _previews_caches(p: Places, ctx: Context) -> Plan:
             plan.after = ctx.clear_previews
     sheets = sorted(x for x in (p.sheets.glob("*.png") if p.sheets.is_dir() else ()) if x.is_file())
     if sheets and ctx.rendering:
-        plan.kept.append(("Reference-sheet cache", "a render is using it now"))
+        plan.kept.append(("Face-sheet cache", "a render is using it now"))
     elif sheets:
-        plan.items.append(Item(f"Reference-sheet cache ({len(sheets)} sheets)", tuple(sheets), _size(sheets)))
+        plan.items.append(Item(f"Face-sheet cache ({len(sheets)} sheets)", tuple(sheets), _size(sheets)))
     return plan
 
 

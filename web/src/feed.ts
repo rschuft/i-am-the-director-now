@@ -27,7 +27,7 @@ export const EVENT_KINDS = [
   "take.selected",
   // A direction was split into parts (the page re-reads so the parts strip shows them at once).
   "direction.split",
-  // The GPU lane's early work started or ended (switching early, loading the image model, restarting after a crash).
+  // The GPU lane's early work started or ended (loading the image model, restarting after a crash).
   "gpu.worker",
   // Scenes, segments or history entries were deleted (the player drops deleted segments; a deleted
   // current scene returns the page to its start state).

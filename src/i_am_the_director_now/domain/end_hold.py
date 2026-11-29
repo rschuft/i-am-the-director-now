@@ -19,7 +19,7 @@ only; it is never published as a frame and never recorded as an observed change)
 
 **Release** (:data:`REASONS`): a requested hold renders exactly as an unheld direction, with the reason recorded and
 shown, when the direction is not held; it is a direct prompt or a director fallback (no end state); the director
-wrote no usable end state; identity hold (MSR or Ingredients) is active (the two holds are not combined yet); the
+wrote no usable end state; identity hold (MSR) is active (the two holds are not combined yet); the
 reference does not verify; no hold-capable image model is installed; the memory does not fit; or the still job
 fails; or the scene's description counts nobody: the end state is a person's final pose and the edit
 keeps "the same person", so a people-free scene would only get an invented person. There is no automatic accept check of the still (the Owner's planned segment redo is the safety net).

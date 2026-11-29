@@ -4,13 +4,13 @@
 // new scene. Each place is handed the server's view (Settings reads GET /api/settings when it opens; the panels read the
 // page's state), shows the answer of its own change at once, and tells its owner so the page re-reads the state (the
 // other places then show it too). It applies when it always did: from the next segment.
-// Settings shows the whole section (the mechanism, the notes, the measured caveat); the panels show the switch and the
-// same plain note (on, off, or why it cannot be used now, and the download it waits for).
+// Settings shows the whole section (the notes, the measured caveat); the panels show the switch and the same plain note
+// (on, off, or why it cannot be used now, and the download it waits for). W37: identity hold has one mechanism, the
+// MSR reference adapter, so there is nothing to choose: it is on or off.
 
 import { useEffect, useState } from "react";
 import { ApiError, fetchSettings, putIdentityHold, type IdentityHold } from "./api";
-import { IDENTITY_HOLD_CAVEAT, choosableMechanisms, identityHoldNote } from "./referenceRules";
-import { NEXT_SCENE_NOTE } from "./sceneModelRules";
+import { IDENTITY_HOLD_CAVEAT, identityHoldNote } from "./referenceRules";
 import { isWaiting, WAITING_IDENTITY } from "./downloadRules";
 import { DOWNLOAD_DONE_EVENT, useModelsGate } from "./ModelsGate";
 
@@ -24,7 +24,7 @@ interface IdentityHoldSwitchProps {
   hold: IdentityHold | null; // the server's view as this place last read it (null: not read yet)
   onChanged?: (hold: IdentityHold) => void; // the server took a change (its answer)
   testId?: string; // the prefix of the test ids ("identity-hold" in Settings)
-  details?: boolean; // Settings: the mechanism choice and every note
+  details?: boolean; // Settings: every note
   note?: boolean; // the plain note under the switch (a panel whose status line already says it leaves it out)
 }
 
@@ -38,7 +38,6 @@ export function IdentityHoldSwitch({ hold: given, onChanged, testId = "identity-
   useEffect(() => setHold(given), [given]);
   const available = !!hold?.available;
   const on = !!hold?.enabled && available;
-  const choices = choosableMechanisms(hold?.mechanisms);
 
   const changed = (next: IdentityHold) => {
     setHold(next);
@@ -55,13 +54,13 @@ export function IdentityHoldSwitch({ hold: given, onChanged, testId = "identity-
     return () => window.removeEventListener(DOWNLOAD_DONE_EVENT, done);
   });
 
-  // Turning it on without the mechanism's LoRA asks to download it (no: it stays off).
-  const send = async (enabled: boolean, mechanism?: string) => {
+  // Turning it on without the reference adapter asks to download it (no: it stays off).
+  const send = async (enabled: boolean) => {
     if (!hold) return;
     setSaving(true);
     setError(null);
     try {
-      const result = await gate((download) => putIdentityHold(enabled, mechanism, download));
+      const result = await gate((download) => putIdentityHold(enabled, download));
       if (result === null) return;
       if (isWaiting(result)) setWaiting(true);
       changed(result.identity_hold);
@@ -88,40 +87,9 @@ export function IdentityHoldSwitch({ hold: given, onChanged, testId = "identity-
         </span>
         <span className="switch-label">Identity hold {on ? "on" : "off"}</span>
       </button>
-      {details && choices.length > 0 && hold && (
-        <div className="size-choices" role="radiogroup" aria-label="Identity hold mechanism" data-testid={`${testId}-mechanisms`}>
-          {choices.map((m) => {
-            const checked = m.id === hold.mechanism;
-            return (
-              <label key={m.id} className={`size-choice ${checked ? "checked" : ""}`}>
-                <input
-                  type="radio"
-                  name={`${testId}-mechanism`}
-                  value={m.id}
-                  checked={checked}
-                  disabled={saving}
-                  data-testid={`${testId}-mechanism-${m.id}`}
-                  onChange={() => void send(hold.enabled, m.id)}
-                />
-                <span className="size-name">{m.label}</span>
-              </label>
-            );
-          })}
-        </div>
-      )}
       {(note || waiting) && (
         <p className="field-note" data-testid={`${testId}-note`}>
           {waiting ? WAITING_IDENTITY : identityHoldNote(hold)}
-        </p>
-      )}
-      {details && available && hold?.applies_to === "the next scene" && (
-        <p className="field-note" data-testid={`${testId}-scene`}>
-          {NEXT_SCENE_NOTE}
-        </p>
-      )}
-      {details && hold?.mechanism === "ingredients" && hold.official_note && (
-        <p className="field-note" data-testid={`${testId}-official`}>
-          Ingredients scenes start without it, on the video model the other scenes use: {hold.official_note}.
         </p>
       )}
       {details && available && hold?.reload_note && (
@@ -131,7 +99,7 @@ export function IdentityHoldSwitch({ hold: given, onChanged, testId = "identity-
       )}
       {details && available && (
         <p className="field-note" data-testid={`${testId}-caveat`}>
-          {hold?.caveat || IDENTITY_HOLD_CAVEAT}
+          {IDENTITY_HOLD_CAVEAT}
         </p>
       )}
       {error && <p className="field-error">{error}</p>}

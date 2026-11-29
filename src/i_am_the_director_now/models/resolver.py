@@ -38,10 +38,8 @@ from i_am_the_director_now.models.overrides import (
     unknown_entries,
 )
 from i_am_the_director_now.settings import Settings
-from i_am_the_director_now.models.lora import REFERENCE_ADAPTER, REFERENCE_SHEET, actor_lora
+from i_am_the_director_now.models.lora import REFERENCE_ADAPTER, actor_lora
 from i_am_the_director_now.models.weight_formats import kept_layers
-
-TRANSFORMER_SLOT = "transformer"  # the override slot an Ingredients scene does without
 
 
 class BundleUnavailableError(RuntimeError):
@@ -111,8 +109,7 @@ def _default_identities(settings: Settings, name: str, base: ResolvedBundle) -> 
 
 def select_bundle(
     settings: Settings, name: str, *, use_overrides: bool = True, disabled: frozenset[str] | None = None,
-    reference_adapter: bool = False, reference_sheet: bool = False, official_transformer: bool = False,
-    picks: dict[str, str] | None = None, cast_loras: Iterable[str] = (),
+    reference_adapter: bool = False, picks: dict[str, str] | None = None, cast_loras: Iterable[str] = (),
 ) -> SelectedBundle:
     """The effective bundle ``name`` for this launch (defaults + validated overrides).
 
@@ -127,26 +124,13 @@ def select_bundle(
     bundle has none, and its id is exactly that of a selection without identity LoRAs. A plain video LoRA (W23,
     ``models.lora.plain_lora``: no role declared, not trained) is no identity LoRA: it is fused into every bundle.
 
-    ``reference_sheet``: the same for the slot's reference-sheet IC-LoRA (the Ingredients
-    identity-hold bundle); recorded as ``SelectedBundle.reference_sheet`` either way. At most one of the two
-    identity-hold LoRAs is fused into a bundle.
-
-    ``official_transformer``: the downloaded (official) transformer instead of a transformer override,
-    every other slot as usual (the scene bundle of an Ingredients scene: :func:`select_ingredients_bundle`).
-
     ``picks``: the Owner's picks (picker key -> candidate name, :mod:`.picks`); ``None`` reads
     ``IATDN_MODEL_PICKS`` (how the GPU worker gets the app's). Each slot's chain: the pick, else the first usable
     candidate, else the default.
     """
-    if reference_adapter and reference_sheet:
-        raise ValueError("an identity-hold bundle fuses the reference adapter or the reference-sheet LoRA, not both")
     if disabled is None:
         disabled = disabled_slots()
     picks = picks_module.normalized(picks_module.from_env() if picks is None else picks)
-    if official_transformer:
-        if name != "ltx":
-            raise ValueError("only the LTX bundle has a transformer")
-        disabled = frozenset(disabled) | {TRANSFORMER_SLOT}
     base = resolve_bundle(settings, name)
     files = _default_identities(settings, name, base)
     reports: tuple = ()
@@ -186,15 +170,12 @@ def select_bundle(
         # S14: an NVFP4 transformer applies its LoRAs at run time (inference/nvfp4.py): their identity says so.
         loras = tuple(replace(lora, fuse_rule=recipe.LORA_RUNTIME_RULE) for lora in loras)
     adapters = [lora for lora in loras if lora.kind == REFERENCE_ADAPTER]
-    sheets = [lora for lora in loras if lora.kind == REFERENCE_SHEET]
     # The actors' LoRAs are fused per segment cast (with_cast); a plain video LoRA (W23: no role declared) is fused into
     # every bundle like the model's other video LoRAs.
     cast = tuple(lora for lora in loras if actor_lora(lora))
     loras = tuple(lora for lora in loras if not actor_lora(lora))
     if not reference_adapter:
         loras = tuple(lora for lora in loras if lora.kind != REFERENCE_ADAPTER)
-    if not reference_sheet:
-        loras = tuple(lora for lora in loras if lora.kind != REFERENCE_SHEET)
     label = BUNDLE_SPECS[name].label
     extra = identity_inputs(settings, name)
     identity = tuple(files[role] for role in BUNDLE_SPECS[name].files)
@@ -210,7 +191,6 @@ def select_bundle(
         identity_extra=extra,
         loras=loras,
         reference_adapter=adapters[0] if adapters else None,
-        reference_sheet=sheets[0] if sheets else None,
         picks=picks_module.subset(picks, used_pick_keys(name)),
         model=chosen_model,
         catalog=catalog,
@@ -274,19 +254,6 @@ def used_pick_keys(name: str) -> Callable[[str], bool]:
     ltx_strength = picks_module.strength_key(layout.LTX_BASE, "")  # W12: a strength set in the app
     return lambda key: key in LTX_SLOTS or key == picks_module.VIDEO_MODEL or key.startswith(
         (picks_module.LORA_KIND_PREFIX, ltx_switch, ltx_strength))  # fmt: skip
-
-
-def select_ingredients_bundle(settings: Settings, *, disabled: frozenset[str] | None = None,
-                              picks: dict[str, str] | None = None, cast_loras: Iterable[str] = ()) -> SelectedBundle:
-    """The GPU bundle a scene that uses Ingredients renders on (Owner decision 2026-11-23).
-
-    The official (downloaded) LTX transformer, because Ingredients works only there (X5: the remix transformer pastes
-    the sheet's face panel in as an inset); every other slot exactly as :func:`select_bundle` adopts it (the text
-    encoder override included); the reference-sheet IC-LoRA fused. The app and the worker both select it here.
-    ``cast_loras``: the identity LoRAs of the segment's cast actors, fused too (:func:`with_cast`).
-    """
-    return select_bundle(settings, "ltx", disabled=disabled, reference_sheet=True, official_transformer=True,
-                         picks=picks, cast_loras=cast_loras)  # fmt: skip
 
 
 def launch_report(

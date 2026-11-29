@@ -18,13 +18,11 @@ from i_am_the_director_now.imagegen import detect, jobs, start_jobs, still
 from i_am_the_director_now.models import layout
 from i_am_the_director_now.models.manifest import (
     FLUX2_KLEIN,
-    LTX_INGREDIENTS,
     LTX_LICON,
     downloaded_place,
     fetch_command,
 )
 from i_am_the_director_now.models.reference_adapter import UNAVAILABLE_NO_ADAPTER
-from i_am_the_director_now.models.reference_sheet import UNAVAILABLE_NO_SHEET_LORA
 from i_am_the_director_now.models.resolver import select_bundle
 
 from . import imagegen_fakes as fakes
@@ -36,8 +34,9 @@ REPO = Path(__file__).resolve().parents[2]
 # The retired places, in any spelling a text could use: U5's top-level lora\ (lora\ltx-2.5\, lora\<image base>\,
 # .local\models\lora\) and I3's overrides\lora\.
 RETIRED = re.compile(r"(?i)(lora[\\/]+ltx-2\.5|overrides[\\/]+lora[\\/]|models[\\/]+lora[\\/]|lora[\\/]+<base>)")
-# Historical records that keep the words of their time (a migration never changes).
-HISTORICAL = {Path("src/i_am_the_director_now/persistence/migrations.py")}
+# Historical records that keep the words of their time (a migration never changes; W37's retired files are at the
+# places the app or I7 put them, the old LoRA slot included).
+HISTORICAL = {Path("src/i_am_the_director_now/persistence/migrations.py"), Path("src/i_am_the_director_now/models/retired.py")}
 
 
 def _docstring_ids(tree: ast.AST) -> set[int]:
@@ -55,7 +54,7 @@ COMMANDS = ("python", "bootstrap", "--bundle", "hf auth", ".venv", "restart the 
 
 def test_the_missing_system_loras_say_the_app_downloads_them_without_a_restart() -> None:
     """W16: identity hold asks to download its LoRA and uses it without a restart: no terminal command, no restart."""
-    for text in (UNAVAILABLE_NO_ADAPTER, UNAVAILABLE_NO_SHEET_LORA):
+    for text in (UNAVAILABLE_NO_ADAPTER,):
         assert not RETIRED.search(text), text
         assert "asks to download" in text and "without restarting the app" in text and "Put " not in text
         assert not any(c in text for c in COMMANDS), text
@@ -64,14 +63,14 @@ def test_the_missing_system_loras_say_the_app_downloads_them_without_a_restart()
     assert downloaded_place(LTX_LICON) == layout.place(layout.SYSTEM, layout.VIDEO, layout.LTX_BASE, layout.LORA,
                                                        LTX_LICON.name)  # fmt: skip
     assert UNAVAILABLE_NO_ADAPTER.startswith("No reference adapter is installed: ")
-    assert LTX_INGREDIENTS.gated and not LTX_LICON.gated
+    assert not LTX_LICON.gated
 
 
 def test_the_missing_image_models_say_the_app_downloads_them() -> None:
-    for text in (jobs.NO_MODEL, start_jobs.NO_IMAGE_MODEL, start_jobs.NO_T2I, still.NO_KLEIN, still.ONLY_QWEN):
+    for text in (start_jobs.NO_IMAGE_MODEL, start_jobs.NO_T2I, still.NO_KLEIN, still.ONLY_QWEN):
         assert not RETIRED.search(text), text
         assert "download" in text and not any(c in text for c in COMMANDS), text
-    for text in (jobs.NO_MODEL, start_jobs.NO_IMAGE_MODEL):  # the Owner's own image model has a place too
+    for text in (start_jobs.NO_IMAGE_MODEL,):  # the Owner's own image model has a place too
         assert r".local\models\overrides\image\<name>" + "\\" in text
     assert downloaded_place(FLUX2_KLEIN) == r".local\models\downloaded\image\flux2-klein-4b" + "\\"
 

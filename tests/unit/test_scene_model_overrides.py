@@ -22,7 +22,7 @@ import i_am_the_director_now.domain.scene_model as scene_models
 from i_am_the_director_now.domain import lora_bindings
 from i_am_the_director_now.domain import models_in_use as miu
 from i_am_the_director_now.models.overrides import OVERRIDE
-from i_am_the_director_now.models.resolver import select_bundle, select_ingredients_bundle
+from i_am_the_director_now.models.resolver import select_bundle
 
 from . import test_model_overrides as tmo
 from .test_api import BASE
@@ -116,7 +116,7 @@ def test_a_scene_of_an_earlier_build_names_no_model_and_stays_as_stored(models, 
     try:
         opening = rig.published(rt.submit_seed(rig.image, SEED))
         old = {"bundle_id": rig.launch.bundle_id, "model": "default", "ingredients": False, "wanted": True,
-               "reason": scene_models.NOT_INSTALLED}  # fmt: skip
+               "reason": NOT_INSTALLED}  # fmt: skip
         assert rt.store.set_scene_model(opening.epoch, old)
         with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as c:
             assert c.get("/").status_code == 200
@@ -126,18 +126,9 @@ def test_a_scene_of_an_earlier_build_names_no_model_and_stays_as_stored(models, 
         rt.close()
     model = _shown_model(shown)
     assert model["overrides"] is None and model["overrides_text"] is None and model["video_model"] is None
-    assert model["note"] == f"{scene_models.RELEASED_PREFIX}: {scene_models.NOT_INSTALLED}."
-    assert "default" not in model["note"] and "overrides" not in model["note"] and "renders on" not in model["note"]
+    assert model["note"] == f"{scene_models.RELEASED_PREFIX}: {NOT_INSTALLED}."
+    assert "default" not in model["note"] and "overrides" not in model["note"] and "rendered on" not in model["note"]
     assert model["bundle_id"] == rig.launch.bundle_id  # the id stays for the history's Details
-
-
-def test_an_ingredients_bundle_keeps_every_override_but_the_transformer(models) -> None:  # noqa: ANN001
-    tmo.write_safetensors(_video(models) / "transformer" / "remix.safetensors", tmo.STRUCTURES["transformer"], fill=3)
-    _text_encoder(models)
-    _plain_lora(models)
-    assert miu.scene_parts(select_bundle(models.settings, "ltx")) == (
-        "ltx-2.5", (("transformer", "remix.safetensors"), *PARTS))  # fmt: skip
-    assert miu.scene_parts(select_ingredients_bundle(models.settings)) == ("ltx-2.5", PARTS)
 
 
 def test_a_lora_downloaded_with_the_app_is_no_override() -> None:
@@ -150,22 +141,25 @@ def test_a_lora_downloaded_with_the_app_is_no_override() -> None:
     assert miu.part_label("lora:reference-sheet") == miu.KIND_LABELS["reference-sheet"] == "Ingredients IC-LoRA"
 
 
+# An earlier build's reason (I8), as its records hold it.
+NOT_INSTALLED = "the official LTX transformer is not installed or does not verify"
+
+
 def test_the_record_round_trips_and_its_notes_never_call_overrides_default() -> None:
     gpu = "ltx25-distilled@0123456789ab"
     plain = scene_models.SceneModel(gpu, scene_models.DEFAULT, False, video_model="ltx-2.5", overrides=PARTS)
     none = scene_models.SceneModel(gpu, scene_models.DEFAULT, False, video_model="ltx-2.5", overrides=())
-    released = scene_models.SceneModel(gpu, scene_models.DEFAULT, False, True, scene_models.NOT_INSTALLED,
-                                       "ltx-2.5", PARTS)  # fmt: skip
+    released = scene_models.SceneModel(gpu, scene_models.DEFAULT, False, True, NOT_INSTALLED, "ltx-2.5", PARTS)
     official = scene_models.SceneModel(gpu, scene_models.OFFICIAL, True, True, None, "ltx-2.5", PARTS)
     for model in (plain, none, released, official):
         assert scene_models.SceneModel.from_json(model.to_json()) == model
     assert scene_models.overrides_text(plain) == LISTED and scene_models.overrides_text(none) == ""
     assert scene_models.note(plain) is None and scene_models.note(none) is None
-    assert scene_models.note(released) == (f"{scene_models.RELEASED_PREFIX}: {scene_models.NOT_INSTALLED}. It renders "
+    assert scene_models.note(released) == (f"{scene_models.RELEASED_PREFIX}: {NOT_INSTALLED}. It rendered "
                                            f"on ltx-2.5 with your overrides: {LISTED}.")  # fmt: skip
     assert scene_models.note(scene_models.SceneModel(gpu, scene_models.DEFAULT, False, True, "why", "ltx-2.5", ())) == (
-        f"{scene_models.RELEASED_PREFIX}: why. It renders on the default model (ltx-2.5, no overrides).")
-    assert scene_models.note(official) == f"{scene_models.OFFICIAL_NOTE} It keeps your overrides: {LISTED}."
+        f"{scene_models.RELEASED_PREFIX}: why. It rendered on the default model (ltx-2.5, no overrides).")
+    assert scene_models.note(official) == f"{scene_models.OFFICIAL_NOTE} It kept your overrides: {LISTED}."
     # An earlier build's record: nothing listed (None, not an empty list), nothing claimed; an unreadable list too.
     old = {"bundle_id": gpu, "model": "default", "ingredients": False, "wanted": False, "reason": None}
     assert scene_models.SceneModel.from_json(old).overrides is None

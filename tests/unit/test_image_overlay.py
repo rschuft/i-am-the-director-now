@@ -64,9 +64,9 @@ def test_a_lora_only_override_folder_merges_onto_the_system_model_and_its_lora_i
     (lora,) = found.loras
     assert (lora.id, lora.family, lora.role, lora.source, lora.model) == ("t2i", "flux2-klein", "other", "override", KLEIN)
     assert lora.where == r".local\models\overrides\image\flux2-klein-4b\lora\t2i" and lora.move_to is None
-    chosen = found.choose(["flux2-klein"])
+    chosen = found.choose(["flux2-klein"], use=detect.GENERATE)
     assert [x.id for x in chosen.extra] == ["t2i"]  # on by default: an override LoRA is used when it is there
-    off = found.choose(["flux2-klein"], picks={detect.switch_key(lora): "off"})
+    off = found.choose(["flux2-klein"], picks={detect.switch_key(lora): "off"}, use=detect.GENERATE)
     assert off.extra == () and detect.switch_key(lora) == "lora-on:flux2-klein-4b:t2i"
 
 
@@ -76,8 +76,8 @@ def test_a_system_lora_of_no_known_role_stays_off_until_switched_on(tmp_path) ->
     fakes.klein_lora(klein / "lora")
     found = detect.scan_installed(models)
     (lora,) = found.loras
-    assert lora.source == "system" and found.choose(["flux2-klein"]).extra == ()
-    assert [x.id for x in found.choose(["flux2-klein"], picks={detect.switch_key(lora): "on"}).extra] == ["t2i"]
+    assert lora.source == "system" and found.choose(["flux2-klein"], use=detect.GENERATE).extra == ()
+    assert [x.id for x in found.choose(["flux2-klein"], picks={detect.switch_key(lora): "on"}, use=detect.GENERATE).extra] == ["t2i"]
 
 
 def test_a_partial_override_replaces_its_parts_and_inherits_the_rest(tmp_path) -> None:
@@ -122,7 +122,6 @@ def test_an_override_lora_replaces_the_system_lora_of_the_same_name(tmp_path) ->
     assert [(x.id, x.source) for x in found.loras] == [("angles", "override")]
     assert refused(found)[r".local\models\downloaded\image\qwen-image-edit-2511\lora\angles"] == (
         detect.REPLACED, r"replaced by the override .local\models\overrides\image\qwen-image-edit-2511\lora\angles")
-    assert found.choose(recipe.PREFERRED_FAMILIES).angle.source == "override"
 
 
 def test_an_incomplete_override_without_a_system_model_is_shown_and_not_used(tmp_path) -> None:
@@ -157,10 +156,10 @@ def test_override_models_come_first_so_the_first_found_prefers_an_override(tmp_p
     system(models, flux=False)  # the system's Qwen (the recipe's preferred family)
     fakes.image_slot(models / "overrides", qwen=False, lora=False)  # the Owner's klein
     found = detect.scan_installed(models)
-    assert [(m.id, m.source) for m in found.ranked_models(recipe.PREFERRED_FAMILIES)] == [(KLEIN, "override"),
+    assert [(m.id, m.source) for m in found.ranked_models(detect.FAMILY_ORDER)] == [(KLEIN, "override"),
                                                                                           (QWEN, "system")]
-    assert found.choose(recipe.PREFERRED_FAMILIES).model.id == KLEIN
-    assert found.choose(recipe.PREFERRED_FAMILIES, picks={"image-model": QWEN}).model.id == QWEN  # a pick still wins
+    assert found.choose(detect.FAMILY_ORDER).model.id == KLEIN
+    assert found.choose(detect.FAMILY_ORDER, picks={"image-model": QWEN}).model.id == QWEN  # a pick still wins
 
 
 # --- the old layouts: read, flagged ---------------------------------------------------------------------------------
@@ -179,7 +178,7 @@ def test_the_u5_layouts_are_read_and_flagged_with_their_place_in_the_overlay(tmp
         "angles": r".local\models\overrides\image\qwen-image-edit-2511\lora\angles"}  # fmt: skip
     t2i = next(x for x in found.loras if x.id == "t2i")
     assert found.choose(["flux2-klein"]).model.id == QWEN  # an override (old place) model comes first
-    klein = found.choose(["flux2-klein"], picks={"image-model": KLEIN})
+    klein = found.choose(["flux2-klein"], picks={"image-model": KLEIN}, use=detect.GENERATE)
     assert t2i.source == "override" and [x.id for x in klein.extra] == ["t2i"]
 
 
@@ -201,7 +200,7 @@ def test_an_old_top_level_image_folder_adds_to_a_lora_only_override_of_its_name(
     found = detect.scan_installed(models)
     (model,) = found.models
     assert model.move_to == r".local\models\overrides\image\flux2-klein-4b" and [x.id for x in found.loras] == ["t2i"]
-    assert [x.id for x in found.choose(["flux2-klein"]).extra] == ["t2i"]
+    assert [x.id for x in found.choose(["flux2-klein"], use=detect.GENERATE).extra] == ["t2i"]
 
 
 # --- FLUX.2 [klein] takes LoRAs --------------------------------------------------------------------------------------

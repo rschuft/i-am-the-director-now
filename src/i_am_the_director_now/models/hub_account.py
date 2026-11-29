@@ -1,8 +1,8 @@
 """The Hugging Face account this PC uses for the gated models, handled inside the app (W16c).
 
 The Owner's decision of 2026-11-27: "We don't need it in the setup instructions, which users often skip, if the app just
-supports the condition." Two repositories are gated: ``Lightricks/LTX-2.5`` (the video model, the length model, the dev
-transformer) and ``Lightricks/LTX-2.5-22b-IC-LoRA-Ingredients``.
+supports the condition." One repository is gated: ``Lightricks/LTX-2.5`` (the video model, the length model, the dev
+transformer). (Post-S13 W37 removed the second, ``Lightricks/LTX-2.5-22b-IC-LoRA-Ingredients``.)
 
 * **Access check** (:meth:`HubAccount.check_access`), before a download stages anything: is this PC signed in with a
   valid token (``whoami``), and has that account accepted each gated repository's license (``auth_check``)? The answer
@@ -25,7 +25,7 @@ from typing import Any, Protocol
 _log = logging.getLogger("i_am_the_director_now.models.hub_account")
 
 TOKENS_URL = "https://huggingface.co/settings/tokens"
-GATED_REPOS = ("Lightricks/LTX-2.5", "Lightricks/LTX-2.5-22b-IC-LoRA-Ingredients")
+GATED_REPOS = ("Lightricks/LTX-2.5",)
 TOKEN_MAX = 400
 
 OK = "ok"

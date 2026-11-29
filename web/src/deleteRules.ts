@@ -79,7 +79,7 @@ export function deleteNotes(p: DeletePreview): string[] {
     notes.push(`${plural(p.clears_waiting ?? 0, "waiting direction")} ${(p.clears_waiting ?? 0) === 1 ? "leaves" : "leave"} the queue with it.`);
   }
   if (p.kind === "all") {
-    notes.push("The cast, actors, trained LoRAs, reference sheets, settings and models are kept.");
+    notes.push("The cast, actors, trained LoRAs, settings and models are kept.");
   }
   if (p.in_use.files > 0) {
     notes.push(

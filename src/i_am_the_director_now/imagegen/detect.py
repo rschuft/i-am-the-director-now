@@ -1,4 +1,4 @@
-"""The image-edit models the user installed for reference sheets (stdlib only, header reads only).
+"""The image models installed for the starting images and the end-frame hold (stdlib only, header reads only).
 
 The layout (``models/layout.py``): an image-edit model lives in ``<tree>\\image\\<model>\\`` and its LoRAs inside it,
 in ``<tree>\\image\\<model>\\lora\\<name>\\`` (the model folder names the model the LoRA is for; a LoRA whose detected
@@ -21,9 +21,7 @@ override folders and flagged "move to <new path>".
     paired with the first one whose transformer has the same block count and width (:class:`ImageModel` ``pairs``);
   - a **LoRA** (every key ends in ``lora_A`` / ``lora_B`` (PEFT, the diffusers format) or ``lora_down`` /
     ``lora_up`` / ``alpha`` on the transformer's own module names, the format Lightning's LoRAs ship in): its family
-    from the modules it targets. Its *role*: a **camera-angle** LoRA by its model card's YAML tags (``camera-angles``
-    / ``multi-angle``; its ``<sks> <azimuth> <elevation> <distance>`` prompts the Qwen recipe uses,
-    ``imagegen/recipe.py``), or a **fast-sampling** (step-distilled) LoRA with its step count: from its header
+    from the modules it targets. Its *role*: a **fast-sampling** (step-distilled) LoRA with its step count: from its header
     metadata where present (``steps`` / ``num_inference_steps`` / ``distill_steps``), else by the file-name rule
     :data:`FAST_NAME`: the name contains Lightning, Turbo, Hyper or LCM **and** ``<N>steps`` /
     ``<N>-step`` gives N; or an **outpaint** LoRA, by its card's tags (``outpainting``) or, without a
@@ -53,7 +51,7 @@ from typing import Any
 
 from i_am_the_director_now.models.formats import FormatError, read_safetensors_header
 from i_am_the_director_now.models import layout
-from i_am_the_director_now.models.manifest import FLUX2_KLEIN, QWEN_IMAGE_EDIT
+from i_am_the_director_now.models.manifest import FLUX2_KLEIN
 
 LTX_FAMILY = layout.LTX_FAMILY
 # Where the Owner puts a LoRA or image model by hand, as the messages name it (from the layout, never
@@ -62,7 +60,6 @@ LTX_LORA_PLACE = layout.place(layout.OVERRIDE, layout.VIDEO, layout.LTX_BASE, la
 IMAGE_LORA_PLACE = layout.place(layout.OVERRIDE, layout.IMAGE, "<model>", layout.LORA, "<name>")
 OWN_IMAGE_MODEL_PLACE = layout.place(layout.OVERRIDE, layout.IMAGE, "<name>")
 KLEIN_LABEL = layout.BASES[FLUX2_KLEIN.name].label
-QWEN_EDIT_LABEL = layout.BASES[QWEN_IMAGE_EDIT.name].label
 # W16: the app downloads a missing system model, after asking, when an operation needs it (no terminal command).
 KLEIN_DOWNLOAD = f"the app downloads {KLEIN_LABEL}, after asking, when something needs it"
 IMAGE_MODEL_DOWNLOADS = (
@@ -81,7 +78,7 @@ IGNORED_NAMES = frozenset({".cache", ".gitattributes", "readme.md", "license.md"
 MODEL_PREFIXES = ("model.diffusion_model.", "diffusion_model.")
 LORA_PREFIXES = ("transformer.", "diffusion_model.", "base_model.model.")
 DIFFUSERS, SINGLE_FILE = "diffusers", "single-file"
-CAMERA_ANGLES, FAST_SAMPLING, OTHER_ROLE = "camera-angles", "fast-sampling", "other"
+FAST_SAMPLING, OTHER_ROLE = "fast-sampling", "other"
 # A green-border outpainting LoRA (fal's flux-2-klein-4B-outpaint-lora): applied by Fit's outpaint path
 # only, automatically, never by a switch (:func:`default_use`, :meth:`ImageModels.use_on`). Its role from its model
 # card's tags (``outpainting``) or, without a card, its file name (:data:`OUTPAINT_NAME`: the system download keeps
@@ -110,14 +107,16 @@ def lora_pick_key(family: str, role: str) -> str:
 # ``lora-on:<model>:<name>`` (U5/L6) stands for every use but Fit (NOT_CARRIED, Fit starts with its
 # default, look-changing LoRAs off, as the Owner decided), and with neither the default of its role and source
 # (:func:`default_use`).
-SHEETS, GENERATE, FIT, STILLS = "sheets", "generate", "fit", "stills"  # GENERATE / FIT: start_jobs' modes
-USES = (SHEETS, GENERATE, FIT, STILLS)
-USE_LABELS = {SHEETS: "Reference sheets", GENERATE: "Generate", FIT: "Fit", STILLS: "Hold stills"}
-# The families whose job serves a use: the sheets and Fit take either (recipe.PREFERRED_FAMILIES /
-# start_jobs.FIT_FAMILIES), Generate only a family that makes a picture from words (start_jobs.T2I_FAMILIES), the
-# end-frame hold's stills only FLUX.2 [klein] (imagegen/still.py: Qwen does not fit beside the LTX worker).
-USE_FAMILIES = {SHEETS: ("qwen-image-edit", "flux2-klein"), GENERATE: ("flux2-klein",),
-                FIT: ("qwen-image-edit", "flux2-klein"), STILLS: ("flux2-klein",)}  # fmt: skip
+# Post-S13 W37 removed the reference sheets' use ("sheets"): a stored switch for it is dropped by migration 24.
+GENERATE, FIT, STILLS = "generate", "fit", "stills"  # GENERATE / FIT: start_jobs' modes
+USES = (GENERATE, FIT, STILLS)
+USE_LABELS = {GENERATE: "Generate", FIT: "Fit", STILLS: "Hold stills"}
+# The image-edit families in "first found" order when nothing is picked (Fit's, start_jobs.FIT_FAMILIES).
+FAMILY_ORDER = ("qwen-image-edit", "flux2-klein")
+# The families whose job serves a use: Fit takes either (start_jobs.FIT_FAMILIES), Generate only a family that makes a
+# picture from words (start_jobs.T2I_FAMILIES), the end-frame hold's stills only FLUX.2 [klein] (imagegen/still.py:
+# Qwen does not fit beside the LTX worker).
+USE_FAMILIES = {GENERATE: ("flux2-klein",), FIT: ("qwen-image-edit", "flux2-klein"), STILLS: ("flux2-klein",)}
 # The uses the old single switch is NOT carried to (read or written): Fit keeps its
 # default (:func:`default_use`) until a ``lora-use:...:fit`` switch is set.
 NOT_CARRIED = frozenset({FIT})
@@ -218,7 +217,7 @@ class ImageLora:
 
     id: str
     family: str
-    role: str  # CAMERA_ANGLES | FAST_SAMPLING | OTHER_ROLE
+    role: str  # FAST_SAMPLING | OTHER_ROLE | OUTPAINT
     path: str
     sha256: str | None  # recorded by the Hugging Face download (its LFS ETag), not re-hashed
     revision: str | None
@@ -244,20 +243,19 @@ class ImageLora:
 
 @dataclass(frozen=True)
 class Chosen:
-    """What a sheet uses: the model, its camera-angle LoRA and its fast-sampling LoRA (each optional)."""
+    """What an image job uses: the model and its fast-sampling LoRA (optional)."""
 
     model: ImageModel
-    angle: ImageLora | None = None
     fast: ImageLora | None = None
     notes: tuple[str, ...] = ()  # what the Owner's picks changed (a pick gone: the first found)
     extra: tuple[ImageLora, ...] = ()  # LoRAs of no known role that are on (L8: for ``use``)
-    use: str = SHEETS  # the use the LoRAs were chosen for
+    use: str = FIT  # the use the LoRAs were chosen for
     skipped: tuple[tuple[str, str], ...] = ()  # (id, why) of every LoRA of the model not used
     outpaint: ImageLora | None = None  # Fit's outpaint LoRA (start_jobs.choose_for only)
 
     @property
     def applied(self) -> tuple[ImageLora, ...]:
-        return tuple(x for x in (self.angle, self.fast, *self.extra, self.outpaint) if x is not None)
+        return tuple(x for x in (self.fast, *self.extra, self.outpaint) if x is not None)
 
 
 @dataclass(frozen=True)
@@ -347,7 +345,7 @@ class ImageModels:
 
     def lora_candidates(self, family: str, role: str, fast_steps: Iterable[int] = (),
                         picks: Mapping[str, str] | None = None, model: ImageModel | None = None,
-                        use: str = SHEETS) -> list[ImageLora]:  # fmt: skip
+                        use: str = FIT) -> list[ImageLora]:  # fmt: skip
         """A family's (or ``model``'s) LoRAs of one role in "first found" order: override LoRAs first,
         a fast-sampling LoRA by the recipe's step order (``fast_steps``; others after), then case-insensitive name
         order. One that is off for ``use`` (:meth:`use_on`) is no candidate."""
@@ -360,9 +358,9 @@ class ImageModels:
                                             else len(steps), x.id.lower(), x.id))  # fmt: skip
 
     def choose(self, order: Iterable[str], fast_steps: Iterable[int] = (),
-               picks: Mapping[str, str] | None = None, use: str = SHEETS) -> Chosen | None:  # fmt: skip
-        """What a job of ``use`` uses (a sheet by default): the first installed family in ``order``
-        (then any), its camera-angle LoRA, the first installed fast-sampling LoRA of that family whose step count is
+               picks: Mapping[str, str] | None = None, use: str = FIT) -> Chosen | None:  # fmt: skip
+        """What a job of ``use`` uses (Fit by default): the first installed family in ``order``
+        (then any), the first installed fast-sampling LoRA of that family whose step count is
         in ``fast_steps`` (in that order) and its LoRAs of no known role, each only when it is on for ``use``
         (:meth:`use_on`); every other LoRA of the model is in ``skipped`` with the reason.
 
@@ -385,9 +383,8 @@ class ImageModels:
                 why = next((r.reason for r in self.rejected if r.id == wanted), "it is not installed any more")
                 notes.append(f"the picked image model {wanted} is not usable ({why}); using {model.id}, the first found")
         chosen: dict[str, ImageLora | None] = {}
-        for role in (CAMERA_ANGLES, FAST_SAMPLING):
-            options = self.lora_candidates(model.family, role, fast_steps if role == FAST_SAMPLING else (), picks, model,
-                                           use)  # fmt: skip
+        for role in (FAST_SAMPLING,):
+            options = self.lora_candidates(model.family, role, fast_steps, picks, model, use)
             pick = picks.get(lora_pick_key(model.family, role))
             lora = options[0] if options else None
             if pick is not None and (lora is None or pick != lora.id):
@@ -402,7 +399,7 @@ class ImageModels:
             chosen[role] = lora
         own = sorted(self.loras_of(model), key=lambda x: (x.source != layout.OVERRIDE, x.id.lower(), x.id))
         extra = tuple(x for x in own if x.role == OTHER_ROLE and self.use_on(picks, x, use))
-        used = {id(x) for x in (chosen[CAMERA_ANGLES], chosen[FAST_SAMPLING], *extra) if x is not None}
+        used = {id(x) for x in (chosen[FAST_SAMPLING], *extra) if x is not None}
         skipped = []
         for x in own:
             if id(x) in used:
@@ -416,12 +413,11 @@ class ImageModels:
                 other = chosen.get(x.role)
                 why = f"another {ROLE_WORDS.get(x.role, x.role)} LoRA is used ({other.id if other else 'none'})"
             skipped.append((x.id, why))
-        return Chosen(model, with_app_strength(chosen[CAMERA_ANGLES], picks),
-                      with_app_strength(chosen[FAST_SAMPLING], picks), tuple(notes),
+        return Chosen(model, with_app_strength(chosen[FAST_SAMPLING], picks), tuple(notes),
                       tuple(with_app_strength(x, picks) for x in extra), use, tuple(skipped))  # fmt: skip
 
 
-ROLE_WORDS = {CAMERA_ANGLES: "camera-angle", FAST_SAMPLING: "fast-sampling", OTHER_ROLE: "other", OUTPAINT: "outpaint"}
+ROLE_WORDS = {FAST_SAMPLING: "fast-sampling", OTHER_ROLE: "other", OUTPAINT: "outpaint"}
 
 
 def with_app_strength(lora: ImageLora | None, picks: Mapping[str, str] | None) -> ImageLora | None:
@@ -460,9 +456,8 @@ def default_use(lora: ImageLora, use: str) -> tuple[bool, str]:
     * no known role, an override (the Owner's own): on for every use but Fit ("can go on every request unless
       performing outpaint"; "Fit defaults to loras off but allows the user to toggle it on");
     * no known role, a system LoRA: off everywhere until switched on;
-    * camera-angle: the reference sheets' views only (it turns the view; Fit keeps the photo's);
-    * fast-sampling: where the recipe used it before L8, the reference sheets and Fit (Lightning-8 with Qwen); the
-      steps follow the LoRA actually applied (``recipe.sampling``);
+    * fast-sampling: where the recipe used it before L8, Fit (Lightning-8 with Qwen); the steps follow the LoRA
+      actually applied (``recipe.sampling``);
     * outpaint: off for every use and never switched; Fit's outpaint path applies it itself."""
     if lora.role == OUTPAINT:
         return False, OUTPAINT_WHY
@@ -472,12 +467,9 @@ def default_use(lora: ImageLora, use: str) -> tuple[bool, str]:
         if use == FIT:
             return False, "Fit keeps the photo's look, so a LoRA that changes the look is off for Fit"
         return True, "the Owner's own (override) LoRA goes on every request but Fit"
-    if lora.role == CAMERA_ANGLES:
-        return (use == SHEETS), ("it turns the view for the reference sheets' views" if use == SHEETS else
-                                 "it turns the view: used for the reference sheets' views only")  # fmt: skip
     if lora.role == FAST_SAMPLING:
-        return (use in (SHEETS, FIT)), ("fast sampling, as the recipe runs this use" if use in (SHEETS, FIT) else
-                                        "this use runs at the model's full steps")  # fmt: skip
+        return (use == FIT), ("fast sampling, as the recipe runs this use" if use == FIT else
+                              "this use runs at the model's full steps")  # fmt: skip
     return False, "a LoRA of no known role"
 
 
@@ -587,7 +579,7 @@ def diffusers_model(name: str, index: tuple[Path, str] | None, parts: Mapping[st
     pipeline = str(data.get("_class_name", ""))
     family = manifest.get("family") or PIPELINE_FAMILY.get(pipeline)
     if family is None:
-        raise ImageModelRejected(f"its pipeline {pipeline or 'unknown'} is not one the app can run for reference sheets "
+        raise ImageModelRejected(f"its pipeline {pipeline or 'unknown'} is not one the app can run "
                                  f"(supported: {', '.join(PIPELINE_FAMILY)})")  # fmt: skip
     fam = FAMILIES[family]
     if pipeline not in fam.pipelines:
@@ -678,8 +670,8 @@ OUTPAINT_WHY = "applied automatically by Fit's outpaint only (green borders), ne
 
 
 def card_role(folder: Path) -> str:
-    """A LoRA's role from its model card's YAML front matter tags (``README.md``): camera-angle, or
-    outpaint; else :data:`OTHER_ROLE`."""
+    """A LoRA's role from its model card's YAML front matter tags (``README.md``): outpaint, else :data:`OTHER_ROLE`
+    (a camera-angle card's LoRA, the reference sheets' role until W37, is one of no known role)."""
     for name in ("README.md", "readme.md"):
         path = folder / name
         if not path.is_file():
@@ -692,8 +684,6 @@ def card_role(folder: Path) -> str:
             return OTHER_ROLE
         front = text.split("---", 2)[1] if text.count("---") >= 2 else ""
         tags = {line.strip()[2:].strip().lower() for line in front.splitlines() if line.strip().startswith("- ")}
-        if tags & {"camera-angles", "multi-angle", "multiple-angles"}:
-            return CAMERA_ANGLES
         return OUTPAINT if tags & OUTPAINT_TAGS else OTHER_ROLE
     return OTHER_ROLE
 

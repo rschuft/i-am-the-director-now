@@ -1,7 +1,7 @@
 // The cast as the scene pickers see it: one shared copy for the starting image's Cast row and the
 // References panel's "Actor from the cast". Before, each picker read /api/cast once when it mounted, so an actor
 // created (or first cropped) in the Cast while a picker was on screen never appeared in it. Now the Cast screen
-// publishes every view it reads (an actor added, deleted, cropped or trained, a sheet accepted), the app re-reads it
+// publishes every view it reads (an actor added, deleted, cropped or trained), the app re-reads it
 // when the Cast closes or the loaded LoRAs change, and every picker re-renders from this copy.
 import { useEffect, useState } from "react";
 import { fetchCast, type CastActor } from "./api";

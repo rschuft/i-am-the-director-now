@@ -238,39 +238,6 @@ MSR_FACE_SHEET_VIEWS = 3
 # time of that next segment over a warm one (docs/build-provenance.md "Identity hold").
 MEASURED_HOLD_SWITCH_S = 60
 
-# --- Identity hold: IC-LoRA Ingredients reference sheet ------------------------------------
-# With identity hold on through the Ingredients mechanism (Lightricks' LTX-2.5 IC-LoRA Ingredients, a LoRA of kind
-# "reference-sheet", models/reference_sheet.py), the render is conditioned on ONE composite reference sheet built from
-# the revision's references (media/reference_sheet.py: per subject a face close-up and the full image, the
-# background, on black, no text, at the output size), supplied as a static video: the still repeated over the
-# render's frames and encoded by upstream's IC-LoRA reference path (iclora_utils
-# append_ic_lora_reference_video_conditionings -> VideoConditionByReferenceLatent: clean tokens at the SAME
-# space/time coordinates as the target), in both stages. The LoRA is fused into the whole identity-hold bundle (as
-# for MSR), so the reference rides stage 2 too: upstream ICLoraPipeline's --stage-2-ic-lora layout (its default
-# keeps stage 2 plain, which would need a second, unfused transformer in RAM). The motion prefix, the seam residual
-# and the scene reference guide are unchanged. The prompt is the card's two parts: "Reference sheet: ...
-# Generated video: ...". Values: the model card (strength 1.0, downscale factor 1, the sheet looped to the clip).
-INGREDIENTS_STRENGTH = 1.0  # the reference tokens' conditioning strength (clean tokens)
-# Frames of the static reference video: None = the whole render (the sheet looped to the clip length, the card's
-# rule); an int N = only the first N frames' coordinates (the trained 121-frame bucket).
-INGREDIENTS_REFERENCE_FRAMES: int | None = None
-INGREDIENTS_PROMPT_CONVENTION = "ingredients-two-part-v1"
-# The deterministic face close-up of a subject panel (no face detection in the app): a square crop, side
-# FACE_CROP_FRACTION of the image height (at most its width), horizontally centred, from the top edge.
-SHEET_FACE_CROP_FRACTION = 0.6
-# How the app offers the mechanism, decided by its measurement (docs/build-provenance.md "Identity hold through IC-LoRA
-# Ingredients"). INGREDIENTS_OFFERED False: an installed reference-sheet LoRA is reported unavailable
-# with INGREDIENTS_WITHHELD, never fused and never chosen. INGREDIENTS_EXPERIMENTAL: offered, labelled experimental,
-# with INGREDIENTS_CAVEAT under the switch. INGREDIENTS_PREFERRED: the mechanism identity hold uses when both are
-# installed and the Owner never chose (else MSR).
-INGREDIENTS_OFFERED = True
-INGREDIENTS_EXPERIMENTAL = True
-INGREDIENTS_PREFERRED = False
-INGREDIENTS_WITHHELD = ("Identity hold through a reference sheet (IC-LoRA Ingredients) is not offered: it has not "
-                        "passed its measurement.")
-INGREDIENTS_CAVEAT = ("Experimental, off by default: tested only with one photo per person, the renders copied the "
-                      "sheet's panel layout instead of using it as a reference.")
-
 # --- Hold opening look ----------------------------------------------------------------------
 # A request's optional ``tone_hold`` names the scene's anchor look (media/tone.py: global CIELAB statistics of the
 # upload, or of the last frame of the latest segment that carried out a requested lighting change); the worker maps
@@ -320,8 +287,10 @@ LORA_DITHER_SEED = 20261119
 # S14: on an NVFP4 transformer (kept 4-bit, inference/nvfp4.py) nothing is fused: every LoRA is applied at run time,
 # W x + B A x, by a forward hook on each Linear it targets. Its identity entry says so (a bundle id of its own).
 LORA_RUNTIME_RULE = "iatdn-runtime-v1"
-LORA_MAX = 4  # one reference adapter, one reference-sheet IC-LoRA + two identity LoRAs
-LORA_MAX_PER_KIND = {"reference-adapter": 1, "reference-sheet": 1, "identity": 2}
+# At most 4 LoRAs load: one reference adapter and two identity LoRAs; plain video LoRAs count only towards the 4. (The
+# 4 once counted a reference-sheet IC-LoRA too, Ingredients, removed in post-S13 W37; the total was kept.)
+LORA_MAX = 4
+LORA_MAX_PER_KIND = {"reference-adapter": 1, "identity": 2}
 LORA_STRENGTH_RANGE = (-10.0, 10.0)  # W12b: a manifest.toml strength, as the app's (models/picks.py)
 
 # Default-size profile (a scene at another size uses profile_for(mode, width, height)).

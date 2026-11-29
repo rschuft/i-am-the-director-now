@@ -45,8 +45,7 @@ def register(app: FastAPI, context: RouteContext) -> None:
                     start_image: str | None = None, download: bool | None = None,
                     face_only_actors: list[str] | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip
         """W16: a new scene asks first for the models it needs (the length model, the image model when it preserves
-        styling, the official transformer for Ingredients); a yes starts the scene after the download, a no starts it
-        without (10 s segments; not held) or, for the official transformer, does not start it."""
+        styling); a yes starts the scene after the download, a no starts it without (10 s segments; not held)."""
         rt = runtime()
         gates = []
         if hasattr(rt, "length_gate"):
@@ -57,16 +56,15 @@ def register(app: FastAPI, context: RouteContext) -> None:
                 # W17: an opening with words and the director on is directed.
                 directed = bool(prompt and prompt.strip()) and not direct
                 gates = [rt.video_model_gate(), rt.director_gate(directed), rt.length_gate(new_scene=True),
-                         rt.hold_gate(hold), rt.scene_model_gate(), rt.detection_gate(faces)]  # fmt: skip
+                         rt.hold_gate(hold), rt.detection_gate(faces)]  # fmt: skip
             except SubmissionRejected as exc:
                 return 409, {"detail": str(exc)}
         if download is False and gates:
             ops = declined_ops(rt.needed_offer(gates))
             if dl.DIRECTOR in ops:  # W17: its opening is directed: without the director it does not start
                 return 409, {"detail": dl.DIRECTOR_DECLINED["scene"]}
-            for op in (dl.VIDEO, dl.SCENE_MODEL):  # without these models the scene does not start
-                if op in ops:
-                    return 409, {"detail": dl.OPERATIONS[op].no}
+            if dl.VIDEO in ops:  # without the video model the scene does not start
+                return 409, {"detail": dl.OPERATIONS[dl.VIDEO].no}
             if dl.LENGTH in ops:
                 rt.decline_length(None)
             if dl.HOLD in ops:
@@ -77,7 +75,6 @@ def register(app: FastAPI, context: RouteContext) -> None:
         if gates and rt.needed_offer(gates) is not None:
             def start_later() -> None:  # after the download (the models are there now)
                 rt.rearm_detector()
-                rt.reselect_for_scene_model()
                 status, body = start_seed(image, prompt, direct, references, actors, hold, frame, start_image,
                                           face_only_actors)  # fmt: skip
                 if status >= 400:

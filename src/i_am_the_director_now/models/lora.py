@@ -2,7 +2,7 @@
 
 Layout: one folder per LoRA in its video model's ``lora\\`` (:mod:`.layout`, :mod:`.containment`):
 ``.local\\models\\overrides\\video\\ltx-2.5\\lora\\<id>\\`` for the Owner's,
-``.local\\models\\downloaded\\video\\ltx-2.5\\lora\\<id>\\`` for the app's own system downloads (Ingredients, Licon MSR
+``.local\\models\\downloaded\\video\\ltx-2.5\\lora\\<id>\\`` for the app's own system download (Licon MSR
 V2); the earlier places, U5's
 ``.local\\models\\lora\\ltx-2.5\\<id>\\`` and I3's ``.local\\models\\overrides\\lora\\<id>\\``, keep working, flagged
 "move to". A folder holds exactly one
@@ -11,15 +11,14 @@ in the folder (its id is the file name without the extension)::
 
     base_model = "LTX-2.5 distilled"   # reported as declared, never verified
     strength = 0.8                       # the total multiplier, -10..10 (0 = loaded, no effect)
-    kind = "identity"                    # "identity" | "reference-adapter" | "reference-sheet"
+    kind = "identity"                    # "identity" | "reference-adapter"
     trigger = "ohwx man"                 # the word the LoRA was trained on
     source = "https://..."               # provenance
     notes = "..."                        # free text
 
 **Detection** (the manifest became optional, :func:`detect`). Every value the manifest does not give
 is read from the file's safetensors header: the ``kind`` (``reference-adapter`` when it carries the MSR
-``reference_slot_embedding`` tensors; ``reference-sheet`` when its metadata has ``reference_downscale_factor``, as
-Lightricks' IC-LoRAs do; otherwise ``identity`` when it holds LoRA factor pairs only: without a manifest ``kind`` and
+``reference_slot_embedding`` tensors; otherwise ``identity`` when it holds LoRA factor pairs only: without a manifest ``kind`` and
 not trained, a plain video LoRA, :func:`plain_lora`), the ``base_model`` (metadata
 ``iatdn.base_model``, ``modelspec.architecture``, ``ss_base_model_version``, ``model_version``,
 ``ss_sd_model_name``; else "not declared") and the ``trigger`` (``iatdn.trigger``, ``modelspec.trigger_phrase``,
@@ -29,12 +28,14 @@ the most frequent tag of kohya's ``ss_tag_frequency``, or kohya's ``<repeats>_<t
 the file and what is missing. The app never writes into the override folders: what was detected is reported with
 its evidence (:attr:`LoraIdentity.detected`) and recorded in the app's own database (``lora_detections``).
 
-At most :data:`~..inference.recipe.LORA_MAX` LoRAs load: one reference adapter, one reference-sheet IC-LoRA
-(``models/reference_sheet.py``) and two actor (identity) LoRAs (``recipe.LORA_MAX_PER_KIND``); a plain video LoRA
-counts only towards the total. Folders
+At most :data:`~..inference.recipe.LORA_MAX` LoRAs load: one reference adapter and two actor (identity) LoRAs
+(``recipe.LORA_MAX_PER_KIND``); a plain video LoRA counts only towards the total. Folders
 are taken in name order; one over a limit, or one that fails a check, is refused with its reason and the app
-starts without it. A reference-sheet LoRA is an ordinary factor-pair file (no extra tensors); like a reference
-adapter it is fused only into the identity-hold bundle that uses it (``resolver.select_bundle``).
+starts without it.
+
+**An IC-LoRA reference sheet** (Lightricks' Ingredients: metadata ``reference_downscale_factor``, or a manifest
+``kind = "reference-sheet"``) is refused with :data:`RETIRED_IC_LORA` since post-S13 W37 removed it from identity hold:
+it is never loaded, so never fused into every render as a plain video LoRA would be.
 
 Formats (decided from the safetensors header; no weights are read):
 
@@ -77,8 +78,11 @@ LORA_SLOT = "lora"
 TRAINED_DIR = "trained"  # models.layout.TRAINED: overrides\video\<model>\trained\<actor-n>\
 LORA_DIR_ENV = "IATDN_LORA_DIR"  # test seam: one LTX LoRA folder in place of all (overrides.ltx_lora_folders)
 MANIFEST_NAME = "manifest.toml"
-IDENTITY, REFERENCE_ADAPTER, REFERENCE_SHEET = "identity", "reference-adapter", "reference-sheet"
-KINDS = (IDENTITY, REFERENCE_ADAPTER, REFERENCE_SHEET)
+IDENTITY, REFERENCE_ADAPTER = "identity", "reference-adapter"
+KINDS = (IDENTITY, REFERENCE_ADAPTER)
+RETIRED_SHEET_KIND = "reference-sheet"  # an IC-LoRA reference sheet (Ingredients): refused since W37
+RETIRED_IC_LORA = ("is an IC-LoRA reference sheet (Lightricks' Ingredients), which the app no longer uses (removed on "
+                   "2026-11-29: identity hold uses the MSR reference adapter): it is not loaded; delete its folder")
 _REQUIRED = ("base_model", "strength", "kind")  # required in older manifests; now detected when absent
 _ALLOWED = {*_REQUIRED, "trigger", "source", "notes"}
 DEFAULT_STRENGTH = 1.0
@@ -335,6 +339,8 @@ def read_lora_manifest(path: Path) -> dict[str, Any]:
             raise LoraRejected(f"manifest.toml strength must be a number in {low:g}..{high:g}, not {strength!r}")
         if not low <= strength <= high:
             raise LoraRejected(f"manifest.toml strength {strength:g} is outside {low:g}..{high:g}")
+    if data.get("kind") == RETIRED_SHEET_KIND:
+        raise LoraRejected(RETIRED_IC_LORA)
     if "kind" in data and data["kind"] not in KINDS:
         raise LoraRejected(f"manifest.toml kind {data['kind']!r} is not one of {', '.join(KINDS)}")
     for key in ("trigger", "source", "notes"):
@@ -418,6 +424,8 @@ def detect(header: SafetensorsHeader, manifest: dict[str, Any] | None = None) ->
     names = list(header.tensors)
     slot = [n for n in names if MSR_SLOT_MARK in n]
     extras = [n for n in names if not n.endswith(FACTOR_SUFFIXES)]
+    if manifest.get("kind") == RETIRED_SHEET_KIND:
+        raise LoraRejected(RETIRED_IC_LORA)
     if "kind" in manifest:
         kind, evidence["kind"] = manifest["kind"], "manifest.toml"
     elif not any(n.endswith(FACTOR_SUFFIXES) for n in names):
@@ -426,12 +434,11 @@ def detect(header: SafetensorsHeader, manifest: dict[str, Any] | None = None) ->
     elif slot:
         kind, evidence["kind"] = REFERENCE_ADAPTER, f"{len(slot)} reference_slot_embedding tensors (an MSR reference adapter)"
     elif SHEET_METADATA in metadata:
-        kind, evidence["kind"] = REFERENCE_SHEET, f"header metadata {SHEET_METADATA} (an IC-LoRA reference sheet)"
+        raise LoraRejected(RETIRED_IC_LORA)
     elif extras:
         raise LoraRejected(
             f"has {len(extras)} non-LoRA tensor(s) (e.g. {extras[0]}) but no reference_slot_embedding tensors, so its "
-            "kind cannot be told; add a manifest.toml with kind = \"identity\" | \"reference-adapter\" | "
-            "\"reference-sheet\""
+            "kind cannot be told; add a manifest.toml with kind = \"identity\" | \"reference-adapter\""
         )
     else:
         kind, evidence["kind"] = IDENTITY, "LoRA factor pairs only, no reference metadata, no role declared"
@@ -679,7 +686,7 @@ def apply_limits(
 
     ``already``: LoRAs loaded first elsewhere (they count towards the limits; their ids cannot be taken again).
     ``picks``: kind -> the candidate name the Owner picked for a kind that loads once (the reference
-    adapter, the reference-sheet LoRA): it takes the kind's place when it passed its checks; otherwise, and with no
+    adapter): it takes the kind's place when it passed its checks; otherwise, and with no
     pick, the first found (the candidates' order) does. The LoRAs load in the candidates' order either way.
     """
     picks = dict(picks or {})

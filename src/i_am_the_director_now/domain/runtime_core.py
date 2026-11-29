@@ -60,7 +60,6 @@ from i_am_the_director_now.media.gc import CEILING_BYTES, MediaReclaimer
 from i_am_the_director_now.media.hold_stills import HoldStills
 from i_am_the_director_now.media.leases import Lease, LeaseBook, from_iso_utc, iso_utc
 from i_am_the_director_now.models.reference_adapter import UNAVAILABLE_NO_ADAPTER
-from i_am_the_director_now.models.reference_sheet import UNAVAILABLE_NO_SHEET_LORA
 from i_am_the_director_now.persistence.recovery import RecoveryReport, recover
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 from i_am_the_director_now.steering.director import DirectorResult
@@ -99,13 +98,9 @@ class SceneRuntime(
         reference_adapter_note: str | None = None,
         hold_bundles: Mapping[Any, str] | None = None,
         identity_loras: Sequence[IdentityLora] = (),
-        reference_sheet: Any = None,
-        reference_sheet_note: str | None = None,
         cast: Any = None,
         reselect: Callable[[], GpuSelection] | None = None,
         stills: Any = None,
-        official_check: Callable[[str], str | None] | None = None,
-        official_note: str | None = None,
         fixed_length: int | None = None,
         cast_bundles: Mapping[str, Mapping[tuple[str, ...], str]] | None = None,
     ) -> None:
@@ -125,11 +120,8 @@ class SceneRuntime(
         # Actor LoRA training (training.jobs.TrainingRunner, set by start_scene_runtime) and what it
         # needs: the models re-selected after a LoRA was trained, and new renders refused while it trains.
         self.training: Any = None
-        # The actors' reference sheets (imagegen.jobs.SheetRunner, set by start_scene_runtime); it pauses
-        # rendering like a training does, and the two never run together.
-        self.sheets: Any = None
         # The starting image's Fit and Generate jobs (imagegen.start_jobs.StartImageRunner, set by
-        # start_scene_runtime); the third GPU job of that kind: it pauses rendering and excludes the other two.
+        # start_scene_runtime); a GPU job like a training: it pauses rendering, and the two never run together.
         self.start_images: Any = None
         # W16: the app's model downloads (models.downloads.ModelDownloads, set by start_scene_runtime; None in rigs:
         # nothing is asked) and a No to the length model given for the next scene (its first epoch).
@@ -167,25 +159,16 @@ class SceneRuntime(
             f"Reference adapter {reference_adapter.id} (Licon MSR) is loaded." if reference_adapter is not None
             else UNAVAILABLE_NO_ADAPTER
         )  # fmt: skip
-        # The launch's usable reference-sheet IC-LoRA (models.reference_sheet.ReferenceSheetInfo) or None
-        # with the plain reason: identity hold's Ingredients mechanism.
-        self.reference_sheet = reference_sheet
-        self.reference_sheet_note = reference_sheet_note or (
-            f"Reference-sheet IC-LoRA {reference_sheet.id} (Ingredients) is loaded." if reference_sheet is not None
-            else UNAVAILABLE_NO_SHEET_LORA
-        )  # fmt: skip
-        self._sheets = sheets.SheetCache.for_media(media)
+        self._sheets = sheets.SheetCache.for_media(media)  # W34's face sheets
         stored_preferences = self.store.load_preferences()
         stored = stored_preferences.get(refs.IDENTITY_HOLD_KEY)
         self._identity_hold = stored if isinstance(stored, bool) else refs.IDENTITY_HOLD_DEFAULT
-        stored = stored_preferences.get(refs.IDENTITY_HOLD_MECHANISM_KEY)
-        self._hold_mechanism = stored if stored in refs.HOLD_MECHANISMS else None
         stored = stored_preferences.get(tones.PREFERENCE_KEY)  # hold opening look
         self._tone_hold = stored if isinstance(stored, bool) else tones.DEFAULT
         stored = stored_preferences.get(SPLIT_PREFERENCE_KEY)  # split directions into parts
         self._split = stored if isinstance(stored, bool) else SPLIT_DEFAULT
-        # The GPU bundle per identity-hold state: False = off (the launch bundle), "msr" / "ingredients" = that
-        # mechanism's bundle (True is accepted for "msr", the I5b form).
+        # The GPU bundle per identity-hold state: False = off (the launch bundle), "msr" = the MSR identity-hold
+        # bundle (True is accepted for "msr", the I5b form).
         self.hold_bundles = None if hold_bundles is None else {
             (refs.MECHANISM_MSR if k is True else k): v for k, v in hold_bundles.items()}
         # The identity LoRAs this launch loaded, what subjects can be bound to.
@@ -196,18 +179,13 @@ class SceneRuntime(
         # The identity LoRAs the cast's actors are given (the rest are fused into every render).
         self._actor_loras: frozenset[tuple[str, str]] = frozenset()
         self._actor_loras = self._actor_loras_now()
-        # Why the official-transformer (Ingredients) bundle could not be selected at launch (None: it was,
-        # or no reference-sheet LoRA is offered), the scene-start check that it still verifies (``official_check(
-        # bundle_id)``: None, or why not), and the current scene's bundle choice (restored with the scene).
-        self.official_note = official_note
-        self._official_check = official_check
+        # The current scene's bundle record (restored with the scene).
         self._scene_model: scene_models.SceneModel | None = self._restored_scene_model()
         if self.hold_bundles is not None:
             keys = set(self.hold_bundles)
-            if False not in keys or not keys <= {False, *refs.HOLD_MECHANISMS} \
-                    or gpu_bundle_id != self.hold_bundles[False]:
-                raise ValueError("hold_bundles names the plain bundle (False, the launch bundle) and each mechanism's "
-                                 "hold bundle (True or 'msr', 'ingredients')")
+            if False not in keys or not keys <= {False, refs.MECHANISM_MSR} or gpu_bundle_id != self.hold_bundles[False]:
+                raise ValueError("hold_bundles names the plain bundle (False, the launch bundle) and the identity-hold "
+                                 "bundle (True or 'msr')")
             gpu_bundle_id = self._scene_target()
             select = getattr(renderer, "select", None)
             if select is not None:
@@ -266,14 +244,12 @@ class SceneRuntime(
         self.lease_reconciliation = {**pruned, "restored_browser": live}
         self.gc_startup = self._collect("startup", startup=True)
 
-        # The GPU lane's early work. ``_prepare_bundle``: (bundle id, why) the idle worker should serve
-        # before the next render needs it (a scene that will use another bundle); ``_prepare_klein``: (width, height,
-        # why) to load the image model for while the GPU is idle (a Hold switch turned on). Each is done once, on the
-        # GPU lane, when nothing blocks it (:meth:`_prepare_blockers`), and replaced by a newer intent.
-        self._prepare_bundle: tuple[str, str] | None = None
+        # The GPU lane's early work: ``_prepare_klein``: (width, height, why) to load the image model for while the
+        # GPU is idle (a Hold switch turned on). It is done once, on the GPU lane, when nothing blocks it
+        # (:meth:`_prepare_blockers`), and replaced by a newer intent.
         self._prepare_klein: tuple[int, int, str] | None = None
         self._prepare_queued = False
-        self._gpu_activity: str | None = None  # GPU_SWITCHING / GPU_LOADING_IMAGE while the lane does it
+        self._gpu_activity: str | None = None  # GPU_LOADING_IMAGE / GPU_RESTARTING while the lane does it
         self._gpu_indicator: str | None = None  # the last indicator the page was told about
         self._crash: dict[str, Any] | None = None  # the last GPU worker crash until its re-run finished
         # The worker generation that finished the last render (its models are loaded), and the job that already said the
@@ -354,8 +330,6 @@ class SceneRuntime(
             self.downloads.close()  # a model download is stopped (nothing installed half-way, nothing runs after it)
         if self.training is not None:
             self.training.close()  # a running training's process tree is killed first
-        if self.sheets is not None:
-            self.sheets.close()  # likewise a reference sheet's render
         if self.start_images is not None:
             self.start_images.close()  # and a starting image's
         with self._changed:

@@ -120,9 +120,8 @@ def test_unwired_guides_are_marked_and_no_task_is_adopted_by_default() -> None:
     for rel in ("models/ltx.md", "tasks/video-direction.md"):
         head = (SHIPPED / rel).read_text(encoding="utf-8").splitlines()[0]
         assert "NOT WIRED" in head or "no request composes" in head, rel
-    # post-S13 C2b: the sheet-views files are the sheet prompts themselves (imagegen/sheet_prompts.py), never a guide
-    head = (SHIPPED / "tasks" / "sheet-views.md").read_text(encoding="utf-8").splitlines()[0]
-    assert "no director request composes this file" in head
+    # W37: the sheet-views prompt files went with the reference sheet maker
+    assert not (SHIPPED / "tasks" / "sheet-views.md").exists() and "sheet-views" not in guidance.TASKS
     assert set(guidance.SHIPPED_TASKS) <= {HOLD_END_STILL}  # only an evaluated task may compose its shipped guides
 
 

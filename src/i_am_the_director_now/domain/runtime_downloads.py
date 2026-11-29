@@ -12,11 +12,10 @@ operation's question, yes and no are:
   :data:`LENGTH_DECLINED`; it is asked at most once per scene (the scenes that said no are kept with the preferences).
 * **Preserve styling** (:data:`~..models.downloads.HOLD`): the scene's switch turned on, the new-scene switch turned on,
   or a direction (or a new scene) that asks for it, while no image model that can preserve styling is installed.
-* **Identity hold** (:data:`~..models.downloads.IDENTITY`): turned on (or its mechanism chosen) while the mechanism's
-  LoRA is not installed. After the download the models are selected again (the trained-LoRA reload path,
-  :meth:`~.runtime_models.ModelsMixin.reload_models`): no restart.
-* **This scene's model** (:data:`~..models.downloads.SCENE_MODEL`): a scene that starts with identity hold through
-  Ingredients needs the official LTX-2.5 transformer; No: the scene does not start.
+* **Identity hold** (:data:`~..models.downloads.IDENTITY`): turned on while the MSR reference adapter is not
+  installed. After the download the models are selected again (the trained-LoRA reload path,
+  :meth:`~.runtime_models.ModelsMixin.reload_models`): no restart. (Post-S13 W37 removed the choice of mechanism and
+  the scene's own model that Ingredients needed: the official LTX-2.5 transformer for a scene, I8.)
 * **Face detection** (:data:`~..models.downloads.DETECTION`): a Cast photo or a reference picture added while the face
   detector is missing, the starting image's crop proposal (``POST /api/seed/frame``) and a new scene whose crop or
   reference pictures need faces found; once per launch (one answer for all of them). Yes: the pictures waiting get their
@@ -43,10 +42,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
-import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.coordinator import SubmissionRejected
 from i_am_the_director_now.domain.runtime_support import _log, writes_uploads
-from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.models import downloads as dl
 from i_am_the_director_now.models.downloads import ModelsNeeded
 
@@ -58,7 +55,7 @@ LENGTH_DECLINED = ("the Owner declined the length model for this scene, so every
                    "at the next scene)")  # fmt: skip
 HEAD_MODEL = "duration-head"
 HOLD_MODEL = "flux2-klein-4b"
-MECHANISM_MODELS = {refs.MECHANISM_MSR: "licon-msr-v2", refs.MECHANISM_INGREDIENTS: "ic-lora-ingredients"}
+ADAPTER_MODEL = "licon-msr-v2"  # identity hold's reference adapter (models.manifest.LTX_LICON)
 OFFICIAL_MODEL = "ltx"
 DETECTOR_MODEL = "face-detector"  # models.face_detector.BUNDLE
 DIRECTOR_MODEL = "director"  # models.manifest.DIRECTOR
@@ -295,53 +292,18 @@ class DownloadsMixin:
 
     # -- identity hold ------------------------------------------------------------------------------
 
-    def _wanted_mechanism(self, mechanism: str | None) -> str | None:
-        """The mechanism identity hold would use once installed: the one named, else the preferred one offered."""
-        if mechanism is not None:
-            return mechanism
-        if recipe.INGREDIENTS_OFFERED and recipe.INGREDIENTS_PREFERRED:
-            return refs.MECHANISM_INGREDIENTS
-        return refs.MECHANISM_MSR
+    def identity_gate(self, enabled: bool) -> Gate:
+        """The reference adapter identity hold needs when it is turned on and none is usable in this launch."""
+        if not enabled or self._hold_usable():
+            return Gate(dl.IDENTITY, ())
+        return Gate(dl.IDENTITY, (ADAPTER_MODEL,))
 
-    def identity_gate(self, enabled: bool, mechanism: str | None) -> Gate:
-        """The LoRA identity hold needs when it is turned on (or ``mechanism`` chosen) and that mechanism is not
-        usable in this launch."""
-        if mechanism is not None and mechanism not in refs.HOLD_MECHANISMS:
-            return Gate(dl.IDENTITY, ())
-        if mechanism is not None and mechanism in self._mechanisms():
-            return Gate(dl.IDENTITY, ())
-        if mechanism is None and (not enabled or self._mechanism() is not None):
-            return Gate(dl.IDENTITY, ())
-        wanted = self._wanted_mechanism(mechanism)
-        if wanted == refs.MECHANISM_INGREDIENTS and not recipe.INGREDIENTS_OFFERED:
-            return Gate(dl.IDENTITY, ())
-        return Gate(dl.IDENTITY, (MECHANISM_MODELS[wanted],))
-
-    def set_identity_hold_with_models(self, enabled: bool, mechanism: str | None = None) -> dict[str, Any]:
-        """:meth:`set_identity_hold`, after the models are selected again when the mechanism is not usable yet (its LoRA
-        was just downloaded: the trained-LoRA reload path, no restart)."""
-        if self.identity_gate(enabled, mechanism).names and getattr(self, "_reselect", None) is not None:
+    def set_identity_hold_with_models(self, enabled: bool) -> dict[str, Any]:
+        """:meth:`set_identity_hold`, after the models are selected again when the adapter is not usable yet (it was
+        just downloaded: the trained-LoRA reload path, no restart)."""
+        if self.identity_gate(enabled).names and getattr(self, "_reselect", None) is not None:
             self.reload_models()
-        return self.set_identity_hold(enabled) if mechanism is None else self.set_identity_hold(enabled, mechanism)
-
-    # -- this scene's model -------------------------------------------------------------------------
-
-    def scene_model_gate(self) -> Gate:
-        """The official LTX-2.5 transformer a scene starting now needs: identity hold on through Ingredients while the
-        official bundle could not be selected."""
-        with self._lock:
-            enabled = self._identity_hold
-        if not enabled or self.hold_bundles is None or self._mechanism() != refs.MECHANISM_INGREDIENTS:
-            return Gate(dl.SCENE_MODEL, ())
-        if self.hold_bundles.get(refs.MECHANISM_INGREDIENTS) is not None:
-            return Gate(dl.SCENE_MODEL, ())
-        return Gate(dl.SCENE_MODEL, (OFFICIAL_MODEL,))
-
-    def reselect_for_scene_model(self) -> None:
-        """After the official files were downloaded: select the models again (the reload path) so the scene starts on
-        the official bundle."""
-        if self.scene_model_gate().names and getattr(self, "_reselect", None) is not None:
-            self.reload_models()
+        return self.set_identity_hold(enabled)
 
     # -- the video model ----------------------------------------------------------------------------
 

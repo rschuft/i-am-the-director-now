@@ -1,6 +1,6 @@
 """The end-frame hold's end still: one image edit per held direction, made beside the idle LTX worker.
 
-The image-edit backend is the one the reference sheets use (``imagegen/detect.py`` finds what the user installed,
+The image-edit backend is the one the starting images use (``imagegen/detect.py`` finds what the user installed,
 ``imagegen/driver.py`` runs it in a windowless child of the app's ``.venv``), here with one hold-capable family,
 **FLUX.2 [klein]** (:data:`FAMILY`): AM measured it resident beside the loaded, idle LTX worker
 (``dev/anchor_am/RESULTS.md`` M2) while Qwen-Image-Edit beside it tripped the 6 GiB host-RAM guard. With only Qwen
@@ -24,7 +24,7 @@ decided where the GPU lane hands over to it (post-S13 W18, the Owner: "just wait
 sequentially"; ``runtime_gpu._make_room``): right before a render or a worker's start, the device's free VRAM is
 measured and klein is released first unless the render's need at the scene's size (:func:`ltx_render_gib`), the
 worker's own when none runs yet (:data:`LTX_WORKER_GIB`) and the headroom fit. It is also released when the scene
-ends, the hold switch goes off, rendering is paused for a reference sheet or a training, and when the app stops.
+ends, the hold switch goes off, rendering is paused for a starting image or a training, and when the app stops.
 Every still's choice and figures are returned for the render's recipe record.
 
 **Preload** (:meth:`KleinStills.preload`): when a scene's Hold switch turns on while the GPU is idle, the
@@ -203,7 +203,7 @@ def host_available_gib() -> float | None:
 
 
 def choose_for(found: detect.ImageModels, picks: Mapping[str, str]) -> tuple[detect.Chosen | None, str]:
-    """The first klein found (override models first; the image-model pick is the sheets' and starting images') and its
+    """The first klein found (override models first; the image-model pick is the starting images') and its
     LoRAs on for the use *Hold stills*, or None and why there is none."""
     klein = replace(found, models=tuple(m for m in found.models if m.family == FAMILY))
     picks = {k: v for k, v in picks.items() if k != detect.IMAGE_MODEL_PICK}

@@ -1,28 +1,25 @@
-"""The reference sheet's source photos as they are, or cut out.
+"""The actors' photos Generate sends, as they are or cut out.
 
-The sheet job (``imagegen/jobs.py``) sends each view one or two of the actor's photos, cut from the ORIGINAL photo
-inside its subject box and scaled to one face size (``imagegen/sources.py``). Whatever the photo shows around the
+Generate with cast actors (``imagegen/start_jobs.py``) sends each actor's best face picture, cut from the ORIGINAL
+photo inside its subject box and scaled to one face size (``imagegen/sources.py``). Whatever the photo shows around the
 person - a trail, a room - comes along. The setting (:data:`PREFERENCE_KEY`, one of :data:`MODES`, one app-wide
 preference like the training photos' backgrounds) decides what the image model gets:
 
-* ``original``: the photos as they are (the C2b behaviour: the same pictures, byte for byte);
+* ``original``: the photos as they are;
 * ``cutout``: each chosen photo replaced by its person cut out (BiRefNet, ``models/birefnet.py``) and composited on
-  the studio grey :data:`~.sources.BACKGROUND` (``recipe.BACKGROUND``, the grey the prompts ask for), then chosen,
-  scaled and placed exactly as ``original`` (the same photos, the same face size and place: only the pixels around
-  the person differ).
+  the studio grey :data:`~.sources.BACKGROUND`, then scaled and placed exactly as ``original`` (the same photos, the
+  same face size and place: only the pixels around the person differ).
 
-**Where it runs.** Inside the sheet job, after the GPU hand-off (the LTX worker stopped) and before the image model
-loads: one windowless child process, the sheet driver's ``cutout`` command, runs the training's background step
+**Where it runs.** Inside the job, after the GPU hand-off (the LTX worker stopped) and before the image model loads:
+one windowless child process, the driver's ``cutout`` command, runs the training's background step
 (``training/backgrounds.run_request``: BiRefNet on the GPU, the subject's colours at soft edges by blur fusion, the
 plain colour behind) on each chosen photo's subject box (:func:`write_inputs`: the box of the original photo, at the
 photo's own resolution) and exits. The job then pastes each cut-out box onto a studio-grey copy of the photo
-(:func:`cut_photo`) and prepares the view's pictures from it.
+(:func:`cut_photo`) and prepares the picture from it. When the step fails, the job uses the original photos, says so
+in its result and records why (``sources_mode``: what was used; ``sources_reason``).
 
-**Optional.** Without a verified BiRefNet, or when the step fails, the job uses the original photos, says so in its
-result and records why with each view (``sources_mode``: what was used; ``sources_reason``). Its files live in the
-job's folder and go with it.
-
-The default is the measured one, ``cutout`` (``dev/sheets_c2f/RESULTS.md``).
+The default is the measured one, ``cutout`` (``dev/sheets_c2f/RESULTS.md``). The setting was made for the reference
+sheet's views (C2f) and is kept since W37 for Generate, which read it from the start; its key keeps its first name.
 """
 
 from __future__ import annotations
@@ -42,7 +39,7 @@ LABELS = {ORIGINAL: "Original photos", CUTOUT: "Cut out (the person on plain gre
 # one halo view per sheet, outfit/build/age/skin kept 40/40 vs 38/40). It applies where the preference is not stored;
 # a stored choice wins. Without BiRefNet a job uses the original photos and says why.
 DEFAULT_MODE = CUTOUT
-PREFERENCE_KEY = "sheet_sources"
+PREFERENCE_KEY = "sheet_sources"  # named for the reference sheet that first used it (removed in W37)
 CUT_DIR = "cutouts"
 REQUEST_FILE = "cutouts.json"
 EVENTS_FILE = "cutouts.events.jsonl"
@@ -53,6 +50,15 @@ NEED_VRAM_GIB = 6.0  # as the training's background step (C2c: 2.9 GiB reserved,
 def normalized_mode(value: Any) -> str:
     """A stored or requested mode; anything else is the default."""
     return value if value in MODES else DEFAULT_MODE
+
+
+def photos_view(stored: Any, installed: bool) -> dict[str, Any]:
+    """The Cast's "Actors' photos for Generate" choice: the setting, its choices and whether BiRefNet looks installed
+    (its size only here; a job verifies the hash). ``stored``: the app's preferences."""
+    note = None if installed else ("The background-removal model is not downloaded yet: Generate with actors and cut-out "
+                                   "photos asks to download it first.")  # fmt: skip
+    return {"mode": normalized_mode((stored or {}).get(PREFERENCE_KEY)), "default": DEFAULT_MODE, "available": installed,
+            "note": note, "modes": [{"id": m, "label": LABELS[m]} for m in MODES]}  # fmt: skip
 
 
 def region(photo: sources.SourcePhoto, size: tuple[int, int]) -> tuple[int, int, int, int]:
@@ -102,7 +108,7 @@ def cut_photo(photo: sources.SourcePhoto, cut_box: Path) -> Image.Image:
 
 
 def run(request_path: Path, events: Any) -> None:
-    """The sheet driver's ``cutout`` command (its own process, on the GPU): the training's background step."""
+    """The driver's ``cutout`` command (its own process, on the GPU): the training's background step."""
     from i_am_the_director_now.training import backgrounds
 
     backgrounds.run_request(request_path, events)

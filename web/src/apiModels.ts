@@ -30,9 +30,9 @@ export interface LoraSwitch {
   applies_to: string;
 }
 
-/** An image LoRA's switch for one use (reference sheets, Generate, Fit, hold stills). */
+/** An image LoRA's switch for one use (Generate, Fit, hold stills). */
 export interface LoraUse {
-  use: string; // sheets | generate | fit | stills
+  use: string; // generate | fit | stills
   label: string;
   key: string; // lora-use:<model>:<name>:<use>
   on: boolean;
@@ -79,10 +79,10 @@ export interface ModelComponent {
   role: string | null;
   strength: number | null;
   switch: LoraSwitch | null;
-  uses?: LoraUse[]; // an image LoRA's switch per use (sheets, generate, fit, stills)
+  uses?: LoraUse[]; // an image LoRA's switch per use (generate, fit, stills)
   parts?: ModelPart[]; // a model's parts (image, video, language), each from the override or the system folder
   part_of?: string | null; // the id of the model row this file is a part of (shown under it, listed once)
-  used_by?: string[]; // what uses this model ("the director", "scenes", "reference sheets", ...)
+  used_by?: string[]; // what uses this model ("the director", "scenes", "Generate", ...)
   strength_control?: StrengthControl | null; // a LoRA's strength, adjusted here (W12)
   download?: OptionalDownload | null; // an optional file not downloaded yet: its Download (S14)
 }

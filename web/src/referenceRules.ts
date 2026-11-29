@@ -26,29 +26,16 @@ export function statusLine(status: string | null | undefined): string {
   return `${text}. Changes apply from the next segment.`;
 }
 
-/** What the Settings switch says about identity hold and its mechanism. */
-export function identityHoldNote(
-  hold: { enabled: boolean; available: boolean; note?: string; mechanism?: string | null } | null | undefined,
-): string {
+/** What the Settings switch says about identity hold (through the reference adapter, its one mechanism since W37). */
+export function identityHoldNote(hold: { enabled: boolean; available: boolean; note?: string } | null | undefined): string {
   if (!hold || !hold.available) {
-    const reason = (hold?.note || "No reference adapter is installed.").replace(
-      /^Identity hold( \(Ingredients\))? is unavailable:\s*/,
-      "",
-    );
+    const reason = (hold?.note || "No reference adapter is installed.").replace(/^Identity hold is unavailable:\s*/, "");
     return `Unavailable: ${reason}`;
   }
   if (!hold.enabled) {
     return "Off: the reference images only feed the scene's description. On, they also guide every render.";
   }
-  return hold.mechanism === "ingredients"
-    ? "On: from the next segment, a reference sheet of the scene's reference images (or the starting image) guides every render."
-    : "On: from the next segment, the scene's reference images (or the starting image) guide every render through the reference adapter.";
-}
-
-/** The mechanisms the Owner can choose between: offered only when more than one loaded. */
-export function choosableMechanisms<M extends { available: boolean }>(mechanisms: M[] | null | undefined): M[] {
-  const usable = (mechanisms ?? []).filter((m) => m.available);
-  return usable.length > 1 ? usable : [];
+  return "On: from the next segment, the scene's reference images (or the starting image) guide every render through the reference adapter.";
 }
 
 /** The measured limitation shown under the switch while the adapter is available (I5 measurement). */
@@ -365,13 +352,12 @@ interface LoraSlot extends PartSlot {
 }
 
 /**
- * What an actor slot brings beyond its name, from its ``views`` (the view kinds of the actor's crops the reference
- * sheet uses): the angles (fewer than two kinds: only the primary crop, one angle), or the actor's accepted
- * reference sheet (the one view ``sheet``).
+ * What an actor slot brings beyond its name, from its ``views`` (the view kinds of the actor's crops): the angles
+ * (fewer than two kinds: only the primary crop, one angle). A slot of an earlier build may name the actor's accepted
+ * reference sheet (the one view ``sheet``, the sheet maker's, removed in W37): it is not used, only the primary crop.
  */
 export function anglesText(views: readonly string[] | null | undefined): string {
-  const kinds = views ?? [];
-  if (kinds.includes("sheet")) return "reference sheet";
+  const kinds = (views ?? []).filter((k) => k !== "sheet");
   return kinds.length <= 1 ? "1 angle" : `${kinds.length} angles`;
 }
 

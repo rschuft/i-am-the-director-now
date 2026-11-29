@@ -112,7 +112,6 @@ class PreferencesPatch(BaseModel):
 class IdentityHoldBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: StrictBool
-    mechanism: StrictStr | None = None  # "ingredients" | "msr" (None: keep the current choice)
     download: StrictBool | None = None  # W16: the Owner's answer to downloading the models it needs (None: ask)
 
 
@@ -201,25 +200,6 @@ class BoxBody(BaseModel):
     orientation: Literal["landscape", "portrait"] | None = None
 
 
-class SheetMakeBody(BaseModel):
-    """"Make reference sheet". ``outfit``: the outfit text every view is dressed in (blank or None: the
-    photos' clothes)."""
-
-    model_config = ConfigDict(extra="forbid")
-    outfit: StrictStr | None = Field(default=None, max_length=400)
-    download: StrictBool | None = None  # W16: the Owner's answer to downloading the models it needs (None: ask)
-
-
-class SheetRedoBody(BaseModel):
-    """A sheet view's redo. ``face``: the photo the view's face comes from (None: the app chooses both);
-    ``outfit``: the photo for its clothes and build (None: none)."""
-
-    model_config = ConfigDict(extra="forbid")
-    face: StrictStr | None = Field(default=None, max_length=64)
-    outfit: StrictStr | None = Field(default=None, max_length=64)
-    download: StrictBool | None = None  # W16: the Owner's answer to downloading the models it needs (None: ask)
-
-
 class BackgroundsBody(BaseModel):
     """The training photos' background setting."""
 
@@ -256,8 +236,8 @@ class FitModeBody(BaseModel):
     mode: Literal["blurred", "outpaint"]
 
 
-class SheetSourcesBody(BaseModel):
-    """The reference sheet's photos as they are, or cut out."""
+class PhotosModeBody(BaseModel):
+    """W37: the actors' photos Generate sends, as they are or cut out."""
 
     model_config = ConfigDict(extra="forbid")
     mode: Literal["original", "cutout"]

@@ -65,19 +65,19 @@ Community License Agreement, https://github.com/Lightricks/LTX-2/blob/main/LICEN
 trains (`.local\models\overrides\video\ltx-2.5\trained\`; before post-S13 L7 `.local\training\loras\`) are derivatives of LTX-2.x** and fall under that license; they are the user's own
 files and never leave the machine.
 
-### Optional identity-hold LoRAs (fetched by the maintainers, Owner-approved; since post-S13 L7 system LoRAs of the video model, recorded in `models.lock.json` as `ic-lora-ingredients` and `licon-msr-v2`, in `.local/models/downloaded/video/ltx-2.5/lora/`; never committed)
+### Optional identity-hold LoRA (fetched by the maintainers, Owner-approved; since post-S13 L7 a system LoRA of the video model, recorded in `models.lock.json` as `licon-msr-v2`, in `.local/models/downloaded/video/ltx-2.5/lora/`; never committed)
 
 | Model | Repository / file | License | SHA-256 |
 |---|---|---|---|
 | Licon MSR V2 (LoRA + reference-slot embedding) | `LiconStudio/LTX-2.5-Multiple-Subject-Reference` @ aa19b48f, `LTX-2.5-Licon-MSR-V2.safetensors` (2,215,094,328 bytes) | Apache-2.0 (model card and repository metadata, read 2026-11-19) | `7cf982168d4f77f44b02943fb458f937f90c89335dcf7cf71b2f425e78bab713` |
-| LTX-2.5 IC-LoRA Ingredients 0.9 (reference sheet, post-S13 I7) | `Lightricks/LTX-2.5-22b-IC-LoRA-Ingredients` (gated) @ 5f83f6f7e5e6cd6eadfade02a57f03b9212d6434, `ltx-2.5-22b-ic-lora-ingredients-0.9.safetensors` (1,308,787,472 bytes) | LTX-2.x Community License Agreement, https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x (model card, read 2026-11-22; accepted by the owner on the Hub) | `ff873a5beada3c579a8137c7c53343916f78bcc9a529ba910143073fe8715e95` |
 
-`src/i_am_the_director_now/inference/ingredients.py` calls upstream's IC-LoRA reference path (`ltx-pipelines`,
-Apache-2.0) unchanged; no code of the model card's ComfyUI workflow is reproduced.
+Post-S13 W37 (2026-11-29) removed identity hold through Lightricks' LTX-2.5 IC-LoRA Ingredients (post-S13 I7) and its
+download (`ic-lora-ingredients`); the app no longer fetches or uses it, and its start deletes the file it fetched at its
+exact place and size.
 
-### Image-edit models for actor reference sheets (never committed; post-S13 L1c, L6)
+### Image-edit models (never committed; post-S13 L1c, L6)
 
-The app ships no image model. The four below were fetched by the maintainers (Owner-approved) and, since post-S13 L6,
+The app ships no image model. The two below were fetched by the maintainers (Owner-approved) and, since post-S13 L6,
 are recorded in `models.lock.json` as the app's own optional bundles, fetched only on request into
 `.local\models\downloaded\image\<model>\` (a LoRA inside its model, in `lora\<name>\`); one the owner installs by hand
 goes into `.local\models\overrides\image\<model>\`. The app detects them (`imagegen/detect.py`) and runs them through
@@ -87,16 +87,15 @@ read from each folder's `.cache\huggingface`, licenses from the model cards, rea
 
 | Model | Repository @ revision | Size | License |
 |---|---|---|---|
-| Qwen-Image-Edit-2511 (`QwenImageEditPlusPipeline`) | `Qwen/Qwen-Image-Edit-2511` @ 6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9 | 53.76 GiB | Apache-2.0 |
 | FLUX.2 [klein] 4B (`Flux2KleinPipeline`) | `black-forest-labs/FLUX.2-klein-4B` @ e7b7dc27f91deacad38e78976d1f2b499d76a294 | 14.88 GiB | Apache-2.0 |
-| Qwen-Image-Edit-2511 Multiple-Angles LoRA (fal) | `fal/Qwen-Image-Edit-2511-Multiple-Angles-LoRA` @ e3066224ab74263f4a5b6179cd1a3b0a15577e44, `qwen-image-edit-2511-multiple-angles-lora.safetensors` (295,140,688 bytes, SHA-256 `42426ded4e25fd22879d9e198b857556445ef4ca56e8da3246d0345155bb6765`, Hub LFS record) | 0.275 GiB | Apache-2.0 |
-| Qwen-Image-Edit-2511 Lightning LoRAs (lightx2v; post-S13 L2) | `lightx2v/Qwen-Image-Edit-2511-Lightning` @ 107d238d68b8387e32843d0b4a2e24ceb0d3ad86: `Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors` (849,608,296 bytes, SHA-256 `22226e8d05d354bb356627d428809f5afd7819399b077238a2b70a82883a904f`) and `...-8steps-V1.0-bf16.safetensors` (849,608,296 bytes, SHA-256 `a9e81a58a78f260f67b337a6f615e8fa4cd3bc79847c77b7d61a581b789b1ba8`), Hub LFS records | 1.58 GiB | Apache-2.0 |
 | FLUX.2 [klein] 4B outpaint LoRA (fal; post-S13 F3, Owner-approved 2026-11-25) | `fal/flux-2-klein-4B-outpaint-lora` @ b11770ac6a3cf9325dcf81742c12b1c4e257880f, `flux-outpaint-lora.safetensors` (76,039,072 bytes, SHA-256 `9623927f2471613e0c9d7810da3c39f0b277a448193b223ea3cee67d5750974a`, Hub LFS record, verified before it was placed) | 0.071 GiB | Apache-2.0 |
 
-The sampling settings for them are the authors' (ModelTC/Qwen-Image-Lightning `generate_with_diffusers.py`, Apache-2.0,
-read 2026-11-23): the scheduler config values are restated in `imagegen/recipe.py`; no code is copied.
-
-The reference sheets the app renders with them (`<state>\cast\<actor id>\`) are the user's own files.
+Post-S13 W37 (2026-11-29) removed the three Qwen-Image-Edit-2511 downloads (the model, fal's Multiple-Angles LoRA and
+lightx2v's Lightning LoRAs), used by the Cast's reference sheets, which W37 removed too; the app no longer fetches
+them, and its start deletes the files it fetched at their exact places and sizes. A Qwen-Image-Edit model and its
+Lightning LoRAs the owner installs himself under `.local\models\overrides\image\` still serve Fit; their sampling
+settings are the authors' (ModelTC/Qwen-Image-Lightning `generate_with_diffusers.py`, Apache-2.0, read 2026-11-23):
+the scheduler config values are restated in `imagegen/recipe.py`; no code is copied.
 
 ## Ported source
 
@@ -144,7 +143,7 @@ bit-identical to the reviewed upstream file's (CPU, FP32, a 512x512 input; C2c e
 | ltx-pipelines | 1.6.2 | Apache-2.0 |
 | huggingface-hub | 1.33.0 | Apache-2.0 |
 | opencv-python-headless | 4.14.0.94 | Apache-2.0 (package metadata). The wheel bundles third-party libraries under their own licenses (its `LICENSE-3RD-PARTY.txt`), among them FFmpeg libraries under the LGPL. Runtime since post-S13 L1a (the Cast's YuNet face detector, `cast/faces.py`); before that development only. |
-| diffusers | 0.43.0 | Apache-2.0. Runtime since post-S13 L1c: the Cast's reference sheets run the owner's image-edit model through its pipelines in a child process (`imagegen/driver.py`); the app process never imports it. |
+| diffusers | 0.43.0 | Apache-2.0. Runtime since post-S13 L1c: the image-edit model (the starting images, the end-frame hold) runs through its pipelines in a child process (`imagegen/driver.py`); the app process never imports it. |
 
 Notable packages pulled in by LTX: accelerate (Apache-2.0), safetensors (Apache-2.0),
 einops (MIT), numpy (BSD-3-Clause and others), scipy (BSD-3-Clause), av / PyAV (BSD-3-Clause;

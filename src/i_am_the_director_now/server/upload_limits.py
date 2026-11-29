@@ -20,7 +20,7 @@ code that reads the image, so the page never repeats a constant:
 * **Cast photo** (``cast``): the long side the server keeps of it (``cast/library.py`` ``MAX_PHOTO_SIDE``). The crops
   are made later from that kept photo: a head-and-shoulders box is ``2.8`` face heights tall (``cast/geometry.py``
   ``_HEAD``: 0.5 above the face box, the face, 1.3 below), so a crop at the training bucket's short side
-  (``geometry.UPSCALE_SIDE``, 448: no enlargement) needs a face at least 160 px tall, and the reference sheet's
+  (``geometry.UPSCALE_SIDE``, 448: no enlargement) needs a face at least 160 px tall, and Generate's actor
   close-up (``imagegen/sources.py`` ``FACE_PX``, 288) a face 288 px tall. In a wide 16:9 photo kept at 4096 x 2304 those
   are faces of 7 % and 12.5 % of the photo's height (a full-body photo's face is about 7-10 %, a half-body one's
   15-25 %); at half that side (2048) they would be 14 % and 25 %, and most full-body photos would give enlarged

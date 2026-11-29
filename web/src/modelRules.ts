@@ -26,7 +26,7 @@ export function loadedLabel(c: ModelComponent): string {
   return "";
 }
 
-/** What uses a model: "used by the director", "used by reference sheets, Generate and hold stills";
+/** What uses a model: "used by the director", "used by Generate, Fit and hold stills";
  * "" when nothing does. */
 export function usedByLabel(c: Pick<ModelComponent, "used_by">): string {
   const users = (c.used_by ?? []).filter((u) => u.trim() !== "");
@@ -58,7 +58,7 @@ export function pickerFallback(picker: ModelPicker): string | null {
     : `Your pick ${picker.selected} is not usable: the shipped default is used.`;
 }
 
-/** "Strength 0.9 · role camera-angle" style details of a LoRA. */
+/** "Strength 0.9 · role fast-sampling" style details of a LoRA. */
 export function loraDetails(c: ModelComponent): string {
   const parts: string[] = [];
   if (c.role) parts.push(`role ${c.role}`);

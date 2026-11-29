@@ -1,10 +1,10 @@
 // The GPU bundle a scene renders on (pure).
 //
-// A scene that uses Ingredients renders on the official LTX transformer; every other scene on the scene's usual
-// bundle (the video model with the user's own files, the overrides). The choice is made when the scene starts and
-// never changes inside it. The page shows: the switch in the progress bar ("switching model…"), the scene's model under
-// the direction bar (official, or Ingredients released and why), and in the history each scene's bundle on its opening
-// (and a segment's own bundle where it differs).
+// Every scene renders on the scene's usual bundle (the video model with the user's own files, the overrides), chosen
+// when the scene starts and never changed inside it. The page shows: a cast change's switch in the progress bar
+// ("switching model…"), the scene's model note under the direction bar, and in the history each scene's bundle on its
+// opening (and a segment's own bundle where it differs). W37: a scene of an earlier build that used Ingredients (on the
+// official LTX transformer), or had to start without it, still reads as it was recorded.
 //
 // W25 (the Owner: "The history says 'Video model: default model' but my settings say the override is in place and
 // used"): the history names what the scene's bundle was made of when the scene started, as recorded then (never from
@@ -16,8 +16,6 @@ import type { RevisionView, SceneModelView } from "./api";
 
 export const SWITCHING_PHASE = "switching_model";
 export const SWITCHING_TEXT = "switching model…";
-export const NEXT_SCENE_NOTE =
-  "Applies to the next scene: a scene that uses Ingredients renders on the official LTX transformer, and a scene never switches models midway.";
 export const OFFICIAL_NAME = "official LTX transformer (Ingredients)";
 export const NO_OVERRIDES_TEXT = "no overrides";
 

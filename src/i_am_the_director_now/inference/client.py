@@ -263,14 +263,14 @@ class GpuWorkerClient:
 
     def switch_to(self, bundle_id: str) -> Ready:
         """Serve ``bundle_id`` (a known variant) now: the running worker is shut down cleanly between jobs and a
-        worker for ``bundle_id`` is started (a scene's bundle, switched before its first render). Never
+        worker for ``bundle_id`` is started (a segment cast's bundle, switched before its render). Never
         two workers at once; a switch is not a crash restart (no restart budget is spent)."""
         if not self._job_lock.acquire(blocking=False):
             raise WorkerBusy("a GPU job is already running")
         try:
             self.select(bundle_id)
             if self.serving() not in (None, bundle_id):
-                log.info("GPU worker switching bundle %s -> %s (scene start)", self.serving(), bundle_id)
+                log.info("GPU worker switching bundle %s -> %s (before a render)", self.serving(), bundle_id)
                 self.stop()
                 self.switches += 1
             return self.start(switch=True)

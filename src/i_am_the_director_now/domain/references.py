@@ -34,11 +34,11 @@ none, the starting image as reference 1. Off, or with no adapter, references fee
 description only and the worker request carries them in its optional ``references`` key, which the worker
 ignores. :func:`identity_hold_status` is the panel's plain status line.
 
-**Identity hold mechanisms**. Identity hold runs through one of :data:`HOLD_MECHANISMS`:
-``ingredients`` (Lightricks' IC-LoRA Ingredients: the same references composed into one reference sheet,
-``media/reference_sheet.py``) or ``msr`` (the Licon MSR adapter above). With both installed the Owner chooses
-(:data:`IDENTITY_HOLD_MECHANISM_KEY`); Ingredients is preferred when present. :func:`recipe_record` records which
-ran (``reference_mode``).
+**One mechanism**. Identity hold runs through the Licon MSR adapter above (:data:`MECHANISM_MSR`);
+:func:`recipe_record` records that it ran (``reference_mode``). Post-S13 W37 removed the second mechanism, Lightricks'
+IC-LoRA Ingredients (I7: the references composed into one reference sheet): a revision that recorded
+``reference_mode: ingredients`` still reads as it was; the Owner's stored choice of mechanism is gone (migration 24),
+so a choice of Ingredients means MSR from then on.
 
 **Identity LoRA binding**. A subject slot may be bound to one identity LoRA the launch
 loaded (``ReferenceImage.lora_id``, the LoRA slot folder name); a LoRA is bound to at most one subject
@@ -54,7 +54,7 @@ make its LoRA fused: that LoRA is fused into every render only when no actor has
 
 **Actors**. A subject may be filled from a cast actor (``ReferenceImage.actor_id``): its image is
 the actor's primary crop (a managed upload like any other), its label the actor's name, and ``views`` the actor's
-crops by view kind, which the reference sheet uses (:func:`msr_slots` carries them as the slot's ``views``). An
+crops by view kind (:func:`msr_slots` carries them as the slot's ``views``; W34's face sheet takes their heads). An
 actor appears at most once in a set and is always a subject. A revision's record keeps each such slot's actor and
 view fingerprints (:func:`record_for`); without actors the record is exactly what it was before.
 
@@ -103,7 +103,7 @@ the renders copied that framing. So for MSR every person held by Face & hair get
 (:func:`msr_face_slots`, composed by ``media/reference_sheet.py``): the face crops of the person's photos (and an
 actor's further head views, ``ReferencePerson.view_heads``) side by side on white at the render's size, the head
 about half its height; the prompt names the role (``Image 1: Anna's face and hair.``, :func:`reference_prompt`).
-The director's description (:func:`as_described`), the Ingredients sheet and the revision's reference record are
+The director's description (:func:`as_described`) and the revision's reference record are
 unchanged; the recipe's slot records the sheet (``used_sha256``, ``face_sheet``).
 """
 
@@ -145,16 +145,7 @@ USE_NOTE = "Used for the scene description; identity hold needs the reference ad
 #"), so the switch ships OFF.
 IDENTITY_HOLD_DEFAULT = False
 IDENTITY_HOLD_KEY = "identity_hold"  # its preferences key
-IDENTITY_HOLD_MECHANISM_KEY = "identity_hold_mechanism"  # the Owner's choice of mechanism
-MECHANISM_INGREDIENTS, MECHANISM_MSR = "ingredients", "msr"
-HOLD_MECHANISMS = (MECHANISM_INGREDIENTS, MECHANISM_MSR)  # preference order: Ingredients first when present
-MECHANISM_LABELS = {MECHANISM_INGREDIENTS: "Reference sheet (IC-LoRA Ingredients)",
-                    MECHANISM_MSR: "Reference adapter (Licon MSR)"}  # fmt: skip
-
-
-def mechanism_label(mechanism: str, experimental: bool = False) -> str:
-    """The Settings label of a mechanism, marked when it is offered as experimental."""
-    return MECHANISM_LABELS[mechanism] + (" - experimental" if experimental else "")
+MECHANISM_MSR = "msr"  # identity hold's one mechanism: the identity-hold bundle's key and the record's mode
 PROMPT_CONVENTION = "msr-image-slots-v1"
 MAX_PROMPT_CHARS = 4000  # recipe.MAX_LTX_PROMPT_CHARS (kept torch- and inference-free here; a test pins it)
 CHANGES = ("add", "label", "replace", "remove", "reorder", "lora", "person", "face_only")
@@ -792,14 +783,11 @@ def with_descriptions(record: dict[str, Any] | None, descriptions: dict[str, str
 # --- identity hold -----------------------------------------------------------------
 
 
-def identity_hold_status(enabled: bool, available: bool, note: str, mechanism: str | None = None) -> str:
+def identity_hold_status(enabled: bool, available: bool, note: str) -> str:
     """The reference panel's plain status line for the identity-hold state."""
     if not available:
-        reason = note.removeprefix("Identity hold is unavailable: ").removeprefix("Identity hold (Ingredients) is unavailable: ")
+        reason = note.removeprefix("Identity hold is unavailable: ")
         return f"Identity hold is unavailable: {reason}".rstrip(".") + "."
-    if enabled and mechanism == MECHANISM_INGREDIENTS:
-        return ("Identity hold is on: these references (with none, the starting image) are composed into a reference "
-                "sheet that conditions every new segment.")
     if enabled:
         return ("Identity hold is on: these references condition every new segment through the reference adapter "
                 "(with none, the starting image does).")
@@ -832,7 +820,7 @@ def msr_slots(user: Sequence[tuple[Any, ReferenceImage]], starting: tuple[str, s
                   "ref_id": image.ref_id, "sha256": image.sha256} for n, (item, image) in enumerate(ordered, 1)]  # fmt: skip
         for slot, (_, image) in zip(slots, ordered, strict=True):
             views = getattr(image, "views", ())
-            if views:  # an actor's views (the reference sheet's panels)
+            if views:  # an actor's views (recorded with the slot)
                 slot["views"] = [{"kind": v.kind, "path": v.path, "sha256": v.sha256} for v in views]
             if getattr(image, "from_start", False):  # W27: a face of the starting image, and the boxes it holds
                 slot["source"] = SOURCE_START_FACE
@@ -939,14 +927,12 @@ def reference_prompt(prompt: str, slots: Sequence[dict[str, Any]]) -> tuple[str,
 def recipe_record(*, mode: str, identity_hold: bool, available: bool, adapter: dict[str, Any] | None = None,
                   slots: Sequence[dict[str, Any]] = (), prefix: str | None = None, frames: int | None = None,
                   strength: float | None = None, stage_2_sigmas: Sequence[float] | None = None,
-                  reason: str | None = None, placement: str | None = None, sheet: dict[str, Any] | None = None,
-                  prompt_convention: str | None = None) -> dict[str, Any]:  # fmt: skip
+                  reason: str | None = None, placement: str | None = None) -> dict[str, Any]:  # fmt: skip
     """A revision's render recipe record (``scenes.recipe_json``): which reference mode ran and with what.
 
-    ``mode``: ``msr`` (identity hold through the adapter), ``ingredients`` (identity hold through the reference
-    sheet, ``adapter`` is the IC-LoRA, ``sheet`` the composed sheet's SHA-256, key and panels,
-    ``frames`` the static reference video's length, ``render`` = the whole render), ``guide`` (the scene reference
-    guide) or ``none``.
+    ``mode``: ``msr`` (identity hold through the adapter), ``guide`` (the scene reference guide) or ``none``. (A
+    record of an earlier build may say ``ingredients``, the IC-LoRA reference sheet removed in W37, with its ``sheet``;
+    it is read as stored.)
     Slots carry ids and SHA-256 only (labels are the user's words, kept in ``references_json``).
     ``stage_2_sigmas``: only when they differ from upstream's (``None``: unchanged).
     """
@@ -959,13 +945,6 @@ def recipe_record(*, mode: str, identity_hold: bool, available: bool, adapter: d
             "reference_frames": frames, "strength": strength, "placement": placement,
             "prompt_convention": PROMPT_CONVENTION,
             "prompt_prefix": prefix, "stage_2_sigmas": None if stage_2_sigmas is None else list(stage_2_sigmas),
-        })  # fmt: skip
-    if mode == MECHANISM_INGREDIENTS:
-        record.update({
-            "adapter": adapter,
-            "slots": [_hold_slot(s) for s in slots],
-            "sheet": sheet, "reference_frames": frames, "strength": strength, "stages": "both",
-            "prompt_convention": prompt_convention, "prompt_prefix": prefix,
         })  # fmt: skip
     if reason:
         record["reason"] = reason

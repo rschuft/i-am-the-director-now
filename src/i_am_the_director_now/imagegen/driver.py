@@ -1,10 +1,10 @@
-"""The reference-sheet render driver: one windowless child process per job (``imagegen/jobs.py``).
+"""The image render driver: one windowless child process per job (``imagegen/jobs.py``).
 
 ``python -I -m i_am_the_director_now.imagegen.driver probe`` imports diffusers and prints one JSON line of versions.
-``... render <job.json> <events.jsonl>`` loads the job's image-edit model, renders each of the job's views
-(``recipe.ViewPlan`` JSON) to its PNG and ends; the app kills the process tree to cancel. The starting
-image's jobs (``imagegen/start_jobs.py``) use the same command: Fit sends one picture (the photo on a canvas with empty
-margins), Generate none or the actors' pictures; a view without pictures is text-to-image (FLUX.2 [klein] only).
+``... render <job.json> <events.jsonl>`` loads the job's image-edit model, renders each of the job's views to its
+PNG and ends; the app kills the process tree to cancel. The starting image's jobs (``imagegen/start_jobs.py``) use it:
+Fit sends one picture (the photo on a canvas with empty margins), Generate none or the actors' pictures; a view without
+pictures is text-to-image (FLUX.2 [klein] only).
 A view with ``canvas`` (Fit's outpaint
 with the green-border LoRA) has its one picture built here just before it renders (:func:`prepare_view`): ``source``
 (the photo, or an earlier view's output: a later pass) scaled into ``box`` on a ``size`` canvas of ``fill`` green
@@ -42,7 +42,7 @@ file, one JSON object per line (``phase``, ``load``, ``view``, ``step``, ``view_
   the text encoder is freed; (2) the transformer is built empty and filled tensor by tensor from its shards
   (positional reads, nothing mapped, so host RAM holds one tensor at a time), straight onto the GPU in diffusers'
   standard *layerwise casting* layout (``enable_layerwise_casting``: FP8 E4M3 storage, BF16 compute, the model's own
-  skip patterns kept BF16), about 20 GiB. The job's LoRAs (the camera-angle LoRA, a fast-sampling LoRA: diffusers/PEFT
+  skip patterns kept BF16), about 20 GiB. The job's LoRAs (a fast-sampling LoRA: diffusers/PEFT
   ``lora_A``/``lora_B`` keys, or ``lora_down``/``lora_up`` with a per-module ``alpha``) are fused into the BF16 weight
   before its FP8 cast, each ``W += strength * alpha / rank * B @ A``. A job's ``scheduler`` (a fast-sampling LoRA's
   config) replaces the folder's scheduler config.
@@ -623,7 +623,7 @@ def main(argv: list[str]) -> int:
     if len(argv) == 4 and argv[1] == "render":
         render(Path(argv[2]), Events(Path(argv[3])))
         return 0
-    if len(argv) == 4 and argv[1] == "cutout":  # the sheet's photos cut out (imagegen/cutouts.py)
+    if len(argv) == 4 and argv[1] == "cutout":  # Generate's actors' photos cut out (imagegen/cutouts.py)
         from i_am_the_director_now.imagegen import cutouts
 
         cutouts.run(Path(argv[2]), Events(Path(argv[3])))

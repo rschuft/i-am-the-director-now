@@ -430,7 +430,6 @@ export function App() {
       {castOpen && (
         <CastScreen
           hasScene={hasScene}
-          hold={snapshot?.references?.identity_hold ?? null}
           onClose={() => {
             setCastOpen(false);
             void refreshCastActors(); // the scene pickers show the cast as it is now
@@ -567,7 +566,7 @@ function StatusBar({ status, progress, snapshot, onSettings, onCast }: StatusBar
 }
 
 /** The current scene's render size (read-only; the size for the next scene is chosen in Settings). */
-// The GPU lane works ahead of the next render (switching early, loading the image model).
+// The GPU lane works ahead of the next render (loading the image model).
 function GpuIndicator({ snapshot }: { snapshot: StateSnapshot | null }) {
   const shown = gpuIndicator(snapshot?.gpu);
   if (!shown) return null;
@@ -1282,7 +1281,7 @@ function SeedPanel({ chooseRef, replacing, directorOn, onDirector, showDirector,
           mode === "fill" || !made
             ? postSeed(file, prompt, direct, drafts, cast, hold, frame, null, download, castFaceOnly)
             : postSeed(null, prompt, direct, drafts, cast, hold, null, made.job_id, download, castFaceOnly),
-        { declineSends: true }, // no: 10 s segments, not held, or (the official transformer) not started
+        { declineSends: true }, // no: 10 s segments, not held
       );
       if (accepted === null) return;
       setFile(null);

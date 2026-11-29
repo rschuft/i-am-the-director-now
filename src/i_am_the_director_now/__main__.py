@@ -22,6 +22,7 @@ import socket  # noqa: E402
 import sys  # noqa: E402
 import threading  # noqa: E402
 import webbrowser  # noqa: E402
+from typing import Any  # noqa: E402
 
 import uvicorn  # noqa: E402
 from uvicorn.logging import DefaultFormatter  # noqa: E402
@@ -77,6 +78,23 @@ def configure_logging() -> None:
     log.propagate = False
 
 
+def remove_retired_models(settings: Any) -> str:
+    """Post-S13 W37: the retired model files (the Qwen image-edit models, the Ingredients IC-LoRA) deleted at their exact
+    places and sizes (``models/retired.py``), once this copy holds the port; one log line and a note for Settings >
+    Storage say what went. A failure never stops the launch. Returns the line (empty: nothing to say)."""
+    from i_am_the_director_now.models import layout, retired
+
+    try:
+        note = retired.remove_retired(layout.models_root(settings)).summary()
+    except Exception as exc:  # noqa: BLE001 - the files simply stay; the app starts as it would have
+        log.warning("the retired model files were not checked: %s", type(exc).__name__)
+        return ""
+    if note:
+        log.info("%s", note)
+        retired.remember(note)
+    return note
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="i-am-the-director-now")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="loopback TCP port")
@@ -104,6 +122,7 @@ def main(argv: list[str] | None = None) -> int:
     if settings.state_root is not None:
         log.info("State root %s (%s): database, media, logs and prompt edits", settings.state_root, STATE_ROOT_ENV)
     rotate_logs(settings.run_logs())  # keep the previous runs' logs (bounded) instead of truncating them
+    remove_retired_models(settings)  # W37: before anything selects models
     server = AppServer(uvicorn_config(settings), url=url, open_browser=args.open)
     try:
         server.run(sockets=[sock])

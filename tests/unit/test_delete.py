@@ -21,7 +21,7 @@ from i_am_the_director_now.media.hold_stills import HoldStills
 from i_am_the_director_now.persistence.migrations import SCHEMA_VERSION
 from i_am_the_director_now.persistence.store import USER_DELETED_NOTE, MediaRoots, SqliteSceneStore
 
-from .schema_undo import UNDO_V23, UNDO_V22, UNDO_V21, UNDO_V20, UNDO_V19, UNDO_V18, UNDO_V17
+from .schema_undo import UNDO_V24, UNDO_V23, UNDO_V22, UNDO_V21, UNDO_V20, UNDO_V19, UNDO_V18, UNDO_V17
 from .test_api import BASE, SEED as API_SEED, Rig, _seed
 from .test_redo_runtime import TAIL_DIRECTION, TailMedia
 from .test_scene_runtime import GPU, PNG_MAGIC, SEED, TIMEOUT, Site
@@ -162,7 +162,7 @@ def test_the_live_scene_and_its_segments_cannot_be_deleted_while_something_of_it
     assert rt.snapshot().head_bundle_id == live[1].result.bundle_id
 
 
-def test_delete_all_clears_every_scene_and_keeps_the_cast_loras_sheets_settings_and_models(site, rt) -> None:
+def test_delete_all_clears_every_scene_and_keeps_the_cast_loras_settings_and_models(site, rt) -> None:
     scene(rt, site.image, 2, seed=None)
     scene(rt, site.portrait, 2)
     rt.save_preferences({"width": 768, "height": 448, "fps": 24})
@@ -170,16 +170,13 @@ def test_delete_all_clears_every_scene_and_keeps_the_cast_loras_sheets_settings_
     with rt.store._transaction() as db:  # noqa: SLF001 - cast, training and launch rows written as their owners do
         db.execute("INSERT INTO actors (actor_id, name, trigger, trigger_origin, created_at, updated_at)"
                    " VALUES ('actor_0123456789abcdef', 'Ann', 'ann1', 'generated', ?, ?)", (now, now))
-        db.execute("INSERT INTO actor_sheets (actor_id, file, sha256, width, height, status, views_json, layout_json,"
-                   " created_at, updated_at) VALUES ('actor_0123456789abcdef', 'sheet.png', ?, 1, 1, 'accepted', '[]',"
-                   " '{}', ?, ?)", ("0" * 64, now, now))
         db.execute("INSERT INTO training_jobs (job_id, actor_id, state, recipe_json, created_at, updated_at)"
                    " VALUES ('train_0123456789abcdef', 'actor_0123456789abcdef', 'done', '{}', ?, ?)", (now, now))
         db.execute("INSERT INTO lora_detections (sha256, lora_id, ref, kind, base_model, evidence_json, detected_at)"
                    " VALUES (?, 'ann', 'overrides/lora/ann', 'identity', 'ltx', '{}', ?)", ("1" * 64, now))
     rt.record_model_launch("director@1", GPU, {"report": True})
     outside = site.root / "outside"
-    for name in ("cast/actor_0123456789abcdef/sheet.png", "training/train_0123456789abcdef/lora.safetensors",
+    for name in ("cast/actor_0123456789abcdef/photo.png", "training/train_0123456789abcdef/lora.safetensors",
                  "models/overrides/lora/ann/ann.safetensors", "config/director.system.md"):
         (outside / name).parent.mkdir(parents=True, exist_ok=True)
         (outside / name).write_bytes(b"keep me")
@@ -189,7 +186,7 @@ def test_delete_all_clears_every_scene_and_keeps_the_cast_loras_sheets_settings_
     count = lambda table: rt.store._query(f"SELECT COUNT(*) FROM {table}")[0][0]  # noqa: E731, SLF001
     for table in ("sessions", "scenes", "contexts", "facts", "takes", "scene_references"):
         assert count(table) == 0, table
-    for table in ("actors", "actor_sheets", "training_jobs", "lora_detections", "model_launches", "preferences"):
+    for table in ("actors", "training_jobs", "lora_detections", "model_launches", "preferences"):
         assert count(table) >= 1, table
     assert rt.load_preferences()["width"] == 768 and _files(outside) == kept
     assert list(site.media.published_root.iterdir()) == [] and list(site.media.uploads_root.iterdir()) == []
@@ -404,16 +401,16 @@ def test_migration_17_adds_the_deletions_journal(tmp_path) -> None:
     db = tmp_path / "data" / "state.sqlite3"
     roots = MediaRoots(tmp_path / "u", tmp_path / "s", tmp_path / "p")
     store = SqliteSceneStore.open(db, roots)
-    assert store.schema_version() == SCHEMA_VERSION == 23
+    assert store.schema_version() == SCHEMA_VERSION == 24
     store.close()
     conn = sqlite3.connect(db)
-    for statement in (*UNDO_V23, *UNDO_V22, *UNDO_V21, *UNDO_V20, *UNDO_V19, *UNDO_V18, *UNDO_V17):
+    for statement in (*UNDO_V24, *UNDO_V23, *UNDO_V22, *UNDO_V21, *UNDO_V20, *UNDO_V19, *UNDO_V18, *UNDO_V17):
         conn.execute(statement)
     conn.commit()
     conn.close()
     store = SqliteSceneStore.open(db, roots)
     try:
-        assert store.migration.from_version == 16 and store.migration.applied == (17, 18, 19, 20, 21, 22, 23)
+        assert store.migration.from_version == 16 and store.migration.applied == (17, 18, 19, 20, 21, 22, 23, 24)
         assert store.deletions() == [] and store.live_epoch() is None and store.load_state().max_epoch == 0
     finally:
         store.close()

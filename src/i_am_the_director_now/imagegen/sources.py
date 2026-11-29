@@ -1,40 +1,33 @@
-"""Which of the actor's photos each reference-sheet view is made from, and how each is scaled.
+"""Which of an actor's photos Generate sends, and how it is scaled (``imagegen/start_jobs.py``).
 
-Owner reports 2026-11-24: the sheet did not use all of the actor's photos, nobody could see which photo made which
-view, and the photos' faces came in very different sizes. So every cropped photo of the actor is a candidate for every
-view, the choice is recorded with the view (and shown with it), the user can pick other photos for a view and redo it,
-and each chosen photo is scaled so that its face is one fixed size before the image model sees it.
+Generate with cast actors sends one picture per actor: the actor's best face photo, scaled so that its face is one
+fixed size before the image model sees it. (The rule was made for the reference sheet's face close-up, C2b; the sheet
+maker was removed in post-S13 W37, and Generate keeps the rule it used from the start.)
 
-**Roles.** A view is rendered from at most two of the actor's photos (``recipe.MAX_IDENTITY_IMAGES``):
-
-* ``face`` - the photo whose face serves the view best: per view a preferred order of the Cast's view kinds
-  (:data:`PREFER`: a profile photo for the side view, a three-quarter photo for the three-quarter view, ...), weighed
-  against the photo's quality (below), so a sharp, large three-quarter face can beat a tiny, soft frontal one;
-* ``outfit`` - the photo that shows the clothes and build best: the best full-body photo (Cast view kind ``full``)
-  other than the face photo; without one, the next best photo for the view, so a second photo still counts.
+**The face photo** is the photo whose face serves a face close-up best: an order of the Cast's view kinds
+(:data:`PREFER`: a frontal face photo first, then three-quarter, profile, full body), weighed against the photo's
+quality (below), so a sharp, large three-quarter face can beat a tiny, soft frontal one.
 
 **Quality** of a candidate, from 0 to 1: ``0.5 detail + 0.3 sharpness + 0.2 detector score``. *detail* is the face's
 height in the photo against the target the photo is scaled to (1 when it needs no enlargement); *sharpness* is the
 variance of the Laplacian of the face region resampled to 128x128 grey, mapped to ``v / (v + SHARP_HALF)``; the
 detector score is YuNet's. A photo without a detected face (a box drawn by hand) counts with the box's short side
-instead of a face, sharpness of the box, and score 0. The total of a ``face`` candidate is :data:`MATCH` of the rank of
-its view kind in the view's order plus its quality; ties go to the earlier photo.
+instead of a face, sharpness of the box, and score 0. The total of a candidate is :data:`MATCH` of the rank of its view
+kind in the order plus its quality; ties go to the earlier photo.
 
-**Scaling.** Each chosen photo is cut from the ORIGINAL photo (not the 768x448 training crop) inside its subject box
-and placed on a fixed canvas so that its face (YuNet's box) has a fixed height at a fixed place: a ``face`` picture
-is always a head-and-shoulders picture (:data:`CLOSE`, 768x1024, face 288 px high), an ``outfit`` picture of a
-full-body photo a full-length picture (:data:`BODY`, 576x1152, face 104 px high; another ``outfit`` photo is a ``CLOSE``
-picture). Small faces are enlarged, large ones reduced (Lanczos); whatever the photo or its box does not cover is the
-studio grey. Both canvases are under one megapixel and multiples of 32, so FLUX.2 [klein] takes them as they are and
-Qwen-Image-Edit (which resamples every picture to about one megapixel) sees the same face size in every one. An
-enlargement above :data:`LOW_DETAIL_SCALE` is flagged ("low detail source"). Without a face the box is fitted whole.
+**Scaling.** The chosen photo is cut from the ORIGINAL photo (not the 768x448 training crop) inside its subject box and
+placed on a fixed head-and-shoulders canvas (:data:`CLOSE`, 768x1024) so that its face (YuNet's box) is 288 px high at
+a fixed place. Small faces are enlarged, large ones reduced (Lanczos); whatever the photo or its box does not cover is
+the studio grey. An enlargement above :data:`LOW_DETAIL_SCALE` is flagged ("low detail source"). Without a face the
+box is fitted whole.
 
-Pure PIL/numpy; nothing here logs a name or a path.
+Pure PIL/numpy (:class:`ActorPhotos` reads the Cast's rows); nothing here logs a name or a path.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,35 +38,27 @@ from PIL import Image
 
 from i_am_the_director_now.cast import geometry as geo
 
-FACE_ROLE, OUTFIT_ROLE = "face", "outfit"
-ROLES = (FACE_ROLE, OUTFIT_ROLE)
-CLOSE, BODY = "close", "body"
-CANVAS = {CLOSE: (768, 1024), BODY: (576, 1152)}  # width, height
-FACE_PX = {CLOSE: 288, BODY: 104}  # the face box's height on the canvas
-FACE_CENTRE = {CLOSE: (0.5, 0.42), BODY: (0.5, 0.165)}  # the face box's centre, in canvas fractions
-BACKGROUND = (214, 214, 214)  # recipe.BACKGROUND, the studio grey
+FACE_ROLE = "face"
+CLOSE = "close"
+CANVAS = {CLOSE: (768, 1024)}  # width, height
+FACE_PX = {CLOSE: 288}  # the face box's height on the canvas
+FACE_CENTRE = {CLOSE: (0.5, 0.42)}  # the face box's centre, in canvas fractions
+BACKGROUND = (214, 214, 214)  # the studio grey
 LOW_DETAIL_SCALE = 2.0
-LOW_DETAIL_NOTE = "low detail source"
 SHARP_SIDE = 128
 SHARP_HALF = 60.0
-MATCH = (1.0, 0.6, 0.3, 0.0)  # by the rank of the photo's view kind in the view's order
-# Per sheet view, the Cast view kinds in order of preference for its face picture.
-PREFER = {
-    "face": (geo.FACE, geo.THREE_QUARTER, geo.PROFILE, geo.FULL),
-    "front": (geo.FACE, geo.THREE_QUARTER, geo.FULL, geo.PROFILE),
-    "three_quarter": (geo.THREE_QUARTER, geo.FACE, geo.PROFILE, geo.FULL),
-    "side": (geo.PROFILE, geo.THREE_QUARTER, geo.FACE, geo.FULL),
-    "back": (geo.PROFILE, geo.THREE_QUARTER, geo.FACE, geo.FULL),
-}
+MATCH = (1.0, 0.6, 0.3, 0.0)  # by the rank of the photo's view kind in PREFER
+PREFER = (geo.FACE, geo.THREE_QUARTER, geo.PROFILE, geo.FULL)  # the face photo's view kinds, in order of preference
+ACTOR_ID_RE = re.compile(r"^actor_[0-9a-f]{16}$")
 
 
 class SourceRejected(ValueError):
-    """A picked source photo cannot be used; the message is user-facing."""
+    """An actor's photo cannot be used; the message is user-facing."""
 
 
 @dataclass(frozen=True)
 class SourcePhoto:
-    """One cropped photo of the actor as the sheet sees it (``imagegen/sheets.py`` builds these from the Cast rows)."""
+    """One cropped photo of the actor (:class:`ActorPhotos` builds these from the Cast rows)."""
 
     photo_id: str
     position: int
@@ -97,17 +82,13 @@ class Quality:
 
 @dataclass(frozen=True)
 class Chosen:
-    """One photo chosen for a role of a view."""
+    """The photo chosen as the actor's face picture."""
 
     role: str
     photo: SourcePhoto
-    canvas: str  # CLOSE | BODY
+    canvas: str  # CLOSE
     total: float
-    picked: bool  # the user picked it
-
-
-def canvas_for(role: str, photo: SourcePhoto) -> str:
-    return BODY if role == OUTFIT_ROLE and photo.view == geo.FULL else CLOSE
+    picked: bool  # the user picked it (never, since W37: kept in the record)
 
 
 def subject_face(faces_json: str | None, box: geo.Box) -> geo.Face | None:
@@ -125,7 +106,7 @@ def _sharpness(region: Image.Image) -> float:
     return v / (v + SHARP_HALF)
 
 
-def measure(photo: SourcePhoto, canvas: str, image: Image.Image | None = None) -> Quality:
+def measure(photo: SourcePhoto, canvas: str = CLOSE, image: Image.Image | None = None) -> Quality:
     """The candidate's quality when scaled to ``canvas`` (see the module)."""
     opened = image if image is not None else Image.open(photo.photo)
     try:
@@ -146,61 +127,19 @@ def measure(photo: SourcePhoto, canvas: str, image: Image.Image | None = None) -
             opened.close()
 
 
-def _rank(view_kind: str, photo: SourcePhoto) -> int:
-    order = PREFER[view_kind]
-    return order.index(photo.view) if photo.view in order else len(order)
-
-
-def _total(view_kind: str, photo: SourcePhoto, quality: Quality) -> float:
-    rank = _rank(view_kind, photo)
+def _total(photo: SourcePhoto, quality: Quality) -> float:
+    rank = PREFER.index(photo.view) if photo.view in PREFER else len(PREFER)
     return round((MATCH[rank] if rank < len(MATCH) else 0.0) + quality.value, 4)
 
 
-def _best(items: list[tuple[float, SourcePhoto]]) -> tuple[float, SourcePhoto] | None:
-    return min(items, key=lambda t: (-t[0], t[1].position, t[1].photo_id)) if items else None
-
-
-def choose(view_kind: str, photos: Sequence[SourcePhoto], quality: Mapping[tuple[str, str], Quality],
-           picked: Mapping[str, str | None] | None = None) -> list[Chosen]:  # fmt: skip
-    """The view's pictures: the ``face`` photo, then the ``outfit`` photo when there is another one.
-
-    ``quality``: per ``(photo_id, canvas)`` the candidate's :func:`measure`. ``picked``: the user's choice
-    (``{"face": photo id, "outfit": photo id or None}``; None: chosen here). A picked photo the actor no longer has
-    raises :class:`SourceRejected`.
-    """
-    if view_kind not in PREFER:
-        raise ValueError(f"no sheet view {view_kind!r}")
+def choose_face(photos: Sequence[SourcePhoto], quality: Mapping[tuple[str, str], Quality]) -> Chosen:
+    """The actor's face picture among ``photos`` (``quality``: per ``(photo_id, CLOSE)`` the candidate's
+    :func:`measure`); raises :class:`SourceRejected` without photos."""
     if not photos:
-        return []
-    by_id = {p.photo_id: p for p in photos}
-    if picked is not None:
-        face_id, outfit_id = picked.get(FACE_ROLE), picked.get(OUTFIT_ROLE)
-        if not face_id or face_id not in by_id:
-            raise SourceRejected("pick one of the actor's cropped photos for the face")
-        if outfit_id is not None and outfit_id not in by_id:
-            raise SourceRejected("pick one of the actor's cropped photos for the outfit, or none")
-        face = by_id[face_id]
-        out = [Chosen(FACE_ROLE, face, CLOSE, _total(view_kind, face, quality[(face.photo_id, CLOSE)]), True)]
-        if outfit_id is not None and outfit_id != face_id:
-            outfit = by_id[outfit_id]
-            canvas = canvas_for(OUTFIT_ROLE, outfit)
-            out.append(Chosen(OUTFIT_ROLE, outfit, canvas, round(quality[(outfit.photo_id, canvas)].value, 4), True))
-        return out
-    faces = [(_total(view_kind, p, quality[(p.photo_id, CLOSE)]), p) for p in photos]
-    best_face = _best(faces)
-    assert best_face is not None
-    face = best_face[1]
-    out = [Chosen(FACE_ROLE, face, CLOSE, best_face[0], False)]
-    bodies = [(round(quality[(p.photo_id, BODY)].value, 4), p) for p in photos
-              if p.view == geo.FULL and p.photo_id != face.photo_id]  # fmt: skip
-    best_body = _best(bodies)
-    if best_body is not None:
-        out.append(Chosen(OUTFIT_ROLE, best_body[1], BODY, best_body[0], False))
-    else:
-        others = _best([t for t in faces if t[1].photo_id != face.photo_id])
-        if others is not None:
-            out.append(Chosen(OUTFIT_ROLE, others[1], CLOSE, others[0], False))
-    return out
+        raise SourceRejected("an actor has no cropped photo")
+    scored = [(_total(p, quality[(p.photo_id, CLOSE)]), p) for p in photos]
+    total, face = min(scored, key=lambda t: (-t[0], t[1].position, t[1].photo_id))
+    return Chosen(FACE_ROLE, face, CLOSE, total, False)
 
 
 @dataclass(frozen=True)
@@ -256,8 +195,56 @@ def prepare(photo: SourcePhoto, canvas: str, dest: Path, image: Image.Image | No
 
 
 def record(chosen: Chosen, prepared: Prepared, quality: Quality) -> dict[str, Any]:
-    """What a view records about one of its pictures (``imagegen/jobs.py``; the Cast shows it)."""
+    """What a starting image records about an actor's picture."""
     return {"role": chosen.role, "photo_id": chosen.photo.photo_id, "view": chosen.photo.view, "canvas": chosen.canvas,
             "picked": chosen.picked, "total": chosen.total, "quality": round(quality.value, 4),
             "face_px_photo": quality.face_px, "face_px": prepared.face_px, "scale": prepared.scale,
             "low_detail": prepared.low_detail}  # fmt: skip
+
+
+class ActorPhotos:
+    """The actors' names and cropped photos as Generate takes them (the Cast's rows and files; ``lora_refs``: the
+    trained LoRAs' reference images, ``cast/lora_references.py``, for an actor without photos)."""
+
+    def __init__(self, root: Path, store: Any, lora_refs: Any = None) -> None:
+        from i_am_the_director_now.persistence.cast import CastRows
+
+        self.root = Path(root)
+        self.cast_rows = CastRows(store)
+        self.lora_refs = lora_refs
+
+    def actor_name(self, actor_id: str) -> str:
+        row = self.cast_rows.actor(actor_id) if ACTOR_ID_RE.match(str(actor_id)) else None
+        if row is None:
+            raise KeyError(actor_id)
+        return str(row["name"])
+
+    def sources(self, actor_id: str) -> list[SourcePhoto]:
+        """The actor's cropped photos, each with its stored photo, subject box and face."""
+        out = []
+        for photo in self.cast_rows.photos(actor_id):
+            if not photo["crop_file"] or not photo["box_json"]:
+                continue
+            path = self.root / actor_id / photo["file"]
+            if not path.is_file() or not (self.root / actor_id / photo["crop_file"]).is_file():
+                continue
+            box = geo.Box.from_json(json.loads(photo["box_json"]))
+            face = subject_face(photo["faces_json"], box)
+            view = geo.view_of(photo["framing"], photo["view"], face)  # the crop's framing decides
+            out.append(SourcePhoto(photo["photo_id"], int(photo["position"]), view, path, box, face))
+        return out
+
+    def scene_sources(self, actor_id: str) -> list[SourcePhoto]:
+        """The pictures Generate may take of the actor: their cropped photos (they win), else the
+        reference image of their bound LoRA (``cast/lora_references.py``), as one source."""
+        own = self.sources(actor_id)
+        if own:
+            return own
+        actor = self.cast_rows.actor(actor_id)
+        ref = None if actor is None or self.lora_refs is None else self.lora_refs.get(actor["lora_id"])
+        if ref is None:
+            return []
+        box = geo.Box.from_json(ref["box"])
+        face = None if ref.get("face") is None else geo.Face.from_json(ref["face"])
+        view = geo.view_of(ref.get("framing"), ref.get("view"), face)
+        return [SourcePhoto(f"lora-reference:{actor['lora_id']}", 0, view, Path(ref["photo_path"]), box, face)]

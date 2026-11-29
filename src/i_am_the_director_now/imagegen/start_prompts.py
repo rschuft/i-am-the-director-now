@@ -1,6 +1,6 @@
 """The prompts of the starting image's Fit and Generate requests as editable files, the PE way.
 
-The words live in ``config/guidance/tasks/`` beside the sheet views' (``imagegen/sheet_prompts.py``):
+The words live in ``config/guidance/tasks/``:
 
 * ``start-fit.md`` - the edit prompt that fills a fitted photo's empty margins. Placeholders: ``{image}`` (the photo on
   its canvas, in the model's own words: "image 1" for FLUX.2 [klein], "Picture 1" for Qwen-Image-Edit) and
@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from i_am_the_director_now.steering.guidance import OVERRIDE, START_FIT, START_GENERATE, TASKS_DIR, GuideLibrary
@@ -39,6 +40,16 @@ MAX_TEXT_CHARS = 1000  # what the Owner types for Generate (FLUX.2 [klein] reads
 _CONDITION_RE = re.compile(r"^\[(" + "|".join(CONDITIONS) + r")\]\s*")
 _PLACEHOLDER_RE = re.compile(r"\{(" + "|".join(PLACEHOLDERS) + r")\}")
 _SPACE_RE = re.compile(r"\s+")
+
+
+def library_for(settings: Any) -> GuideLibrary:
+    """The shipped files and the Owner's overrides of a launch (settings without them: the clone's shipped files)."""
+    shipped = getattr(settings, "default_guidance_dir", None)
+    if shipped is None:
+        from i_am_the_director_now.settings import find_repo_root
+
+        shipped = find_repo_root() / "config" / "guidance"
+    return GuideLibrary(Path(shipped), getattr(settings, "guidance_override_dir", None))
 
 
 class StartPromptError(RuntimeError):

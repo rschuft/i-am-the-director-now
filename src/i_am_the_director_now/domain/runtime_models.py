@@ -1,4 +1,4 @@
-"""Which model renders: the identity-hold mechanisms, the scene's model, identity LoRAs and model picks."""
+"""Which model renders: identity hold, the scene's model, identity LoRAs and model picks."""
 
 from __future__ import annotations
 
@@ -16,9 +16,7 @@ from i_am_the_director_now.domain.runtime_bundles import GpuSelection, picks_sub
 from i_am_the_director_now.domain.runtime_support import _log, _sha256_file, _startup_log, _with_verified_views
 from i_am_the_director_now.domain.types import ActorLorasObserved, GpuBundleRequested
 from i_am_the_director_now.inference import recipe
-from i_am_the_director_now.inference.protocol import ReferenceAdapterRef, ReferenceInput, ReferenceSheetRef
-from i_am_the_director_now.media import reference_sheet as sheets
-from i_am_the_director_now.models.reference_sheet import UNAVAILABLE_NO_SHEET_LORA
+from i_am_the_director_now.inference.protocol import ReferenceAdapterRef, ReferenceInput
 
 
 class ModelsMixin:
@@ -26,66 +24,27 @@ class ModelsMixin:
 
     # -- identity hold --------------------------------------------------------
 
-    def _mechanisms(self) -> list[str]:
-        """The usable identity-hold mechanisms, in preference order (Ingredients first only when its
-        measurement made it the preferred one, ``recipe.INGREDIENTS_PREFERRED``)."""
-        found = []
-        if self.reference_sheet is not None:
-            found.append(refs.MECHANISM_INGREDIENTS)
-        if self.reference_adapter is not None:
-            found.append(refs.MECHANISM_MSR)
-        if not recipe.INGREDIENTS_PREFERRED:  # its measurement decides which one is used when the Owner never chose
-            found.sort(key=lambda m: m != refs.MECHANISM_MSR)
-        return found
-
-    def _mechanism(self) -> str | None:
-        """The mechanism identity hold uses: the Owner's choice when it is usable, else the preferred usable one."""
-        usable = self._mechanisms()
-        with self._lock:
-            chosen = self._hold_mechanism
-        if chosen in usable:
-            return chosen
-        return usable[0] if usable else None
-
-    @staticmethod
-    def _experimental(mechanism: str | None) -> bool:
-        return mechanism == refs.MECHANISM_INGREDIENTS and bool(recipe.INGREDIENTS_EXPERIMENTAL)
-
-    def _mechanism_note(self, mechanism: str | None) -> str:
-        if mechanism == refs.MECHANISM_INGREDIENTS:
-            return self.reference_sheet_note
-        if mechanism == refs.MECHANISM_MSR:
-            return self.reference_adapter_note
-        # None usable: the reason of the one that was installed but refused, else the MSR text (I5's wording).
-        installed_but_refused = self.reference_sheet_note != UNAVAILABLE_NO_SHEET_LORA
-        return self.reference_sheet_note if installed_but_refused else self.reference_adapter_note
+    def _hold_usable(self) -> bool:
+        """Whether identity hold can run: the launch loaded a usable MSR reference adapter (its one mechanism since
+        post-S13 W37 removed Ingredients)."""
+        return self.reference_adapter is not None
 
     def _hold_bundle(self, enabled: bool) -> str:
-        """The GPU bundle for identity hold ``enabled`` with the current mechanism (``hold_bundles`` set)."""
+        """The GPU bundle for identity hold ``enabled`` (``hold_bundles`` set): MSR's identity-hold bundle when it is
+        on and usable, else the plain launch bundle."""
         assert self.hold_bundles is not None
-        mechanism = self._mechanism() if enabled else None
-        return self.hold_bundles.get(mechanism, self.hold_bundles[False]) if mechanism else self.hold_bundles[False]
+        if enabled and self._hold_usable():
+            return self.hold_bundles.get(refs.MECHANISM_MSR, self.hold_bundles[False])
+        return self.hold_bundles[False]
 
     # -- the scene's GPU bundle ----------------------------------------------------------------------
 
-    def _default_bundle(self, enabled: bool) -> str:
-        """The bundle a scene WITHOUT Ingredients renders on: the plain launch bundle, or MSR's identity-hold bundle
-        (exactly the pre-I8 choice; Ingredients never starts inside a scene, so its preference maps to the plain)."""
-        assert self.hold_bundles is not None
-        bundle = self._hold_bundle(enabled)
-        if bundle == self.hold_bundles.get(refs.MECHANISM_INGREDIENTS):
-            return self.hold_bundles[False]
-        return bundle
-
     def _scene_target(self) -> str:
-        """The bundle the current scene renders on now (``hold_bundles`` set): an Ingredients scene's official bundle,
-        else the default bundle for the identity-hold preference."""
+        """The bundle the current scene renders on now (``hold_bundles`` set): the bundle for the identity-hold
+        preference. (A restored scene of an earlier build that rendered on the official transformer with Ingredients
+        renders its new segments here too: Ingredients was removed in post-S13 W37.)"""
         assert self.hold_bundles is not None
-        model = self._scene_model
-        official = self.hold_bundles.get(refs.MECHANISM_INGREDIENTS)
-        if model is not None and model.ingredients and official is not None:
-            return official
-        return self._default_bundle(self._identity_hold)
+        return self._hold_bundle(self._identity_hold)
 
     def _restored_scene_model(self) -> scene_models.SceneModel | None:
         """The live scene's recorded bundle choice (None: no scene, or a scene of an earlier build)."""
@@ -94,27 +53,13 @@ class ModelsMixin:
         return None if row is None else scene_models.SceneModel.from_json(row.model)
 
     def _choose_scene_model(self) -> scene_models.SceneModel:
-        """The bundle a scene starting now renders on (and keeps): official when it uses Ingredients, else default."""
+        """The bundle a scene starting now renders on (and keeps): the bundle for the identity-hold preference."""
         with self._lock:
             enabled = self._identity_hold
             current = self._coordinator.snapshot().gpu_bundle_id
         if self.hold_bundles is None:
             return scene_models.SceneModel(self._plain_bundle or current, scene_models.DEFAULT, False)
-        mechanism = self._mechanism() if enabled else None
-        if mechanism != refs.MECHANISM_INGREDIENTS:
-            return scene_models.SceneModel(self._default_bundle(enabled), scene_models.DEFAULT, False)
-        default = self.hold_bundles[False]
-        official = self.hold_bundles.get(refs.MECHANISM_INGREDIENTS)
-        if official is None:
-            return scene_models.released(default, self.official_note or scene_models.NOT_INSTALLED)
-        if self._official_check is not None:
-            try:
-                problem = self._official_check(official)
-            except Exception as exc:  # noqa: BLE001 - a failed check releases Ingredients, never the scene
-                problem = f"{scene_models.NOT_INSTALLED} ({type(exc).__name__})"
-            if problem:
-                return scene_models.released(default, problem)
-        return scene_models.SceneModel(official, scene_models.OFFICIAL, True, True)
+        return scene_models.SceneModel(self._hold_bundle(enabled), scene_models.DEFAULT, False)
 
     def _with_parts(self, model: scene_models.SceneModel) -> scene_models.SceneModel:
         """``model`` with what its bundle is made of (W25: the video model and the user's files it includes), taken
@@ -134,13 +79,6 @@ class ModelsMixin:
             if not self._coordinator.snapshot().epoch:
                 return None
             return scene_models.view(self._scene_model)
-
-    def _ingredients_waits_reason(self) -> str:
-        """Why a render of this scene is not conditioned through Ingredients although it is the chosen mechanism."""
-        model = self._scene_model
-        if model is not None and model.wanted and model.reason:
-            return f"{scene_models.RELEASED_PREFIX}: {model.reason}"
-        return scene_models.NEXT_SCENE
 
     def _render_target(self, base: str | None = None, *, scene: bool = True) -> str:
         """The bundle the current scene's next render uses: ``base`` (default: the scene's base bundle)
@@ -178,81 +116,48 @@ class ModelsMixin:
             self._apply(ActorLorasObserved(now, self._clock()))
 
     def identity_hold_view(self) -> dict[str, Any]:
-        """The identity-hold switch as Settings and the reference panel show it."""
+        """The identity-hold switch as Settings and the reference panel show it: on or off, through the MSR reference
+        adapter (post-S13 W37: there is no mechanism to choose)."""
         with self._lock:
             enabled = self._identity_hold
-        mechanism = self._mechanism()
-        available = mechanism is not None
-        note = self._mechanism_note(mechanism)
+        available = self._hold_usable()
+        note = self.reference_adapter_note
         current = self._coordinator.snapshot().gpu_bundle_id
         bundles = self.hold_bundles
-        usable = self._mechanisms()
         return {
             "enabled": enabled,
             "available": available,
             "active": enabled and available,
             "default": refs.IDENTITY_HOLD_DEFAULT,
-            # Which mechanism identity hold uses, and each one's state (the Owner chooses when both load).
-            "mechanism": mechanism,
-            "mechanisms": [
-                {"id": m, "label": refs.mechanism_label(m, self._experimental(m)), "experimental": self._experimental(m),
-                 "available": m in usable,
-                 "note": self._mechanism_note(m) if m in usable else (
-                     self.reference_sheet_note if m == refs.MECHANISM_INGREDIENTS else self.reference_adapter_note)}
-                for m in refs.HOLD_MECHANISMS
-            ],  # fmt: skip
             "adapter": None if self.reference_adapter is None else self.reference_adapter.to_json(),
-            "reference_sheet": None if self.reference_sheet is None else self.reference_sheet.to_json(),
             "note": note,
-            # The measured limitation of the mechanism in use (None: the page's own I5 caveat).
-            "caveat": recipe.INGREDIENTS_CAVEAT if self._experimental(mechanism) else None,
-            "status": refs.identity_hold_status(enabled, available, note, mechanism),
-            # Ingredients (and leaving an Ingredients scene) waits for the next scene.
-            "applies_to": "the next scene" if mechanism == refs.MECHANISM_INGREDIENTS or (
-                self._scene_model is not None and self._scene_model.ingredients) else "the next segment",
-            "official_note": self.official_note,
-            # Switching changes the GPU bundle (the mechanism's LoRA is fused only with identity hold on):
-            # the next segment starts a GPU worker for it and fills its weights once.
+            "status": refs.identity_hold_status(enabled, available, note),
+            "applies_to": "the next segment",
+            # Switching changes the GPU bundle (the adapter is fused only with identity hold on): the next segment
+            # starts a GPU worker for it and fills its weights once.
             "bundles": None if bundles is None else {
-                "off": bundles[False], "on": bundles.get(mechanism) if mechanism else None, "current": current},
+                "off": bundles[False], "on": bundles.get(refs.MECHANISM_MSR) if available else None, "current": current},
             "reload_s": recipe.MEASURED_HOLD_SWITCH_S,
             "reload_note": refs.reload_note(recipe.MEASURED_HOLD_SWITCH_S),
-        }
+        }  # fmt: skip
 
-    def set_identity_hold(self, enabled: bool, mechanism: str | None = None) -> dict[str, Any]:
-        """Switch identity hold and/or choose its mechanism (persisted; applies from the next dispatched render).
+    def set_identity_hold(self, enabled: bool) -> dict[str, Any]:
+        """Switch identity hold on or off (persisted; applies from the next dispatched render).
 
-        Raises ``SubmissionRejected`` when it is switched on without a usable mechanism, or when ``mechanism`` is
-        not one that loaded.
+        Raises ``SubmissionRejected`` when it is switched on without a usable reference adapter.
         """
         if not isinstance(enabled, bool):
             raise SubmissionRejected("identity hold is on or off")
-        if mechanism is not None:
-            if mechanism not in refs.HOLD_MECHANISMS:
-                raise SubmissionRejected(f"identity hold's mechanism is one of {', '.join(refs.HOLD_MECHANISMS)}")
-            if mechanism not in self._mechanisms():
-                raise SubmissionRejected(self._mechanism_note(None) if not self._mechanisms() else (
-                    self.reference_sheet_note if mechanism == refs.MECHANISM_INGREDIENTS else self.reference_adapter_note))
-        if enabled and self._mechanism() is None and mechanism is None:
-            raise SubmissionRejected(self._mechanism_note(None))
-        before = self._scene_target() if self.hold_bundles is not None else None
+        if enabled and not self._hold_usable():
+            raise SubmissionRejected(self.reference_adapter_note)
         with self._lock:
             self._check_open()
-            changes: dict[str, Any] = {refs.IDENTITY_HOLD_KEY: enabled}
-            if mechanism is not None:
-                changes[refs.IDENTITY_HOLD_MECHANISM_KEY] = mechanism
-            self.store.save_preferences(changes)
+            self.store.save_preferences({refs.IDENTITY_HOLD_KEY: enabled})
             self._identity_hold = enabled
-            if mechanism is not None:
-                self._hold_mechanism = mechanism
         if self.hold_bundles is not None:
-            target = self._scene_target()  # never Ingredients inside a scene, never out of one either
-            if mechanism is None or target != before:
-                reason = "identity hold " + ("on" if enabled else "off")
-                if enabled and mechanism is not None:
-                    reason += f" ({mechanism})"
-                self._deliver(GpuBundleRequested(target, reason, self._clock()))
-            self._intend(bundle=self._settings_intent())  # switch early for what changed
+            reason = "identity hold " + ("on" if enabled else "off")
+            self._deliver(GpuBundleRequested(self._scene_target(), reason, self._clock()))
+            self._intend()  # early work waiting for a trigger (a klein preload) runs now if nothing blocks it
         return self.identity_hold_view()
 
     def record_model_launch(self, director_bundle_id: str, gpu_bundle_id: str, report: Mapping[str, Any]) -> dict:
@@ -303,9 +208,7 @@ class ModelsMixin:
                 self.cast_bundles = {**(self.cast_bundles or {}), **fresh} if keep else fresh
             if hold is not None:
                 self.reference_adapter, self.reference_adapter_note = hold.adapter, hold.adapter_note
-                self.reference_sheet, self.reference_sheet_note = hold.sheet, hold.sheet_note
                 self.hold_bundles = None if hold.hold_bundles is None else dict(hold.hold_bundles)
-                self.official_note = hold.official_note
             if self.models is not None and selection.report is not None:
                 self.models = {**self.models, "gpu": selection.report.get("gpu"), "reloaded": why}
             self._plain_bundle = selection.bundle_id
@@ -513,7 +416,7 @@ class ModelsMixin:
                 hold_on = self._identity_hold
             group = miu.video_group(ctx, planned=planned, loaded_id=loaded, scene_id=scene or None, bound=bound,
                                     cast_bundles=self.cast_bundles,
-                                    identity_hold=(hold_on, self._mechanism()))  # W4  # fmt: skip
+                                    identity_hold=(hold_on, refs.MECHANISM_MSR if self._hold_usable() else None))  # fmt: skip
             if ctx.dirty and planned_selection is None:  # the Owner's picks are not in effect
                 group["attention"] = [miu.PICKS_NOT_SELECTED]
             groups.append(group)
@@ -551,17 +454,14 @@ class ModelsMixin:
                 "unassigned": unassigned, "disabled": sorted(ctx.disabled)}  # fmt: skip
 
     def _scene_bundle_with(self, hold_bundles: Mapping[Any, str] | None, plain: str) -> str:
-        """The bundle a scene started now renders on, for ``hold_bundles`` (no official-file check: the view's)."""
+        """The bundle a scene started now renders on, for ``hold_bundles`` (the view's)."""
         if hold_bundles is None:
             return plain
         with self._lock:
             enabled = self._identity_hold
-        mechanism = self._mechanism() if enabled else None
-        official = hold_bundles.get(refs.MECHANISM_INGREDIENTS)
-        if mechanism == refs.MECHANISM_INGREDIENTS and official is not None:
-            return official
-        bundle = hold_bundles.get(mechanism, hold_bundles[False]) if mechanism else hold_bundles[False]
-        return hold_bundles[False] if bundle == official else bundle
+        if enabled and self._hold_usable():
+            return hold_bundles.get(refs.MECHANISM_MSR, hold_bundles[False])
+        return hold_bundles[False]
 
     def render_model_notes(self, bundle_id: str) -> dict[str, Any] | None:
         """What a render on ``bundle_id`` records about its model selection: the picks and every
@@ -581,24 +481,19 @@ class ModelsMixin:
         """Identity hold for this render: the request keywords (``None``: not active) and its recipe record."""
         with self._lock:
             enabled = self._identity_hold
-        mechanism = self._mechanism()
-        available = mechanism is not None
+        available = self._hold_usable()
         if self.hold_bundles is not None:
-            # The job's bundle decides: only a mechanism's own bundle has its LoRA fused.
+            # The job's bundle decides: only the identity-hold bundle has the adapter fused.
             # A bundle with a cast's identity LoRAs fused counts as its base (the hold LoRA is the base's).
             base = bindings.cast_of(self.cast_bundles, job.gpu_bundle_id)[0]
-            of_job = [m for m in refs.HOLD_MECHANISMS if self.hold_bundles.get(m) == base]
-            job_mechanism = of_job[0] if of_job and of_job[0] in self._mechanisms() else None
-            enabled_now = job_mechanism is not None
+            enabled_now = available and self.hold_bundles.get(refs.MECHANISM_MSR) == base
             if enabled_now != enabled:
                 reason = "identity hold changed while this render was queued; it applies from the next segment"
-                if mechanism == refs.MECHANISM_INGREDIENTS and enabled:  # the scene's bundle decides
-                    reason = self._ingredients_waits_reason()
                 if not enabled_now:
                     return None, refs.recipe_record(mode="none", identity_hold=enabled, available=available, reason=reason)
-            enabled, mechanism = enabled_now, job_mechanism
+            enabled = enabled_now
         if not (enabled and available):
-            reason = None if not enabled else self._mechanism_note(None)
+            reason = None if not enabled else self.reference_adapter_note
             return None, refs.recipe_record(mode="none", identity_hold=enabled, available=available, reason=reason)
         dropped_ids = {d["ref_id"] for d in dropped}
         user = list(zip(sent, [_with_verified_views(r) for r in job.references if r.ref_id not in dropped_ids],
@@ -615,8 +510,6 @@ class ModelsMixin:
         if not slots:
             return None, refs.recipe_record(mode="none", identity_hold=True, available=True,
                                             reason="no usable reference image (the starting image does not verify)")  # fmt: skip
-        if mechanism == refs.MECHANISM_INGREDIENTS:
-            return self._ingredients_plan(job, slots)
         adapter = self.reference_adapter
         slots = refs.msr_face_slots(slots, {image.ref_id: image for _, image in user}, recipe.MSR_FACE_SHEET_VIEWS)
         try:
@@ -661,28 +554,3 @@ class ModelsMixin:
             rest = {k: v for k, v in slot.items() if k != "faces"}
             out.append({**rest, "path": str(sheet.path), "used_sha256": sheet.sha256, "face_sheet": record})
         return out
-
-    def _ingredients_plan(self, job: Any, slots: Sequence[dict[str, Any]]) -> tuple[dict[str, Any] | None, dict[str, Any]]:
-        """Identity hold through the reference-sheet IC-LoRA: the sheet, the two-part prompt, the record."""
-        lora = self.reference_sheet
-        sources = [sheets.SheetSource.from_slot(s) for s in slots]
-        try:
-            sheet = self._sheets.sheet(sources, job.profile.width, job.profile.height)
-        except (OSError, ValueError) as exc:
-            _log.warning("reference sheet not built: %s: %s", type(exc).__name__, exc)
-            reason = "the reference sheet could not be built (the log has the details)"
-            return None, refs.recipe_record(mode="none", identity_hold=True, available=True, reason=reason)
-        composed = sheets.two_part_prompt(sources, job.prompt, refs.MAX_PROMPT_CHARS)
-        if composed is None:
-            reason = "the two-part reference-sheet prompt would exceed the prompt limit"
-            return None, refs.recipe_record(mode="none", identity_hold=True, available=True, reason=reason)
-        prompt, prefix = composed
-        record = refs.recipe_record(
-            mode=refs.MECHANISM_INGREDIENTS, identity_hold=True, available=True,
-            adapter={"id": lora.id, "sha256": lora.sha256, "method": lora.method, "lora_strength": float(lora.strength)},
-            slots=slots, prefix=prefix, frames=recipe.INGREDIENTS_REFERENCE_FRAMES or "render",
-            strength=recipe.INGREDIENTS_STRENGTH, sheet=sheet.record(),
-            prompt_convention=recipe.INGREDIENTS_PROMPT_CONVENTION,
-        )  # fmt: skip
-        hold = {"reference_sheet": ReferenceSheetRef(str(sheet.path), sheet.sha256, lora.id, lora.sha256), "prompt": prompt}
-        return hold, record

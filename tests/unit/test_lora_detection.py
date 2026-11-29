@@ -42,8 +42,11 @@ def _file(site, name: str, tensors: dict, metadata: dict | None = None, folder: 
 
 def _loaded(site, **kw) -> dict:
     gpu = select_bundle(site.settings, "ltx", **kw)
-    return {lora.id: lora for lora in (*gpu.loras, *gpu.cast_loras, gpu.reference_adapter, gpu.reference_sheet)
-            if lora is not None}  # fmt: skip
+    return {lora.id: lora for lora in (*gpu.loras, *gpu.cast_loras, gpu.reference_adapter) if lora is not None}
+
+
+def bare_header(tmp_path):  # noqa: ANN001, ANN201
+    return read_safetensors_header(tmo.write_safetensors(tmp_path / "bare.safetensors", GOOD))
 
 
 def test_detect_reads_kind_base_model_and_trigger_from_the_header(tmp_path) -> None:
@@ -66,7 +69,10 @@ def test_detect_reads_kind_base_model_and_trigger_from_the_header(tmp_path) -> N
                                                         metadata={"reference_slot_embedding_dim": "128"}))  # fmt: skip
     assert ml.detect(msr).kind == "reference-adapter" and "reference_slot_embedding" in ml.detect(msr).evidence["kind"]
     sheet = read_safetensors_header(tmo.write_safetensors(tmp_path / "i.safetensors", GOOD, metadata=INGREDIENTS))
-    assert (ml.detect(sheet).kind, ml.detect(sheet).base_model) == ("reference-sheet", "LTX-2.5")
+    with pytest.raises(ml.LoraRejected, match="IC-LoRA reference sheet"):  # W37: Ingredients is refused, never loaded
+        ml.detect(sheet)
+    with pytest.raises(ml.LoraRejected, match="IC-LoRA reference sheet"):
+        ml.detect(bare_header(tmp_path), {"kind": "reference-sheet"})
     manifest = ml.detect(sheet, {"kind": "identity", "strength": 0.5, "trigger": "t"})
     assert (manifest.kind, manifest.strength, manifest.trigger) == ("identity", 0.5, "t")
     assert manifest.evidence["kind"] == manifest.evidence["strength"] == "manifest.toml"
@@ -86,13 +92,14 @@ def test_manifest_free_folders_and_loose_files_load_with_detected_values(site) -
     _file(site, "anna", GOOD, KOHYA)
     _file(site, "msr-v2", {**GOOD, **SLOT}, folder=False)
     _file(site, "ingredients", GOOD, INGREDIENTS, folder=False)
-    loaded = _loaded(site, reference_sheet=True)
+    loaded = _loaded(site)
     anna = loaded["anna"]
     assert (anna.kind, anna.trigger, anna.strength, anna.ref) == ("identity", "ohwx woman", 1.0,
                                                                    "overrides/lora/anna/lora.safetensors")  # fmt: skip
     assert dict(anna.detected)["kind"].startswith("LoRA factor pairs only")
     assert loaded["msr-v2"].kind == "reference-adapter" and loaded["msr-v2"].ref == "overrides/lora/msr-v2.safetensors"
-    assert loaded["ingredients"].kind == "reference-sheet" and loaded["ingredients"].base_model == "LTX-2.5"
+    assert "ingredients" not in loaded  # W37: an IC-LoRA reference sheet is refused
+    assert "IC-LoRA reference sheet" in lora_reports(select_bundle(site.settings, "ltx"))["lora/ingredients.safetensors"].reason
     report = lora_reports(select_bundle(site.settings, "ltx"))["lora/anna"]
     assert report.status == ov.SELECTED and report.manifest["trigger"] == "ohwx woman"
     assert report.manifest["detected"]["trigger"].startswith("header ss_tag_frequency")
@@ -140,12 +147,10 @@ def test_detections_are_recorded_in_the_apps_database(site, tmp_path) -> None:
     try:
         record_lora_detections(store, gpu)
         rows = {r["lora_id"]: r for r in CastRows(store).lora_detections()}
-        assert set(rows) == {"anna", "ingredients"}  # the sheet LoRA is recorded though only its hold bundle fuses it
+        assert set(rows) == {"anna"}  # W37: the refused IC-LoRA reference sheet is not loaded, so not recorded
         assert (rows["anna"]["kind"], rows["anna"]["trigger"]) == ("identity", "ohwx woman")
-        assert rows["ingredients"]["kind"] == "reference-sheet" and rows["ingredients"]["evidence"]["kind"].startswith(
-            "header metadata reference_downscale_factor")  # fmt: skip
         record_lora_detections(store, gpu)  # again: one row per file and id
-        assert len(CastRows(store).lora_detections()) == 2
+        assert len(CastRows(store).lora_detections()) == 1
     finally:
         store.close()
 
@@ -153,8 +158,7 @@ def test_detections_are_recorded_in_the_apps_database(site, tmp_path) -> None:
 REAL = Path(__file__).resolve().parents[2] / ".local" / "models" / "overrides" / "lora"
 
 
-@pytest.mark.parametrize(("folder", "kind"), [("ic-lora-ingredients", "reference-sheet"),
-                                              ("licon-msr-v2", "reference-adapter")])  # fmt: skip
+@pytest.mark.parametrize(("folder", "kind"), [("licon-msr-v2", "reference-adapter")])
 def test_the_real_identity_hold_headers_are_detected(folder: str, kind: str) -> None:
     """Header-only reads of the Owner's installed files when present (never written, never hashed)."""
     files = sorted((REAL / folder).glob("*.safetensors")) if (REAL / folder).is_dir() else []
@@ -162,5 +166,3 @@ def test_the_real_identity_hold_headers_are_detected(folder: str, kind: str) -> 
         pytest.skip(f"{folder} is not installed here")
     found = ml.detect(read_safetensors_header(files[0]))
     assert found.kind == kind
-    if kind == "reference-sheet":
-        assert found.base_model == "LTX-2.5" and found.evidence["base_model"] == "header metadata model_version"

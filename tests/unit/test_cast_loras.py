@@ -29,7 +29,7 @@ from i_am_the_director_now.models.resolver import select_bundle, with_cast
 from i_am_the_director_now.persistence.store import MediaRoots, SqliteSceneStore
 
 from . import test_model_overrides as tmo
-from .byte_scenario import ADAPTER, HOLD_MSR, HOLD_SHEET, SHEET
+from .byte_scenario import ADAPTER, HOLD_MSR
 from .test_api import BundleMedia
 from .test_lora_slot import CONNECTOR_CONFIG, GOOD, TRANSFORMER, add_lora
 from .test_references_api import RefDirector
@@ -42,11 +42,9 @@ ANNA = IdentityLora("anna-v1", "ohwx woman", "cd" * 32, 0.8)
 # Synthetic per-cast bundle ids (base -> sorted LoRA ids -> bundle).
 GPU_W, GPU_A, GPU_AW = "ltx25-distilled@0000000000a1", "ltx25-distilled@0000000000a2", "ltx25-distilled@0000000000a3"
 MSR_W, MSR_A, MSR_AW = "ltx25-distilled@0000000000b1", "ltx25-distilled@0000000000b2", "ltx25-distilled@0000000000b3"
-SHEET_W, SHEET_A, SHEET_AW = "ltx25-distilled@0000000000c1", "ltx25-distilled@0000000000c2", "ltx25-distilled@0000000000c3"
 CAST_BUNDLES = {
     GPU: {("wren-0001",): GPU_W, ("anna-v1",): GPU_A, ("anna-v1", "wren-0001"): GPU_AW},
     HOLD_MSR: {("wren-0001",): MSR_W, ("anna-v1",): MSR_A, ("anna-v1", "wren-0001"): MSR_AW},
-    HOLD_SHEET: {("wren-0001",): SHEET_W, ("anna-v1",): SHEET_A, ("anna-v1", "wren-0001"): SHEET_AW},
 }
 
 
@@ -87,8 +85,7 @@ class Site:
         store = SqliteSceneStore.open(root / "state.sqlite3", MediaRoots.of(self.media, self.cast.root))
         hold_kwargs = {}
         if hold:
-            hold_kwargs = {"reference_adapter": ADAPTER, "reference_sheet": SHEET,
-                           "hold_bundles": {False: GPU, "msr": HOLD_MSR, "ingredients": HOLD_SHEET}}  # fmt: skip
+            hold_kwargs = {"reference_adapter": ADAPTER, "hold_bundles": {False: GPU, "msr": HOLD_MSR}}
         self.runtime = SceneRuntime(director=RefDirector(), renderer=self.renderer, media=self.media, gpu_bundle_id=GPU,
                                     store=store, identity_loras=tuple(loras), cast=self.cast,
                                     cast_bundles=cast_bundles, fixed_length=recipe.SEGMENT_FRAMES,
@@ -230,22 +227,19 @@ def test_the_hold_bundles_follow_the_same_rule_with_their_own_hold_lora(tmp_path
     s = Site(tmp_path, hold=True)
     rt = s.runtime
     try:
-        rt.set_identity_hold(True, "msr")
+        rt.set_identity_hold(True)
         rt.wait_prepared(TIMEOUT)
         msr = s.published(rt.submit_seed(s.image, SEED, actors=["actor_wren"]))
         assert s.bundle(msr.revision) == MSR_W and msr.recipe["reference_mode"] == "msr"
         assert s.request(msr.revision).reference_adapter is not None  # the hold LoRA is the base's: still MSR
-        rt.set_identity_hold(True, "ingredients")
-        rt.wait_prepared(TIMEOUT)
-        sheet = s.published(rt.submit_seed(s.image, SEED, actors=["actor_anna", "actor_wren"]))
-        assert s.bundle(sheet.revision) == SHEET_AW and sheet.recipe["reference_mode"] == "ingredients"
-        assert s.request(sheet.revision).reference_sheet is not None
-        model = scene_models.SceneModel.from_json(rt.store.session(sheet.epoch).model)
-        assert model.bundle_id == HOLD_SHEET and model.ingredients  # the scene's model: Ingredients' base bundle
+        both = s.published(rt.submit_seed(s.image, SEED, actors=["actor_anna", "actor_wren"]))
+        assert s.bundle(both.revision) == MSR_AW and both.recipe["reference_mode"] == "msr"
+        model = scene_models.SceneModel.from_json(rt.store.session(both.epoch).model)
+        assert model.bundle_id == HOLD_MSR and not model.ingredients  # the scene's model: MSR's base bundle
         rt.remove_reference(next(r.ref_id for r in rt.references() if r.actor_id == "actor_anna"))
         less = s.published(rt.submit_instruction("Wren nods"))
-        assert s.bundle(less.revision) == SHEET_W  # still the Ingredients scene, now with Wren's LoRA only
-        assert less.recipe["reference_mode"] == "ingredients"
+        assert s.bundle(less.revision) == MSR_W  # the same scene, now with Wren's LoRA only
+        assert less.recipe["reference_mode"] == "msr"
         rt.set_identity_hold(False)
         rt.wait_prepared(TIMEOUT)
         plain = s.published(rt.submit_seed(s.image, SEED))

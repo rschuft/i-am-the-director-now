@@ -8,13 +8,12 @@ from the OpenCV Zoo into ``.local/models/downloaded/face-detector/``. ``duration
 official LTX-2.5 duration head (``models/duration_head.py``, gated like LTX-2.5), into
 ``.local/models/downloaded/duration-head/model_patches/``; it is optional: its failure is a warning only. ``birefnet``
 is BiRefNet's weights (``models/birefnet.py``, MIT, ungated) for the LoRA training's background step,
-into ``.local/models/downloaded/birefnet/``; optional as well. The system image-edit models and their
-LoRAs (``flux2-klein-4b``, ``qwen-image-edit-2511``, ``qwen-image-edit-2511-multiple-angles``,
-``qwen-image-edit-2511-lightning``) go into ``.local/models/downloaded/image/<model>/`` (a LoRA in its ``lora/<name>/``)
-and are fetched only when named with ``--bundle``. The video model goes into
+into ``.local/models/downloaded/birefnet/``; optional as well. The system image-edit model and its
+LoRA (``flux2-klein-4b``, ``flux2-klein-4b-outpaint``) go into ``.local/models/downloaded/image/<model>/`` (a LoRA in
+its ``lora/<name>/``) and are fetched only when named with ``--bundle``. The video model goes into
 ``.local/models/downloaded/video/ltx-2.5/<part>/`` (one folder per loader slot), the director into
 ``.local/models/downloaded/language/gemma-4-E2B/``; files verified in the old folders (``ltx/``, ``director/``) are kept
-where they are; the video model's system LoRAs (``ic-lora-ingredients``, ``licon-msr-v2``) are fetched only when named, as is the
+where they are; the video model's system LoRA (``licon-msr-v2``) is fetched only when named, as is the
 42 GB dev transformer actor LoRA training needs (``ltx-dev-transformer``, gated, into
 ``.local/models/downloaded/video/ltx-2.5/training/``).
 Exit codes: 0 all verified, 3 a gated bundle needs license acceptance/login, 1 any other failure.

@@ -1,8 +1,6 @@
 // Pure rules of the Cast screen: box geometry in photo pixels (the bucket aspect is locked; the
 // server applies the same rules, cast/geometry.py), the trainer's caption, and the short status texts.
 
-import { settingsPath, type SettingsTab } from "./settingsTabs";
-
 export type Orientation = "landscape" | "portrait";
 
 export interface Box {
@@ -191,23 +189,6 @@ export function loraUseText(name: string, loraId: string | null, loaded: boolean
   if (loaded) return `LoRA ${loraId}: loaded, so the segments ${name} is in use it, and only those (the app adds the trigger word).`;
   return `LoRA ${loraId}: bound but not loaded in this launch, so scenes do not use it yet: restart the app to load it.`;
 }
-
-/** Whether a scene uses the actor's accepted reference sheet: only Identity hold through
- * Ingredients does (experimental, off by default); null when the actor has no accepted sheet. */
-export function sheetUseText(
-  accepted: boolean,
-  hold: { active: boolean; mechanism?: string | null } | null | undefined,
-): string | null {
-  if (!accepted) return null;
-  if (hold?.active && hold.mechanism === "ingredients") {
-    return "Reference sheet: used, because Identity hold runs through Ingredients.";
-  }
-  return `Reference sheet: not used now. Only Identity hold through Ingredients (experimental, off by default) uses it: ${SHEET_SETTING}.`;
-}
-
-/** Where the setting the actor card points to lives (the Settings tab, the link that opens it). */
-export const SHEET_SETTING_TAB: SettingsTab = "identity";
-export const SHEET_SETTING = settingsPath(SHEET_SETTING_TAB, "Identity hold");
 
 export function captionProgressText(c: { pending: number; batch: number; done: number }): string | null {
   if (c.pending <= 0) return null;
@@ -417,149 +398,6 @@ export function trainingSetText(set: { ready: number; needed: number; good: numb
 /** The text a photo made by the LoRA (P1's withdrawn portrait) carries in the Cast. */
 export function portraitPhotoText(portrait: { lora_id: string } | null | undefined): string | null {
   return portrait ? `Made by LoRA ${portrait.lora_id}` : null;
-}
-
-// --- reference sheets -----------------------------------------------------------------
-
-interface SheetJobLike {
-  state: string;
-  label: string;
-  kinds: string[];
-  view_index: number | null;
-  view_label: string | null;
-  step: number | null;
-  steps: number | null;
-  running: boolean;
-  fraction: number | null;
-  cut_done?: number | null;
-  cut_total?: number | null;
-}
-
-/** The running sheet job's one-line progress: the phase, then the view and step while rendering (the
- * photos cut out while cutting). */
-export function sheetProgressText(job: SheetJobLike): string {
-  const parts = [job.label];
-  if (job.state === "cutting" && job.cut_total) parts.push(`${job.cut_done ?? 0} of ${job.cut_total} photos`);
-  if (job.state === "rendering" && job.view_index !== null) {
-    parts.push(`${job.view_label ?? "view"} (${job.view_index + 1} of ${job.kinds.length})`);
-    if (job.step !== null && job.steps) parts.push(`step ${job.step} of ${job.steps}`);
-  }
-  return parts.join(" · ");
-}
-
-/** The fraction the sheet job's bar shows (views and steps while rendering; other phases show no bar). */
-export function sheetFraction(job: SheetJobLike): number | null {
-  if (!job.running || job.state !== "rendering" || job.fraction === null) return null;
-  return Math.max(0, Math.min(1, job.fraction));
-}
-
-/** Whether "Make reference sheet" (and Redo) can be pressed for an actor, and why not. */
-export function sheetState(
-  sheets: { available: boolean; download?: boolean; note: string | null; running: { actor_id: string } | null } | null | undefined,
-  trainingRunning: boolean,
-  actorId: string,
-  cropped: number,
-): { enabled: boolean; reason: string | null } {
-  if (!sheets) return { enabled: false, reason: "Reference sheets are not available in this runtime." };
-  if (!sheets.available && !sheets.download) return { enabled: false, reason: sheets.note }; // (a missing model it can download asks)
-  if (sheets.running) {
-    return { enabled: false, reason: sheets.running.actor_id === actorId ? null : "Another actor's reference sheet is being made; one runs at a time." };
-  }
-  if (trainingRunning) return { enabled: false, reason: "A LoRA is training; make the reference sheet after it." };
-  if (cropped === 0) return { enabled: false, reason: "Add a photo and choose its box first: the views are made from the actor's crops." };
-  return { enabled: true, reason: null };
-}
-
-/** The sheet's status line under its card. */
-export function sheetStatusText(
-  sheet: { used: number; total: number; accepted: boolean; card: unknown; views: { made: boolean }[] } | undefined,
-): string {
-  if (!sheet || !sheet.views.some((v) => v.made)) return "";
-  if (sheet.accepted) return "Sheet used: References → Add actor sends it with this actor (Ingredients).";
-  if (!sheet.card) return "Some views are missing: make the sheet again.";
-  return `${sheet.used} of ${sheet.total} views used · use every view to use the sheet.`;
-}
-
-// --- the outfit ----------------------------------------------------------------------------
-
-/** What "Make reference sheet" sends from the Outfit box: the text (spaces collapsed), or null when blank. */
-export function outfitToSend(text: string): string | null {
-  const t = text.split(/\s+/).filter(Boolean).join(" ");
-  return t ? t : null;
-}
-
-/** Why the Outfit box's text cannot be sent (null: it can). */
-export function outfitProblem(text: string, maxChars: number): string | null {
-  const t = outfitToSend(text);
-  if (t !== null && t.length > maxChars) return `The outfit is ${t.length} characters; at most ${maxChars}.`;
-  return null;
-}
-
-/** The sheet's outfit line under its views: what the views were dressed in. */
-export function sheetOutfitText(sheet: { outfit?: string | null; outfit_mixed?: boolean; views: { made: boolean }[] } | undefined): string {
-  if (!sheet || !sheet.views.some((v) => v.made)) return "";
-  if (sheet.outfit_mixed) return "Outfit: the views were made in different outfits (see each view).";
-  return sheet.outfit ? `Outfit: ${sheet.outfit}` : "Outfit: as in the photos";
-}
-
-/** Whether a view's photo picker offers an outfit photo: not for a view dressed in an outfit text when the app leaves
- *  the outfit photo out (C2g's rule). */
-export function pickerOffersOutfit(viewOutfit: string | null | undefined, photoWithText: boolean | undefined): boolean {
-  return !viewOutfit || photoWithText !== false;
-}
-
-// --- the photos a view is made from ---------------------------------------------------
-
-export interface SheetSourceLike {
-  role: string; // "face" | "outfit"
-  photo_id: string;
-  picked: boolean;
-  scale: number | null;
-  low_detail: boolean;
-  removed: boolean;
-}
-
-export const LOW_DETAIL_TEXT = "low detail source";
-
-/** What a view's pictures were made from, when it is not simply the photos as they are. */
-export function sheetSourcesNote(mode: string | undefined, reason: string | null | undefined): string | null {
-  if (mode === "cutout") return "from the photos cut out on grey";
-  if (reason) return `from the original photos: ${reason}`;
-  return null;
-}
-
-/** "Face", "Outfit · picked", with how much the photo was scaled ("enlarged 2.4x" / "reduced to 0.5x"). */
-export function sourceCaption(s: SheetSourceLike): string {
-  const parts = [s.role === "outfit" ? "Outfit" : "Face"];
-  if (s.picked) parts.push("picked");
-  if (s.removed) parts.push("photo removed");
-  else if (s.scale !== null && s.scale > 1.05) parts.push(`enlarged ${s.scale.toFixed(1)}x`);
-  else if (s.scale !== null && s.scale < 0.95) parts.push(`reduced to ${s.scale.toFixed(2)}x`);
-  if (s.low_detail) parts.push(LOW_DETAIL_TEXT);
-  return parts.join(" · ");
-}
-
-export interface SourcePick {
-  face: string | null;
-  outfit: string | null;
-}
-
-/** The picker's starting choice: the photos the view was made from (when the actor still has them). */
-export function initialPick(sources: SheetSourceLike[] | undefined, photoIds: string[]): SourcePick {
-  const have = new Set(photoIds);
-  const face = sources?.find((s) => s.role === "face" && have.has(s.photo_id))?.photo_id ?? photoIds[0] ?? null;
-  const outfit = sources?.find((s) => s.role === "outfit" && have.has(s.photo_id) && s.photo_id !== face)?.photo_id ?? null;
-  return { face, outfit };
-}
-
-/** A face photo picks itself out of the outfit slot (one photo is never sent twice). */
-export function pickFace(pick: SourcePick, photoId: string): SourcePick {
-  return { face: photoId, outfit: pick.outfit === photoId ? null : pick.outfit };
-}
-
-/** An outfit photo (or none); the face photo cannot also be the outfit photo. */
-export function pickOutfit(pick: SourcePick, photoId: string | null): SourcePick {
-  return { face: pick.face, outfit: photoId !== null && photoId === pick.face ? null : photoId };
 }
 
 // --- layout and the training result ---------------------------------------------------
