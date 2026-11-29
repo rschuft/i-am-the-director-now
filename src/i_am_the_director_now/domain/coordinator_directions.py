@@ -31,6 +31,7 @@ from i_am_the_director_now.domain.types import (
     Phase,
     QueueCleared,
     QueuedDirection,
+    QueuedDirectionEdited,
     QueuedDirectionRemoved,
     QueueResumed,
     QueueState,
@@ -265,6 +266,60 @@ class DirectionsMixin:
             self._held = None  # nothing waits behind the failed direction any more
         self._promote_next()
         self._emit("queue.changed", revision, change="removed", revisions=removed, waiting=self._waiting_count())
+
+    def _on_queue_edited(self, ev: QueuedDirectionEdited) -> int:
+        """A waiting direction made anew with other words (or keyframe) in the same place in line (W42)."""
+        if self._status is EpochStatus.NONE:
+            raise SubmissionRejected("no scene yet: nothing is waiting")
+        revision = ev.revision
+        if revision not in self._directions():
+            active = self._active
+            if active is not None and not active.stale and active.job.revision == revision:
+                raise SubmissionRejected("that direction is being made: a render in progress is never interrupted")
+            raise SubmissionRejected("that direction is not waiting any more (it is being made, or it already finished)")
+        old = self._revisions[revision]
+        if old.part is not None:
+            raise SubmissionRejected("a part of a split direction cannot be edited: remove it and send the words again")
+        text = ev.text
+        if not isinstance(text, str) or not text.strip():
+            raise SubmissionRejected("the instruction is empty")
+        if len(text) > MAX_TEXT_CHARS:
+            raise SubmissionRejected(f"the instruction is longer than {MAX_TEXT_CHARS} characters")
+        assert self._preview is not None
+        new = self._take_revision()
+        rec = _Revision(new, self._epoch, RevisionKind.CONTINUATION, text, Phase.RECEIVED, self._profile, ev.at)
+        rec.keyframe = None if ev.keyframe is None else dict(ev.keyframe)
+        rec.queue = {"edit_of": revision}
+        rec.ref_set, rec.ref_images = old.ref_set, old.ref_images  # the set it was sent with
+        rec.references = refs.record_for(rec.ref_set, self._preview.path, self._preview.sha256, self._references_last,
+                                         previous_bindings=self._bindings_last, loras=self._loras,
+                                         previous_views=self._views_last)  # fmt: skip
+        self._revisions[new] = rec
+        self._ref_sets_step.append((new, rec.ref_set))
+        self._set_phase(rec, Phase.RECEIVED, edit_of=revision)
+        old.queue = {**(old.queue or {}), "removed": "edited", "edited_by": new}
+        self._set_phase(old, Phase.REMOVED, reason=f"edited: made again as #{new}")
+        self._stop_director_for({revision})
+        line = self._line()
+        place = line.index(revision) + 1 if revision in line else len(line) + 1
+        if self._pending == revision:
+            self._pending = new
+        else:
+            self._queue = [new if r == revision else r for r in self._queue]
+        if self._held is not None:
+            waiting = "a failed direction (remove it to go on)"
+        elif self._pending != new:
+            waiting = "earlier direction"
+        elif self._status is EpochStatus.INITIALIZING:
+            waiting = "scene opening"
+        else:
+            waiting = "active render" if self._active is not None and not self._active.stale else (
+                "GPU" if ev.direct else "director")  # fmt: skip
+        self._set_phase(rec, Phase.QUEUED, waiting_for=waiting, place=place)
+        if ev.direct:
+            self._resolve_direct(rec)
+        self._emit("queue.changed", new, change="edited", of=revision, waiting=self._waiting_count())
+        return new
 
     def _on_queue_cleared(self, ev: QueueCleared) -> None:
         if ev.reason not in USER_CLEAR_REASONS:

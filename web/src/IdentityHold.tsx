@@ -13,6 +13,7 @@ import { ApiError, fetchSettings, putIdentityHold, type IdentityHold } from "./a
 import { IDENTITY_HOLD_CAVEAT, identityHoldNote } from "./referenceRules";
 import { isWaiting, WAITING_IDENTITY } from "./downloadRules";
 import { DOWNLOAD_DONE_EVENT, useModelsGate } from "./ModelsGate";
+import { Tip } from "./Tip";
 
 function message(err: unknown): string {
   if (err instanceof ApiError) return err.message;
@@ -102,6 +103,9 @@ export function IdentityHoldSwitch({ hold: given, onChanged, testId = "identity-
           {IDENTITY_HOLD_CAVEAT}
         </p>
       )}
+      {details && <Tip id="identity-hold" />}
+      {details && <Tip id="face-hair" />}
+      {details && <Tip id="actor-lora" />}
       {error && <p className="field-error">{error}</p>}
     </>
   );

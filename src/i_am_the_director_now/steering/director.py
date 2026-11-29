@@ -1158,8 +1158,11 @@ class Director:
         end_state: PromptLoader | None = None,
         guidance: GuideLibrary | None = None,
         split: Any = None,
+        movement: Any = None,
     ) -> None:
         self._transport = transport
+        # W42: the movement suggestion request (steering/movement.py MovementRequest; None: no suggestions).
+        self._movement = movement
         # The direction split request (steering/split.py SplitRequest; None: directions are never split).
         self._split = split
         # The end-state request (None: this director writes no end states).
@@ -1283,6 +1286,22 @@ class Director:
             timeout_s=splitting.SPLIT_TIMEOUT_S if timeout_s is None else timeout_s, clock=self._clock,
             errors=(LlamaRequestTimeout, LlamaServerError, DirectorInputError),
             length=None if self.shot_length is None else self.shot_length.text("Each shot"),
+        )  # fmt: skip
+
+    def suggest_movement(self, start: Path, end: Path, *, timeout_s: float | None = None) -> Any:
+        """W42: the movement words from ``start`` to the chosen last frame ``end`` (``steering/movement.py``
+        MovementResult): a suggestion the Owner edits or accepts; on any failure, none and why."""
+        from i_am_the_director_now.steering import movement
+
+        def guard(content: str, finish_reason: str | None, max_chars: int) -> str:
+            return guard_output(content, finish_reason, max_chars=max_chars)
+
+        # It waits behind every waiting scene request for the director's one slot (as a caption does).
+        return movement.suggest_with(
+            BackgroundTransport(self._transport), self.bundle_id, self._movement, start, end,
+            build_payload=build_payload, image_url=lambda path: image_data_url(*read_image(path)), guard=guard,
+            timeout_s=movement.MOVEMENT_TIMEOUT_S if timeout_s is None else timeout_s, clock=self._clock,
+            errors=(LlamaRequestTimeout, LlamaServerError, DirectorInputError, GuardRejected),
         )  # fmt: skip
 
     def end_state(self, image: Path, action: str, *, family: str | None = None,
@@ -1771,6 +1790,12 @@ def start_director_service(
         from i_am_the_director_now.steering.split import SplitRequest
 
         director_options.setdefault("split", SplitRequest.load(Path(split_default)))
+    # W42: the movement suggestion request (shipped default, never an edit file under .local\config).
+    movement_default = getattr(settings, "default_movement_prompt", None)
+    if movement_default is not None and Path(movement_default).is_file():
+        from i_am_the_director_now.steering.movement import MovementRequest
+
+        director_options.setdefault("movement", MovementRequest.load(Path(movement_default)))
     exe = server_exe or resolve_llama_server(settings)
     fallback_reason = None
     try:

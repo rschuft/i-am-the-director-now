@@ -222,6 +222,11 @@ class Settings:
         return self.repo_root / "config" / "director.split.default.md"
 
     @property
+    def default_movement_prompt(self) -> Path:
+        """W42: the storyboard's movement suggestion request (``steering/movement.py``; shipped default)."""
+        return self.repo_root / "config" / "director.movement.default.md"
+
+    @property
     def default_guidance_dir(self) -> Path:
         """The shipped director guidance by task and by model (``steering/guidance.py``)."""
         return self.repo_root / "config" / "guidance"

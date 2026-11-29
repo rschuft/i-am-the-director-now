@@ -6,13 +6,18 @@
                                          ``for=keyframe``) as the keyframe.
 ``POST /api/keyframes/frame``            ``{"bundle_id" | "preview_id", "frame"}``: a frame of a published segment of
                                          the scene, or of a preview.
-``POST /api/keyframes/edit``             multipart ``base`` (keyframe | last | start), ``description``, ``keyframe``
-                                         (the current one, for ``keyframe``), ``opening`` with the scene-to-be's
+``POST /api/keyframes/edit``             multipart ``base`` (keyframe | last | start | frame), ``description``,
+                                         ``keyframe`` (for ``keyframe``: the current one, or W42 any storyboard
+                                         beat's), W42 ``segment`` + ``segment_frame`` (for ``frame``: a frame of a
+                                         published segment), ``opening`` with the scene-to-be's
                                          ``image`` + ``frame`` or ``start_image``, ``download``: an image-model edit
                                          (202, a job to poll; a new seed each time). W16: without the image model it
                                          asks to download it first.
 ``POST /api/keyframes/preview``          multipart ``text``, ``direct``, ``opening`` (+ the scene-to-be's picture): an
-                                         unheld render of the action, never published (202, a job to poll).
+                                         unheld render of the action, never published (202, a job to poll); W42
+                                         ``from_keyframe`` (+ ``from_label``): from that keyframe draft instead, as an
+                                         image-to-video render (approximate: a storyboard beat whose start is not
+                                         rendered yet).
 ``GET  /api/keyframes/jobs/{id}``        an edit's or a preview's state and result.
 ``POST /api/keyframes/discard``          ``{"id"}``; ``POST /api/keyframes/previews/discard`` ``{"id"}``.
 ``PUT  /api/keyframes/prepare``          ``{"opening"}``: an edit was opened: the image model may load early.
@@ -169,16 +174,27 @@ def register(app: FastAPI, context: RouteContext) -> None:
     @app.post("/api/keyframes/edit")
     async def edit(request: Request) -> JSONResponse:
         rt = keyframes(runtime())
-        form = await scene_to_be(request, "POST /api/keyframes/edit", ("base", "description", "keyframe"))
+        form = await scene_to_be(request, "POST /api/keyframes/edit",
+                                 ("base", "description", "keyframe", "segment", "segment_frame"))  # fmt: skip
         base = (form["base"] or "").strip()
         keyframe = (form["keyframe"] or "").strip() or None
         if keyframe is not None and not KEYFRAME_RE.match(keyframe):
             raise HTTPException(422, "'keyframe' must be a keyframe's id")
+        segment = (form["segment"] or "").strip() or None
+        if segment is not None and not _BUNDLE_RE.match(segment):
+            raise HTTPException(422, "'segment' must be a published segment's id")
+        segment_frame = None
+        if form["segment_frame"] is not None:
+            try:
+                segment_frame = int(form["segment_frame"].strip())
+            except ValueError:
+                raise HTTPException(422, "'segment_frame' is a whole number") from None
+        located = {} if segment is None else {"segment": segment, "segment_frame": segment_frame}
 
         def make(incoming: Any) -> dict[str, Any]:
             return rt.start_keyframe_edit(base, form["description"] or "", keyframe=keyframe, opening=form["opening"],
                                           size=opening_size(form["opening"]), image=incoming,
-                                          start_image=form["start_image"], frame=form["frame"])  # fmt: skip
+                                          start_image=form["start_image"], frame=form["frame"], **located)  # fmt: skip
 
         def run() -> tuple[int, dict[str, Any]]:
             # W16: the edit asks for the image model first when it is not installed (No: no edit is made).
@@ -198,13 +214,21 @@ def register(app: FastAPI, context: RouteContext) -> None:
     @app.post("/api/keyframes/preview")
     async def preview(request: Request) -> JSONResponse:
         rt = keyframes(runtime())
-        form = await scene_to_be(request, "POST /api/keyframes/preview", ("text", "direct"))
+        form = await scene_to_be(request, "POST /api/keyframes/preview", ("text", "direct", "from_keyframe",
+                                                                           "from_label"))  # fmt: skip
         direct = (form["direct"] or "").strip().lower() in ("true", "1")
+        from_keyframe = (form["from_keyframe"] or "").strip() or None
+        if from_keyframe is not None and not KEYFRAME_RE.match(from_keyframe):
+            raise HTTPException(422, "'from_keyframe' must be a keyframe's id")
+        if from_keyframe is not None and (form["image"] or form["start_image"]):
+            raise HTTPException(422, "a preview starts from a keyframe or from the starting picture, not both")
+        label = (form["from_label"] or "").strip()[:80] or None
+        start = {} if from_keyframe is None else {"from_keyframe": from_keyframe, "from_label": label}
 
         def make(incoming: Any) -> dict[str, Any]:
             return rt.start_keyframe_preview(form["text"] or "", direct=direct, opening=form["opening"],
                                              size=opening_size(form["opening"]), image=incoming,
-                                             start_image=form["start_image"], frame=form["frame"])  # fmt: skip
+                                             start_image=form["start_image"], frame=form["frame"], **start)  # fmt: skip
 
         def run() -> tuple[int, dict[str, Any]]:
             status, out = with_picture(rt, form, make)

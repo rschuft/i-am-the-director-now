@@ -57,7 +57,7 @@ def test_the_longest_segment_and_predicting_are_settings_in_plain_words(edge, cl
         section = page.get_by_test_id("settings-segment-length")
         expect(section.locator("h3")).to_have_text("Segment length", timeout=UI_MS)
         headings = page.get_by_test_id("settings-panel").locator("h3")
-        expect(headings).to_have_text(["Render size", "Segment length", "Parts of a direction"], timeout=UI_MS)
+        expect(headings).to_have_text(["Render size", "Segment length", "Parts of a direction", "Tips"], timeout=UI_MS)
         longest = page.get_by_test_id("longest-segment")
         expect(longest).to_have_value("20")
         expect(longest.locator("option")).to_have_count(19)

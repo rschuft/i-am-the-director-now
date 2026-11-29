@@ -497,6 +497,20 @@ class QueuedDirectionRemoved:
 
 
 @dataclass(frozen=True)
+class QueuedDirectionEdited:
+    """The user changed a waiting direction's words or end keyframe before it started (W42: a storyboard beat edited
+    while it waits): a NEW revision with the new words, director setting and keyframe takes its place in line, with
+    the same reference set; the old one leaves the queue (``removed``, History: "edited"). A part of a split direction
+    cannot be edited (remove it instead)."""
+
+    revision: int
+    text: str
+    at: float | None = None
+    direct: bool = False
+    keyframe: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
 class QueueCleared:
     """Every waiting direction leaves the queue: ``reason`` is ``stop`` (the Stop button;
     the only one: playback never clears it). The segment being made is never interrupted. A new scene and deleting the

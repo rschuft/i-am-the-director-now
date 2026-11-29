@@ -204,6 +204,10 @@ class ServiceDirector:
         what the image is when a training job describes the image it trains."""
         return self._service().director.caption_image(image, previous, note=note)
 
+    def suggest_movement(self, start: Path, end: Path) -> Any:
+        """W42: the resident director's movement suggestion from ``start`` to the keyframe ``end``."""
+        return self._service().director.suggest_movement(start, end)
+
     def caption_key(self) -> tuple[str, str]:
         """``(director id, caption request SHA-256)``: with the crop's SHA-256, a caption draft's cache key."""
         from i_am_the_director_now.steering.director import caption_request_sha256

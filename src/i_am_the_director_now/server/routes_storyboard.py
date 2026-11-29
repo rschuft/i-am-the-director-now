@@ -1,0 +1,198 @@
+"""Storyboards (post-S13 W42): the beats of the next new scene and of the current scene, and rendering them.
+
+``GET  /api/storyboard?scope=new|scene``            the storyboard (beats with their states, the starting picture).
+``POST /api/storyboard/beats``                      ``{"scope", "text", "keyframe", "after"}``: a new draft beat.
+``PATCH /api/storyboard/beats/{id}``                ``{"scope", "text"?, "keyframe"?}``: change its words or keyframe
+                                                    (``null``: none); a queued beat is made anew in its place in line.
+``POST /api/storyboard/beats/{id}/duplicate``, ``.../delete``, ``.../move`` (``{"delta": -1 | 1}``),
+``.../suggest`` (the director's movement suggestion; a suggestion only).
+``PUT  /api/storyboard/start``                      multipart ``image`` + ``frame``, or ``start_image``: the new
+                                                    scene's starting picture, at the next scene's size.
+``POST /api/storyboard/clear``                      ``{"scope"}``.
+``POST /api/storyboard/render``                     ``{"start"?, "direct", "download"?}``: Render all / Render from here
+                                                    of the current scene's storyboard (W16 asks for its models first).
+The new scene's Render all is the starting-image submission (``POST /api/seed`` with ``storyboard=new``).
+``GET/PUT /api/settings/tips``                      ``{"shown"}``: Settings > General "Show tips".
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
+
+from i_am_the_director_now.domain.coordinator import SubmissionRejected
+from i_am_the_director_now.media.anchors import AnchorError
+from i_am_the_director_now.server.bodies import (
+    BeatAddBody,
+    BeatMoveBody,
+    BeatPatchBody,
+    BeatScopeBody,
+    StoryboardRenderBody,
+    TipsBody,
+)
+from i_am_the_director_now.server.forms import (
+    REFERENCE_BODY_LIMIT,
+    START_JOB_RE,
+    _frame_part,
+    _text_field,
+    read_multipart,
+)
+from i_am_the_director_now.server.routes_common import RouteContext, _json, direction_gates, gated
+from i_am_the_director_now.server.views import queue_view
+
+_BEAT_RE = r"^b_[0-9a-f]{10}$"
+
+
+def register(app: FastAPI, context: RouteContext) -> None:
+    preferences_lock = context.preferences_lock
+    preferences = context.preferences
+    runtime = context.runtime
+    _incoming = context.incoming
+
+    def boards(rt: Any) -> Any:
+        if not hasattr(rt, "storyboard_view"):
+            raise HTTPException(409, "storyboards are not kept in this runtime")
+        return rt
+
+    def next_size() -> tuple[int, int]:
+        with preferences_lock:
+            return preferences["width"], preferences["height"]  # the size the next new scene renders at
+
+    def size_for(scope: str) -> tuple[int, int] | None:
+        return next_size() if scope == "new" else None
+
+    def answer(call: Any, status: int = 200) -> JSONResponse:
+        try:
+            return _json(call(), status)
+        except SubmissionRejected as exc:
+            return _json({"detail": str(exc)}, 409)
+        except AnchorError as exc:
+            return _json({"detail": f"unusable picture: {exc}"}, 422)
+        except KeyError as exc:
+            return _json({"detail": str(exc).strip("'\"")}, 404)
+
+    def beat_id(value: str) -> str:
+        import re
+
+        if not re.match(_BEAT_RE, value):
+            raise HTTPException(404, "no such beat")
+        return value
+
+    @app.get("/api/storyboard")
+    def storyboard(scope: str = "scene") -> JSONResponse:
+        if scope not in ("new", "scene"):
+            raise HTTPException(422, "scope is new or scene")
+        rt = boards(runtime())
+        return answer(lambda: rt.storyboard_view(scope, size=size_for(scope)))
+
+    @app.post("/api/storyboard/beats")
+    def add_beat(body: BeatAddBody) -> JSONResponse:
+        rt = boards(runtime())
+        return answer(lambda: rt.add_beat(body.scope, text=body.text, keyframe=body.keyframe, after=body.after,
+                                          size=size_for(body.scope)))  # fmt: skip
+
+    @app.patch("/api/storyboard/beats/{beat}")
+    def patch_beat(beat: str, body: BeatPatchBody) -> JSONResponse:
+        rt = boards(runtime())
+        changes = {k: getattr(body, k) for k in ("text", "keyframe") if k in body.model_fields_set}
+        if not changes:
+            raise HTTPException(422, "name text, keyframe or both")
+        return answer(lambda: rt.update_beat(body.scope, beat_id(beat), size=size_for(body.scope), **changes))
+
+    @app.post("/api/storyboard/beats/{beat}/duplicate")
+    def duplicate_beat(beat: str, body: BeatScopeBody) -> JSONResponse:
+        rt = boards(runtime())
+        return answer(lambda: rt.duplicate_beat(body.scope, beat_id(beat), size=size_for(body.scope)))
+
+    @app.post("/api/storyboard/beats/{beat}/delete")
+    def delete_beat(beat: str, body: BeatScopeBody) -> JSONResponse:
+        rt = boards(runtime())
+        return answer(lambda: rt.delete_beat(body.scope, beat_id(beat), size=size_for(body.scope)))
+
+    @app.post("/api/storyboard/beats/{beat}/move")
+    def move_beat(beat: str, body: BeatMoveBody) -> JSONResponse:
+        rt = boards(runtime())
+        return answer(lambda: rt.move_beat(body.scope, beat_id(beat), body.delta, size=size_for(body.scope)))
+
+    @app.post("/api/storyboard/beats/{beat}/suggest")
+    async def suggest(beat: str, body: BeatScopeBody) -> JSONResponse:
+        rt = boards(runtime())
+        name = beat_id(beat)
+        # The director answers in seconds (after any scene request waiting for its slot): off the event loop.
+        return await run_in_threadpool(lambda: answer(lambda: rt.suggest_movement(body.scope, name,
+                                                                                  size=size_for(body.scope))))
+
+    @app.post("/api/storyboard/clear")
+    def clear(body: BeatScopeBody) -> JSONResponse:
+        rt = boards(runtime())
+        return answer(lambda: rt.clear_storyboard(body.scope, size=size_for(body.scope)))
+
+    @app.put("/api/storyboard/start")
+    async def put_start(request: Request) -> JSONResponse:
+        rt = boards(runtime())
+        parts = dict(await read_multipart(request, files={"image": 1}, fields=("frame", "start_image"),
+                                          route="PUT /api/storyboard/start", limit=REFERENCE_BODY_LIMIT))  # fmt: skip
+        image = parts.get("image") or None
+        start_image = None
+        if "start_image" in parts:
+            start_image = _text_field(parts["start_image"], "start image").strip()
+            if not START_JOB_RE.match(start_image):
+                raise HTTPException(422, "'start_image' must be a starting image's job id")
+        if (image is None) == (start_image is None):
+            raise HTTPException(422, "send an 'image' or a 'start_image'")
+        frame = _frame_part(parts.get("frame"))
+
+        def make() -> JSONResponse:
+            incoming = None
+            try:
+                if image is not None:
+                    incoming = _incoming(rt)
+                    incoming.write_bytes(image)
+                return answer(lambda: rt.set_storyboard_start(size=next_size(), image=incoming,
+                                                              start_image=start_image, frame=frame))  # fmt: skip
+            finally:
+                if incoming is not None:
+                    incoming.unlink(missing_ok=True)
+
+        return await run_in_threadpool(make)
+
+    @app.post("/api/storyboard/render")
+    def render(body: StoryboardRenderBody) -> JSONResponse:
+        """Render all / Render from here: the beats go into the direction queue as directions, in order (W16: their
+        models are asked for first; a yes sends them after the download)."""
+        rt = boards(runtime())
+        try:
+            gates = direction_gates(rt, body.download, body.direct)
+        except SubmissionRejected as exc:
+            return _json({"detail": str(exc)}, 409)
+
+        def send() -> dict[str, Any]:
+            return rt.render_storyboard(start=None if body.start is None else beat_id(body.start), direct=body.direct)
+
+        try:
+            status, result = gated(lambda: rt.models_gate(gates, body.download, send) if gates else send(),
+                                   lambda view: (202, view))  # fmt: skip
+        except KeyError as exc:
+            return _json({"detail": str(exc).strip("'\"")}, 404)
+        if status == 202 and "beats" in result:
+            result = {**result, "queue": queue_view(rt.snapshot())}
+        return _json(result, status)
+
+    # -- Show tips (Settings > General) -------------------------------------------------------------
+
+    @app.get("/api/settings/tips")
+    def get_tips() -> JSONResponse:
+        rt = runtime()
+        view = getattr(rt, "tips_view", None)
+        return _json(view() if view is not None else {"shown": True, "default": True})
+
+    @app.put("/api/settings/tips")
+    def put_tips(body: TipsBody) -> JSONResponse:
+        rt = runtime()
+        setter = getattr(rt, "set_tips", None)
+        if setter is None:
+            return _json({"detail": "tips are not kept in this runtime"}, 409)
+        return _json(setter(body.shown))

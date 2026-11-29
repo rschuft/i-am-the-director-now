@@ -27,6 +27,7 @@ from i_am_the_director_now.domain.runtime_models import ModelsMixin
 from i_am_the_director_now.domain.runtime_ports import DirectorPort, MediaPort, RendererPort
 from i_am_the_director_now.domain.runtime_references import ReferencesMixin
 from i_am_the_director_now.domain.runtime_seed import SeedMixin
+from i_am_the_director_now.domain.runtime_storyboard import StoryboardMixin
 from i_am_the_director_now.domain.runtime_support import (
     DEFAULT_RENDER_TIMEOUT_S,
     EVENT_LOG_LIMIT,
@@ -75,6 +76,7 @@ class SceneRuntime(
     ModelsMixin,
     HoldsMixin,
     KeyframesMixin,
+    StoryboardMixin,
     MediaMixin,
     HistoryMixin,
     GpuMixin,
@@ -223,6 +225,7 @@ class SceneRuntime(
         # directions keep their keyframes, edits and previews (W41).
         self._hold_stills = HoldStills.for_media(media)
         self._init_keyframes(media)
+        self._init_storyboards()
         self._jobs: dict[str, _JobState] = {}
         self._closed = False
         self.faults: list[str] = []  # driver defects caught on a lane (should stay empty)

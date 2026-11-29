@@ -38,6 +38,8 @@ import { IdentityHoldSwitch } from "./IdentityHold";
 import { toneHoldCaveat, toneHoldNote } from "./toneRules";
 import { fetchHub, type HubStatus } from "./apiDownloads";
 import { HubSection } from "./HubSignIn";
+import { putTips } from "./apiStoryboard";
+import { Tip, useTips } from "./Tip";
 
 function message(err: unknown): string {
   if (err instanceof ApiError) return err.message;
@@ -179,6 +181,7 @@ export function SettingsDialog({ snapshot, onClose, onToneHold, onIdentityHold, 
                 <SplitSection split={settings.split} onChanged={(split) => setSettings({ ...settings, split })} />
               )}
               <HubSection status={hub} onChanged={setHub} />
+              <TipsSection />
             </>
           )}
           {settings && tab === "identity" && (
@@ -201,7 +204,16 @@ export function SettingsDialog({ snapshot, onClose, onToneHold, onIdentityHold, 
               )}
             </>
           )}
-          {tab === "models" && <ModelsInUseSection group={linked === "models" ? place : null} />}
+          {tab === "models" && (
+            <>
+              <div className="settings-tips" data-testid="models-tips">
+                <Tip id="models-4bit" />
+                <Tip id="models-switches" />
+                <Tip id="models-lora-off" />
+              </div>
+              <ModelsInUseSection group={linked === "models" ? place : null} />
+            </>
+          )}
           {settings && tab === "prompts" && (
             <section className="settings-section" data-testid="settings-prompts">
               <h3>Prompts</h3>
@@ -285,6 +297,7 @@ function SizeSection({
           </>
         )}
       </p>
+      <Tip id="size-speed" />
       {error && <p className="field-error">{error}</p>}
     </section>
   );
@@ -361,6 +374,49 @@ function SegmentLengthSection({
       </button>
       <p className="field-note" data-testid="segment-length-note">
         {segmentLengthNote(setting)} From the next segment; a segment being made keeps its length.
+      </p>
+      <Tip id="length-cost" />
+      <Tip id="length-continuation" />
+      {error && <p className="field-error">{error}</p>}
+    </section>
+  );
+}
+
+/** W42: "Show tips": the page's short hint lines (on by default); off hides them all. */
+function TipsSection() {
+  const { shown, setShown } = useTips();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const toggle = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      setShown((await putTips(!shown)).shown);
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <section className="settings-section" data-testid="settings-tips">
+      <h3>Tips</h3>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={shown}
+        disabled={saving}
+        className={`director-switch ${shown ? "on" : "off"}`}
+        data-testid="tips-switch"
+        onClick={() => void toggle()}
+      >
+        <span className="switch-track" aria-hidden="true">
+          <span className="switch-thumb" />
+        </span>
+        <span className="switch-label">Show tips {shown ? "on" : "off"}</span>
+      </button>
+      <p className="field-note" data-testid="tips-note">
+        Short hints under the controls on how to get the best results. Off hides them all; nothing else changes.
       </p>
       {error && <p className="field-error">{error}</p>}
     </section>

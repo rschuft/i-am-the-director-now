@@ -23,6 +23,7 @@ from i_am_the_director_now.domain.types import (
     InstructionSubmitted,
     Phase,
     QueueCleared,
+    QueuedDirectionEdited,
     QueuedDirectionRemoved,
     QueueResumed,
     RedoMode,
@@ -40,19 +41,22 @@ from i_am_the_director_now.steering.split import MAX_DIRECTION_PARTS
 class DirectionsMixin:
     """Takes directions, redos and take choices for :class:`~.runtime_core.SceneRuntime`."""
 
-    def submit_instruction(self, text: str, *, direct: bool = False, keyframe: str | None = None) -> int:
+    def submit_instruction(self, text: str, *, direct: bool = False, keyframe: str | None = None,
+                           split: bool | None = None) -> int:
         """Queue a continuation instruction; return its revision (raises SubmissionRejected).
 
         ``direct``: the text is sent to LTX as typed (no director, no appearance description). ``keyframe`` (W41):
         the id of the direction's end keyframe (a draft at the scene's size), approved with the words: the render ends
-        on it (a split direction's last part does).
+        on it (a split direction's last part does). ``split`` (W42): False: never split (a storyboard beat); None: the
+        "Split directions into parts" setting.
         """
         self._check_open()
         self._check_renders()
         profile = self._coordinator.snapshot().profile
         request = self._keyframe_request(keyframe, width=profile.width, height=profile.height)
         with self._lock:  # only a director that can split is asked to
-            split = self._split and callable(getattr(self.director, "split_direction", None))
+            split = (self._split if split is None else split) and callable(getattr(self.director, "split_direction",
+                                                                                     None))  # fmt: skip
         step = self._deliver(InstructionSubmitted(text, self._clock(), direct, keyframe=request, split=split))
         assert step.revision is not None
         self._sent(request)
@@ -69,6 +73,18 @@ class DirectionsMixin:
             if event.kind == "queue.changed" and event.data.get("change") in ("removed", "released"):
                 return list(event.data.get("revisions") or [])
         return []
+
+    def edit_queued(self, revision: int, text: str, *, direct: bool = False, keyframe: str | None = None) -> int:
+        """W42: a waiting direction made anew with ``text`` (and ``keyframe``, a draft id; None: none) in its place in
+        line; returns the new revision (raises SubmissionRejected: it started, it is a part, the words are empty)."""
+        self._check_open()
+        self._check_renders()
+        profile = self._coordinator.snapshot().profile
+        request = self._keyframe_request(keyframe, width=profile.width, height=profile.height)
+        step = self._deliver(QueuedDirectionEdited(int(revision), text, self._clock(), bool(direct), request))
+        assert step.revision is not None
+        self._sent(request)
+        return step.revision
 
     def clear_queue(self, reason: str) -> int:
         """Every waiting direction leaves the queue (Stop; playback never clears it); returns how many

@@ -97,6 +97,10 @@ that runtime; this process never imports torch and never renders. Routes (archit
                          for an earlier build's revisions only. ``GET /api/state`` ``gpu``: what the GPU lane does
                          ahead (``indicator``: loading_image_model | restarting | null, its words, the bundle the
                          worker serves and the last early action).
+``/api/storyboard...``   (post-S13 W42, ``routes_storyboard.py``) storyboards: the next new scene's and the current
+                         scene's planned beats (words + optional end keyframe), Render all / Render from here into the
+                         direction queue; the new scene's Render all is ``POST /api/seed`` ``storyboard=new``.
+                         ``GET/PUT /api/settings/tips``: Settings > General "Show tips".
 ``POST /api/playback``   Browser lease heartbeat/release (:mod:`..media.leases`), journaled
                          in SQLite by the runtime; the S12 reclaimer never retires leased media.
 ``GET /media/{id}/{tag}/{file}`` Published bundle files (manifest-listed names only) and the
@@ -190,6 +194,7 @@ from i_am_the_director_now.server import (
     routes_seed,
     routes_settings,
     routes_storage,
+    routes_storyboard,
     routes_timeline,
 )
 from i_am_the_director_now.server.bodies import (
@@ -390,6 +395,7 @@ def create_app(
     routes_page.register(app, context)
     routes_seed.register(app, context)
     routes_keyframes.register(app, context)
+    routes_storyboard.register(app, context)
     routes_queue.register(app, context)
     routes_storage.register(app, context)
     routes_scene.register(app, context)

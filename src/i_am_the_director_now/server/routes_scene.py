@@ -17,7 +17,14 @@ from i_am_the_director_now.server.bodies import AnswerBody, RedoBody, SceneBody,
 from i_am_the_director_now.server.events import StaleResumePoint, event_stream, parse_resume_point
 from i_am_the_director_now.server.idempotency import _fingerprint, _idempotency_key
 from i_am_the_director_now.server.media_library import MediaLibrary
-from i_am_the_director_now.server.routes_common import PROFILES, RouteContext, _json, declined_ops, gated
+from i_am_the_director_now.server.routes_common import (
+    PROFILES,
+    RouteContext,
+    _json,
+    declined_ops,
+    direction_gates,
+    gated,
+)
 from i_am_the_director_now.server.views import (
     _media_status,
     _revision_view,
@@ -56,24 +63,6 @@ def register(app: FastAPI, context: RouteContext) -> None:
     holder = context.holder
     runtime = context.runtime
     library = context.library
-
-    def direction_gates(rt: Any, download: bool | None, direct: bool = False) -> list[Any]:
-        """W16: a direction's models: the length model when this scene has not answered yet; W17: the director's model
-        when the direction is directed (``direct``: the words as typed need no director). A No is applied here (the
-        scene renders at the longest; without the director or the video model it is not sent) and leaves no gate."""
-        if not hasattr(rt, "length_gate"):
-            return []
-        gates = [rt.video_model_gate(), rt.director_gate(not direct), rt.length_gate(new_scene=False)]
-        if download is False:
-            ops = declined_ops(rt.needed_offer(gates))
-            if dl.VIDEO in ops:
-                raise SubmissionRejected(dl.OPERATIONS[dl.VIDEO].no)
-            if dl.DIRECTOR in ops:
-                raise SubmissionRejected(dl.DIRECTOR_DECLINED["direction"])
-            if dl.LENGTH in ops:
-                rt.decline_length(rt.snapshot().epoch)
-            return []
-        return gates
 
     def submit_scene(text: str, direct: bool, keyframe: str | None = None,
                      download: bool | None = None) -> tuple[int, dict[str, Any]]:  # fmt: skip

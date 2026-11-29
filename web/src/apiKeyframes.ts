@@ -52,6 +52,8 @@ export interface PreviewResult {
   height: number;
   prompt: string;
   cost: string;
+  approximate?: boolean; // W42: rendered from a keyframe, not from the real start
+  approximate_note?: string | null;
 }
 
 /** An edit or a preview while it runs, and what it made. */
@@ -96,21 +98,35 @@ export function postKeyframeEdit(
   keyframe: string | null,
   opening: SceneToBe | null,
   download: boolean | null = null,
+  located: { segment: string; frame: number } | null = null, // W42: base "frame", a frame of a published segment
 ): Promise<KeyframeJob> {
   const form = new FormData();
   form.append("base", base);
   form.append("description", description);
   if (keyframe) form.append("keyframe", keyframe);
+  if (located) {
+    form.append("segment", located.segment);
+    form.append("segment_frame", String(located.frame));
+  }
   withSceneToBe(form, opening);
   if (download !== null) form.append("download", download ? "true" : "false");
   return call<KeyframeJob>("/api/keyframes/edit", { method: "POST", body: form });
 }
 
-export function postKeyframePreview(text: string, direct: boolean, opening: SceneToBe | null): Promise<KeyframeJob> {
+export function postKeyframePreview(
+  text: string,
+  direct: boolean,
+  opening: SceneToBe | null,
+  from: { keyframe: string; label: string } | null = null, // W42: from a storyboard keyframe (image-to-video)
+): Promise<KeyframeJob> {
   const form = new FormData();
   form.append("text", text);
   if (direct) form.append("direct", "true");
-  withSceneToBe(form, opening);
+  if (from) {
+    form.append("from_keyframe", from.keyframe);
+    form.append("from_label", from.label);
+    if (opening) form.append("opening", "true");
+  } else withSceneToBe(form, opening);
   return call<KeyframeJob>("/api/keyframes/preview", { method: "POST", body: form });
 }
 

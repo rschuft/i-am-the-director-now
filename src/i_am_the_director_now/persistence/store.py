@@ -26,7 +26,9 @@ foreign keys on), migrated on open (:mod:`.migrations`). What it holds is small 
   (:meth:`SqliteSceneStore.plan_scenes` and the other plans; applied by :meth:`SqliteSceneStore.save_step`);
 * ``sessions.queue_json`` / ``scenes.queue_json`` - each scene's direction queue (the waiting
   directions in order with their reference sets, and the failed one holding them) and what the queue did with a
-  revision (removed by the user, cleared and why, held the queue).
+  revision (removed by the user, cleared and why, held the queue);
+* ``storyboards`` (W42) - each scene's storyboard and the next new scene's: the starting picture and the planned
+  beats (``domain/storyboard.py``); deleted with its scene.
 
 Paths are stored relative to the managed media roots (``uploads/...``, ``published/...``);
 no image or video bytes, and no model context or KV cache, are ever stored.
@@ -898,6 +900,37 @@ class SqliteSceneStore:
                                  (_json(dict(framing)), self._now(), int(epoch))).rowcount  # fmt: skip
         return changed == 1
 
+    # -- storyboards (W42) ------------------------------------------------------------------------------
+
+    def load_storyboard(self, scope: str) -> dict[str, Any] | None:
+        """The storyboard ``scope`` (``new`` or ``scene:<epoch>``) as saved, or None."""
+        rows = self._query("SELECT storyboard_json FROM storyboards WHERE scope = ?", (scope,))
+        return _loads(rows[0]["storyboard_json"]) if rows else None
+
+    def save_storyboard(self, scope: str, epoch: int | None, storyboard: Mapping[str, Any]) -> None:
+        with self._transaction() as db:
+            db.execute(
+                "INSERT INTO storyboards (scope, epoch, storyboard_json, updated_at) VALUES (?, ?, ?, ?)"
+                " ON CONFLICT (scope) DO UPDATE SET epoch = excluded.epoch, storyboard_json = excluded.storyboard_json,"
+                " updated_at = excluded.updated_at", (scope, epoch, _json(dict(storyboard)), self._now()))  # fmt: skip
+
+    def move_storyboard(self, scope: str, to: str, epoch: int, storyboard: Mapping[str, Any]) -> None:
+        """``scope``'s storyboard becomes ``to`` (the new scene's, once its opening was accepted), in one write."""
+        with self._transaction() as db:
+            db.execute("DELETE FROM storyboards WHERE scope = ?", (scope,))
+            db.execute(
+                "INSERT INTO storyboards (scope, epoch, storyboard_json, updated_at) VALUES (?, ?, ?, ?)"
+                " ON CONFLICT (scope) DO UPDATE SET epoch = excluded.epoch, storyboard_json = excluded.storyboard_json,"
+                " updated_at = excluded.updated_at", (to, int(epoch), _json(dict(storyboard)), self._now()))  # fmt: skip
+
+    def delete_storyboard(self, scope: str) -> bool:
+        with self._transaction() as db:
+            return db.execute("DELETE FROM storyboards WHERE scope = ?", (scope,)).rowcount == 1
+
+    def storyboards(self) -> list[dict[str, Any]]:
+        """Every saved storyboard (the keyframe collector keeps their pictures)."""
+        return [_loads(row["storyboard_json"]) for row in self._query("SELECT storyboard_json FROM storyboards")]
+
     def save_preferences(self, preferences: Mapping[str, Any]) -> None:
         with self._transaction() as db:
             db.executemany(
@@ -1065,6 +1098,7 @@ class SqliteSceneStore:
         run("DELETE FROM scenes WHERE revision IN ({marks})", list(d.revisions))
         run("DELETE FROM scenes WHERE epoch IN ({marks})", epochs)
         run("DELETE FROM sessions WHERE epoch IN ({marks})", epochs)
+        run("DELETE FROM storyboards WHERE epoch IN ({marks})", epochs)  # W42: a scene's storyboard goes with it
         retired = run("UPDATE assets SET state = 'retiring', note = ?, updated_at = ? WHERE id IN ({marks})"
                       " AND state IN ('active', 'published', 'orphan')", list(d.assets), USER_DELETED_NOTE, now)  # fmt: skip
         run("DELETE FROM reference_descriptions WHERE sha256 IN ({marks})", list(d.description_shas))

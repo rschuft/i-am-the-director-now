@@ -2,6 +2,13 @@
 
 from i_am_the_director_now.persistence.migrations import _V12
 
+# Migration 26 (post-S13 W42: storyboards) undone; run it before undoing older ones.
+UNDO_V26 = (
+    "DROP TABLE storyboards",
+    "DELETE FROM schema_version WHERE version >= 26",
+    "PRAGMA user_version = 25",
+)
+
 # Migration 25 (post-S13 W41: keyframe directions) undone; run it before undoing older ones.
 UNDO_V25 = (
     "ALTER TABLE scenes DROP COLUMN keyframe_json",

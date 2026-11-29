@@ -54,7 +54,7 @@ def _earlier_database(db: Path, *, prefs: dict, actors=(ADA, BO), views=(), card
     store.close()
     conn = sqlite3.connect(db, isolation_level=None)
     try:
-        for statement in (*schema_undo.UNDO_V25, *schema_undo.UNDO_V24):
+        for statement in (*schema_undo.UNDO_V26, *schema_undo.UNDO_V25, *schema_undo.UNDO_V24):
             conn.execute(statement)
         for actor, kind, name in views:
             conn.execute("INSERT INTO actor_sheet_views VALUES (?, ?, ?, ?, 64, 64, 'accepted', 1, 7, 'p', '{}', ?, ?)",
@@ -80,7 +80,7 @@ def test_migration_24_drops_the_sheet_tables_the_mechanism_and_the_dead_picks_an
                       cards=[(ADA, "sheet-card-00112233aabbccdd.png")])  # fmt: skip
     store = SqliteSceneStore.open(db, MediaRoots(tmp_path / "u", tmp_path / "s", tmp_path / "p"))
     try:
-        assert store.migration.applied == (24, 25) and store.schema_version() == SCHEMA_VERSION == 25
+        assert store.migration.applied == (24, 25, 26) and store.schema_version() == SCHEMA_VERSION == 26
         assert not {"actor_sheet_views", "actor_sheets"} & _tables(store)
         stored = store.load_preferences()
         assert "identity_hold_mechanism" not in stored and stored["identity_hold"] is True  # the hold: MSR, still on
@@ -155,7 +155,7 @@ def test_a_start_after_migration_24_deletes_the_sheet_files_by_name_and_the_empt
     with caplog.at_level(logging.INFO, logger=STARTUP_LOG):
         runtime = _launch(settings, monkeypatch)
     try:
-        assert runtime.store.migration.applied == (24, 25) and backup_files(settings.state_db_file) == []
+        assert runtime.store.migration.applied == (24, 25, 26) and backup_files(settings.state_db_file) == []
         view = runtime.identity_hold_view()
         assert view["enabled"] is True and "mechanism" not in view  # the saved Ingredients choice: the one hold
     finally:

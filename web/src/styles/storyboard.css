@@ -1,0 +1,174 @@
+/* --- storyboards and tips (post-S13 W42) ------------------------------------------------------------------------ */
+
+.storyboard {
+  margin-top: 10px;
+  padding: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.storyboard-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.storyboard-head h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.storyboard-head .link {
+  margin-left: auto;
+}
+
+.beat-cards {
+  display: flex;
+  gap: 10px;
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0 0 6px;
+  overflow-x: auto;
+}
+
+.beat-card {
+  flex: 0 0 210px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.beat-card.beat-rendering {
+  border-color: var(--accent, #6aa0ff);
+}
+
+.beat-card.beat-done {
+  opacity: 0.85;
+}
+
+.beat-card.beat-add {
+  justify-content: center;
+  align-items: center;
+  flex-basis: 140px;
+  border-style: dashed;
+}
+
+.beat-thumb {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+}
+
+.beat-thumb-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.beat-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.beat-state {
+  font-size: 12px;
+  padding: 1px 6px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.beat-state.state-queued,
+.beat-state.state-rendering {
+  color: inherit;
+}
+
+.beat-state.state-failed {
+  color: var(--error, #ff8080);
+}
+
+.beat-text {
+  margin: 0;
+  font-size: 13px;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.beat-line {
+  margin: 0;
+  font-size: 12px;
+}
+
+.beat-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: auto;
+}
+
+.beat-editor {
+  margin-top: 10px;
+  padding: 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.beat-editor h4 {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+
+.beat-input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.beat-suggest,
+.beat-editor-actions,
+.storyboard-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.beat-suggestion p {
+  margin: 0 0 4px;
+}
+
+.keyframe-frame-number {
+  width: 4em;
+}
+
+/* A tip: a muted hint line, never in the way (Settings > General "Show tips" hides them). */
+.tip {
+  margin: 4px 2px 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-style: italic;
+}
+
+.keyframe-menu .tip {
+  padding: 4px 10px 2px;
+  max-width: 260px;
+}
+
+.settings-tips {
+  margin-bottom: 8px;
+}

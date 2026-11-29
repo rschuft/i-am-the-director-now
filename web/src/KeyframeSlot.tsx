@@ -35,8 +35,10 @@ import {
   SOURCES,
   timeOf,
 } from "./keyframeRules";
+import type { EditSource, PreviewFrom } from "./apiStoryboard";
 import { useModelsGate } from "./ModelsGate";
 import { StartImage, useStartView } from "./StartImage";
+import { Tip } from "./Tip";
 import type { StartResultView } from "./startRules";
 import { PICKER_ACCEPT } from "./uploadSizing";
 
@@ -85,9 +87,26 @@ export interface KeyframeSlotProps {
   direct: boolean; // the director is off: a preview renders the words as typed
   segments: FrameSourceLike[]; // the scene's published segments (frames to pick from)
   testId: string;
+  // W42, a storyboard beat: what an edit can start from (the default first) and where a preview starts.
+  sources?: EditSource[] | null;
+  defaultSource?: string | null;
+  previewFrom?: PreviewFrom | null;
 }
 
-export function KeyframeSlot({ value, onChange, disabled, view, opening, text, direct, segments, testId }: KeyframeSlotProps) {
+export function KeyframeSlot({
+  value,
+  onChange,
+  disabled,
+  view,
+  opening,
+  text,
+  direct,
+  segments,
+  testId,
+  sources = null,
+  defaultSource = null,
+  previewFrom = null,
+}: KeyframeSlotProps) {
   const [menu, setMenu] = useState(false);
   const [source, setSource] = useState<KeyframeSource | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -157,12 +176,26 @@ export function KeyframeSlot({ value, onChange, disabled, view, opening, text, d
                 {s.label}
               </button>
             ))}
+            <Tip id="keyframe-last-moment" className="keyframe-menu-tip" />
           </div>
         )}
       </div>
+      {value && !source && <Tip id="keyframe-movement" />}
       {source && (
         <div className="keyframe-panel" data-testid={`${testId}-panel`} data-source={source}>
-          {source === "edit" && <EditPanel value={value} view={view} opening={opening} onUse={choose} onError={setError} testId={testId} />}
+          {source === "edit" && (
+            <EditPanel
+              value={value}
+              view={view}
+              opening={opening}
+              onUse={choose}
+              onError={setError}
+              testId={testId}
+              sources={sources}
+              defaultSource={defaultSource}
+              segments={segments}
+            />
+          )}
           {source === "generate" && <GeneratePanel opening={opening} onUse={choose} onError={setError} testId={testId} />}
           {source === "upload" && <UploadPanel opening={opening} onUse={choose} onError={setError} testId={testId} />}
           {source === "frame" && (
@@ -172,6 +205,7 @@ export function KeyframeSlot({ value, onChange, disabled, view, opening, text, d
               text={text}
               direct={direct}
               segments={segments}
+              previewFrom={previewFrom}
               preview={preview}
               setPreview={(p) => {
                 if (preview && preview.id !== p?.id) void discardPreview(preview.id).catch(() => undefined);
@@ -203,9 +237,32 @@ interface PanelProps {
   testId: string;
 }
 
-function EditPanel({ value, view, opening, onUse, onError, testId }: PanelProps & { value: KeyframeView | null; view: KeyframesView | null | undefined }) {
-  const bases = editBases(opening !== null, value !== null);
-  const [base, setBase] = useState(bases[0].id);
+function EditPanel({
+  value,
+  view,
+  opening,
+  onUse,
+  onError,
+  testId,
+  sources,
+  defaultSource,
+  segments,
+}: PanelProps & {
+  value: KeyframeView | null;
+  view: KeyframesView | null | undefined;
+  sources: EditSource[] | null;
+  defaultSource: string | null;
+  segments: FrameSourceLike[];
+}) {
+  // A storyboard beat names its own sources (W42: an earlier beat's keyframe by default); a direction the W41 three.
+  const bases: EditSource[] = sources?.length
+    ? [...(value ? [{ id: "this", base: "keyframe" as const, keyframe: value.id, label: "This keyframe" }] : []), ...sources]
+    : editBases(opening !== null, value !== null).map((b) => ({ id: b.id, base: b.id as EditSource["base"], keyframe: b.id === "keyframe" ? (value?.id ?? null) : null, label: b.label }));
+  const [base, setBase] = useState(defaultSource && bases.some((b) => b.id === defaultSource) ? defaultSource : bases[0].id);
+  const chosen = bases.find((b) => b.id === base) ?? bases[0];
+  const choices = frameChoices(segments);
+  const [segment, setSegment] = useState<string>(choices.length ? choices[choices.length - 1].id : "");
+  const [segmentFrame, setSegmentFrame] = useState(1); // 1-based in the field
   const [description, setDescription] = useState("");
   const [shown, setShown] = useState<KeyframeView | null>(null); // the edit's result, before Use
   const gate = useModelsGate();
@@ -217,7 +274,10 @@ function EditPanel({ value, view, opening, onUse, onError, testId }: PanelProps 
   const edit = async () => {
     onError(null);
     try {
-      const next = await gate((download) => postKeyframeEdit(base, description.trim(), value?.id ?? null, opening, download));
+      const located = chosen.base === "frame" && segment ? { segment, frame: Math.max(0, segmentFrame - 1) } : null;
+      const next = await gate((download) =>
+        postKeyframeEdit(chosen.base, description.trim(), chosen.keyframe, opening, download, located),
+      );
       if (next === null) return;
       if (isWaiting(next)) {
         onError("Downloading the image model; edit again when it is ready.");
@@ -258,6 +318,30 @@ function EditPanel({ value, view, opening, onUse, onError, testId }: PanelProps 
           Edit
         </button>
       </div>
+      {chosen.base === "frame" && (
+        <div className="keyframe-row" data-testid={`${testId}-base-frame`}>
+          <select value={segment} onChange={(e) => setSegment(e.target.value)} aria-label="Which segment" data-testid={`${testId}-base-segment`}>
+            {choices.length === 0 && <option value="">No segment yet</option>}
+            {choices.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+          <label className="field-note">
+            Frame{" "}
+            <input
+              type="text"
+              inputMode="numeric"
+              className="keyframe-frame-number"
+              value={String(segmentFrame)}
+              onChange={(e) => setSegmentFrame(Math.max(1, Number.parseInt(e.target.value, 10) || 1))}
+              data-testid={`${testId}-base-frame-number`}
+            />
+          </label>
+        </div>
+      )}
+      <Tip id="keyframe-face" />
       {view && !view.edit.available && <p className="field-note">{view.edit.note}</p>}
       {running && (
         <p className="field-note" role="status" data-testid={`${testId}-job`}>
@@ -358,6 +442,7 @@ function FramePanel({
   text,
   direct,
   segments,
+  previewFrom,
   preview,
   setPreview,
   onUse,
@@ -368,6 +453,7 @@ function FramePanel({
   text: string;
   direct: boolean;
   segments: FrameSourceLike[];
+  previewFrom: PreviewFrom | null;
   preview: PreviewResult | null;
   setPreview: (p: PreviewResult | null) => void;
 }) {
@@ -402,7 +488,8 @@ function FramePanel({
   const startPreview = async () => {
     onError(null);
     try {
-      setJob(await postKeyframePreview(text, direct, opening));
+      const from = previewFrom?.from_keyframe ? { keyframe: previewFrom.from_keyframe, label: previewFrom.label } : null;
+      setJob(await postKeyframePreview(text, direct, opening, from));
     } catch (err) {
       onError(message(err));
     }
@@ -435,12 +522,19 @@ function FramePanel({
           onClick={() => void startPreview()}
           data-testid={`${testId}-preview-go`}
         >
-          Preview with the video model
+          {previewFrom?.approximate ? "Preview with the video model (approximate)" : "Preview with the video model"}
         </button>
       </div>
+      {previewFrom?.approximate && (
+        <p className="field-note keyframe-approximate" data-testid={`${testId}-preview-approximate`}>
+          Approximate: it starts from {previewFrom.label}, not from the real start (the beats before this one are not
+          rendered yet).
+        </p>
+      )}
       <p className="field-note" data-testid={`${testId}-preview-cost`}>
         {view?.preview.cost ?? "A preview renders the action once on the video model; it is never published."}
       </p>
+      <Tip id="keyframe-preview" />
       {running && (
         <p className="field-note" role="status" data-testid={`${testId}-job`}>
           {JOB_WORDS[job.state] ?? "Working…"}

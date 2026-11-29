@@ -40,11 +40,14 @@ DRAFTS, PREVIEWS, WORK = "drafts", "previews", "work"
 FILE = "keyframe.png"
 RECORD = "keyframe.json"
 PREVIEW_FILE = "preview.mp4"
-# The four ways to set a keyframe, and a frame picked from a video-model preview.
+# The four ways to set a keyframe, and a frame picked from a video-model preview; W42: a storyboard's starting picture
+# (the next new scene's first frame, cut as its opening will be) is kept as a draft too.
 EDIT, GENERATE, UPLOAD, FRAME, PREVIEW_FRAME = "edit", "generate", "upload", "frame", "preview-frame"
-SOURCES = (EDIT, GENERATE, UPLOAD, FRAME, PREVIEW_FRAME)
+START = "start"
+SOURCES = (EDIT, GENERATE, UPLOAD, FRAME, PREVIEW_FRAME, START)
 SOURCE_LABELS = {EDIT: "edited with the image model", GENERATE: "generated with the image model", UPLOAD: "uploaded",
-                 FRAME: "a frame of a segment", PREVIEW_FRAME: "a frame of a video-model preview"}  # fmt: skip
+                 FRAME: "a frame of a segment", PREVIEW_FRAME: "a frame of a video-model preview",
+                 START: "the starting picture"}  # fmt: skip
 _DRAFT_RE = re.compile(r"^k_[0-9a-f]{12}$")
 _PREVIEW_RE = re.compile(r"^p_[0-9a-f]{12}$")
 _WORK_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")

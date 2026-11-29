@@ -10,6 +10,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type Dispatch,
@@ -60,6 +61,10 @@ import { DeleteContext, DeleteDialog } from "./Delete";
 import { touchedScenes } from "./deleteRules";
 import { KeyframeSlot } from "./KeyframeSlot";
 import { discardKeyframe } from "./apiKeyframes";
+import { fetchTips } from "./apiStoryboard";
+import { StoryboardPanel } from "./Storyboard";
+import { storyboardRefreshKey } from "./storyboardRules";
+import { TipsContext } from "./Tip";
 import { useSceneFeed } from "./feed";
 import { OPEN_STATUSES, playbackSegment, statusFor, type Model, type Status } from "./model";
 import { heldMedia, Player, usePlayback, usePlaybackLeases, type PlaybackSegment, type RepeatMode } from "./playback";
@@ -216,6 +221,15 @@ export function App() {
     }
   }, []);
   const [castOpen, setCastOpen] = useState(false);
+  // W42: the current scene's storyboard panel (opened from the direction bar) and Settings > General "Show tips".
+  const [boardOpen, setBoardOpen] = useState(false);
+  const [tipsShown, setTipsShown] = useState(true);
+  useEffect(() => {
+    void fetchTips()
+      .then((t) => setTipsShown(t.shown))
+      .catch(() => undefined);
+  }, []);
+  const tips = useMemo(() => ({ shown: tipsShown, setShown: setTipsShown }), [tipsShown]);
   const [deleting, setDeleting] = useState<DeleteTarget | null>(null); // the confirmation dialog
   const [deletions, setDeletions] = useState(0); // bumped after each delete: the lists re-read
   const [directorOn, setDirectorOn] = useDirectorSwitch();
@@ -352,6 +366,7 @@ export function App() {
   const started = useCallback(
     (accepted: Started) => {
       setSeedOpen(false);
+      if (accepted.fromStoryboard) setBoardOpen(true); // its cards follow the beats as they render
       playback.send({ type: "epoch", epoch: accepted.epoch, previewUrl: accepted.preview?.url ?? null });
       dispatch({
         type: "submitted",
@@ -372,6 +387,7 @@ export function App() {
       : "Describe what happens first: the scene starts from this image.";
 
   return (
+    <TipsContext.Provider value={tips}>
     <DeleteContext.Provider value={setDeleting}>
     <div className="app">
       <StatusBar
@@ -435,6 +451,19 @@ export function App() {
             onSubmitted={(revision, epoch, recordStatus, instruction, direct) =>
               dispatch({ type: "submitted", revision, epoch, kind: "continuation", status: recordStatus, instruction, direct })
             }
+            boardOpen={boardOpen && hasScene && !viewing}
+            onToggleBoard={() => setBoardOpen((open) => !open)}
+          />
+        )}
+        {boardOpen && hasScene && !viewing && (
+          <StoryboardPanel
+            scope="scene"
+            refreshKey={storyboardRefreshKey(snapshot)}
+            keyframes={snapshot?.keyframes}
+            directorOn={directorOn}
+            segments={snapshot?.segments ?? []}
+            onClose={() => setBoardOpen(false)}
+            onSent={() => dispatch({ type: "resync" })}
           />
         )}
         {snapshot?.renders_paused && (
@@ -468,6 +497,7 @@ export function App() {
             hold={snapshot?.references?.identity_hold ?? null}
             onHoldChanged={() => dispatch({ type: "resync" })}
             keyframes={snapshot?.keyframes ?? null}
+            refreshKey={storyboardRefreshKey(snapshot)}
           />
         )}
         <ScenesPanel shownEpoch={shownEpoch} refreshKey={liveKey} onOpen={(epoch) => void openScene(epoch)} />
@@ -484,6 +514,7 @@ export function App() {
       {deleting && <DeleteDialog target={deleting} onClose={closeDelete} onDeleted={onDeleted} />}
     </div>
     </DeleteContext.Provider>
+    </TipsContext.Provider>
   );
 }
 
@@ -821,6 +852,8 @@ interface DirectionBarProps {
   draft: DirectionDraft; // the box's text (held by the page: the References panel adds lines too)
   onDraft: Dispatch<SetStateAction<DirectionDraft>>;
   onSubmitted: (revision: number, epoch: number | null, status: string | null, instruction: string, direct: boolean) => void;
+  boardOpen: boolean; // W42: the scene's storyboard panel is open
+  onToggleBoard: () => void;
 }
 
 function DirectionBar({
@@ -834,6 +867,8 @@ function DirectionBar({
   draft,
   onDraft,
   onSubmitted,
+  boardOpen,
+  onToggleBoard,
 }: DirectionBarProps) {
   const text = draft.text;
   const setText = (value: string) => onDraft((d) => ({ ...d, text: value }));
@@ -979,6 +1014,17 @@ function DirectionBar({
         >
           {NEW_SCENE_LABEL}
         </button>
+        <button
+          type="button"
+          className={`secondary ${boardOpen ? "active" : ""}`}
+          onClick={onToggleBoard}
+          aria-expanded={boardOpen}
+          disabled={!enabled}
+          data-testid="storyboard-toggle"
+          title="Plan several beats ahead (words and keyframes), then render them in order"
+        >
+          Storyboard
+        </button>
         <DirectorSwitch on={directorOn} onChange={onDirector} testId="director-switch" />
         <button type="submit" className="primary" data-testid="direct-submit" disabled={!enabled || sending || !text.trim()}>
           Direct →
@@ -1083,6 +1129,7 @@ interface Started {
   preview: { url: string } | null;
   seedPrompt: string | null;
   direct: boolean;
+  fromStoryboard?: boolean; // W42: the new scene's storyboard started it
 }
 
 interface SeedPanelProps {
@@ -1096,6 +1143,7 @@ interface SeedPanelProps {
   hold: IdentityHold | null; // identity hold (its switch sits with the new scene's references)
   onHoldChanged: () => void;
   keyframes: KeyframesView | null; // W41: what the end keyframe's menu can do now
+  refreshKey: string; // W42: the new scene's storyboard reads again when the scene changes
 }
 
 function SeedPanel({
@@ -1109,7 +1157,9 @@ function SeedPanel({
   hold: identityHold,
   onHoldChanged,
   keyframes: keyframesView,
+  refreshKey,
 }: SeedPanelProps) {
+  const [boardOpen, setBoardOpen] = useState(false); // W42: the new scene's storyboard
   const fileInput = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   // A big image is reduced to the size the app uses when it is chosen (so the crop window, Fit and the
@@ -1209,6 +1259,28 @@ function SeedPanel({
     }
   };
 
+  // W42: Render all of the new scene's storyboard starts the scene from it, with this panel's references and cast.
+  const renderBoard = async () => {
+    if (draftProblem) throw new Error(draftProblem);
+    setError(null);
+    const direct = !directorOn;
+    const accepted = await gate(
+      (download) => postSeed(null, "", direct, drafts, cast, null, null, null, download, castFaceOnly, true),
+      { declineSends: true },
+    );
+    if (accepted === null) return;
+    if (isWaiting(accepted)) {
+      setNote(WAITING_SCENE);
+      return;
+    }
+    setDrafts([]);
+    setCast([]);
+    setCastFaceOnly([]);
+    setBoardOpen(false);
+    onStarted({ ...accepted, seedPrompt: accepted.storyboard?.beats[0]?.text ?? null, direct, fromStoryboard: true });
+  };
+  const seedPicture = { file: mode === "fill" ? file : null, frame: mode === "fill" ? frame : null, startImage: mode === "fill" ? null : (made?.job_id ?? null) };
+
   return (
     <form className="seed" onSubmit={start} data-testid="seed-panel" data-mode={mode}>
       <div className="seed-row">
@@ -1274,7 +1346,7 @@ function SeedPanel({
         onChange={setKeyframe}
         disabled={!prompt.trim() || (mode === "fill" ? !file : !made)}
         view={keyframesView}
-        opening={{ file: mode === "fill" ? file : null, frame: mode === "fill" ? frame : null, startImage: mode === "fill" ? null : (made?.job_id ?? null) }}
+        opening={seedPicture}
         text={prompt}
         direct={!directorOn}
         segments={[]}
@@ -1282,6 +1354,18 @@ function SeedPanel({
       />
       <DraftReferences drafts={drafts} onChange={setDrafts} hold={identityHold} onHoldChanged={onHoldChanged} />
       <DraftActors chosen={cast} drafts={drafts} onChange={setCast} faceOnly={castFaceOnly} onFaceOnly={setCastFaceOnly} />
+      {boardOpen && (
+        <StoryboardPanel
+          scope="new"
+          refreshKey={refreshKey}
+          keyframes={keyframesView}
+          directorOn={directorOn}
+          segments={[]}
+          onClose={() => setBoardOpen(false)}
+          seedPicture={seedPicture}
+          onRenderNew={renderBoard}
+        />
+      )}
       <div className="seed-actions">
         {replacing && <span className="field-note">Starting a new scene replaces the current one.</span>}
         {onCancel && (
@@ -1298,6 +1382,16 @@ function SeedPanel({
           </button>
         )}
         {showDirector && <DirectorSwitch on={directorOn} onChange={onDirector} testId="seed-director-switch" />}
+        <button
+          type="button"
+          className={`secondary ${boardOpen ? "active" : ""}`}
+          aria-expanded={boardOpen}
+          onClick={() => setBoardOpen((open) => !open)}
+          data-testid="seed-storyboard"
+          title="Plan the new scene as beats (words and keyframes) and render them in order"
+        >
+          Storyboard…
+        </button>
         <button type="submit" className="primary" disabled={!ready || sending || draftProblem !== null} data-testid="seed-start">
           {sending ? "Uploading…" : "Start scene"}
         </button>

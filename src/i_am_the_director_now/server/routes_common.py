@@ -72,6 +72,29 @@ def declined_ops(offer: dict[str, Any] | None) -> set[str]:
     return set(offer.get("operations") or [offer["operation"]])
 
 
+def direction_gates(rt: Any, download: bool | None, direct: bool = False) -> list[Any]:
+    """W16: a direction's models: the length model when this scene has not answered yet; W17: the director's model
+    when the direction is directed (``direct``: the words as typed need no director). A No is applied here (the
+    scene renders at the longest; without the director or the video model it is not sent) and leaves no gate.
+    (A direction, a redo, W42: a storyboard's beats.)"""
+    from i_am_the_director_now.domain.coordinator import SubmissionRejected
+    from i_am_the_director_now.models import downloads as dl
+
+    if not hasattr(rt, "length_gate"):
+        return []
+    gates = [rt.video_model_gate(), rt.director_gate(not direct), rt.length_gate(new_scene=False)]
+    if download is False:
+        ops = declined_ops(rt.needed_offer(gates))
+        if dl.VIDEO in ops:
+            raise SubmissionRejected(dl.OPERATIONS[dl.VIDEO].no)
+        if dl.DIRECTOR in ops:
+            raise SubmissionRejected(dl.DIRECTOR_DECLINED["direction"])
+        if dl.LENGTH in ops:
+            rt.decline_length(rt.snapshot().epoch)
+        return []
+    return gates
+
+
 @dataclass(frozen=True)
 class RouteContext:
     """The state create_app shares with every route module, passed to each ``register`` function.

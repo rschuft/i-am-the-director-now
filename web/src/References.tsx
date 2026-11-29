@@ -72,6 +72,7 @@ import { answerDetection } from "./api";
 import { modelsOfferFrom } from "./downloadRules";
 import { useModelsAsk } from "./ModelsGate";
 import { IdentityHoldSwitch } from "./IdentityHold";
+import { Tip } from "./Tip";
 
 const ACCEPT = PICKER_ACCEPT; // the server's formats and the ones the page converts
 
@@ -137,6 +138,8 @@ export function ReferencePanel({ view, onChanged, onCast }: PanelProps) {
         <p className="field-note" data-testid="references-limits">
           {limitsText(slots)}
         </p>
+        <Tip id="references-five" />
+        <Tip id="face-hair" />
         {bound && view.lora_note && (
           <p className="field-note" data-testid="lora-note">
             {view.lora_note}
@@ -870,6 +873,7 @@ export function DraftReferences({ drafts, onChange, hold, onHoldChanged }: Draft
           </span>
         )}
       </div>
+      <Tip id="references-five" />
       {hold !== undefined && (
         <div className="ref-hold" data-testid="seed-identity-hold">
           <IdentityHoldSwitch hold={hold} onChanged={() => onHoldChanged?.()} testId="seed-identity-hold" />

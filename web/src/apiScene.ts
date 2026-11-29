@@ -11,6 +11,7 @@ export interface SeedAccepted {
   mode: string | null;
   status: string | null;
   preview: PreviewView | null;
+  storyboard?: { beats: { text: string }[]; queued: number[] }; // W42: started from the new scene's storyboard
 }
 
 export interface DraftReference {
@@ -31,11 +32,13 @@ export function postSeed(
   startImage: string | null = null, // a Fit or Generate result instead of the image
   download: boolean | null = null, // the Owner's answer to downloading the models the scene needs (null: ask)
   castFaceOnly: string[] = [], // the actors of ``cast`` that start with Face & hair on
+  storyboard = false, // W42: the new scene's storyboard starts it (its picture, beat 1's words and keyframe)
 ): Promise<SeedAccepted> {
   const form = new FormData();
-  if (startImage) form.append("start_image", startImage);
+  if (storyboard) form.append("storyboard", "new");
+  else if (startImage) form.append("start_image", startImage);
   else if (image) form.append("image", image, image.name || "image");
-  if (seedPrompt.trim()) form.append("seed_prompt", seedPrompt);
+  if (seedPrompt.trim() && !storyboard) form.append("seed_prompt", seedPrompt);
   if (direct) form.append("direct", "true");
   if (references.length > 0) {
     for (const ref of references) form.append("reference", ref.file, ref.file.name || "reference");

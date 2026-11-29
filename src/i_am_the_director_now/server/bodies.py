@@ -83,6 +83,46 @@ class DeleteBody(BaseModel):
     confirm: StrictBool
 
 
+class BeatScopeBody(BaseModel):
+    """W42: which storyboard: the next new scene's (``new``) or the current scene's (``scene``)."""
+
+    model_config = ConfigDict(extra="forbid")
+    scope: Literal["new", "scene"] = "scene"
+
+
+class BeatAddBody(BeatScopeBody):
+    text: str = Field(default="", max_length=MAX_TEXT_CHARS)
+    keyframe: str | None = Field(default=None, pattern=r"^k_[0-9a-f]{12}$")
+    after: str | None = Field(default=None, pattern=r"^b_[0-9a-f]{10}$")  # None: at the end
+
+
+class BeatPatchBody(BeatScopeBody):
+    """Only the fields sent change (``keyframe: null``: the beat has none)."""
+
+    text: str | None = Field(default=None, max_length=MAX_TEXT_CHARS)
+    keyframe: str | None = Field(default=None, pattern=r"^k_[0-9a-f]{12}$")
+
+
+class BeatMoveBody(BeatScopeBody):
+    delta: Literal[-1, 1]
+
+
+class StoryboardRenderBody(BaseModel):
+    """W42: Render all (``start`` None) or Render from here (the beat ``start``) of the current scene's storyboard."""
+
+    model_config = ConfigDict(extra="forbid")
+    start: str | None = Field(default=None, pattern=r"^b_[0-9a-f]{10}$")
+    direct: StrictBool = False  # the director switch is off: each beat's words are the LTX prompt as typed
+    download: StrictBool | None = None  # W16: the Owner's answer to downloading the models it needs (None: ask)
+
+
+class TipsBody(BaseModel):
+    """W42: Settings > General "Show tips"."""
+
+    model_config = ConfigDict(extra="forbid")
+    shown: StrictBool
+
+
 class KeyframeIdBody(BaseModel):
     """A keyframe (draft) the page lets go (W41)."""
 

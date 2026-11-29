@@ -385,6 +385,11 @@ function RedoForm({
           {bodyNote(snapshot?.redo).replace(/^Experimental\. /, "")}
         </p>
       )}
+      {!slot.latest && (
+        <p className="field-note" data-testid="redo-no-cascade">
+          The segments after it are not rendered again: they stay as they are.
+        </p>
+      )}
       <div className="redo-actions">
         <button
           type="button"

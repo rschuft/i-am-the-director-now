@@ -227,14 +227,24 @@ async def read_seed_form(request: Request) -> tuple[bytes, str | None, bool, lis
     a ``frame`` part (the dragged crop window, :func:`_frame_part`)."""
     parts = await read_multipart(request, files={"image": 1, "reference": refs.MAX_REFERENCES},
                                  fields=("seed_prompt", "direct", "references", "cast", "cast_face_only",
-                                         "keyframe", "frame", "start_image", "download"),
+                                         "keyframe", "frame", "start_image", "download", "storyboard"),
                                  route="POST /api/seed", limit=SEED_BODY_LIMIT)  # fmt: skip
     fields = {name: data for name, data in parts if name != "reference"}
     images = [data for name, data in parts if name == "reference"]
     image = fields.get("image")
     start = fields.get("start_image")  # a Fit or Generate result instead of an image
     request.state.seed_start = None
-    if start is not None:
+    # W42: ``storyboard=new``: the new scene's storyboard starts it (its starting picture, beat 1's words and keyframe;
+    # the later beats queue behind the opening), so no picture, seed prompt or keyframe is sent with it.
+    request.state.seed_storyboard = False
+    if "storyboard" in fields:
+        if _text_field(fields["storyboard"], "storyboard").strip() != "new":
+            raise HTTPException(422, "'storyboard' is 'new' (the new scene's storyboard)")
+        if image or start is not None or "seed_prompt" in fields or "keyframe" in fields or "frame" in fields:
+            raise HTTPException(422, "the storyboard brings its own picture, words and keyframe")
+        request.state.seed_storyboard = True
+        image = b""
+    elif start is not None:
         if image:
             raise HTTPException(422, "send an 'image' or a 'start_image', not both")
         job_id = _text_field(start, "start image").strip()

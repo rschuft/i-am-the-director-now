@@ -660,6 +660,20 @@ _V24 = (
 
 _V25 = ("ALTER TABLE scenes ADD COLUMN keyframe_json TEXT",)
 
+# --- migration 26: storyboards (post-S13 W42) ---------------------------------------------------------------------
+#
+# ``storyboards``: the Owner's planned beats, one storyboard per scene (``scene:<epoch>``) plus one for the next new
+# scene (``new``): its starting picture and its ordered beats (each beat's words, director setting, optional end
+# keyframe - a keyframe draft's id - and, once sent, the revision it went into the direction queue as;
+# ``domain/storyboard.py``). A draft that survives restarts until it is cleared or its scene is deleted. A new table:
+# nothing an earlier build wrote changes.
+
+_V26 = (
+    "CREATE TABLE storyboards (scope TEXT PRIMARY KEY CHECK (scope = 'new' OR scope GLOB 'scene:[0-9]*'),"
+    " epoch INTEGER, storyboard_json TEXT NOT NULL CHECK (json_valid(storyboard_json)), updated_at TEXT NOT NULL)",
+    "CREATE INDEX storyboards_epoch ON storyboards (epoch)",
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "scene memory: sessions, scenes, contexts, facts, assets", _V1),
     Migration(2, "model bundle selection per launch", _V2),
@@ -687,6 +701,8 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(24, "the reference sheet maker and Ingredients removed: the sheet tables and their preferences", _V24),
     Migration(25, "keyframe directions: each direction's end keyframe as submitted (Preserve styling's switches unused)",
               _V25),
+    Migration(26, "storyboards: each scene's planned beats and the next new scene's (a draft kept across restarts)",
+              _V26),
 )
 
 RETIRED_SHEETS_FROM = 12  # the schema level that added the actors' reference sheets (migration 12)

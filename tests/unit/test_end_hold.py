@@ -47,7 +47,7 @@ from i_am_the_director_now.steering.llama_server import ChatReply
 from i_am_the_director_now.steering.prompt_loader import PromptLoader
 from i_am_the_director_now.steering.prompts import SPECS, PromptCatalog
 
-from .schema_undo import UNDO_V25, UNDO_V24, UNDO_V23, UNDO_V22, UNDO_V21, UNDO_V20, UNDO_V19, UNDO_V18, UNDO_V13, UNDO_V14, UNDO_V15, UNDO_V16, UNDO_V17
+from .schema_undo import UNDO_V26, UNDO_V25, UNDO_V24, UNDO_V23, UNDO_V22, UNDO_V21, UNDO_V20, UNDO_V19, UNDO_V18, UNDO_V13, UNDO_V14, UNDO_V15, UNDO_V16, UNDO_V17
 from .test_scene_runtime import GPU, PNG_MAGIC, SEED, TIMEOUT, FakeDirector, FakeMedia, FakeRenderer
 
 REPO = Path(__file__).resolve().parents[2]
@@ -174,14 +174,14 @@ def test_migration_13_adds_the_hold_columns_and_earlier_scenes_are_off(tmp_path)
     rt = rig.start()
     opening = rig.published(rt.submit_seed(rig.image, SEED))
     rt.close()
-    assert SCHEMA_VERSION == 25
+    assert SCHEMA_VERSION == 26
     conn = sqlite3.connect(rig.db, isolation_level=None)
-    for statement in (*UNDO_V25, *UNDO_V24, *UNDO_V23, *UNDO_V22, *UNDO_V21, *UNDO_V20, *UNDO_V19, *UNDO_V18, *UNDO_V17, *UNDO_V16, *UNDO_V15, *UNDO_V14, *UNDO_V13):
+    for statement in (*UNDO_V26, *UNDO_V25, *UNDO_V24, *UNDO_V23, *UNDO_V22, *UNDO_V21, *UNDO_V20, *UNDO_V19, *UNDO_V18, *UNDO_V17, *UNDO_V16, *UNDO_V15, *UNDO_V14, *UNDO_V13):
         conn.execute(statement)
     conn.close()
     store = SqliteSceneStore.open(rig.db, MediaRoots.of(rig.media))
     try:
-        assert store.migration.from_version == 12 and store.migration.applied == (13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25)
+        assert store.migration.from_version == 12 and store.migration.applied == (13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26)
         assert store.session(opening.epoch).hold is False  # a scene of an earlier build: off
         assert store.load_record(opening.revision).hold_requested is None
     finally:

@@ -46,7 +46,7 @@ from i_am_the_director_now.domain.runtime_support import (
     clip_error,
     director_references,
 )
-from i_am_the_director_now.domain.types import EpochStatus, JobSpec, Phase, RedoMode, RevisionKind
+from i_am_the_director_now.domain.types import EpochStatus, GpuBundleRequested, JobSpec, Phase, RedoMode, RevisionKind
 from i_am_the_director_now.inference import recipe
 from i_am_the_director_now.inference.protocol import RenderRequest
 from i_am_the_director_now.media import keyframes as kf
@@ -55,13 +55,17 @@ from i_am_the_director_now.media.cache_policy import tag
 from i_am_the_director_now.steering.director import AnchorRef
 
 RECORD_KEY = "keyframe"  # recipe_json["keyframe"]: what a render did with its keyframe
-EDIT_BASES = ("keyframe", "last", "start")  # what an edit starts from
+EDIT_BASES = ("keyframe", "last", "start", "frame")  # what an edit starts from (W42: a frame of a segment)
 BASE_LABELS = {"keyframe": "the current keyframe", "last": "the previous segment's last frame",
-               "start": "the starting image"}  # fmt: skip
+               "start": "the starting image", "frame": "a frame of a segment"}  # fmt: skip
 MAX_DESCRIPTION_CHARS = 500
 PREVIEW_COST = ("A preview renders this action once on the video model, from the real start at the scene's size and "
                 "the length the segment would get. It takes about as long as making the segment, and it is never "
                 "published.")  # fmt: skip
+# W42: a storyboard beat whose start is not rendered yet previews from the picture before it (an image-to-video render).
+APPROXIMATE_NOTE = ("Approximate: rendered from {source} as a starting image, not from the real start (the beats "
+                    "before this one are not rendered yet). The real segment starts from the previous segment's last "
+                    "frame.")  # fmt: skip
 # Why a render's keyframe did not guide it (recipe_json["keyframe"]["reason"]).
 PINNED = "a body redo keeps the take's last frames, which already end on its keyframe"
 DONE, FAILED = "done", "failed"
@@ -98,13 +102,16 @@ class _KeyframeJob:
     prompt: str | None = None
     director: dict[str, Any] | None = None
     preview_id: str | None = None
+    approximate: bool = False  # W42: an image-to-video preview from a keyframe, not from the real start
+    from_label: str | None = None
     started: float = field(default_factory=time.time)
     timings: dict[str, float] = field(default_factory=dict)
 
     def view(self) -> dict[str, Any]:
         return {"id": self.id, "kind": self.kind, "state": self.state, "error": self.error, "result": self.result,
                 "base": self.base, "description": self.description, "seed": self.seed, "opening": self.opening,
-                "size": {"width": self.width, "height": self.height}, "timings": dict(self.timings)}  # fmt: skip
+                "size": {"width": self.width, "height": self.height}, "timings": dict(self.timings),
+                "approximate": self.approximate}  # fmt: skip
 
 
 def draft_url(record: Mapping[str, Any]) -> str:
@@ -291,7 +298,7 @@ class KeyframesMixin:
         with self._lock:
             self._unsent_keyframes.discard(draft_id)
             named = draft_id in self._named_drafts()
-        if named:
+        if named or draft_id in self._storyboard_drafts():  # W42: a storyboard's beat or starting picture holds it
             return False
         try:
             return self._keyframes.discard_draft(draft_id)
@@ -345,9 +352,12 @@ class KeyframesMixin:
 
     def start_keyframe_edit(self, base: str, description: str, *, keyframe: str | None = None,
                             opening: bool = False, size: tuple[int, int] | None = None, image: Path | None = None,
-                            start_image: str | None = None, frame: Mapping[str, Any] | None = None) -> dict[str, Any]:  # fmt: skip
-        """Edit ``base`` (the current keyframe ``keyframe``, the previous segment's last frame ``last`` or the starting
-        image ``start``) into ``description`` with the image model; returns the job's view (poll :meth:`keyframe_job`).
+                            start_image: str | None = None, frame: Mapping[str, Any] | None = None,
+                            segment: str | None = None, segment_frame: int | None = None) -> dict[str, Any]:  # fmt: skip
+        """Edit ``base`` (the keyframe ``keyframe``: the current one or, W42, any earlier beat's; the previous segment's
+        last frame ``last``; the starting image ``start``; W42: frame ``segment_frame`` of the scene's published segment
+        ``segment``, base ``frame``) into ``description`` with the image model; returns the job's view (poll
+        :meth:`keyframe_job`).
         For a scene about to start (``opening``) the starting image is ``image`` (with its crop ``frame``) or the
         Fit / Generate result ``start_image``. Each edit takes a new seed (Redo)."""
         self._check_open()
@@ -378,6 +388,10 @@ class KeyframesMixin:
                 if (record.get("width"), record.get("height")) != (width, height):
                     raise SubmissionRejected("that keyframe is for another size")
                 job.base_path, job.base_sha256 = str(self._keyframes.path(record["file"])), record["sha256"]
+            elif base == "frame":
+                if opening:
+                    raise SubmissionRejected("a scene about to start has no segment yet")
+                job.base_path, job.base_sha256 = self._segment_frame_base(segment, segment_frame, work)
             elif base == "last":
                 if opening:
                     raise SubmissionRejected("a scene about to start has no previous segment")
@@ -403,6 +417,24 @@ class KeyframesMixin:
             self._prune_keyframe_jobs()
         self._gpu_lane.put(_KeyframeGpu(job.id))
         return job.view()
+
+    def _segment_frame_base(self, segment: str | None, index: int | None, work: Path) -> tuple[str, str]:
+        """W42: frame ``index`` of the scene's published segment ``segment``, taken into the edit's work folder."""
+        snap = self._keyframe_scene()
+        if segment is None or segment not in set(self.store.epoch_take_bundles(snap.epoch)):
+            raise SubmissionRejected("that is not a published segment of this scene")
+        if not isinstance(index, int) or isinstance(index, bool) or index < 0:
+            raise SubmissionRejected("the frame is a whole number from 0")
+        extract = getattr(self.media, "extract_frame", None)
+        video = Path(self.media.published_root) / segment / "action.mp4"
+        if extract is None or not video.is_file():
+            raise SubmissionRejected("that segment's frames cannot be taken")
+        work.mkdir(parents=True, exist_ok=True)
+        try:
+            still = Path(extract(video, index, work / "base.png"))
+        except AnchorError as exc:
+            raise SubmissionRejected(f"that frame cannot be taken: {exc}") from None
+        return str(still), kf.sha256_file(still)
 
     def _run_keyframe_edit(self, job: _KeyframeJob) -> None:
         from i_am_the_director_now.imagegen.still import StillJob, StillUnavailable, description_clause
@@ -445,22 +477,42 @@ class KeyframesMixin:
 
     def start_keyframe_preview(self, text: str, *, direct: bool = False, opening: bool = False,
                                size: tuple[int, int] | None = None, image: Path | None = None,
-                               start_image: str | None = None, frame: Mapping[str, Any] | None = None) -> dict[str, Any]:  # fmt: skip
+                               start_image: str | None = None, frame: Mapping[str, Any] | None = None,
+                               from_keyframe: str | None = None, from_label: str | None = None) -> dict[str, Any]:  # fmt: skip
         """Render the typed action once from the real start, unheld and never published, to pick a keyframe from;
-        returns the job's view (poll :meth:`keyframe_job`)."""
+        returns the job's view (poll :meth:`keyframe_job`). ``from_keyframe`` (W42, a storyboard beat whose start is
+        not rendered yet): the render starts from that keyframe draft instead, as an image-to-video render
+        (approximate; ``from_label`` names the picture), unless it is the new scene's starting picture (the opening's
+        real start)."""
         self._check_open()
         self._check_renders()
         words = text if isinstance(text, str) else ""
         if not words.strip():
             raise SubmissionRejected("type the action to preview first")
         width, height = self._keyframe_size(opening, size)
+        if opening:
+            self._next_scene_models()
+        source = None
+        if from_keyframe is not None:
+            try:
+                source = self._keyframes.draft(from_keyframe)
+            except kf.KeyframeMissing as exc:
+                raise SubmissionRejected(str(exc)) from None
+            if (source.get("width"), source.get("height")) != (width, height):
+                raise SubmissionRejected("that keyframe is for another size")
         preview_id = kf.new_id("p")
         folder = self._keyframes.preview_dir(preview_id)
         folder.mkdir(parents=True, exist_ok=True)
         job = _KeyframeJob(kf.new_id("w"), "preview", 0 if opening else self._coordinator.snapshot().epoch, opening,
                            width, height, text=words, direct=bool(direct), preview_id=preview_id)  # fmt: skip
         try:
-            if opening:
+            if source is not None:
+                path = self._keyframes.path(source["file"])
+                job.base_path, job.base_sha256 = str(path), source["sha256"]
+                job.approximate = not (opening and source.get("source") == kf.START)
+                job.from_label = from_label or ("the starting picture" if source.get("source") == kf.START
+                                                else "the keyframe before it")  # fmt: skip
+            elif opening:
                 path = self._opening_base(image, start_image, frame, width, height, folder / "start.png")
                 job.base_path, job.base_sha256 = str(path), kf.sha256_file(path)
             else:
@@ -477,6 +529,22 @@ class KeyframesMixin:
             self._prune_keyframe_jobs()
         threading.Thread(target=self._direct_preview, args=(job,), name="keyframe-preview", daemon=True).start()
         return job.view()
+
+    def _next_scene_models(self) -> None:
+        """A preview of a scene about to start renders on the models that scene starts on: with no live scene, the
+        video-model picks made since the last scene start are adopted now, exactly as the scene start adopts them
+        (``SeedMixin.submit_seed``; the start then finds nothing left to switch). A live scene keeps its models until
+        the next scene starts, and the preview renders on them. (Found by W42's smoke: an opening preview made after
+        the plain LoRAs were switched off still rendered with them, on the launch's bundle.)"""
+        if self._coordinator.snapshot().epoch_status in (EpochStatus.READY, EpochStatus.INITIALIZING):
+            return
+        applied = self._apply_model_picks()
+        chosen = self._with_parts(self._choose_scene_model())
+        with self._lock:
+            if chosen.bundle_id != self._coordinator.snapshot().gpu_bundle_id or applied:
+                self._deliver(GpuBundleRequested(
+                    chosen.bundle_id, f"keyframe preview of the next scene ({chosen.model} model)", self._clock(),
+                    tuple(self.identity_loras) if applied else None, self._cast_bundles_now() if applied else None))  # fmt: skip
 
     def _direct_preview(self, job: _KeyframeJob) -> None:
         """The preview's prompt (the director's, as the direction would get it; the words as typed when direct), then
@@ -499,9 +567,9 @@ class KeyframesMixin:
         if images:
             extra = {"references": director_references(images), "descriptions": self._descriptions}
         started = self._clock()
-        if job.opening:
+        if job.opening or job.approximate:  # W42: an approximate preview starts from a picture, as an opening does
             result = self.director.resolve_opening(Path(str(job.base_path)), str(job.text),
-                                                   snap.director_prompt_sha256)  # fmt: skip
+                                                   snap.director_prompt_sha256, **extra)  # fmt: skip
         else:
             anchor = snap.head_anchor
             result = self.director.resolve_direction(AnchorRef(anchor.anchor_id, Path(anchor.path), anchor.revision),
@@ -514,15 +582,17 @@ class KeyframesMixin:
         snap = self._coordinator.snapshot()
         job_id = f"preview-{job.preview_id}"
         opening = job.opening
+        as_opening = opening or job.approximate  # an image-to-video render from its start picture
         bundle = self._render_target(scene=not opening)
         images = () if opening else refs.used(snap.references)
-        return JobSpec(job_id, snap.epoch, 0, RevisionKind.SEEDED_OPENING if opening else RevisionKind.CONTINUATION,
-                       "seeded_opening" if opening else "continuation", job.prompt, str(job.base_path),
-                       str(job.base_sha256), None if opening or snap.head_anchor is None else snap.head_anchor.anchor_id,
+        return JobSpec(job_id, snap.epoch, 0, RevisionKind.SEEDED_OPENING if as_opening else RevisionKind.CONTINUATION,
+                       "seeded_opening" if as_opening else "continuation", job.prompt, str(job.base_path),
+                       str(job.base_sha256),
+                       None if as_opening or snap.head_anchor is None else snap.head_anchor.anchor_id,
                        job_seed(job_id, job.prompt), bundle,
                        snap.profile if not opening else type(snap.profile)(job.width, job.height, snap.profile.fps,
                                                                            snap.profile.frames),
-                       None if opening else snap.reference_anchor, None, images,
+                       None if as_opening else snap.reference_anchor, None, images,
                        None if opening else snap.preview)  # fmt: skip
 
     def _run_keyframe_preview(self, job: _KeyframeJob) -> None:
@@ -543,12 +613,13 @@ class KeyframesMixin:
             if hold is not None:
                 common.update(hold)
             image = str(job.base_path)
-            choice = None if job.opening else self.media.motion_prefix(Path(image), str(job.base_sha256))
+            as_opening = job.opening or job.approximate
+            choice = None if as_opening else self.media.motion_prefix(Path(image), str(job.base_sha256))
             carries = choice is not None and choice.prefix is not None
             frames, length = self._segment_length(None, spec, str(spec.prompt), prefix=carries, quiet=True)
             common["output_frames"] = frames
             self._make_room(spec.gpu_bundle_id, job.width, job.height, "a keyframe preview")
-            if job.opening:
+            if as_opening:
                 request = RenderRequest.seeded_opening(image_path=image, **common)
             elif hold is not None and "reference_adapter" in hold:
                 request = RenderRequest.continuation(anchor_path=image, prefix=choice.prefix, **common)
@@ -569,7 +640,10 @@ class KeyframesMixin:
             job.result = {"id": job.preview_id, "url": f"/api/keyframes/previews/{job.preview_id}/preview.mp4",
                           "frames": complete.frames, "fps": complete.fps, "width": complete.width,
                           "height": complete.height, "prompt": job.prompt, "length": length,
-                          "director": job.director, "cost": PREVIEW_COST}  # fmt: skip
+                          "bundle": spec.gpu_bundle_id,
+                          "director": job.director, "cost": PREVIEW_COST, "approximate": job.approximate,
+                          "approximate_note": APPROXIMATE_NOTE.format(source=job.from_label or "a keyframe")
+                          if job.approximate else None}  # fmt: skip
             job.state = DONE
         except Exception as exc:  # noqa: BLE001 - the page shows why
             job.state, job.error = FAILED, clip_error(f"{type(exc).__name__}: {exc}")
@@ -719,8 +793,14 @@ class KeyframesMixin:
                     if job.base == "keyframe" and job.base_path:
                         keep_drafts.add(Path(job.base_path).parent.name)
         keep_drafts |= self._named_drafts()
+        try:
+            keep_drafts |= self._storyboard_drafts()  # W42: every picture a saved storyboard holds
+            drafts = len(self._keyframes.prune_drafts(keep_drafts))
+        except Exception as exc:  # noqa: BLE001 - unread storyboards: no draft is removed this run
+            _log.warning("storyboards not read; keyframe drafts kept: %s: %s", type(exc).__name__, exc)
+            drafts = 0
         return {"jobs": len(self._keyframes.prune_jobs(live_jobs)),
-                "drafts": len(self._keyframes.prune_drafts(keep_drafts)),
+                "drafts": drafts,
                 "previews": len(self._keyframes.prune_previews(previews)),
                 "work": len(self._keyframes.prune_work())}  # fmt: skip
 
