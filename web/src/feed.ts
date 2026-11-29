@@ -1,9 +1,12 @@
 // Server feed: GET /api/state at load and reconnect, SSE (/api/events) for every change.
 // The browser's EventSource reconnects by itself and sends Last-Event-ID; a ``resync`` event
-// (or a new server launch) makes the page re-read the snapshot and re-sync playback.
+// (or a new server launch) makes the page re-read the snapshot and re-sync playback. W43: a new launch also
+// issued a new request token, set with the app page: the page fetches it again before it goes on, so its
+// clicks are accepted without a reload.
 
 import { useEffect, useReducer, useRef, type Dispatch } from "react";
 import { fetchState, type ServerEvent } from "./api";
+import { refreshLaunchToken } from "./apiCore";
 import { initialModel, playbackInputsForEvent, playbackSyncFor, reduceModel, type Model, type ModelAction } from "./model";
 import type { PlaybackInput } from "./playback";
 
@@ -68,7 +71,10 @@ export function useSceneFeed(sendPlayback: (input: PlaybackInput) => void): [Mod
           const snapshot = await fetchState();
           if (closed) return;
           if (stream !== null && snapshot.stream !== stream) {
-            sendPlayback({ type: "reset" }); // a new server launch: nothing of the old one plays on
+            // A new server launch: its token first (on failure the load is retried, the stream still the old one).
+            if (!(await refreshLaunchToken())) throw new Error("the new launch's page could not be read");
+            if (closed) return;
+            sendPlayback({ type: "reset" }); // nothing of the old launch plays on
             syncNext = true;
           }
           stream = snapshot.stream;

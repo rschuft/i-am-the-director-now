@@ -18,8 +18,13 @@ requests; no CORS):
   with the exact value (constant-time compare), or it is refused (403). The page's own
   ``fetch`` calls send it automatically; scripts cannot read it, and other sites cannot
   make the browser send it. The cookie name carries the port, so two launches on
-  different ports do not overwrite each other's token. A restart issues a new token; the
-  page reload that follows picks it up.
+  different ports do not overwrite each other's token. A restart issues a new token. W43: a
+  page left open across a restart fetches ``GET /`` again (not cached) as soon as it sees
+  the new launch (a new stream id in ``/api/state``), so the browser stores the new cookie
+  and the page keeps working without a reload; a request refused for an old or missing
+  token in the meantime carries ``"code": "launch_token"`` (:data:`TOKEN_REFUSED`), and
+  the page then fetches the page once and tells the user to send it again. The checks
+  themselves are unchanged.
 * State-changing requests must declare ``Content-Length`` (411 otherwise) within the
   route's body limit (413), checked before any body byte is read.
 
@@ -38,6 +43,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 ALLOWED_FETCH_SITES = frozenset({"same-origin", "none"})
+TOKEN_DETAIL = "missing or invalid request token; reload the app page"
+TOKEN_REFUSED = "launch_token"  # the refusal's code: the page fetches the page again (web/src/apiCore.ts)
 
 
 def new_launch_token() -> str:
@@ -80,7 +87,7 @@ class LoopbackGuard:
         problem = self.check(scope)
         if problem is not None:
             status, detail = problem
-            await _reject(send, status, detail)
+            await _reject(send, status, detail, TOKEN_REFUSED if problem == (403, TOKEN_DETAIL) else None)
             return
         await self.app(scope, receive, send)
 
@@ -98,7 +105,7 @@ class LoopbackGuard:
         if scope["method"] in SAFE_METHODS:
             return None
         if not self._token_ok(headers):
-            return 403, "missing or invalid request token; reload the app page"
+            return 403, TOKEN_DETAIL
         length = headers.get("content-length")
         if length is None or not length.isdigit():
             return 411, "Content-Length is required"
@@ -119,8 +126,8 @@ class LoopbackGuard:
         return presented is not None and secrets.compare_digest(presented.encode(), self.token.encode())
 
 
-async def _reject(send: Send, status: int, detail: str) -> None:
-    body = json.dumps({"detail": detail}).encode()
+async def _reject(send: Send, status: int, detail: str, code: str | None = None) -> None:
+    body = json.dumps({"detail": detail} if code is None else {"detail": detail, "code": code}).encode()
     await send(
         {
             "type": "http.response.start",

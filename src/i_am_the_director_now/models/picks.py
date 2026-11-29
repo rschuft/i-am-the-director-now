@@ -60,8 +60,8 @@ ACTOR_STRENGTH_PREFIX = "actor-strength:"
 # expect a broader range, like -10 to 10 with .097 being a typical precision." and "Just use an input field and
 # default to 1.00."): -10..10, kept to 3 decimals; a value outside the range is refused, never clamped.
 STRENGTH_MIN, STRENGTH_MAX, STRENGTH_DECIMALS = -10.0, 10.0, 3
-_KEY_RE = re.compile(r"^[^\x00-\x1f]{1,240}$")
-MAX_NAME = 200
+# The size of a key and of a choice (:data:`MAX_KEY`, :data:`MAX_NAME`) follows from what they are made of: see below
+# :data:`FILE_SWITCH_PREFIX`.
 
 T = TypeVar("T")
 
@@ -110,6 +110,15 @@ def lora_switch_key(base: str, name: str) -> str:
 # default) applies, so a switch set before W39 is kept. Neither a model folder, a file name nor a LoRA name can hold
 # ":" on Windows, so the key splits unambiguously.
 FILE_SWITCH_PREFIX = "lora-with:"
+# W43 (the Owner could not switch a LoRA off: a W39 key with his real file names was longer than the request allowed):
+# a choice is one candidate's name and every part of a key is one, and each is a Windows file or folder name: at most
+# 255 characters (NTFS counts UTF-16 units, so the Python text of a valid name is never longer). The longest key is a
+# per-file LoRA switch: its prefix and three names (video model folder, transformer file, LoRA) joined by ":"; every
+# other key is a shorter prefix with at most three names (``lora-use:<model>:<name>:<use>``). The request bodies, the
+# stored picks and the GPU worker's copy all take these sizes, so a pick that is accepted also reads back.
+MAX_NAME = 255
+MAX_KEY = len(FILE_SWITCH_PREFIX) + 3 * MAX_NAME + 2
+_KEY_RE = re.compile(rf"^[^\x00-\x1f]{{1,{MAX_KEY}}}$")
 
 
 def file_switch_key(model: str, model_file: str, name: str) -> str:

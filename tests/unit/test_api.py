@@ -1045,6 +1045,27 @@ def test_state_changing_requests_need_the_launch_token(rig) -> None:
         assert c2.patch("/api/preferences", json={"fps": 24}).status_code == 403  # a new launch, a new token
 
 
+def test_a_page_open_across_a_restart_gets_the_new_token_by_fetching_the_page_again(rig) -> None:
+    """W43: the token refusal carries its code (the page then fetches ``/`` again, as it does on a new launch); no
+    other refusal does, and the checks are unchanged."""
+    with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as c:
+        c.get("/")
+        old = c.cookies.get(token_cookie_name(PORT))
+    with TestClient(rig.app(web_dist=rig.settings.repo_root / "no-dist"), base_url=BASE) as c:
+        c.cookies.set(token_cookie_name(PORT), old, domain="127.0.0.1")
+        refused = c.patch("/api/preferences", json={"fps": 24})
+        assert refused.status_code == 403 and refused.json()["code"] == "launch_token"
+        assert refused.headers["cache-control"] == "no-store"
+        cross = c.patch("/api/preferences", json={"fps": 24}, headers={"Origin": "http://evil.example"})
+        assert cross.status_code == 403 and "code" not in cross.json()
+        assert c.get("/", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403  # no token for another site
+        page = c.get("/", headers={"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors"})  # the page's fetch
+        assert page.status_code == 200 and page.headers["cache-control"] == "no-store"
+        assert "HttpOnly" in page.headers["set-cookie"] and "SameSite=Strict" in page.headers["set-cookie"]
+        assert c.cookies.get(token_cookie_name(PORT)) != old
+        assert c.patch("/api/preferences", json={"fps": 24}).status_code == 200
+
+
 def test_guard_requires_a_declared_bounded_body() -> None:
     guard = LoopbackGuard(lambda *a: None, port=PORT, token="t0k", body_limit=lambda path: 10)
 

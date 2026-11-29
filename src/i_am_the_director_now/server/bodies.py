@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, Stri
 import i_am_the_director_now.domain.references as refs
 from i_am_the_director_now.domain.coordinator import MAX_TEXT_CHARS
 from i_am_the_director_now.media.leases import DEFAULT_TTL_S, MAX_MEDIA_PER_HOLDER
+from i_am_the_director_now.models import picks as model_picks
 
 
 # --- request bodies ----------------------------------------------------------------------
@@ -198,11 +199,12 @@ class SegmentLengthBody(BaseModel):
 
 
 class ModelPickBody(BaseModel):
-    """One picker's choice (None: no pick, the first found)."""
+    """One picker's choice (None: no pick, the first found). W43: the sizes the stored picks take
+    (``models.picks.MAX_KEY``: a key of up to three Windows names; ``MAX_NAME``: one name)."""
 
     model_config = ConfigDict(extra="forbid")
-    key: str = Field(min_length=1, max_length=80)
-    choice: str | None = Field(default=None, min_length=1, max_length=200)
+    key: str = Field(min_length=1, max_length=model_picks.MAX_KEY)
+    choice: str | None = Field(default=None, min_length=1, max_length=model_picks.MAX_NAME)
 
 
 class LoraStrengthBody(BaseModel):
@@ -211,7 +213,7 @@ class LoraStrengthBody(BaseModel):
     (``models.picks.checked_strength``)."""
 
     model_config = ConfigDict(extra="forbid")
-    key: str = Field(min_length=1, max_length=240)
+    key: str = Field(min_length=1, max_length=model_picks.MAX_KEY)  # W43: the size the stored picks take
     value: StrictFloat | StrictInt | None
 
 
