@@ -128,10 +128,39 @@ model's row. An image model that makes both the starting images and the end-fram
 rules for choosing and the old-layout / not-used lists are collapsed under **How models are chosen** (a short line
 above says when there is something in them).
 
+**The Video tab** (W39, 2026-11-29; the Owner: "It was confusing to pick the version of the video model that I wanted
+and to turn off the two LoRA that fight with it."). Top to bottom: one line saying when changes apply (model files and
+LoRA switches from the next scene, strengths from the next segment); **Video model** (with a picker only when there are
+two or more video model folders); one **Model file** dropdown, the transformer: every usable file of the slot, each as
+`<name> · your file | official · <format in a few words> · <size>` (an official file by what it is, "LTX-2.5
+distilled" or "LTX-2.5 distilled NVFP4"; yours by its file name without `.safetensors`), "Automatic: <the file it
+uses>" first; after a change "Saved · used from the next scene" beside it until the next change; a refused file is no
+option (its reason is under *More*); the optional NVFP4 download under it while it is not downloaded. A **Text
+encoder** dropdown of the same kind only when two or more files are usable. **Notes in this file**, collapsed, only
+when the chosen model file's `__metadata__` holds human text: each value as written (the creator's words), never
+interpreted; left out are `_quantization_metadata`, `format`, any key naming a quantization config and any value that
+is a JSON object or array, and a value longer than 2048 characters is cut with "…". With a 4-bit (NVFP4) model file
+and LoRAs on, one line says about how much main memory those LoRAs' factors take while rendering (their factor sizes
+as BF16). **LoRAs with this model file**: the plain video LoRAs in name order, each one line (switch, name, a compact
+strength, "your file" or "official"); a row never moves or renames when switched; Reset appears only when the
+strength set here differs from what Reset brings back; the strength sentence is said once under the list. The
+switches are **remembered per model file** (`lora-with:<video model>:<model file>:<LoRA>` in the picks): a switch
+changed while a file is chosen applies whenever that file is used; with none stored for it the LoRA's own switch
+(`lora-on:ltx-2.5:<LoRA>`, set before W39 or through the API) or its default applies. The identity hold adapter (MSR)
+has no switch here: "Identity hold adapter: on or off with Identity hold (Settings > Identity and look)", with its
+strength; a stored `lora-on:ltx-2.5:licon-msr-v2 = off` is ignored by the selection (it stays in the database without
+effect, so it can never turn identity hold off) and the API refuses a new one. Actor LoRAs keep their rows below the
+list. Everything else is under **More** (collapsed): the video model folder and its parts with their sources, each
+candidate's format or refusal, Model ids, the GPU worker's sentence, How models are chosen, the old-layout and
+not-used lists. Across the tabs no switch says "(default)", a strength's note is said once per tab, and "First
+found (...)" is now "Automatic: ...".
+
 **Picking among several.** When a slot holds more than one candidate - several checkpoints in one override slot,
 several director pairs (each in its own `director\<name>\` folder), several image-edit models, several LoRAs of one
-role (MSR, fast sampling) - its row has a dropdown. With no pick the **first found** is
-used: case-insensitive name order (image-edit models and their LoRAs: yours before the system's, then by family,
+role (MSR, fast sampling) - its row has a dropdown ("Automatic: <the one used>" first). With no pick the **first
+found** is used: your files first, then the system's (since W39 the system's file is offered beside a usable file of
+yours too, tried last, so a selection without a pick is what it was), 4-bit NVFP4 files after the others,
+case-insensitive name order (image-edit models and their LoRAs: yours before the system's, then by family,
 Qwen-Image-Edit, one you installed yourself, then FLUX.2 [klein]; a fast-sampling LoRA by its step count, 8 then 4). Picks are saved with the preferences. A video
 pick applies at the **next scene start** (the scene's model switch; a scene never switches models midway), an
 image pick at the **next image job**, the director pick at the **next launch**.
@@ -140,7 +169,8 @@ image pick at the **next image job**, the director pick at the **next launch**.
 override). It is never silent: the reason is shown in Models in use and recorded with every render
 (`provenance.models` in the segment's part manifest: the picks and each fallback note).
 
-**LoRAs on and off.** Every LoRA has a switch in Models in use. What the app picks by role is on by default
+**LoRAs on and off.** Every LoRA has a switch in Models in use (a plain video LoRA's is remembered per model file,
+see *The Video tab*; the MSR adapter's is Identity hold). What the app picks by role is on by default
 (MSR by its role; an image fast-sampling LoRA for Fit). A LoRA of no known role (for
 example a style LoRA) that **you** installed (`overrides\<kind>\<model>\lora\`, or the old `lora\ltx-2.5\`) is **on by
 default** - an override is used when it is there - and can be switched off; one in the system's folder is off until you
@@ -261,13 +291,13 @@ RAM the transformer holds is smaller (the official file: 20.0 GiB retained inste
 transformer (plain, an actor's, the identity hold's MSR adapter) are applied while rendering instead of being fused
 into the weights, which would lose most of their effect at 4 bits; their factors stay in RAM (about 2 GiB for MSR,
 about 13 GiB for a rank-768 plus a rank-128 LoRA), so with large LoRAs an NVFP4 transformer can use more RAM than the
-FP8 one. An NVFP4 file is used only when you pick it in the transformer's picker while another candidate works (a slot
+FP8 one. An NVFP4 file is used only when you pick it in the Model file dropdown while another candidate works (a slot
 keeps what it used before); alone in a slot it is used.
 
 **The official NVFP4 file** (Lightricks/LTX-2.5, `diffusion_models/ltx-2.5-22b-distilled-transformer-nvfp4.safetensors`,
 18.7 GB) is optional: Settings → Models → Video offers **Download** with its size (it needs the same Hugging Face
 sign-in and license as LTX-2.5); it goes to `.local\models\downloaded\video\ltx-2.5\transformer\` beside the BF16 file,
-and the transformer's picker then offers it. It never becomes the default and nothing downloads it on its own.
+and the Model file dropdown then offers it. It never becomes the default and nothing downloads it on its own.
 
 Every format but NVFP4 is decoded tensor by tensor, while the model loads, into the
 downloaded component's dtypes; the render recipe (FP8 transformer, streamed text

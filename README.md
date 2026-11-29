@@ -241,9 +241,13 @@ use: yourself, people who agreed, or fictional characters.
 - **Identity and look**: *Identity hold* (condition renders on the reference images; the same switch
   is in the References panels) and *Hold opening look* (keep the opening's brightness and colour). Both
   are experimental and off: neither stopped faces drifting in its measurement.
-- **Models**: which model files are in use, where they are, and pickers when there are several. Each LoRA has
-  its switch and a **strength** control: a video LoRA's change applies from the next segment (the video model
-  reloads, so that segment starts later), an image LoRA's from the next image job. A `strength` in a LoRA's
+- **Models**: the **Video** tab shows the video model's choices first: one **Model file** dropdown (each file
+  with whose it is, its format and size; *Automatic* first; "Saved · used from the next scene" after a change), a
+  **Text encoder** dropdown when there is a choice, the chosen file's own notes, and **LoRAs with this model
+  file** (a switch and a strength each; the switches are remembered per model file; the identity hold adapter
+  follows Identity hold). Everything else (the other parts, paths, formats, rules) waits under **More**. Model files
+  and switches apply from the next scene; a video LoRA's strength from the next segment (the video model reloads,
+  so that segment starts later), an image LoRA's from the next image job. A `strength` in a LoRA's
   `manifest.toml` is only the fallback when none is set here.
 - **Prompts**: edit the director's prompts; *Restore original* brings back the shipped text. The director
   works in two requests per direction (the prompt, then the scene description when something changed), so
