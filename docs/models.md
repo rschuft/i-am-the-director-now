@@ -39,7 +39,7 @@ its size and the free space on its drive; *Download* runs the same fetch as `mod
 are checked before a file is moved into its place, the lock and `bundles.json` are updated, the Hugging Face sign-in
 this PC already has is used), then the training starts; *Cancel* downloads and trains nothing. The same rule holds for
 every other system model: the length model (a scene's automatic segment lengths), FLUX.2 [klein] 4B and its outpaint
-LoRA (*Preserve styling*, *Generate*, *Fit* → *Outpaint*), BiRefNet (the training's backgrounds, *Generate*'s
+LoRA (an *End keyframe*'s edit, *Generate*, *Fit* → *Outpaint*), BiRefNet (the training's backgrounds, *Generate*'s
 cut-out actors), Licon MSR V2 (*Identity hold*, used without a restart: the models are selected again) and the face
 detector (the Cast's and the references' face boxes,
 from the OpenCV Zoo). The README lists when each is asked for and what *No* means. One download runs at a time; a
@@ -122,9 +122,9 @@ the group's status line). Each row shows the name, the source, the state, whethe
 and its dropdown; paths, parts, notes and "move to" wait behind the row's **Details**, while a refusal, a fallen-back
 pick or a missing model stays visible. A model's LoRAs are listed under it, one line each with their switches. Each
 model is one row, marked with what uses it (*used by the director*, *used by scenes*, *used by Generate, Fit and
-hold stills*); the files of the model in use are listed once, as its parts under its row, each with its
+keyframe edits*); the files of the model in use are listed once, as its parts under its row, each with its
 source, loaded state and its own dropdown (a video slot), while the director's dropdown and notes sit on its language
-model's row. An image model that makes both the starting images and the end-frame hold's stills is one row too. The
+model's row. An image model that makes both the starting images and the keyframe edits (W41; the end-frame hold's stills before) is one row too. The
 rules for choosing and the old-layout / not-used lists are collapsed under **How models are chosen** (a short line
 above says when there is something in them).
 
@@ -185,11 +185,12 @@ that binding as stored, but it applies neither the actor's strength nor the acto
 actor, into every render. A trained LoRA (in a `trained\` folder, or whose header or `actor.json` names its actor) is
 never fused into every render: only its actor's segments use it.
 
-**Image LoRAs per use.** An image LoRA has a switch for each use - **Generate**, **Fit** and **Hold stills** (the end-frame hold's end pictures) - shown as one row of switches under the LoRA; a use its
-model cannot serve is shown disabled with the reason (a Qwen-Image-Edit LoRA for Generate or Hold stills: those use
+**Image LoRAs per use.** An image LoRA has a switch for each use - **Generate**, **Fit** and **Keyframe edits** (an end keyframe edited with the image model, post-S13 W41; the
+end-frame hold's end pictures before it, under the same switch) - shown as one row of switches under the LoRA; a use its
+model cannot serve is shown disabled with the reason (a Qwen-Image-Edit LoRA for Generate or Keyframe edits: those use
 FLUX.2 [klein] only). With no switch set:
 
-| LoRA | Generate | Fit | Hold stills |
+| LoRA | Generate | Fit | Keyframe edits |
 | --- | --- | --- | --- |
 | yours (override), no known role | on | **off** | on |
 | system, no known role | off | off | off |
@@ -205,7 +206,7 @@ LoRAs too (a LoRA in the original FLUX.2 naming, as ai-toolkit writes it, is map
 converter). **The steps follow the fast-sampling LoRA applied**: Lightning 8-step -> 8 steps, 4-step -> 4 (true CFG
 1.0, Lightning's scheduler); none -> the model's own full-step settings from its model card (Qwen-Image-Edit-2511: 40
 steps, true CFG 4.0, negative prompt " ", the model folder's scheduler; FLUX.2 [klein]: 4 steps, guidance 1.0). The
-hold stills' resident klein is fused when it loads; when the LoRAs on for Hold stills change it is loaded again with
+keyframe edits' resident klein is fused when it loads; when the LoRAs on for Keyframe edits change it is loaded again with
 the new set (never a stale fusion). Each job's record lists the LoRAs it applied (with the use), the steps and CFG, and
 every LoRA of the model it skipped, with why. A switch set by an earlier version (one switch for every use) still counts for every
 use but Fit until you set a use's switch; that switch then takes its place. Fit keeps its default until
@@ -557,7 +558,7 @@ it is, and Settings > Prompts says so and shows your text; *Restore original* re
 **The image model's words and the guides.** The words an image model gets are files too:
 `config\guidance\tasks\start-fit.md` and `start-generate.md` (Fit and Generate).
 `config\guidance\tasks\` and `config\guidance\models\` also hold short prompting guides for the director's
-*Preserve styling* request; they were measured and did not improve the end pictures, so they are not used
-by default. To use your own version of any of these, put a file with the same name in
+end-frame hold's end-state request (*Preserve styling*, superseded by end keyframes in post-S13 W41); they were measured
+and did not improve the end pictures, so they were never used by default, and that request has no caller now. To use your own version of any of these, put a file with the same name in
 `.local\config\guidance\tasks\` or `.local\config\guidance\models\`; it is read at the next job, an empty
 file switches a guide off, and the app never changes these files.

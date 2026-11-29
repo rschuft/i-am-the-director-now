@@ -71,7 +71,7 @@ goes ahead (see *Models the app downloads when something needs them* below). To 
 
 | `<name>` | What it adds | Size |
 |---|---|---|
-| `flux2-klein-4b` | Image model: *Generate*, *Fit* → *Outpaint*, *Preserve styling* | 16 GB |
+| `flux2-klein-4b` | Image model: *Generate*, *Fit* → *Outpaint*, editing an *End keyframe* | 16 GB |
 | `flux2-klein-4b-outpaint` | The outpaint LoRA that makes *Fit* → *Outpaint* reliable | 76 MB |
 | `licon-msr-v2` | Identity hold (the reference adapter) | 2.2 GB |
 | `ltx-dev-transformer` | The LTX-2.5 dev transformer actor LoRAs are trained from (gated) | 42 GB |
@@ -88,7 +88,7 @@ rendering meanwhile; nothing half-downloaded is ever left in place, and nothing 
 | When | Model | Yes | No |
 |---|---|---|---|
 | A new scene starts (or a direction of a scene that never answered) | the length model (4 MB) | the scene (or the direction) starts after the download, with predicted lengths | this scene renders every segment at the longest length (Settings), and its notes say so; asked again at the next scene |
-| *Preserve styling* turned on (the scene's switch, the new scene's, or one direction's) | FLUX.2 [klein] 4B (16 GB) | the switch turns on (the direction is sent) after the download | the switch stays off (the direction is sent without it) |
+| *End keyframe…* → *Edit with the image model* | FLUX.2 [klein] 4B (16 GB) | press *Edit* again once it is there | no edit; *Upload* and *Pick a frame* still set a keyframe |
 | *Generate*, or *Fit* → *Outpaint* | FLUX.2 [klein] 4B (+ its outpaint LoRA for Fit; BiRefNet for Generate with cut-out actors) | the picture is made after the download | no picture; *Fit* → *Blurred sides* needs no model |
 | *Identity hold* turned on | Licon MSR V2 | it turns on after the download, without restarting the app | it stays off |
 | A Cast photo or a reference picture is added, the starting image's crop is proposed, or a new scene needs faces (its crop placed by face, its reference pictures) | the face detector (0.2 MB) | the waiting pictures get their face boxes, the crop is placed around the faces, the scene starts after the download | draw the boxes by hand; the crop is centred and you place it (asked once per launch) |
@@ -128,7 +128,8 @@ already made is kept; after a restart the scene plays again and the next directi
    - **Generate**: no photo; describe the picture and FLUX.2 [klein] makes it, with any actors you pick.
 2. **Optionally describe the opening action** ("she sits down at the table"). It starts from your
    image and cannot change the place or the look. Leave it blank and the image itself opens the scene.
-   Press **Start scene**.
+   With an action you may also set an **End keyframe** (the picture the opening ends on; see below).
+   Press **Start scene**: the image, the action and the keyframe go together.
 3. **Direct.** Type what happens next as visible action ("she pours the wine") and press Enter or
    **Direct →**. The scene keeps playing while the next segment renders, and joins it without a gap.
 4. **Keep typing.** Directions wait in a **queue** under the bar (up to eight) and render in the order
@@ -146,12 +147,16 @@ already made is kept; after a restart the scene plays again and the next directi
   long as you have not edited it. Nothing is sent until you send the direction.
 - **Director on/off**: on, the director writes the prompt from your words; off, your words go to LTX as
   typed, their lines joined into one paragraph (a period added where a line has none).
-- **Preserve styling** (in the direction row, for this direction) and **Whole scene: preserve styling**
-  (under it; both experimental, off): end each segment on a picture matched to the scene's look, so
-  light, faces and clothes drift less. The scene switch is every direction's default; the direction
-  switch overrides it once (a new scene's own switch reads *New scene: preserve styling* while a scene
-  runs). It needs FLUX.2 [klein]; when styling cannot be preserved, the direction renders as usual and
-  History says why.
+- **End keyframe…** (optional, under the box): the picture this segment ends on. Set it, then send it
+  with your words in one *Direct*: the director sees both the last frame so far and the keyframe, and the
+  video renders toward it, ending on it. Four ways, in one small menu: **Edit with the image model** (FLUX.2
+  [klein] edits the last frame so far, the starting image or this keyframe from a short description, such
+  as "she stands by the window"; *Redo* tries another seed, *Use* takes it), **Generate with the image
+  model** (from words, at the scene's size), **Upload a picture**, and **Pick a frame** of any segment of
+  the scene, or of a **Preview with the video model** (renders the typed action once from the real start,
+  never published; it takes about as long as a segment). The thumbnail has *Change* and *Remove*; without
+  one a direction renders as before. A keyframe far from what the action does on its own is often
+  reached by a dissolve in the last second; one picked from a preview ends naturally.
 - **New scene** starts over with another image.
 
 **Under the picture**: Pause (or the space bar), Replay, the numbered segments, *Repeat scene* (the
@@ -285,8 +290,8 @@ Nothing here is committed; `.venv\` and `.local\` are Git-ignored.
   frees before you confirm: *Delete all actors*, *Remove retired LoRA versions*, *Delete history*,
   *Delete logs*, *Clear previews and caches*, *Remove finished trainings' leftovers*. An actor's current
   LoRA (outside *Delete all actors*) and anything in use are never removed.
-- **Delete history** removes every scene with its directions, renders, exports and every uploaded
-  picture, and gives the database's space back (the file shrinks). It waits while anything renders or
+- **Delete history** removes every scene with its directions, renders, end keyframes, exports and every
+  uploaded picture, and gives the database's space back (the file shrinks). It waits while anything renders or
   is queued, and it also deletes any database backup an update left. What stays: your settings, and what
   another clean-up removes (the Cast, previews).
 - **Delete all actors** also removes what the database still kept about them: their trainings' records and
