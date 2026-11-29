@@ -144,6 +144,14 @@ def test_the_reply_forms_are_parsed(content: str, changes: tuple, persons: tuple
     assert scene.persons == persons and scene.place == CAFE and scene.canonical() == description(persons)
 
 
+def test_the_system_prompts_next_section_title_after_the_prompt_is_no_part_of_it() -> None:
+    """W41b: the director sometimes wrote the system prompt's next section title after the prompt (2 of 8 samples of a
+    direction sent with a keyframe); it never reaches LTX."""
+    for tail in ("\nScene description task", "\n## Scene description task\nPeople: 1", "\n**Scene description task**"):
+        parsed = parse_prompt_reply(reply() + tail)
+        assert parsed.prompt == PROMPT and "task" not in parsed.prompt.lower()
+
+
 @pytest.mark.parametrize(("content", "reason"), [
     (PROMPT, "reply_form: no Prompt line"),  # an action alone: the form before W22
     (f"People: 1\n{WOMAN}\nPlace: {CAFE}\nPrompt: {PROMPT}", "reply_form: no Changes line"),

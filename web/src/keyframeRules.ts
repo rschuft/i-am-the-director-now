@@ -6,8 +6,12 @@
 export type KeyframeSource = "edit" | "generate" | "upload" | "frame";
 
 export const KEYFRAME_ADD = "End keyframe…";
+// W41b: the render moves toward the keyframe only as far as the words ask for movement (little movement in them: it stays
+// put and the keyframe fades in over the last second), so the slot says so where it is offered.
 export const KEYFRAME_TITLE =
-  "Optional: the picture this segment ends on. It is sent with your words; the video model renders toward it.";
+  "Optional: the picture this segment ends on. It is sent with your words; the video model renders toward it. " +
+  "Describe the movement that leads to it in your words: with little movement the video stays put and the picture " +
+  "fades in at the end.";
 
 /** The four ways to set a keyframe, in the menu's order. */
 export const SOURCES: { id: KeyframeSource; label: string }[] = [

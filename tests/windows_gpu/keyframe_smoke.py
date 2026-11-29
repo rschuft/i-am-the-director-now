@@ -49,7 +49,11 @@ guard.install()
 
 SEED_PROMPT = "She sits on the rock and looks calmly at the camera."
 EDIT = "she stands up beside the rock, facing the camera"
-DIRECTION_1 = "She stands up from the rock and faces the camera."
+# W41b: a direction that describes the movement to its keyframe, as the Owner would type it. W41's first smoke typed
+# only "She stands up from the rock and faces the camera."; the director kept it one beat long, the render stayed
+# seated and the last second dissolved onto the keyframe (W41b: the prompt, not the request, decided it).
+DIRECTION_1 = ("She stands up from the rock, takes a step to the right beside it, turns to face the camera and then stands "
+               "still with her hands at her sides.")  # fmt: skip
 DIRECTION_2 = "She walks a few steps along the path toward the camera."
 LORAS_OFF = ("lora-on:ltx-2.5:driftwood", "lora-on:ltx-2.5:sunbeam-2-base")
 LONGEST_S = 10

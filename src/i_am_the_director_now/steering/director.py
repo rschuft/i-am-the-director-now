@@ -963,6 +963,9 @@ _CHANGES_LINE_RE = re.compile(r"^[ \t*_#>-]{0,6}changes?[ \t*_]{0,4}:[ \t*_]*(?P
                               re.IGNORECASE | re.MULTILINE)  # fmt: skip
 _PROMPT_LINE_RE = re.compile(r"^[ \t*_#>-]{0,6}(?:video\s+|ltx\s+)?prompt[ \t*_]{0,4}:[ \t*_]*", re.I | re.M)
 # W23b: the description's "People: N" line after the Prompt line (the reply form's order since W23b).
+# W41b: the system prompt's next section title, sometimes written after the prompt (seen in 2 of 8 W41b samples of a
+# direction sent with a keyframe, none without): it ends the prompt like a description's People line does.
+_SECTION_AFTER_PROMPT_RE = re.compile(r"^[ \t*_#>-]{0,6}scene description task\b", re.IGNORECASE | re.MULTILINE)
 _PEOPLE_AFTER_PROMPT_RE = re.compile(r"^[ \t*_#>-]{0,6}(?:updated\s+)?"
                                      r"(?:scene(?:\s+description)?[ \t*_]{0,4}:?[ \t*_]*\n"
                                      r"[ \t*_#>-]{0,6})?people[ \t*_]{0,4}:[ \t*_]{0,4}(?:\d{1,2}|"
@@ -1041,6 +1044,9 @@ def parse_prompt_reply(content: str, finish_reason: str | None = None) -> Direct
     changes = parse_changes(changes_line.group("what"))
     after = _PEOPLE_AFTER_PROMPT_RE.search(text, label.end())
     end = after.start() if after is not None else len(text)
+    section = _SECTION_AFTER_PROMPT_RE.search(text, label.end())
+    if section is not None:
+        end = min(end, section.start())
     if label.end() <= changes_line.start() < end:  # the Changes line after the prompt
         end = changes_line.start()
     prompt = guard_output(text[label.end() : end], finish_reason, max_chars=MAX_DIRECTION_PROMPT_CHARS)
