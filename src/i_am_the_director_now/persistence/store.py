@@ -578,9 +578,12 @@ class SqliteSceneStore:
             return None if c is None else {"ref_id": c.ref_id, "ref": self.roots.ref(c.path), "sha256": c.sha256,
                                            "width": c.width, "height": c.height, "box": list(c.box)}  # fmt: skip
 
-        return {"faces": [[round(v, 1) for v in f] for f in person.faces], "detector": person.detector,
-                "note": person.note, "face": person.face, "origin": person.origin, "person": crop(person.person),
-                "head": crop(person.head)}  # fmt: skip
+        out = {"faces": [[round(v, 1) for v in f] for f in person.faces], "detector": person.detector,
+               "note": person.note, "face": person.face, "origin": person.origin, "person": crop(person.person),
+               "head": crop(person.head)}  # fmt: skip
+        if person.view_heads:  # W34: an actor's further head views (absent before: read as none)
+            out["view_heads"] = [crop(c) for c in person.view_heads]
+        return out
 
     def _person_from(self, data: Any) -> ReferencePerson | None:
         if not isinstance(data, Mapping):
@@ -595,8 +598,9 @@ class SqliteSceneStore:
 
         faces = tuple((float(f[0]), float(f[1]), float(f[2]), float(f[3])) for f in data.get("faces") or ())
         face = data.get("face")
+        view_heads = tuple(c for c in (crop(v) for v in data.get("view_heads") or ()) if c is not None)
         return ReferencePerson(faces, data.get("detector"), data.get("note"), None if face is None else int(face),
-                               data.get("origin"), crop(data.get("person")), crop(data.get("head")))  # fmt: skip
+                               data.get("origin"), crop(data.get("person")), crop(data.get("head")), view_heads)  # fmt: skip
 
     def reference_set(self, revision: int) -> tuple[ReferenceImage, ...] | None:
         """The reference set a revision was made with (``scenes.reference_set_json``); None when none

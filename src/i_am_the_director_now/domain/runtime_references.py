@@ -53,10 +53,14 @@ class ReferencesMixin:
 
     def _crop(self, picture: ReferenceImage, box: geo.Box) -> ReferenceCrop:
         """A box of ``picture`` cut into a managed upload of its own (raises AnchorError)."""
+        return self._cut(picture.path, box)
+
+    def _cut(self, path: str, box: geo.Box) -> ReferenceCrop:
+        """A box of the picture at ``path`` cut into a managed upload of its own (raises AnchorError)."""
         from i_am_the_director_now.media.anchors import cut_reference
 
         crop_id = f"upload_{uuid.uuid4().hex[:16]}"  # see UPLOAD_ID_RE: served and reclaimed like any upload
-        done = cut_reference(Path(picture.path), (box.x, box.y, box.w, box.h), self.media.uploads_root / f"{crop_id}.png")
+        done = cut_reference(Path(path), (box.x, box.y, box.w, box.h), self.media.uploads_root / f"{crop_id}.png")
         return ReferenceCrop(crop_id, os.path.realpath(done.path), done.sha256, done.width, done.height,
                              (box.x, box.y, box.w, box.h))  # fmt: skip
 
@@ -153,9 +157,39 @@ class ReferencesMixin:
             return dataclasses.replace(image, person=person)
         return dataclasses.replace(image, person=dataclasses.replace(person, face=0, origin=origin, head=head))
 
+    def _actor_view_heads(self, image: ReferenceImage, material: Any) -> ReferenceImage:
+        """W34: an actor's slot with its further head views: the face of each head-and-shoulders view other than the
+        primary crop's (as the Cast found it), cut with its hair like the face crop: the face sheet's further panels
+        under the reference adapter (``refs.face_heads``). A view with no known face, the full-body view and a slot
+        with no face crop get none; a view that cannot be cut is left out."""
+        from PIL import Image
+
+        p = image.person
+        if p is None or p.head is None:
+            return image
+        primary = os.path.realpath(material.primary)
+        made: list[ReferenceCrop] = []
+        try:
+            for view, face in zip(material.views, getattr(material, "view_faces", ()), strict=False):
+                if view.kind not in geo.ANGLES or face is None or os.path.realpath(view.path) == primary:
+                    continue
+                try:
+                    with Image.open(view.path) as opened:
+                        width, height = opened.size
+                    fx, fy, fw, fh = face
+                    box = geo.face_and_hair(geo.Face(fx * width, fy * height, fw * width, fh * height, 0.0), width, height)
+                    made.append(self._cut(view.path, box))
+                except (AnchorError, OSError):
+                    continue
+        except BaseException:
+            self._drop_files(c.path for c in made)
+            raise
+        return dataclasses.replace(image, person=dataclasses.replace(p, view_heads=tuple(made))) if made else image
+
     def _carried_person(self, copy: ReferenceImage, old: ReferenceImage) -> ReferenceImage:
         """A carried picture (a new managed copy of an earlier scene's) with that picture's faces, pick and Face only
-        switch: its crops cut again at the same boxes (the same pixels)."""
+        switch: its crops cut again at the same boxes (the same pixels); an actor's further head views (W34) copied
+        (cut whole from the earlier scene's; one that cannot be copied is left out)."""
         p = old.person
         if p is None:
             return dataclasses.replace(copy, face_only=old.face_only)
@@ -167,7 +201,18 @@ class ReferencesMixin:
         except AnchorError:
             self._drop_files(c.path for c in made)
             return dataclasses.replace(self._with_found(copy), face_only=old.face_only)
-        return dataclasses.replace(copy, person=dataclasses.replace(p, person=person, head=head), face_only=old.face_only)
+        views: list[ReferenceCrop] = []
+        try:
+            for c in p.view_heads:
+                try:
+                    views.append(self._cut(c.path, geo.Box(0, 0, c.width, c.height)))
+                except AnchorError:
+                    continue
+        except BaseException:
+            self._drop_files([*(c.path for c in made), *(c.path for c in views)] + ([head.path] if head else []))
+            raise
+        person_now = dataclasses.replace(p, person=person, head=head, view_heads=tuple(views))
+        return dataclasses.replace(copy, person=person_now, face_only=old.face_only)
 
     def references(self) -> tuple[ReferenceImage, ...]:
         with self._lock:
@@ -233,6 +278,7 @@ class ReferencesMixin:
         image = self._normalized_reference(material.primary, material.name, refs.ROLE_SUBJECT)
         try:
             image = self._actor_face(image, getattr(material, "face", None))  # the actor's face, for Face only
+            image = self._actor_view_heads(image, material)  # W34: its further head views, for Face & hair
         except BaseException:
             self._drop_files(self._files_of(image))
             raise

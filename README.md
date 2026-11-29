@@ -184,7 +184,8 @@ plays it), sound and full screen.
     the director
     describes only the person's face, hair, age, build and glasses, never the picture's clothes (it looks
     at the whole person, so the age and build stay as they are), and identity hold uses only the face and
-    hair. Their clothes then come from the scene itself or from
+    hair (through the reference adapter: one sheet of the person's face views on white, the head about half
+    the frame high, so the scene keeps its own framing). Their clothes then come from the scene itself or from
     your words. Use it when a reference's outfit should not come into the scene. With no face found in
     the picture it stays on and the card says so: the director still describes only the face and hair,
     but identity hold uses the whole picture (or the box you draw).
@@ -344,6 +345,8 @@ pwsh -NoProfile -File scripts\doctor.ps1          # -Deep also re-hashes the mod
 - The director's second request (the scene description) adds about 2-10 s to a direction that changes the
   scene (median 4.2 s measured).
 - *Camera… → Handheld* was not confirmed: its shake is not visible on the contact sheets of its GPU check.
+- Identity hold through *Ingredients* (experimental) with *Face & hair* on fills the frame with the reference
+  sheet's large faces (one GPU check); use the reference adapter (Licon MSR) for Face & hair.
 
 Measurements: [docs/build-provenance.md](docs/build-provenance.md).
 

@@ -165,7 +165,8 @@ class ReferencePerson:
     id (None: none ran, ``note`` says why). ``face``: the chosen face's index (None: a drawn box, or nothing chosen
     yet). ``origin``: ``proposed`` (the only face, chosen by the app), ``user`` (picked or drawn) or ``cast`` (an
     actor's face as the Cast chose it). ``person``: the person crop (None: the whole picture is used). ``head``: the
-    face widened to hold the hair, which Face only uses (None: no face is known).
+    face widened to hold the hair, which Face only uses (None: no face is known). ``view_heads`` (W34): an actor's
+    further head views (three-quarter, profile) cut the same way, the face sheet's further panels (empty: none).
     """
 
     faces: tuple[tuple[float, float, float, float], ...] = ()
@@ -175,15 +176,17 @@ class ReferencePerson:
     origin: str | None = None
     person: ReferenceCrop | None = None
     head: ReferenceCrop | None = None
+    view_heads: tuple[ReferenceCrop, ...] = ()
 
     def crops(self) -> tuple[ReferenceCrop, ...]:
-        return tuple(c for c in (self.person, self.head) if c is not None)
+        return (*(c for c in (self.person, self.head) if c is not None), *self.view_heads)
 
     def to_json(self) -> dict[str, Any]:
         return {"faces": [list(f) for f in self.faces], "detector": self.detector, "note": self.note,
                 "face": self.face, "origin": self.origin,
                 "person": None if self.person is None else self.person.to_json(),
-                "head": None if self.head is None else self.head.to_json()}  # fmt: skip
+                "head": None if self.head is None else self.head.to_json(),
+                **({"view_heads": [c.to_json() for c in self.view_heads]} if self.view_heads else {})}  # fmt: skip
 
 
 @dataclass(frozen=True)

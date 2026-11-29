@@ -269,8 +269,11 @@ def test_identity_hold_receives_the_face_crop(tmp_path: Path) -> None:
     crop, head = ref.person.person, ref.person.head
     assert person.reference_adapter is not None and [r.path for r in person.references] == [crop.path]
     assert dressed.recipe["slots"][0]["sha256"] == crop.sha256
-    assert held.reference_adapter is not None and [r.path for r in held.references] == [head.path]
+    # W34: the adapter reads the face crop in a face sheet (test_face_sheet.py), recorded with the crop it holds.
+    assert held.reference_adapter is not None and [Path(r.path).parent.name for r in held.references] == ["sheets"]
+    assert held.prompt.startswith("Image 1: Wren's face and hair. ")
     assert face.recipe["slots"][0]["sha256"] == head.sha256 and face.recipe["slots"][0]["ref_id"] == ref.ref_id
+    assert face.recipe["slots"][0]["face_sheet"]["faces"] == [head.sha256]
     assert face.conditioning["references"]["sent"] == [{"slot": 1, "ref_id": ref.ref_id, "sha256": head.sha256}]
 
 
@@ -381,7 +384,7 @@ def test_a_cast_actor_has_the_face_only_switch_with_the_face_the_cast_chose(tmp_
     assert 0 < head.box[0] and head.box[0] + head.box[2] < crop.width and head.box[3] < crop.height
     sent = _last_director_refs(rig)[0]
     assert sent.face_only is True and sent.sha256 == ref.sha256  # W17: the actor's whole crop (age and build)
-    assert [r.path for r in rig.renderer.requests[-1].references] == [head.path]
+    assert face.recipe["slots"][0]["face_sheet"]["faces"] == [head.sha256]  # W34: in the actor's face sheet
     assert dressed.references["slots"][0]["actor_id"] == actor_id and "face_only" not in dressed.references["slots"][0]
     assert face.references["slots"][0]["face_only"]["sha256"] == head.sha256
     assert face.references["slots"][0]["actor_id"] == actor_id

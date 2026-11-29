@@ -227,6 +227,12 @@ MSR_STAGE_2_SIGMAS: tuple[float, ...] | None = None
 # frames, which overlap the clip's first frames (I5's C1: broken first frames and cuts at the seams).
 # "before-clip" (candidate C3): one 33-frame window per slot, the last ending at pixel time 0.
 MSR_PLACEMENT = "before-clip"
+# W34: a Face & hair reference reaches the adapter as a face sheet (media/reference_sheet.py compose_face_sheet), one
+# per person: the face-and-hair crops on a white canvas at the render's size, each panel this fraction of the canvas
+# height (the head about half the frame height, like the face panel of the plugin's validation sheets), at most this
+# many head views side by side. The tight crop alone filled the frame and the renders copied that framing.
+MSR_FACE_SHEET_HEAD_FRACTION = 0.5
+MSR_FACE_SHEET_VIEWS = 3
 # The reference adapter's LoRA is fused only into the identity-hold bundle, so switching identity
 # hold starts a GPU worker for the other bundle before the next segment (its RAM fill included). Measured extra
 # time of that next segment over a warm one (docs/build-provenance.md "Identity hold").

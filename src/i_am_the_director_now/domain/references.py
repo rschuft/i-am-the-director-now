@@ -95,6 +95,16 @@ switched like any other, from the next segment; the default is applied only when
 emptied stays empty. No face, no detector, or identity hold off: the starting image is reference 1, exactly as before.
 Each revision records such a slot (``from_start``), and identity hold's recipe names it (:data:`SOURCE_START_FACE`)
 with the face box and the crop it held (:func:`msr_slots`).
+
+**Face & hair under the reference adapter** (W34, the Owner: "they appear as a giant zoomed in head instead of the
+scene that started the segment"). The adapter was trained on landscape character sheets (a face panel about half the
+frame height on a light background, one sheet per slot); the tight face crop alone, fitted to the frame, filled it and
+the renders copied that framing. So for MSR every person held by Face & hair gets ONE slot whose image is a face sheet
+(:func:`msr_face_slots`, composed by ``media/reference_sheet.py``): the face crops of the person's photos (and an
+actor's further head views, ``ReferencePerson.view_heads``) side by side on white at the render's size, the head
+about half its height; the prompt names the role (``Image 1: Anna's face and hair.``, :func:`reference_prompt`).
+The director's description (:func:`as_described`), the Ingredients sheet and the revision's reference record are
+unchanged; the recipe's slot records the sheet (``used_sha256``, ``face_sheet``).
 """
 
 from __future__ import annotations
@@ -105,7 +115,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
-from i_am_the_director_now.domain.types import IdentityLora, ReferenceImage, ReferencePerson
+from i_am_the_director_now.domain.types import IdentityLora, ReferenceCrop, ReferenceImage, ReferencePerson
 from i_am_the_director_now.steering.scene_context import reference_key, reference_set_sha256
 
 MAX_REFERENCES = 5
@@ -540,6 +550,15 @@ def described(references: Sequence[ReferenceImage]) -> tuple[ReferenceImage, ...
     return tuple(as_described(r) for r in usable(references))
 
 
+def face_heads(r: ReferenceImage) -> tuple[ReferenceCrop, ...]:
+    """W34: the face-and-hair crops a Face & hair subject is held by: its face crop, then an actor's further head views
+    (empty: Face & hair is off, or no face is known, so the subject is held by its picture as before)."""
+    p = r.person
+    if not face_only(r) or p is None or p.head is None:
+        return ()
+    return (p.head, *p.view_heads)
+
+
 def starting_faces(faces: Sequence[Any], floor: float, limit: int = MAX_SUBJECTS) -> list[int]:
     """W27: which faces found in the starting image become its references (see the module): the indices of the faces
     at or above the detector's acceptance threshold ``floor``, the most confident first (at an equal score the larger),
@@ -827,6 +846,43 @@ def msr_slots(user: Sequence[tuple[Any, ReferenceImage]], starting: tuple[str, s
              "ref_id": stem, "sha256": sha}]  # fmt: skip
 
 
+def msr_face_slots(slots: Sequence[dict[str, Any]], images: Mapping[str, ReferenceImage], limit: int
+                   ) -> list[dict[str, Any]]:  # fmt: skip
+    """W34, the reference adapter only: :func:`msr_slots` with each Face & hair person held by ONE face sheet.
+
+    ``images``: the slots' reference images by ``ref_id`` (as used). A Face & hair subject's slot is marked
+    ``face_only`` (its prompt names the role, :func:`reference_prompt`). One held by its face (:func:`face_heads`)
+    carries ``faces``: ``{"path", "sha256", "ref_id"}`` per face crop of the person's every such photo, in slot order,
+    duplicates dropped, at most ``limit``; the person's further such photos are merged into that slot (``merged``: their
+    ref ids). Slots are numbered 1..N again. Without Face & hair the slots are returned unchanged.
+    """
+    out: list[dict[str, Any]] = []
+    held: dict[str, dict[str, Any]] = {}
+    for slot in slots:
+        image = images.get(slot["ref_id"]) if slot["role"] == ROLE_SUBJECT else None
+        if image is None or not face_only(image):
+            out.append(dict(slot))
+            continue
+        heads = face_heads(image)
+        key = person_key(image.label)
+        if heads and key in held:
+            first = held[key]
+            first["merged"].append(slot["ref_id"])
+        else:
+            first = {**slot, "face_only": True}
+            out.append(first)
+            if not heads:
+                continue  # held by its picture (no face known); the prompt still names the role
+            first.update(faces=[], merged=[])
+            held[key] = first
+        for crop in heads:
+            if len(first["faces"]) < limit and crop.sha256 not in {f["sha256"] for f in first["faces"]}:
+                first["faces"].append({"path": crop.path, "sha256": crop.sha256, "ref_id": crop.ref_id})
+    for n, slot in enumerate(out, 1):
+        slot["slot"] = n
+    return out
+
+
 def start_face_record(r: ReferenceImage) -> dict[str, Any]:
     """W27: what identity hold's recipe records of a reference made from a face of the starting image: the face's box
     (``face_box``, in the starting image's pixels; None: a box the user drew), the box of the crop it held
@@ -845,6 +901,9 @@ def _hold_slot(slot: Mapping[str, Any]) -> dict[str, Any]:
     out = {k: slot[k] for k in ("slot", "source", "role", "ref_id", "sha256")}
     if "start_face" in slot:
         out["start_face"] = slot["start_face"]
+    for key in ("face_only", "used_sha256", "face_sheet", "merged"):  # W34: a Face & hair person's face sheet
+        if slot.get(key):
+            out[key] = slot[key]
     return out
 
 
@@ -855,9 +914,11 @@ def reference_prompt(prompt: str, slots: Sequence[dict[str, Any]]) -> tuple[str,
     labels such as Image 1, Image 2"; the sample workflow writes "Image 1: <description>" paragraphs before
     the shot). The scene's description already names each user reference by its label ("Anna: ...",
     "Setting (Kitchen): ...", director.compose_reference_appearance), so the prefix maps index to label:
-    ``Image 1: Anna. Image 2: the setting, Kitchen.``. With the implicit reference (the starting image) the
-    prompt's own appearance description is that image's description: ``Image 1: <prompt>``. A composition
-    longer than the prompt bound is not made (the prompt goes unchanged).
+    ``Image 1: Anna. Image 2: the setting, Kitchen.``. A Face & hair subject (W34, :func:`msr_face_slots`) is named
+    with its role: ``Image 1: Anna's face and hair.`` (the card and the plugin's sample prompts say what each image
+    provides). With the implicit reference (the starting image) the prompt's own appearance description is that
+    image's description: ``Image 1: <prompt>``. A composition longer than the prompt bound is not made (the prompt goes
+    unchanged).
     """
     if not slots:
         return prompt, None
@@ -866,6 +927,7 @@ def reference_prompt(prompt: str, slots: Sequence[dict[str, Any]]) -> tuple[str,
     else:
         prefix = " ".join(
             f"Image {s['slot']}: the setting, {s['label']}." if s["role"] == ROLE_BACKGROUND
+            else f"Image {s['slot']}: {s['label']}'s face and hair." if s.get("face_only")
             else f"Image {s['slot']}: {s['label']}." for s in slots
         )  # fmt: skip
     composed = f"{prefix} {prompt}"

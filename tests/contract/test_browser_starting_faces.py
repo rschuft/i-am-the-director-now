@@ -73,7 +73,9 @@ def test_the_face_of_the_starting_image_is_a_reference_card_said_to_come_from_it
         assert len(made) == 1 and made[0].from_start and made[0].path == app.runtime.snapshot().preview.path
         record = app.runtime.wait_for_revision(opening.revision, player.TIMEOUT)
         assert [s["source"] for s in record.recipe["slots"]] == ["starting_image_face"]
-        assert [r.path for r in app.renderer.requests[0].references] == [made[0].person.head.path]
+        # W34: the face crop reaches the adapter in the person's face sheet (tests/unit/test_face_sheet.py).
+        assert [s["face_sheet"]["faces"] for s in record.recipe["slots"]] == [[made[0].person.head.sha256]]
+        assert [Path(r.path).parent.name for r in app.renderer.requests[0].references] == ["sheets"]
         page.get_by_test_id("references").scroll_into_view_if_needed()
         cast_ui._shot(page, "w27-01-face-from-the-starting-image")
 

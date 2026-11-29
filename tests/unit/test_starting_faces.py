@@ -10,6 +10,7 @@ reference sheet (Ingredients), each through its existing path.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 from pathlib import Path
@@ -95,6 +96,10 @@ def _slots(c: TestClient) -> list[dict]:
     return c.get("/api/references").json()["slots"]
 
 
+def _sha(path: str) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
 def _start_face(r) -> dict:  # noqa: ANN001
     return {"face_box": list(r.person.faces[r.person.face]), "crop_box": list(r.person.head.box), "origin": "proposed"}
 
@@ -141,11 +146,17 @@ def test_each_face_of_the_starting_image_becomes_a_face_only_reference_held_thro
     # The opening is already held on the two face crops, and its recipe says they are the starting image's faces.
     request = rig.renderer.requests[0]
     assert request.mode == "seeded_opening" and request.reference_adapter is not None
-    assert [r.path for r in request.references] == [r.person.head.path for r in made]
-    assert request.prompt.startswith("Image 1: Person 1. Image 2: Person 2. ")
+    # W34: each face reaches the adapter in a face sheet of its own (one slot per person), its role in the prompt.
+    assert [Path(r.path).parent.name for r in request.references] == ["sheets", "sheets"]
+    assert request.prompt.startswith("Image 1: Person 1's face and hair. Image 2: Person 2's face and hair. ")
     expected = [{"slot": n, "source": refs.SOURCE_START_FACE, "role": "subject", "ref_id": r.ref_id,
                  "sha256": r.person.head.sha256, "start_face": _start_face(r)} for n, r in enumerate(made, 1)]  # fmt: skip
+    sheets_of = [{k: s.pop(k) for k in ("face_only", "used_sha256", "face_sheet")} for s in opening.recipe["slots"]]
     assert opening.recipe["reference_mode"] == "msr" and opening.recipe["slots"] == expected
+    assert [s["face_sheet"]["faces"] for s in sheets_of] == [[r.person.head.sha256] for r in made]
+    assert [s["used_sha256"] for s in sheets_of] == [_sha(r.path) for r in request.references]
+    for s in following.recipe["slots"]:
+        s.pop("face_only"), s.pop("used_sha256"), s.pop("face_sheet")
     assert following.recipe["slots"] == expected and following.references["change"] is None
     # Each revision records the slots as references of the set, with the face crop held.
     for record in (opening, following):

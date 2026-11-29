@@ -618,6 +618,13 @@ class ModelsMixin:
         if mechanism == refs.MECHANISM_INGREDIENTS:
             return self._ingredients_plan(job, slots)
         adapter = self.reference_adapter
+        slots = refs.msr_face_slots(slots, {image.ref_id: image for _, image in user}, recipe.MSR_FACE_SHEET_VIEWS)
+        try:
+            slots = self._with_face_sheets(slots, job.profile.width, job.profile.height)
+        except (OSError, ValueError) as exc:
+            _log.warning("face sheet not built: %s: %s", type(exc).__name__, exc)
+            reason = "a Face & hair reference's face sheet could not be built (the log has the details)"
+            return None, refs.recipe_record(mode="none", identity_hold=True, available=True, reason=reason)
         prompt, prefix = refs.reference_prompt(job.prompt, slots)
         references = tuple(ReferenceInput(s["path"], s["role"], s["label"], s["slot"]) for s in slots)
         record = refs.recipe_record(
@@ -629,6 +636,31 @@ class ModelsMixin:
         hold = {"references": references, "reference_adapter": ReferenceAdapterRef(adapter.id, adapter.sha256),
                 "prompt": prompt}  # fmt: skip
         return hold, record
+
+    def _with_face_sheets(self, slots: Sequence[dict[str, Any]], width: int, height: int) -> list[dict[str, Any]]:
+        """W34: each slot held by its faces (``refs.msr_face_slots``) with its face sheet as the image the adapter reads
+        (``path``), recorded as ``used_sha256`` and ``face_sheet``; a face crop that no longer matches its SHA-256 is
+        left out (none left: ValueError). Raises OSError when a sheet cannot be written."""
+        out = []
+        for slot in slots:
+            faces = slot.get("faces")
+            if not faces:
+                out.append(slot)
+                continue
+            kept = []
+            for face in faces:
+                try:
+                    if _sha256_file(Path(face["path"])) == face["sha256"]:
+                        kept.append(face)
+                except OSError:
+                    continue
+            if not kept:
+                raise ValueError(f"no face crop of reference slot {slot['slot']} matches its SHA-256")
+            sheet = self._sheets.face_sheet([(f["path"], f["sha256"]) for f in kept], width, height, slot["slot"])
+            record = {**sheet.record(), "faces": [f["sha256"] for f in kept]}
+            rest = {k: v for k, v in slot.items() if k != "faces"}
+            out.append({**rest, "path": str(sheet.path), "used_sha256": sheet.sha256, "face_sheet": record})
+        return out
 
     def _ingredients_plan(self, job: Any, slots: Sequence[dict[str, Any]]) -> tuple[dict[str, Any] | None, dict[str, Any]]:
         """Identity hold through the reference-sheet IC-LoRA: the sheet, the two-part prompt, the record."""
